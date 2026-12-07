@@ -11,7 +11,8 @@
   - 附件截图：`/Users/czj/.t3/userdata/attachments/0740cd3d-cbae-4e6a-807d-cf10deb1134a-ca7d2c82-de86-42f0-9768-fef016b86a5f.png`（页面显示 React Router 默认错误页：`Unexpected Application Error! / Failed to fetch dynamically imported module: https://im.nanoim.win/assets/chat-workspace-page-C3E8Ube-.js / TypeError: Failed to fetch dynamically imported module ... / Hey developer 👋 You can provide a way better UX than this when your app throws errors by providing your own ErrorBoundary or errorElement prop on your route.`）
 - 用户确认立项原话：
   - 「立刻立一个」
-- Agent 路径解读：本次问题定位清晰、影响面收敛在前端模块懒加载恢复与路由错误边界，采用 **Bugfix lite**；Web 与 macOS/Windows Desktop 主窗口 WebView 共享 `src/IM/frontend`，iOS（原生 SwiftUI）与 Node 无前端懒加载 chunk（实施 PR 中附 `Platform-Parity-Exempt` 说明）。
+- Agent 路径解读：本次问题定位清晰、影响面收敛在前端模块懒加载恢复与路由错误边界，采用 **Bugfix lite**；Web 与 macOS/Windows Desktop 主窗口 WebView 共享 `src/IM/frontend`；iOS 主端为原生 SwiftUI 且 `src/ios-interactive` 采用 `inlineDynamicImports: true` + `modulePreload: false` 离线单文件打包（自带 `Boundary`），Node 无前端懒加载 chunk。
+- `Platform-Parity-Exempt: Web and macOS/Windows Desktop WebView share src/IM/frontend; iOS uses native SwiftUI plus offline single-bundle ios-interactive (inlineDynamicImports) and Node has no frontend lazy chunks.`
 
 ## 现象 / 复现
 
@@ -57,22 +58,22 @@
 
 ## 修复
 
-- 提交：`d519f24d9`（`fix(frontend): auto-reload once on stale chunks and add localized route error boundary`）。
+- 初始实现提交 `d519f24d9`，复审修复提交见本分支最新提交（关闭独立审查全部 2 个 `BLOCKING` 与 3 个 `WARNING`）：
 - 新增 [lazy-chunk-recovery.ts](../../../src/IM/frontend/src/app/lazy-chunk-recovery.ts)：
   - 提供跨浏览器陈旧 chunk / 预加载失败识别（`isStaleChunkError`），显式排除老旧浏览器 lookbehind `SyntaxError`（`isLegacyBrowserLookbehindError`）；
-  - 提供基于 `sessionStorage` + 30 秒时间窗的同 URL 单次自动重载护栏（`attemptStaleChunkReload` / `clearStaleChunkReloadMark`），storage 不可用时安全降级不循环；
-  - 提供 `installVitePreloadErrorRecovery`（在 `src/IM/frontend/src/main.tsx` 入口注册，捕获 `vite:preloadError` 并在触发自动重载时 `preventDefault()`）与 `lazyWithChunkRecovery`（包裹 `router.tsx` 的 4 个懒加载路由与 `message-pane.tsx` 的 `InteractiveCard`，保持原动态 `import()` 代码分割不变）。
+  - 提供模块级当次文档 `reloadInFlight` 状态 + `sessionStorage` 30 秒时间窗同 URL 单次自动重载护栏（`attemptStaleChunkReload` / `recordStaleChunkReloadMark`）；外层懒加载模块成功时**绝不清除**整页护栏，防止嵌套懒加载（如 `ChatWorkspacePage` 成功 + `InteractiveCard` 持续失败）陷入无限重载死循环；`sessionStorage` 不可用时安全降级不循环；
+  - `installVitePreloadErrorRecovery`（在 `src/IM/frontend/src/main.tsx` 入口注册）捕获 `vite:preloadError` 并触发单次重载，故意不调用 `event.preventDefault()`，避免 Vite 7 `__vitePreload` 将失败吞为 `undefined` 引发 `Cannot read properties of undefined` 或在 CSS 失败后继续请求 JS；`lazyWithChunkRecovery` 捕获异常时若 `isStaleChunkReloadInFlight()` 为真则保持 Suspense pending 等待重载完成，避免闪现错误页；
+  - 包裹 `router.tsx` 的 4 个懒加载路由与 `message-pane.tsx` 的 `InteractiveCard`，保持原动态 `import()` 代码分割不变。
 - 新增 [route-error-fallback.tsx](../../../src/IM/frontend/src/app/route-error-fallback.tsx) 并接入 [router.tsx](../../../src/IM/frontend/src/app/router.tsx)：
   - 为根路由（`DesktopRouteAttentionLayout`）和 `<App />` 登录后子路由外层配置 `errorElement: <AppRouteError />`，并在 `ChatRouteError` 非 lookbehind 错误时渲染 `<AppRouteError />`（保留侧栏导航壳）；
-  - 在 `zh.json` / `en.json` 中补齐 `app.routeError.*` 中英文文案，区分资源更新失败与通用页面异常，提供「刷新页面」和「返回聊天」操作，彻底消除 React Router 默认的 `Hey developer 👋` 错误页。
+  - 按登录态与当前路径自适应次操作与文案（已登录非 `/chat` 提供「返回聊天」，未登录非 `/` 提供「返回首页」，当前已在目标页时文案仅提示刷新页面）；手动点击「刷新页面」改为调用 `recordStaleChunkReloadMark()` 刷新护栏时间戳而非清除，避免持续故障下双次重载；技术错误信息收进默认闭合的 `<details>`，彻底消除 React Router 默认 `Hey developer 👋` 错误页与中文界面裸露英文内部报错。
 
 ## 验证
 
-- **修前复现（红测）**：在 `src/IM/frontend/src/app/router.test.tsx` 新增模拟 `/chat` 抛出 `TypeError: Failed to fetch dynamically imported module: https://im.nanoim.win/assets/chat-workspace-page-C3E8Ube-.js` 的用例，修复前失败（未渲染 `role="alert"` 友好兜底页，冒泡至默认错误页）。
+- **修前复现（红测）**：在 `src/IM/frontend/src/app/router.test.tsx` 新增模拟 `/chat` 抛出 `TypeError: Failed to fetch dynamically imported module: https://im.nanoim.win/assets/chat-workspace-page-C3E8Ube-.js` 的用例，修复前失败（未渲染 `role="alert"` 友好兜底页）。
 - **修后单测与回归**：
-  - `npm --prefix src/IM/frontend test -- src/app/ src/i18n/`：6 个测试文件 **36/36** 全绿（含 `lazy-chunk-recovery.test.tsx` 6/6 与 `router.test.tsx` 12/12，覆盖首次 chunk 失败自动重载、30 秒窗内二次失败阻断循环并渲染兜底页、加载成功后清除标记、`vite:preloadError` 拦截与清理、storage 不可用安全降级、老旧浏览器 lookbehind 专属提示不变量、中英文兜底文案及未匹配路由根兜底）。
-- **构建拆包不变量验证**：
-  - `npm --prefix src/IM/frontend run build`（`tsc -b && vite build`）通过，实核 `dist/assets/` 仍独立产出 `chat-workspace-page-*.js`、`task-graphs-page-*.js`、`models-page-*.js`、`onboarding-page-*.js` 与 `interactive-card-*.js` 五组懒加载拆包。
-- **文档与平台一致性**：
-  - `python3 scripts/docs_check.py` 通过（246 maintained Markdown sources, 75 required routes）。
-  - Web 与 macOS/Windows Desktop 主窗口 WebView 共享 `src/IM/frontend`；iOS（原生 SwiftUI）与 Node CLI 无前端懒加载 chunk，PR 声明 `Platform-Parity-Exempt`。
+  - `npm --prefix src/IM/frontend test -- src/app/ src/i18n/`：6 个测试文件 **38/38** 全绿（含 `lazy-chunk-recovery.test.tsx` 6/6、`router.test.tsx` 14/14、`i18n.test.ts` 3/3 纳入 `app` 命名空间对称检查；覆盖 Vite 7 `__vitePreload` JS/CSS 404 联动仿真、嵌套 `ChatWorkspacePage` + `InteractiveCard` 防死循环、30 秒护栏与手动刷新防双次重载、storage 不可用安全降级、`/tasks` 内层保壳、移动端 `/chat/:id` 逃生口、未登录根路由返回首页、老旧浏览器 lookbehind 不变量与中英文兜底文案）。
+- **构建拆包与门禁验证**：
+  - `npm --prefix src/IM/frontend run build`（`tsc -b && vite build`）通过，实核 `dist/assets/` 仍独立产出 `chat-workspace-page-*.js`、`task-graphs-page-*.js`、`models-page-*.js`、`onboarding-page-*.js` 与 `interactive-card-*.js` 五组懒加载拆包；
+  - `python3 scripts/docs_check.py` 通过；
+  - `python3 scripts/check_platform_parity.py` 通过（`exit 0`）。

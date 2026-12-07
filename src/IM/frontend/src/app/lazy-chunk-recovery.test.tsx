@@ -1,15 +1,16 @@
 import { render, screen } from "@testing-library/react";
 import { Component, Suspense, type ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   attemptStaleChunkReload,
   CHUNK_RELOAD_STORAGE_KEY,
   CHUNK_RELOAD_WINDOW_MS,
-  clearStaleChunkReloadMark,
   installVitePreloadErrorRecovery,
   isStaleChunkError,
-  lazyWithChunkRecovery
+  lazyWithChunkRecovery,
+  recordStaleChunkReloadMark,
+  resetStaleChunkReloadStateForTests
 } from "./lazy-chunk-recovery";
 
 function createMemoryStorage(): Storage {
@@ -58,7 +59,40 @@ class TestErrorBoundary extends Component<
   }
 }
 
+/**
+ * Emulate Vite 7's compiled `__vitePreload` helper so tests verify exact interaction between
+ * `vite:preloadError`, chained `.then((m) => ({ default: m.Export }))`, and `lazyWithChunkRecovery`.
+ */
+function simulateVite7Preload<T>(
+  target: EventTarget,
+  cssPromises: Promise<unknown>[],
+  baseModule: () => Promise<T>
+): Promise<T> {
+  const handlePreloadError = (err: unknown): never | undefined => {
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: err
+    });
+    target.dispatchEvent(event);
+    if (!event.defaultPrevented) {
+      throw err;
+    }
+    return undefined;
+  };
+  return Promise.allSettled(cssPromises).then((results) => {
+    for (const res of results) {
+      if (res.status === "rejected") {
+        handlePreloadError(res.reason);
+      }
+    }
+    return baseModule().catch(handlePreloadError) as Promise<T>;
+  });
+}
+
 describe("lazy-chunk-recovery", () => {
+  afterEach(() => {
+    resetStaleChunkReloadStateForTests();
+  });
+
   it("recognizes stale chunk and preload errors across browsers while excluding unrelated errors", () => {
     expect(
       isStaleChunkError(
@@ -77,14 +111,19 @@ describe("lazy-chunk-recovery", () => {
     expect(isStaleChunkError(null)).toBe(false);
   });
 
-  it("reloads once per URL within the guard window and clears on demand", () => {
+  it("reloads once per URL within the guard window and refreshes the guard on manual retry", () => {
     const storage = createMemoryStorage();
     const reload = vi.fn();
 
     expect(attemptStaleChunkReload({ url: "/chat?tab=1#top", now: 1_000, storage, reload })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
 
-    // Second attempt on the same URL within 30s must be suppressed to prevent a reload loop.
+    // Concurrent attempt in the same document reuses in-flight reload without firing reload() twice.
+    expect(attemptStaleChunkReload({ url: "/chat?tab=1#top", now: 1_050, storage, reload })).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Simulate new document after reload within the 30s guard window: suppressed to prevent loop.
+    resetStaleChunkReloadStateForTests();
     expect(attemptStaleChunkReload({ url: "/chat?tab=1#top", now: 10_000, storage, reload })).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
 
@@ -92,7 +131,8 @@ describe("lazy-chunk-recovery", () => {
     expect(attemptStaleChunkReload({ url: "/tasks", now: 10_500, storage, reload })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
 
-    // After the guard window expires, reload is allowed again.
+    // After the guard window expires in a new document, reload is allowed again.
+    resetStaleChunkReloadStateForTests();
     expect(
       attemptStaleChunkReload({
         url: "/tasks",
@@ -103,18 +143,13 @@ describe("lazy-chunk-recovery", () => {
     ).toBe(true);
     expect(reload).toHaveBeenCalledTimes(3);
 
-    // Clearing the mark allows immediate recovery on a subsequent deployment.
-    clearStaleChunkReloadMark({ url: "/tasks", storage });
-    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeNull();
-    expect(
-      attemptStaleChunkReload({
-        url: "/tasks",
-        now: 10_500 + CHUNK_RELOAD_WINDOW_MS + 2,
-        storage,
-        reload
-      })
-    ).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(4);
+    // Manual reload refreshes the guard timestamp so persistent failure after reload does not double-reload.
+    resetStaleChunkReloadStateForTests();
+    const manualAt = 10_500 + CHUNK_RELOAD_WINDOW_MS + 5_000;
+    recordStaleChunkReloadMark({ url: "/tasks", now: manualAt, storage });
+    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe(JSON.stringify({ url: "/tasks", at: manualAt }));
+    expect(attemptStaleChunkReload({ url: "/tasks", now: manualAt + 1_000, storage, reload })).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(3);
   });
 
   it("fails closed without reloading when sessionStorage is unavailable or throws", () => {
@@ -131,11 +166,12 @@ describe("lazy-chunk-recovery", () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("handles vite:preloadError once, prevents default on reload, and stops cleanly on cleanup", () => {
+  it("integrates with Vite 7 __vitePreload (JS 404 and CSS 404) without TypeError flashes or duplicate reloads", async () => {
     const target = new EventTarget();
     const storage = createMemoryStorage();
     const reload = vi.fn();
     let now = 5_000;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const cleanup = installVitePreloadErrorRecovery({
       target,
@@ -145,54 +181,21 @@ describe("lazy-chunk-recovery", () => {
       reload
     });
 
-    const first = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
-      payload: new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js")
-    });
-    target.dispatchEvent(first);
-    expect(first.defaultPrevented).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    // Second event within guard window must not reload or suppress bubbling to error fallback.
-    now += 2_000;
-    const second = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
-      payload: new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js")
-    });
-    target.dispatchEvent(second);
-    expect(second.defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    // Unrelated payload is ignored.
-    now += CHUNK_RELOAD_WINDOW_MS + 1;
-    const unrelated = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
-      payload: new Error("Some other error")
-    });
-    target.dispatchEvent(unrelated);
-    expect(unrelated.defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    cleanup();
-    const afterCleanup = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
-      payload: new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js")
-    });
-    target.dispatchEvent(afterCleanup);
-    expect(afterCleanup.defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
-
-  it("lazyWithChunkRecovery reloads once on stale chunk failure and surfaces fallback on second failure", async () => {
-    const storage = createMemoryStorage();
-    const reload = vi.fn();
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-
-    const FirstLazy = lazyWithChunkRecovery(
-      () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/stale.js")),
-      { url: "/chat", now: () => 1_000, storage, reload }
+    // Path A: JS chunk 404 chained with `.then((m) => ({ default: m.ChatWorkspacePage }))`
+    const LazyJsFail = lazyWithChunkRecovery(
+      () =>
+        simulateVite7Preload<{ ChatWorkspacePage: () => ReactNode }>(
+          target,
+          [],
+          () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js"))
+        ).then((m) => ({ default: m.ChatWorkspacePage })),
+      { url: "/chat/conv-1", now: () => now, storage, reload }
     );
 
-    const view1 = render(
+    const viewA = render(
       <TestErrorBoundary>
         <Suspense fallback={<div>loading</div>}>
-          <FirstLazy />
+          <LazyJsFail />
         </Suspense>
       </TestErrorBoundary>
     );
@@ -200,47 +203,126 @@ describe("lazy-chunk-recovery", () => {
     await vi.waitFor(() => {
       expect(reload).toHaveBeenCalledTimes(1);
     });
+    // Must stay pending (no TypeError: Cannot read properties of undefined, no error fallback flash).
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    view1.unmount();
+    viewA.unmount();
 
-    // Second failure within the guard window must surface the error to the boundary instead of looping.
-    const SecondLazy = lazyWithChunkRecovery(
-      () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/stale.js")),
-      { url: "/chat", now: () => 5_000, storage, reload }
+    // Path B: New document after TTL expires, CSS preload fails first -> must abort JS fetch and stay pending.
+    resetStaleChunkReloadStateForTests();
+    now += CHUNK_RELOAD_WINDOW_MS + 100;
+    const jsFetchSpy = vi.fn(() =>
+      Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js"))
+    );
+    const LazyCssFail = lazyWithChunkRecovery(
+      () =>
+        simulateVite7Preload<{ ChatWorkspacePage: () => ReactNode }>(
+          target,
+          [Promise.reject(new Error("Unable to preload CSS for assets/chat-old.css"))],
+          jsFetchSpy
+        ).then((m) => ({ default: m.ChatWorkspacePage })),
+      { url: "/chat/conv-1", now: () => now, storage, reload }
+    );
+
+    const viewB = render(
+      <TestErrorBoundary>
+        <Suspense fallback={<div>loading</div>}>
+          <LazyCssFail />
+        </Suspense>
+      </TestErrorBoundary>
+    );
+
+    await vi.waitFor(() => {
+      expect(reload).toHaveBeenCalledTimes(2);
+    });
+    expect(jsFetchSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    viewB.unmount();
+
+    // Simulate post-reload document still failing within 30s -> surfaces original chunk error to fallback.
+    resetStaleChunkReloadStateForTests();
+    now += 2_000;
+    const LazySecondFail = lazyWithChunkRecovery(
+      () =>
+        simulateVite7Preload<{ ChatWorkspacePage: () => ReactNode }>(
+          target,
+          [],
+          () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js"))
+        ).then((m) => ({ default: m.ChatWorkspacePage })),
+      { url: "/chat/conv-1", now: () => now, storage, reload }
     );
 
     render(
       <TestErrorBoundary>
         <Suspense fallback={<div>loading</div>}>
-          <SecondLazy />
+          <LazySecondFail />
         </Suspense>
       </TestErrorBoundary>
     );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch dynamically imported module");
+    expect(reload).toHaveBeenCalledTimes(2);
+
+    cleanup();
+    errSpy.mockRestore();
+  });
+
+  it("prevents reload loops when an outer lazy route succeeds and a nested lazy chunk keeps failing", async () => {
+    const storage = createMemoryStorage();
+    const reload = vi.fn();
+    let now = 1_000;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const renderNested = () => {
+      const InnerCard = lazyWithChunkRecovery(
+        () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/interactive-card-old.js")),
+        { url: "/chat/conv-1", now: () => now, storage, reload }
+      );
+      const OuterPage = lazyWithChunkRecovery(
+        async () => ({
+          default: function Outer() {
+            return (
+              <div>
+                <span>Chat ready</span>
+                <Suspense fallback={null}>
+                  <InnerCard />
+                </Suspense>
+              </div>
+            );
+          }
+        }),
+        { url: "/chat/conv-1", now: () => now, storage, reload }
+      );
+      return render(
+        <TestErrorBoundary>
+          <Suspense fallback={null}>
+            <OuterPage />
+          </Suspense>
+        </TestErrorBoundary>
+      );
+    };
+
+    // Document 1: outer succeeds, inner fails -> triggers 1 reload and writes guard.
+    const doc1 = renderNested();
+    await vi.waitFor(() => {
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+    doc1.unmount();
+
+    // Document 2 (after reload, 2s later): outer succeeds again, must NOT clear guard;
+    // inner fails again -> must stop reloading and render error boundary.
+    resetStaleChunkReloadStateForTests();
+    now += 2_000;
+    renderNested();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch dynamically imported module");
     expect(reload).toHaveBeenCalledTimes(1);
     errSpy.mockRestore();
   });
 
-  it("lazyWithChunkRecovery clears the reload guard after a successful load and never reloads on non-chunk errors", async () => {
+  it("never reloads on non-chunk errors", async () => {
     const storage = createMemoryStorage();
     const reload = vi.fn();
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
-
-    storage.setItem(CHUNK_RELOAD_STORAGE_KEY, JSON.stringify({ url: "/chat", at: 1_000 }));
-    const HealthyLazy = lazyWithChunkRecovery(
-      () => Promise.resolve({ default: () => <div>Loaded ok</div> }),
-      { url: "/chat", now: () => 2_000, storage, reload }
-    );
-
-    const view = render(
-      <Suspense fallback={null}>
-        <HealthyLazy />
-      </Suspense>
-    );
-    expect(await screen.findByText("Loaded ok")).toBeVisible();
-    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBeNull();
-    view.unmount();
 
     const BrokenNonChunk = lazyWithChunkRecovery(
       () => Promise.reject(new Error("Module runtime bug")),

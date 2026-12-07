@@ -1,7 +1,8 @@
 import { isRouteErrorResponse, Link, useLocation, useRouteError } from "react-router-dom";
 
+import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
-import { clearStaleChunkReloadMark, isStaleChunkError } from "./lazy-chunk-recovery";
+import { isStaleChunkError, recordStaleChunkReloadMark } from "./lazy-chunk-recovery";
 
 export interface AppRouteErrorProps {
   /** Optional reload handler override for deterministic testing. */
@@ -26,18 +27,35 @@ function extractUnexpectedDetail(error: unknown): string | null {
  * Args:
  *   props: Optional reload override for testing.
  * Returns:
- *   An accessible alert view with reload and navigation recovery actions.
+ *   An accessible alert view with reload and context-aware navigation recovery actions.
  */
 export function AppRouteError({ onReload }: AppRouteErrorProps = {}) {
   const error = useRouteError();
   const { pathname } = useLocation();
+  const isAuthenticated = useAuthStore((state) => Boolean(state.accessToken && state.user));
   const { t } = useTranslation();
   const chunkError = isStaleChunkError(error);
   const detail = chunkError ? null : extractUnexpectedDetail(error);
-  const showBackToChats = pathname !== "/chat";
+
+  const secondaryAction = isAuthenticated
+    ? pathname !== "/chat"
+      ? { to: "/chat", label: t("app.routeError.backToChats") }
+      : null
+    : pathname !== "/"
+      ? { to: "/", label: t("app.routeError.backToHome") }
+      : null;
+
+  const description = chunkError
+    ? t("app.routeError.chunkDescription")
+    : secondaryAction
+      ? isAuthenticated
+        ? t("app.routeError.descriptionWithChats")
+        : t("app.routeError.descriptionWithHome")
+      : t("app.routeError.descriptionReloadOnly");
 
   const handleReload = () => {
-    clearStaleChunkReloadMark();
+    // Keep/refresh the guard timestamp so a manual retry during a persistent outage reloads once.
+    recordStaleChunkReloadMark();
     if (onReload) {
       onReload();
       return;
@@ -53,20 +71,23 @@ export function AppRouteError({ onReload }: AppRouteErrorProps = {}) {
       <h1 className="text-lg font-semibold">
         {chunkError ? t("app.routeError.chunkTitle") : t("app.routeError.title")}
       </h1>
-      <p className="text-sm text-im-text-muted">
-        {chunkError ? t("app.routeError.chunkDescription") : t("app.routeError.description")}
-      </p>
-      {detail && <p className="text-xs text-im-text-muted break-words">{detail}</p>}
+      <p className="text-sm text-im-text-muted">{description}</p>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
         <button type="button" className="im-btn im-btn-primary" onClick={handleReload}>
           {t("app.routeError.reload")}
         </button>
-        {showBackToChats && (
-          <Link to="/chat" className="im-btn im-btn-muted">
-            {t("app.routeError.backToChats")}
+        {secondaryAction && (
+          <Link to={secondaryAction.to} className="im-btn im-btn-muted">
+            {secondaryAction.label}
           </Link>
         )}
       </div>
+      {detail && (
+        <details className="mt-2 text-left text-xs text-im-text-muted">
+          <summary className="cursor-pointer text-center">{t("app.routeError.details")}</summary>
+          <p className="mt-1 break-words rounded border border-im-border/60 px-3 py-2">{detail}</p>
+        </details>
+      )}
     </section>
   );
 }

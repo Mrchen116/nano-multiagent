@@ -11,6 +11,8 @@ const STALE_CHUNK_MESSAGE_PATTERNS = [
   /loading chunk [\w-]+ failed/i
 ];
 
+let reloadInFlight = false;
+
 export interface ChunkReloadOptions {
   /** Override current location key (pathname + search + hash). */
   url?: string;
@@ -53,6 +55,23 @@ function defaultReload(): void {
   if (typeof window !== "undefined" && window.location) {
     window.location.reload();
   }
+}
+
+/**
+ * Report whether the current document has already initiated a stale-chunk reload.
+ *
+ * Returns:
+ *   True once a reload has been triggered in this document lifetime.
+ */
+export function isStaleChunkReloadInFlight(): boolean {
+  return reloadInFlight;
+}
+
+/**
+ * Reset in-memory document reload state between isolated test cases.
+ */
+export function resetStaleChunkReloadStateForTests(): void {
+  reloadInFlight = false;
 }
 
 /**
@@ -120,15 +139,39 @@ export function isStaleChunkError(error: unknown): boolean {
 }
 
 /**
+ * Record the current URL's reload guard timestamp so a manual reload will not trigger a second
+ * automatic reload immediately if the underlying network or chunk failure persists.
+ *
+ * Args:
+ *   options: Optional overrides for URL, timestamp, and storage.
+ */
+export function recordStaleChunkReloadMark(
+  options: Pick<ChunkReloadOptions, "url" | "now" | "storage"> = {}
+): void {
+  const url = options.url ?? getDefaultUrl();
+  const now = options.now ?? Date.now();
+  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(CHUNK_RELOAD_STORAGE_KEY, JSON.stringify({ url, at: now }));
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+/**
  * Attempt a single loop-guarded full-page reload to fetch the latest app entry and chunks.
  *
  * Args:
  *   options: Optional overrides for URL, clock, storage, and reload callback.
  * Returns:
- *   True if a reload was triggered; false if suppressed to prevent a reload loop or if
- *   sessionStorage is unavailable.
+ *   True if a reload was initiated (or is already in flight for this document); false if
+ *   suppressed to prevent a reload loop or if sessionStorage is unavailable.
  */
 export function attemptStaleChunkReload(options: ChunkReloadOptions = {}): boolean {
+  // Concurrent failures in the same document must share the already-started navigation.
+  if (reloadInFlight) return true;
+
   const url = options.url ?? getDefaultUrl();
   const now = options.now ?? Date.now();
   const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
@@ -155,36 +198,20 @@ export function attemptStaleChunkReload(options: ChunkReloadOptions = {}): boole
     return false;
   }
 
+  reloadInFlight = true;
   reload();
   return true;
 }
 
 /**
- * Clear any recorded single-shot stale-chunk reload guard so future deployments can recover.
- *
- * Args:
- *   options: Optional overrides for URL and storage.
- */
-export function clearStaleChunkReloadMark(
-  options: Pick<ChunkReloadOptions, "url" | "storage"> = {}
-): void {
-  const storage = options.storage !== undefined ? options.storage : getDefaultStorage();
-  if (!storage) return;
-  try {
-    if (options.url) {
-      const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { url?: unknown };
-      if (parsed.url !== options.url) return;
-    }
-    storage.removeItem(CHUNK_RELOAD_STORAGE_KEY);
-  } catch {
-    // Ignore storage cleanup failures in restricted browsing modes.
-  }
-}
-
-/**
  * Register a global listener for Vite's `vite:preloadError` event that reloads once on stale chunks.
+ *
+ * Intentionally does NOT call `event.preventDefault()`: in Vite 7's `__vitePreload`, preventing
+ * default causes a failed CSS preload to keep firing the JS import and causes a failed JS import
+ * to resolve to `undefined` (triggering `Cannot read properties of undefined` in chained `.then()`
+ * export selectors). Letting Vite rethrow allows `lazyWithChunkRecovery` to observe
+ * `isStaleChunkReloadInFlight()` and hold Suspense pending cleanly until the browser finishes
+ * reloading.
  *
  * Args:
  *   options: Optional target, URL, clock, storage, and reload overrides.
@@ -202,15 +229,12 @@ export function installVitePreloadErrorRecovery(
     if (payload !== undefined && !isStaleChunkError(payload)) {
       return;
     }
-    const reloaded = attemptStaleChunkReload({
+    attemptStaleChunkReload({
       url: options.getUrl?.(),
       now: options.now?.(),
       storage: options.storage,
       reload: options.reload
     });
-    if (reloaded) {
-      event.preventDefault();
-    }
   };
 
   target.addEventListener("vite:preloadError", handler);
@@ -219,6 +243,11 @@ export function installVitePreloadErrorRecovery(
 
 /**
  * Wrap `React.lazy` with loop-guarded automatic reload when a stale deployment chunk fails to load.
+ *
+ * Never clears the per-URL sessionStorage reload guard when a single chunk succeeds, because nested
+ * lazy components (for example `InteractiveCard` inside `ChatWorkspacePage`) share the same page
+ * URL and clearing on the outer chunk would cause an infinite reload loop if the inner chunk fails.
+ * Future deployments recover cleanly once the 30-second guard window expires.
  *
  * Args:
  *   loader: Dynamic import factory preserving static bundler code-splitting.
@@ -232,10 +261,13 @@ export function lazyWithChunkRecovery<T extends ComponentType<any>>(
 ): LazyExoticComponent<T> {
   return lazy(async () => {
     try {
-      const mod = await loader();
-      clearStaleChunkReloadMark({ url: options.url, storage: options.storage });
-      return mod;
+      return await loader();
     } catch (error) {
+      // If `vite:preloadError` or a sibling lazy chunk already started reloading this document,
+      // keep Suspense pending so no error fallback flashes before navigation completes.
+      if (isStaleChunkReloadInFlight()) {
+        return new Promise<never>(() => undefined);
+      }
       if (isStaleChunkError(error)) {
         const reloaded = attemptStaleChunkReload({
           url: options.url,
@@ -244,7 +276,6 @@ export function lazyWithChunkRecovery<T extends ComponentType<any>>(
           reload: options.reload
         });
         if (reloaded) {
-          // Keep Suspense pending while the browser navigates to the fresh document.
           return new Promise<never>(() => undefined);
         }
       }

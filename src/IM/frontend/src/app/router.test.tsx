@@ -4,6 +4,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 
 const listConversations = vi.fn();
 let chatRenderError: Error | undefined;
+let tasksRenderError: Error | undefined;
 
 vi.mock("../features/chat/chat-workspace-page", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../features/chat/chat-workspace-page")>();
@@ -12,6 +13,17 @@ vi.mock("../features/chat/chat-workspace-page", async (importOriginal) => {
     ChatWorkspacePage: function ChatWorkspacePage() {
       if (chatRenderError) throw chatRenderError;
       return <actual.ChatWorkspacePage />;
+    }
+  };
+});
+
+vi.mock("../features/tasks/task-graphs-page", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../features/tasks/task-graphs-page")>();
+  return {
+    ...actual,
+    TaskGraphsPage: function TaskGraphsPage() {
+      if (tasksRenderError) throw tasksRenderError;
+      return <actual.TaskGraphsPage />;
     }
   };
 });
@@ -120,6 +132,8 @@ describe("app routes", () => {
 
   afterEach(() => {
     chatRenderError = undefined;
+    tasksRenderError = undefined;
+    sessionStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -154,7 +168,8 @@ describe("app routes", () => {
 
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
-    expect(within(alert).getByText("Unexpected chat failure", { exact: true })).toBeVisible();
+    expect(within(alert).getByText("Technical details")).toBeVisible();
+    expect(within(alert).getByText("Unexpected chat failure", { exact: true })).toBeInTheDocument();
     expect(within(alert).getByRole("button", { name: "Reload page" })).toBeVisible();
     expect(within(alert).getByRole("link", { name: "Back to chats" })).toBeVisible();
     expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
@@ -172,6 +187,7 @@ describe("app routes", () => {
     const enAlert = await screen.findByRole("alert");
     expect(within(enAlert).getByRole("heading", { name: "Failed to load page update" })).toBeVisible();
     expect(within(enAlert).getByRole("button", { name: "Reload page" })).toBeVisible();
+    expect(within(enAlert).queryByRole("link", { name: "Back to chats" })).not.toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
     expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
     enView.unmount();
@@ -184,17 +200,69 @@ describe("app routes", () => {
     expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
   });
 
-  it("catches unmatched route errors at the root boundary without showing React Router's developer page", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("keeps the app shell visible when an inner route such as /tasks fails and lets mobile /chat/:id return to chats", async () => {
+    tasksRenderError = new Error("Tasks render crash");
     vi.spyOn(console, "error").mockImplementation(() => {});
 
-    renderRouter({ routes: appRoutes, initialEntries: ["/unknown-route-404"] });
+    const tasksView = renderRouter({ routes: appRoutes, initialEntries: ["/tasks"] });
+    const tasksAlert = await screen.findByRole("alert");
+    expect(within(tasksAlert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    expect(within(tasksAlert).getByRole("link", { name: "Back to chats" })).toHaveAttribute("href", "/chat");
+    expect(screen.getByRole("navigation", { name: "primary" })).toBeVisible();
+    tasksView.unmount();
 
-    const alert = await screen.findByRole("alert");
-    expect(within(alert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
-    expect(within(alert).getByRole("button", { name: "Reload page" })).toBeVisible();
-    expect(within(alert).getByRole("link", { name: "Back to chats" })).toBeVisible();
+    setViewportWidth(390);
+    chatRenderError = new Error("Mobile chat error");
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat/conv-1"] });
+    const mobileAlert = await screen.findByRole("alert");
+    const backLink = within(mobileAlert).getByRole("link", { name: "Back to chats" });
+    expect(backLink).toHaveAttribute("href", "/chat");
     expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
+  });
+
+  it("uses reload-only copy at /chat without a back link and offers Back to home when signed out", async () => {
+    chatRenderError = new Error("Chat root error");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const chatView = renderRouter({ routes: appRoutes, initialEntries: ["/chat"] });
+    const chatAlert = await screen.findByRole("alert");
+    expect(chatAlert).toHaveTextContent("Reload the page to try again.");
+    expect(chatAlert).not.toHaveTextContent("return to chats");
+    expect(within(chatAlert).queryByRole("link")).not.toBeInTheDocument();
+    chatView.unmount();
+
+    chatRenderError = undefined;
+    renderRouter({
+      routes: appRoutes,
+      initialEntries: ["/unknown-route-404"],
+      auth: null
+    });
+    const guestAlert = await screen.findByRole("alert");
+    expect(within(guestAlert).getByRole("heading", { name: "Something went wrong" })).toBeVisible();
+    expect(guestAlert).toHaveTextContent("return to the home page");
+    expect(within(guestAlert).getByRole("link", { name: "Back to home" })).toHaveAttribute("href", "/");
+    expect(within(guestAlert).queryByRole("link", { name: "Back to chats" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hey developer/i)).not.toBeInTheDocument();
+  });
+
+  it("refreshes the stale-chunk reload guard timestamp instead of clearing it when Reload page is clicked", async () => {
+    chatRenderError = new TypeError("Failed to fetch dynamically imported module: /assets/chat-old.js");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...window.location, reload: reloadSpy }
+    });
+
+    renderRouter({ routes: appRoutes, initialEntries: ["/chat"] });
+    const reloadBtn = await screen.findByRole("button", { name: "Reload page" });
+    await userEvent.click(reloadBtn);
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    const guardRaw = sessionStorage.getItem("crewden.chunk-reload.v1");
+    expect(guardRaw).not.toBeNull();
+    expect(JSON.parse(guardRaw!)).toMatchObject({ at: expect.any(Number) });
   });
 
   it("returns from the browser version hint on a mobile chat deep link", async () => {

@@ -2,11 +2,15 @@
   "app": {
     "routeError": {
       "title": "Something went wrong",
-      "description": "This page could not be displayed. Reload the page or return to chats to try again.",
+      "descriptionReloadOnly": "This page could not be displayed. Reload the page to try again.",
+      "descriptionWithChats": "This page could not be displayed. Reload the page or return to chats to try again.",
+      "descriptionWithHome": "This page could not be displayed. Reload the page or return to the home page to try again.",
       "chunkTitle": "Failed to load page update",
       "chunkDescription": "The app may have been updated or your connection was interrupted. Reload the page to try again.",
       "reload": "Reload page",
-      "backToChats": "Back to chats"
+      "backToChats": "Back to chats",
+      "backToHome": "Back to home",
+      "details": "Technical details"
     }
   },
   "httpErrors": {
