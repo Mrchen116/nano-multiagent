@@ -12,7 +12,7 @@ Use `computer_use(surface, action, input)` proactively whenever a task benefits 
 - **Browser (`surface: "browser"`)**: Use for JS-rendered or interactive pages, web forms/search when `web_fetch` is insufficient, or tasks needing the owner's signed-in web sessions.
   - **`mode: "daily"`** (default on `open`): Reuses the node's paired Chrome profile in dedicated background tabs without stealing foreground focus. If `status` reports `not_paired` or `reconnect`, ask the owner to connect Daily Chrome in **Settings -> Computers** (`/settings/nodes?pair_browser=1`), or use `mode: "isolated"` when personal sign-in is unnecessary.
   - **`mode: "isolated"`**: Launches a clean, stateless temporary browser. If the user explicitly asked for an isolated profile, keep it isolated and never fall back to `daily`.
-  - Operate only tabs owned by the current task, using fresh `ref` values from the latest `snapshot`. When the owner asks to see a screenshot in chat, pass the local PNG file path returned by `screenshot` to `send_message(local_images)`.
+  - Operate only tabs owned by the current task, using fresh `ref` values from the latest `snapshot`. When the owner asks to see a screenshot in chat, pass the local image file path returned by `screenshot` to `send_message(local_images)`.
   - Browser `copy` / `paste` use the task's private virtual clipboard, not the system clipboard.
 - **Desktop (`surface: "desktop"`)**: Use on macOS nodes when the target information or action lives in a local native app (such as Notes, Calendar, Reminders, TextEdit, or Finder) with no dedicated tool.
   1. Call `status` to verify `CuaDriver.app` and macOS Accessibility / Screen Recording permissions; ask the node owner to complete any missing local setup.
@@ -38,7 +38,7 @@ Call `describe` on either surface if you need live host instructions, or use the
 | `select_tab` | `{tab}` | Switch active task tab by `tab` ID from `tabs` |
 | `close_tab` | `{}` | Close the current task tab |
 | `snapshot` | `{}` | Read accessibility tree with fresh element `ref` handles |
-| `screenshot` | `{}` | Capture current page image and workspace-private PNG path |
+| `screenshot` | `{}` | Capture current page image and workspace-private image path |
 | `console` | `{}` | Read recent browser console entries |
 | `network` | `{}` | Read recent network request summaries |
 | `click` | `{ref}` | Click an element from the latest `snapshot` |

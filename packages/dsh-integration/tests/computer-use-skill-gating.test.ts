@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { changeCapability, featureDependencies } from '@nano/product-contracts/capabilities';
 import { syncBuiltinSkills } from '@nano/personal-assistant';
-import { allowsComputerUseSkill } from '../src/capabilities.js';
+import { allowsComputerUseSkill, ToolSelection } from '../src/capabilities.js';
+import { ConfigurationScopes } from '../src/agent-config.js';
 import { buildCliSkillContext } from '../src/local-workers/cli-skills.js';
 import { CapabilityState } from '../src/capability-state.js';
 import type { AgentConfiguration } from '../src/index.js';
@@ -81,6 +83,36 @@ describe('computer_use skill gating and physical partition isolation', () => {
       const claudeToolOnly = await buildCliSkillContext(toolOnlyConfig, 'claude');
       expect(claudeToolOnly.addDirs).not.toContain(join(builtinRoot, 'computer'));
       expect(claudeToolOnly.instructionsSuffix).not.toContain('nano-computer-use');
+
+      // 4. Turning computer_use OFF via changeCapability (e.g., disabling it on a default-on PA) puts
+      // 'nano-computer-use' into explicit_denylist, yet external CLIs must stay 0-noise (no Disabled Skills line).
+      const paOff = changeCapability(
+        {
+          work_mode: 'global',
+          personal_agent: { bindingId: 'b1' },
+          features: { computer_use: true, intelligent_ui: false, plugin_management: false, task_graph: false, proactive_planning: false, dreaming: false, cron_scheduling: false, heartbeat: false },
+          tool_allowlist: ['read', 'skill', 'computer_use'],
+          skills: [],
+          skills_selection_mode: 'explicit_denylist',
+        },
+        { kind: 'feature', name: 'computer_use', enabled: false },
+        { features: featureDependencies, tools: ['read', 'skill', 'computer_use'], skills: ['nano-computer-use'] },
+      );
+      expect(paOff.blocks).toEqual([]);
+      expect(paOff.draft.skills).toContain('nano-computer-use');
+      const paTurnedOffConfig = baseConfig(builtinRoot, workspace, {
+        personal: { bindingId: 'b1', ownerId: 'o1', conversationId: 'c1', epoch: 1 },
+        features: paOff.draft.features,
+        toolAllowlist: paOff.draft.tool_allowlist,
+        skillSelection: { mode: 'explicit_denylist', names: paOff.draft.skills ?? [] },
+      });
+      expect(allowsComputerUseSkill(paTurnedOffConfig)).toBe(false);
+      for (const runtime of ['codex', 'claude', 'antigravity'] as const) {
+        const ctx = await buildCliSkillContext(paTurnedOffConfig, runtime);
+        expect(ctx.instructionsSuffix).not.toContain('nano-computer-use');
+        expect(ctx.instructionsSuffix).not.toContain('Disabled Skills');
+        expect(ctx.addDirs).not.toContain(join(builtinRoot, 'computer'));
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -146,5 +178,58 @@ describe('computer_use skill gating and physical partition isolation', () => {
     );
     expect(prep.ready).toBe(true);
     expect(busyTargets).toEqual([{ kind: 'skill', name: 'nano-computer-use' }]);
+  });
+
+  it('hot-tightens only false features in restrictSelection without leaking new enables or revoking standalone computer_use tool', async () => {
+    const revokeAgent = vi.fn();
+    const liveConfig = baseConfig('/tmp/b', '/tmp/w', {
+      features: { computer_use: true, heartbeat: false },
+      toolAllowlist: ['read', 'skill', 'computer_use'],
+      skillSelection: { mode: 'explicit_denylist', names: [] },
+    });
+    const tools = new ToolSelection({ on: () => () => {} } as any);
+    const fakeScope = {
+      host: { nanoComputer: { revokeAgent } },
+      configurations: new Map([[liveConfig.agentId, liveConfig]]),
+      agents: new Map(),
+      tools,
+      allConfigurations() {
+        return [liveConfig];
+      },
+    };
+
+    // Case 1: Close computer_use AND enable heartbeat in the same save.
+    // restrictSelection must apply computer_use: false immediately, NOT leak heartbeat: true before idle, and revoke computer seats.
+    await ConfigurationScopes.prototype.restrictSelection.call(
+      fakeScope,
+      baseConfig('/tmp/b', '/tmp/w', {
+        features: { computer_use: false, heartbeat: true },
+        toolAllowlist: ['read', 'skill'],
+        skillSelection: { mode: 'explicit_denylist', names: ['nano-computer-use'] },
+      }),
+    );
+    expect(liveConfig.features?.computer_use).toBe(false);
+    expect(liveConfig.features?.heartbeat).toBe(false);
+    expect(allowsComputerUseSkill(liveConfig)).toBe(false);
+    expect(liveConfig.toolAllowlist).not.toContain('computer_use');
+    expect(revokeAgent).toHaveBeenCalledTimes(1);
+    expect(revokeAgent).toHaveBeenCalledWith('agent-cu');
+
+    // Case 2: Standalone computer_use tool stays allowed while computer_use Feature is false.
+    // An unrelated save must NOT falsely revoke active computer_use seats.
+    revokeAgent.mockClear();
+    liveConfig.features = { computer_use: false, heartbeat: false };
+    liveConfig.toolAllowlist = ['read', 'skill', 'computer_use'];
+    await ConfigurationScopes.prototype.restrictSelection.call(
+      fakeScope,
+      baseConfig('/tmp/b', '/tmp/w', {
+        features: { computer_use: false, heartbeat: true },
+        toolAllowlist: ['read', 'skill', 'computer_use'],
+        skillSelection: { mode: 'explicit_denylist', names: ['nano-computer-use'] },
+      }),
+    );
+    expect(revokeAgent).not.toHaveBeenCalled();
+    expect(liveConfig.toolAllowlist).toContain('computer_use');
+    expect(allowsComputerUseSkill(liveConfig)).toBe(false);
   });
 });

@@ -201,7 +201,15 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     const removed = [
       ...Object.keys(previousFeatures).filter(k => previousFeatures[k] && !next.features?.[k]).map(name => ({ kind: "feature" as const, name })),
       ...previousTools.filter(k => !nextEffectiveTools.includes(k) && !prevCatalog.fixed_tools.includes(k)).map(name => ({ kind: "tool" as const, name })),
-      ...(caps?.skills ?? []).filter(({name}) => skillSelected(previous, name) && !skillSelected(next, name)).map(({name}) => ({ kind: "skill" as const, name })),
+      ...(caps?.skills ?? []).filter(({name}) => {
+        const wasActive = name === "nano-computer-use"
+          ? isComputerUseSkillActive(previous, prevCatalog.features ?? [], prevCatalog)
+          : skillSelected(previous, name);
+        const nowActive = name === "nano-computer-use"
+          ? isComputerUseSkillActive(next, prevCatalog.features ?? [], prevCatalog)
+          : skillSelected(next, name);
+        return wasActive && !nowActive;
+      }).map(({name}) => ({ kind: "skill" as const, name })),
     ];
     if (agentId && removed.length) {
       pending.current = true;

@@ -134,11 +134,17 @@ export async function buildCliSkillContext(
   // Build Disabled Skills directive first so it is never truncated by catalog overflow.
   let disabledSection = '';
   if (config?.skillSelection?.mode === 'explicit_denylist' && config.skillSelection.names.length > 0) {
-    const denied = [...new Set(config.skillSelection.names)].sort().join(', ');
-    disabledSection = `Disabled Skills (do NOT load or follow these even if discovered locally): ${denied}`;
-    const maxDisabledBytes = MAX_SKILL_CATALOG_BYTES - 8;
-    if (Buffer.byteLength(disabledSection, 'utf8') > maxDisabledBytes) {
-      disabledSection = `${truncateUtf8Bytes(disabledSection, maxDisabledBytes - 4)}…`;
+    // Exclude Feature-gated `nano-computer-use` when computer_use is off: its managed `computer/` root
+    // is physically excluded from `roots` and Claude `--add-dir`, so mentioning it adds prompt noise.
+    const deniedNames = [...new Set(config.skillSelection.names)]
+      .filter(name => computerSkillAllowed || name !== 'nano-computer-use')
+      .sort();
+    if (deniedNames.length > 0) {
+      disabledSection = `Disabled Skills (do NOT load or follow these even if discovered locally): ${deniedNames.join(', ')}`;
+      const maxDisabledBytes = MAX_SKILL_CATALOG_BYTES - 8;
+      if (Buffer.byteLength(disabledSection, 'utf8') > maxDisabledBytes) {
+        disabledSection = `${truncateUtf8Bytes(disabledSection, maxDisabledBytes - 4)}…`;
+      }
     }
   }
 
