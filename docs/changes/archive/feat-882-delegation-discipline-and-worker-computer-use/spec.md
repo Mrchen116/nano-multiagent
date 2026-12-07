@@ -35,7 +35,7 @@
 
 1. **主 Agent 越权拆双 Worker、在主会话加载执行/审查流程 Skill 并微管理**：
    - 在生产 `macbook-air` 上，Global Agent「禅」推进 `feat-873` 时，在主会话加载了用户安装的多步开发与审查 Skill，反复直接读设计稿与源码并在派工指令中禁止作者 Worker 自主推进独立设计审查；随后主 Agent 自己另起第二个平行的一级 Worker 执行独立审查，并在两个一级 Worker 之间充当二传手来回转述、夹带个人怀疑线索。结果仅文档设计阶段就跑了 9 轮、消耗超过 52M tokens，且主会话上下文被撑爆被迫换窗。
-   - 核查当前 [global-mode.ts](../../../packages/dsh-integration/src/global-mode.ts) 引导可见：① 现有文案包含“同一话题下另行要求的交付物可另起执行者”及“对照目标与约束审阅产物并带证据打回”，却未明确一级 Worker 自身可组织内部子执行者完成独立审查闭环；② 未禁止主 Agent 在派工后继续于主会话加载该事项的执行/审查流程 Skill 或拆成作者/审阅双 Worker；③ 外部 CLI Worker 在 [manager.ts](../../../packages/dsh-integration/src/local-workers/manager.ts) 中收到的指令比内置 DSH Worker 的完整事项负责者指令更弱，未明确声明其对委派事项负有端到端闭环（含按需组织自身内部帮手/独立复核）的职责。
+   - 核查当前 [global-mode.ts](../../../../packages/dsh-integration/src/global-mode.ts) 引导可见：① 现有文案包含“同一话题下另行要求的交付物可另起执行者”及“对照目标与约束审阅产物并带证据打回”，却未明确一级 Worker 自身可组织内部子执行者完成独立审查闭环；② 未禁止主 Agent 在派工后继续于主会话加载该事项的执行/审查流程 Skill 或拆成作者/审阅双 Worker；③ 外部 CLI Worker 在 [manager.ts](../../../../packages/dsh-integration/src/local-workers/manager.ts) 中收到的指令比内置 DSH Worker 的完整事项负责者指令更弱，未明确声明其对委派事项负有端到端闭环（含按需组织自身内部帮手/独立复核）的职责。
 2. **主 Agent 专属能力清单未完整同步，导致“空手派工”**：
    - 生产 `mac-mini` 上，用户询问 PA 长期 Agent 创建授权失败的原因，PA 直接派出后台 Worker 只读排查；但 IM 消息历史、长期正式记忆、角色约定及长期 Agent 创建等管理能力均对 Worker 硬隔离，Worker 无法读取真实聊天证据，只能在磁盘盲目扫描。
    - `feat-880` 已对全运行时 Worker 统一硬隔离主 Agent 专属三类工具（IM 聊天与公开消息、正式记忆与角色、长期 Agent/事件源/插件管理/工作流/任务图/定时任务），但主 Agent 侧的协作引导目前仅提及“Worker 不能读聊天和记忆”，既未完整交代 Worker 不可用的主 Agent 专属能力范围，也未建立“先在主会话取证、再携带充分材料派工”的纪律。
@@ -45,8 +45,8 @@
 
 ### 2. 与现行 Spec 的差异声明
 
-- 现行 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md)（`可选的宿主浏览器与桌面控制`、`Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`）约定：启用电脑操作时仅向显式携带原话引用绑定的 Worker 激活入口，且后续续跑未重新传入引用时立即回收。本 unit 将其简化为“配置开启即所有运行时 Worker 默认可用，安全授权与并发保护由宿主按派工轮次上下文自动执行，不再要求主 Agent 显式传参解锁”。
-- 现行 [global-agent.md](../../specs/gateway/global-agent.md) 与 [tool-approval.md](../../specs/gateway/tool-approval.md) 对主 Agent 与 Worker 协作的约定未涵盖“单 Worker 端到端闭环、主 Agent 不加载已派发事项的执行/审查流程 Skill、不拆作者与审阅双一级 Worker、先取证再派工”的明确边界，以及电脑操作取消显式引用传参后的自动宿主校验规则。
+- 现行 [agent-capabilities.md](../../../specs/gateway/agent-capabilities.md)（`可选的宿主浏览器与桌面控制`、`Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`）约定：启用电脑操作时仅向显式携带原话引用绑定的 Worker 激活入口，且后续续跑未重新传入引用时立即回收。本 unit 将其简化为“配置开启即所有运行时 Worker 默认可用，安全授权与并发保护由宿主按派工轮次上下文自动执行，不再要求主 Agent 显式传参解锁”。
+- 现行 [global-agent.md](../../../specs/gateway/global-agent.md) 与 [tool-approval.md](../../../specs/gateway/tool-approval.md) 对主 Agent 与 Worker 协作的约定未涵盖“单 Worker 端到端闭环、主 Agent 不加载已派发事项的执行/审查流程 Skill、不拆作者与审阅双一级 Worker、先取证再派工”的明确边界，以及电脑操作取消显式引用传参后的自动宿主校验规则。
 
 ## 澄清记录
 

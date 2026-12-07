@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-880
+> 对齐: feat-882
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -15,7 +15,8 @@
 
 #### Scenario: 按需选择
 - **WHEN** 用户关闭宿主操作工具（`computer_use`）
-- **THEN** 普通会话与新委派不获得该入口；启用时向主会话以及任意显式携带原话引用（`computer_request_ref`）绑定的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）激活公开简短工具入口，按需发现动作与输入（后续 `send` 续跑仅在重新传入原话引用时保留挂载，不传时立即回收席位并撤回工具），并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用。
+- **THEN** 普通会话与全部新旧委派 Worker 立即不获得该入口；启用时向主会话以及全部由主人直接授权触发的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）自动激活公开简短工具入口，无需主 Agent 在派工或续派时手工传递授权引用参数，后续多轮主人跟进与纯内部回报续派保持与当前 Agent 配置一致，按需发现动作与输入，并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用。
+- **AND** 若派工或续派由外部事件、无人值守定时/心跳或非主人消息触发，即使 Agent 已开启 `computer_use`，宿主仍自动 fail-closed 拦截且不放行电脑操作（不影响普通非电脑操作 Worker 的正常派发）；同一主 Agent 或同一运行时宿主分区内多个已授权席位并发发起同一表面（浏览器或桌面）操作时，宿主按有序互斥保护避免无序抢占或状态错乱，释放后后续操作可正常继续。
 
 #### Scenario: 两种浏览器身份
 - **WHEN** 任务在日常 Chrome 中浏览或明确选择隔离环境（`isolated`）
@@ -27,7 +28,7 @@
 
 #### Scenario: 复制和粘贴
 - **WHEN** 已认证的节点主人在当前交办中明确请求读取刚复制的内容
-- **THEN** 主会话或承接该交办的单一绑定 Worker（内置 DSH 或外部 CLI）可直接读取一次系统剪贴板，消费后并发调用、重试、协作者或网页正文均不能再次读取系统剪贴板；普通浏览器复制粘贴仅使用当前任务自己的内存剪贴板。
+- **THEN** 主会话或承接该交办的绑定 Worker（内置 DSH 或外部 CLI）可直接读取一次系统剪贴板，消费后并发调用、重试、协作者或网页正文均不能再次读取系统剪贴板；普通浏览器复制粘贴仅使用当前任务自己的内存剪贴板。
 
 ### Requirement: 携程问道 Skill 随安装版本仅向 PA 默认提供
 
@@ -1289,8 +1290,8 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离
 - **GIVEN** 当前 Agent 已启用某 Nano 插件工具，存在项目/全局 `.agents/skills/` 与 `~/.nanoassistant/builtin-skills/shared/`（PA 含 `personal/`）中的 Skill，且主 Agent 拥有 IM 聊天、正式记忆与高权管理等专属工具
 - **WHEN** 主 Agent 将任务分别派给 `dsh`、`codex`、`claude` 或 `antigravity` 一级 Worker
-- **THEN** 所有 runtime 的 Worker 均按同一派工参数契约支持 `computer_use`、均能调用当前 Agent 已启用的 Nano 插件工具（不含 `dsh-agent-context` 上下文工具）并走宿主审批、均能发现与读取项目/全局标准 Skill 与内置共享 Skill（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界）
-- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`events`/`propose_event_source`/`plugin_manager`/`workflow`）与 7 个 `root_only` 内置 Skill 对所有 Worker 统一不可见且不可通过派工参数开启
+- **THEN** 所有 runtime 的 Worker 在 Agent 开启 `computer_use` 且由主人授权触发时均由宿主自动激活 `computer_use`（无需主 Agent 在派工参数中手工开关）、均能调用当前 Agent 已启用的 Nano 插件工具（不含 `dsh-agent-context` 上下文工具）并走宿主审批、均能发现与读取项目/全局标准 Skill 与内置共享 Skill（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界），并均获得对等的通用端到端闭环职责引导（自行方案、执行、核验与按需组织自身内部帮手/独立复核，不写入针对单一沙箱报错的特化补丁）
+- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`）与 7 个 `root_only` 内置 Skill 对所有 Worker 统一不可见且不可通过派工参数开启
 
 ### Requirement: 主会话 fork 默认关闭，可按现有工具规则开启
 

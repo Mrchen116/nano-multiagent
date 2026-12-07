@@ -34,7 +34,7 @@
 
 ### 既有约束
 
-- **架构红线（[SPEC.md](../../../SPEC.md)）**：主执行运行时仅经 `@deepseek-ai/*` 公开 exports 接入，不 fork/patch DSH；PA/Channels/IM 不 import DSH；不新增内核 HTTP 服务。
+- **架构红线（[SPEC.md](../../../../SPEC.md)）**：主执行运行时仅经 `@deepseek-ai/*` 公开 exports 接入，不 fork/patch DSH；PA/Channels/IM 不 import DSH；不新增内核 HTTP 服务。
 - **运行分区拓扑事实（`apps/node/src/runtime-partitions.ts`）**：同一节点上的 PA 与普通独立 Agent 运行在各自独立的 DSH 子进程分区（`RuntimePartition`），各自持有进程内 `ComputerHost` 实例；本 unit 不改造 `apps/node` 跨进程 IPC，因此进程内表面互斥锁的作用域为**同一运行时宿主分区内（含同一主 Agent 派出的全部并发 Worker 与根席位）**。
 - **安全与消费者隔离底线（[spec.md](spec.md)、`docs/specs/gateway/agent-capabilities.md`）**：
   - `delegate_worker` 保持零能力开关参数，不新增任务级只读/可写档位，不向 Worker 开放主 Agent 专属工具；
