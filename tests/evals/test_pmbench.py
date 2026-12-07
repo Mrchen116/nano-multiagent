@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PMBENCH_DIR = REPO_ROOT / "evals" / "pmbench"
-sys.path.insert(0, str(PMBENCH_DIR))
 
-import dataset as pm_dataset  # noqa: E402
-import mcp_server as pm_mcp  # noqa: E402
-import run as pm_run  # noqa: E402
+
+def _load_pmbench_mod(module_name: str, filename: str) -> Any:
+    """Load an `evals/pmbench` module under an isolated name without polluting `sys.path`."""
+    spec = importlib.util.spec_from_file_location(module_name, PMBENCH_DIR / filename)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pm_dataset = _load_pmbench_mod("nano_pmbench_dataset", "dataset.py")
+pm_mcp = _load_pmbench_mod("nano_pmbench_mcp_server", "mcp_server.py")
+pm_run = _load_pmbench_mod("nano_pmbench_run", "run.py")
 
 
 def _build_mini_scenario() -> dict:

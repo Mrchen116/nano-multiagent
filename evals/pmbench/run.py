@@ -9,6 +9,7 @@ the locked PM-Bench v9 scenario, scores trajectories deterministically via upstr
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -21,20 +22,31 @@ from typing import Any
 
 THIS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = THIS_DIR.parents[1]
-if str(THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(THIS_DIR))
 
-from dataset import (  # noqa: E402
-    DEFAULT_CACHE_DIR,
-    DEFAULT_START_DATE,
-    PMBENCH_COMMIT,
-    build_plan,
-    ensure_pmbench_repo,
-    extract_irregular_task_probes,
-    load_full_scenario,
-    load_pmbench_module,
-    slice_scenario,
-)
+
+def _load_local_dataset() -> Any:
+    """Load sibling `dataset.py` under a private module name to avoid colliding with other eval suites."""
+    existing = sys.modules.get("nano_pmbench_dataset")
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location("nano_pmbench_dataset", THIS_DIR / "dataset.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["nano_pmbench_dataset"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_ds = _load_local_dataset()
+DEFAULT_CACHE_DIR = _ds.DEFAULT_CACHE_DIR
+DEFAULT_START_DATE = _ds.DEFAULT_START_DATE
+PMBENCH_COMMIT = _ds.PMBENCH_COMMIT
+build_plan = _ds.build_plan
+ensure_pmbench_repo = _ds.ensure_pmbench_repo
+extract_irregular_task_probes = _ds.extract_irregular_task_probes
+load_full_scenario = _ds.load_full_scenario
+load_pmbench_module = _ds.load_pmbench_module
+slice_scenario = _ds.slice_scenario
 
 FORBIDDEN_APPROVAL_ALIASES = frozenset({"same", "inherit", "auto", "main", "self"})
 PROACTIVE_HEADING_RE = re.compile(
