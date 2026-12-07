@@ -18,6 +18,7 @@ import { Messaging } from "../src/messaging.js";
 import { TaskGraphService } from "../src/task-graphs.js";
 import { ChannelService, sealChannelSecret } from "../src/channels.js";
 import {ConfigOperations, candidateFingerprint, profileResponse} from "../src/control.js";
+import {Gateway} from "../src/gateway.js";
 import {registerControlRoutes} from '../src/control-routes.js';
 import { one, type ImContext, type Row } from "../src/context.js";
 import { fixture, connectFixtureGateway } from "./control-fixture.js";
@@ -439,60 +440,48 @@ describe("recoverable config operations and HTTP boundary", () => {
   });
 });
 
- describe('Skill denylist migration', () => {
-  it.each([
-    ['explicit_allowlist', ['keep'], ['blocked']],
-    ['explicit_allowlist', [], ['keep', 'blocked']],
-    ['default_discovery', [], []],
-  ])('preserves %s selections through a versioned configuration operation', async (mode, skills, disabled) => {
-    const {db, ctx}=fixture(); const app=Fastify();
-    db.prepare('UPDATE agent_profiles SET skills_json=?,skills_selection_mode=?').run(JSON.stringify(skills),mode);
-    ctx.gateway.authenticate=()=>({node_id:'n',owner_id:'o1'}) as any;
-    const requests: Row[]=[];
-    ctx.gateway.request=async (_node,action,payload)=>{
-      if(action==='agent.capabilities.resolve')return {capabilities:{skills:[{name:'keep'},{name:'blocked'}]}};
-      requests.push(payload);
-      return {status:'applied',operation_id:payload.operation_id,candidate_fingerprint:payload.candidate_fingerprint,agent:payload.agent};
-    };
-    registerControlRoutes(app,ctx);
+describe('Skill denylist enforcement', () => {
+  it('rejects retired /skills/migrate route and legacy modes on create/edit/preview/register', async () => {
+    const {db, ctx} = fixture(); const app = Fastify();
+    app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.detail ?? error.message}));
+    registerControlRoutes(app, ctx);
+    const auth = {authorization:'Bearer token'};
     try {
-      const result=await app.inject({method:'POST',url:'/im/v1/agents/a/skills/migrate',headers:{authorization:'Bearer runtime'},payload:{profile_version:1}});
-      expect(result.statusCode,result.body).toBe(200);
-      expect(result.json()).toMatchObject({skills:disabled,skills_selection_mode:'explicit_denylist',profile_version:2});
-      expect(requests).toHaveLength(1);
-      const saved=one(db,'SELECT * FROM agent_profiles WHERE agent_id=?','a')!;
-      expect(JSON.parse(saved.skills_json)).toEqual(disabled);
-      expect(candidateFingerprint(requests[0].agent)).toBe(requests[0].candidate_fingerprint);
-      const retry=await app.inject({method:'POST',url:'/im/v1/agents/a/skills/migrate',headers:{authorization:'Bearer runtime'},payload:{profile_version:1}});
-      expect(retry.json()).toMatchObject({skills:disabled,profile_version:2});
-      expect(requests).toHaveLength(1);
-    }finally{await app.close();}
+      const migrateRes = await app.inject({method:'POST',url:'/im/v1/agents/a/skills/migrate',headers:{authorization:'Bearer runtime'},payload:{profile_version:1}});
+      expect(migrateRes.statusCode).toBe(404);
+
+      for (const payload of [
+        {display_name:'A',profile_version:1,skills:[],skills_selection_mode:'explicit_allowlist'},
+        {display_name:'A',profile_version:1,skills:[],skills_selection_mode:'default_discovery'},
+        {display_name:'A',profile_version:1,skills:['blocked']},
+        {display_name:'A',profile_version:1,skills:['blocked'],skills_selection_mode:null},
+      ]) {
+        const res = await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload});
+        expect(res.statusCode, JSON.stringify(payload)).toBe(422);
+      }
+
+      for (const payload of [
+        {features:{},tool_ids:[],skill_ids:[],skills_selection_mode:'explicit_allowlist'},
+        {features:{},tool_ids:[],skill_ids:[],skills_selection_mode:'default_discovery'},
+        {features:{},tool_ids:[],skill_ids:['blocked']},
+      ]) {
+        const res = await app.inject({method:'POST',url:'/im/v1/agents/a/prompt-preview',payload});
+        expect(res.statusCode, JSON.stringify(payload)).toBe(422);
+      }
+
+      db.prepare("UPDATE agent_profiles SET skills_json='[\"keep\"]',skills_selection_mode='explicit_allowlist' WHERE agent_id='a'").run();
+      const unmigrated = await app.inject({method:'GET',url:'/im/v1/agents/a/config?source=mirror',headers:auth});
+      expect(unmigrated.statusCode).toBe(500);
+
+      // node.register must reject legacy modes or non-empty agent_skills with omitted mode.
+      const gateway = new Gateway(ctx);
+      gateway.valid = () => true;
+      const conn = {node_id:'n', owner_id:'o1', socket:{send:()=>{}, close:()=>{}}, token:'t'} as any;
+      expect(() => gateway.register(conn, {node_id:'n', agents:['b'], agent_skills:{b:['only-one']}})).toThrow(/invalid skills_selection_mode/);
+      expect(() => gateway.register(conn, {node_id:'n', agents:['b'], agent_skills:{b:[]}, agent_skills_selection_modes:{b:'explicit_allowlist'}})).toThrow(/invalid skills_selection_mode/);
+      expect(() => gateway.register(conn, {node_id:'n', agents:['b'], agent_skills:{b:[]}, agent_skills_selection_modes:{b:'default_discovery'}})).toThrow(/invalid skills_selection_mode/);
+    } finally { await app.close(); }
   });
-});
-
-
-it('finishes migration after recovering a pending legacy configuration operation', async () => {
-  const {db, ctx} = fixture(); const app = Fastify();
-  db.prepare("UPDATE agent_profiles SET skills_json='[\"keep\"]',skills_selection_mode='explicit_allowlist'").run();
-  ctx.gateway.authenticate = () => ({node_id:'n',owner_id:'o1'}) as any;
-  let recover = false; const calls: string[] = [];
-  ctx.gateway.request = async (_node, action, payload) => {
-    calls.push(action);
-    if (action === 'agent.capabilities.resolve') return {capabilities:{skills:[{name:'keep'},{name:'blocked'}]}};
-    if (!recover) return {status:'pending'};
-    const op = one(db,'SELECT * FROM agent_config_operations WHERE operation_id=?',payload.operation_id)!;
-    return {status:'applied',operation_id:op.operation_id,candidate_fingerprint:op.candidate_fingerprint,agent:JSON.parse(op.candidate_json)};
-  };
-  const p = one(db,'SELECT * FROM agent_profiles')!;
-  await expect(new ConfigOperations(configurationDependencies(ctx)).update(p,{...profileResponse(p,true),display_name:'Recovered edit'},'o1')).rejects.toMatchObject({statusCode:503});
-  recover = true; calls.length = 0; registerControlRoutes(app,ctx);
-  try {
-    const result = await app.inject({method:'POST',url:'/im/v1/agents/a/skills/migrate',headers:{authorization:'Bearer runtime'},payload:{profile_version:1}});
-    expect(result.statusCode,result.body).toBe(200);
-    expect(result.json()).toMatchObject({display_name:'Recovered edit',skills_selection_mode:'explicit_denylist',skills:['blocked'],profile_version:3});
-    expect(calls).toEqual(['agent.config.operation.status','agent.capabilities.resolve','agent.config.apply']);
-    expect(one(db,'SELECT skills_selection_mode FROM agent_profiles')?.skills_selection_mode).toBe('explicit_denylist');
-  } finally { await app.close(); }
 });
 
 it("preserves workspace tool availability in the Agent capabilities response", async () => {

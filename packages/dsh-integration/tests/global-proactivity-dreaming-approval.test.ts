@@ -64,13 +64,13 @@ describe('Global Agent proactivity memory tiers, skill gating, and ROLE.md appro
       expect(allowsProactiveCareSkill({ ...baseGlobal, features: { task_graph: true, proactive_planning: false } }, false)).toBe(false);
       expect(allowsProactiveCareSkill({ ...baseGlobal, features: { task_graph: false } }, false)).toBe(false);
       expect(allowsProactiveCareSkill({ ...baseGlobal, toolAllowlist: ['read'] }, false)).toBe(false);
-      expect(allowsProactiveCareSkill({ ...baseGlobal, toolAllowlist: ['task_graph'], skillSelection: { mode: 'explicit_allowlist', names: ['other'] } }, false)).toBe(true);
+      expect(allowsProactiveCareSkill({ ...baseGlobal, toolAllowlist: ['task_graph'], skillSelection: { mode: 'explicit_denylist', names: ['other'] } }, false)).toBe(true);
       expect(
         allowsProactiveCareSkill(
-          { ...baseGlobal, toolAllowlist: ['task_graph'], features: { task_graph: true, proactive_planning: true }, skillSelection: { mode: 'explicit_allowlist', names: ['other'] } },
+          { ...baseGlobal, toolAllowlist: ['task_graph'], features: { task_graph: true, proactive_planning: true }, skillSelection: { mode: 'explicit_denylist', names: ['other'] } },
           false,
         ),
-      ).toBe(false);
+      ).toBe(true);
       expect(allowsProactiveCareSkill({ ...baseGlobal, toolAllowlist: ['task_graph'], skillSelection: { mode: 'explicit_denylist', names: ['nano-proactive-care'] } }, false)).toBe(false);
     } finally {
       await singleDocs?.close();

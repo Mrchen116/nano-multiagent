@@ -161,13 +161,13 @@ export function registerConversationActions(app: FastifyInstance, ctx: ImContext
             agent_id: agentId,
             workspace_root: a.workspace_root,
           });
-          const allowed = config.skills ?? JSON.parse(a.skills_json),
-            mode =
-              config.skills_selection_mode ??
-              a.skills_selection_mode ??
-              (allowed.length ? "explicit_allowlist" : "default_discovery");
+          const disabled = config.skills ?? JSON.parse(a.skills_json),
+            mode = config.skills_selection_mode ?? a.skills_selection_mode;
+          if (mode !== "explicit_denylist") {
+            throw new Error(`Unmigrated skills_selection_mode (${String(mode)}) on ${agentId}`);
+          }
           result.skills = (cap.capabilities?.skills ?? cap.skills ?? []).filter(isRecord)
-            .filter((x: Row) => mode === "explicit_denylist" ? !allowed.includes(x.name) : mode === "default_discovery" || allowed.includes(x.name))
+            .filter((x: Row) => !disabled.includes(x.name))
             .map((x: Row) => ({
               skill_key: createHmac("sha256", ctx.jwtSecret)
                 .update(

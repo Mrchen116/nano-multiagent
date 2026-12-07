@@ -24,7 +24,7 @@ const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.op
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:z.enum(workerRuntimes).optional(),workerRuntimes:z.array(z.enum(workerRuntimes)).optional(),
   workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared']).optional()})).optional(),
-  modelFallbacks:z.array(modelRoute).optional(),toolAllowlist:ids.optional(),skillSelection:z.object({mode:z.enum(['default_discovery','explicit_allowlist','explicit_denylist']),names:ids}).optional(),
+  modelFallbacks:z.array(modelRoute).optional(),toolAllowlist:ids.optional(),skillSelection:z.object({mode:z.literal('explicit_denylist'),names:ids}).optional(),
   personal:z.object({bindingId:id,ownerId:id,conversationId:id,epoch:count}).optional(),systemPrompt:text.optional(),
   workflow:z.object({outputTokenTarget:count.optional(),sizeGuideline:text.optional()}).optional(),
   collaborationScope:z.enum(COLLABORATION_SCOPES).optional(),knowledge:knowledge.optional(),approval:approval.optional(),

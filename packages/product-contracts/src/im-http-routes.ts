@@ -60,7 +60,6 @@ const routes = {
   '/im/v1/agents/:agent_id/role': route({ ...get, PUT: 'json' }),
   '/im/v1/agents/:agent_id/settings': read,
   '/im/v1/agents/:agent_id/settings/sections/:section': read,
-  '/im/v1/agents/:agent_id/skills/migrate': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/skills/usage': read,
   '/im/v1/agents/:agent_id/trajectory/authorize': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/trajectory/authorize-attachment': route({ POST: 'json' }),

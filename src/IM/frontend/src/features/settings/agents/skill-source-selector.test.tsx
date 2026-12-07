@@ -11,7 +11,7 @@ const options = [
 ];
 
 describe("skill source selector", () => {
-  it("renders default discovery as all selected and first edit becomes explicit", async () => {
+  it("renders empty denylist as all selected and first edit adds the disabled skill", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(
@@ -19,13 +19,13 @@ describe("skill source selector", () => {
         testId="skills"
         label="Skills"
         selected={[]}
-        selectionMode="default_discovery"
+        selectionMode="explicit_denylist"
         options={options}
         onChange={onChange}
       />,
     );
 
-    expect(screen.getByTestId("skills-mode")).toHaveTextContent(/discovered/i);
+    expect(screen.getByTestId("skills-mode")).toHaveTextContent(/3 selected/i);
     expect(screen.getByRole("button", { name: "local-a" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "local-a" }));
     expect(onChange).toHaveBeenCalledWith(
@@ -34,15 +34,15 @@ describe("skill source selector", () => {
     );
   });
 
-  it("reports mixed group state and preserves names outside the group", async () => {
+  it("reports mixed group state and preserves disabled names outside the group", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(
       <SkillSourceSelector
         testId="skills"
         label="Skills"
-        selected={["local-a", "hidden-name"]}
-        selectionMode="explicit_allowlist"
+        selected={["local-b", "global-a", "hidden-disabled"]}
+        selectionMode="explicit_denylist"
         options={options}
         onChange={onChange}
       />,
@@ -52,20 +52,20 @@ describe("skill source selector", () => {
     expect(group).toHaveAttribute("aria-checked", "mixed");
     await user.click(group);
     expect(onChange).toHaveBeenCalledWith(
-      ["global-a"],
+      ["global-a", "hidden-disabled"],
       "explicit_denylist",
     );
   });
 
-  it("clears an all-selected group without removing other or hidden selections", async () => {
+  it("clears an all-selected group without removing other or hidden disabled names", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(
       <SkillSourceSelector
         testId="skills"
         label="Skills"
-        selected={["local-a", "local-b", "global-a", "hidden-name"]}
-        selectionMode="explicit_allowlist"
+        selected={["hidden-disabled"]}
+        selectionMode="explicit_denylist"
         options={options}
         onChange={onChange}
       />,
@@ -75,7 +75,7 @@ describe("skill source selector", () => {
     expect(group).toHaveAttribute("aria-checked", "true");
     await user.click(group);
     expect(onChange).toHaveBeenCalledWith(
-      ["local-a", "local-b"],
+      ["hidden-disabled", "local-a", "local-b"],
       "explicit_denylist",
     );
   });
@@ -85,8 +85,8 @@ describe("skill source selector", () => {
       <SkillSourceSelector
         testId="skills"
         label="Skills"
-        selected={[]}
-        selectionMode="explicit_allowlist"
+        selected={["workspace-old", "global-old", "compat-old"]}
+        selectionMode="explicit_denylist"
         workspaceRoot="/srv/agent"
         options={[
           { name: "workspace-old", description: "", location: "/srv/agent/.claude/skills/workspace-old/SKILL.md" },
@@ -115,7 +115,7 @@ it('keeps new skills selected and persists only disabled names, including hidden
 });
 
 it("does not present unconfirmed inherited skill state as enabled", () => {
-  render(<SkillSourceSelector testId="skills" label="Skills" selected={[]} selectionMode="default_discovery" options={[{name: "old-skill", description: "", source_group: "global", enabled: null}]} readOnly onChange={vi.fn()} />);
+  render(<SkillSourceSelector testId="skills" label="Skills" selected={[]} selectionMode="explicit_denylist" options={[{name: "old-skill", description: "", source_group: "global", enabled: null}]} readOnly onChange={vi.fn()} />);
   expect(screen.getByRole("button", {name: "old-skill"})).not.toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("checkbox")).toHaveAttribute("aria-checked", "mixed");
   expect(screen.getByText("—/1")).toBeInTheDocument();

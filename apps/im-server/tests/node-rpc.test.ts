@@ -30,9 +30,13 @@ it('rejects malformed consumed fields but accepts old partial configuration snap
   const failed = expect(invalid).rejects.toMatchObject({statusCode:502});
   expect(rpc.accept(connection,'agent.config.apply.result',{request_id:'bad',status:'applied',agent:{skills:42}})).toBe(true);
   await failed;
+  const unmigrated = rpc.request('node','agent.config.get',{request_id:'unmigrated',agent_id:'agent'});
+  const unmigratedFailed = expect(unmigrated).rejects.toMatchObject({statusCode:502});
+  expect(rpc.accept(connection,'agent.config',{request_id:'unmigrated',agent:{skills:['old-skill']}})).toBe(true);
+  await unmigratedFailed;
   const old = rpc.request('node','agent.config.get',{request_id:'old',agent_id:'agent'});
-  rpc.accept(connection,'agent.config',{request_id:'old',agent:{skills:['old-skill']}});
-  expect(await old).toMatchObject({agent:{skills:['old-skill']}});
+  rpc.accept(connection,'agent.config',{request_id:'old',agent:{skills:['old-skill'],skills_selection_mode:'explicit_denylist'}});
+  expect(await old).toMatchObject({agent:{skills:['old-skill'],skills_selection_mode:'explicit_denylist'}});
   rpc.close();
 });
 

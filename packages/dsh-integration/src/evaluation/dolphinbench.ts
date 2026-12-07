@@ -11,7 +11,7 @@ import type { AgentConfiguration } from '../index.js';
 import type { NanoEvaluationProduct } from '../evaluation.js';
 import type { AppServerSpec } from './dolphinbench-runtime.js';
 import {
-  copyPreparedMemory, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
+  copyPreparedMemory, denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
   freshEvaluationIdentity, registerEvaluationProduct, type EvaluationIdentity, type EvaluationProductInput,
 } from './product-host.js';
 
@@ -426,7 +426,7 @@ export class NanoDolphinBenchController {
         cron_scheduling: false,
       },
       skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
-      skillSelection: { mode: 'explicit_allowlist', names: ['nano-memory'] },
+      skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, ['nano-memory']) },
       toolAllowlist: [
         'read', 'glob', 'grep', 'skill', 'inbox', 'send_message',
         ...(params.stage === 'ingestion' ? ['memory_maintenance'] : []),

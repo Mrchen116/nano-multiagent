@@ -9,7 +9,7 @@ Skill 是按需加载的专业知识或工作流，不会因为处于启用状�
 - Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal}/`（其中 `root/` 仅主 Agent 可见，`shared/` 与 PA 的 `personal/` 同时对所有 DSH / 外部 CLI Worker 可见）。
 - 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nanoassistant-docs`、`cua-driver` 与 Lark bundle）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
 - `nano-proactive-care` 仅面向 `global` 模式 Agent（含 PA 与全局数字员工）展示并默认启用；`single_thread` 模式会自动隐藏该 skill。
-- 升级不会静默改写已有 Agent 的非空显式 skill 选择；新增可选 skill 需由用户手动开启。当前产品手册名为 `nanoassistant-docs`，关闭后 Agent 不再调用本手册。
+- Agent 的 Skill 选择采用禁用名单（黑名单）模式：新发现或随版本新增的可选 Skill 默认启用，用户明确禁用的 Skill 在升级与重启后继续保持禁用。当前产品手册名为 `nanoassistant-docs`，关闭后 Agent 不再调用本手册。
 
 ## Features 与工具依赖
 

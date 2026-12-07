@@ -1,4 +1,3 @@
-import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail,query} from './context.js';
@@ -66,7 +65,8 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     const effectiveMode = create ? (p.work_mode ?? 'global') : p.work_mode;
     if (effectiveMode === 'single_thread' && normalizedPolicy !== null) fail(422, 'invalid worker_policy');
   }
-  if (p.skills_selection_mode != null && !['default_discovery','explicit_allowlist','explicit_denylist'].includes(String(p.skills_selection_mode))) fail(422, 'invalid skills_selection_mode');
+  if (p.skills_selection_mode != null && String(p.skills_selection_mode) !== 'explicit_denylist') fail(422, 'invalid skills_selection_mode');
+  if (Array.isArray(p.skills) && p.skills.length > 0 && p.skills_selection_mode !== 'explicit_denylist') fail(422, 'invalid skills_selection_mode');
   if (!create && (typeof p.profile_version !== 'number' || !Number.isInteger(p.profile_version) || p.profile_version < 1)) fail(422, 'invalid profile_version');
   if (p.description != null && typeof p.description !== 'string') fail(422, 'description must be text');
   let fields: AgentConfigurationFields;
@@ -117,13 +117,6 @@ export function controlRouteId(request: {params: unknown}, name: string): string
 /** Preserve the existing live/mirror default; authorization still distinguishes humans and devices. */
 export function configurationSource(request: {query: unknown}): unknown {
   return query(request, controlHttp.config.route).source ?? 'live';
-}
-
-/** Skill migration has a deliberately smaller write contract than profile editing. */
-export function parseSkillsMigration(value: unknown): {profile_version: number} {
-  const parsed = settingsHttp.migrateSkills.bodySchema.safeParse(value);
-  if (!parsed.success) fail(422, 'Invalid skills');
-  return parsed.data;
 }
 
 /** Validate the optional preset selected by the owner at creation. */

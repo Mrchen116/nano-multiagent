@@ -321,7 +321,7 @@ it('preserves fixed context, plugin bundle attribution, and pre-feat-791 plugin_
     fixed_tools:['new_context','personal_sources'],
   }});
   try {
-    db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"read\"]',features_json='{}',skills_selection_mode='default_discovery'").run();
+    db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"read\"]',features_json='{}',skills_selection_mode='explicit_denylist'").run();
     const restricted=(await app.inject('/im/v1/agents/a/settings')).json();
     expect(restricted.live_capabilities.fixed_tools).toEqual(['new_context','personal_sources']);
     expect(restricted.live_capabilities.tools.find((t:any)=>t.name==='notes')).toMatchObject({plugin_bundle:'dsh-agent-context',plugin_title:{zh:'上下文整理',en:'Context'}});
@@ -330,8 +330,14 @@ it('preserves fixed context, plugin bundle attribution, and pre-feat-791 plugin_
     const offlineRestricted=(await app.inject('/im/v1/agents/a/settings')).json();
     expect(offlineRestricted.display.data.features.find((f:any)=>f.key==='plugin_management')).toMatchObject({enabled:false});
 
+    // Stale cached snapshot with a legacy selection mode degrades safely to unavailable instead of 500.
+    db.prepare("UPDATE agent_settings_snapshots SET data_json=json_set(data_json,'$.skills_selection_mode','default_discovery') WHERE agent_id='a' AND section='configuration'").run();
+    const offlineStaleSnapshot = await app.inject('/im/v1/agents/a/settings');
+    expect(offlineStaleSnapshot.statusCode, offlineStaleSnapshot.body).toBe(200);
+    expect(offlineStaleSnapshot.json().display.source).toBe('unavailable');
+
     connectFixtureGateway({ctx,db});
-    db.prepare("UPDATE agent_profiles SET profile_version=2,tool_allowlist_json='[\"plugin_manager\"]',features_json='{}',skills_selection_mode='default_discovery'").run();
+    db.prepare("UPDATE agent_profiles SET profile_version=2,tool_allowlist_json='[\"plugin_manager\"]',features_json='{}',skills_selection_mode='explicit_denylist'").run();
     const allowed=(await app.inject('/im/v1/agents/a/settings')).json();
     expect(allowed.display.data.features.find((f:any)=>f.key==='plugin_management')).toMatchObject({enabled:true,source:'default'});
     expect(allowed.display.data.tools.map((t:any)=>t.name)).toEqual(expect.arrayContaining(['plugin_manager','cordis_inspect_list','cordis_inspect_query']));

@@ -26,7 +26,7 @@ it.each(workspaceParents)('resolves workspace file URLs against real files under
     await mkdir(workspace);
     await writeFile(configPath, JSON.stringify({
       node: { node_id: 'local', user_id: 'owner' },
-      agents: [{ agent_id: 'agent', workspace_root: workspace }],
+      agents: [{ agent_id: 'agent', workspace_root: workspace, skills_selection_mode: 'explicit_denylist' }],
     }));
     const file = join(workspace, 'total #1 %20.pdf');
     await writeFile(file, 'report');
@@ -116,7 +116,7 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
       JSON.stringify({
         node: { node_id: 'node-air', node_name: 'Air-Studio', user_id: 'owner-alice', workspace_base: join(root, 'workspaces') },
         im_service: { url: 'https://im.example.com', token: 'secret-runtime-token' },
-        agents: [{ agent_id: 'e1', workspace_root: workspace, work_mode: 'global', default_model: 'gpt-6' }],
+        agents: [{ agent_id: 'e1', workspace_root: workspace, work_mode: 'global', default_model: 'gpt-6', skills_selection_mode: 'explicit_denylist' }],
         gateway: {
           autostart: true,
           worker_runtime: 'dsh',

@@ -55,7 +55,7 @@ describe('IM server worker_policy persistence, dual fingerprint parity, and work
       reasoning_effort: 'high',
       tool_allowlist: ['bash'],
       skills: [],
-      skills_selection_mode: 'default_discovery',
+      skills_selection_mode: 'explicit_denylist',
       workspace_root: '/tmp/ws',
       work_mode: 'global' as const,
       features: {

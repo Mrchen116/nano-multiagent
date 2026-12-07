@@ -38,26 +38,25 @@ it('rejects malformed known HTTP fields before any durable operation or node req
 });
 
 
-it('retains a legacy null skill selection in the stored mirror projection', async () => {
+it('fails fast on unmigrated null skills_selection_mode instead of silently inverting', async () => {
   const f = fixture(), app = Fastify();
-  f.db.prepare("UPDATE agent_profiles SET skills_json='null',skills_selection_mode=NULL WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE agent_profiles SET skills_json='[\"keep\"]',skills_selection_mode=NULL WHERE agent_id='a'").run();
   registerControlRoutes(app,f.ctx);
   try {
     const response = await app.inject({url:'/im/v1/agents/a/config?source=mirror',headers:{authorization:'Bearer token'}});
-    expect(response.statusCode,response.body).toBe(200);
-    expect(response.json()).toMatchObject({skills:null,skills_selection_mode:null});
+    expect(response.statusCode).toBe(500);
   } finally { await app.close(); }
 });
 
 
-it('keeps an inferred explicit Skill selection after retiring its only fixed member', async () => {
+it('strips retired skill-creator while preserving explicit_denylist mode in mirror reads', async () => {
   const f=fixture(),app=Fastify();
-  f.db.prepare("UPDATE agent_profiles SET skills_json='[\"skill-creator\"]',skills_selection_mode=NULL WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE agent_profiles SET skills_json='[\"skill-creator\",\"blocked\"]',skills_selection_mode='explicit_denylist' WHERE agent_id='a'").run();
   registerControlRoutes(app,f.ctx);
   try {
     const response=await app.inject({url:'/im/v1/agents/a/config?source=mirror',headers:{authorization:'Bearer token'}});
     expect(response.statusCode,response.body).toBe(200);
-    expect(response.json()).toMatchObject({skills:[],skills_selection_mode:'explicit_allowlist'});
+    expect(response.json()).toMatchObject({skills:['blocked'],skills_selection_mode:'explicit_denylist'});
   } finally {await app.close();}
 });
 

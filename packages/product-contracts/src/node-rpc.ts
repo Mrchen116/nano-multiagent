@@ -35,7 +35,7 @@ const catalogRead = capabilities.extend({capabilities:capabilities.optional(),..
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
 const catalog = z.union([z.object({capabilities}),z.object({error_code:id,message:text})]);
 const previewInput = z.object({features:z.record(text,z.boolean()),tool_ids:strings,skill_ids:strings,
-  skills_selection_mode:z.enum(['default_discovery','explicit_allowlist','explicit_denylist']),scenario:text,work_mode:z.enum(['single_thread','global']).optional(),
+  skills_selection_mode:z.literal('explicit_denylist'),scenario:text,work_mode:z.enum(['single_thread','global']).optional(),
   workspace_root:text.nullish(),workspace_mode:text.optional(),agent_id_hint:text.nullish(),heartbeat_enabled:z.boolean().optional(),cron_enabled:z.boolean().optional()});
 const preview = z.object({preview:z.object({prompt:text,section_count:z.number()}).optional(),
   error:z.object({code:text,detail:text.optional()}).optional(),...failure}).refine((p): p is WithField<typeof p, 'preview' | 'error' | 'error_code'> => !!(p.preview || p.error || p.error_code));

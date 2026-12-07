@@ -13,7 +13,7 @@ import {
 import { prepareProfile, RuntimeClient } from '../client.js';
 import type { HaloAppServerSpec, HaloRuntimeStage } from './halo-runtime.js';
 import {
-  evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct,
+  denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct,
   type EvaluationProductCallbacks, type EvaluationProductInput,
 } from './product-host.js';
 
@@ -306,7 +306,7 @@ export class NanoHaloEvaluationController {
         heartbeat: false,
       },
       skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
-      skillSelection: { mode: 'explicit_allowlist', names: [...HALO_ALLOWED_SKILLS] },
+      skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, HALO_ALLOWED_SKILLS) },
       toolAllowlist: [
         ...CORE_PRODUCT_TOOLS,
         ...(includeMcp ? HALO_MCP_TOOLS : []),

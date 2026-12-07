@@ -245,36 +245,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     if (pending && (operationId && pending.operation_id !== operationId || pending.operation_kind !== 'create' || pending.owner_id !== owner || pending.node_id !== id))
       fail(409, "agent_id already exists");
     const stored = pending && storedConfigurationCandidate(pending.candidate_json);
-    // A retry with omitted skills must use the defaults chosen on its first submission.
-    const defaults = stored && 'create_default_skills' in stored ? stored.create_default_skills : undefined;
-    let skills = b.skills;
-    if (skills === undefined && (defaults === null || Array.isArray(defaults) && defaults.every(name => typeof name === 'string'))) {
-      skills = defaults ?? undefined;
-    } else if (skills === undefined) {
-      let capabilities: NodeCapabilities | null = null;
-      try {
-        capabilities = await readNodeCapabilitiesRaw(ctx, id, owner, {
-          allowUnboundRequestFallback: true,
-          allowLegacyMockResponse: true,
-        });
-      } catch (error) {
-        const status = Number((error as { statusCode?: number })?.statusCode ?? 0);
-        const msg = String((error as { detail?: unknown; message?: string })?.detail ?? (error as { message?: string })?.message ?? '');
-        const isOfflineFallback =
-          !settingsConnection(ctx, { owner_id: owner, node_id: id }) ||
-          (error as { code?: string })?.code === 'node_offline' ||
-          /offline|not connected/i.test(msg);
-        if (!isOfflineFallback || ![503, 504].includes(status)) {
-          throw error;
-        }
-      }
-      skills = capabilities
-        ? (capabilities.skills ?? []).filter(isRecord).filter(s => s.default_on).map(s => s.name).filter((name): name is string => typeof name === 'string')
-        : undefined;
-      if ((b.work_mode ?? 'global') === 'single_thread' && Array.isArray(skills)) {
-        skills = skills.filter(name => name !== 'nano-proactive-care' && name !== 'nano-event-source-development');
-      }
-    }
+    const skills = b.skills ?? [];
     const c: ConfigurationCandidate = {
       agent_id: b.agent_id,
       owner_id: owner,
@@ -283,6 +254,8 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       description: b.description ?? "",
       features: b.features ?? {},
       ...(b.initial_role === undefined ? {} : {initial_role:b.initial_role}),
+      skills,
+      skills_selection_mode: b.skills_selection_mode ?? "explicit_denylist",
       tool_allowlist: b.tool_allowlist ?? [],
       collaboration_scope: b.collaboration_scope ?? 'team',
       default_model: b.default_model ?? null,
@@ -295,10 +268,6 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,
     };
-    if (skills !== undefined) {
-      c.skills = skills;
-      c.skills_selection_mode = b.skills_selection_mode ?? null;
-    }
     if (b.features === undefined) {
       const mode = c.work_mode === 'single_thread' ? 'single_thread' : 'global';
       const roleFeatures = definitionsForRole(false, featureDependencies, mode);
@@ -315,7 +284,6 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
     }
     if (operationId) requireSettingsNodeOnline(ctx,{owner_id:owner,node_id:id});
     beforeCreate?.();
-    const candidate = {...c, ...(b.skills === undefined ? {create_default_skills:skills ?? null} : {})};
-    return ops.create(candidate, owner, id, operationId);
+    return ops.create(c, owner, id, operationId);
   });
 }

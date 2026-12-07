@@ -39,13 +39,7 @@ function allowsCordisInspect(config: AgentConfiguration, agent?: Agent): boolean
 /** Check whether the builtin nano-event-source-development Skill is active for a root Global session. */
 export function allowsEventSourceDevSkill(config: AgentConfiguration, isInternalOrWorker = false): boolean {
   if (isInternalOrWorker || config.mode !== 'global') return false;
-  if (config.skillSelection?.mode === 'explicit_denylist') {
-    return !config.skillSelection.names.includes('nano-event-source-development');
-  }
-  if (config.skillSelection?.mode === 'explicit_allowlist') {
-    return config.skillSelection.names.includes('nano-event-source-development');
-  }
-  return true;
+  return !config.skillSelection?.names.includes('nano-event-source-development');
 }
 
 /** Check whether the builtin nano-proactive-care Skill is active for a root Global session. */
@@ -57,13 +51,7 @@ export function allowsProactiveCareSkill(config: AgentConfiguration, isInternalO
   if (eff.proactive_planning !== true || eff.task_graph === false || (config.toolAllowlist && !config.toolAllowlist.includes('task_graph'))) {
     return false;
   }
-  if (config.skillSelection?.mode === 'explicit_denylist') {
-    return !config.skillSelection.names.includes('nano-proactive-care');
-  }
-  if (config.skillSelection?.mode === 'explicit_allowlist') {
-    return config.skillSelection.names.includes('nano-proactive-care') || config.features?.proactive_planning === undefined;
-  }
-  return true;
+  return !config.skillSelection?.names.includes('nano-proactive-care');
 }
 
 /** Filters the native callable view after preset contributions are assembled. */
@@ -233,9 +221,7 @@ export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = fal
     if (name === 'nano-event-source-development') {
       return source === 'builtin' && allowsEventSourceDevSkill(config, isWorkWorker || isInternalChild);
     }
-    return config.skillSelection?.mode === 'explicit_denylist'
-      ? !config.skillSelection.names.includes(name)
-      : config.skillSelection?.mode !== 'explicit_allowlist' || config.skillSelection.names.includes(name);
+    return !config.skillSelection?.names.includes(name);
   };
   const isWorkerOrInternal = isWorkWorker || isInternalChild;
   for (const [index, root] of (config.skillRoots ?? []).entries()) {

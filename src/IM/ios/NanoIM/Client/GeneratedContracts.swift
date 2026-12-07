@@ -289,7 +289,6 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/cron/jobs", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/deletion/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/lifecycle/retry", ["POST": .json]),
-        .init("/im/v1/agents/:agent_id/skills/migrate", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/skills/usage", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/trajectory/authorize", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/trajectory/authorize-attachment", ["POST": .json]),

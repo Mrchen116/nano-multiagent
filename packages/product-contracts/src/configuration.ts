@@ -15,9 +15,13 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
   if (approvalMode !== null && approvalMode !== 'cc' && approvalMode !== 'codex') throw new Error('Invalid approval_mode');
   const originalSkills = Array.isArray(payload.skills) ? strings(payload.skills) : null;
   const skills = originalSkills?.filter(name => name !== 'skill-creator') ?? null;
-  let mode = text(payload.skills_selection_mode);
-  if (mode && !['default_discovery', 'explicit_allowlist', 'explicit_denylist'].includes(mode)) throw new Error('Invalid skills_selection_mode');
-  if (skills !== null) mode ??= originalSkills!.length ? 'explicit_allowlist' : 'default_discovery';
+  const rawMode = text(payload.skills_selection_mode);
+  if (rawMode && rawMode !== 'explicit_denylist') throw new Error('Invalid skills_selection_mode');
+  let mode: 'explicit_denylist' | null = rawMode === 'explicit_denylist' ? 'explicit_denylist' : null;
+  if (skills !== null) {
+    if (!mode && originalSkills!.length > 0) throw new Error('Invalid skills_selection_mode');
+    mode ??= 'explicit_denylist';
+  }
   let personal: PersonalAgentIdentity | undefined;
   if (payload.personal_agent != null) {
     const value = payload.personal_agent as Partial<PersonalAgentIdentity>;

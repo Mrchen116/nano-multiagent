@@ -130,14 +130,9 @@ export function fixedTools(mode: string | undefined, role: 'root' | 'personal' |
   ];
 }
 
-function skillMode(draft: CapabilityDraft): string {
-  return draft.skills_selection_mode ?? (draft.skills?.length ? 'explicit_allowlist' : 'default_discovery');
-}
-
-/** Check whether a Skill is enabled in the draft's active selection mode. */
+/** Check whether a Skill is enabled in the draft's denylist selection. */
 export function skillSelected(draft: CapabilityDraft, name: string): boolean {
-  const mode = skillMode(draft);
-  return mode === 'default_discovery' || (mode === 'explicit_denylist' ? !draft.skills?.includes(name) : !!draft.skills?.includes(name));
+  return !draft.skills?.includes(name);
 }
 
 /** Resolve effective Feature flags, preserving pre-feat-791 plugin_manager restrictions without disk migration. */
@@ -199,11 +194,9 @@ function selected(draft: CapabilityDraft, target: CapabilityTarget, catalog: Cap
   return skillSelected(draft, target.name);
 }
 function setSkill(draft: CapabilityDraft, name: string, enabled: boolean): void {
-  const mode = skillMode(draft);
-  if (mode === 'default_discovery' && enabled) return;
-  draft.skills_selection_mode = mode === 'default_discovery' ? 'explicit_denylist' : mode;
-  const names = new Set(mode === 'default_discovery' ? [] : draft.skills ?? []);
-  if (enabled === (draft.skills_selection_mode === 'explicit_allowlist')) names.add(name); else names.delete(name);
+  draft.skills_selection_mode = 'explicit_denylist';
+  const names = new Set(draft.skills ?? []);
+  if (enabled) names.delete(name); else names.add(name);
   draft.skills = [...names];
 }
 

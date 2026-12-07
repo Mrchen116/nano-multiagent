@@ -262,7 +262,7 @@ export function openDatabase(path: string): DatabaseSync {
             display_name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
             skills_json TEXT NOT NULL DEFAULT '[]',
-            skills_selection_mode TEXT,
+            skills_selection_mode TEXT DEFAULT 'explicit_denylist',
             tool_allowlist_json TEXT NOT NULL DEFAULT '[]',
             collaboration_scope TEXT NOT NULL DEFAULT 'team' CHECK(collaboration_scope IN ('team','project','owner_only')),
             default_model TEXT,

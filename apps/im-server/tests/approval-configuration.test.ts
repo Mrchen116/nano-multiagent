@@ -65,7 +65,7 @@ it('upgrades existing profiles to inherited mode without rewriting their saved s
 });
 
 it('keeps Unicode configuration fingerprints deterministic for node and IM projections', () => {
-  const configuration = {agent_id:'agent',display_name:'中文😀',heartbeat_json:JSON.stringify({z:'等待😀',a:{b:2,a:1}}),skills:[],skills_selection_mode:'explicit_allowlist'};
+  const configuration = {agent_id:'agent',display_name:'中文😀',heartbeat_json:JSON.stringify({z:'等待😀',a:{b:2,a:1}}),skills:[],skills_selection_mode:'explicit_denylist'};
   expect(candidateFingerprint(configuration)).toBe(agentConfigurationFingerprint(configuration));
   expect(candidateFingerprint({...configuration,initial_role:'角色'})).toBe(candidateFingerprint(configuration));
   expect(JSON.parse(gatewayCandidate(configuration).heartbeat_json!)).toEqual({a:{a:1,b:2},z:'等待😀'});

@@ -229,7 +229,7 @@ it('delivers a Relay frame through the production Node assembly before another t
     await writeFile(config,JSON.stringify({
       node:{node_id:'registration-cut',user_id:'owner'},
       im_service:{url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,token:'fixture'},
-      agents:ids.map(id=>({agent_id:id,workspace_root:join(home,id),work_mode:'global',tool_allowlist:[],
+      agents:ids.map(id=>({agent_id:id,workspace_root:join(home,id),work_mode:'global',tool_allowlist:[],skills_selection_mode:'explicit_denylist',
         features:{task_graph:false,intelligent_ui:false,memory_curation:false,skill_creation:false,dreaming:false}})),
       llm:{default_model:'fixture',providers:[{name:'test',base_url:'http://127.0.0.1:9',api_key:'fixture',models:[{name:'fixture'}]}]},
     }));

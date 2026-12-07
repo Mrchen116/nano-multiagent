@@ -3,18 +3,16 @@ import Testing
 @testable import NanoIM
 
 struct CapabilitySelectionTests {
-    @Test func detectsBusySkillWithdrawalAcrossSelectionModes() {
+    @Test func detectsBusySkillWithdrawalUnderDenylist() {
         let caps = AgentCapabilities(node_id: "n", models: [], skills: [.init(name:"ordinary-method")], tools: [], features: [])
-        for mode in ["default_discovery", "explicit_allowlist", "explicit_denylist"] {
-            var previous = AgentDraft(); previous.skills_selection_mode = mode
-            previous.skills = mode == "explicit_allowlist" ? ["ordinary-method"] : []
-            var next = previous
-            #expect(next.changeCapability(.init(kind:"skill",name:"ordinary-method",enabled:false),capabilities:caps).isEmpty)
-            let target = CapabilityTarget(kind:"skill",name:"ordinary-method")
-            #expect(next.removingCapabilities(from:previous,capabilities:caps) == [target])
-            let usage = CapabilityUsage(checked_at:"now",active_tasks:0,active_schedules:0,busy:[target])
-            #expect(usage.blocks(removing:next.removingCapabilities(from:previous,capabilities:caps)) == [.init(code:"capability_busy",target:target)])
-        }
+        var previous = AgentDraft(); previous.skills_selection_mode = "explicit_denylist"
+        previous.skills = []
+        var next = previous
+        #expect(next.changeCapability(.init(kind:"skill",name:"ordinary-method",enabled:false),capabilities:caps).isEmpty)
+        let target = CapabilityTarget(kind:"skill",name:"ordinary-method")
+        #expect(next.removingCapabilities(from:previous,capabilities:caps) == [target])
+        let usage = CapabilityUsage(checked_at:"now",active_tasks:0,active_schedules:0,busy:[target])
+        #expect(usage.blocks(removing:next.removingCapabilities(from:previous,capabilities:caps)) == [.init(code:"capability_busy",target:target)])
     }
     @Test func dreamingOffPreservesImmediateMemoryTools() {
         let tools = ["read", "write", "edit", "memory_maintenance"]
@@ -54,7 +52,7 @@ struct CapabilitySelectionTests {
         var legacyAllowed = AgentDraft()
         legacyAllowed.work_mode = "global"
         legacyAllowed.tool_allowlist = ["plugin_manager", "read", "notes", "inbox"]
-        legacyAllowed.skills_selection_mode = "default_discovery"
+        legacyAllowed.skills_selection_mode = "explicit_denylist"
         #expect(legacyAllowed.effectiveFeatures(capabilities: caps)["plugin_management"] == true)
         #expect(Set(legacyAllowed.effectiveSelectedTools(capabilities: caps)) == Set(["plugin_manager", "read", "notes", "inbox", "cordis_inspect_list", "cordis_inspect_query"]))
         #expect(legacyAllowed.sanitizeStaticTools(personal: false, capabilities: caps) == ["plugin_manager", "read"])
@@ -65,7 +63,7 @@ struct CapabilitySelectionTests {
         var legacyRestricted = AgentDraft()
         legacyRestricted.work_mode = "single_thread"
         legacyRestricted.tool_allowlist = ["read", "send_message", "notes"]
-        legacyRestricted.skills_selection_mode = "explicit_allowlist"
+        legacyRestricted.skills_selection_mode = "explicit_denylist"
         #expect(legacyRestricted.effectiveFeatures(capabilities: caps)["plugin_management"] == false)
         #expect(legacyRestricted.sanitizeStaticTools(personal: false, capabilities: caps) == ["read", "send_message"])
         let requiresManager = legacyRestricted.changeCapability(.init(kind: "tool", name: "roll_dice", enabled: true), capabilities: caps)
@@ -88,7 +86,7 @@ struct CapabilitySelectionTests {
             var work_mode: String?
             var value: AgentDraft {
                 var result = AgentDraft(); result.features = features ?? [:]; result.tool_allowlist = tool_allowlist ?? []
-                result.skills = skills ?? []; result.skills_selection_mode = skills_selection_mode ?? (result.skills.isEmpty ? "default_discovery" : "explicit_allowlist")
+                result.skills = skills ?? []; result.skills_selection_mode = skills_selection_mode ?? "explicit_denylist"
                 result.work_mode = work_mode ?? "single_thread"; return result
             }
         }

@@ -9,7 +9,7 @@ import { RpcPeer } from './rpc.js';
 import { contextTools } from './agent-context.js';
 import { hash } from './evaluation/history.js';
 import {
-  copyPreparedMemory, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
+  copyPreparedMemory, denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
   freshEvaluationIdentity, registerEvaluationProduct,
   type EvaluationIdentity, type EvaluationProductCallbacks, type EvaluationProductInput,
 } from './evaluation/product-host.js';
@@ -205,7 +205,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
         ...evaluationModelAndOwner(this.options, limits.maxOutputTokens, identity),
         features: { dreaming: stage === 'prepare', skill_creation: false, task_graph: false, heartbeat: false, cron_scheduling: false },
         skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
-        skillSelection: { mode: 'explicit_allowlist', names: ['nano-memory', 'nano-interactive-ui'] },
+        skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, ['nano-memory', 'nano-interactive-ui']) },
         toolAllowlist: stage === 'prepare' ? ['read', 'write', 'edit', 'memory_maintenance', ...contextTools] : ['read', 'glob', 'grep', 'skill', 'inbox', 'send_message'],
         knowledge: {
           ...this.options.knowledge,
