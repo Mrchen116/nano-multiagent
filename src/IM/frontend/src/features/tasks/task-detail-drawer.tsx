@@ -28,10 +28,15 @@ export interface TaskDetailDrawerProps {
   graph: TaskGraph;
   node: TaskNode;
   docked?: boolean;
+  hideCloseButton?: boolean;
   busy: boolean;
   error: string;
   returnChatId?: string | null;
   returnMessageId?: string | null;
+  /** Writable conversation context forwarded on in-chat mutations to preserve `last_chat_id` & chat activity. */
+  actionConversationId?: string;
+  /** Allow `onDiscuss` to fall back to `graph.conversation.id` when historical `node.last_chat_id` is empty. */
+  allowFallbackDiscuss?: boolean;
   onClose(): void;
   onSelect(node: TaskNode): void;
   onEnter(node: TaskNode): void;
@@ -113,10 +118,13 @@ function TaskDetailDrawerContent({
   graph,
   node,
   docked,
+  hideCloseButton = false,
   busy,
   error,
   returnChatId,
   returnMessageId,
+  actionConversationId,
+  allowFallbackDiscuss = false,
   onClose,
   onSelect,
   onEnter,
@@ -200,7 +208,7 @@ function TaskDetailDrawerContent({
     : undefined;
 
   const applyOp = (operations: TaskGraphOperation[]) =>
-    onAct(() => applyTaskOperations(graph, operations));
+    onAct(() => applyTaskOperations(graph, operations, { conversationId: actionConversationId }));
 
   const conversation = graph.conversation;
   const assigneeDisplayName = actorName(node.assignee);
@@ -304,15 +312,17 @@ function TaskDetailDrawerContent({
                 )}
               </div>
             )}
-            <button
-              type="button"
-              className="tasks-icon-btn"
-              aria-label={t("tasks.close")}
-              title={t("tasks.close")}
-              onClick={onClose}
-            >
-              <X size={17} />
-            </button>
+            {!hideCloseButton && (
+              <button
+                type="button"
+                className="tasks-icon-btn"
+                aria-label={t("tasks.close")}
+                title={t("tasks.close")}
+                onClick={onClose}
+              >
+                <X size={17} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -562,7 +572,11 @@ function TaskDetailDrawerContent({
                   disabled={busy}
                   onClick={() =>
                     void onAct(async () => {
-                      await applyTaskOperations(graph, [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }]);
+                      await applyTaskOperations(
+                        graph,
+                        [{ op: "update_task", node_id: node.id, patch: { mode: "dag" } }],
+                        { conversationId: actionConversationId },
+                      );
                       onEnter(node);
                     })
                   }
@@ -656,7 +670,7 @@ function TaskDetailDrawerContent({
           )}
         </div>
 
-        {node.last_chat_id ? (
+        {node.last_chat_id || (allowFallbackDiscuss && graph.conversation?.id) ? (
           <button
             type="button"
             className="tasks-pill-btn tasks-pill-btn--soft"

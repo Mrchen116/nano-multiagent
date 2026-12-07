@@ -8,6 +8,7 @@ struct TaskEditorView: View {
     let completed: () -> Void
     private let initialDraft: TaskDraft
     private let initialConversationID: String
+    private let actionConversationID: String?
     @State private var graph: TaskGraph?
     @State private var baseline: TaskNode?
     @State private var draft: TaskDraft
@@ -34,8 +35,9 @@ struct TaskEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     init(client: IMClient, graph: TaskGraph?, node: TaskNode?, parentID: String?,
-         conversationID: String? = nil, initialMode: String? = nil, completed: @escaping () -> Void) {
+         conversationID: String? = nil, initialMode: String? = nil, actionConversationID: String? = nil, completed: @escaping () -> Void) {
         self.client = client; self.node = node; self.parentID = parentID; self.completed = completed
+        self.actionConversationID = actionConversationID
         initialDraft = TaskDraft(node: node, defaultMode: initialMode ?? "none")
         initialConversationID = graph?.conversation.id ?? conversationID ?? ""
         _graph = State(initialValue: graph); _baseline = State(initialValue: node)
@@ -314,6 +316,9 @@ struct TaskEditorView: View {
                 operations.insert(.object(["op": .string("update_task"), "node_id": .string(parentID), "patch": .object(["mode": .string(parentMode)])]), at: 0)
             }
             body = ["base_revision": .number(Double(graph.revision)), "operations": .array(operations), "change_note": .string(draft.changeNote)]
+            if let actionConversationID, !actionConversationID.isEmpty {
+                body["conversation_id"] = .string(actionConversationID)
+            }
             path = "/im/v1/task-graphs/\(graph.graph_id.pathComponent)/apply"
         } else {
             var createBody: [String: JSONValue] = [

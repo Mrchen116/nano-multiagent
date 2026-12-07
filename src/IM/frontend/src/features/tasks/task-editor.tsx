@@ -31,6 +31,8 @@ export type TaskEditTarget = {
   node?: TaskNode;
   parent?: TaskNode;
   conversationId?: string;
+  /** Writable conversation context forwarded on `applyTaskGraph` so in-chat edits preserve `last_chat_id`. */
+  actionConversationId?: string;
   initialTitle?: string;
   defaultMode?: TaskMode;
   claim?: boolean;
@@ -221,6 +223,7 @@ export function TaskEditor({
         saved = await applyTaskGraph(graph.graph_id, {
           base_revision: revision ?? graph.revision,
           request_key: requestKey,
+          ...(target.actionConversationId ? { conversation_id: target.actionConversationId } : {}),
           operations,
           change_note: needsReworkReason ? note.trim() : "",
         });

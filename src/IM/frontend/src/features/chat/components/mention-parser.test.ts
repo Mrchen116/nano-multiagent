@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 
 // Import from the module we're about to create.
-import { parseMentions } from "./mention-parser";
+import { parseMentions, plainPreviewText } from "./mention-parser";
 
 describe("parseMentions", () => {
   it("returns single text segment for content with no mention tags", () => {
@@ -96,5 +96,19 @@ describe("parseMentions", () => {
       expect((seg as { kind: "text"; text: string }).text).not.toBe("");
     }
     expect(result.filter((s) => s.kind === "mention")).toHaveLength(2);
+  });
+
+  it("plainPreviewText unwraps task markdown links (including truncated tails) and mention tags", () => {
+    const names = new Map([["u_1", "Alice"], ["u_2", "Agent"]]);
+    expect(
+      plainPreviewText(
+        'Alice: [完成评审](/tasks/tg_1?scope=n1&node=n6), 已完成。<mention type="user" target_id="u_1"/>',
+        names,
+      ),
+    ).toBe("Alice: 完成评审, 已完成。@Alice");
+    expect(plainPreviewText("Alice: [更新团队使用说明](/tasks/tg_1?scope=...", names)).toBe(
+      "Alice: 更新团队使用说明",
+    );
+    expect(plainPreviewText('Ping <mention type="user" target_id="u_2', names)).toBe("Ping");
   });
 });

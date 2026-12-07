@@ -189,6 +189,42 @@ it("renders thread_unfollowed system notices with system styling and excludes th
   expect(screen.getByRole("separator")).toHaveTextContent(/1\s*(reply|条回复)/);
 });
 
+it("uses renderSystemNotice for thread system notices so task links and mentions render richly", async () => {
+  const taskNotice: Message = {
+    ...message("task-notice"),
+    sender: { type: "system", id: "system", display_name: "System" },
+    sender_type: "system",
+    sender_user_id: "system",
+    content: 'Test User: [完成评审](/tasks/tg_1?node=n6), 已完成。<mention type="user" target_id="u1"/>',
+    system_notice: { kind: "task_graph", actor: { type: "user", id: "u1" } },
+  };
+  vi.mocked(authFetchJson).mockResolvedValue({
+    root,
+    following: true,
+    items: [{ type: "message", message: taskNotice }],
+  });
+  const client = createTestQueryClient();
+  render(withQueryClient(
+    client,
+    <ThreadColumn
+      conversation={group}
+      selfUserId="me"
+      isMobile={false}
+      rootId={root.id}
+      onSent={() => {}}
+      onClose={() => {}}
+      mentionCandidates={[]}
+      renderAvatar={renderAvatar}
+      renderBody={item => item.content}
+      renderSystemNotice={item => <a href="/tasks/tg_1?node=n6">{`rendered:${item.id}`}</a>}
+      renderQuote={item => item.content}
+    />,
+  ));
+  const link = await screen.findByRole("link", { name: "rendered:task-notice" });
+  expect(link.closest(".chat-bubble-system")).toBeTruthy();
+  expect(screen.queryByText(/<mention/)).toBeNull();
+});
+
 it("retains the earliest loaded reply when a new reply advances the live page", async () => {
   let last = 31;
   const requests: string[] = [];

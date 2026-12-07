@@ -62,7 +62,7 @@ import {
   type TimelineItem
 } from "../chat-types";
 import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
-import { MENTION_RE, reconstructWireContent, parseMentions, mentionPlainText, mentionNameMap, mentionDisplayName } from "./mention-parser";
+import { MENTION_RE, reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { MentionPicker } from "./mention-picker";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -181,6 +181,7 @@ export interface MessagePaneProps {
   onOpenConfig?(): void;
   onJoin?: () => Promise<void>;
   onOpenTasks?(): void;
+  tasksOpen?: boolean;
   onRename?(title: string): Promise<unknown>;
   /** Send mutation error message, shown as an in-app toast. */
   sendError?: string | null;
@@ -303,6 +304,7 @@ export function MessagePane({
   onOpenConfig,
   onJoin,
   onOpenTasks,
+  tasksOpen,
   onRename,
   sendError,
   selfUserId = null,
@@ -1351,7 +1353,19 @@ export function MessagePane({
           </button>
         )}
         {headerActions}
-        {onOpenTasks && <button type="button" className="chat-pane-config chat-pane-config-icon" onClick={onOpenTasks} aria-label={t("shell.tabs.tasks")} title={t("shell.tabs.tasks")}><ListTodo size={20} strokeWidth={1.7} aria-hidden="true" /></button>}
+        {onOpenTasks && (
+          <button
+            type="button"
+            className="chat-pane-config chat-pane-config-icon chat-pane-tasks-toggle"
+            onClick={onOpenTasks}
+            aria-pressed={Boolean(tasksOpen)}
+            aria-label={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            title={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            data-testid="chat-header-tasks-toggle"
+          >
+            <ListTodo size={20} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        )}
       </header>
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
@@ -1720,6 +1734,14 @@ export function MessagePane({
             onComposeMessage={onComposeMessage} onNavigateMessage={locate}
             interactiveMentionIds={interactiveMentionIds}
             onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
+          renderSystemNotice={message => (
+            <SystemNoticeBody
+              message={message}
+              isDirectChat={!isGroup}
+              participants={conversation.participants}
+              onActorClick={openActorCard}
+            />
+          )}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
               <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
           onClose={closeThread}
@@ -2386,41 +2408,14 @@ function MessageBubble({
     : null;
 
   if (isSystem) {
-    const noticeText = formatSystemNotice(t, message.system_notice, isDirectChat);
-    const parsedOperator =
-      !noticeText && message.system_notice?.kind === "task_graph"
-        ? parseTaskNoticeOperator(message.content, message.system_notice.actor, participants)
-        : null;
     return (
       <div className="chat-bubble-system">
-        {message.system_notice?.kind === "task_graph" && <time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})} · </time>}
-        {noticeText ? (
-          noticeText
-        ) : parsedOperator ? (
-          <>
-            {onActorClick ? (
-              <button
-                type="button"
-                className="chat-system-actor-chip"
-                aria-haspopup="dialog"
-                aria-label={t("chat.actorCard.trigger", { name: parsedOperator.displayName })}
-                onClick={event => onActorClick(parsedOperator.actor, event.currentTarget)}
-              >
-                {parsedOperator.displayName}
-              </button>
-            ) : (
-              <span>{parsedOperator.displayName}</span>
-            )}
-            <span>：</span>
-            <MarkdownContent
-              content={parsedOperator.restMarkdown}
-              participants={participants}
-              onActorClick={onActorClick}
-            />
-          </>
-        ) : (
-          <MarkdownContent content={message.content} participants={participants} onActorClick={onActorClick} />
-        )}
+        <SystemNoticeBody
+          message={message}
+          isDirectChat={isDirectChat}
+          participants={participants}
+          onActorClick={onActorClick}
+        />
       </div>
     );
   }
@@ -2575,7 +2570,7 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
       }}>
       {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
-        <span>{mentionPlainText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
+        <span>{plainPreviewText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
       </span>)}
       <span className="chat-thread-entry-label">
         {expanded && <PanelRight size={13} aria-hidden="true" />}
@@ -2585,6 +2580,61 @@ function ThreadEntry({message, participants, expanded, onOpen}: {
           : t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}
       </span>
     </button>
+  );
+}
+
+function SystemNoticeBody({
+  message,
+  isDirectChat,
+  participants,
+  onActorClick,
+}: {
+  message: Message;
+  isDirectChat?: boolean;
+  participants?: Actor[];
+  onActorClick?: (actor: Actor, anchor: HTMLElement) => void;
+}) {
+  const { t } = useTranslation();
+  const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
+  const parsedOperator =
+    !noticeText && message.system_notice?.kind === "task_graph"
+      ? parseTaskNoticeOperator(message.content, message.system_notice.actor, participants)
+      : null;
+  return (
+    <>
+      {message.system_notice?.kind === "task_graph" && (
+        <time dateTime={message.created_at}>
+          {new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ·{" "}
+        </time>
+      )}
+      {noticeText ? (
+        noticeText
+      ) : parsedOperator ? (
+        <>
+          {onActorClick ? (
+            <button
+              type="button"
+              className="chat-system-actor-chip"
+              aria-haspopup="dialog"
+              aria-label={t("chat.actorCard.trigger", { name: parsedOperator.displayName })}
+              onClick={event => onActorClick(parsedOperator.actor, event.currentTarget)}
+            >
+              {parsedOperator.displayName}
+            </button>
+          ) : (
+            <span>{parsedOperator.displayName}</span>
+          )}
+          <span>：</span>
+          <MarkdownContent
+            content={parsedOperator.restMarkdown}
+            participants={participants}
+            onActorClick={onActorClick}
+          />
+        </>
+      ) : (
+        <MarkdownContent content={message.content} participants={participants} onActorClick={onActorClick} />
+      )}
+    </>
   );
 }
 

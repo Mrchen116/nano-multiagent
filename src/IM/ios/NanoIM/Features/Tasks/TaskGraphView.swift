@@ -6,13 +6,23 @@ struct TaskDetailLoader: View {
     let nodeID: String
     let onReference: (String, String, String?) -> Void
     var onOpenGraph: ((String, String?) -> Void)? = nil
+    var showsDismissButton: Bool = true
+    var actionConversationID: String? = nil
     @State private var graph: TaskGraph?
     @State private var error: String?
 
     var body: some View {
         Group {
             if let graph {
-                TaskNodeView(client: client, graph: graph, nodeID: nodeID, onReference: onReference, onOpenGraph: onOpenGraph)
+                TaskNodeView(
+                    client: client,
+                    graph: graph,
+                    nodeID: nodeID,
+                    onReference: onReference,
+                    onOpenGraph: onOpenGraph,
+                    showsDismissButton: showsDismissButton,
+                    actionConversationID: actionConversationID
+                )
             } else if let error {
                 ContentUnavailableView(L("任务不可用", "Task unavailable"), systemImage: "exclamationmark.circle", description: Text(error))
             } else {
@@ -554,6 +564,12 @@ private func referenceText(_ node: TaskNode, graph: TaskGraph, base: URL) -> Str
     return "[\(node.title)](\(url.url!.absoluteString))"
 }
 
+private struct TaskNodeGraphTarget: Hashable, Identifiable {
+    let graphID: String
+    let scopeID: String?
+    var id: String { graphID + ":" + (scopeID ?? "") }
+}
+
 /// Stage-adaptive detail sheet for any task card or graph node.
 struct TaskNodeView: View {
     let client: IMClient
@@ -561,6 +577,8 @@ struct TaskNodeView: View {
     let nodeID: String
     let onReference: (String, String, String?) -> Void
     var onOpenGraph: ((String, String?) -> Void)? = nil
+    var showsDismissButton: Bool = true
+    var actionConversationID: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var updatedGraph: TaskGraph?
@@ -570,10 +588,20 @@ struct TaskNodeView: View {
     @State private var claiming = false
     @State private var busy = false
     @State private var error: String?
+    @State private var pushedGraph: TaskNodeGraphTarget?
 
     private var currentGraph: TaskGraph { updatedGraph ?? graph }
 
+    private func openGraph(graphID: String, scopeID: String?) {
+        if let onOpenGraph {
+            onOpenGraph(graphID, scopeID)
+        } else {
+            pushedGraph = TaskNodeGraphTarget(graphID: graphID, scopeID: scopeID)
+        }
+    }
+
     var body: some View {
+        Group {
         if let node = currentGraph.nodes.first(where: { $0.id == nodeID }) {
             let graph = currentGraph
             let root = graph.rootNode
@@ -588,9 +616,7 @@ struct TaskNodeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         if let root, root.id != node.id {
                             TaskCrumbPill(text: L("所属目标：", "Goal: ") + root.title, highlight: true) {
-                                if let onOpenGraph {
-                                    onOpenGraph(graph.graph_id, node.container_id ?? root.id)
-                                }
+                                openGraph(graphID: graph.graph_id, scopeID: node.container_id ?? root.id)
                             }
                         } else {
                             Button { onReference(graph.conversation.id, "", graph.thread_root_id) } label: {
@@ -832,7 +858,7 @@ struct TaskNodeView: View {
             }
             .sheet(isPresented: $editing, onDismiss: { Task { await refresh() } }) {
                 NavigationStack {
-                    TaskEditorView(client: client, graph: graph, node: node, parentID: nil) {
+                    TaskEditorView(client: client, graph: graph, node: node, parentID: nil, actionConversationID: actionConversationID) {
                         editing = false
                         Task { await refresh() }
                     }
@@ -858,7 +884,9 @@ struct TaskNodeView: View {
             .navigationTitle(L("事项详情", "Task details"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(L("关闭", "Close")) { dismiss() } }
+                if showsDismissButton {
+                    ToolbarItem(placement: .confirmationAction) { Button(L("关闭", "Close")) { dismiss() } }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button(L("复制引用", "Copy reference"), systemImage: "link") {
@@ -877,7 +905,20 @@ struct TaskNodeView: View {
         } else {
             ContentUnavailableView(L("任务不可用", "Task unavailable"), systemImage: "exclamationmark.circle",
                                    description: Text(L("该任务已被删除或无法访问。", "This task was deleted or is inaccessible.")))
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("关闭", "Close")) { dismiss() } } }
+                .toolbar {
+                    if showsDismissButton {
+                        ToolbarItem(placement: .confirmationAction) { Button(L("关闭", "Close")) { dismiss() } }
+                    }
+                }
+        }
+        }
+        .navigationDestination(item: $pushedGraph) { target in
+            TaskGraphView(
+                client: client,
+                graphID: target.graphID,
+                scopeID: target.scopeID,
+                onReference: onReference
+            )
         }
     }
 
@@ -912,7 +953,7 @@ struct TaskNodeView: View {
     private func approve() async {
         busy = true; error = nil; defer { busy = false }
         do {
-            try await client.approveTask(graphID: currentGraph.graph_id, revision: currentGraph.revision, nodeID: nodeID)
+            try await client.approveTask(graphID: currentGraph.graph_id, revision: currentGraph.revision, nodeID: nodeID, conversationID: actionConversationID)
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -920,7 +961,7 @@ struct TaskNodeView: View {
     private func changeStatus(_ status: String) async {
         busy = true; error = nil; defer { busy = false }
         do {
-            try await client.applyTask(currentGraph, operations: [TaskOperations.setStatus(nodeID: nodeID, status: status)], key: UUID().uuidString)
+            try await client.applyTask(currentGraph, operations: [TaskOperations.setStatus(nodeID: nodeID, status: status)], conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -928,9 +969,9 @@ struct TaskNodeView: View {
     private func expandSingleCardToGoal() async {
         busy = true; error = nil; defer { busy = false }
         do {
-            try await client.applyTask(currentGraph, operations: [TaskOperations.setMode(nodeID: nodeID, mode: "dag")], key: UUID().uuidString)
+            try await client.applyTask(currentGraph, operations: [TaskOperations.setMode(nodeID: nodeID, mode: "dag")], conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
-            onOpenGraph?(currentGraph.graph_id, nodeID)
+            openGraph(graphID: currentGraph.graph_id, scopeID: nodeID)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -942,7 +983,7 @@ struct TaskNodeView: View {
         }
         busy = true; defer { busy = false }
         do {
-            try await client.applyTask(currentGraph, operations: [.object(["op": .string("claim_task"), "node_id": .string(nodeID)])], note: claimReason, key: UUID().uuidString)
+            try await client.applyTask(currentGraph, operations: [.object(["op": .string("claim_task"), "node_id": .string(nodeID)])], note: claimReason, conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
@@ -967,7 +1008,15 @@ struct TaskNodeView: View {
     private func related(_ nodes: [TaskNode], title: String) -> some View {
         ForEach(nodes) { node in
             NavigationLink {
-                TaskNodeView(client: client, graph: currentGraph, nodeID: node.id, onReference: onReference, onOpenGraph: onOpenGraph)
+                TaskNodeView(
+                    client: client,
+                    graph: currentGraph,
+                    nodeID: node.id,
+                    onReference: onReference,
+                    onOpenGraph: onOpenGraph,
+                    showsDismissButton: showsDismissButton,
+                    actionConversationID: actionConversationID
+                )
             } label: {
                 HStack {
                     TaskStatusBadge(status: node.status)
@@ -988,57 +1037,8 @@ struct GroupTasksView: View {
     let client: IMClient
     let conversationID: String
     var onReference: (String, String, String?) -> Void = { _, _, _ in }
-    @State private var items: [TaskActivity] = []
-    @State private var error: String?
-    @State private var creating = false
-    @State private var canWrite = false
 
     var body: some View {
-        List {
-            if let error { ErrorNotice(message: error) }
-            ForEach(items) { item in
-                NavigationLink {
-                    TaskGraphView(client: client, graphID: item.graph_id, scopeID: item.scope_id, initialNodeID: item.node_id, onReference: onReference)
-                } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        TaskStatusBadge(status: item.status)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).font(.subheadline.weight(.semibold))
-                            Text(item.root_title).font(.caption).foregroundStyle(NanoTheme.muted)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-            }
-            if items.isEmpty, error == nil { Text(L("暂无关联任务", "No related tasks")) }
-        }
-        .nanoList()
-        .navigationTitle(L("本群任务", "Group tasks"))
-        .toolbar {
-            if canWrite {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { creating = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel(L("创建根任务", "Create root task"))
-                }
-            }
-        }
-        .sheet(isPresented: $creating) {
-            NavigationStack {
-                TaskEditorView(client: client, graph: nil, node: nil, parentID: nil, conversationID: conversationID) {
-                    creating = false
-                    Task { await load() }
-                }
-            }
-        }
-        .task { await load() }
-        .refreshable { await load() }
-    }
-
-    private func load() async {
-        canWrite = (try? await client.get("/im/v1/conversations/\(conversationID.pathComponent)") as Conversation)?.can_write == true
-        do {
-            let page: ItemsPage<TaskActivity> = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)/task-activity")
-            items = page.items
-        } catch { self.error = error.localizedDescription }
+        ConversationTasksView(client: client, conversationID: conversationID, onReference: onReference)
     }
 }

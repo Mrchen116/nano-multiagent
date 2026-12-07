@@ -271,6 +271,41 @@ struct TaskContractsTests {
         #expect(legacy.thread_root_id == nil)
     }
 
+    @Test func conversationTaskActivityDecodesLegacyAndEnrichedPayloadsAndKeepsPriorityOrder() throws {
+        // Legacy 7-field TaskActivity JSON must still decode with optional additive fields nil.
+        let legacyJSON = """
+        {"items":[{"graph_id":"tg_1","node_id":"n1","title":"Old task","status":"doing","root_title":"Old task","updated_at":"2026-12-01T00:00:00Z","relative_url":"/tasks/tg_1?node=n1"}]}
+        """
+        let legacyPage = try JSONDecoder().decode(ItemsPage<TaskActivity>.self, from: Data(legacyJSON.utf8))
+        let legacyItem = try #require(legacyPage.items.first)
+        #expect(legacyItem.id == "tg_1:n1")
+        #expect(legacyItem.is_for_me == nil)
+        #expect(legacyItem.is_cross_chat == nil)
+        #expect(legacyItem.child_count == nil)
+        #expect(legacyItem.assignee == nil)
+
+        // Enriched TaskActivity JSON decodes additive fields cleanly.
+        let enrichedJSON = """
+        {"items":[{"graph_id":"tg_2","root_node_id":"n1","node_id":"n2","title":"Review PR","description":"Check migration","status":"waiting","root_title":"Ship v2","updated_at":"2026-12-02T00:00:00Z","relative_url":"/tasks/tg_2?node=n2","assignee":{"type":"user","id":"u1","display_name":"Alice"},"wait":{"reason":"Waiting on QA","asked_user_id":"u1"},"direct_counts":{"todo":0,"doing":1,"waiting":0,"in_review":0,"done":2,"paused":0,"closed":0,"total":3},"conversation":{"id":"c_other","title":"Team B","visibility":"private","is_member":true,"can_write":true},"is_for_me":true,"is_cross_chat":true,"is_goal_graph":true,"child_count":3}]}
+        """
+        let enrichedPage = try JSONDecoder().decode(ItemsPage<TaskActivity>.self, from: Data(enrichedJSON.utf8))
+        let item = try #require(enrichedPage.items.first)
+        #expect(item.root_node_id == "n1")
+        #expect(item.assignee?.display_name == "Alice")
+        #expect(item.wait?.reason == "Waiting on QA")
+        #expect(item.direct_counts?.done == 2)
+        #expect(item.conversation?.title == "Team B")
+        #expect(item.is_for_me == true)
+        #expect(item.is_cross_chat == true)
+        #expect(item.is_goal_graph == true)
+        #expect(item.child_count == 3)
+
+        // Action-priority 9-status order, 5 active statuses, and 4 default-folded statuses match design.
+        #expect(conversationTaskStatusOrder == ["proposed", "doing", "waiting", "in_review", "todo", "paused", "backlog", "done", "closed"])
+        #expect(conversationTaskActiveStatuses == Set(["proposed", "doing", "waiting", "in_review", "todo"]))
+        #expect(conversationTaskInitialCollapsed == Set(["paused", "backlog", "done", "closed"]))
+    }
+
     @Test func prospectiveWaitKindsDecodeEditWithExpiresDirtyGuardAndMerge409PerField() throws {
         let json = #"{"id":"n1","container_id":null,"title":"Watch XX","description":"","mode":"none","status":"waiting","result":"","selection_reason":"","links":[],"order":0,"created_at":"now","updated_at":"now","updated_by":"PA","wait":{"reason":"If XX reaches out tomorrow, check flights","kind":"event_cue","condition":"XX contacts owner","expires_at":"2026-12-08T23:59:59+08:00","source_message_ids":["01abc2ef"],"asked_user_id":"u_alice","schedule_id":"sched_1","owner_agent_id":"pa","session_id":"s1","next_check_at":"2026-12-08T15:00:00Z"},"wait_asked_user":{"type":"user","id":"u_alice","display_name":"Alice"}}"#
         let node = try JSONDecoder().decode(TaskNode.self, from: Data(json.utf8))
