@@ -223,3 +223,57 @@
 
 - **`R2-R1`**：`accepted`。作为实施期细节直接在 M1 落实于 `src/IM/ios/NanoIM/Features/Agents/CapabilitySelection.swift`（`changeCapabilities` 转换 `explicit_allowlist → explicit_denylist` 时使用 `Set(effectiveSelectedSkills(...))`），不改动已审定设计。
 - **`R2-R2`**：`accepted`。作为实施期细节直接在 M1 同步更新 `packages/product-contracts/src/index.ts:11` 中 `SkillRoot['audience']` 联合类型，不改动已审定设计。
+
+
+---
+
+## Round 3
+
+### Metadata
+
+- **Reviewer**: independent `change-design-reviewer` (subagent `054109b9-5419-42de-9003-60cae28583e4`)
+- **Review Mode**: `full`
+- **Mode Reason**: 用户提出实质需求调整（新建个人助手 PA 在节点支持时默认开启 `computer_use`，普通 Global / SingleThread 助手默认关闭），同步变更了 `spec.md`、`design.md`、两份 `delta-spec` 与 M1 退出标准；按 `change-design-reviewer` 规范，涉及需求与 milestone 变更时采用 `full` 模式全面复核一致性，未受影响项引用 Round 1 / Round 2 证据。
+- **Started At**: `2026-12-07T12:51:47+09:00`
+- **Completed At**: `2026-12-07T12:53:40+09:00`
+- **Duration**: ~1m 53s
+
+### Verdict
+
+**Approved** — **0 CRITICAL / 0 WARNING**（沿用 `R2-R1` 实现提示，无新增问题）
+
+---
+
+### Coverage 与证据
+
+1. **需求调整与真实代码入口全面核实（PA 默认开启 / 普通助手默认关闭）**：
+   - **唯一 PA 创建入口核实**：检索全仓 `apps/` 与 `src/IM/` 确认 `POST /im/v1/personal-agent`（`apps/im-server/src/personal-agent.ts:617-673`）是 Web、Desktop 与 iOS 唯一的个人助手创建入口。在 `L663-665` 保留既有 PA 显式启用循环并对 `computer_use` 增加 `catalog.tools` 含 `'computer_use'` 且 `catalog.skills` 含 `'nano-computer-use'` 的可用性守卫：
+     - 升级后节点：显式落盘 `features.computer_use = true`、`tool_allowlist` 含 `'computer_use'`、`skills_selection_mode = 'default_discovery'`；`sanitizeStaticToolAllowlist` 保留 `'computer_use'`，节点 `validateCapabilities` 通过，主助手 / DSH Worker / 外部 CLI Worker / SlashPicker / Web / iOS 均开箱处于开启态且可随时在设置页关闭。
+     - 未升级旧节点或缺少必需能力的测试节点：安全跳过 `computer_use`，保持 `features.computer_use = false` 且不向 `tool_allowlist` 添加 `'computer_use'`，既不阻断 PA 创建也不破坏既有 `personal-agent.test.ts:169` 等轻量 mock。
+   - **共享声明保持 `default_on: false` 的全链路一致性核实**：
+     - 普通 Global / SingleThread 新建入口（`apps/im-server/src/agent-creation.ts:305`、`personal-agent-creation.ts:50`、Web `agent-create-page.tsx:348-350`、iOS `CapabilitySelection.swift:212-213`）均读取 `default_on: false`，稳定默认关闭。
+     - 存量未勾选过 `computer_use` 的老 PA（`features.computer_use === undefined` 且 `tool_allowlist` 不含 `'computer_use'`）由 `effectiveCapabilityFeatures` 推导为 `false`，不会静默开启缺工具的半残 Feature 导致启动或保存受阻；存量已勾选 `computer_use` 的老 PA 与普通助手自动兼容识别为开启。
+     - `apps/node/src/capabilities.ts` 的 `isDefaultOnBuiltinSkill('nano-computer-use')` 保持返回 `false` 经核实无副作用（`personal-agent.ts:664` 使用 `default_discovery` 不依赖 `skill.default_on`；`agent-creation.ts` 与 `personal-agent-creation.ts` 正确排除 `nano-computer-use`）。
+2. **四份文档一致性与门禁核实**：
+   - 逐段核对 `spec.md`、`design.md`、`specs/gateway/agent-capabilities.md` 与 `specs/im/agents-nodes.md`，确认“新建 PA 节点支持时默认开启 / 缺失能力时保持关闭不阻塞创建、普通 Global / SingleThread 默认关闭、存量未启用保持关闭、存量已勾选无感升级为开启”在全部场景、验收标准、Context 生命周期、五端对齐矩阵、G1 审查问题与 M1 退出标准中表述完全一致，无遗留冲突句；同时已将 `R2-R2` 提及的 `packages/product-contracts/src/index.ts` 并入 M1 范围。
+   - 实跑 `python3 scripts/check_platform_parity.py` 验证通过。
+3. **未受影响项**：
+   - `retained_from: Round 1 & Round 2` — 跨包依赖边界、独立受管分区 `computer/` + `audience: 'computer_use'` 物理隔离与 0 噪音、全链路 `source === 'builtin'` 防遮蔽、`migrateSkills` / `changeCapability` / `promptPreview` 存量 `explicit_allowlist` 伴随物化闭环、Web/iOS `feature.available === false` 不可用标示与 Skill 隐藏门控、Web `BrowserPairingSection` 网格外全宽布局与 `effectiveFeatures.computer_use` 显隐判据、`restrictSelection` 只降不升、移除 `PATH` 注入、无需一次性部署迁移脚本与独立 `prototype.html`、以及 G1/G2 与 Runbook 隔离验证均未受本轮 PA 默认态调整破坏，沿用 Round 1 与 Round 2 证据。
+
+---
+
+### 历史问题闭环
+
+Round 1 全部 6 项问题已于 Round 2 全部 `closed`；本轮无新开历史问题。
+
+---
+
+### Issues
+
+无（`0 CRITICAL / 0 WARNING`）。
+
+---
+
+### Recommendations（可选实现提示，不阻断）
+
+- 沿用 **`R2-R1`**：iOS 实施 `CapabilitySelection.swift` 时注意同步更新 `changeCapabilities(_ actions:)`（`CapabilitySelection.swift:110`）将 `Set(skills)` 改为 `Set(effectiveSelectedSkills(capabilities: capabilities, personal: personal))`（`R2-R2` 的 `packages/product-contracts/src/index.ts` 已纳入 M1 范围）。

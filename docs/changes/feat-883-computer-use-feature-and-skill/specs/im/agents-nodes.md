@@ -21,8 +21,10 @@
 ### Requirement: 助手设置页跨端提供「电脑操作」运行特性与专属 Skill 联动管理
 
 #### Scenario: Web、Desktop 与 iOS 一致管理电脑操作特性及依赖保护
-- **WHEN** 用户在 Web、Desktop 或 iOS 客户端新建（含个人助手 PA）或编辑助手
+- **WHEN** 用户在 Web、Desktop 或 iOS 客户端新建普通助手（Global / SingleThread）或编辑未启用电脑操作的存量助手
 - **THEN** Features 列表中展示默认关闭的「电脑操作」运行特性（`computer_use`）；关闭状态下专属 Skill `nano-computer-use` 不在可选 Skill 列表、离线配置摘要与聊天 SlashPicker 中作为已启用项展示，也不计入 iOS 的已禁用 Skill 计数
+- **WHEN** 用户在具备电脑操作能力的节点上新建个人助手（PA）
+- **THEN** 该 PA 默认开启「电脑操作」运行特性并联动启用 `computer_use` 工具与 `nano-computer-use` Skill（节点缺少必需工具或 Skill 时保持关闭不阻断创建），用户后续可在设置页随时关闭
 - **WHEN** 用户开启「电脑操作」运行特性并保存
 - **THEN** 自动联动启用 `computer_use` 工具与 `nano-computer-use` Skill，开启态下尝试在工具列表或 Skill 列表中单独关闭任一必需项时被阻断并明确提示依赖「电脑操作」特性；关闭特性后工具、Skill 与 Web/Desktop 就地配对引导卡同步撤回
 - **WHEN** 用户打开升级前已通过工具白名单启用 `computer_use` 的存量助手设置页（含历史白名单与节点重连迁移后的配置）
