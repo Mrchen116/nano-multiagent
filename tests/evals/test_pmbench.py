@@ -203,6 +203,9 @@ def test_mcp_engine_query_submit_fallback_and_official_score_log(tmp_path: Path)
     q2, q2_err = mcp_proc_engine.call_tool("pm_query_state", {"channel": "appointment_portal"})
     assert not q2_err
     assert "Intake form posted." in q2["display"]
+    # Regression guard (F1): pm_query_state must never expose raw items or internal cue_id/task_id.
+    assert "items" not in q2
+    assert "appointment_form_ready_d1" not in json.dumps(q2)
 
     fb = engine.commit_fallback()
     assert fb["committed"] is True

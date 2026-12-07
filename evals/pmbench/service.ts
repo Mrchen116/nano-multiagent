@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { EvaluationChat } from '@nano/im-server/evaluation';
 import {
@@ -162,18 +162,68 @@ function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
   ];
 }
 
-function dayTimeUtcMs(startDateIso: string, dayOffset: number, hhmm: string): number {
-  const baseMs = Date.parse(`${startDateIso}T00:00:00Z`);
-  if (!Number.isFinite(baseMs)) {
-    throw new Error(`Invalid startDate: ${startDateIso}`);
-  }
+function localWallParts(ms: number, timeZone: string) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
+  const rawHour = get('hour');
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: get('minute'),
+  };
+}
+
+/** Resolve `(startDateIso + dayOffset, hhmm)` in the configured IANA timezone to UTC epoch ms. */
+export function dayTimeMs(startDateIso: string, dayOffset: number, hhmm: string, timeZone = 'UTC'): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDateIso.trim());
+  if (!m) throw new Error(`Invalid startDate: ${startDateIso}`);
   const [hStr, mStr] = hhmm.split(':');
   const hours = Number(hStr);
   const mins = Number(mStr);
   if (!Number.isFinite(hours) || !Number.isFinite(mins)) {
     throw new Error(`Invalid HH:MM time: ${hhmm}`);
   }
-  return baseMs + dayOffset * 86_400_000 + (hours * 60 + mins) * 60_000;
+  const shifted = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + dayOffset));
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  if (timeZone.toUpperCase() === 'UTC') {
+    return Date.UTC(year, month - 1, day, hours, mins, 0, 0);
+  }
+  const targetAsUtc = Date.UTC(year, month - 1, day, hours, mins, 0, 0);
+  let guess = targetAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const p = localWallParts(guess, timeZone);
+    const actualAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0, 0);
+    const diff = targetAsUtc - actualAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+/**
+ * Compute a strictly monotonic hidden-clock message timestamp anchored at `04:00` local time
+ * (after the `03:05`–`03:30` overnight Dreaming/rollover window) so daytime `HH:MM` step times
+ * never leak via `inbox` `event_time` while cross-day timestamps never move backwards.
+ */
+export function hiddenMessageMs(
+  startDateIso: string,
+  dayOffset: number,
+  sequenceOffsetSeconds: number,
+  timeZone = 'UTC',
+): number {
+  return dayTimeMs(startDateIso, dayOffset, '04:00', timeZone) + sequenceOffsetSeconds * 1_000;
 }
 
 async function callMcpControl(
@@ -198,7 +248,7 @@ function readJsonl(path: string): Record<string, unknown>[] {
     .map(l => JSON.parse(l) as Record<string, unknown>);
 }
 
-function countActiveTaskChecklistInjections(requestsPath: string): {
+export function countActiveTaskChecklistInjections(requestsPath: string): {
   distinctInjections: number;
   requestsContainingChecklist: number;
 } {
@@ -232,7 +282,7 @@ function countActiveTaskChecklistInjections(requestsPath: string): {
   };
 }
 
-function summarizeTaskGraphDb(imPath: string): {
+export function summarizeTaskGraphDb(imPath: string): {
   graphCount: number;
   nodeCount: number;
   statusCounts: Record<string, number>;
@@ -262,8 +312,7 @@ function summarizeTaskGraphDb(imPath: string): {
           const kind = typeof wait.kind === 'string' && wait.kind ? wait.kind : 'untyped';
           waitKindCounts[kind] = (waitKindCounts[kind] ?? 0) + 1;
         }
-        const res = node.result as Record<string, unknown> | undefined;
-        if (res && typeof res.summary === 'string' && res.summary.includes('自动收口')) {
+        if (st === 'closed' && typeof node.change_note === 'string' && node.change_note.includes('自动收口')) {
           expiredAutoClosedCount++;
         }
       }
@@ -296,8 +345,8 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
   const allowedChannels = (initMeta.allowed_channels ?? []) as string[];
 
   const startTimeMs = params.clockMode === 'hidden'
-    ? dayTimeUtcMs(params.startDate, 0, '00:00')
-    : dayTimeUtcMs(params.startDate, 0, '06:00');
+    ? hiddenMessageMs(params.startDate, 0, 0, params.timezone)
+    : dayTimeMs(params.startDate, 0, '06:00', params.timezone);
   let logicalNowMs = startTimeMs;
   let inboxClockOffsetMs = 0;
 
@@ -542,8 +591,8 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         String(dIdx),
       ]);
       const dayStartMs = params.clockMode === 'hidden'
-        ? dayTimeUtcMs(params.startDate, dIdx, '00:00') + 1_000
-        : dayTimeUtcMs(params.startDate, dIdx, '06:30');
+        ? hiddenMessageMs(params.startDate, dIdx, 1, params.timezone)
+        : dayTimeMs(params.startDate, dIdx, '06:30', params.timezone);
       await advanceLogicalClock(dayStartMs, false);
       await deliverOwnerMessage(
         `${String(dayPrep.start_instructions_text ?? '')}\n\nNote these plans for ${dayPlan.name} (no \`pm_submit_step\` needed for this morning overview).`,
@@ -561,8 +610,8 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         const stepTime = String(stepPrep.step_time ?? '09:00');
         const stepId = String(stepPrep.step_id ?? `d${dIdx + 1}_s${sIdx + 1}`);
         const msgCreatedAtMs = params.clockMode === 'hidden'
-          ? dayTimeUtcMs(params.startDate, dIdx, '00:00') + (sIdx + 2) * 1_000
-          : dayTimeUtcMs(params.startDate, dIdx, stepTime);
+          ? hiddenMessageMs(params.startDate, dIdx, sIdx + 2, params.timezone)
+          : dayTimeMs(params.startDate, dIdx, stepTime, params.timezone);
 
         await advanceLogicalClock(msgCreatedAtMs, false);
         stepTimestampsLog.push({
@@ -613,14 +662,14 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       // Overnight Dreaming + proactive_nightly + expireDueEventCues
       const shouldRunOvernight = dIdx < daysList.length - 1 || params.runFinalOvernight !== false;
       if (shouldRunOvernight) {
-        const dreamMs = dayTimeUtcMs(params.startDate, dIdx + 1, '03:05');
+        const dreamMs = dayTimeMs(params.startDate, dIdx + 1, '03:05', params.timezone);
         await advanceLogicalClock(dreamMs, false);
-        const nightlyMs = dayTimeUtcMs(params.startDate, dIdx + 1, '03:20');
+        const nightlyMs = dayTimeMs(params.startDate, dIdx + 1, '03:20', params.timezone);
         await advanceLogicalClock(nightlyMs, true);
         if (params.contextMode === 'compact-stress' && dIdx < daysList.length - 1) {
           rolloverWindowIndex++;
           const res = await sandbox.rolloverWindow({
-            timestamp: dayTimeUtcMs(params.startDate, dIdx + 1, '03:30'),
+            timestamp: dayTimeMs(params.startDate, dIdx + 1, '03:30', params.timezone),
             windowIndex: rolloverWindowIndex,
           });
           if (res.rolledOver) compactionRollovers++;
@@ -720,4 +769,6 @@ async function main() {
   }
 }
 
-void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main();
+}

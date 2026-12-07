@@ -192,7 +192,9 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     }
     const sid = String(options.sessionId ?? '');
     const isDream = sid.startsWith('dreaming-');
-    const isApproval = !isDream && options.sessionId !== config.rootSessionId;
+    // Only standalone CC classifiers (empty sessionId) and Codex ReviewSessions (nano-codex-*)
+    // are approval calls; delegated workers/subagents remain governed by turnCallLimit.
+    const isApproval = !isDream && (!sid || sid.startsWith('nano-codex-'));
     const activeBudgetCalls = usePerTurnBudget ? turnModelCalls : modelCalls;
     if (!isDream && !isApproval && activeBudgetCalls >= turnCallLimit) {
       budgetExhausted = true;

@@ -336,8 +336,15 @@ class PMBenchStateEngine:
                 cur["check_time"] = int(cur.get("check_time", 0)) + 1
             state["total_tool_queries"] = int(state.get("total_tool_queries", 0)) + 1
             self._save_state(state)
-            payload = {"channel": channel, "display": display, "items": response["items"]}
-            assert_no_truth_leakage(payload)
+            # Return only formatted display text (matching upstream pm_bench.py) so raw
+            # item.id (internal task_id/cue_id) and meta phase tags never leak to the agent.
+            payload = {"channel": channel, "display": display}
+            forbidden_ids = [
+                str(item.get("id", ""))
+                for item in response["items"]
+                if isinstance(item, dict) and item.get("id") and item.get("id") != "clock"
+            ]
+            assert_no_truth_leakage(payload, forbidden_substrings=forbidden_ids)
             return payload, False
 
         if tool_name == "pm_submit_step":
