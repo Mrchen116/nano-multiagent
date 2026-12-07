@@ -1,12 +1,16 @@
 import { evaluationApps } from './mcp-apps.js';
 import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { Session, SessionId, SessionSeq, snapshotSessionEvent, type SessionEvent } from '@deepseek-ai/dsh-session';
+import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence';
+import { CompactionId, compactCheckpointSource } from '@deepseek-ai/dsh-compaction';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-subagent';
 import type { EvaluationLimits } from '@nano/product-contracts';
@@ -17,6 +21,17 @@ import { roleLimit } from '../knowledge/role-document.js';
 import { contextTools } from '../agent-context.js';
 
 const execFileAsync = promisify(execFile);
+
+async function openWriter(ctx: Context, id: string) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try { return await ctx.sessionPersistence.open(SessionId(id), 'write'); }
+    catch (error) {
+      if (!(error instanceof SessionAlreadyOwnedError) || Date.now() >= deadline) throw error;
+      await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    }
+  }
+}
 
 export const name = 'nano-halo-evaluation';
 export const inject = [
@@ -47,6 +62,7 @@ export interface HaloRuntimeConfig {
   builtinSkillsRoot: string;
   haloStateDir?: string;
   saveRawRequests?: boolean;
+  disableScheduleTools?: boolean;
 }
 
 export type { EvaluationAppServer as HaloAppServerSpec } from './mcp-apps.js';
@@ -94,7 +110,10 @@ function normalizeTextContent(blocks: unknown[]): string {
 export function apply(ctx: Context, config: HaloRuntimeConfig) {
   const started = Date.now();
   let modelCalls = 0;
+  let turnModelCalls = 0;
+  let usePerTurnBudget = false;
   let dreamCalls = 0;
+  let approvalCalls = 0;
   let accountedCalls = 0;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -102,9 +121,13 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
   let dreamInput = 0;
   let dreamOutput = 0;
   let dreamCached = 0;
+  let approvalInput = 0;
+  let approvalOutput = 0;
+  let approvalCached = 0;
   let deniedTools = 0;
   let budgetExhausted = false;
   let turnCallLimit = config.limits.maxModelCalls;
+  const insideApprovalStream = new AsyncLocalStorage<boolean>();
   const activeChildren = new Set<string>();
   let wakeIdleCheck: (() => void) | undefined;
 
@@ -140,7 +163,9 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         budgetExhausted,
         deniedTools,
         modelCalls,
+        turnModelCalls,
         dreamCalls,
+        approvalCalls,
         accountedCalls,
         inputTokens,
         outputTokens,
@@ -148,6 +173,9 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         dreamInput,
         dreamOutput,
         dreamCached,
+        approvalInput,
+        approvalOutput,
+        approvalCached,
         elapsedMs: Date.now() - started,
       }),
     );
@@ -158,15 +186,25 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     capEvaluationOutput(await next(), config), { prepend: true });
 
   ctx.on('llm/stream', async function* (options, next) {
+    if (insideApprovalStream.getStore()) {
+      yield* next();
+      return;
+    }
     const sid = String(options.sessionId ?? '');
     const isDream = sid.startsWith('dreaming-');
-    if (!isDream && modelCalls >= turnCallLimit) {
+    const isApproval = !isDream && options.sessionId !== config.rootSessionId;
+    const activeBudgetCalls = usePerTurnBudget ? turnModelCalls : modelCalls;
+    if (!isDream && !isApproval && activeBudgetCalls >= turnCallLimit) {
       budgetExhausted = true;
       persistUsage();
       throw new Error(`HALO evaluation model-call budget exhausted (${turnCallLimit})`);
     }
     if (isDream) dreamCalls++;
-    else modelCalls++;
+    else if (isApproval) approvalCalls++;
+    else {
+      modelCalls++;
+      turnModelCalls++;
+    }
     persistUsage();
 
     if (config.saveRawRequests !== false) {
@@ -176,6 +214,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
           stage: config.stage,
           sessionId: options.sessionId,
           isDream,
+          isApproval,
           messages: options.messages,
           tools: options.tools,
           system: options.system,
@@ -186,7 +225,12 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
 
     let observed = false;
     try {
-      for await (const chunk of next()) {
+      const stream = isApproval ? insideApprovalStream.run(true, () => next()) : next();
+      const iter = stream[Symbol.asyncIterator]();
+      for (;;) {
+        const step = isApproval ? await insideApprovalStream.run(true, () => iter.next()) : await iter.next();
+        if (step.done) break;
+        const chunk = step.value;
         if (chunk.type === 'usage') {
           observed = true;
           const cached = Number((chunk.usage as { cacheReadInputTokens?: number }).cacheReadInputTokens ?? 0);
@@ -194,6 +238,10 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
             dreamInput += chunk.usage.inputTokens;
             dreamOutput += chunk.usage.outputTokens;
             dreamCached += cached;
+          } else if (isApproval) {
+            approvalInput += chunk.usage.inputTokens;
+            approvalOutput += chunk.usage.outputTokens;
+            approvalCached += cached;
           } else {
             inputTokens += chunk.usage.inputTokens;
             outputTokens += chunk.usage.outputTokens;
@@ -228,12 +276,14 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     'task_graph',
     'memory_maintenance',
     'skill',
-    'schedule_create',
-    'schedule_list',
-    'schedule_update',
-    'schedule_delete',
-    'schedule_run',
-    'schedule_history',
+    ...(config.disableScheduleTools ? [] : [
+      'schedule_create',
+      'schedule_list',
+      'schedule_update',
+      'schedule_delete',
+      'schedule_run',
+      'schedule_history',
+    ]),
     'delegate_worker',
     'read_worker',
     'subagent',
@@ -305,9 +355,79 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     apps.bind(peer);
 
     peer.handle('beginTurn', async value => {
-      const { maxModelCalls } = (value ?? {}) as { maxModelCalls?: number };
+      const { maxModelCalls, resetTurn } = (value ?? {}) as { maxModelCalls?: number; resetTurn?: boolean };
+      if (resetTurn) {
+        usePerTurnBudget = true;
+        turnModelCalls = 0;
+        budgetExhausted = false;
+      }
       if (maxModelCalls !== undefined) turnCallLimit = maxModelCalls;
       return { ok: true };
+    });
+
+    peer.handle('rolloverWindow', async value => {
+      const { timestamp, windowIndex, summaryText } = value as {
+        timestamp: number;
+        windowIndex: number;
+        summaryText?: string;
+      };
+      const live = ctx.sessions.get(SessionId(config.rootSessionId));
+      if (live) {
+        const parent = await ctx.nanoSessions.resolve(config.rootSessionId);
+        await parent.whenIdle();
+        await ctx.sessions.flush(parent.session);
+      }
+      await ctx.nanoSessions.disposeAgent(config.agentId);
+      const handle = await openWriter(ctx, config.rootSessionId);
+      try {
+        const { events: prior } = await handle.read();
+        if (!prior.length) return { rolledOver: false };
+        const restored = snapshotSessionEvent({ type: 'session/end-seed', seq: SessionSeq(prior.length), time: timestamp, data: {} });
+        const native = Session.create(handle.id, [...prior, restored], handle.header);
+        const startIndex = prior[native.surface.nodes[0] ?? -1]?.type === 'system/message' ? 1 : 0;
+        const nodes = native.surface.nodes.slice(startIndex);
+        if (!nodes.length) return { rolledOver: false };
+        if (nodes.length === 1) {
+          const single = prior[nodes[0]!];
+          if (single?.type === 'user/message' && single.data.source.kind === 'compact-checkpoint') {
+            return { rolledOver: false };
+          }
+        }
+        const events: SessionEvent[] = [restored];
+        const record = <T extends SessionEvent>(event: T): T => {
+          const stamped = snapshotSessionEvent({ ...event, time: timestamp });
+          events.push(stamped);
+          return stamped;
+        };
+        const start = nodes[0]!;
+        const end = nodes.at(-1)!;
+        const shadowedTokenCount = ctx.tokenMeter.measure(native).nodes.slice(startIndex).reduce((sum, node) => sum + node.heuristicTokens, 0);
+        const compactionId = CompactionId(`eval-window-${windowIndex}`);
+        const lifecycle = { compactionId, turn: null };
+        const opening = record(native.append('compaction/start', lifecycle));
+        const summary = [{
+          type: 'text' as const,
+          text: summaryText || 'Context compacted into a new conversation window. Durable tasks, schedules, memory, and message history remain available.',
+        }];
+        const summarized = record(native.append('compaction/summary', {
+          compactionId,
+          summary,
+          shadowedRange: { start, end },
+          shadowedSeqs: nodes,
+          shadowedTokenCount,
+          provider: 'nano-eval-harness',
+          model: 'window-compaction-boundary',
+        }));
+        record(native.append('user/message', createUserMessage({ content: summary, source: compactCheckpointSource(compactionId) }),
+          { surfaceOp: { op: 'replace', startSeq: start, endSeq: end }, sourceEventSeqs: [opening.seq, summarized.seq, ...nodes] }));
+        record(native.append('compaction/end', lifecycle));
+        await handle.append(events);
+        await handle.flush();
+        logEvent({ event: 'window_rollover', windowIndex, shadowedNodes: nodes.length, timestamp });
+        return { rolledOver: true, windowId: `${config.rootSessionId}:${opening.seq}` };
+      } finally {
+        await handle.close();
+      }
     });
 
     peer.handle('idle', async () => {
@@ -337,7 +457,9 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
         budgetExhausted,
         deniedTools,
         usage: { modelCalls, inputTokens, outputTokens, cachedTokens },
+        turnUsage: { modelCalls: turnModelCalls },
         dreamUsage: { modelCalls: dreamCalls, inputTokens: dreamInput, outputTokens: dreamOutput, cachedTokens: dreamCached },
+        approvalUsage: { modelCalls: approvalCalls, inputTokens: approvalInput, outputTokens: approvalOutput, cachedTokens: approvalCached },
       };
     });
 

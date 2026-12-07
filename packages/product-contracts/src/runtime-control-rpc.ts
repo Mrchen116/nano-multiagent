@@ -142,7 +142,7 @@ export const nodeControl = {
 const evalSession = z.object({id,date:text,timestamp:z.number(),turns:z.array(z.object({role:z.enum(['user','assistant']),content:text}))});
 const history = z.object({caseKey:id,sessions:z.array(evalSession)});
 const evalStatus = z.object({status:id});
-const limits = z.object({maxModelCalls:count.optional(),timestamp:z.number().optional()});
+const limits = z.object({maxModelCalls:count.optional(),timestamp:z.number().optional(),resetTurn:bool.optional()});
 const mcpServer = z.object({command:id,args:z.array(text),cwd:id.optional(),env:z.record(text,text).optional()});
 const usage = z.object({modelCalls:count,inputTokens:z.number().nullable(),outputTokens:z.number().nullable()});
 
@@ -157,7 +157,7 @@ export const evaluationControl = {
   unmountApps:rpc(none,ok),
   initRoot:rpc(input({timestamp:z.number()}),z.object({initialized:bool})),
   advanceClock:rpc(input({toMs:z.number(),force:bool.optional()}),z.object({logicalTime:z.number(),runs:z.array(dataObject)})),
-  rolloverWindow:rpc(input({windowIndex:count,timestamp:z.number()}),z.object({rolledOver:bool,windowId:text.optional()})),
+  rolloverWindow:rpc(input({windowIndex:count,timestamp:z.number(),summaryText:text.optional()}),z.object({rolledOver:bool,windowId:text.optional()})),
   beginTurn:rpc(limits,ok),
   readRole:rpc(none,z.object({exists:bool,path:text,content:text,chars:count,withinLimit:bool})),
   readMemory:rpc(none,z.object({exists:bool,files:z.array(text),entryText:text,policyText:text,signalsText:text})),

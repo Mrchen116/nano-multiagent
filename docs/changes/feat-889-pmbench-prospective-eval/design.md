@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-08 (M1): 在离线评测控制契约 `packages/product-contracts/src/runtime-control-rpc.ts`（`evaluationControl`）中为 `beginTurn` 的 `limits` 补充 `resetTurn?: boolean`、为 `rolloverWindow` 补充 `summaryText?: string`，防止 `RpcPeer.open('evaluation')` 剥离可选参数（仅影响离线评测 socket，不影响生产 stdio 或五端契约）。
+
 ## 现状分析
 
 ### 涉及范围

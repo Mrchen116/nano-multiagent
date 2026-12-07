@@ -344,6 +344,7 @@ async function launchRig(params: {
   let eventInbox!: EventInboxStore;
   let globalAgent!: GlobalAgent;
   let proactive!: ProactiveCoordinator;
+  let taskExecution!: TaskExecution;
 
   const resolvedProvider = params.modelConfig.provider || 'halo-eval';
   const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
@@ -376,6 +377,20 @@ async function launchRig(params: {
         rootSessionId: params.identity.rootSessionId,
         startTime: params.startTimeMs,
         collaborationScope: 'team',
+        onGatewayFrame: frame => {
+          if (frame.type === 'task.execution.changed' && taskExecution) {
+            const payload = (frame.payload ?? {}) as { agent_id?: string };
+            const targetAgentId = typeof payload.agent_id === 'string' ? payload.agent_id : params.identity.agentId;
+            void taskExecution.changed(targetAgentId, false).catch(() => {});
+          }
+        },
+        taskRuntimeHooks: {
+          validateWait: async payload => (
+            taskExecution
+              ? await taskExecution.inspect(payload as Parameters<TaskExecution['inspect']>[0])
+              : { valid: false, checked_at: new Date(logicalNowMs).toISOString(), reason_code: 'runtime_unavailable' }
+          ),
+        },
       });
       store = new NodeStore(nodePath, params.identity.ownerId);
       store.setOwnerTimezone(params.timezone);
@@ -456,7 +471,7 @@ async function launchRig(params: {
         settlePersonalInputs: (agentId, sessionId) => globalAgent.settleSyncedTaskContext(agentId, sessionId),
       });
       globalAgent.attachTaskContext(taskContext);
-      const taskExecution = new TaskExecution({
+      taskExecution = new TaskExecution({
         nodeId: params.identity.nodeId,
         ownerId: params.identity.ownerId,
         agents: [input.configuration],
@@ -468,6 +483,7 @@ async function launchRig(params: {
         context: b => taskContext.prepare({ sessionId: b.sessionId, agentId: b.agentId, ownerId: b.ownerId }),
         drain: async () => {},
       });
+      taskExecution.useClock(() => logicalNowMs);
 
       return {
         call: async value => {
@@ -568,7 +584,9 @@ async function launchRig(params: {
 
   const advanceLogicalClock = async (targetMs: number, runProactive = true) => {
     logicalNowMs = Math.max(logicalNowMs, targetMs);
+    im.setLogicalNow(logicalNowMs);
     await sandbox.advanceClock(logicalNowMs, true);
+    await taskExecution.expireDueEventCues(logicalNowMs);
     await globalAgent.tickBackground();
     if (runProactive) {
       await proactive.tick(logicalNowMs);

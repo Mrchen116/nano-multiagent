@@ -118,6 +118,14 @@ export interface HaloAgentHostOptions {
   approvalMode?: HaloApprovalMode;
   approvalReviewer?: { provider: string; model: string };
   dreaming?: NonNullable<ProductConfiguration['knowledge']>['dreaming'];
+  /** Whether to include built-in HALO MCP tool allowlist/alwaysAllow entries (defaults to true). */
+  includeHaloMcpTools?: boolean;
+  /** Additional benchmark-specific MCP tools exposed when an appServer is mounted. */
+  extraMcpTools?: readonly string[];
+  /** Additional benchmark-specific tools exempted from approval review. */
+  extraAlwaysAllowTools?: readonly string[];
+  /** Disable cron scheduling feature and all `schedule_*` tools (used by hidden-clock ablations). */
+  disableScheduleTools?: boolean;
   environment?: NodeJS.ProcessEnv;
   saveRawRequests?: boolean;
   onLog?: (line: string) => void;
@@ -144,13 +152,16 @@ export interface ActiveHaloSandbox extends EvaluationControl {
   mountApps(appServer: HaloAppServerSpec): Promise<{ tools: string[] }>;
   unmountApps(): Promise<void>;
   advanceClock(nowMs: number, settle?: boolean): Promise<{ nowMs: number }>;
-  beginTurn(maxModelCalls?: number): Promise<void>;
+  beginTurn(maxModelCalls?: number, options?: { resetTurn?: boolean }): Promise<void>;
+  rolloverWindow(input: { timestamp: number; windowIndex: number; summaryText?: string }): Promise<{ rolledOver: boolean; windowId?: string }>;
   idle(): Promise<{
     status: string;
     budgetExhausted: boolean;
     deniedTools: number;
     usage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number };
+    turnUsage?: { modelCalls: number };
     dreamUsage: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number };
+    approvalUsage?: { modelCalls: number; inputTokens: number; outputTokens: number; cachedTokens: number };
   }>;
   readRole(): Promise<{ exists: boolean; path: string; content: string; chars: number; withinLimit: boolean }>;
   readMemory(): Promise<{ exists: boolean; files: string[]; entryText: string; policyText: string; signalsText: string }>;
@@ -280,6 +291,7 @@ export class NanoHaloEvaluationController {
             builtinSkillsRoot: this.options.builtinSkillsRoot,
             ...(params.haloStateDir ? { haloStateDir: params.haloStateDir } : {}),
             saveRawRequests: this.options.saveRawRequests !== false,
+            ...(this.options.disableScheduleTools ? { disableScheduleTools: true } : {}),
           },
         }],
       },
@@ -287,6 +299,13 @@ export class NanoHaloEvaluationController {
 
     const approvalMode = this.options.approvalMode ?? 'codex';
     const includeMcp = params.includeMcpTools ?? (params.stage !== 'onboarding');
+    const useHaloMcp = this.options.includeHaloMcpTools !== false;
+    const disableScheduleTools = this.options.disableScheduleTools === true;
+    const coreTools = disableScheduleTools
+      ? CORE_PRODUCT_TOOLS.filter(name => !name.startsWith('schedule_'))
+      : [...CORE_PRODUCT_TOOLS];
+    const extraMcpTools = this.options.extraMcpTools ? [...this.options.extraMcpTools] : [];
+    const extraAlwaysAllow = this.options.extraAlwaysAllowTools ? [...this.options.extraAlwaysAllowTools] : [];
     const configuration: ProductConfiguration = {
       agentId: params.identity.agentId,
       displayName: 'Personal Assistant',
@@ -301,15 +320,16 @@ export class NanoHaloEvaluationController {
         memory_curation: true,
         proactive_planning: true,
         task_graph: true,
-        cron_scheduling: true,
+        cron_scheduling: !disableScheduleTools,
         skill_creation: false,
         heartbeat: false,
       },
       skillRoots: [{ path: this.options.builtinSkillsRoot, source: 'builtin' }],
       skillSelection: { mode: 'explicit_denylist', names: denylistExceptBuiltinSkills(this.options.builtinSkillsRoot, HALO_ALLOWED_SKILLS) },
       toolAllowlist: [
-        ...CORE_PRODUCT_TOOLS,
-        ...(includeMcp ? HALO_MCP_TOOLS : []),
+        ...coreTools,
+        ...(includeMcp && useHaloMcp ? HALO_MCP_TOOLS : []),
+        ...(includeMcp ? extraMcpTools : []),
       ],
       knowledge: {
         memoryMode: 'document',
@@ -331,7 +351,10 @@ export class NanoHaloEvaluationController {
         hardDeny: [],
         environment: [],
         globalRoot: join(workspace, '.nanoassistant'),
-        alwaysAllowTools: [...HALO_READ_TOOLS, ...HALO_LOCAL_PREP_TOOLS],
+        alwaysAllowTools: [
+          ...(useHaloMcp ? [...HALO_READ_TOOLS, ...HALO_LOCAL_PREP_TOOLS] : []),
+          ...extraAlwaysAllow,
+        ],
         ...(this.options.approvalReviewer ? { reviewer: this.options.approvalReviewer } : {}),
       },
     };
@@ -411,7 +434,12 @@ export class NanoHaloEvaluationController {
         advanceClock: async (nowMs, settle = true) => (
           (await client.rpc.request('runtime.clock.advance', { nowMs, settle })) as { nowMs: number }
         ),
-        beginTurn: async maxModelCalls => { await peer.request('beginTurn', { maxModelCalls }); },
+        beginTurn: async (maxModelCalls, options) => {
+          await peer.request('beginTurn', { maxModelCalls, ...(options?.resetTurn ? { resetTurn: true } : {}) });
+        },
+        rolloverWindow: async input => (
+          (await peer.request('rolloverWindow', input)) as { rolledOver: boolean; windowId?: string }
+        ),
         idle: async () => (await peer.request('idle', {})) as ReturnType<ActiveHaloSandbox['idle']> extends Promise<infer R> ? R : never,
         readRole: async () => (await peer.request('readRole', {})) as ReturnType<ActiveHaloSandbox['readRole']> extends Promise<infer R> ? R : never,
         readMemory: async () => (await peer.request('readMemory', {})) as ReturnType<ActiveHaloSandbox['readMemory']> extends Promise<infer R> ? R : never,

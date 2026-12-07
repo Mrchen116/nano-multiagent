@@ -586,6 +586,7 @@ interface TaskExecutionHooks {
   runtime?(agentId:string): Promise<TaskExecutionState>;
   inspect(input: {agent_id:string;conversation_id:string;graph_id:string;node_id:string;schedule_id:string}): Promise<TaskWaitInspection>;
   changed(change:TaskExecutionChange): void;
+  now?(): number;
 }
 type CheckedWait = {node_id:string; wait:Obj; preserved?:boolean};
 
@@ -593,6 +594,12 @@ type CheckedWait = {node_id:string; wait:Obj; preserved?:boolean};
 export class TaskGraphService {
   constructor(private db: DatabaseSync, private messaging: Messaging,
     private personalRead?: {ownerUserId:string; agentUserId:string; sourceAllowed:(conversationId:string)=>boolean}, private execution?:TaskExecutionHooks) {}
+  private nowMs(): number {
+    return this.execution?.now?.() ?? Date.now();
+  }
+  private nowIso(): string {
+    return new Date(this.nowMs()).toISOString();
+  }
   private row(sql: string, ...args: any[]): Obj | undefined {
     return this.db.prepare(sql).get(...args) as Obj | undefined;
   }
@@ -733,7 +740,7 @@ export class TaskGraphService {
     if (this.row('SELECT 1 FROM task_graph_mutation_receipts WHERE actor_key=? AND request_key=?',`${actor.kind}:${actor.id}`,args.request_key)) return [];
     let before: Obj | null = null;
     let next: Obj;
-    const nowIso = new Date().toISOString();
+    const nowIso = this.nowIso();
     const identity = {type:actor.kind,id:actor.id};
     if (action === 'apply') {
       if (personal) this.readPersonal(actor,personal.ownerUserId,'get',{graph_id:args.graph_id,view:'all'},personal.sourceAllowed);
@@ -753,8 +760,8 @@ export class TaskGraphService {
       if (n.status!=='waiting' || (old?.status==='waiting' && sortedJsonUtf8(old.wait)===sortedJsonUtf8(n.wait))) continue;
       if (n.wait?.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
         const expMs = Date.parse(n.wait.expires_at);
-        if (!(expMs > Date.now())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
-        if (expMs > Date.now() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
+        if (!(expMs > this.nowMs())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
+        if (expMs > this.nowMs() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
       }
       if (n.wait?.schedule_id == null) continue;
       if (
@@ -779,8 +786,8 @@ export class TaskGraphService {
               probe.owner_agent_id === n.assignee.id &&
               probe.session_id &&
               probe.next_check_at &&
-              nextMs > Date.now() &&
-              nextMs <= Date.now() + MAX_TASK_WAIT_MS
+              nextMs > this.nowMs() &&
+              nextMs <= this.nowMs() + MAX_TASK_WAIT_MS
             ) {
               refreshed = probe;
             }
@@ -822,9 +829,9 @@ export class TaskGraphService {
       let proof:TaskWaitInspection;
       try { proof=await this.execution.inspect({agent_id:n.assignee.id,conversation_id:next.conversation_id,graph_id:before?.graph_id ?? next.graph_id,node_id:n.id,schedule_id:n.wait.schedule_id}); }
       catch { fail('task_wait_schedule_unavailable','Native schedule verification is unavailable'); }
-      if (!proof!.valid || proof!.owner_agent_id!==n.assignee.id || !proof!.session_id || !proof!.next_check_at || !(Date.parse(proof!.next_check_at)>Date.now()))
+      if (!proof!.valid || proof!.owner_agent_id!==n.assignee.id || !proof!.session_id || !proof!.next_check_at || !(Date.parse(proof!.next_check_at)>this.nowMs()))
         fail('task_wait_schedule_invalid','Waiting requires an active future schedule for this task owner');
-      if (Date.parse(proof!.next_check_at!) > Date.now() + MAX_TASK_WAIT_MS)
+      if (Date.parse(proof!.next_check_at!) > this.nowMs() + MAX_TASK_WAIT_MS)
         fail('task_wait_schedule_too_late','Task waiting schedule must be within 180 days');
       checked.push({node_id:n.id,wait:{...n.wait,reason:n.wait.reason,schedule_id:n.wait.schedule_id,owner_agent_id:proof!.owner_agent_id,session_id:proof!.session_id,next_check_at:proof!.next_check_at}});
     }
@@ -914,7 +921,7 @@ export class TaskGraphService {
           }),
         )
         .digest("hex");
-      const cutoff = new Date(Date.now() - 7 * 86400000).toISOString();
+      const cutoff = new Date(this.nowMs() - 7 * 86400000).toISOString();
       this.db
         .prepare(
           "DELETE FROM task_graph_mutation_receipts WHERE rowid IN (SELECT rowid FROM task_graph_mutation_receipts WHERE created_at<? AND json_type(result_json,'$.deleted_ids')='array' ORDER BY created_at LIMIT 100)",
@@ -967,7 +974,7 @@ export class TaskGraphService {
             ?{human_control:{action:graphNode(doc, notice.metadata.node_id)!.status==='paused'?'pause':'resume',actor:{type:'user',id:actor.id},task_refs:notice.metadata.task_refs,revision:doc.revision,event_time:doc.updated_at}}:{}),
           ...(delegatedOwner?{authorized_by:delegatedOwner}:{})}, undefined, noticeThreadRoot));
     };
-    const now = new Date().toISOString();
+    const now = this.nowIso();
     let changed: string[] = [],
       result: Obj;
     if (action === "create") {
@@ -1133,8 +1140,8 @@ export class TaskGraphService {
       if (old?.status === 'waiting' && sortedJsonUtf8(old.wait) === sortedJsonUtf8(n.wait)) continue;
       if (n.wait.expires_at != null && n.wait.expires_at !== old?.wait?.expires_at) {
         const expMs = Date.parse(n.wait.expires_at);
-        if (!(expMs > Date.now())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
-        if (expMs > Date.now() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
+        if (!(expMs > this.nowMs())) fail('task_wait_expiry_invalid', 'wait.expires_at must be in the future');
+        if (expMs > this.nowMs() + MAX_TASK_WAIT_MS) fail('task_wait_expiry_too_late', 'wait.expires_at must be within 180 days');
       }
       if (n.wait.asked_user_id != null) {
         this.requireHumanMember(doc.conversation_id, n.wait.asked_user_id, 'asked_user_id');
@@ -1150,9 +1157,9 @@ export class TaskGraphService {
           checked.wait.owner_agent_id === n.assignee?.id,
         );
         if (!preservedUnchanged) {
-          if (!checked || checked.wait.schedule_id!==n.wait.schedule_id || checked.wait.owner_agent_id!==n.assignee?.id || !(Date.parse(checked.wait.next_check_at)>Date.now()))
+          if (!checked || checked.wait.schedule_id!==n.wait.schedule_id || checked.wait.owner_agent_id!==n.assignee?.id || !(Date.parse(checked.wait.next_check_at)>this.nowMs()))
             fail('task_wait_schedule_invalid','Waiting requires a verified active schedule for the assignee');
-          if (Date.parse(checked.wait.next_check_at) > Date.now() + MAX_TASK_WAIT_MS)
+          if (Date.parse(checked.wait.next_check_at) > this.nowMs() + MAX_TASK_WAIT_MS)
             fail('task_wait_schedule_too_late','Task waiting schedule must be within 180 days');
         }
         n.wait={...n.wait,...checked!.wait};
@@ -1244,7 +1251,7 @@ export class TaskGraphService {
         for(const [id,nodes] of graphs) {
           const row=this.row('SELECT * FROM task_graphs WHERE graph_id=?',id)!;
           const before=JSON.parse(row.document_json);
-          const now=new Date().toISOString(),ids=new Set(nodes.map(n=>n.node_id));
+          const now=this.nowIso(),ids=new Set(nodes.map(n=>n.node_id));
           const next={...structuredClone(before),revision:before.revision+1,updated_at:now,updated_by:actor.id};
           for(const node of next.nodes)if(ids.has(node.id)) {
             this.pauseNode(node,stopActor,now);
@@ -1318,7 +1325,7 @@ export class TaskGraphService {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for(const row of this.rows("SELECT DISTINCT g.* FROM task_graphs g JOIN json_each(g.document_json,'$.nodes') n WHERE json_extract(n.value,'$.assignee.type')='agent' AND json_extract(n.value,'$.assignee.id')=? AND json_extract(n.value,'$.status') NOT IN ('done','closed')",agentId)) {
-        const doc=JSON.parse(row.document_json),at=new Date().toISOString();let changed=false;
+        const doc=JSON.parse(row.document_json),at=this.nowIso();let changed=false;
         for(const node of doc.nodes)if(node.assignee?.type==='agent'&&node.assignee.id===agentId&&!['done','closed'].includes(node.status)) {
           this.db.prepare('INSERT INTO task_lifecycle_freezes VALUES(?,?,?,?) ON CONFLICT(graph_id,node_id) DO UPDATE SET agent_id=excluded.agent_id,revision=excluded.revision').run(doc.graph_id,node.id,agentId,revision);
           if(node.wait?.schedule_id)this.db.prepare('INSERT OR IGNORE INTO task_lifecycle_schedules VALUES(?,?,?,?)').run(agentId,node.wait.schedule_id,doc.graph_id,node.id);
@@ -1465,7 +1472,7 @@ export class TaskGraphService {
             if(!this.execution)throw Error();
             const proof=await this.execution.inspect({agent_id:node.assignee.id,conversation_id:result.conversation.id,graph_id:result.graph_id,node_id:node.id,schedule_id:node.wait.schedule_id});
             return {state:proof.valid&&proof.owner_agent_id===node.assignee.id&&proof.session_id===node.wait.session_id?'valid':'invalid',checked_at:proof.checked_at,reason_code:proof.reason_code};
-          } catch {return {state:'unknown',checked_at:new Date().toISOString(),reason_code:'runtime_unavailable'};}
+          } catch {return {state:'unknown',checked_at:this.nowIso(),reason_code:'runtime_unavailable'};}
         })(); checks.set(node.id,check);
       }
       node.wait_health=await check;
@@ -2042,7 +2049,11 @@ export class TaskGraphService {
   }
 }
 export function registerTaskGraphRoutes(app: FastifyInstance, ctx: ImContext) {
-  const service = ctx.gateway.tasks ?? new TaskGraphService(ctx.db,ctx.messaging);
+  const service = ctx.gateway.tasks ?? new TaskGraphService(ctx.db, ctx.messaging, undefined, ctx.now ? {
+    now: ctx.now,
+    inspect: async () => { throw new Error('Task wait validation unavailable'); },
+    changed: () => {},
+  } : undefined);
   for (const action of Object.keys(taskHttp) as (keyof typeof taskHttp)[]) {
     const operation = taskHttp[action];
     app.route({...jsonRouteOptions(operation),handler:async (req, reply) => {
