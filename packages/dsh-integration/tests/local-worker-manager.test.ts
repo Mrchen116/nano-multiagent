@@ -27,10 +27,16 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
   };
   const session = { header: { cwd: process.cwd() }, append: vi.fn() };
   const revoke = vi.fn();
-  const bindWorker = vi.fn(async () => revoke);
+  const bindWorker = vi.fn<(...args: unknown[]) => Promise<(() => void) | undefined>>()
+    .mockResolvedValueOnce(revoke)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(revoke);
   const callWorker = vi.fn(async () => [{type:'text' as const,text:'fixture result'}]);
+  const releaseWorkerSeat = vi.fn();
+  const clearRootWorkers = vi.fn();
+  const syncWorkerAuthOnly = vi.fn(async () => false);
   const ctx = {
-    nanoComputer: {bindWorker, callWorker},
+    nanoComputer: {bindWorker, callWorker, releaseWorkerSeat, clearRootWorkers, syncWorkerAuthOnly},
     provide: vi.fn(),
     on: vi.fn(),
     effect: vi.fn(),
@@ -57,8 +63,8 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
     stop: async () => {},
   }));
   const exec = { callId: 'dispatch', signal: new AbortController().signal } as ToolRunContext;
-  const row = await manager.start(root, runtime, 'review', 'inspect A', exec, 'owner-message-A');
-  expect(bindWorker).toHaveBeenCalledWith(root, row.workerId, 'owner-message-A', exec.signal);
+  const row = await manager.start(root, runtime, 'review', 'inspect A', exec);
+  expect(bindWorker).toHaveBeenCalledWith(root, row.workerId, exec.signal, { preserveExisting: false });
   expect(await manager.isWorker(row.workerId)).toBe(true);
   expect(await manager.start(root, 'dsh', 'review', 'inspect A', exec)).toMatchObject({
     workerId: row.workerId,
@@ -100,15 +106,17 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
     sessionId: 'original-session',
   });
   expect(vi.mocked(openCliWorker).mock.calls.at(-1)![0].computer).toBeUndefined();
-  expect(bindWorker).toHaveBeenCalledTimes(1);
+  expect(bindWorker).toHaveBeenCalledTimes(2);
+  expect(bindWorker).toHaveBeenLastCalledWith(root, row.workerId, exec.signal, { preserveExisting: true });
   expect(send).toHaveBeenLastCalledWith('inspect B');
   expect((await restored.workPage(root.id)).page.flatMap(update => update.launch ?? [])).toEqual([
     {callId:'dispatch',turnId:'turn-1'}, {callId:'new-dispatch',turnId:'turn-2'},
   ]);
   await restored.stopRoot(root.id);
-  await restored.control(root, row.workerId, 'send', 'inspect C with computer', exec.signal, 'computer-followup', 'owner-message-C');
-  expect(bindWorker).toHaveBeenCalledTimes(2);
-  expect(bindWorker).toHaveBeenLastCalledWith(root, row.workerId, 'owner-message-C', exec.signal);
+  expect(clearRootWorkers).toHaveBeenCalledWith(root.id);
+  await restored.control(root, row.workerId, 'send', 'inspect C with computer', exec.signal, 'computer-followup');
+  expect(bindWorker).toHaveBeenCalledTimes(3);
+  expect(bindWorker).toHaveBeenLastCalledWith(root, row.workerId, exec.signal, { preserveExisting: true });
   expect(vi.mocked(openCliWorker).mock.calls.at(-1)![0].computer).toBeDefined();
   await restored.stopRoot(root.id);
 });

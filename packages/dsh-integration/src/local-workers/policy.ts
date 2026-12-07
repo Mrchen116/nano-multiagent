@@ -373,7 +373,7 @@ export function resolveWorkerDispatch(
   config: WorkerPolicyConfigView,
   catalog: readonly WorkerRuntimeCatalogItem[],
   registeredDshModels: readonly RegisteredDshModelDescriptor[],
-  request: { runtime?: string; model?: string; reasoningEffort?: string; computerRequestRef?: string },
+  request: { runtime?: string; model?: string; reasoningEffort?: string },
 ): WorkerDispatchDecision {
   const allowed = effectiveAllowedRuntimes(config, catalog);
   const availableWorkers = buildAvailableWorkersSummary(config, catalog, registeredDshModels);

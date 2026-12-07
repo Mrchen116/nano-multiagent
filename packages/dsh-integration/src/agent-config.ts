@@ -26,7 +26,7 @@ import { WorkspaceExtensions, type PluginCommand } from './workspace-tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
 interface PresetScope { agentId: string; ctx: Context; features: Map<string, Fiber> }
-interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber; delegationConfig?: string }
+interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber }
 declare module '@deepseek-ai/cordis' { interface Context { nanoConfiguration: ConfigurationScopes } }
 
 /** Keeps inherited tool contributions filterable and history configuration Agent-local. */
@@ -263,18 +263,13 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     await agent.ctx.plugin(ContextOrder).await();
   }
   private async mountDelegation(scope: AgentScope) {
-    const {config, agent} = scope;
-    const computerUse = config.toolAllowlist?.includes('computer_use') === true;
-    const key = JSON.stringify([computerUse]);
-    if (key === scope.delegationConfig) return;
-    await scope.delegation?.dispose();
+    if (scope.delegation) return;
+    const { config, agent } = scope;
     scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {
       workerRuntime: config.workerRuntime,
       getConfig: () => scope.config,
-      computerUse,
     });
     await scope.delegation.await();
-    scope.delegationConfig = key;
   }
   async setFeatures(agentId: string, features: Record<string, boolean>): Promise<void> {
     for (const config of this.allConfigurations()) if (config.agentId === agentId) config.features = { ...features };

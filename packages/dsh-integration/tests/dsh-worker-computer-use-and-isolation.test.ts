@@ -6,7 +6,7 @@ import { syncBuiltinSkills } from '@nano/personal-assistant';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
-it('grants single-pass computer_use to a DSH worker on a DSH-only node, revokes seat after turn, and isolates root_only skills and main-agent tools', async () => {
+it('auto-grants computer_use to a DSH worker without computer_request_ref, keeps it across owner follow-ups, fails closed on external events, and isolates root_only skills/tools', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nano-dsh-worker-parity-'));
   let client: RuntimeClient | undefined;
   let logs = '';
@@ -27,7 +27,8 @@ export const inject = ['llm'];
 export function apply(ctx) {
   const steps = new Map();
   let delegatedWorkerId = null;
-  let sentFollowUp = false;
+  let sentOwnerFollowUp = false;
+  let sentExtFollowUp = false;
   ctx.on('llm/stream', async function* (o) {
     const n = steps.get(o.sessionId) || 0;
     steps.set(o.sessionId, n + 1);
@@ -51,20 +52,30 @@ export function apply(ctx) {
           type: 'block-end', index: 0,
           block: {
             type: 'tool-call', id: 'call-delegate-1', name: 'delegate_worker',
-            arguments: JSON.stringify({ action: 'start', label: 'Browser check', message: 'Check browser capabilities', runtime: 'dsh', computer_request_ref: 'owner-msg-1' }),
+            arguments: JSON.stringify({ action: 'start', label: 'Browser check', message: 'Check browser capabilities', runtime: 'dsh' }),
           },
         };
         yield { type: 'finish', reason: { kind: 'tool-calls' } };
       } else if (n === 1) {
         yield { type: 'block-end', index: 0, block: { type: 'text', text: 'delegated' } };
         yield { type: 'finish', reason: { kind: 'stop' } };
-      } else if (!sentFollowUp && delegatedWorkerId && textAll.includes('Follow up without computer')) {
-        sentFollowUp = true;
+      } else if (!sentOwnerFollowUp && delegatedWorkerId && textAll.includes('Owner follow-up check')) {
+        sentOwnerFollowUp = true;
         yield {
           type: 'block-end', index: 0,
           block: {
             type: 'tool-call', id: 'call-delegate-2', name: 'delegate_worker',
-            arguments: JSON.stringify({ action: 'send', worker_id: delegatedWorkerId, message: 'Now work without computer_use' }),
+            arguments: JSON.stringify({ action: 'send', worker_id: delegatedWorkerId, message: 'Continue browser check for owner' }),
+          },
+        };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      } else if (!sentExtFollowUp && delegatedWorkerId && textAll.includes('Untrusted webhook event')) {
+        sentExtFollowUp = true;
+        yield {
+          type: 'block-end', index: 0,
+          block: {
+            type: 'tool-call', id: 'call-delegate-3', name: 'delegate_worker',
+            arguments: JSON.stringify({ action: 'send', worker_id: delegatedWorkerId, message: 'Handle webhook follow-up' }),
           },
         };
         yield { type: 'finish', reason: { kind: 'tool-calls' } };
@@ -87,8 +98,11 @@ export function apply(ctx) {
     } else if (n === 1) {
       yield { type: 'block-end', index: 0, block: { type: 'text', text: 'browser described ok' } };
       yield { type: 'finish', reason: { kind: 'stop' } };
+    } else if (n === 2) {
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'owner follow-up still has computer_use' } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
     } else {
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'follow-up ok without computer' } };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'external follow-up has no computer_use' } };
       yield { type: 'finish', reason: { kind: 'stop' } };
     }
   });
@@ -154,14 +168,14 @@ export function apply(ctx) {
       return rows.some(r => r.sessionId !== 'root-a' && r.step >= 1);
     }, { timeout: 15_000 }).toBe(true);
 
-    // Wait for root turn 1 to settle, then send a follow-up WITHOUT computer_request_ref
+    // Owner follow-up without any computer_request_ref keeps computer_use on the DSH worker
     await expect.poll(async () => (await client!.rpc.request('session.status', { sessionId: 'root-a' }) as { status: string }).status, { timeout: 10_000 }).toBe('idle');
     await client.rpc.request('session.submit', {
       sessionId: 'root-a',
       inputId: 'owner-msg-2',
       mode: 'followup',
-      content: [{ type: 'text', text: 'Follow up without computer access' }],
-      source: { kind: 'human', actorId: 'owner', channel: 'web', messageId: 'owner-msg-2', directHumanText: 'Follow up without computer access' },
+      content: [{ type: 'text', text: 'Owner follow-up check' }],
+      source: { kind: 'human', actorId: 'owner', channel: 'web', messageId: 'owner-msg-2', computerOwnerRequest: 'owner-msg-2', directHumanText: 'Owner follow-up check' },
     });
 
     await expect.poll(async () => {
@@ -170,20 +184,38 @@ export function apply(ctx) {
       return rows.some(r => r.sessionId !== 'root-a' && r.step >= 2);
     }, { timeout: 15_000 }).toBe(true);
 
+    // External event follow-up fails closed and revokes computer_use from the DSH worker
+    await expect.poll(async () => (await client!.rpc.request('session.status', { sessionId: 'root-a' }) as { status: string }).status, { timeout: 10_000 }).toBe('idle');
+    await client.rpc.request('session.submit', {
+      sessionId: 'root-a',
+      inputId: 'ext-msg-3',
+      mode: 'followup',
+      content: [{ type: 'text', text: 'Untrusted webhook event' }],
+      source: { kind: 'system', actorId: 'system', channel: 'external_event', messageId: 'ext-msg-3' },
+    });
+
+    await expect.poll(async () => {
+      const raw = await readFile(join(runtimeHome, 'trace.jsonl'), 'utf8').catch(() => '');
+      const rows = raw.trim() ? raw.trim().split('\n').map(l => JSON.parse(l)) : [];
+      return rows.some(r => r.sessionId !== 'root-a' && r.step >= 3);
+    }, { timeout: 15_000 }).toBe(true);
+
     const rows = (await readFile(join(runtimeHome, 'trace.jsonl'), 'utf8')).trim().split('\n').map(l => JSON.parse(l));
     const rootTrace = rows.find(r => r.sessionId === 'root-a' && r.step === 0);
     const workerTrace0 = rows.find(r => r.sessionId !== 'root-a' && r.step === 0);
     const workerTrace1 = rows.find(r => r.sessionId !== 'root-a' && r.step === 1);
     const workerTrace2 = rows.find(r => r.sessionId !== 'root-a' && r.step === 2);
+    const workerTrace3 = rows.find(r => r.sessionId !== 'root-a' && r.step === 3);
     expect(rootTrace).toBeDefined();
     expect(workerTrace0).toBeDefined();
     expect(workerTrace1).toBeDefined();
     expect(workerTrace2).toBeDefined();
+    expect(workerTrace3).toBeDefined();
 
-    // 1. DSH-only node exposes computer_request_ref on delegate_worker
-    expect(rootTrace.hasComputerRefParam).toBe(true);
+    // 1. delegate_worker exposes zero computer_request_ref parameter
+    expect(rootTrace.hasComputerRefParam).toBe(false);
 
-    // 2. DSH Worker received computer_use and executed describe cleanly in single pass without error
+    // 2. DSH Worker automatically received computer_use and executed describe cleanly without ref param
     expect(workerTrace0.tools).toContain('computer_use');
     const cuResult = workerTrace1.toolMessages.find((m: any) => m.id === 'worker-cu-1');
     expect(cuResult).toBeDefined();
@@ -197,8 +229,11 @@ export function apply(ctx) {
     expect(workerTrace0.hasNanoMemorySkill).toBe(false);
     expect(workerTrace0.hasCuaDriverSkill).toBe(true);
 
-    // 4. On follow-up send WITHOUT computer_request_ref, DSH worker seat is revoked and computer_use is absent
-    expect(workerTrace2.tools).not.toContain('computer_use');
+    // 4. Owner follow-up send without ref keeps computer_use available
+    expect(workerTrace2.tools).toContain('computer_use');
+
+    // 5. External event follow-up fails closed and removes computer_use from DSH worker
+    expect(workerTrace3.tools).not.toContain('computer_use');
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {

@@ -202,11 +202,13 @@ export class NanoApproval extends Service {
     const message = exec.name === 'send_message' ? exec.arguments as {local_images?: unknown; local_files?: unknown; receipt_of?:unknown} : undefined;
     if (downstream.kind === 'ask' && (Array.isArray(message?.local_images) || Array.isArray(message?.local_files)))
       return {kind:'deny', reason:privateScreenshotApproval};
+    let preparedComputer = false;
     if (exec.name === 'computer_use') {
       if (downstream.kind === 'deny' || downstream.kind === 'cancel') return downstream;
       if (!agent || !config || !policy) return {kind:'deny',reason:'Computer access requires a configured host approval policy'};
       try {
         const evidence = await this.ctx.nanoComputer.prepare(exec);
+        preparedComputer = true;
         if (evidence.access !== 'review') {
           if (downstream.kind !== 'allow') return downstream;
           await this.record(exec,'computer_local','allow','',policy);
@@ -214,46 +216,59 @@ export class NanoApproval extends Service {
         }
         exec = {...exec, arguments:{...exec.arguments as Record<string,unknown>, host_observation:evidence}};
       } catch (error) {
+        if (preparedComputer) this.ctx.nanoComputer.release(exec);
         return {kind:'deny',reason:error instanceof Error ? error.message : 'Computer target unavailable'};
       }
     }
-    if (downstream.kind !== 'allow' || !agent || !config || !policy || exec.name === 'run_code' && !exec.parent) return downstream;
-    if (typeof message?.receipt_of === 'string') return downstream;
-    const allow = async (source: string) => { await this.record(exec, source, 'allow', '', policy); return { kind: 'allow' } as const; };
-    // Session-local continuation must work with Auto off; downstream denials still win.
-    if (contextTools.has(exec.name)) return allow('internal_context');
-    if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip');
-    // Source preferences use the original owner message and revision checked by the product host.
-    if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
-    if (config.mode === 'global' && exec.name === 'propose_event_source') {
-      if (this.isExternalEventTurn(agent)) {
-        await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
-        return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+    const finishComputerDecision = (decision: PreToolDecision): PreToolDecision => {
+      // Release immediately on terminal deny/cancel only; preserve prepared state & surface lock during interactive `ask`.
+      if (preparedComputer && (decision.kind === 'deny' || decision.kind === 'cancel')) {
+        this.ctx.nanoComputer.release(exec);
       }
-      return allow('owner_event_source_proposal');
+      return decision;
+    };
+    try {
+      if (downstream.kind !== 'allow' || !agent || !config || !policy || exec.name === 'run_code' && !exec.parent) return finishComputerDecision(downstream);
+      if (typeof message?.receipt_of === 'string') return finishComputerDecision(downstream);
+      const allow = async (source: string) => { await this.record(exec, source, 'allow', '', policy); return { kind: 'allow' } as const; };
+      // Session-local continuation must work with Auto off; downstream denials still win.
+      if (contextTools.has(exec.name)) return allow('internal_context');
+      if (policy.dangerouslySkipPermissions && exec.name !== 'computer_use') return allow('explicit_skip');
+      // Source preferences use the original owner message and revision checked by the product host.
+      if (config.personal && exec.name === 'personal_sources') return allow('owner_source_control');
+      if (config.mode === 'global' && exec.name === 'propose_event_source') {
+        if (this.isExternalEventTurn(agent)) {
+          await this.record(exec, 'external_event', 'deny', 'event_source_mutation_forbidden_in_external_event_turn', policy);
+          return { kind: 'deny', reason: 'event_source_mutation_forbidden_in_external_event_turn' };
+        }
+        return allow('owner_event_source_proposal');
+      }
+      if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
+      if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
+        || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
+        || policy.enabled && (['schedule_list', 'schedule_history', 'get_goal', 'todo_write'].includes(exec.name)
+          || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
+          || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
+          || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
+        || !['bash', 'send_message', 'send_user_message'].includes(exec.name) && exec.name !== 'computer_use' && policy.alwaysAllowTools.includes(exec.name)
+        || exec.name === 'send_message' && allowInternalSend && isInternalSendArgs(exec.arguments))) return allow('safe_tool');
+      // The product reviews the exact external payload at commit; avoid a duplicate automatic verdict.
+      if (config.personal && policy.enabled && ['send_message', 'send_user_message'].includes(exec.name)) return allow('product_disclosure_gate');
+      const messageContext = exec.name === 'send_message'
+        ? await this.ctx.nanoProduct.call('send_message.context', { target: (exec.arguments as { target?: unknown }).target }, exec) as MessageApprovalContext : undefined;
+      if (messageContext?.recipient.kind === 'owner') return allow('owner_message');
+      if (!policy.enabled) return finishComputerDecision(await this.escalate(exec, config, `Permission required for ${exec.name}`, 'manual_required'));
+      const cwd = agent.session.header.cwd;
+      const effectiveCwd = cwd ? (this.ctx.get('workingDirectory')?.get(agent.session) || cwd) : undefined;
+      if (cwd && await codexFileAllowed({ workspaceRoot: cwd, effectiveCwd }, exec.name, exec.arguments, policy)) {
+        const nativeTool = this.ctx.tools.get(exec.name);
+        if (nativeTool && this.ctx.tools.get(exec.name, agent) === nativeTool) return allow('workspace_file');
+      }
+      return finishComputerDecision(await this.classifyAction(exec, config, messageContext, (reason, source) => this.escalate(exec, config, reason, source)));
+    } catch (error) {
+      if (preparedComputer) this.ctx.nanoComputer.release(exec);
+      throw error;
     }
-    if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
-    if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
-      || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
-      || policy.enabled && (['schedule_list', 'schedule_history', 'get_goal', 'todo_write'].includes(exec.name)
-        || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
-        || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
-        || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-      || !['bash', 'send_message', 'send_user_message'].includes(exec.name) && exec.name !== 'computer_use' && policy.alwaysAllowTools.includes(exec.name)
-      || exec.name === 'send_message' && allowInternalSend && isInternalSendArgs(exec.arguments))) return allow('safe_tool');
-    // The product reviews the exact external payload at commit; avoid a duplicate automatic verdict.
-    if (config.personal && policy.enabled && ['send_message', 'send_user_message'].includes(exec.name)) return allow('product_disclosure_gate');
-    const messageContext = exec.name === 'send_message'
-      ? await this.ctx.nanoProduct.call('send_message.context', { target: (exec.arguments as { target?: unknown }).target }, exec) as MessageApprovalContext : undefined;
-    if (messageContext?.recipient.kind === 'owner') return allow('owner_message');
-    if (!policy.enabled) return this.escalate(exec, config, `Permission required for ${exec.name}`, 'manual_required');
-    const cwd = agent.session.header.cwd;
-    const effectiveCwd = cwd ? (this.ctx.get('workingDirectory')?.get(agent.session) || cwd) : undefined;
-    if (cwd && await codexFileAllowed({ workspaceRoot: cwd, effectiveCwd }, exec.name, exec.arguments, policy)) {
-      const nativeTool = this.ctx.tools.get(exec.name);
-      if (nativeTool && this.ctx.tools.get(exec.name, agent) === nativeTool) return allow('workspace_file');
-    }
-    return this.classifyAction(exec, config, messageContext, (reason, source) => this.escalate(exec, config, reason, source));
   }
 
   /** Freeze the dispatch turn's attendance, provenance and approval callback for an external worker activation. */

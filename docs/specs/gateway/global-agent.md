@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-880
+> 对齐: feat-882
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -423,15 +423,15 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 
 #### Scenario: 完整交办与内部再分工
 - **WHEN** 用户向 Global 交办需要独立调查、制作成果或持续执行的完整事项，或 Global 根据既有职责和权限开展这类事项
-- **THEN** 主 Agent 将整项目标及有效约束交给一个内部执行者负责到底，该执行者自行组织必要下级并整合成果。
-- **AND** 主 Agent 不同时重复调查或替执行者预设实施方案；返回有缺口时交回原执行者补齐，不将派发当作完成。
+- **THEN** 主 Agent 将整项目标及有效约束交给**单一**可续聊的一级执行者（内置 DSH 或外部 CLI Worker）端到端负责到底，该执行者自行遵循适用规范、完成执行与核验，并按需组织自身内部子执行者完成并行调研或独立审查闭环。
+- **AND** 主 Agent 不在主会话为已派发事项加载执行或审查类的工作流 Skill，不禁止执行者组织内部独立复核，不把同一事项的产出与独立审查拆分为两个平行的一级 Worker 自己来回传话，也不同时重复调查、逐行通读设计稿/源码做技术微管理或替执行者预设实施方案；主 Agent 从用户目标与约束角度做业务级验收，有缺口时交回**同一个原执行者**补齐，不将派发当作完成。
 
 #### Scenario: 派工与续派保留原话和可读材料
 - **WHEN** 主 Agent 委派用户事项或向原执行者转发后续补充
 - **THEN** 指引要求照引相关用户原话，补齐必要背景，并提供执行者实际可读的附件路径；缺少必要材料时说明缺口，由执行者向父级索取，不以文字描述代替看图。
-- **AND** 普通子 Agent 默认使用当前工作区及其仓库指令，不继承主 Agent 的聊天和记忆；主 Agent 明确其不能查产品聊天、读主 Inbox、公开发产品消息或直接联系同级，只向父级汇报。
+- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
 - **AND** 交接省略 IM 会话、用户、消息编号以及重复的默认工作区、仓库规则和工具限制；必要说话人用自然语言区分，路由编号仍由主 Agent 内部保存。
-- **AND** 本轮由 Prompt 与 Skill 指导上述行为，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制。
+- **AND** 本轮协作纪律由 Prompt 与随包 Skill 指导，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制（电脑操作的宿主自动授权遵循 `agent-capabilities.md` 与 `tool-approval.md`）。
 
 #### Scenario: 主 Agent 的判断与用户要求分开
 - **WHEN** 主 Agent 对用户反馈形成自己的解读，或子 Agent 需要其作决定
@@ -445,8 +445,8 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 
 #### Scenario: 多项独立工作与原事项更正
 - **GIVEN** A 已由一个内部执行者承担
-- **WHEN** 用户补充 A 或提出独立事项 B
-- **THEN** A 的有效补充交回原执行者，B 可直接处理或由自己的执行者推进；主 Agent 继续接新输入，不为 A 重开重复工作。
+- **WHEN** 用户补充 A、提出 A 的下一流程阶段（如独立审查或修订）或提出真正独立的新事项 B
+- **THEN** A 的有效补充、复核与修订均交回原执行者，仅真正独立的新事项 B 直接处理或由其自己的执行者推进；同级一级 Worker 之间不直接通信，但每个一级 Worker 各自拥有内部子执行者协作能力；主 Agent 继续接新输入，不为 A 重开重复或平行审查 Worker。
 - **AND** 用户可在现有工作视图辨认各事项的委派、结果和执行范围；普通内部进展不需要主 Agent 逐步批准或逐条转发。
 
 #### Scenario: 必要问题与交付
@@ -525,7 +525,7 @@ Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一�
 
 ### Requirement: Global / PA 主 Agent 可按需选择允许的 Worker 运行时、模型与推理强度，默认省略且越权/不可用明确拒绝
 
-Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；工具定义与静态系统提示词保持稳定以维持主会话 Prompt Cache Prefix，动态运行上下文仅列出极简引擎摘要（每引擎一行名称、状态、默认模型及定制标记，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`（沿用默认首选运行时与该引擎的有效默认模型/强度）；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附当前允许且可用的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
+Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；`delegate_worker` 不提供任何能力或权限开关参数（如电脑操作引用参数或任务级权限档位），工具定义与静态系统提示词保持跨轮稳定以维持主会话 Prompt Cache Prefix，动态运行上下文仅列出极简引擎摘要（每引擎一行名称、状态、默认模型及定制标记，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`（沿用默认首选运行时与该引擎的有效默认模型/强度）；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附当前允许且可用的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
 
 > 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时默认沿用节点开放引擎，首选优先 DSH）。
 
@@ -548,6 +548,6 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 #### Scenario: 越权、节点关闭、超白名单、非法推理强度或本机不可用时返回结构化拒绝清单且不强杀既有 Worker
 - **GIVEN** 某个 Global / PA 主 Agent 仅被允许使用指定引擎子集、某引擎收紧了模型白名单，或某已勾选引擎随后被节点关闭/在本机卸载不可用
-- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、或目标模型不支持的 `reasoning_effort`（不再因默认首选为 DSH 而拒绝附带 `computer_request_ref`）
+- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、或目标模型不支持的 `reasoning_effort`
 - **THEN** 工具返回固定结构化拒绝 JSON（`{ ok: false, code, message, available_workers }`），不静默改用其他引擎、模型或推理强度执行
 - **AND** 若节点或 Agent 配置随后缩减并移除了某引擎，该 Agent 此前已启动并运行中的对应引擎 Worker 不被强行中止，`delegate_worker(send / stop)` 与 `read_worker` 继续正常工作

@@ -203,8 +203,8 @@ describe('local-workers policy resolution & context formatting', () => {
       code: 'worker_runtime_unavailable',
     });
 
-    // computer_use on dsh is allowed on par with external CLI workers
-    expect(resolveWorkerDispatch(cfg, catalog, dshModels, { runtime: 'dsh', computerRequestRef: 'msg-1' })).toMatchObject({
+    // computer_use is host-managed without delegate_worker parameters; DSH dispatch remains allowed
+    expect(resolveWorkerDispatch(cfg, catalog, dshModels, { runtime: 'dsh' })).toMatchObject({
       ok: true,
       runtime: 'dsh',
     });
