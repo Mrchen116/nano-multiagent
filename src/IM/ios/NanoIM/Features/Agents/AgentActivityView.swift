@@ -1,13 +1,69 @@
 import SwiftUI
 
+/// Pure presentation helpers for the chat Work activity sheet so headline consistency and
+/// dynamic detent sizing can be verified directly in unit tests.
+enum AgentActivityPresentation {
+    static let compactHeight: CGFloat = 184
+    static let defaultMaxCompactHeight: CGFloat = 460
+    static let bottomChromePadding: CGFloat = 12
+
+    /// Produce a self-consistent headline that reflects confirmed background delegated work
+    /// instead of contradicting "1 in progress" with "The assistant is idle".
+    static func headline(for page: AgentActivityPage) -> String {
+        guard page.node_connection_state == "online" else {
+            return L("电脑离线，暂时看不到近况", "Computer offline. Activity is unavailable.")
+        }
+        switch page.main_execution {
+        case "idle":
+            if page.confirmedChildren {
+                if (page.waiting_permission_count ?? 0) > 0 {
+                    return L("有协作等待授权", "Delegated work awaits permission")
+                }
+                if (page.running_count ?? 0) > 0 {
+                    return L("后台有工作在进行", "Working in the background")
+                }
+                return L("现在有空，可以聊聊", "Free for a chat")
+            }
+            return L("助手当前空闲", "The assistant is idle")
+        case "running":
+            return L("正在处理工作", "Working on a task")
+        case "waiting_permission":
+            return L("需要授权才能继续", "Waiting for permission to continue")
+        case "unknown":
+            return L("暂时看不到近况", "Activity is unavailable")
+        default:
+            return agentWorkStatus(page.main_execution)
+        }
+    }
+
+    /// Map measured inner content height to a content-hugging sheet height or `.large` overflow.
+    static func fittedSizing(
+        contentHeight: CGFloat,
+        maxCompactHeight: CGFloat = defaultMaxCompactHeight,
+        isAccessibilitySize: Bool = false
+    ) -> (height: CGFloat, expandToLarge: Bool) {
+        if isAccessibilitySize {
+            return (maxCompactHeight, true)
+        }
+        let target = ceil(contentHeight + bottomChromePadding)
+        if target > maxCompactHeight {
+            return (maxCompactHeight, true)
+        }
+        return (max(compactHeight, target), false)
+    }
+}
+
 /// Lightweight activity opened from a chat avatar. Full records load on navigation.
 struct AgentActivityView: View {
     let client: IMClient
     let contact: Contact
     let canManage: Bool
     let onOpenChat: @MainActor (String) -> Void
-    static let compactDetent = PresentationDetent.height(184)
+    static let compactDetent = PresentationDetent.height(AgentActivityPresentation.compactHeight)
     @Binding var detent: PresentationDetent
+    @Binding var fittedSheetHeight: CGFloat
+    @Binding var expandToLarge: Bool
+    @Binding var isSummaryVisible: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     private var agentID: String { contact.agent_id ?? contact.id }
     private var path: String { agentPath(agentID) + "/work/activity" }
@@ -17,18 +73,19 @@ struct AgentActivityView: View {
     @State private var expanded = true
     @State private var paging = false
     @State private var error: String?
+    @State private var measuredContentHeight: CGFloat = AgentActivityPresentation.compactHeight
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .center, spacing: 10) {
                     AvatarView(id: .contact(contact), size: 70, online: page?.node_connection_state == "online")
                     VStack(alignment: .leading, spacing: 5) {
                         Text(contact.display_name).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                         if let page {
-                            Text(error == nil ? headline(page) : L("暂时无法更新近况", "Activity could not be refreshed")).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                            Text(error == nil ? AgentActivityPresentation.headline(for: page) : L("暂时无法更新近况", "Activity could not be refreshed")).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
                         } else if error == nil {
                             ProgressView(L("正在查看近况…", "Checking activity…")).font(.footnote)
                         }
@@ -51,17 +108,17 @@ struct AgentActivityView: View {
                     if page.confirmedChildren, let running = page.running_count, let waiting = page.waiting_permission_count {
                         if running + waiting > 0 {
                             DisclosureGroup(isExpanded: $expanded) {
-                                VStack(alignment: .leading, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 8) {
                                     ForEach(sessions) { session in
                                         if session.canOpenRecords {
                                             NavigationLink {
                                                 AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, sessionID: session.id)
-                                                    .onAppear { detent = .large }
+                                                    .onAppear { enterSecondaryView() }
                                             } label: { sessionLabel(session) }
                                         } else {
                                             NavigationLink {
                                                 AgentDelegationView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat)
-                                                    .navigationTitle(L("派工关系", "Delegations")).onAppear { detent = .large }
+                                                    .navigationTitle(L("派工关系", "Delegations")).onAppear { enterSecondaryView() }
                                             } label: { sessionLabel(session) }
                                         }
                                     }
@@ -82,7 +139,7 @@ struct AgentActivityView: View {
                     HStack(spacing: 10) {
                         NavigationLink {
                             AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: contact.display_name)
-                                .onAppear { detent = .large }
+                                .onAppear { enterSecondaryView() }
                         } label: {
                             Label(L("查看工作记录", "View work records"), systemImage: "clock.arrow.circlepath")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
@@ -90,7 +147,7 @@ struct AgentActivityView: View {
                         }
                         if canManage {
                             NavigationLink {
-                                AgentConfigView(client: client, agentID: agentID, personal: contact.role == "personal").onAppear { detent = .large }
+                                AgentConfigView(client: client, agentID: agentID, personal: contact.role == "personal").onAppear { enterSecondaryView() }
                             } label: {
                                 Image(systemName: "gearshape").font(.title3).frame(width: 48, height: 48)
                                     .background(NanoTheme.surface, in: Circle())
@@ -100,50 +157,85 @@ struct AgentActivityView: View {
                         }
                     }
                 }
-            }.padding(.horizontal, 22).padding(.top, 30).padding(.bottom, 14)
+            }
+            .padding(.horizontal, 22).padding(.top, 26).padding(.bottom, 12)
+            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { _, nextHeight in
+                guard nextHeight > 0 else { return }
+                measuredContentHeight = nextHeight
+                syncSummaryDetent()
+            }
         }
+        .scrollBounceBehavior(.basedOnSize)
         .background {
             LinearGradient(colors: [Color("Butter").opacity(0.4), NanoTheme.surface, NanoTheme.surface], startPoint: .topLeading, endPoint: .bottomTrailing)
                 .ignoresSafeArea()
         }.foregroundStyle(NanoTheme.ink).buttonStyle(.plain)
         .toolbar(.hidden, for: .navigationBar).toolbar(.hidden, for: .tabBar)
-        .onAppear { detent = summaryDetent }
-        .onChange(of: summaryDetent) { _, next in if detent != .large { detent = next } }
+        .onAppear {
+            isSummaryVisible = true
+            syncSummaryDetent()
+        }
+        .onChange(of: typeSize) { _, _ in syncSummaryDetent() }
         .workRefresh(client: client, agentID: agentID, every: 15) { await refresh() }
     }
 
-    private var summaryDetent: PresentationDetent {
-        if typeSize.isAccessibilitySize { return .large }
-        if error != nil { return .medium }
-        guard let page, page.node_connection_state == "online" else { return Self.compactDetent }
-        let hasActivity = (page.running_count ?? 0) + (page.waiting_permission_count ?? 0) > 0
-        let showsTool = page.latest_tool != nil && ["running", "waiting_permission"].contains(page.main_execution)
-        return hasActivity || showsTool || !page.confirmedChildren ? .medium : Self.compactDetent
+    private func enterSecondaryView() {
+        isSummaryVisible = false
+        detent = .large
     }
 
-    private func headline(_ page: AgentActivityPage) -> String {
-        guard page.node_connection_state == "online" else { return L("电脑离线，暂时看不到近况", "Computer offline. Activity is unavailable.") }
-        switch page.main_execution {
-        case "idle":
-            if page.confirmedChildren && page.running_count == 0 && page.waiting_permission_count == 0 {
-                return L("现在有空，可以聊聊", "Free for a chat")
-            }
-            return L("助手当前空闲", "The assistant is idle")
-        case "running": return L("正在处理工作", "Working on a task")
-        case "waiting_permission": return L("需要授权才能继续", "Waiting for permission to continue")
-        case "unknown": return L("暂时看不到近况", "Activity is unavailable")
-        default: return agentWorkStatus(page.main_execution)
-        }
+    private func syncSummaryDetent() {
+        guard isSummaryVisible else { return }
+        let sizing = AgentActivityPresentation.fittedSizing(
+            contentHeight: measuredContentHeight,
+            isAccessibilitySize: typeSize.isAccessibilitySize
+        )
+        fittedSheetHeight = sizing.height
+        expandToLarge = sizing.expandToLarge
+        detent = sizing.expandToLarge ? .large : .height(sizing.height)
     }
 
     private func sessionLabel(_ session: AgentActivitySession) -> some View {
-        VStack(alignment: .leading) {
-            Text(session.title ?? L("协作任务", "Delegated task"))
-            Text(agentWorkStatus(session.status))
-                .font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            if session.status == "running" {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(NanoTheme.accent)
+                    .frame(width: 16, height: 16)
+            } else if session.status == "waiting_permission" {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 8, height: 8)
+                    .frame(width: 16, height: 16)
+            } else {
+                Circle()
+                    .fill(NanoTheme.muted.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                    .frame(width: 16, height: 16)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(session.title ?? L("协作任务", "Delegated task"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(2)
+                Text(agentWorkStatus(session.status))
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NanoTheme.muted)
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(NanoTheme.border.opacity(0.7), lineWidth: 0.5)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12))
     }
     private func refresh() async {
         do {

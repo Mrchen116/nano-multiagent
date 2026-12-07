@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import UIKit
 
 struct MessageDetailEnvelope: IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.chatGetMessageDetail]
@@ -42,7 +43,9 @@ final class ChatStore {
     var messageLocation: ChatMessageLocation?
 
     var attachments: [String: [ChatAttachment]] = [:]
+    var draftPhotos: [String: [DraftPhoto]] = [:]
     var uploadDrafts: [String: [AttachmentUpload]] = [:]
+    let localMediaImages = LocalMediaImageStore()
     /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
     var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
     /// Confirmed thread replies delivered via HTTP 201 or WS echo pending consumption by ThreadView.
@@ -54,6 +57,7 @@ final class ChatStore {
     /// Maps confirmed server message.id -> original client Idempotency-Key so SwiftUI keeps stable row identity.
     @ObservationIgnored private var visualKeysByMessageID: [String: String] = [:]
     @ObservationIgnored private var scopeTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var photoUploadTasks: [UUID: (conversationID: String, task: Task<ChatAttachment, Error>)] = [:]
     @ObservationIgnored private var dmBarrierKeys: Set<String> = []
     @ObservationIgnored private var syncingPendingProjection = false
     var pending: [String: PendingSend] = [:] {
@@ -472,8 +476,11 @@ final class ChatStore {
         do {
             let attempts = try await read(repository)
             guard await isCurrent(request), pendingVersion == pendingRevision else { return }
-            let inFlightKeys = Set(optimisticMessages.filter { $0.state.isInFlight }.map(\.key))
-            optimisticMessages.removeAll { !inFlightKeys.contains($0.key) }
+            // Preserve both in-flight sends and unpersisted Phase 1 photo failures (requestBody == nil).
+            let retainedKeys = Set(optimisticMessages.filter {
+                $0.state.isInFlight || (!$0.pendingPhotos.isEmpty && $0.draft.requestBody == nil)
+            }.map(\.key))
+            optimisticMessages.removeAll { !retainedKeys.contains($0.key) }
             interactionPending = [:]
             for attempt in attempts { adopt(attempt) }
             syncLegacyPending()
@@ -532,10 +539,11 @@ final class ChatStore {
     }
     func hasComposeConflict(_ target: String, text: String) -> Bool {
         let draft = drafts[target] ?? ""
-        return (!draft.isEmpty && draft != text) || !(attachments[target] ?? []).isEmpty || !(uploadDrafts[target] ?? []).isEmpty
+        return (!draft.isEmpty && draft != text) || !(attachments[target] ?? []).isEmpty || !(draftPhotos[target] ?? []).isEmpty || !(uploadDrafts[target] ?? []).isEmpty
     }
     func adoptCompose(_ target: String, text: String) {
-        setDraft(target, text); attachments[target] = []; uploadDrafts[target] = []
+        cancelDraftPhotoUploads(for: target)
+        setDraft(target, text); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
         composeRequest = ComposeRequest(target: target, text: text)
     }
 
@@ -627,6 +635,8 @@ final class ChatStore {
     func resetProjection() {
         sendEpoch = UUID(); interactionEpoch = UUID(); projectionRevision = UUID()
         scopeTasks.values.forEach { $0.cancel() }; scopeTasks = [:]
+        photoUploadTasks.values.forEach { $0.task.cancel() }; photoUploadTasks = [:]
+        localMediaImages.clear()
         dmBarrierKeys.removeAll()
         attemptRestore?.cancel(); attemptRestore = nil
         draftFlush?.cancel(); draftFlush = nil
@@ -634,7 +644,7 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; uploadDrafts = [:]
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
         conversations = []
@@ -1014,7 +1024,8 @@ final class ChatStore {
         }
         revokedChats.formUnion(checkingAccess.subtracting(allowed))
         revokedChats.subtract(allowed)
-        for id in Set(timelines.keys).union(uploadDrafts.keys).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
+        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
@@ -1748,6 +1759,111 @@ final class ChatStore {
             try? await request.repository?.markReadBoundary(id, messageID: messageID)
         } catch { /* Reading stays usable; the next visible message retries the boundary. */ }
     }
+    /// Add a picked or pasted photo to the compact composer strip and begin quiet background pre-upload.
+    /// Pre-upload failures stay silent here; sending always succeeds or reports failure inside the outgoing bubble.
+    @discardableResult
+    func addDraftPhoto(_ id: String, data: Data, fileName: String, contentType: String) -> UUID? {
+        guard !checkingAccess.contains(id), !revokedChats.contains(id),
+              conversations.contains(where: { $0.id == id }) else { return nil }
+        let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
+        draftPhotos[id, default: []].append(photo)
+        startQuietPreupload(photo, conversationID: id)
+        return photo.id
+    }
+
+    /// Remove a photo from the composer strip and cancel any in-flight background pre-upload for it.
+    func removeDraftPhoto(_ id: String, photoID: UUID) {
+        if let existing = photoUploadTasks.removeValue(forKey: photoID) {
+            existing.task.cancel()
+        }
+        draftPhotos[id]?.removeAll { $0.id == photoID }
+        if draftPhotos[id]?.isEmpty == true { draftPhotos[id] = nil }
+    }
+
+    private func startQuietPreupload(_ photo: DraftPhoto, conversationID id: String) {
+        let token = sendEpoch
+        let task = ensurePhotoUploadTask(photo, conversationID: id)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let attachment = try await task.value
+                guard token == self.sendEpoch, !self.revokedChats.contains(id),
+                      self.conversations.contains(where: { $0.id == id }) else { return }
+                self.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
+                if let idx = self.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
+                    self.draftPhotos[id]?[idx].uploaded = attachment
+                } else if let optIdx = self.optimisticMessages.firstIndex(where: { opt in
+                    opt.conversationID == id && opt.pendingPhotos.contains(where: { $0.id == photo.id })
+                }), let pIdx = self.optimisticMessages[optIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
+                    // Hand-off guard: pre-upload can finish after enqueueSend moved the photo into the outbox.
+                    self.optimisticMessages[optIdx].pendingPhotos[pIdx].uploaded = attachment
+                    self.optimisticMessages[optIdx].uploadingPhotoIDs.remove(photo.id)
+                    self.optimisticMessages[optIdx].failedPhotoIDs.remove(photo.id)
+                }
+            } catch {
+                guard token == self.sendEpoch, !(error is CancellationError) else { return }
+                if let api = error as? APIError, [403, 404].contains(api.status) {
+                    await self.revokeConversation(id, reason: .detailForbidden)
+                    self.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                    await self.loadConversations()
+                }
+                // Non-revocation pre-upload failures stay silent in the composer; the outgoing bubble handles retry/failure on send.
+            }
+        }
+    }
+
+    private func ensurePhotoUploadTask(_ photo: DraftPhoto, conversationID id: String) -> Task<ChatAttachment, Error> {
+        if let existing = photoUploadTasks[photo.id] {
+            return existing.task
+        }
+        let client = self.client
+        let uploadTask = Task<ChatAttachment, Error> {
+            try await client.upload(photo.data, fileName: photo.fileName, contentType: photo.contentType, conversationID: id)
+        }
+        photoUploadTasks[photo.id] = (conversationID: id, task: uploadTask)
+        Task { @MainActor [weak self] in
+            _ = try? await uploadTask.value
+            if self?.photoUploadTasks[photo.id]?.task == uploadTask {
+                self?.photoUploadTasks.removeValue(forKey: photo.id)
+            }
+        }
+        return uploadTask
+    }
+
+    private func cacheLocalMedia(data: Data, url: String, conversationID: String) {
+        guard let decoded = UIImage(data: data) else { return }
+        localMediaImages.store(decoded, for: url, conversationID: conversationID)
+    }
+
+    private func cancelDraftPhotoUploads(for conversationID: String) {
+        let draftIDs = Set((draftPhotos[conversationID] ?? []).map(\.id))
+        for photoID in draftIDs {
+            if let entry = photoUploadTasks.removeValue(forKey: photoID) {
+                entry.task.cancel()
+            }
+        }
+    }
+
+    private func cancelAllPhotoUploads(for conversationID: String) {
+        let matching = photoUploadTasks.filter { $0.value.conversationID == conversationID }.map(\.key)
+        for photoID in matching {
+            if let entry = photoUploadTasks.removeValue(forKey: photoID) {
+                entry.task.cancel()
+            }
+        }
+    }
+
+    private func uploadFailureReason(for error: Error) -> (reason: String, retryable: Bool) {
+        let api = error as? APIError
+        switch api?.status {
+        case 413: return (L("文件超过服务允许的大小。", "The file exceeds the server's size limit."), false)
+        case 415: return (L("不支持此文件格式。", "This file format is not supported."), false)
+        case 507: return (L("暂时无法上传附件。", "Attachments cannot be uploaded right now."), true)
+        case 429: return (L("上传过于频繁，请稍后重试。", "Uploads are temporarily rate limited. Try again later."), true)
+        default: return (L("图片上传失败，请重试。", "Image upload failed. Please retry."), true)
+        }
+    }
+
     func addUpload(_ id: String, data: Data?, name: String, type: String, error: String? = nil) async {
         guard pending[id] == nil, !checkingAccess.contains(id), !revokedChats.contains(id), conversations.contains(where: { $0.id == id }) else { return }
         let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
@@ -1828,10 +1944,10 @@ final class ChatStore {
         optimisticMessages.contains { $0.conversationID == conversationID && $0.state.isFailed }
     }
 
-    /// True when the main composer currently holds unsent text, attachments, or uploads.
+    /// True when the main composer currently holds unsent text, attachments, draft photos, or uploads.
     func hasMainDraftConflict(_ id: String) -> Bool {
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.isEmpty || !(attachments[id] ?? []).isEmpty || !(uploadDrafts[id] ?? []).isEmpty
+        return !text.isEmpty || !(attachments[id] ?? []).isEmpty || !(draftPhotos[id] ?? []).isEmpty || !(uploadDrafts[id] ?? []).isEmpty
     }
 
     /// Synchronously enqueue a 0ms optimistic main-chat message and release the composer immediately.
@@ -1843,24 +1959,30 @@ final class ChatStore {
         guard !(uploadDrafts[id] ?? []).contains(where: \.uploading),
               textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
         let content = drafts[id] ?? ""
-        let files = textOnly ? [] : (attachments[id] ?? [])
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return nil }
+        let existingFiles = textOnly ? [] : (attachments[id] ?? [])
+        let photos = textOnly ? [] : (draftPhotos[id] ?? [])
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
         let clickedReply = replies[id]
         let now = Date()
         let createdAt = ISO8601DateFormatter().string(from: now)
         let isDirect = !isGroupConversation(id)
+        let needsPhotoUpload = photos.contains { $0.uploaded == nil }
+        let readyAttachments = needsPhotoUpload ? existingFiles : (existingFiles + photos.compactMap(\.uploaded))
         let rawDraft = PendingSend(
             content: content,
-            attachments: files,
+            attachments: readyAttachments,
             requestBody: nil,
             reply: clickedReply,
             threadRootMessageID: nil,
             createdAt: createdAt
         )
-        let preparedDraft = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        // Delay freezing requestBody until Phase 1 finishes uploading all pending photos.
+        let initialDraft = needsPhotoUpload
+            ? rawDraft
+            : ((try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft)
         let item = OptimisticMessage(
             conversationID: id,
-            draft: preparedDraft,
+            draft: initialDraft,
             state: .queued,
             startedAt: now,
             hasPosted: false,
@@ -1868,15 +1990,21 @@ final class ChatStore {
             isDirectChat: isDirect,
             errorMessage: nil,
             errorCode: nil,
-            errorDetail: nil
+            errorDetail: nil,
+            pendingPhotos: photos,
+            uploadingPhotoIDs: Set(photos.filter { $0.uploaded == nil }.map(\.id)),
+            failedPhotoIDs: []
         )
         optimisticMessages.append(item)
         syncLegacyPending()
         errors[id] = nil
-        // 0ms composer release: clear draft, quote, and sent attachments immediately so user can keep typing.
+        // 0ms composer release: clear draft, quote, and sent media immediately so user can keep typing.
         replies[id] = nil
         setDraft(id, "")
-        if !textOnly { attachments[id] = [] }
+        if !textOnly {
+            attachments[id] = []
+            draftPhotos[id] = nil
+        }
         if isDirect {
             interactionDrafts.beginDmSend(id)
             dmBarrierKeys.insert(item.key)
@@ -1936,6 +2064,8 @@ final class ChatStore {
         optimisticMessages[idx].errorMessage = nil
         optimisticMessages[idx].errorCode = nil
         optimisticMessages[idx].errorDetail = nil
+        optimisticMessages[idx].failedPhotoIDs = []
+        optimisticMessages[idx].uploadingPhotoIDs = Set(optimisticMessages[idx].pendingPhotos.filter { $0.uploaded == nil }.map(\.id))
         optimisticMessages[idx].draft.failureKind = nil
         optimisticMessages[idx].draft.lastError = nil
         optimisticMessages[idx].draft.errorCode = nil
@@ -1943,12 +2073,30 @@ final class ChatStore {
         startDrainScope(conversationID: item.conversationID, threadRootID: item.threadRootMessageID)
     }
 
-    /// Delete one failed optimistic bubble immediately without extra confirmation.
+    /// Cancel an optimistic send while still uploading photos (`!hasPosted`) or after failure,
+    /// without interrupting subsequent queued items in the same FIFO scope.
+    func cancelOptimistic(_ key: String) {
+        guard let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+        let target = optimisticMessages[idx]
+        guard !target.hasPosted || target.state.isFailed else { return }
+        for photo in target.pendingPhotos {
+            if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+                entry.task.cancel()
+            }
+        }
+        deleteOptimistic(key)
+    }
+
+    /// Delete one failed or cancelled optimistic bubble immediately without extra confirmation.
     func deleteOptimistic(_ key: String) {
         guard let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
         let removed = optimisticMessages.remove(at: idx)
         releaseDmBarrier(key: key, conversationID: removed.conversationID)
         syncLegacyPending()
+        if !hasFailedSends(removed.conversationID) {
+            errors[removed.conversationID] = nil
+        }
+        guard removed.draft.requestBody != nil else { return }
         let attempt = SendAttempt(conversationID: removed.conversationID, sourceMessageID: nil, draft: removed.draft)
         Task { [weak self] in
             guard let self, let revision = try? await self.sessionRevision() else { return }
@@ -1957,12 +2105,13 @@ final class ChatStore {
     }
 
     /// Remove a non-retryable failed bubble and return composer-safe content for re-editing.
-    func consumeOptimisticForReedit(_ key: String) -> (content: String, attachments: [ChatAttachment], reply: ChatReply?, errorCode: String?)? {
+    func consumeOptimisticForReedit(_ key: String) -> (content: String, attachments: [ChatAttachment], photos: [DraftPhoto], reply: ChatReply?, errorCode: String?)? {
         guard let item = optimisticMessages.first(where: { $0.key == key }) else { return nil }
         let keptAttachments = item.errorCode == "resource_not_found" ? [] : item.draft.attachments
+        let keptPhotos = item.pendingPhotos.filter { !item.failedPhotoIDs.contains($0.id) }
         let keptReply = item.errorCode == "reply_target_not_found" ? nil : item.draft.reply
-        let payload = (content: item.draft.content, attachments: keptAttachments, reply: keptReply, errorCode: item.errorCode)
-        deleteOptimistic(key)
+        let payload = (content: item.draft.content, attachments: keptAttachments, photos: keptPhotos, reply: keptReply, errorCode: item.errorCode)
+        cancelOptimistic(key)
         return payload
     }
 
@@ -1971,9 +2120,11 @@ final class ChatStore {
         guard let item = optimisticMessages.first(where: { $0.key == key }) else { return }
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
+        cancelDraftPhotoUploads(for: cid)
         setDraft(cid, payload.content)
         replies[cid] = payload.reply
         attachments[cid] = payload.attachments
+        draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
         uploadDrafts[cid] = []
     }
 
@@ -2028,14 +2179,89 @@ final class ChatStore {
             let revision = try await sessionRevision()
             guard token == sendEpoch, let idx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
             let chat = inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID }
-            if optimisticMessages[idx].draft.requestBody == nil {
-                optimisticMessages[idx].draft = try client.prepareMessage(
-                    optimisticMessages[idx].draft,
+
+            // Phase 1: Upload any pending local photos before freezing requestBody or persisting attempt.
+            if !optimisticMessages[idx].pendingPhotos.isEmpty && optimisticMessages[idx].draft.requestBody == nil {
+                var uploadedByID: [UUID: ChatAttachment] = Dictionary(
+                    uniqueKeysWithValues: optimisticMessages[idx].pendingPhotos.compactMap { photo in
+                        photo.uploaded.map { (photo.id, $0) }
+                    }
+                )
+                let photoIDs = optimisticMessages[idx].pendingPhotos.map(\.id)
+                for photo in optimisticMessages[idx].pendingPhotos where uploadedByID[photo.id] == nil {
+                    optimisticMessages[idx].uploadingPhotoIDs.insert(photo.id)
+                }
+                for photoID in photoIDs {
+                    guard token == sendEpoch,
+                          let liveIdx = optimisticMessages.firstIndex(where: { $0.key == key }),
+                          let photo = optimisticMessages[liveIdx].pendingPhotos.first(where: { $0.id == photoID }) else { return }
+                    if let already = photo.uploaded ?? uploadedByID[photo.id] {
+                        uploadedByID[photo.id] = already
+                        optimisticMessages[liveIdx].uploadingPhotoIDs.remove(photo.id)
+                        optimisticMessages[liveIdx].failedPhotoIDs.remove(photo.id)
+                        cacheLocalMedia(data: photo.data, url: already.url, conversationID: conversationID)
+                        continue
+                    }
+                    optimisticMessages[liveIdx].uploadingPhotoIDs.insert(photo.id)
+                    do {
+                        let task = ensurePhotoUploadTask(photo, conversationID: conversationID)
+                        let attachment = try await task.value
+                        guard token == sendEpoch, let curIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+                        uploadedByID[photo.id] = attachment
+                        cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: conversationID)
+                        if let pIdx = optimisticMessages[curIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
+                            optimisticMessages[curIdx].pendingPhotos[pIdx].uploaded = attachment
+                        }
+                        optimisticMessages[curIdx].uploadingPhotoIDs.remove(photo.id)
+                        optimisticMessages[curIdx].failedPhotoIDs.remove(photo.id)
+                    } catch {
+                        guard token == sendEpoch else { return }
+                        if error is CancellationError || !optimisticMessages.contains(where: { $0.key == key }) {
+                            return
+                        }
+                        if let api = error as? APIError, [403, 404].contains(api.status) {
+                            await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                            await revokeConversation(conversationID, reason: .detailForbidden)
+                            errors[conversationID] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                            await loadConversations()
+                            return
+                        }
+                        if let curIdx = optimisticMessages.firstIndex(where: { $0.key == key }) {
+                            optimisticMessages[curIdx].uploadingPhotoIDs.removeAll()
+                            optimisticMessages[curIdx].failedPhotoIDs.insert(photo.id)
+                        }
+                        let classified = uploadFailureReason(for: error)
+                        // Phase 1 has requestBody == nil; never persist an unfrozen SendAttempt.
+                        await markOptimisticFailed(
+                            key: key,
+                            kind: classified.retryable ? .failedRetryable : .failedNonRetryable,
+                            message: classified.reason,
+                            code: (error as? APIError)?.code,
+                            detail: error.localizedDescription,
+                            token: token,
+                            persist: false
+                        )
+                        return
+                    }
+                }
+                guard token == sendEpoch, let mergeIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+                let orderedPhotoAttachments = optimisticMessages[mergeIdx].pendingPhotos.compactMap { uploadedByID[$0.id] ?? $0.uploaded }
+                let existingURLs = Set(optimisticMessages[mergeIdx].draft.attachments.map(\.url))
+                let appended = orderedPhotoAttachments.filter { !existingURLs.contains($0.url) }
+                optimisticMessages[mergeIdx].draft.attachments.append(contentsOf: appended)
+                optimisticMessages[mergeIdx].uploadingPhotoIDs.removeAll()
+                optimisticMessages[mergeIdx].failedPhotoIDs.removeAll()
+            }
+
+            guard token == sendEpoch, let prepIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            if optimisticMessages[prepIdx].draft.requestBody == nil {
+                optimisticMessages[prepIdx].draft = try client.prepareMessage(
+                    optimisticMessages[prepIdx].draft,
                     userID: user.id,
                     participants: chat?.participants ?? []
                 )
             }
-            let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: optimisticMessages[idx].draft)
+            let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: optimisticMessages[prepIdx].draft)
             // Persist before first network POST so crashes/reloads never lose the immutable key.
             do {
                 try await persistAttempt(attempt, revision: revision)
@@ -2314,6 +2540,11 @@ final class ChatStore {
             $0.conversationID == conversationID && (threadRootID == nil || $0.threadRootMessageID == threadRootID)
         }
         for item in matching {
+            for photo in item.pendingPhotos {
+                if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+                    entry.task.cancel()
+                }
+            }
             releaseDmBarrier(key: item.key, conversationID: conversationID)
         }
         optimisticMessages.removeAll {
@@ -2323,7 +2554,7 @@ final class ChatStore {
         if let repository, let context = try? await repository.writeContext() {
             try? await repository.removePendingScope(conversationID, threadRootID: threadRootID, write: context)
         } else {
-            for item in matching {
+            for item in matching where item.draft.requestBody != nil {
                 let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: item.draft)
                 try? await client.session.removeSendAttempt(attempt, userID: user.id, revision: revision)
             }
@@ -2376,6 +2607,7 @@ final class ChatStore {
             (id == nil || $0.conversationID == id)
                 && $0.state != .failedNonRetryable
                 && !$0.state.isInFlight
+                && ($0.hasPosted || $0.draft.requestBody != nil)
         }
         for item in ordinaryTargets {
             guard token == sendEpoch,
@@ -2676,9 +2908,11 @@ final class ChatStore {
 
     private func clearConversationState(_ id: String) {
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
+        cancelAllPhotoUploads(for: id)
+        localMediaImages.remove(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
-        timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; uploadDrafts[id] = nil
+        timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
         let threadPrefix = "\(id):"
         for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
             threadDrafts[key] = nil

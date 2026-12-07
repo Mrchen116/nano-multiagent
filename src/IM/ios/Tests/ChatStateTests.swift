@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import NanoIM
 
@@ -532,6 +533,141 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(permissions[0].reason, "agent_disabled")
         XCTAssertEqual(permissions[1].status, "submitted")
         XCTAssertNil(permissions[1].reason)
+    }
+
+    func testDraftPhotoOptimisticSendUploadsInBubbleAndCachesLocalImage() async throws {
+        let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
+        defer { store.resetProjection() }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+        let jpeg = try XCTUnwrap(renderer.image { ctx in
+            UIColor.systemPurple.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }.jpegData(compressionQuality: 0.9))
+
+        let photoID = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "photo-1.jpg", contentType: "image/jpeg"))
+        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [photoID])
+        XCTAssertTrue(store.hasMainDraftConflict("chat"))
+        XCTAssertTrue(store.hasComposeConflict("chat", text: "other"))
+
+        await transport.waitForUpload()
+        store.drafts["chat"] = "看看这张图"
+        // Sending while pre-upload is still in flight releases the composer at 0ms and moves photo into the bubble.
+        let key = try XCTUnwrap(store.enqueueSend("chat"))
+        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertNil(store.draftPhotos["chat"])
+        let bubble = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        XCTAssertEqual(bubble.pendingPhotos.map(\.id), [photoID])
+        XCTAssertNil(bubble.draft.requestBody)
+
+        await transport.releaseUpload()
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles.count, 1)
+        XCTAssertEqual(sentFiles.first?.count, 1)
+        let uploadedURL = try XCTUnwrap(sentFiles.first?.first)
+        XCTAssertNotNil(store.localMediaImages.image(for: uploadedURL))
+    }
+
+    func testFailedDraftPhotoPreservesUploadedSiblingSurvivesReloadAndRetries() async throws {
+        // First upload succeeds (quiet pre-upload for photo 1), second fails (503 during pre-upload + 503 on send),
+        // then succeeds on bubble retry.
+        let (store, transport) = try await makeUploadStore(statuses: [200, 503, 503, 200])
+        defer { store.resetProjection() }
+        let jpeg = Data("fake-jpeg-bytes".utf8)
+
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        // Wait for photo 1 quiet pre-upload to settle.
+        for _ in 0..<60 where store.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let p2 = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p2.jpg", contentType: "image/jpeg"))
+        // Wait for photo 2 quiet pre-upload to fail silently (must NOT set errors["chat"] or drop photo 2).
+        for _ in 0..<60 {
+            let count = await transport.uploadBodies.count
+            if count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(store.errors["chat"])
+        XCTAssertEqual(store.draftPhotos["chat"]?.count, 2)
+
+        // Send now: photo 1 already uploaded, photo 2 fails 503 in Phase 1 -> bubble becomes failedRetryable with requestBody == nil.
+        let key = try XCTUnwrap(store.enqueueSend("chat"))
+        for _ in 0..<80 where store.optimisticMessages.first(where: { $0.key == key })?.state != .failedRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let failed = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        XCTAssertEqual(failed.state, .failedRetryable)
+        XCTAssertNil(failed.draft.requestBody)
+        XCTAssertEqual(failed.failedPhotoIDs, [p2])
+        XCTAssertEqual(failed.pendingPhotos.first?.uploaded?.url, "/im/v1/uploads/new")
+
+        // recoverPending / reloadPending must preserve unpersisted failed photo bubbles without wiping them.
+        await store.recoverPending("chat")
+        XCTAssertEqual(store.optimisticMessages.first(where: { $0.key == key })?.state, .failedRetryable)
+
+        // Retry only uploads photo 2 (4 total upload calls: p1 ok, p2 pre-upload fail, p2 send fail, p2 retry ok)
+        // and delivers both attachments in order.
+        store.retryOptimistic(key)
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let uploadCount = await transport.uploadBodies.count
+        XCTAssertEqual(uploadCount, 4)
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles, [["/im/v1/uploads/new", "/im/v1/uploads/new"]])
+    }
+
+    func testCancelOptimisticPhotoUploadDoesNotStallQueuedFollowUpMessage() async throws {
+        let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
+        defer { store.resetProjection() }
+        let jpeg = Data("photo-bytes".utf8)
+
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        await transport.waitForUpload()
+        let photoKey = try XCTUnwrap(store.enqueueSend("chat"))
+
+        // Queue a second plain-text message behind the uploading photo bubble.
+        store.drafts["chat"] = "follow up text"
+        let followUpKey = try XCTUnwrap(store.enqueueSend("chat"))
+
+        // Cancel the uploading photo bubble; follow-up message must drain cleanly.
+        store.cancelOptimistic(photoKey)
+        await transport.releaseUpload()
+        XCTAssertFalse(store.optimisticMessages.contains(where: { $0.key == photoKey }))
+
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == followUpKey }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles, [[]])
+    }
+
+    func testTextOnlySendPreservesDraftPhotosAndRevocationClearsCache() async throws {
+        let (store, _) = try await makeUploadStore(statuses: [503, 403])
+        defer { store.resetProjection() }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let img = renderer.image { _ in }
+        store.localMediaImages.store(img, for: "/im/v1/uploads/cached", conversationID: "chat")
+
+        let pid = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img".utf8), fileName: "p.jpg", contentType: "image/jpeg"))
+        store.drafts["chat"] = "just text"
+        await store.send("chat", textOnly: true)
+        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [pid])
+
+        store.removeDraftPhoto("chat", photoID: pid)
+        XCTAssertNil(store.draftPhotos["chat"])
+        XCTAssertNotNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+
+        // Trigger a real 403 upload response so ChatStore revokes the conversation and evicts cached images.
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img2".utf8), fileName: "p2.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where store.localMediaImages.image(for: "/im/v1/uploads/cached") != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(store.draftPhotos["chat"])
+        XCTAssertNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+        XCTAssertNotNil(store.errors["chat"])
     }
 
     private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {

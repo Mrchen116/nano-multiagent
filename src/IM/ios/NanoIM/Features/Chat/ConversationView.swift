@@ -10,7 +10,8 @@ struct ConversationView: View {
     let openInbox: () -> Void
     @Environment(\.scenePhase) private var phase
     @State private var voice = VoiceDraft()
-    @State private var photo: PhotosPickerItem?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var previewDraftImage: UIImage?
     @State private var pickingPhoto = false
     @State private var importing = false
     @State private var commands: [ChatCommandSet] = []
@@ -89,6 +90,9 @@ struct ConversationView: View {
         Set(items.compactMap(\.message).filter { $0.interactive?.catalog_version == "nano-iui-1" }
             .map(InteractiveCardIdentity.init))
     }
+    private static let maxDraftPhotos = 9
+    private var draftPhotos: [DraftPhoto] { store.draftPhotos[conversationID] ?? [] }
+    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
     private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
     private var uploading: Bool { uploads.contains(where: \.uploading) }
     // Optimistic sends immediately move into the tail outbox, so the composer always owns the live draft.
@@ -131,7 +135,7 @@ struct ConversationView: View {
                                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
                             } else if timelinePhase == .empty {
                                 ConversationStarters(store: store, conversation: conversation,
-                                    canStart: draft.wrappedValue.isEmpty && uploads.isEmpty) { text in
+                                    canStart: draft.wrappedValue.isEmpty && draftPhotos.isEmpty && uploads.isEmpty) { text in
                                     guard draft.wrappedValue.isEmpty else { return }
                                     store.setDraft(conversationID, text)
                                 }
@@ -159,25 +163,7 @@ struct ConversationView: View {
                             }
                         }
                         ForEach(optimisticTail) { opt in
-                            OptimisticBubbleView(
-                                store: store,
-                                item: opt,
-                                participants: conversation?.participants ?? [],
-                                showSenderName: conversation?.type == "group" || conversation?.is_observer == true,
-                                onRetry: { store.retryOptimistic(opt.key) },
-                                onReedit: {
-                                    if store.hasMainDraftConflict(conversationID) {
-                                        confirmReeditKey = opt.key
-                                    } else {
-                                        store.applyReeditToMainComposer(opt.key)
-                                        let end = ((store.drafts[conversationID] ?? "") as NSString).length
-                                        selection = NSRange(location: end, length: 0)
-                                        focusRequest = ComposerFocusRequest(selection: selection)
-                                    }
-                                },
-                                onDelete: { store.deleteOptimistic(opt.key) }
-                            )
-                            .id(opt.key)
+                            optimisticRow(opt)
                         }
                         if history?.next_cursor != nil {
                             Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
@@ -253,6 +239,7 @@ struct ConversationView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     cardPresentations.releaseOffscreen()
+                    store.localMediaImages.clear()
                 }
                 .onAppear {
                     // The coordinator lives in this view's state. Its callbacks must not retain that state.
@@ -423,9 +410,12 @@ struct ConversationView: View {
                 updateReadingCallbacks(live: true)
             }
         }
-        .onChange(of: photo) { _, selected in Task { await uploadPhoto(selected) } }
+        .onChange(of: pickedPhotos) { _, selected in
+            guard !selected.isEmpty else { return }
+            Task { await addPickedPhotos(selected) }
+        }
         .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
-        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: max(1, remainingPhotoSlots), matching: .images)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
@@ -453,52 +443,29 @@ struct ConversationView: View {
                         .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
                 }
             }
+            if !draftPhotos.isEmpty {
+                draftPhotoStrip
+            }
             if !(store.attachments[conversationID] ?? []).isEmpty {
-                ScrollView(.horizontal) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
                     HStack {
-                        if item.content_type?.hasPrefix("image/") == true { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
+                        if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
                         else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
-                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel(L("移除附件", "Remove attachment"))
+                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel(L("移除附件", "Remove attachment"))
                     }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
                 } } }
             }
             if !uploads.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(uploads) { item in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(item.fileName).lineLimit(1)
-                                    if item.contentType.hasPrefix("image/"), let data = item.data, let image = UIImage(data: data) { Image(uiImage: image).resizable().scaledToFit().frame(width: 44, height: 44) }
-                                    Spacer()
-                                    if item.uploading { ProgressView() }
-                                    else {
-                                        Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
-                                            .buttonStyle(.crewdenChip)
-                                        if item.retryable {
-                                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                                let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
-                                                Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                                    Task { await store.retryUpload(conversationID, uploadID: item.id) }
-                                                }
-                                                .buttonStyle(.crewdenChipAccent)
-                                                .disabled(seconds > 0)
-                                            }
-                                        }
-                                    }
-                                }
-                                if let error = item.error { Text(error).foregroundStyle(.red) }
-                            }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }.frame(maxHeight: 140)
-                Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
-                    _ = store.enqueueSend(conversationID, textOnly: true)
-                }.buttonStyle(.crewdenOutline).disabled(voice.busy || uploading || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                fileUploadStrip
             }
             if let completion { completionPanel(completion) }
             VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
             let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draftPhotos.isEmpty
                 || !(store.attachments[conversationID] ?? []).isEmpty
             let voiceEnabled = true
             if voice.isLocked {
@@ -506,14 +473,17 @@ struct ConversationView: View {
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
                     Menu {
-                        Button(L("照片", "Photos"), systemImage: "photo") { pickingPhoto = true }
+                        Button(L("照片", "Photos"), systemImage: "photo") {
+                            if remainingPhotoSlots > 0 { pickingPhoto = true }
+                            else { operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.") }
+                        }
                         Button(L("文件", "Files"), systemImage: "doc") { importing = true }
                     } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
                         .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording, pastedImage: { image in Task { await uploadImage(image) } })
+                        ComposerTextView(text: draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording, pastedImage: { image in addDraftImage(image) })
                             .fixedSize(horizontal: false, vertical: true)
                             .overlay(alignment: .topLeading) {
                                 if draft.wrappedValue.isEmpty {
@@ -561,6 +531,134 @@ struct ConversationView: View {
         .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
             .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
     }
+    @ViewBuilder
+    private var draftPhotoStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(draftPhotos) { item in
+                    draftPhotoTile(item)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 8)
+        }
+        .accessibilityIdentifier("composer.draftPhotoStrip")
+        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
+            if let previewDraftImage {
+                ImagePreview(image: previewDraftImage)
+            }
+        }
+    }
+
+    private func optimisticRow(_ opt: OptimisticMessage) -> some View {
+        OptimisticBubbleView(
+            store: store,
+            item: opt,
+            participants: conversation?.participants ?? [],
+            showSenderName: conversation?.type == "group" || conversation?.is_observer == true,
+            onRetry: { store.retryOptimistic(opt.key) },
+            onReedit: {
+                if store.hasMainDraftConflict(conversationID) {
+                    confirmReeditKey = opt.key
+                } else {
+                    store.applyReeditToMainComposer(opt.key)
+                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
+                    selection = NSRange(location: end, length: 0)
+                    focusRequest = ComposerFocusRequest(selection: selection)
+                }
+            },
+            onDelete: { store.cancelOptimistic(opt.key) }
+        )
+        .id(opt.key)
+    }
+
+    @ViewBuilder
+    private func draftPhotoTile(_ item: DraftPhoto) -> some View {
+        if let uiImage = UIImage(data: item.data) {
+            ZStack(alignment: .topTrailing) {
+                Button { previewDraftImage = uiImage } label: {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 68, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(NanoTheme.border, lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("预览待发图片", "Preview photo"))
+                .accessibilityIdentifier("composer.draftPhoto.preview")
+
+                Button { store.removeDraftPhoto(conversationID, photoID: item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Color.black.opacity(0.75), in: Circle())
+                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: 8, y: -8)
+                .accessibilityLabel(L("移除图片", "Remove photo"))
+                .accessibilityIdentifier("composer.draftPhoto.remove")
+            }
+            .frame(width: 68, height: 68)
+        }
+    }
+
+    @ViewBuilder
+    private var fileUploadStrip: some View {
+        let uploadRows = VStack(alignment: .leading, spacing: 8) {
+            ForEach(uploads) { item in
+                fileUploadRow(item)
+            }
+        }
+        ViewThatFits(in: .vertical) {
+            uploadRows
+            ScrollView { uploadRows }.frame(maxHeight: 140)
+        }
+        let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
+            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
+                _ = store.enqueueSend(conversationID, textOnly: true)
+            }.buttonStyle(.crewdenOutline)
+        }
+    }
+
+    private func fileUploadRow(_ item: AttachmentUpload) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: "doc")
+                    .foregroundStyle(NanoTheme.muted)
+                Text(item.fileName).lineLimit(1)
+                Spacer()
+                if item.uploading { ProgressView() }
+                else {
+                    Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
+                        .buttonStyle(.crewdenChip)
+                    if item.retryable {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
+                            Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
+                                Task { await store.retryUpload(conversationID, uploadID: item.id) }
+                            }
+                            .buttonStyle(.crewdenChipAccent)
+                            .disabled(seconds > 0)
+                        }
+                    }
+                }
+            }
+            if let error = item.error { Text(error).foregroundStyle(.red) }
+        }
+        .font(.caption)
+        .padding(8)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func loadEarlier() async {
         if history != nil { await extendContext(.before); return }
         guard !loadingHistory else { return }
@@ -686,14 +784,31 @@ struct ConversationView: View {
         }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
     }
-    private func uploadPhoto(_ selected: PhotosPickerItem?) async {
-        guard let selected else { return }; photo = nil
-        do { if let data = try await selected.loadTransferable(type: Data.self), let image = UIImage(data: data) { await uploadImage(image) } }
-        catch { operationError = error.localizedDescription }
+    private func addPickedPhotos(_ selected: [PhotosPickerItem]) async {
+        pickedPhotos = []
+        operationError = nil
+        for item in selected {
+            guard remainingPhotoSlots > 0 else {
+                operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+                break
+            }
+            do {
+                if let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                    addDraftImage(image)
+                }
+            } catch {
+                operationError = error.localizedDescription
+            }
+        }
     }
-    private func uploadImage(_ image: UIImage) async {
+    private func addDraftImage(_ image: UIImage) {
+        guard remainingPhotoSlots > 0 else {
+            operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+            return
+        }
         guard let data = image.jpegData(compressionQuality: 0.9) else { return }
-        await upload(data, name: "photo-\(UUID().uuidString.prefix(8)).jpg", type: "image/jpeg")
+        operationError = nil
+        _ = store.addDraftPhoto(conversationID, data: data, fileName: "photo-\(UUID().uuidString.prefix(8)).jpg", contentType: "image/jpeg")
     }
     private func uploadFiles(_ result: Result<[URL], Error>) async {
         do {

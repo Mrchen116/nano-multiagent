@@ -72,6 +72,19 @@ struct OptimisticBubbleView: View {
     let onReedit: () -> Void
     let onDelete: () -> Void
 
+    private var photoPresentation: OptimisticPhotoPresentation? {
+        guard !item.pendingPhotos.isEmpty else { return nil }
+        return OptimisticPhotoPresentation(
+            photos: item.pendingPhotos,
+            uploadingIDs: item.uploadingPhotoIDs,
+            failedIDs: item.failedPhotoIDs,
+            canCancel: !item.hasPosted,
+            isFailed: item.state.isFailed,
+            onCancel: onDelete,
+            onRetry: item.state == .failedNonRetryable ? onReedit : onRetry
+        )
+    }
+
     var body: some View {
         let projected = item.projectedMessage(selfUser: store.user)
         ChatMessageView(
@@ -85,6 +98,7 @@ struct OptimisticBubbleView: View {
             optimisticLeadingStatus: AnyView(
                 OptimisticStatusIndicator(item: item, onRetry: onRetry, onReedit: onReedit)
             ),
+            optimisticPhotos: photoPresentation,
             suppressDeliveryMetadata: true,
             refreshed: {}
         )
@@ -94,6 +108,8 @@ struct OptimisticBubbleView: View {
                 Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)
             } else if item.state == .failedNonRetryable {
                 Button(L("重新编辑", "Re-edit"), systemImage: "pencil", action: onReedit)
+                Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)
+            } else if !item.hasPosted && !item.pendingPhotos.isEmpty {
                 Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)
             }
         }
