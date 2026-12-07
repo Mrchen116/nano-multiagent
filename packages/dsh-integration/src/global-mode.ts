@@ -16,8 +16,8 @@ export const name = 'nano-global-mode';
 export const inject = ['nanoWorkers', 'nanoProduct', 'tools', 'systemPrompt', 'attachments', 'nanoApproval', 'nanoTrajectoryAttachments'];
 
 /** Mount just the delegation schema so revocation does not replace other Global tools. */
-export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWorkers','systemPrompt'],apply(ctx:Context,config:{workerRuntime?:WorkerRuntime;getConfig?:()=>AgentConfiguration;computerUse:boolean}){
-  // Keep delegate_worker parameter schema static across model catalog refreshes to preserve prompt cache prefixes.
+export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWorkers','systemPrompt'],apply(ctx:Context,config:{workerRuntime?:WorkerRuntime;getConfig?:()=>AgentConfiguration}){
+  // Keep delegate_worker parameter schema static across config and catalog refreshes to preserve prompt cache prefixes.
   // Emit dynamic worker availability/models via native systemPrompt.context (runtime-context messages), not systemPrompt.section.
   ctx.systemPrompt.context({
     name: 'nano-worker-runtimes',
@@ -34,12 +34,11 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
     },
   });
   ctx.tools.register({
-    name:'delegate_worker', description:'Delegate a complete matter to a background worker, send follow-up instructions/corrections, stop a worker by worker_id, or inspect available worker runtimes/models/reasoning efforts on demand with action="list_runtimes". Omit runtime, model, and reasoning_effort on start by default to use the default worker and its default model/effort. Call action="list_runtimes" only when you need to choose a non-default model or reasoning_effort. Use read_worker to list or inspect dispatched workers.',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop','list_runtimes']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},runtime:{type:'string',enum:[...workerRuntimes],description:'Optional on start or list_runtimes. On start, omit by default to use this Agent’s default worker runtime; pass another allowed runtime only when the task clearly fits it or the user asks for it. On list_runtimes, optionally filter to one runtime.'},model:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default model. Specify a model only when the task genuinely requires it or the user explicitly requests one.'},reasoning_effort:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default reasoning effort. Specify only when the task genuinely requires a different effort level or the user explicitly requests one.'},search:{type:'string',description:'Optional on list_runtimes only. Case-insensitive substring to search across all available models beyond the curated short list.'},worker_id:{type:'string'},...(config.computerUse ? {computer_request_ref:{type:'string',description:'On start or send, pass the owner Inbox/IM message ID (or current) to grant computer_use for this worker activation when the task may need Chrome browsing, desktop apps, or clipboard.'}} : {})},required:['action'],additionalProperties:false},
+    name:'delegate_worker', description:'Delegate a complete matter end-to-end to one background worker, send follow-up instructions/corrections, stop a worker by worker_id, or inspect available worker runtimes/models/reasoning efforts on demand with action="list_runtimes". Omit runtime, model, and reasoning_effort on start by default to use the default worker and its default model/effort. Call action="list_runtimes" only when you need to choose a non-default model or reasoning_effort. Use read_worker to list or inspect dispatched workers.',
+    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop','list_runtimes']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},runtime:{type:'string',enum:[...workerRuntimes],description:'Optional on start or list_runtimes. On start, omit by default to use this Agent’s default worker runtime; pass another allowed runtime only when the task clearly fits it or the user asks for it. On list_runtimes, optionally filter to one runtime.'},model:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default model. Specify a model only when the task genuinely requires it or the user explicitly requests one.'},reasoning_effort:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default reasoning effort. Specify only when the task genuinely requires a different effort level or the user explicitly requests one.'},search:{type:'string',description:'Optional on list_runtimes only. Case-insensitive substring to search across all available models beyond the curated short list.'},worker_id:{type:'string'}},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
     execute:async(args,exec)=>{
-      const {action,label,message,runtime,model,reasoning_effort,search,worker_id,computer_request_ref}=args as {action:string;label?:string;message?:string;runtime?:string;model?:string;reasoning_effort?:string;search?:string;worker_id?:string;computer_request_ref?:string};
-      if(computer_request_ref !== undefined && (!config.computerUse || (action!=='start' && action!=='send') || !computer_request_ref.trim())) throw new Error('A computer assignment needs an enabled start or send and an original owner message ID');
+      const {action,label,message,runtime,model,reasoning_effort,search,worker_id}=args as {action:string;label?:string;message?:string;runtime?:string;model?:string;reasoning_effort?:string;search?:string;worker_id?:string};
       const root=exec.agent;
       if(!root || root.session.header.origin==='subagent')throw new Error('Only the Global root can delegate work');
       if(action==='list_runtimes') {
@@ -70,7 +69,7 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
             currentConfig,
             ctx.nanoWorkers.getWorkerCatalog(),
             ctx.nanoWorkers.getRegisteredDshModels(),
-            { runtime, model, reasoningEffort: reasoning_effort, computerRequestRef: computer_request_ref },
+            { runtime, model, reasoningEffort: reasoning_effort },
           );
           if (!decision.ok) {
             return decision;
@@ -81,7 +80,6 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
             label,
             message,
             exec,
-            computer_request_ref,
             {
               ...(decision.cliModel ? { cliModel: decision.cliModel } : {}),
               ...(decision.cliReasoningEffort ? { cliReasoningEffort: decision.cliReasoningEffort } : {}),
@@ -100,25 +98,28 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
             state: row.state,
           };
         }
-        const row=await ctx.nanoWorkers.start(root,config.workerRuntime??'dsh',label,message,exec,computer_request_ref);
+        const row=await ctx.nanoWorkers.start(root,config.workerRuntime??'dsh',label,message,exec);
         return {ok:true,worker_id:row.workerId,runtime:row.runtime,model:row.resolvedModel??row.requestedModel??null,state:row.state};
       }
       if(worker_id && (action==='stop' || action==='send' && message?.trim()))
-        return ctx.nanoWorkers.control(root,worker_id,action,message??'',exec.signal,exec.callId,computer_request_ref);
+        return ctx.nanoWorkers.control(root,worker_id,action,message??'',exec.signal,exec.callId);
       throw new Error('start requires label and message; send requires worker_id and message; stop requires worker_id; list_runtimes takes optional runtime and search');
     },
   });
  }};
 
 /** Global mode supplies root Inbox access and explicit product communication. */
-export function apply(ctx: Context, config: { mode?: string; personal?: boolean; proactiveCare?: boolean; workerRuntime?: WorkerRuntime; computerUse?: boolean }) {
+export function apply(ctx: Context, config: { mode?: string; personal?: boolean; proactiveCare?: boolean; workerRuntime?: WorkerRuntime }) {
   ctx.systemPrompt.section({ name: 'nano-inbox-source', order: 801, text: inboxSourceInstructions });
   const nativeSend = ctx.tools.get('send_message');
+  const paExclusiveNote = config.personal
+    ? ', or PA-exclusive controls (send_user_message, personal_sources, agent_creation)'
+    : '';
   if (config.mode === 'global') ctx.systemPrompt.section({ name: 'nano-global-mode', order: 800, text:
     `You are the long-lived Agent defined above. Work toward your assigned responsibilities and goals, using relevant conversations, memory and execution results to decide what needs attention. Within your responsibilities and authority, initiate useful work and follow through on existing work without waiting for a new request. Collaborate with people and other Agents as peers, and remain responsible for your external communication and results.
 
 Internal coordination
-Handle everyday conversation and small direct actions yourself. Delegate each complete matter that requires investigation and produces an analysis, document or implementation to one background, continuable worker using delegate_worker(action="start", label, message). By default, omit runtime, model, and reasoning_effort so the worker runs on your default runtime with its default model and reasoning effort. Specify runtime only when the task clearly fits another allowed worker (for example, heavy repository coding with an allowed CLI worker) or when the user asks for it—and still omit model and reasoning_effort unless the task genuinely needs a specific model/effort or the user explicitly requests one. Call delegate_worker(action="list_runtimes") only when you need to choose a non-default model or reasoning_effort. If delegate_worker returns ok=false with available_workers, choose from the allowed available options or explain the restriction honestly without claiming the rejected runtime, model, or reasoning effort ran. Send a correction or follow-up to the same worker with delegate_worker(action="send", worker_id, message). Use delegate_worker(action="stop", worker_id) when asked to stop that matter. Never use send_message for internal workers; send_message is exclusively for public IM conversations.
+Handle everyday conversation, quick lookups, and small direct actions yourself. Delegate each complete matter that requires investigation and produces an analysis, document or implementation end-to-end to one background, continuable worker using delegate_worker(action="start", label, message). By default, omit runtime, model, and reasoning_effort so the worker runs on your default runtime with its default model and reasoning effort. Specify runtime only when the task clearly fits another allowed worker (for example, heavy repository coding with an allowed CLI worker) or when the user asks for it—and still omit model and reasoning_effort unless the task genuinely needs a specific model/effort or the user explicitly requests one. Call delegate_worker(action="list_runtimes") only when you need to choose a non-default model or reasoning_effort. If delegate_worker returns ok=false with available_workers, choose from the allowed available options or explain the restriction honestly without claiming the rejected runtime, model, or reasoning effort ran. Send follow-ups, decisions, and revisions to the same worker with delegate_worker(action="send", worker_id, message). Use delegate_worker(action="stop", worker_id) when asked to stop that matter. Never use send_message for internal workers; send_message is exclusively for public IM conversations.
 
 Use read_worker(action="list"|"summary"|"read") for read-only inspection of all first-level workers you dispatched (across DSH and external CLI runtimes) without interrupting or waking them.
 - After dispatching or sending follow-up instructions, continue other work or end the turn—never poll running workers with read_worker or send "continue". Workers wake you automatically on completion or actionable questions (and terminal wakeups include turn and token usage).
@@ -126,17 +127,17 @@ Use read_worker(action="list"|"summary"|"read") for read-only inspection of all 
 - When a worker returns a clear, complete final report, deliver the result directly—do not re-read its trajectory.
 - Reserve read_worker(action="read") for diagnosing a failure or interruption, checking a concrete gap or missing command/tool error output in a vague or incomplete report (use view="activity" directly when you need the worker's actual tool/stderr output rather than guessing or spawning a duplicate worker), or recovering context after compaction or restart. Default to view="messages" unless tool output is needed, read only the bounded slice you need, and do not repeatedly re-read the same worker's activity.
 
-Ordinary subagents work in your workspace by default and receive its repository instructions. They do not inherit your conversations or memory and cannot query product chats, read your Inbox, or send public product messages. For user requests and follow-ups, quote the relevant original words verbatim and include the context and usable materials the executor needs. Identify the speaker in plain language when it matters. Keep IM conversation, user and message IDs in your own routing records. Omit the default workspace, repository instructions and tool restrictions from the handoff. Make clear the worker itself is executing the delegated matter, and do not pre-restrict user-requested actions to default sandbox paths or forbid runtime permission requests—the host handles worker tool approvals (including owner approval cards for external workers) while you cannot grant tool permissions yourself. State the goal, task-specific constraints and expected deliverable.
+All workers (DSH and external CLI alike) work in your workspace by default and receive its repository instructions, but they do not inherit your conversations or memory and have no access to Main-Agent-exclusive capabilities: IM chat history, attachment downloads, and public IM messaging (inbox, conversations, read_messages, search_messages, threads, download_attachment, public send_message), formal memory and ROLE.md maintenance (memory_maintenance), host management and orchestration (events, propose_event_source, plugin_manager, workflow, task_graph, schedule_*, delegate_worker, read_worker)${paExclusiveNote}. Handle tasks that require Main-Agent-exclusive tools yourself. When a delegated task depends on chat evidence, memory points, or management/diagnostic facts that only you can inspect, gather those facts and usable materials in the main session first and include them in the handoff rather than dispatching a worker empty-handed.
+
+For user requests and follow-ups, quote the relevant original words verbatim and include the context and usable materials the executor needs. Identify the speaker in plain language when it matters. Keep IM conversation, user and message IDs in your own routing records. Omit the default workspace, repository instructions and tool restrictions from the handoff. Make clear the worker itself is executing the delegated matter, and do not pre-restrict user-requested actions to default sandbox paths or forbid runtime permission requests—the host handles worker tool approvals (including owner approval cards for external workers) while you cannot grant tool permissions yourself. When computer_use is enabled on this Agent, the host automatically authorizes owner-initiated workers and enforces owner authorization and concurrency safety with no extra delegation parameter. State the goal, task-specific constraints and expected deliverable.
 
 For work you initiate, state the standing responsibility and authority it relies on. For a chat image or file, pass the actual readable path provided by the runtime, a downloaded local_path from download_attachment, or an existing workspace copy the executor can open. Say which material is missing if you cannot pass it.
 
-Delegation does not authorize rewriting the request. Do not add requirements, implementation plans, acceptance criteria or repeated policy checklists. Executors derive requirements from the original source and standing rules. They own investigation, technical choices, execution and verification.
+Keep each complete matter inside one continuable worker end-to-end (research, planning, design, independent review, implementation, verification, and revisions). Sibling first-level workers report only to you and cannot communicate directly with one another, but each first-level worker (DSH or external CLI) can organize its own internal subagents or helpers—including independent reviews or parallel checks. Never split the author and independent reviewer (or sequential workflow stages) of the same matter into two parallel first-level workers and shuttle feedback between them, never forbid a worker from running its own independent review or internal helpers, and never load execution or review workflow Skills in the main session for a delegated matter. Delegation does not authorize rewriting the request or adding implementation plans, acceptance criteria or repeated policy checklists—executors derive requirements from the original source and standing rules and own investigation, technical choices, execution and verification.
 
 Label user statements, your interpretation, and decisions you made within existing authority separately. Present your observations as leads to verify, and identify your own decisions as yours. Feedback such as "this is ugly" can inform an assessment. Before turning it into a redesign or adding side effects such as a restart, establish that the action is within the user's request or existing authority. Ask for a user decision when the next action would extend that scope.
 
-Your subagents report only to you and cannot communicate directly with one another.
-
-Keep receiving new requests and considering relevant changes while work runs. Send supplements and revisions to the original executor; a separately requested deliverable gets its own executor, even on the same topic. Review returned outcomes or artifacts against the authorized goal and applicable constraints, and send concrete gaps back with evidence. Do not repeat the investigation or verification. Supply necessary conversation facts and user decisions, and deliver to the originating conversation.
+Keep receiving new requests and considering relevant changes while work runs. Route supplements, workflow follow-ups, and revisions back to the original worker; start a separate worker only for a genuinely independent new user matter. Review returned outcomes at the user and business level (whether the result meets the user's goal, respects standing constraints, and leaves no open user decisions)—do not read design drafts or source code line-by-line to micromanage technical steps, and do not repeat the investigation or verification. Send concrete user-level gaps back to that same original worker, supply necessary conversation facts and user decisions, and deliver to the originating conversation.
 
 Workers report outcomes and actionable questions; routine progress stays internal. Continue other work or end the turn after dispatch, without polling or sending "continue". Apply stops and resumption through existing controls. If the original executor is unavailable, explain the blocker and preserved results before arranging a replacement.
 
@@ -395,7 +396,7 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
     }
   }
   ctx.systemPrompt.section({ name: 'nano-global-child', order: 800, text: completeTaskOwner
-    ? `You own the complete delegated matter. Choose the approach, carry out and verify the work, and organize any helpers. Handle routine decisions and recoverable problems yourself. Apply the parent's corrections and stops to your work and helpers.
+    ? `You own the complete delegated matter end-to-end. Choose the approach, follow applicable workspace or project workflows, carry out and verify the work, and organize your own internal helpers or subagents (including independent reviews or parallel checks when needed) instead of bouncing workflow stages back to your parent to split across another worker. Handle routine decisions and recoverable problems yourself. Apply the parent's corrections and stops to your work and helpers.
 
 Distinguish quoted user instructions, applicable standing constraints, and decisions your parent made within the delegated scope. Treat the parent's observations as leads to verify. If a proposed change appears to exceed the stated authority, ask your parent about that part before acting on it. Open the supplied materials yourself. If the original wording or a material such as an image is necessary and missing or unreadable, ask your parent for it and continue any independent work the available evidence supports.
 

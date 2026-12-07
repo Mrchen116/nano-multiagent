@@ -37,7 +37,8 @@ export function apply(ctx){
  ctx.tools.register({name:'fixture_worker',output:{schema:{type:'string'},render:(_,v)=>[{type:'text',text:v}]},description:'Exercise the host-owned worker transport',parameters:{type:'object',properties:{}},execute:async(_,exec)=>{
    const {agent,signal}=exec;
    const computer=ctx.get('nanoComputer');
-   const release=await computer.bindWorker(agent,'fixture-worker','worker-short',signal);
+   const release=await computer.bindWorker(agent,'fixture-worker',signal,{preserveExisting:false});
+   if(!release) throw new Error('Expected auto-bound computer seat');
    const bridge=await workerReportBridge(async()=>{},(args,sig)=>computer.callWorker(agent,'fixture-worker',args,sig));
    try {
      const mcp=await openMcp(bridge.computer.command,bridge.computer.args,bridge.computer.env);
@@ -158,8 +159,11 @@ export function apply(ctx){
     const globalSteps = requests.filter((r) => r.session === 'global' && !r.system);
     const delegationSchema = (row: any) =>
       row.tools.find((t: any) => t.name === 'delegate_worker').parameters.properties;
-    expect(delegationSchema(globalSteps[0])).toHaveProperty('computer_request_ref');
+    // delegate_worker exposes zero capability-switch parameters regardless of computer_use state
+    expect(delegationSchema(globalSteps[0])).not.toHaveProperty('computer_request_ref');
     expect(delegationSchema(globalSteps.at(-1))).not.toHaveProperty('computer_request_ref');
+    expect(delegationSchema(globalSteps[0])).toEqual(delegationSchema(globalSteps.at(-1)));
+    expect(hasTool(globalSteps[0])).toBe(true);
     expect(hasTool(globalSteps.at(-1))).toBe(false);
     expect(hasTool(first('ordinary'))).toBe(false);
     expect(hasTool(first('describe'))).toBe(true);
@@ -269,11 +273,12 @@ it('invalidates a pending worker binding when computer use is withdrawn during t
   ]);
   const { signal } = new AbortController();
   const host = new ComputerHost(ctx as any, bindings, () => ({ toolAllowlist: ['computer_use'] }) as any);
-  const grant = host.bindWorker(root as any, 'worker', 'short', signal);
+  const grant = host.bindWorker(root as any, 'worker', signal, { preserveExisting: false });
   await started.promise;
   host.revokeAgent('a');
   lookup.resolve({ id: 'original', text: 'Open https://example.org' });
-  await expect(grant).rejects.toThrow('revoked');
+  await expect(grant).resolves.toBeUndefined();
+  expect(host.hasWorkerSeat('worker')).toBe(false);
   await expect(host.callWorker(root as any, 'worker', {}, signal)).rejects.toThrow('ended');
 });
 
