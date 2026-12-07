@@ -1,16 +1,17 @@
 import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
-import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
-import { timelineDividerMessageIds } from "@nano/product-contracts/client-parity";
 import { formatHM } from "../message-time";
 import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
+import { ChatComposer } from "./chat-composer";
+import { canReplyMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { buildReplacedInteractiveIds, MessageDeliveryStatus, MessageUpdateWaitNotice, timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
 import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
 import { AgentActivityPopover, type AgentActivityAnchor } from "./agent-activity-popover";
 import { ActorProfilePopover, type ActorProfileAnchor } from "./actor-profile-popover";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Check, CheckCheck, Copy, GitFork, ListTodo, ListTree, PanelRight, MessagesSquare, Reply } from "lucide-react";
+import { Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -18,9 +19,6 @@ import React, {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent
 } from "react";
 import { Link } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -38,19 +36,13 @@ import {
   classifyChatLink,
   extractCodeText,
   isLabelJustUrl,
-  isNativeInteractiveTarget,
-  resolveContextMenuModality,
   serializeMessageBody,
-  shouldKeepNativeContextMenu,
-  type ContextMenuContextFacts,
-  type RecentPointerRecord
 } from "./message-content-policy";
 import { AttachmentLink } from "../attachments/attachment-link";
 import { protectedResourceUrl } from "./message-image";
-import { ComposerAttachmentCard, useUploadRetryClock } from "../attachments/composer-attachment-card";
+import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
-import { AttachmentDropzone } from "../attachments/attachment-dropzone";
-import { AttachmentUploadError, pasteComposerImages, uploadOneAttachment } from "../attachments/use-attachment-upload";
+import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
   classifyConversationKind,
   type Actor,
@@ -62,22 +54,18 @@ import {
   type TimelineItem
 } from "../chat-types";
 import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
-import { MENTION_RE, reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
-import { MentionPicker } from "./mention-picker";
+import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
 import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
 import type { NodeUpdateView } from '../../settings/im-settings-api';
 import { PermissionCard } from "./permission-card";
-import { SlashPicker } from "./slash-picker";
-import {
-  matchSlashTrigger,
-  type SlashCandidate,
-  type SlashCommandCandidate,
-  type SlashSkillCandidate,
+import type {
+  SlashCommandCandidate,
+  SlashSkillCandidate,
 } from "./slash-candidates";
 import { TokenChip } from "./token-chip";
-import { formatDuration, ToolCallsPanel } from "./tool-calls-panel";
+import { ToolCallsPanel } from "./tool-calls-panel";
 import { remarkMention } from "./remark-mention";
 import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
@@ -96,7 +84,6 @@ import {
 } from "./composer-draft-store";
 
 import {
-  consumeOptimisticForReedit,
   deleteOptimisticSend,
   enqueueOptimisticSend,
   hydrateOptimisticSends,
@@ -106,13 +93,13 @@ import {
   syncOptimisticConversationKind,
   useOptimisticSends,
   visualMessageKey,
-  type OptimisticSendItem,
 } from "../optimistic-send-store";
 import {
   OptimisticFailedContextMenu,
-  OptimisticStatusSlot,
+  OptimisticMessageRow,
   ReeditConflictDialog,
   optimisticItemToMessage,
+  useOptimisticReedit,
 } from "./optimistic-send-bubble";
 
 import { lazyWithChunkRecovery } from "../../../app/lazy-chunk-recovery";
@@ -121,6 +108,9 @@ const InteractiveCard = lazyWithChunkRecovery(() => import("../interactive/inter
 import type { InteractionReplyInput } from "../interactive/types";
 
 export type { ComposerSnapshot };
+export { timelineTimeDividers };
+
+const EMPTY_UPLOADS: ComposerUpload[] = [];
 
 export interface ReadingPosition {
   anchorId: string;
@@ -224,29 +214,6 @@ export interface MessagePaneProps {
 const NEAR_BOTTOM_PX = 80;
 
 /**
- * Build the overlay mirror nodes for the composer textarea.
- *
- * bugfix-358 (composer): textarea 现在装可见形式 `@DisplayName`(不是 wire XML),
- * 字符宽度与视觉一致, IME 输入框光标定位自然对齐。mirror 仅做 `@word` 高亮装饰。
- * wire 转换(可见 → `<mention/>` XML)在 commit() send 前根据 draftMentions 状态完成。
- */
-function buildMirrorNodes(text: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const MENTION_HIGHLIGHT_RE = /@[\w一-龥][^\s@]*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = MENTION_HIGHLIGHT_RE.exec(text)) !== null) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    nodes.push(<mark key={m.index} className="chat-composer-mention-highlight">{m[0]}</mark>);
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  // Mirror needs a trailing zero-width space so the last line has correct height.
-  nodes.push("​");
-  return nodes;
-}
-
-/**
  * Right-hand message pane — header (avatar / title / participants / node chip /
  * conversation actions) + messages list + composer (with @mention picker for groups).
  *
@@ -332,7 +299,7 @@ export function MessagePane({
   const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
     .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
   const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
-  const canStartThread = (message: Message) => !conversation.external_source && conversation.can_write !== false && canReply(message) &&
+  const canStartThread = (message: Message) => !conversation.external_source && conversation.can_write !== false && canReplyMessage(message) &&
     (message.sender.type !== "agent" || message.delivery_status === "completed");
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
@@ -352,11 +319,12 @@ export function MessagePane({
     [optimisticItems, confirmedMessageKeys],
   );
   const submittedMessages = new Map(messages.filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply).map(m => [m.interaction_reply!.source_message_id, m.id]));
-  const replacedIds = new Set(messages.flatMap(m => m.interactive?.supersedes_message_id ? [m.interactive.supersedes_message_id] : []));
+  const replacedIds = buildReplacedInteractiveIds(messages);
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, replyTo, pending, uploads = [], slashDismissed } = snapshot;
+  const { draft, draftMentions, replyTo, pending, slashDismissed } = snapshot;
+  const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
   const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
@@ -377,10 +345,11 @@ export function MessagePane({
   const onSendFailureRef = useRef(onSendFailure);
   onSendFailureRef.current = onSendFailure;
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const mirrorRef = useRef<HTMLDivElement | null>(null);
+  const threadInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [mainPickerOpen, setMainPickerOpen] = useState(false);
+  const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messageListRef = useRef<HTMLDivElement | null>(null);
-  const slashWrapRef = useRef<HTMLDivElement | null>(null);
   const historyWasLoadingRef = useRef(false);
   const historyAnchorRef = useRef<{
     messageId: string;
@@ -396,9 +365,7 @@ export function MessagePane({
   const forceScrollToBottomRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
-  const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
   const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
-  const optimisticLongPressRef = useRef<number | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
   const composerBusy = Boolean(
     conversation.can_write === false
@@ -421,9 +388,12 @@ export function MessagePane({
     surfaceToken: number;
     conversationId: string;
     messageId: string;
+    message: Message;
+    source: "timeline" | "thread";
     bodyElement: HTMLElement | null;
     anchor: { x: number; y: number };
     trigger: HTMLElement | null;
+    onReply?: (message: Message) => void;
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
@@ -558,11 +528,17 @@ export function MessagePane({
   );
 
   useEffect(() => {
-    if (!activeMessageAction) return;
+    if (!activeMessageAction || activeMessageAction.source !== "timeline") return;
     if (!messages.find((m) => m.id === activeMessageAction.messageId)) {
       closeActionSurface("dismiss");
     }
   }, [activeMessageAction, messages, closeActionSurface]);
+
+  useEffect(() => {
+    if (!activeMessageAction || activeMessageAction.source !== "thread") return;
+    closeActionSurface("dismiss");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openThreadId]);
 
   const showCopyNotice = useCallback((kind: "success" | "error") => {
     noticeTokenRef.current += 1;
@@ -644,23 +620,26 @@ export function MessagePane({
       .catch(() => publishCopyResult(attemptToken, "error", payload.surfaceToken ?? null));
   }, [conversation.id, publishCopyResult]);
 
-  function requestMessageMenu(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    x: number;
-    y: number;
-    trigger: HTMLElement | null;
+  function requestMessageMenu(payload: MessageMenuRequestPayload & {
+    message?: Message;
+    source?: "timeline" | "thread";
+    onReply?: (message: Message) => void;
   }) {
     if (payload.trigger?.isConnected !== true) return;
     if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
+    const resolvedMessage = payload.message ?? messages.find((m) => m.id === payload.messageId);
+    if (!resolvedMessage) return;
     surfaceTokenRef.current += 1;
     const next: ActiveMessageAction = {
       surfaceToken: surfaceTokenRef.current,
       conversationId: conversation.id,
       messageId: payload.messageId,
+      message: resolvedMessage,
+      source: payload.source ?? "timeline",
       bodyElement: payload.bodyElement,
       anchor: { x: payload.x, y: payload.y },
       trigger: payload.trigger,
+      onReply: payload.onReply,
     };
     activeMessageActionRef.current = next;
     setActiveMessageAction(next);
@@ -675,27 +654,6 @@ export function MessagePane({
 
   const kind = classifyConversationKind(conversation);
   const isGroup = conversation.type === "group";
-  const mentionMatch = isGroup ? MENTION_RE.exec(draft) : null;
-  const mentionQuery = mentionMatch?.[1] ?? null;
-  const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
-
-  // feat-430: slash picker triggers only at the START of the composer (决策 6) and
-  // never simultaneously with the @ mention picker. Available in single and group chats.
-  const slashMatch =
-    mentionQuery === null && !slashDismissed && !directControlCommand
-      ? matchSlashTrigger(draft)
-      : null;
-  const maxComposerRows = isMobile ? 4 : 5;
-  const composerRows = Math.min(
-    maxComposerRows,
-    draft.split("\n").length
-  );
-
-  useComposerHeight(composerRef, draft, conversation.can_write !== false && !(isMobile && openThreadId));
-
-  function changeDraft(next: string) {
-    editDraft({ draft: next, slashDismissed: false });
-  }
 
   const placeholder = isGroup
     ? t("chat.messagePane.placeholderGroup", { title: conversation.title })
@@ -746,92 +704,27 @@ export function MessagePane({
     });
   }
 
-  function applyReeditOptimistic(itemKey: string) {
-    const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
-    if (!payload) return;
-    writeComposerSnapshot(composerSnapshots, conversation.id, {
-      draft: payload.displayDraft,
-      draftMentions: payload.draftMentions,
-      pending: payload.attachments,
-      uploads: [],
-      replyTo: payload.replyTo,
-      slashDismissed: false,
-      revision: randomUuid(),
-    });
-    requestAnimationFrame(() => composerRef.current?.focus());
-  }
-
-  function handleReeditOptimistic(itemKey: string) {
-    const current = readDraft();
-    const hasConflict = Boolean(
-      current.draft.trim()
-      || current.pending.length > 0
-      || (current.uploads?.length ?? 0) > 0,
-    );
-    if (hasConflict) {
-      setPendingReeditKey(itemKey);
-      return;
-    }
-    applyReeditOptimistic(itemKey);
-  }
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void commit();
-  }
-
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (handleNativeComposerEnter(e, isMobile)) return;
-    if (mentionQuery !== null && e.key === "Escape") {
-      e.preventDefault();
-      editDraft({ draft: draft.replace(MENTION_RE, "") });
-      return;
-    }
-    // feat-430: while the slash picker is open it owns Arrow/Enter/Tab/Esc (its own
-    // window keydown handler). Here we only stop Enter from sending the raw `/...` text.
-    if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-      }
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey) {
-      if (mentionQuery !== null) return;
-      e.preventDefault();
-      void commit();
-    }
-  }
-
-  function handleSlashSelect(c: SlashCandidate) {
-    // 命令补 `/name `、skill 补 `/skill:name `（尾随空格），光标置末尾、保持焦点（决策 6）。
-    let insert = c.kind === "command" ? `/${c.name} ` : `/skill:${c.name} `;
-    const target =
-      isGroup && c.kind === "command" && c.targetAgentId
-        ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
-        : undefined;
-    const draftMentions = target ? [{ label: `@${target.display_name}`, type: "user" as const, target_id: target.user_id }] : [];
-    if (target) insert = `@${target.display_name} ${insert}`;
-    editDraft({ draft: insert, draftMentions, slashDismissed: false });
-    const el = composerRef.current;
-    if (el) {
-      el.focus();
-      // Defer cursor placement until the controlled value re-renders.
-      requestAnimationFrame(() => {
-        el.setSelectionRange(insert.length, insert.length);
-      });
-    }
-  }
-
-  function handleMentionSelect(c: MentionCandidate) {
-    if (!mentionMatch) return;
-    // bugfix-358 (composer): 插入可见形式 `@DisplayName` 而非 XML, 同时旁路记录
-    // mention 元数据 (label + target_id + type), commit 时统一替换为 wire XML。
-    // 这样 textarea 字符宽度 = 视觉宽度, IME / 光标 / 撤销栈全部自然对齐。
-    const label = `@${c.display_name}`;
-    const before = draft.slice(0, draft.length - mentionMatch[0].length);
-    editDraft({ draft: `${before}${label} `, draftMentions: [...draftMentions, { label, type: "user", target_id: c.user_id }] });
+  const writeMainDraftSnapshot = useCallback(
+    (next: ComposerSnapshot) => {
+      writeComposerSnapshot(composerSnapshots, conversation.id, next);
+    },
+    [composerSnapshots, conversation.id],
+  );
+  const focusMainComposer = useCallback(() => {
     composerRef.current?.focus();
-  }
+  }, []);
+
+  const {
+    handleReedit: handleReeditOptimistic,
+    pendingReeditKey,
+    confirmReedit: confirmReeditOptimistic,
+    cancelReedit: cancelReeditOptimistic,
+  } = useOptimisticReedit({
+    optimisticOwner,
+    readDraft,
+    writeSnapshot: writeMainDraftSnapshot,
+    focusInput: focusMainComposer,
+  });
 
   async function uploadFiles(items: ComposerUpload[]) {
     for (const item of items) {
@@ -1084,21 +977,6 @@ export function MessagePane({
     if (el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) onLoadOlder();
   }, [hasMoreHistory, isLoadingHistory, messages.length, onLoadOlder]);
 
-  // feat-430: clicking outside the slash picker and composer dismisses it while
-  // preserving the typed `/` text (spec: Esc / 点面板外关闭).
-  const slashOpen = slashMatch !== null;
-  useEffect(() => {
-    if (!slashOpen) return;
-    function onDocMouseDown(e: MouseEvent) {
-      const target = e.target as Node;
-      if (slashWrapRef.current?.contains(target)) return;
-      if (composerRef.current?.contains(target)) return;
-      editDraft({ slashDismissed: true });
-    }
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [slashOpen, editDraft]);
-
   const [activityAnchor, setActivityAnchor] = useState<AgentActivityAnchor | null>(null);
   const [actorCardAnchor, setActorCardAnchor] = useState<ActorProfileAnchor | null>(null);
   const [personAnchor, setPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
@@ -1286,7 +1164,9 @@ export function MessagePane({
 
   const activeSurface = activeMessageAction;
   const activeMessage = activeSurface
-    ? messages.find((m) => m.id === activeSurface.messageId)
+    ? (activeSurface.source === "timeline"
+      ? messages.find((m) => m.id === activeSurface.messageId) ?? activeSurface.message
+      : activeSurface.message)
     : null;
 
   function closeThread() {
@@ -1302,13 +1182,25 @@ export function MessagePane({
     });
   }
 
+  const readOnlyBanner = (
+    <>
+      {lifecycleNotice}
+      {conversation.is_observer && (
+        <div className="chat-observer-notice" role="status">
+          <strong>{t("chat.messagePane.observerTitle")}</strong>
+          <span>{t("chat.messagePane.observerDescription")}</span>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <AvatarIdentities actors={chatActors}>
     <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
       onKeyDown={event => {
         if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-        // The window-level slash picker handles Escape in the main composer.
-        if (slashOpen && event.target === composerRef.current) return;
+        // Never close ThreadColumn when Escape targets a composer with an open mention/slash picker.
+        if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
         event.preventDefault();
         closeThread();
       }}>
@@ -1461,7 +1353,6 @@ export function MessagePane({
               {tailOptimistic.map(item => {
                 const selfParticipant = conversation.participants.find(p => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId));
                 const projected = optimisticItemToMessage(item, selfParticipant);
-                const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
                 const retryItem = () => retryOptimisticSend(
                   optimisticOwner,
                   item.key,
@@ -1475,75 +1366,38 @@ export function MessagePane({
                     },
                 );
                 return (
-                  <div
+                  <OptimisticMessageRow
                     key={item.key}
-                    id={`chat-message-${item.key}`}
-                    data-message-id={item.key}
-                    data-optimistic-state={item.state}
-                    className="chat-bubble chat-bubble--user chat-bubble--optimistic flex flex-row-reverse gap-2 items-end"
-                  >
-                    {renderMessageAvatar(projected, "timeline")}
-                    <div className="chat-bubble-column flex flex-col min-w-0">
-                      <div className="chat-optimistic-bubble-row">
-                        <OptimisticStatusSlot
-                          item={item}
-                          onRetry={retryItem}
-                          onReedit={() => handleReeditOptimistic(item.key)}
-                        />
-                        <div
-                          className="chat-bubble-card"
-                          data-testid={`message-bubble-${item.key}`}
-                          onContextMenu={isFailed ? event => {
-                            event.preventDefault();
-                            setOptimisticMenu({ key: item.key, anchor: { x: event.clientX, y: event.clientY } });
-                          } : undefined}
-                          onTouchStart={isFailed ? event => {
-                            const touch = event.touches[0];
-                            if (!touch) return;
-                            const anchor = { x: touch.clientX, y: touch.clientY };
-                            if (optimisticLongPressRef.current !== null) window.clearTimeout(optimisticLongPressRef.current);
-                            optimisticLongPressRef.current = window.setTimeout(() => {
-                              optimisticLongPressRef.current = null;
-                              setOptimisticMenu({ key: item.key, anchor });
-                            }, 450);
-                          } : undefined}
-                          onTouchEnd={() => {
-                            if (optimisticLongPressRef.current !== null) {
-                              window.clearTimeout(optimisticLongPressRef.current);
-                              optimisticLongPressRef.current = null;
-                            }
-                          }}
-                          onTouchMove={() => {
-                            if (optimisticLongPressRef.current !== null) {
-                              window.clearTimeout(optimisticLongPressRef.current);
-                              optimisticLongPressRef.current = null;
-                            }
-                          }}
-                        >
-                          {projected.reply_to && (
-                            <div className="chat-message-quote">
-                              <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
-                              <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
-                            </div>
-                          )}
-                          <MessageContents
-                            message={projected}
-                            onSend={async () => undefined}
-                            onNavigateMessage={id => {
-                              document.getElementById(`chat-message-${id}`)?.scrollIntoView?.({ block: "center" });
-                            }}
-                            onCopyCode={codeEl => requestCopy({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })}
-                            participants={conversation.participants}
-                            readOnly
-                            isGroup={isGroup}
-                            interactiveReadOnly
-                            availableMessageIds={anchoredMessageIds}
-                            interactiveMentionIds={interactiveMentionIds}
-                          />
-                        </div>
+                    variant="timeline"
+                    item={item}
+                    projected={projected}
+                    avatar={renderMessageAvatar(projected, "timeline")}
+                    quote={projected.reply_to ? (
+                      <div className="chat-message-quote">
+                        <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+                        <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
                       </div>
-                    </div>
-                  </div>
+                    ) : undefined}
+                    body={
+                      <MessageContents
+                        message={projected}
+                        onSend={async () => undefined}
+                        onNavigateMessage={id => {
+                          document.getElementById(`chat-message-${id}`)?.scrollIntoView?.({ block: "center" });
+                        }}
+                        onCopyCode={codeEl => requestCopy({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })}
+                        participants={conversation.participants}
+                        readOnly
+                        isGroup={isGroup}
+                        interactiveReadOnly
+                        availableMessageIds={anchoredMessageIds}
+                        interactiveMentionIds={interactiveMentionIds}
+                      />
+                    }
+                    onRetry={retryItem}
+                    onReedit={() => handleReeditOptimistic(item.key)}
+                    onOpenFailedMenu={anchor => setOptimisticMenu({ key: item.key, anchor })}
+                  />
                 );
               })}
             </>
@@ -1553,96 +1407,39 @@ export function MessagePane({
       </div>
       </div>
 
-      {lifecycleNotice}
-      {conversation.is_observer && <div className="chat-observer-notice" role="status">
-        <strong>{t("chat.messagePane.observerTitle")}</strong>
-        <span>{t("chat.messagePane.observerDescription")}</span>
-      </div>}
-      {conversation.can_write !== false && <form className="chat-pane-composer" onSubmit={handleSubmit}>
-        {replyTo && <div className="chat-composer-reply" data-testid="composer-reply">
-          <div><strong>{zh ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}` : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}</strong>
-          <span>{replyPreview(replyTo,conversation.participants,zh)}</span></div>
-          <button type="button" disabled={composerBusy} aria-label={zh?"取消回复":"Cancel reply"} onClick={()=>{editDraft({ replyTo: undefined });composerRef.current?.focus();}}>×</button>
-        </div>}
-        <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={handleAdd} disabled={composerBusy}>
-          <div className="chat-composer-input">
-          {(pending.length > 0 || uploads.length > 0) && <div className="chat-pane-composer-chips">
-            {pending.filter(att => !uploads.some(item => item.attachment?.url === att.url)).map(att => (
-              <AttachmentChip key={att.url} attachment={att}
-                onRemove={() => editDraft({ pending: pending.filter(value => value.url !== att.url) })}
-                removeDisabled={composerBusy} />
-            ))}
-            {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={composerBusy}
-              retryClock={retryClock} onRemove={() => removeUpload(item)} onRetry={() => retryUpload(item)} />)}
-          </div>}
-          {failed.length > 0 && <div className="chat-composer-attachment-hint">
-            <button type="button" disabled={composerBusy || uploading > 0 || !draft.trim()}
-              onClick={() => void commit(true)}>{zh ? "仅发送文字" : "Send text only"}</button>
-          </div>}
-          <div className="chat-pane-composer-row">
-            <ComposerAttachmentButton onAdd={handleAdd} disabled={composerBusy} />
-            {isGroup && mentionQuery !== null && (
-              <MentionPicker
-                candidates={mentionCandidates}
-                query={mentionQuery}
-                onSelect={handleMentionSelect}
-                onClose={() => editDraft({ draft: draft.replace(MENTION_RE, "") })}
-              />
-            )}
-            {slashMatch !== null && (
-              <div ref={slashWrapRef}>
-                <SlashPicker
-                  skills={slashSkills}
-                  commands={slashCommands}
-                  query={slashMatch.prefix}
-                  skillMode={slashMatch.skillMode}
-                  isGroup={isGroup}
-                  onSelect={handleSlashSelect}
-                  onClose={() => editDraft({ slashDismissed: true })}
-                />
-              </div>
-            )}
-            <div className="chat-composer-highlight-wrapper">
-              <div
-                ref={mirrorRef}
-                className="chat-composer-highlight-mirror"
-                aria-hidden="true"
-              >
-                {buildMirrorNodes(draft)}
-              </div>
-              <textarea
-                ref={composerRef}
-                value={draft}
-                onChange={(e) => changeDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
-                enterKeyHint={isMobile ? "enter" : undefined}
-                onPaste={event => { if (!composerBusy) pasteComposerImages(event, handleAdd); }}
-                disabled={composerBusy}
-                onScroll={() => {
-                  if (mirrorRef.current && composerRef.current) {
-                    mirrorRef.current.scrollTop = composerRef.current.scrollTop;
-                  }
-                }}
-                placeholder={placeholder}
-                title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
-                rows={composerRows}
-                className="chat-pane-composer-input chat-composer-highlight-input"
-              />
-            </div>
-            <button
-              type="submit"
-              className="chat-pane-composer-send"
-              disabled={composerBusy || uploading > 0 || failed.length > 0 || (!draft.trim() && pending.length === 0)}
-              aria-label="Send"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 19V5m-6 6 6-6 6 6" />
-              </svg>
-            </button>
-          </div>
-          </div>
-        </AttachmentDropzone>
-      </form>}
+      {readOnlyBanner}
+      {conversation.can_write !== false && (
+        <ChatComposer
+          isGroup={isGroup}
+          isMobile={isMobile}
+          visible={!(isMobile && openThreadId)}
+          disabled={composerBusy}
+          placeholder={placeholder}
+          title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
+          cancelReplyLabel={zh ? "取消回复" : "Cancel reply"}
+          sendAriaLabel="Send"
+          replyTestId="composer-reply"
+          inputRef={composerRef}
+          draft={draft}
+          draftMentions={draftMentions}
+          replyTo={replyTo}
+          pending={pending}
+          uploads={uploads}
+          retryClock={retryClock}
+          slashDismissed={slashDismissed}
+          mentionCandidates={mentionCandidates}
+          slashSkills={slashSkills}
+          slashCommands={slashCommands}
+          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh)}
+          onDraftPatch={editDraft}
+          onAddFiles={handleAdd}
+          onRemovePending={url => editDraft({ pending: pending.filter(value => value.url !== url) })}
+          onRemoveUpload={removeUpload}
+          onRetryUpload={retryUpload}
+          onSubmit={onlyText => void commit(onlyText)}
+          onPickerOpenChange={setMainPickerOpen}
+        />
+      )}
 
       {activityAnchor && globalAgentIds.includes(activityAnchor.agentId) && <AgentActivityPopover
         key={activityAnchor.agentId} anchor={activityAnchor} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
@@ -1686,7 +1483,7 @@ export function MessagePane({
         </div>
       )}
 
-      {/* Message actions are shared by mouse, keyboard and touch. */}
+      {/* Message actions are shared by mouse, keyboard and touch across timeline & thread. */}
       {activeSurface && activeMessage && (
         <ContextMenu
           anchor={activeSurface.anchor}
@@ -1696,14 +1493,32 @@ export function MessagePane({
             message={activeMessage}
             workHref={workHrefFor(activeMessage)}
             onOpenWork={dismissActionSurface}
-            onReply={conversation.can_write !== false && !composerBusy && canReply(activeMessage) ? ()=>replyToMessage(activeMessage) : undefined}
-            onOpenThread={canStartThread(activeMessage) ? () => { openThread(activeMessage.id); dismissActionSurface(); } : undefined}
+            onReply={
+              activeSurface.source === "thread"
+                ? activeSurface.onReply
+                  ? () => {
+                      const handler = activeSurface.onReply!;
+                      closeActionSurface("branch");
+                      handler(activeMessage);
+                    }
+                  : undefined
+                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
+                  ? () => replyToMessage(activeMessage)
+                  : undefined
+            }
+            onOpenThread={
+              activeSurface.source === "timeline" && canStartThread(activeMessage)
+                ? () => { openThread(activeMessage.id); dismissActionSurface(); }
+                : undefined
+            }
             copyAvailable={activeSurface.bodyElement !== null}
             readOnly={conversation.can_write === false}
             isDirectChat={isDirectChat}
+            allowFork={activeSurface.source !== "thread"}
             agentOnline={agentOnline}
             forkPending={forkPending}
             surface="context-menu"
+            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
             onCopy={() =>
               requestCopy({
                 conversationId: activeSurface.conversationId,
@@ -1724,12 +1539,20 @@ export function MessagePane({
       {openThreadId && !conversation.external_source && (
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
-          mentionCandidates={mentionCandidates} isMobile={isMobile} onRead={onReadMessage}
+          mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
+          uploadAttachment={uploadAttachment}
+          isMobile={isMobile} readOnlyNotice={readOnlyBanner} threadInputRef={threadInputRef}
+          onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
+          workHrefFor={workHrefFor}
+          onCopyRequest={requestCopy}
+          onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           renderAvatar={message => renderMessageAvatar(message, "thread")}
           renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
-          renderBody={(message, sendCard, submittedMessageId, locate) => <MessageContents message={message}
+          renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
+            bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
+            availableMessageIds={context?.availableMessageIds}
             participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
-            interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by)}
+            interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || context?.replacedIds.has(message.id))}
             submittedMessageId={submittedMessageId} onSend={sendCard} historyProcess={historyProcess}
             onComposeMessage={onComposeMessage} onNavigateMessage={locate}
             interactiveMentionIds={interactiveMentionIds}
@@ -1774,12 +1597,8 @@ export function MessagePane({
       })()}
       <ReeditConflictDialog
         open={pendingReeditKey !== null}
-        onCancel={() => setPendingReeditKey(null)}
-        onConfirm={() => {
-          const key = pendingReeditKey;
-          setPendingReeditKey(null);
-          if (key) applyReeditOptimistic(key);
-        }}
+        onCancel={cancelReeditOptimistic}
+        onConfirm={confirmReeditOptimistic}
       />
     </section>
     </AvatarIdentities>
@@ -1824,10 +1643,6 @@ export function flashMessageTarget(element: HTMLElement, root: ParentNode | null
     element.classList.remove("im-work-message-target");
     activeMessageTargetTimer = null;
   }, MESSAGE_TARGET_HIGHLIGHT_MS);
-}
-
-function canReply(message:Message):boolean {
-  return message.sender.type !== 'system' && ['completed','sent','pending'].includes(message.delivery_status);
 }
 
 function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean):string {
@@ -1881,120 +1696,6 @@ function getReactNodeText(node: React.ReactNode): string {
     return getReactNodeText(node.props.children);
   }
   return "";
-}
-
-function MessageActionList({
-  message,
-  copyAvailable = true,
-  readOnly = false,
-  isDirectChat = false,
-  agentOnline = false,
-  forkPending = false,
-  surface = "context-menu",
-  workHref,
-  onOpenWork,
-  onCopy,
-  onFork,
-  onReply,
-  onOpenThread,
-}: {
-  message: Message;
-  copyAvailable?: boolean;
-  readOnly?: boolean;
-  isDirectChat?: boolean;
-  agentOnline?: boolean;
-  forkPending?: boolean;
-  surface?: "toolbar" | "context-menu";
-  workHref?: string;
-  onOpenWork?: () => void;
-  onReply?: () => void;
-  onOpenThread?: () => void;
-  onCopy: () => void;
-  onFork: () => void;
-}) {
-  const { t } = useTranslation();
-  const isAgent = message.sender.type === "agent";
-  const forkEligible =
-    !readOnly &&
-    isAgent &&
-    message.delivery_status === "completed" &&
-    isDirectChat &&
-    Boolean(message.kernel_message_id);
-
-  const forkAvailable = forkEligible && agentOnline && !forkPending;
-  const forkReason = forkEligible
-    ? forkPending
-      ? t("chat.messagePane.branchPending")
-      : agentOnline
-        ? null
-        : t("chat.messagePane.branchOffline")
-    : null;
-
-  function handleFork() {
-    if (forkAvailable) {
-      onFork();
-    }
-  }
-
-  const layout = surface === "toolbar" ? "horizontal" : "vertical";
-  const itemRole = surface === "context-menu" ? "menuitem" : undefined;
-  const isCompact = surface !== "toolbar";
-  const workLabel = t("chat.messagePane.viewReplyWork");
-
-  return (
-    <div className={`chat-message-actions chat-message-actions--${layout}`} role="group" aria-label={t("chat.messagePane.messageActions")} data-testid={`message-actions-${message.id}`}>
-      {onReply && <button type="button" role={itemRole} className="chat-message-action" data-testid={`message-reply-${message.id}`}
-        onClick={onReply} aria-label={t('chat.messagePane.reply','回复')} title={t('chat.messagePane.reply','回复')}>
-        {surface === 'toolbar' ? <Reply size={16} strokeWidth={1.8} aria-hidden="true" /> : t('chat.messagePane.reply','回复')}
-      </button>}
-      {onOpenThread && !message.thread_root_message_id && <button type="button" role={itemRole} className="chat-message-action" data-testid={`message-thread-${message.id}`}
-        onClick={onOpenThread} aria-label={t('chat.messagePane.thread')} title={t('chat.messagePane.thread')}>
-        {surface === 'toolbar' ? <MessagesSquare size={16} strokeWidth={1.8} aria-hidden="true" /> : t('chat.messagePane.thread')}
-      </button>}
-      {copyAvailable && (
-        <button
-          type="button"
-          role={itemRole}
-          className="chat-message-action chat-message-action--copy"
-          data-testid={`message-copy-${message.id}`}
-          onClick={onCopy}
-          aria-label={t("chat.messagePane.copyMessage")}
-          title={t("chat.messagePane.copyMessage")}
-        >
-          {surface === "toolbar" ? <Copy size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.copyMessage")}
-        </button>
-      )}
-      {forkEligible && (
-        <button
-          type="button"
-          role={itemRole}
-          className="chat-message-action chat-message-action--branch"
-          data-testid={`message-branch-${message.id}`}
-          onClick={handleFork}
-          aria-disabled={!forkAvailable}
-          aria-label={t("chat.messagePane.branchFromHere")}
-          title={forkReason ?? t("chat.messagePane.branchFromHere")}
-        >
-          {surface === "toolbar" ? <GitFork size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.branchFromHere")}
-          {isCompact && forkReason && (
-            <span className="chat-message-action-reason">{forkReason}</span>
-          )}
-        </button>
-      )}
-      {workHref && (
-        <Link
-          to={workHref}
-          role={itemRole}
-          className="chat-message-action"
-          onClick={onOpenWork}
-          aria-label={workLabel}
-          title={isCompact ? undefined : workLabel}
-        >
-          {isCompact ? workLabel : <ListTree size={16} strokeWidth={1.8} aria-hidden="true" />}
-        </Link>
-      )}
-    </div>
-  );
 }
 
 /**
@@ -2244,12 +1945,9 @@ function MessageBubble({
     codeElement?: HTMLElement;
     surfaceToken?: number;
   }): void;
-  onMenuRequest(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    x: number;
-    y: number;
-    trigger: HTMLElement | null;
+  onMenuRequest(payload: MessageMenuRequestPayload & {
+    message?: Message;
+    source?: "timeline" | "thread";
   }): void;
 }) {
   const { t } = useTranslation();
@@ -2270,106 +1968,16 @@ function MessageBubble({
     Boolean(message.kernel_message_id);
   const forkAvailable = forkEligible && agentOnline && !forkPending;
   const hasCopyableBody = Boolean(message.content);
-  const replyAvailable=!readOnly && Boolean(onReply) && canReply(message);
+  const replyAvailable = !readOnly && Boolean(onReply) && canReplyMessage(message);
   const hasMessageActions = hasCopyableBody || forkEligible || replyAvailable || Boolean(workHref);
 
-  const cardRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const recentPointerRef = useRef<RecentPointerRecord | null>(null);
-  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdOpenedMenu = useRef(false);
-  const holdOrigin = useRef<{ x: number; y: number } | null>(null);
-
-  function cancelHold() {
-    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
-    holdTimer.current = null;
-    holdOrigin.current = null;
-  }
-
-  useEffect(() => cancelHold, []);
-
-  function startHold(e: React.TouchEvent<HTMLDivElement>) {
-    cancelHold();
-    holdOpenedMenu.current = false;
-    if (!hasMessageActions || e.touches.length !== 1 || recentPointerRef.current?.pointerType === "pen") return;
-    if (isNativeInteractiveTarget(e.target)) return;
-    const touch = e.touches[0];
-    holdOrigin.current = { x: touch.clientX, y: touch.clientY };
-    const target = e.target;
-    holdTimer.current = setTimeout(() => {
-      cancelHold();
-      holdOpenedMenu.current = openMessageMenu("mouse", target, touch.clientX, touch.clientY);
-    }, 500);
-  }
-
-  function moveHold(e: React.TouchEvent<HTMLDivElement>) {
-    const origin = holdOrigin.current;
-    const touch = e.touches[0];
-    if (origin && (!touch || Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 10)) cancelHold();
-  }
-
-
-  function recordPointer(e: ReactPointerEvent<HTMLElement>) {
-    holdOpenedMenu.current = false;
-    const native = e.nativeEvent;
-    const secondaryKind =
-      native.button === 2 ? "button-2" :
-      native.button === 0 && native.ctrlKey ? "control-primary" :
-      null;
-    if (native.pointerType === "mouse" && secondaryKind === null) return;
-    recentPointerRef.current = {
-      messageId: message.id,
-      pointerType: native.pointerType,
-      button: native.button,
-      ctrlKey: native.ctrlKey,
-      clientX: native.clientX,
-      clientY: native.clientY,
-      timeStamp: native.timeStamp,
-    };
-  }
-
-  function handleContextMenu(e: React.MouseEvent<HTMLDivElement>) {
-    const native = e.nativeEvent as MouseEvent & { pointerType?: string };
-    const contextFacts: ContextMenuContextFacts = {
-      messageId: message.id,
-      pointerType: native.pointerType,
-      button: native.button,
-      buttons: native.buttons,
-      ctrlKey: native.ctrlKey,
-      clientX: native.clientX,
-      clientY: native.clientY,
-      timeStamp: native.timeStamp,
-    };
-    const modality = resolveContextMenuModality(contextFacts, recentPointerRef.current);
-    // Browsers may emit their native touch contextmenu before or after the hold timer.
-    if (modality === "touch" || (!native.pointerType && (holdOrigin.current || holdOpenedMenu.current))) {
-      if (holdOrigin.current) {
-        cancelHold();
-        holdOpenedMenu.current = openMessageMenu("mouse", native.target, native.clientX, native.clientY);
-      }
-      if (holdOpenedMenu.current) e.preventDefault();
-      return;
-    }
-    if (openMessageMenu(modality, native.target, native.clientX, native.clientY)) e.preventDefault();
-  }
-
-  function openMessageMenu(
-    modality: Parameters<typeof shouldKeepNativeContextMenu>[0],
-    target: EventTarget | null,
-    x: number,
-    y: number
-  ): boolean {
-    const body = bodyRef.current;
-    const interactionRoot = hasMessageActions ? cardRef.current : null;
-    if (!interactionRoot) return false;
-    // Hold and right-click share native selection/link handling and the same menu.
-    if (shouldKeepNativeContextMenu(modality, interactionRoot, target, x, y, window.getSelection(), document)) {
-      recentPointerRef.current = null;
-      return false;
-    }
-    onMenuRequest({ messageId: message.id, bodyElement: body, x, y, trigger: cardRef.current });
-    return true;
-  }
+  const { cardRef, cardProps } = useMessageActionTriggers({
+    messageId: message.id,
+    bodyRef,
+    hasMessageActions,
+    onMenuRequest: (payload) => onMenuRequest({ ...payload, message, source: "timeline" }),
+  });
 
   function handleCopy() {
     const body = bodyRef.current;
@@ -2386,26 +1994,6 @@ function MessageBubble({
       onFork(message.id);
     }
   }
-
-  // feat-414: running tick state.
-  const [tickMs, setTickMs] = useState<number>(() => {
-    if (deliveryStatus !== "running") return 0;
-    return Math.max(0, Date.now() - new Date(message.created_at).getTime());
-  });
-  useEffect(() => {
-    if (deliveryStatus !== "running") return;
-    const origin = new Date(message.created_at).getTime();
-    const id = setInterval(() => setTickMs(Date.now() - origin), 1000);
-    return () => clearInterval(id);
-  }, [deliveryStatus, message.created_at]);
-
-  const elapsedDisplay: string | null = isAgent
-    ? deliveryStatus === "completed" && message.elapsed_ms != null
-      ? formatDuration(message.elapsed_ms)
-      : deliveryStatus === "running"
-        ? formatDuration(tickMs)
-        : null
-    : null;
 
   if (isSystem) {
     return (
@@ -2441,25 +2029,7 @@ function MessageBubble({
           ref={cardRef}
           data-testid={`message-bubble-${message.id}`}
           className="chat-bubble-card"
-          onTouchStart={startHold}
-          onTouchMove={moveHold}
-          onTouchEnd={event => {
-            // Suppress the compatibility mouse click that would immediately dismiss the menu.
-            if (holdOpenedMenu.current) event.preventDefault();
-            cancelHold();
-          }}
-          onTouchCancel={cancelHold}
-          onPointerDownCapture={recordPointer}
-          onContextMenu={handleContextMenu}
-          onKeyDown={event => {
-            if (!hasMessageActions || event.target !== event.currentTarget ||
-                !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
-            event.preventDefault();
-            const rect = event.currentTarget.getBoundingClientRect();
-            onMenuRequest({messageId: message.id, bodyElement: bodyRef.current, x: rect.left, y: rect.bottom, trigger: event.currentTarget});
-          }}
-          tabIndex={hasMessageActions ? 0 : undefined}
-          aria-haspopup={hasMessageActions ? "menu" : undefined}
+          {...cardProps}
         >
           {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
             aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
@@ -2505,35 +2075,14 @@ function MessageBubble({
           {message.thread && <ThreadEntry message={message} participants={participants} expanded={!!threadSelected} onOpen={() => onOpenThread?.(message.id)} />}
         </div>
 
-        {message.update_wait && <p className={`mb-0 mt-1 text-[11px] leading-4 text-[var(--im-text-muted)] ${isUser?'text-right':''}`} role="status">{t(message.update_wait==='recovery_required'?'nodeUpdate.waitRecovery':'nodeUpdate.waitMessage')}</p>}
+        <MessageUpdateWaitNotice message={message} alignRight={isUser} />
         <div className={`chat-bubble-status mt-[2px] flex items-center gap-2 text-[11px] text-[oklch(0.55 0.01 240)] ${statusAlign}`}>
           <span className="relative inline-flex items-center gap-1">
             <time className={repeatedTime ? "chat-time-repeated" : undefined} dateTime={message.created_at} data-testid={`message-timestamp-${message.id}`}>{ts}</time>
             {isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
               load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
           </span>
-          {message.interaction_reply && deliveryStatus === "pending" && <span role="status">{t("chat.interactive.queued")}</span>}
-          {deliveryStatus === "running" && (
-            <span className="flex items-center gap-1" style={{ color: "oklch(0.65 0.15 60)" }}>
-              <span
-                className="inline-block w-[6px] h-[6px] rounded-full animate-pulse"
-                style={{ backgroundColor: "oklch(0.70 0.18 60)" }}
-              />
-              {elapsedDisplay != null ? `⏱ ${elapsedDisplay}` : t("chat.messagePane.running")}
-            </span>
-          )}
-          {deliveryStatus === "completed" && elapsedDisplay && (
-            <span
-              data-testid={`message-elapsed-${message.id}`}
-              className="text-[oklch(0.55 0.01 240)]"
-            >
-              ⏱ {elapsedDisplay}
-            </span>
-          )}
-          {deliveryStatus === "failed" && (!isUser || !message.receipts?.length) && (
-            <span className="text-[oklch(0.55 0.15 25)]">{t("chat.messagePane.failed")}</span>
-          )}
-
+          <MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />
         </div>
       </div>
     </div>
@@ -2908,61 +2457,6 @@ function renderInlineMarkdown(text: string) {
     }
     return <span key={idx}>{part}</span>;
   });
-}
-
-export function timelineTimeDividers(
-  items: TimelineItem[],
-  locale: string,
-  timeZone?: string
-): Map<string, string> {
-  const labels = new Map<string, string>();
-  const dividerIds = new Set(
-    timelineDividerMessageIds(
-      items.map((item) =>
-        item.type === "message"
-          ? {
-              type: "message",
-              id: item.message.id,
-              created_at: item.message.created_at,
-              has_system_notice: Boolean(item.message.system_notice)
-            }
-          : { type: item.type, id: item.id }
-      ),
-      timeZone
-    )
-  );
-  if (dividerIds.size === 0) return labels;
-
-  const dayKeyFormat = new Intl.DateTimeFormat("en-CA", {
-    ...(timeZone ? { timeZone } : {}),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  });
-  const todayKey = dayKeyFormat.format(new Date());
-  const timeOptions: Intl.DateTimeFormatOptions = {
-    ...(timeZone ? { timeZone } : {}),
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  };
-  const timeFormat = new Intl.DateTimeFormat(locale, timeOptions);
-  const dateFormat = new Intl.DateTimeFormat(locale, {
-    ...timeOptions,
-    year: "numeric",
-    month: "numeric",
-    day: "numeric"
-  });
-  for (const item of items) {
-    if (item.type !== "message" || !dividerIds.has(item.message.id)) continue;
-    const date = new Date(item.message.created_at);
-    if (Number.isNaN(date.getTime())) continue;
-    labels.set(
-      item.message.id,
-      (dayKeyFormat.format(date) === todayKey ? timeFormat : dateFormat).format(date)
-    );
-  }
-  return labels;
 }
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */

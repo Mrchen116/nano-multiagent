@@ -1686,6 +1686,26 @@ body {
   padding: 3px 0;
   width: 100%;
 }
+.chat-thread-message .chat-message-toolbar {
+  top: -26px;
+  right: 0;
+}
+.chat-thread-message:hover .chat-message-toolbar,
+.chat-thread-message:focus-within .chat-message-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-thread-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--im-text-muted);
+}
+.chat-thread-status:empty {
+  display: none;
+}
 
 .chat-thread-reply-action {
   position: absolute;

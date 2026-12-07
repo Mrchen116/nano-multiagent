@@ -717,7 +717,7 @@ struct ConversationView: View {
             }
             ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id, participants: conversation?.participants ?? [], showSenderName: conversation?.type == "group" || conversation?.is_observer == true, readOnly: conversation?.can_write == false, presentations: cardPresentations, scroll: scrollState, openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]), refreshed: { Task { await refreshMessage(message.id) } })
             if let thread = message.thread {
-                TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id) { threadRoot = message }
+                TopicEntryButton(summary: thread, trailing: message.sender.id == store.user.id, participants: conversation?.participants ?? []) { threadRoot = message }
             }
         }
             .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(message.id)))

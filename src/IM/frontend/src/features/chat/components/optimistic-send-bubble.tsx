@@ -1,9 +1,16 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { Loader2 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type TouchEvent as ReactTouchEvent } from "react";
 import { useTranslation } from "../../../i18n";
+import { randomUuid } from "../../../random-uuid";
 import type { Actor, Message } from "../chat-types";
-import { useQuietWindowElapsed, type OptimisticSendItem } from "../optimistic-send-store";
+import {
+  consumeOptimisticForReedit,
+  useQuietWindowElapsed,
+  type OptimisticSendItem,
+} from "../optimistic-send-store";
+import type { ComposerSnapshot } from "./composer-draft-store";
+import { formatHM } from "../message-time";
 
 /** Project a local optimistic item into a display Message reusing existing content/attachment renderers. */
 export function optimisticItemToMessage(item: OptimisticSendItem, selfActor?: Actor): Message {
@@ -230,5 +237,184 @@ export function ReeditConflictDialog({
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/** Shared hook unifying failed-send re-edit conflict detection and pending-attachment restoration. */
+export function useOptimisticReedit({
+  optimisticOwner,
+  readDraft,
+  writeSnapshot,
+  focusInput,
+}: {
+  optimisticOwner: string;
+  readDraft: () => ComposerSnapshot;
+  writeSnapshot: (snapshot: ComposerSnapshot) => void;
+  focusInput: () => void;
+}) {
+  const [pendingReeditKey, setPendingReeditKey] = useState<string | null>(null);
+
+  const applyReedit = useCallback(
+    (itemKey: string) => {
+      const payload = consumeOptimisticForReedit(optimisticOwner, itemKey);
+      if (!payload) return;
+      writeSnapshot({
+        draft: payload.displayDraft,
+        draftMentions: payload.draftMentions,
+        pending: payload.attachments,
+        uploads: [],
+        replyTo: payload.replyTo,
+        slashDismissed: false,
+        revision: randomUuid(),
+      });
+      requestAnimationFrame(focusInput);
+    },
+    [focusInput, optimisticOwner, writeSnapshot],
+  );
+
+  const handleReedit = useCallback(
+    (itemKey: string) => {
+      const current = readDraft();
+      const hasConflict = Boolean(
+        current.draft.trim() || current.pending.length > 0 || (current.uploads?.length ?? 0) > 0,
+      );
+      if (hasConflict) {
+        setPendingReeditKey(itemKey);
+        return;
+      }
+      applyReedit(itemKey);
+    },
+    [applyReedit, readDraft],
+  );
+
+  const confirmReedit = useCallback(() => {
+    const key = pendingReeditKey;
+    setPendingReeditKey(null);
+    if (key) applyReedit(key);
+  }, [applyReedit, pendingReeditKey]);
+
+  const cancelReedit = useCallback(() => {
+    setPendingReeditKey(null);
+  }, []);
+
+  return { handleReedit, pendingReeditKey, confirmReedit, cancelReedit };
+}
+
+/** Shared optimistic message row supporting both main timeline bubbles and thread replies. */
+export function OptimisticMessageRow({
+  variant,
+  item,
+  projected,
+  avatar,
+  quote,
+  body,
+  onRetry,
+  onReedit,
+  onOpenFailedMenu,
+}: {
+  variant: "timeline" | "thread";
+  item: OptimisticSendItem;
+  projected: Message;
+  avatar: ReactNode;
+  quote?: ReactNode;
+  body: ReactNode;
+  onRetry: () => void;
+  onReedit: () => void;
+  onOpenFailedMenu: (anchor: { x: number; y: number }) => void;
+}) {
+  const isFailed = item.state === "failed_retryable" || item.state === "failed_non_retryable";
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  function handleTouchStart(event: ReactTouchEvent<HTMLDivElement>) {
+    if (!isFailed || event.touches.length !== 1) return;
+    cancelLongPress();
+    const touch = event.touches[0];
+    if (!touch) return;
+    const anchor = { x: touch.clientX, y: touch.clientY };
+    longPressOriginRef.current = anchor;
+    longPressTimerRef.current = setTimeout(() => {
+      cancelLongPress();
+      onOpenFailedMenu(anchor);
+    }, 450);
+  }
+
+  function handleTouchMove(event: ReactTouchEvent<HTMLDivElement>) {
+    const origin = longPressOriginRef.current;
+    const touch = event.touches[0];
+    if (origin && (!touch || Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 10)) {
+      cancelLongPress();
+    }
+  }
+
+  const card = (
+    <div
+      className="chat-bubble-card"
+      data-testid={variant === "timeline" ? `message-bubble-${item.key}` : undefined}
+      onContextMenu={
+        isFailed
+          ? (event) => {
+              event.preventDefault();
+              onOpenFailedMenu({ x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
+      onTouchStart={isFailed ? handleTouchStart : undefined}
+      onTouchMove={isFailed ? handleTouchMove : undefined}
+      onTouchEnd={cancelLongPress}
+      onTouchCancel={cancelLongPress}
+    >
+      {quote}
+      {body}
+    </div>
+  );
+
+  if (variant === "thread") {
+    const name = projected.sender.display_name || projected.sender.id;
+    return (
+      <div
+        id={`thread-message-${item.key}`}
+        data-message-id={item.key}
+        data-optimistic-state={item.state}
+        className="chat-thread-message chat-thread-message--optimistic"
+      >
+        {avatar}
+        <div className="chat-thread-message-body">
+          <div className="chat-thread-byline">
+            <strong>{name}</strong>
+            <time dateTime={projected.created_at}>{formatHM(projected.created_at)}</time>
+            <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={onReedit} />
+          </div>
+          {card}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      id={`chat-message-${item.key}`}
+      data-message-id={item.key}
+      data-optimistic-state={item.state}
+      className="chat-bubble chat-bubble--user chat-bubble--optimistic flex flex-row-reverse gap-2 items-end"
+    >
+      {avatar}
+      <div className="chat-bubble-column flex flex-col min-w-0">
+        <div className="chat-optimistic-bubble-row">
+          <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={onReedit} />
+          {card}
+        </div>
+      </div>
+    </div>
   );
 }

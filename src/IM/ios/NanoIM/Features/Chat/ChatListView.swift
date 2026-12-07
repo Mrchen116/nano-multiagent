@@ -22,8 +22,11 @@ struct ChatListView: View {
         if let card = chat.last_message_card {
             let label = L("互动卡片", "Interactive card")
             content = card.title.map { "\(label) · \($0)" } ?? label
+        } else if let raw = chat.last_message_preview {
+            let cleaned = ChatText.plainPreview(raw, participants: chat.participants)
+            content = cleaned.isEmpty ? nil : cleaned
         } else {
-            content = chat.last_message_preview
+            content = nil
         }
         guard chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
         return "\(sender): \(content)"
