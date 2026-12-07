@@ -18,6 +18,8 @@
 
 - Q1: 主会话与话题栏（Thread）复用改造是合并进 `feat-887` 还是单独拆分为独立重构 change unit？
   A: 用户确认按推荐先合入 `feat-887`（PR #663 已合入 `develop`），随后单独开启本 `refactor` unit 系统性收口主会话与 Thread 的组件复用。
+- Q2: 话题输入框里是否同步开启与主会话一致的 `/` 斜杠命令 & Skill 选择器（`SlashPicker`）以及 iOS 纯文本预览对齐？
+  A: 用户答复「确认」，明确开启话题内 `SlashPicker` 并按 `motivation.md` 范围推进。
 
 ## 现状痛点
 
