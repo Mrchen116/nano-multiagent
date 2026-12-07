@@ -271,6 +271,45 @@ struct TaskContractsTests {
         #expect(legacy.thread_root_id == nil)
     }
 
+    @Test func prospectiveWaitKindsDecodeEditWithExpiresDirtyGuardAndMerge409PerField() throws {
+        let json = #"{"id":"n1","container_id":null,"title":"Watch XX","description":"","mode":"none","status":"waiting","result":"","selection_reason":"","links":[],"order":0,"created_at":"now","updated_at":"now","updated_by":"PA","wait":{"reason":"If XX reaches out tomorrow, check flights","kind":"event_cue","condition":"XX contacts owner","expires_at":"2026-12-08T23:59:59+08:00","source_message_ids":["01abc2ef"],"asked_user_id":"u_alice","schedule_id":"sched_1","owner_agent_id":"pa","session_id":"s1","next_check_at":"2026-12-08T15:00:00Z"},"wait_asked_user":{"type":"user","id":"u_alice","display_name":"Alice"}}"#
+        let node = try JSONDecoder().decode(TaskNode.self, from: Data(json.utf8))
+        #expect(node.wait?.effectiveKind == .eventCue)
+        #expect(node.wait?.condition == "XX contacts owner")
+        #expect(node.wait?.expires_at == "2026-12-08T23:59:59+08:00")
+        #expect(node.wait?.source_message_ids == ["01abc2ef"])
+        #expect(node.wait_asked_user?.taskName == "Alice")
+
+        // Editing condition while waitExpiresDirty == false preserves exact original expires_at string
+        var draft = TaskDraft(node: node)
+        draft.waitCondition = "XX contacts owner about flights or hotel"
+        let patch = draft.operations(node: node, parentID: nil)[0]["patch"]
+        #expect(patch["wait"]["condition"] == .string("XX contacts owner about flights or hotel"))
+        #expect(patch["wait"]["expires_at"] == .string("2026-12-08T23:59:59+08:00"))
+        #expect(patch["wait"]["schedule_id"] == .string("sched_1"))
+
+        // Leaving waiting omits wait completely
+        var closingDraft = TaskDraft(node: node)
+        closingDraft.status = "closed"
+        #expect(closingDraft.operations(node: node, parentID: nil)[0]["patch"]["wait"] == .null)
+
+        // 409 per-field merge retains local waitCondition while adopting remote description
+        var latest = node
+        latest.description = "Remote clarification"
+        let conflict = TaskConflict(baseline: node, draft: draft, latest: latest)
+        #expect(conflict.fields.isEmpty)
+        let merged = try #require(conflict.resolved(keepingMine: [:]))
+        #expect(merged.description == "Remote clarification")
+        #expect(merged.waitCondition == "XX contacts owner about flights or hotel")
+        #expect(merged.waitExpiresAt == "2026-12-08T23:59:59+08:00")
+
+        // Competing waitCondition edit surfaces .waitCondition conflict field
+        var competingLatest = node
+        competingLatest.wait?.condition = "Remote condition"
+        let competing = TaskConflict(baseline: node, draft: draft, latest: competingLatest)
+        #expect(competing.fields == [.waitCondition])
+    }
+
     private func fixture() throws -> TaskGraph {
         let json = #"{"schema_version":2,"graph_id":"tg_one","root_node_id":"n1","revision":3,"created_at":"now","updated_at":"now","updated_by":"User","relative_url":"/tasks/tg_one","dependencies":[],"conversation":{"id":"chat","title":"Group","visibility":"public","is_member":false,"can_write":false},"nodes":[{"id":"n1","container_id":null,"title":"Root","description":"","mode":"dag","status":"waiting","wait":{"reason":"Await approval, then resume purchase","schedule_id":"schedule","owner_agent_id":"worker","session_id":"session","next_check_at":"2026-10-22T12:00:00Z"},"wait_health":{"state":"unknown","checked_at":"2026-10-22T11:00:00Z","reason_code":"node_unavailable"},"result":"","selection_reason":"","links":[],"order":0,"created_at":"now","updated_at":"now","updated_by":"User","created_by":{"type":"user","id":"creator"},"assignee":{"type":"agent","id":"worker","display_name":"Worker","user_id":"agent-user"},"can_edit":false,"can_claim":false,"can_delete":false,"direct_counts":{"todo":0,"doing":0,"waiting":0,"in_review":0,"done":1,"paused":1,"closed":1,"total":3}}]}"#
         return try JSONDecoder().decode(TaskGraph.self, from: Data(json.utf8))

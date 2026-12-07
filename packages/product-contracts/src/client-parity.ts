@@ -6,7 +6,7 @@ import {
 } from './agent-lifecycle.js';
 import { MESSAGE_RECEIPT_STATUSES } from './chat.js';
 import { COLLABORATION_SCOPES } from './collaboration.js';
-import { TASK_MODES, TASK_STATUSES } from './task-graphs.js';
+import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from './task-graphs.js';
 import { workerModelProbeStatuses, workerRuntimes } from './worker-runtimes.js';
 
 export const USER_NOTIFICATION_KINDS = [
@@ -34,6 +34,11 @@ export const CLIENT_CONTRACT_ENUM_SPECS: readonly ClientContractEnumSpec[] = [
     name: 'TaskStatusContract',
     doc: 'Nine canonical progressive task-graph node statuses.',
     values: TASK_STATUSES,
+  },
+  {
+    name: 'TaskWaitKindContract',
+    doc: 'Orthogonal task waiting categories.',
+    values: TASK_WAIT_KINDS,
   },
   {
     name: 'AgentLifecycleDesiredContract',

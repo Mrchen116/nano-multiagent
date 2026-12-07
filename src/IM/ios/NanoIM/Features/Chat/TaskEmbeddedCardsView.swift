@@ -99,8 +99,8 @@ struct TaskEmbeddedCardsView: View {
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(NanoTheme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if summary.status == "waiting", let reason = summary.wait?.reason, !reason.isEmpty {
-                        Text(reason)
+                    if summary.status == "waiting", let wait = summary.wait {
+                        Text(taskWaitSummaryLine(wait: wait, askedUser: summary.wait_asked_user))
                             .font(.caption)
                             .foregroundStyle(Color(red: 0.60, green: 0.38, blue: 0.09))
                             .lineLimit(2)
@@ -167,6 +167,18 @@ struct TaskEmbeddedCardsView: View {
             return L("已批准开工，正在推进", "Approved and advancing")
         case "todo":
             return summary.isPrereqBlocked ? L("已批准立项，等待前置完成", "Approved; waiting on prerequisites") : L("已在待办日程中", "In To do")
+        case "waiting":
+            var parts: [String] = []
+            if let next = summary.wait?.next_check_at, !next.isEmpty {
+                let formatted = nanoDate(next)?.formatted(.dateTime.month().day().hour().minute()) ?? next
+                parts.append(L("下次检查 · ", "Next check · ") + formatted)
+            }
+            if let exp = summary.wait?.expires_at, !exp.isEmpty {
+                let formatted = nanoDate(exp)?.formatted(.dateTime.month().day().hour().minute()) ?? exp
+                parts.append(L("截至 ", "Until ") + formatted)
+            }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+            return L("负责人：", "Assignee: ") + (summary.assignee?.taskName ?? L("未分配", "Unassigned"))
         case "done":
             return L("该事项已完成", "Completed")
         case "closed":

@@ -33,16 +33,17 @@ Confirm the intended outcome, active constraints, and already-completed evidence
 ## Event-Driven Execution and Flexible Waiting
 
 - **Single-shot `doing` wakes**: entering `doing` (or being reassigned/resumed into `doing`) wakes the responsible Agent once with the task's root North Star context (`root_title`, `root_goal_summary`, `parent_path`). Make real progress in that turn; when the turn ends and no further step is immediately runnable, the session naturally settles to `idle` without a polling loop.
-- **Choose the right recovery mechanism when waiting**:
+- **Choose the right recovery mechanism when waiting** (always assign Agent-monitored waiting tasks to yourself via `assignee: { type: "agent", id: <self> }` so they enter execution snapshots and post-compaction recovery; `wait` fields combine orthogonally):
 
-| Waiting On | How to Record & Resume |
+| Waiting On (`wait.kind`) | How to Record & Resume |
 | --- | --- |
 | Background worker | Keep the worker ID; its completion/report automatically wakes the parent—never poll in a loop. |
-| Human reply or decision | Deliver clear findings/options first, then set `status="waiting"` with `wait: { reason, asked_user_id }` (putting the concrete question or decision needed directly in `reason`) and **no** `schedule_id`. Incoming messages wake you naturally—do not set nagging timers. |
-| External event with no fixed clock | Record `status="waiting"` with `wait: { reason }` (no `schedule_id`) or rely on an already-enabled `Heartbeat` check in this Agent's `HEARTBEAT.md` (under `~/.nanoassistant/agents/<agentId>/`) when periodic scanning was authorized. |
-| Specific future date/time or cross-day follow-up | Ensure the task is assigned to you (`assignee.type="agent"`), create a native `schedule` (`schedule_create`, up to 180 days out) for the actual milestone or follow-up time, then record `status="waiting"` with `wait: { reason, schedule_id }`. Never invent 1-hour busy-wait loops for multi-day deadlines. |
+| Specific future date/time (`scheduled`) | Ensure `assignee` is yourself, create a native `schedule` (`schedule_create`, up to 180 days out) for the actual milestone or follow-up time, then set `status="waiting"` with `wait: { kind: "scheduled", reason, schedule_id, source_message_ids? }`. Never invent 1-hour busy-wait loops for multi-day deadlines. |
+| Human reply or decision (`human_reply`) | Deliver clear findings/options first, then set `status="waiting"` with `wait: { kind: "human_reply", reason, asked_user_id, source_message_ids? }` (and optional `schedule_id` only when an explicit deadline follow-up was agreed). Incoming messages wake you naturally. |
+| Conditional future cue (`event_cue`) | Record `status="waiting"` with `wait: { kind: "event_cue", reason, condition, expires_at?, source_message_ids? }` (using prefix-less 8-char hex message short IDs from Inbox/`read_messages`, and optional `schedule_id` only if there is also a fallback deadline, e.g. "if X doesn't reply by Wednesday 15:00, follow up"). Pure `event_cue` cards auto-close silently once `expires_at` passes. |
+| External state change (`external_state`) | Record `status="waiting"` with `wait: { kind: "external_state", reason, condition, expires_at?, source_message_ids?, schedule_id? }` (linking a bounded `schedule_id` or relying on an already-enabled `Heartbeat` when periodic inspection was authorized). |
 
-- When a scheduled check or message wakes you, read the latest Inbox / conversation messages and task state first; if the item was already resolved or superseded, update or close the task quietly without sending redundant follow-ups.
+- **Revisions & post-action retirement**: when the user revises a time, condition, or scope, update the existing `waiting` node in place and append the new message ref into `source_message_ids` (keep the original reference chain). When a scheduled check, incoming cue, or `<active-task-checklist>` recovery wakes you, read current Task state, latest messages, and cited `source_message_ids` via `read_messages(message_id=...)` first. If resolved or superseded, update/close quietly without sending stale follow-ups; if an active one-off waiting task triggers and you act, mark it `done` (and delete its linked one-off `schedule_id` if any) in the same turn **only after** `send_message` returns `status: "sent"`.
 
 ## Handling New Inputs, Blockers, Stops, and Completion
 

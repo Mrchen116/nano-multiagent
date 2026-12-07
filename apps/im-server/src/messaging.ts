@@ -788,9 +788,14 @@ export class Messaging {
     const principal=sendPrincipal(actor);
     const key=req.headers['idempotency-key'];
     if(typeof id!=='string'||q.agent_id!==undefined&&typeof q.agent_id!=='string'||key!==undefined&&typeof key!=='string')fail(422,'invalid message route');
-    return this.send({principal,conversationId:id,agentId:q.agent_id,key:key??null,input:messageInput(req.body)});
+    const rawLogicalNow = req.headers['x-nano-e2e-logical-now'];
+    const e2eLogicalNow = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1'
+      && typeof rawLogicalNow === 'string' && Number.isFinite(Date.parse(rawLogicalNow))
+      ? new Date(Date.parse(rawLogicalNow)).toISOString()
+      : undefined;
+    return this.send({principal,conversationId:id,agentId:q.agent_id,key:key??null,input:messageInput(req.body)}, e2eLogicalNow);
   }
-  private send(command:SendMessageCommand):ChatMessage {
+  private send(command:SendMessageCommand, e2eLogicalNow?:string):ChatMessage {
     const {principal:p,conversationId:id,agentId,key,input:b}=command,c=this.access(p,id,agentId,'write');
     let sender = p.kind!=='gateway'?p.id:p.owner_id,
       type = "user";
@@ -840,7 +845,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       return {m,relays:this.enqueueRelays(m,key,agents,contexts)};
     });

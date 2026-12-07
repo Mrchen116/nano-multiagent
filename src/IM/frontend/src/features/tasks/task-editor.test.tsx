@@ -127,3 +127,65 @@ it("supports creating a single-card root with mode 'none' and exposes all 8 non-
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({ conversation_id: "group", title: "Quick errand", mode: "none", status: "todo" });
 });
+
+it("edits waiting condition while passing untouched expires_at verbatim, supports clearing expires_at, and omits wait when leaving waiting", async () => {
+  const originalExpiry = "2026-12-08T23:59:59+08:00";
+  const waitingNode: TaskNode = {
+    ...root,
+    status: "waiting",
+    wait: {
+      reason: "If XX reaches out tomorrow, check flights",
+      kind: "event_cue",
+      condition: "XX reaches out tomorrow",
+      expires_at: originalExpiry,
+      source_message_ids: ["01abc2ef"],
+      schedule_id: "sched-1",
+      owner_agent_id: "a",
+      session_id: "main",
+      next_check_at: "2026-12-08T15:00:00Z",
+    },
+  };
+  const { unmount } = render(
+    withQueryClient(createTestQueryClient(), <TaskEditor target={{ graph, node: waitingNode }} onClose={vi.fn()} onSaved={vi.fn()} />),
+  );
+  const condInput = screen.getByLabelText("Trigger / release condition");
+  await userEvent.clear(condInput);
+  await userEvent.type(condInput, "XX reaches out about flights or hotel");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].operations[0].patch.wait).toEqual({
+    reason: "If XX reaches out tomorrow, check flights",
+    kind: "event_cue",
+    condition: "XX reaches out about flights or hotel",
+    expires_at: originalExpiry,
+    source_message_ids: ["01abc2ef"],
+    schedule_id: "sched-1",
+    owner_agent_id: "a",
+    session_id: "main",
+    next_check_at: "2026-12-08T15:00:00Z",
+  });
+  unmount();
+
+  // Clearing expires_at sends expires_at: null
+  writes = [];
+  const { unmount: unmount2 } = render(
+    withQueryClient(createTestQueryClient(), <TaskEditor target={{ graph, node: waitingNode }} onClose={vi.fn()} onSaved={vi.fn()} />),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Clear deadline" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].operations[0].patch.wait.expires_at).toBeNull();
+  unmount2();
+
+  // Changing status away from waiting hides waiting fieldset and omits wait from patch
+  writes = [];
+  render(
+    withQueryClient(createTestQueryClient(), <TaskEditor target={{ graph, node: waitingNode }} onClose={vi.fn()} onSaved={vi.fn()} />),
+  );
+  await userEvent.selectOptions(screen.getByLabelText("Status"), "closed");
+  expect(screen.queryByLabelText("Trigger / release condition")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].operations[0].patch.status).toBe("closed");
+  expect(writes[0].operations[0].patch).not.toHaveProperty("wait");
+});

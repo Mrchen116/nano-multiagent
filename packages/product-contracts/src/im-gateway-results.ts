@@ -106,6 +106,7 @@ const directResults={
     removal_token_outcomes:z.array(z.object({removal_token:id,outcome:z.enum(['fatal_unknown','already_applied_by_head','already_applied','accepted'])}))}),
   'task.context.sync':taskContext,'task.execution.snapshot':z.object({items:z.array(taskCard.required({node_id:true,conversation:true}).extend({status:z.enum(['doing','waiting'])}))}),
   'task.execution.scopes':z.object({conversation_ids:strings}),'task.execution.pause':z.object({paused:integer}),
+  'task.execution.expire_waiting':z.object({expired_count:integer,expired_nodes:z.array(z.object({graph_id:id,node_id:id})),next_expiry_at:text.nullable()}),
   'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
 };
 const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),

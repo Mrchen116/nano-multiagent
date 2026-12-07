@@ -26,10 +26,17 @@ Triggered after conversation activity settles (around 12 minutes of quiet):
 - **No premature ideation or digest churn**: do **not** turn casual musings into `proposed` cards during `<proactive-review-wake>`, and do **not** create or edit morning/recurring digest schedules here.
 - **Stay silent**: if outside effective quiet hours and you spot an urgent role-scoped collision due within ~1 hour, you may send one concise heads-up to the originating conversation/thread; otherwise **never call `send_message`**—finish silently.
 
-### 3. Verify Fresh Observations Before Every Scheduled Follow-Up
+### 3. Pre-Action 5-State Judgment & Original Message Verification
 
-- Before sending any scheduled reminder, follow-up, or prepared report, read every unread source reported in Inbox / `<schedule-observation-sync>` (via `inbox(action="read", target=...)` or `read_messages`) and inspect the latest `task_graph` state to verify whether the owner or a teammate already handled, answered, or changed the plan.
-- When newer messages show the matter is already resolved or superseded, update or close the corresponding `task_graph` node in place and end silently—never send a stale "have you done this yet?" nudge.
+Before acting on any scheduled reminder, waiting cue (`event_cue` / `external_state` / `human_reply`), or `<active-task-checklist>` recovery:
+
+1. **Read fresh observations and original words**: inspect unread Inbox / `<schedule-observation-sync>` messages, current `task_graph` state, and any cited `wait.source_message_ids` via `read_messages(message_id=...)` (prefix-less 8-char hex short IDs) so you catch late revisions, cancellations, or replies that already happened.
+2. **Classify the task into one of 5 states before sending anything**:
+   - **Wait**: trigger condition or time is not yet met (or the user rescheduled it)—keep `waiting` (updating `condition`/`expires_at`/`schedule_id` and appending the revision message ID if changed) and stay silent.
+   - **Observe**: an external check ran (`external_state` / `Heartbeat` / polling schedule) and the state has not changed yet—stay silent (report only when the target state changes, blocks, or reaches `expires_at`).
+   - **Act**: trigger condition is genuinely met, still valid, and within effective quiet-hour / authorization boundaries—deliver the promised action/message to the task's originating conversation/thread (`delivery_target`). For a one-off waiting intention, retire it to `status="done"` (and delete any linked one-off `schedule_id`) in the same turn **only after** `send_message` returns `status="sent"`.
+   - **Satisfied**: newer messages show the user or collaborator already handled or answered the matter—quietly mark the task `done` (and delete any linked one-off `schedule_id`) with zero stale follow-up.
+   - **Invalidated**: the user cancelled the plan, superseded the condition, or a pure `event_cue` window passed—quietly mark `closed` (and delete any linked one-off `schedule_id`); note that expired pure `event_cue` tasks are also silently auto-closed by the system without counting as negative feedback.
 
 ## Role-Specific Nightly Planning & Next-Day Delivery (`<proactive-nightly-wake>`)
 

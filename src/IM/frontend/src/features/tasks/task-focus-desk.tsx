@@ -25,7 +25,7 @@ import {
 import { actorName, plainTaskSnippet } from "./task-progress";
 import { TaskProposalActions } from "./task-proposal-actions";
 import { TaskStatusBadge, TaskStatusHelpDialog } from "./task-status-badge";
-import { TaskAssigneeInline } from "./task-wait";
+import { TaskAssigneeInline, TaskWaitSummaryMeta } from "./task-wait";
 import type { TaskEditTarget } from "./task-editor";
 
 function isPersonalConversation(chat: Conversation): boolean {
@@ -44,7 +44,7 @@ export function TaskFocusDesk({
   onSelectCard(item: TaskGraphSummary): void;
   onOpenEditor(target: TaskEditTarget): void;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const isMobile = useIsMobile();
   const navigate = useNavigate();
   const client = useQueryClient();
@@ -323,13 +323,8 @@ export function TaskFocusDesk({
           {descSnippet && <p className="tasks-card-desc">{descSnippet}</p>}
           <div className="tasks-card-meta-row">
             <TaskStatusBadge status={item.status} />
-            {item.status === "waiting" && item.wait?.reason && (
-              <span className="tasks-wait-chip">{item.wait.reason}</span>
-            )}
-            {item.status === "waiting" && item.wait?.next_check_at && (
-              <span className="tasks-meta-tag">
-                {t("tasks.wait.nextCheck")} · {new Date(item.wait.next_check_at).toLocaleString(i18n.language)}
-              </span>
+            {item.status === "waiting" && (
+              <TaskWaitSummaryMeta wait={item.wait} waitAskedUser={item.wait_asked_user} />
             )}
             {item.status === "todo" && prereqBlocked && (
               <span className="tasks-wait-chip">{t("tasks.focus.prereqWaiting")}</span>
