@@ -70,6 +70,15 @@ export function mentionPlainText(content: string, names: ReadonlyMap<string, str
     : `@${mentionDisplayName(segment.target_id, names)}`).join("");
 }
 
+/** Format plain-text message previews by resolving mentions and unwrapping task/web markdown links (including truncated tails). */
+export function plainPreviewText(content: string, names: ReadonlyMap<string, string>): string {
+  return mentionPlainText(content, names)
+    .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$/g, "$1")
+    .replace(/<mention\b[^>]*$/g, "")
+    .trimEnd();
+}
+
 export type DraftMention = {
   label: string;       // e.g. "@架构" — visible text inserted into textarea
   type: "agent" | "user";

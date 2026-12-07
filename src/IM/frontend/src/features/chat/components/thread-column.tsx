@@ -57,13 +57,14 @@ interface ThreadColumnProps {
   renderAvatar(message: Message): ReactNode;
   renderBody(message: Message, sendCard:(input:InteractionReplyInput, key:string)=>Promise<Message>,
     submissionId:string | undefined, locate:(id:string)=>void): ReactNode;
+  renderSystemNotice?(message: Message): ReactNode;
   renderReceipt?(message: Message): ReactNode;
   renderQuote(reference: ReplyReference): ReactNode;
 }
 
 /** A reader and composer scoped to one root, including its own scroll and draft state. */
 export function ThreadColumn({ conversation, rootId, targetId, selfUserId, composerStore, mentionCandidates, isMobile,
-  onRead, onSent, onClose, renderAvatar, renderBody, renderQuote, renderReceipt }: ThreadColumnProps) {
+  onRead, onSent, onClose, renderAvatar, renderBody, renderSystemNotice, renderQuote, renderReceipt }: ThreadColumnProps) {
   const { t } = useTranslation();
   const {session:desktopHistory} = useDesktopHistory();
   const queryClient = useQueryClient();
@@ -399,7 +400,7 @@ export function ThreadColumn({ conversation, rootId, targetId, selfUserId, compo
     if (message.system_notice) {
       return <div key={renderKey} id={`thread-message-${message.id}`} data-message-id={message.id} tabIndex={-1}
         className={`chat-bubble-system${highlight === message.id ? " im-work-message-target" : ""}`}>
-        {message.content}
+        {renderSystemNotice ? renderSystemNotice(message) : message.content}
       </div>;
     }
     const sender = message.sender;

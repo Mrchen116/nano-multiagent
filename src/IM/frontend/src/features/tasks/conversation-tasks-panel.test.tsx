@@ -285,10 +285,13 @@ describe("ConversationTasksPanel", () => {
     await userEvent.click(within(doneGroup).getByRole("button"));
     expect(screen.getByText("Archive old notes")).toBeTruthy();
 
-    // Clicking proposed task opens in-place drawer without leaving /chat/c-dm.
+    // Clicking proposed task opens non-modal docked detail inside the right rail (no backdrop overlay blocking chat).
     await userEvent.click(screen.getByText("Approve launch email"));
     expect(router.state.location.pathname).toBe("/chat/c-dm");
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("false");
+    expect(document.querySelector(".tasks-dialog-overlay")).toBeNull();
+    expect(screen.getByTestId("conversation-tasks-detail-back")).toBeTruthy();
 
     // In-place approve forwards writable conversation_id to preserve last_chat_id.
     const approveBtn = within(dialog).getByRole("button", { name: /Approve|批准/i });
@@ -303,10 +306,15 @@ describe("ConversationTasksPanel", () => {
     expect(store.get(tKey)?.draft).toContain("Existing thread draft");
     expect(store.get(tKey)?.draft).toContain("/tasks/g-1");
 
-    // Re-open root goal and enter panorama -> navigates with return_chat=c-dm.
+    // Re-open root goal, verify back button returns to list cleanly, then open and enter panorama with return_chat=c-dm.
     await userEvent.click(screen.getByText("Ship Q4 launch"));
     const rootDialog = await screen.findByRole("dialog");
-    await userEvent.click(within(rootDialog).getByRole("button", { name: /Enter subgraph|进入子图/i }));
+    expect(document.querySelector(".tasks-dialog-overlay")).toBeNull();
+    await userEvent.click(screen.getByTestId("conversation-tasks-detail-back"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByText("Ship Q4 launch"));
+    const reopenedRootDialog = await screen.findByRole("dialog");
+    await userEvent.click(within(reopenedRootDialog).getByRole("button", { name: /Enter subgraph|进入子图/i }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/tasks/g-1"));
     expect(router.state.location.search).toContain("return_chat=c-dm");
   });

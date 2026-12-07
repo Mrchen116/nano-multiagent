@@ -28,6 +28,7 @@ export interface TaskDetailDrawerProps {
   graph: TaskGraph;
   node: TaskNode;
   docked?: boolean;
+  hideCloseButton?: boolean;
   busy: boolean;
   error: string;
   returnChatId?: string | null;
@@ -117,6 +118,7 @@ function TaskDetailDrawerContent({
   graph,
   node,
   docked,
+  hideCloseButton = false,
   busy,
   error,
   returnChatId,
@@ -310,15 +312,17 @@ function TaskDetailDrawerContent({
                 )}
               </div>
             )}
-            <button
-              type="button"
-              className="tasks-icon-btn"
-              aria-label={t("tasks.close")}
-              title={t("tasks.close")}
-              onClick={onClose}
-            >
-              <X size={17} />
-            </button>
+            {!hideCloseButton && (
+              <button
+                type="button"
+                className="tasks-icon-btn"
+                aria-label={t("tasks.close")}
+                title={t("tasks.close")}
+                onClick={onClose}
+              >
+                <X size={17} />
+              </button>
+            )}
           </div>
         </div>
 

@@ -1,4 +1,3 @@
-import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronRight, ListTodo, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -126,6 +125,17 @@ export function ConversationTasksPanel({
     return () => window.clearTimeout(timer);
   }, [copyStatus]);
 
+  useEffect(() => {
+    if (!selectedRef || editorTarget) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector(".chat-agent-activity, .tasks-more-dropdown")) return;
+      setSelectedRef(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [editorTarget, selectedRef]);
+
   const detailGraphQuery = useTaskGraph(selectedRef?.graphId);
   const detailGraph = detailGraphQuery.data ?? null;
   const detailNode = useMemo(
@@ -221,29 +231,45 @@ export function ConversationTasksPanel({
     });
   }
 
+  const showingDetail = Boolean(selectedRef);
+
   return (
     <aside
-      className={`conv-tasks-panel${mobile ? " conv-tasks-panel--mobile" : ""}`}
+      className={`conv-tasks-panel${mobile ? " conv-tasks-panel--mobile" : ""}${showingDetail ? " conv-tasks-panel--detail" : ""}`}
       aria-label={t("tasks.conversationPanel.heading")}
       data-testid="conversation-tasks-panel"
     >
       <header className="conv-tasks-header">
         <div className="conv-tasks-header-lead">
-          {mobile && (
+          {showingDetail ? (
             <button
               type="button"
-              className="conv-tasks-icon-btn"
-              onClick={onClose}
-              aria-label={t("common.back")}
-              title={t("common.back")}
+              className="conv-tasks-back-btn"
+              onClick={() => setSelectedRef(null)}
+              data-testid="conversation-tasks-detail-back"
             >
-              <ArrowLeft size={19} strokeWidth={1.8} aria-hidden="true" />
+              <ArrowLeft size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t("tasks.conversationPanel.heading")}</span>
             </button>
+          ) : (
+            <>
+              {mobile && (
+                <button
+                  type="button"
+                  className="conv-tasks-icon-btn"
+                  onClick={onClose}
+                  aria-label={t("common.back")}
+                  title={t("common.back")}
+                >
+                  <ArrowLeft size={19} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              )}
+              <h2>{t("tasks.conversationPanel.heading")}</h2>
+            </>
           )}
-          <h2>{t("tasks.conversationPanel.heading")}</h2>
         </div>
         <div className="conv-tasks-header-actions">
-          {canCreate && (
+          {!showingDetail && canCreate && (
             <button
               type="button"
               className="conv-tasks-icon-btn conv-tasks-icon-btn--create"
@@ -270,7 +296,67 @@ export function ConversationTasksPanel({
         </div>
       </header>
 
-      <div className="conv-tasks-toolbar">
+      {copyStatus && (
+        <div className="conv-tasks-toast" role="status">
+          {t(copyStatus === "copied" ? "tasks.copied" : "tasks.copyFailed")}
+        </div>
+      )}
+
+      {showingDetail ? (
+        detailGraph && detailNode ? (
+          <TaskDetailDrawer
+            docked
+            hideCloseButton
+            graph={detailGraph}
+            node={detailNode}
+            busy={detailBusy}
+            error={detailError}
+            actionConversationId={actionConversationId}
+            allowFallbackDiscuss
+            onClose={() => setSelectedRef(null)}
+            onSelect={nextNode => setSelectedRef({ graphId: detailGraph.graph_id, nodeId: nextNode.id })}
+            onEnter={targetNode =>
+              openPanorama(detailGraph.graph_id, targetNode.id, targetNode.id)
+            }
+            onDiscuss={discussInChat}
+            onCopy={node => void copyReference(node)}
+            onEdit={target => setEditorTarget({ ...target, actionConversationId })}
+            onOpenGoal={id =>
+              openPanorama(
+                id,
+                detailNode.container_id ?? detailGraph.root_node_id,
+                detailNode.id,
+              )
+            }
+            onAct={runDetailAction}
+            onDeletedRoot={() => {
+              setSelectedRef(null);
+              void client.invalidateQueries({ queryKey: ["task-graphs"] });
+            }}
+          />
+        ) : (
+          <div className="conv-tasks-detail-fallback" role="dialog" aria-modal="false" aria-label={t("tasks.nodeDetails")}>
+            {detailGraphQuery.isPending ? (
+              <p className="conv-tasks-state" role="status">{t("tasks.loading")}</p>
+            ) : detailGraphQuery.isError ? (
+              <div role="alert" className="conv-tasks-state conv-tasks-state--error">
+                <p>{t("tasks.readFailed")}</p>
+                <button
+                  type="button"
+                  className="tasks-button"
+                  onClick={() => void detailGraphQuery.refetch()}
+                >
+                  {t("tasks.refresh")}
+                </button>
+              </div>
+            ) : (
+              <p className="conv-tasks-state">{t("tasks.unavailable")}</p>
+            )}
+          </div>
+        )
+      ) : (
+        <>
+          <div className="conv-tasks-toolbar">
         <div
           className="conv-tasks-segment"
           role="tablist"
@@ -308,12 +394,6 @@ export function ConversationTasksPanel({
           </button>
         </div>
       </div>
-
-      {copyStatus && (
-        <div className="conv-tasks-toast" role="status">
-          {t(copyStatus === "copied" ? "tasks.copied" : "tasks.copyFailed")}
-        </div>
-      )}
 
       <div className="conv-tasks-body">
         {query.isPending && query.data === undefined ? (
@@ -460,76 +540,7 @@ export function ConversationTasksPanel({
           </>
         )}
       </div>
-
-      {selectedRef && detailGraph && detailNode && (
-        <TaskDetailDrawer
-          graph={detailGraph}
-          node={detailNode}
-          busy={detailBusy}
-          error={detailError}
-          actionConversationId={actionConversationId}
-          allowFallbackDiscuss
-          onClose={() => setSelectedRef(null)}
-          onSelect={nextNode => setSelectedRef({ graphId: detailGraph.graph_id, nodeId: nextNode.id })}
-          onEnter={targetNode =>
-            openPanorama(detailGraph.graph_id, targetNode.id, targetNode.id)
-          }
-          onDiscuss={discussInChat}
-          onCopy={node => void copyReference(node)}
-          onEdit={target => setEditorTarget({ ...target, actionConversationId })}
-          onOpenGoal={id =>
-            openPanorama(
-              id,
-              detailNode.container_id ?? detailGraph.root_node_id,
-              detailNode.id,
-            )
-          }
-          onAct={runDetailAction}
-          onDeletedRoot={() => {
-            setSelectedRef(null);
-            void client.invalidateQueries({ queryKey: ["task-graphs"] });
-          }}
-        />
-      )}
-
-      {selectedRef && (!detailGraph || !detailNode) && (
-        <Dialog.Root open onOpenChange={open => { if (!open) setSelectedRef(null); }}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="tasks-dialog-overlay tasks-drawer-overlay" />
-            <Dialog.Content className="tasks-drawer-sheet" aria-describedby={undefined}>
-              <Dialog.Title className="sr-only">{t("tasks.nodeDetails")}</Dialog.Title>
-              <div className="conv-tasks-detail-fallback">
-                <div className="conv-tasks-detail-fallback-head">
-                  <strong>{t("tasks.nodeDetails")}</strong>
-                  <button
-                    type="button"
-                    className="conv-tasks-icon-btn"
-                    onClick={() => setSelectedRef(null)}
-                    aria-label={t("tasks.close")}
-                  >
-                    <X size={18} aria-hidden="true" />
-                  </button>
-                </div>
-                {detailGraphQuery.isPending ? (
-                  <p role="status">{t("tasks.loading")}</p>
-                ) : detailGraphQuery.isError ? (
-                  <div role="alert" className="conv-tasks-state--error">
-                    <p>{t("tasks.readFailed")}</p>
-                    <button
-                      type="button"
-                      className="tasks-button"
-                      onClick={() => void detailGraphQuery.refetch()}
-                    >
-                      {t("tasks.refresh")}
-                    </button>
-                  </div>
-                ) : (
-                  <p>{t("tasks.unavailable")}</p>
-                )}
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        </>
       )}
 
       {editorTarget && (
