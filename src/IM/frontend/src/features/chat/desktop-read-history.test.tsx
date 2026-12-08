@@ -110,3 +110,162 @@ it("counts actual visible glyphs when a tall image fills the viewport", async ()
     expect(hasVisibleMessageText(body)).toBe(true);
   } finally {clip.remove();}
 });
+
+it("keeps unified chat header, composer shell, and chat-bubble styling when switching online to a cached group chat", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:5, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const groupChat = {
+    id:"c",
+    title:"一个群",
+    type:"group" as const,
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user" as const, display_name:"Alice"},
+      {id:"agent-jj", user_id:"u-jj", type:"agent" as const, display_name:"jj"},
+    ],
+    created_at:"2026-12-01T00:00:00Z",
+    unread_count:0,
+    can_write:true,
+    is_member:true,
+  };
+  queryClient.setQueryData(["chat", "conversations"], [groupChat]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:2048, conversations:[
+        {conversation_id:"c", title:"一个群", role:"member", revision:0, suspended:false, message_ids:["m1", "m2"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"m1", root_id:null, author:"jj", text:"Cached reply from jj", created_at:"2026-12-02T10:00:00Z", position:1},
+        {id:"m2", root_id:null, author:"Alice", text:"Cached message from self", created_at:"2026-12-02T10:01:00Z", position:2},
+      ]});
+    }
+    // Keep remote detail/history in flight to observe the switching frame.
+    return new Promise(() => {});
+  });
+
+  const {container} = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/c"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Cached reply from jj")).toBeVisible();
+  expect(screen.getByText("Cached message from self")).toBeVisible();
+  // Unified chat pane keeps group member metadata and composer footprint instead of a stripped alternate page.
+  expect(container.querySelector(".chat-pane-member-count")).not.toBeNull();
+  expect(container.querySelector(".chat-pane-pending-composer")).not.toBeNull();
+  expect(screen.queryByText(/Previously read on this computer|这台电脑已读过的部分文字/)).not.toBeInTheDocument();
+
+  const peerBubble = container.querySelector('[data-message-id="m1"]');
+  const selfBubble = container.querySelector('[data-message-id="m2"]');
+  expect(peerBubble).toHaveClass("chat-bubble", "chat-bubble--agent");
+  expect(peerBubble?.querySelector(".chat-bubble-avatar")).not.toBeNull();
+  expect(peerBubble?.querySelector(".chat-bubble-sender")).toHaveTextContent("jj");
+  expect(selfBubble).toHaveClass("chat-bubble", "chat-bubble--user");
+  expect(selfBubble?.querySelector(".chat-bubble-sender")).toBeNull();
+  expect(peerBubble?.querySelector('[data-history-local][data-history-chat="c"][data-history-message="m1"]')).not.toBeNull();
+});
+
+it("does not flash cached tail messages while locating an explicit message link before detail loads", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:6, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  queryClient.setQueryData(["chat", "conversations"], [{
+    id:"c",
+    title:"一个群",
+    type:"group",
+    participants:[{id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"}],
+    created_at:"2026-12-01T00:00:00Z",
+    unread_count:0,
+    can_write:true,
+    is_member:true,
+  }]);
+  let stateLoaded = false;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      stateLoaded = true;
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:1024, conversations:[
+        {conversation_id:"c", title:"一个群", role:"member", revision:0, suspended:false, message_ids:["m1"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"m1", root_id:null, author:"jj", text:"Unrelated cached tail", created_at:"2026-12-02T10:00:00Z", position:1},
+      ]});
+    }
+    return new Promise(() => {});
+  });
+
+  const {container} = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/c?message_id=target-99"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  await vi.waitFor(() => expect(stateLoaded).toBe(true));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(container.querySelector(".chat-pane-member-count")).not.toBeNull();
+  expect(screen.queryByText("Unrelated cached tail")).not.toBeInTheDocument();
+  expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/read"))).toBe(false);
+});
+
+it("matches direct-chat bubble conventions (no repeated peer sender label, self right-aligned) for cached rows", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:7, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  queryClient.setQueryData(["chat", "conversations"], [{
+    id:"dm-1",
+    title:"禅",
+    type:"direct",
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"},
+      {id:"agent-zen", user_id:"u-zen", type:"agent", display_name:"禅"},
+    ],
+    created_at:"2026-12-01T00:00:00Z",
+    unread_count:0,
+    can_write:true,
+    is_member:true,
+  }]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:1024, conversations:[
+        {conversation_id:"dm-1", title:"禅", role:"member", revision:0, suspended:false, message_ids:["d1", "d2"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"d1", root_id:null, author:"禅", text:"Agent reply", created_at:"2026-12-02T10:00:00Z", position:1},
+        {id:"d2", root_id:null, author:"Alice", text:"User question", created_at:"2026-12-02T10:01:00Z", position:2},
+      ]});
+    }
+    return new Promise(() => {});
+  });
+
+  const {container} = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/dm-1"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Agent reply")).toBeVisible();
+  expect(container.querySelector('[data-message-id="d1"] .chat-bubble-sender')).toBeNull();
+  expect(container.querySelector('[data-message-id="d1"]')).toHaveClass("chat-bubble--agent");
+  expect(container.querySelector('[data-message-id="d2"]')).toHaveClass("chat-bubble--user");
+});
