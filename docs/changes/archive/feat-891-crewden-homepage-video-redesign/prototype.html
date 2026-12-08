@@ -1,0 +1,1229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crewden 官网首页原型 v4 — 纯白暖灰画廊 × 奶黄主角 × 轻盈淡紫点缀</title>
+  <style>
+    :root {
+      /* 92%+ Pure Gallery White & Warm Daylight Alabaster — ZERO heavy purple anywhere */
+      --bg: #ffffff;
+      --bg-subtle: #faf8f3;          /* Warm sunlit gallery alabaster (Anthropic / Apple daylight luxury) */
+      --bg-recessed: #f3f0e8;        /* Warm stone track */
+      --ink: #181715;                /* Crisp Warm Carbon — authoritative, zero purple fatigue */
+      --ink-2: #3c3935;              /* Secondary warm charcoal */
+      --muted: #6e6a63;              /* Editorial warm stone muted ink */
+      --line: #eae6de;               /* Warm hairline divider */
+      --line-strong: #d8d3c8;
+
+      /* Crewden Twin Brand System — Butter leads warmly; Lilac stays feather-light (NO deep purple!) */
+      --brand-butter: #fff0b5;       /* Exact Crewden --im-butter */
+      --brand-butter-hover: #fce48e;
+      --brand-butter-soft: #fff9e3;
+      --brand-butter-border: #ead78e;
+      --brand-butter-ink: #3f300b;
+
+      --brand-lilac-soft: #f5f2fc;   /* Feather-light lavender mist */
+      --brand-lilac-pill: #ede7fa;   /* Airy pastel lilac chip (never heavy!) */
+      --brand-lilac-border: #dcd2f4;
+      --brand-lilac-ink: #5d4a96;    /* Soft muted iris — calm, refined, never harsh #6b43d8 */
+
+      --role-human-bg: #f5f3ee;
+      --role-human-ink: #47433c;
+      --role-pa-bg: #fff0b5;
+      --role-pa-bubble: #fffcf0;
+      --role-pa-border: #ebd78e;
+      --role-pa-ink: #4f3c0d;
+      --role-spec-bg: #e9f5ee;
+      --role-spec-bubble: #f4fbf7;
+      --role-spec-border: #c5e5d2;
+      --role-spec-ink: #246141;
+      --cinema-bg: #151412;          /* Warm Obsidian Cinema */
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; padding: 0; }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--brand-lilac-ink); outline-offset: 3px; }
+    section[id], div[id="download"] { scroll-margin-top: 84px; }
+
+    /* Slim external prototype meta-bar (outside product chrome) */
+    .proto-bar {
+      background: #141418;
+      color: #c8c8d0;
+      font-size: 12px;
+      padding: 7px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .proto-bar strong { color: #fff; font-weight: 600; }
+    .proto-controls { display: flex; align-items: center; gap: 8px; }
+    .proto-controls button {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.2);
+      color: #e4e4ea;
+      font-size: 11.5px;
+    }
+    .proto-controls button.is-active { background: #fff; color: #0f0f12; border-color: #fff; font-weight: 600; }
+
+    /* Sticky translucent pure-white header (64px) */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(48, 32, 73, 0.07);
+    }
+    .header-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 0 32px;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 9px; font-size: 20px; font-weight: 650; letter-spacing: -0.03em; color: var(--ink); flex: none; }
+    .brand svg { width: 26px; height: 26px; }
+    .nav { display: flex; align-items: center; gap: 28px; margin-left: auto; font-size: 13.5px; color: var(--muted); }
+    .nav a { transition: color 120ms ease; }
+    .nav a:hover { color: var(--ink); }
+    .header-actions { display: flex; align-items: center; gap: 16px; margin-left: auto; font-size: 13.5px; }
+    .lang-btn { color: var(--muted); padding: 6px 8px; border-radius: 7px; white-space: nowrap; }
+    .lang-btn:hover { color: var(--ink); background: var(--bg-subtle); }
+    .signin-link { color: var(--ink-2); white-space: nowrap; }
+    .signin-link:hover { color: var(--ink); }
+    .header-cta {
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 560;
+      white-space: nowrap;
+      transition: background 140ms ease;
+    }
+    .header-cta:hover { background: #302e2a; }
+    .menu-btn {
+      display: none;
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+
+    /* Act 1 · Editorial Pure-White Hero with Sunlit Butter Glow + Feather-Light Lavender Breath */
+    .hero {
+      padding: 28px 32px 64px;
+      background:
+        radial-gradient(ellipse 52% 34% at 62% -4%, rgba(255, 240, 181, 0.48), transparent 72%),
+        radial-gradient(ellipse 40% 26% at 32% -6%, rgba(169, 148, 226, 0.09), transparent 70%),
+        var(--bg);
+    }
+    .hero-copy {
+      max-width: 760px;
+      margin: 0 auto;
+      text-align: center;
+    }
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(34px, 4.3vw, 56px);
+      font-weight: 620;
+      line-height: 1.1;
+      letter-spacing: -0.04em;
+      color: var(--ink);
+    }
+    .hero-br { display: none; }
+    .hero-sub {
+      max-width: 580px;
+      margin: 0 auto;
+      font-size: 16.5px;
+      line-height: 1.68;
+      color: var(--muted);
+    }
+    .hero-sub strong { color: var(--ink); font-weight: 560; }
+    .hero-cta-row {
+      margin-top: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 44px;
+      padding: 0 24px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 560;
+      box-shadow: 0 10px 24px -14px rgba(24, 23, 21, 0.42);
+      transition: background 140ms ease, transform 140ms ease;
+    }
+    .btn-primary:hover { background: #302e2a; }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 44px;
+      padding: 0 22px;
+      border-radius: 999px;
+      background: var(--brand-butter);
+      border: 1px solid var(--brand-butter-border);
+      color: var(--brand-butter-ink);
+      font-size: 14px;
+      font-weight: 580;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .btn-secondary:hover { background: var(--brand-butter-hover); border-color: #e2c972; }
+    .hero-meta {
+      margin-top: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px 14px;
+      flex-wrap: wrap;
+    }
+    .hero-meta a { color: var(--ink-2); font-weight: 520; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+    .hero-meta a:hover { color: var(--ink); text-decoration-color: var(--ink); }
+
+    /* Brand Film Widescreen Stage — Sized so full 16:9 frame + bottom plaque fit above the fold on 1440x900! */
+    .cinema-stage {
+      max-width: 1080px;
+      margin: 22px auto 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .cinema-frame {
+      position: relative;
+      width: min(100%, calc((100svh - 395px) * 16 / 9));
+      min-width: min(100%, 660px);
+      aspect-ratio: 16 / 9;
+      border-radius: 20px;
+      overflow: hidden;
+      background: var(--cinema-bg);
+      border: 1px solid rgba(48, 32, 73, 0.1);
+      box-shadow: 0 32px 72px -34px rgba(48, 32, 73, 0.28), 0 4px 16px -6px rgba(48, 32, 73, 0.08);
+      display: block;
+      margin: 0;
+    }
+    .cinema-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .cinema-frame.is-clickable:hover img { transform: scale(1.016); }
+    .cinema-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(20, 16, 31, 0.02) 48%, rgba(20, 16, 31, 0.42) 100%);
+      pointer-events: none;
+    }
+    .cinema-play-disc {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: 68px;
+      height: 68px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(16px);
+      border: 1.5px solid rgba(255, 255, 255, 0.98);
+      box-shadow: 0 16px 36px -10px rgba(21, 20, 18, 0.4);
+      display: grid;
+      place-items: center;
+      color: var(--ink);
+      transition: transform 180ms ease, background 180ms ease, color 180ms ease;
+    }
+    .cinema-frame.is-clickable:hover .cinema-play-disc { transform: translate(-50%, -50%) scale(1.07); background: var(--brand-butter); color: var(--brand-butter-ink); }
+    .cinema-plaque {
+      position: absolute;
+      left: 20px;
+      right: 20px;
+      bottom: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .cinema-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(20, 16, 31, 0.74);
+      backdrop-filter: blur(14px);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 520;
+      border: 1px solid rgba(255, 240, 181, 0.28);
+    }
+    .cinema-pill::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--brand-butter);
+      flex: none;
+    }
+    .cinema-pill time { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: rgba(255,255,255,0.75); }
+    .cinema-fallback-bar {
+      display: none;
+      margin-top: 14px;
+      align-items: center;
+      gap: 12px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .cinema-fallback-bar a { color: var(--ink); font-weight: 560; text-decoration: underline; text-underline-offset: 3px; }
+    body.media-missing .hero-live-trigger { display: none; }
+    body.media-missing .hero-fallback-figure { display: block; }
+    body.media-missing .cinema-fallback-bar { display: inline-flex; }
+    .hero-fallback-figure { display: none; }
+
+    /* Shared Architectural Bands (Pure White <-> Cool Gallery Neutral Stone) */
+    .band { padding: 92px 32px; border-top: 1px solid var(--line); }
+    .band--white { background: var(--bg); }
+    .band--stone { background: var(--bg-subtle); }
+    .shell { max-width: 1200px; margin: 0 auto; }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 48px;
+      margin-bottom: 40px;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: clamp(28px, 3vw, 40px);
+      font-weight: 610;
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      text-wrap: balance;
+    }
+    .section-head p {
+      margin: 0;
+      max-width: 460px;
+      font-size: 15.5px;
+      line-height: 1.72;
+      color: var(--muted);
+    }
+
+    /* Act 2 · Deep Product Walkthrough Showcase */
+    .walkthrough-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.58fr) minmax(300px, 1fr);
+      gap: 24px;
+      align-items: stretch;
+    }
+    .walk-player {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #141418;
+      border: 1px solid var(--line);
+      box-shadow: 0 22px 48px -32px rgba(15, 15, 18, 0.24);
+      align-self: center;
+    }
+    .walk-player img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .walk-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(15,15,18,0) 58%, rgba(15,15,18,0.46) 100%);
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      flex-wrap: wrap;
+    }
+    .walk-badge {
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: rgba(15, 15, 18, 0.72);
+      backdrop-filter: blur(12px);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 540;
+      border: 1px solid rgba(255,255,255,0.16);
+    }
+    .walk-play-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 11px 18px;
+      border-radius: 999px;
+      background: var(--brand-butter);
+      color: var(--brand-butter-ink);
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      font-size: 13.5px;
+      font-weight: 600;
+      box-shadow: 0 12px 26px -10px rgba(20, 16, 31, 0.45);
+    }
+    .walk-play-btn:hover { background: var(--brand-butter-hover); }
+
+    .chapter-rail {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: #fff;
+      padding: 8px;
+      gap: 4px;
+    }
+    .chapter-item {
+      width: 100%;
+      text-align: left;
+      padding: 14px 15px;
+      border-radius: 11px;
+      border: 1px solid transparent;
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr);
+      gap: 3px 12px;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    button.chapter-item:hover { background: var(--bg-subtle); }
+    button.chapter-item.is-active {
+      background: var(--brand-lilac-soft);
+      border-color: var(--brand-lilac-border);
+    }
+    .chapter-time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      padding-top: 2px;
+    }
+    button.chapter-item.is-active .chapter-time { color: var(--brand-lilac-ink); }
+    .chapter-title { font-size: 14.5px; font-weight: 600; color: var(--ink); line-height: 1.35; }
+    .chapter-desc { grid-column: 2; font-size: 13px; line-height: 1.55; color: var(--muted); margin: 2px 0 0; }
+    .chapter-rail-static { list-style: none; margin: 0; padding: 8px; display: none; flex-direction: column; justify-content: space-between; border: 1px solid var(--line); border-radius: 16px; background: #fff; gap: 4px; }
+    body.media-missing .walk-live-only { display: none; }
+    body.media-missing .chapter-rail-static.walk-fallback-only { display: flex; }
+
+    /* Act 3 · Upgraded Core Capabilities Interactive Showcase */
+    .cap-tabs {
+      display: inline-flex;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--bg-recessed);
+      border: 1px solid var(--line);
+      gap: 4px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+    .cap-tab {
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 560;
+      color: var(--muted);
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .cap-tab[aria-selected="true"] {
+      background: #fff;
+      color: var(--ink);
+      box-shadow: 0 2px 8px rgba(24, 23, 21, 0.08);
+    }
+    .cap-stage {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 24px 56px -40px rgba(15, 15, 18, 0.22);
+    }
+    .cap-topbar {
+      padding: 13px 22px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .cap-topbar strong { color: var(--ink); font-weight: 600; }
+    .cap-panel { display: none; padding: 28px; }
+    .cap-panel.is-active { display: grid; }
+
+    .collab-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 28px; align-items: start; }
+    .msg-stream { display: flex; flex-direction: column; gap: 16px; }
+    .msg-row { display: flex; align-items: flex-start; gap: 12px; }
+    .av {
+      width: 34px; height: 34px; border-radius: 10px; flex: none;
+      display: grid; place-items: center; font-size: 13.5px; font-weight: 650;
+    }
+    .av--human { border-radius: 50%; background: var(--role-human-bg); color: var(--role-human-ink); border: 1px solid var(--line); }
+    .av--pa { background: var(--role-pa-bg); color: var(--role-pa-ink); border: 1px solid var(--role-pa-border); }
+    .av--spec { background: var(--role-spec-bg); color: var(--role-spec-ink); border: 1px solid var(--role-spec-border); }
+    .msg-body { flex: 1; min-width: 0; }
+    .msg-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; flex-wrap: wrap; }
+    .msg-meta strong { font-size: 14px; color: var(--ink); }
+    .role-tag { font-size: 11.5px; font-weight: 560; padding: 2px 9px; border-radius: 999px; }
+    .role-tag--human { background: var(--role-human-bg); color: var(--role-human-ink); }
+    .role-tag--pa { background: var(--role-pa-bg); color: var(--role-pa-ink); }
+    .role-tag--spec { background: var(--role-spec-bg); color: var(--role-spec-ink); }
+    .msg-bubble {
+      padding: 13px 16px;
+      border-radius: 4px 14px 14px 14px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      font-size: 14.5px;
+      line-height: 1.65;
+      color: var(--ink);
+    }
+    .msg-bubble--pa { background: var(--role-pa-bubble); border-color: var(--role-pa-border); }
+    .msg-bubble--spec { background: var(--role-spec-bubble); border-color: var(--role-spec-border); }
+
+    .decision-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .decision-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .decision-head h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); }
+    .status-chip {
+      font-size: 12px; font-weight: 620; padding: 4px 11px; border-radius: 999px;
+      background: var(--brand-butter); color: var(--brand-butter-ink); border: 1px solid var(--brand-butter-border);
+    }
+    .status-chip.is-done { background: var(--role-spec-bg); color: var(--role-spec-ink); }
+    .check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .check-list li {
+      padding: 12px 14px; border-radius: 12px; background: #fff; border: 1px solid var(--line);
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13.5px;
+    }
+    .check-list li small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .check-list li span.state { font-size: 12px; font-weight: 600; color: var(--role-spec-ink); white-space: nowrap; }
+    .decision-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .btn-action {
+      padding: 10px 18px; border-radius: 999px; background: var(--ink); color: #fff;
+      font-size: 13.5px; font-weight: 560;
+    }
+    .btn-action:hover { background: #302e2a; }
+    .btn-ghost {
+      padding: 9px 14px; border-radius: 999px; border: 1px solid var(--line-strong);
+      color: var(--ink-2); font-size: 13px; font-weight: 550; background: #fff;
+    }
+
+    /* Tab 2: PA vs Specialist Cross-Chat Memory */
+    .memory-grid { grid-template-columns: 280px minmax(0, 1fr); gap: 24px; }
+    .role-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+    .role-switch button {
+      padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+      background: var(--bg-subtle); font-size: 12.5px; font-weight: 600; color: var(--muted);
+    }
+    .role-switch button[data-role="pa"][aria-pressed="true"] {
+      background: var(--brand-butter); border-color: var(--brand-butter-border); color: var(--brand-butter-ink);
+    }
+    .role-switch button[data-role="spec"][aria-pressed="true"] {
+      background: var(--brand-lilac-pill); border-color: var(--brand-lilac-border); color: var(--brand-lilac-ink);
+    }
+    .chat-list { display: flex; flex-direction: column; gap: 6px; }
+    .chat-item {
+      text-align: left; padding: 12px 14px; border-radius: 11px; border: 1px solid transparent;
+      background: var(--bg-subtle); transition: background 120ms ease, border-color 120ms ease;
+    }
+    .chat-item[aria-pressed="true"] { background: var(--brand-lilac-soft); border-color: var(--brand-lilac-border); box-shadow: 0 4px 12px rgba(24,23,21,0.05); }
+    .chat-item strong { display: block; font-size: 13.5px; color: var(--ink); margin-bottom: 2px; }
+    .chat-item small { display: block; font-size: 12px; color: var(--muted); }
+    .memory-card {
+      background: var(--bg-subtle); border: 1px solid var(--line); border-radius: 16px;
+      padding: 20px 22px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .memory-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--muted); }
+    .memory-head strong { color: var(--ink); font-size: 15px; }
+    .memory-banner {
+      padding: 11px 14px; border-radius: 10px; background: #fff; border: 1px dashed var(--line-strong);
+      font-size: 13px; color: var(--ink-2);
+    }
+    .memory-banner strong { color: var(--brand-lilac-ink); }
+    .dest-bar {
+      padding: 11px 14px; border-radius: 10px; background: var(--role-spec-bg); color: var(--role-spec-ink);
+      font-size: 13px; font-weight: 550; border: 1px solid var(--role-spec-border);
+    }
+    .parallel-strip {
+      display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+    }
+    .parallel-strip span {
+      padding: 4px 10px; border-radius: 999px; background: #fff; border: 1px solid var(--line); color: var(--ink-2);
+    }
+
+    /* Tab 3: Local Computer Execution & Honest Boundaries */
+    .node-grid { grid-template-columns: 1fr 1fr; gap: 24px; }
+    .node-card {
+      padding: 22px; border-radius: 16px; border: 1px solid var(--line); background: var(--bg-subtle);
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .node-card h3 { margin: 0; font-size: 17px; color: var(--ink); }
+    .node-card p { margin: 0; font-size: 14px; line-height: 1.68; color: var(--muted); }
+    .node-toggle { display: inline-flex; gap: 8px; }
+    .node-toggle button {
+      padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line-strong);
+      background: #fff; font-size: 13px; font-weight: 550; color: var(--muted);
+    }
+    .node-toggle button[aria-pressed="true"] { background: var(--brand-butter); border-color: var(--brand-butter-border); color: var(--brand-butter-ink); }
+    .node-status-box {
+      padding: 14px 16px; border-radius: 12px; background: #fff; border: 1px solid var(--line);
+      font-size: 13.5px; line-height: 1.68; color: var(--ink-2);
+    }
+    .cap-foot {
+      padding: 12px 22px; border-top: 1px solid var(--line); background: var(--bg-subtle);
+      font-size: 12.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+
+    /* Act 4 · Unified Get Started + Multi-Platform Download */
+    .steps-row {
+      list-style: none; margin: 0 0 40px; padding: 0;
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px;
+    }
+    .steps-row li { padding-top: 18px; border-top: 1px solid var(--line-strong); }
+    .step-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 3px 10px; border-radius: 999px;
+      background: var(--brand-butter); border: 1px solid var(--brand-butter-border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px; font-weight: 700; color: var(--brand-butter-ink); margin-bottom: 12px;
+    }
+    .steps-row h3 { margin: 0 0 6px; font-size: 16.5px; font-weight: 600; color: var(--ink); }
+    .steps-row p { margin: 0; font-size: 14px; line-height: 1.68; color: var(--muted); }
+
+    .dl-shell {
+      background: #fff; border: 1px solid var(--line); border-radius: 20px;
+      padding: 28px 30px 24px; box-shadow: 0 20px 44px -36px rgba(15, 15, 18, 0.22);
+    }
+    .dl-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 22px; flex-wrap: wrap; }
+    .dl-head h3 { margin: 0 0 4px; font-size: 22px; font-weight: 610; letter-spacing: -0.02em; color: var(--ink); }
+    .dl-head p { margin: 0; font-size: 14px; color: var(--muted); }
+    .dl-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .plat-card {
+      padding: 20px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg-subtle);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .plat-card.is-detected { background: #fff; border: 1.5px solid var(--ink); box-shadow: 0 14px 28px -20px rgba(24, 23, 21, 0.24); }
+    .plat-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+    .plat-badge { font-size: 11.5px; font-weight: 620; padding: 3px 10px; border-radius: 999px; background: var(--brand-butter); color: var(--brand-butter-ink); border: 1px solid var(--brand-butter-border); }
+    .plat-card h4 { margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); }
+    .plat-req { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+    .plat-req a { color: var(--ink); font-weight: 560; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+    .plat-desc { margin: 0 0 10px; font-size: 13.5px; line-height: 1.62; color: var(--ink-2); flex: 1; }
+    .plat-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 42px; border-radius: 999px; font-size: 13.5px; font-weight: 560;
+      border: 1px solid var(--line-strong); background: #fff; color: var(--ink-2);
+    }
+    .plat-card.is-detected .plat-btn { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .plat-btn.is-soon { background: var(--bg-recessed); border-style: dashed; color: var(--muted); cursor: default; }
+    .dl-foot {
+      margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+      font-size: 13px; color: var(--muted);
+    }
+    .dl-foot a { color: var(--ink); font-weight: 560; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+
+    /* Act 5 · FAQ & Minimal Footer */
+    .faq-grid { display: grid; grid-template-columns: 0.78fr 1.22fr; gap: 72px; align-items: start; }
+    .faq-list details { border-bottom: 1px solid var(--line); }
+    .faq-list summary {
+      list-style: none; padding: 18px 0; font-size: 15px; font-weight: 550; color: var(--ink);
+      display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: 16px;
+    }
+    .faq-list summary::-webkit-details-marker { display: none; }
+    .faq-list details p { margin: 0 0 18px; font-size: 14px; line-height: 1.78; color: var(--muted); }
+
+    .site-footer {
+      background: var(--bg); border-top: 1px solid var(--line);
+      padding: 32px 32px; font-size: 13px; color: var(--muted);
+    }
+    .footer-inner { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; gap: 26px; flex-wrap: wrap; }
+    .footer-inner > span { margin-right: auto; }
+
+    /* Cinema Lightbox Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 100;
+      background: rgba(20, 16, 31, 0.9); backdrop-filter: blur(16px);
+      display: none; place-items: center; padding: 24px;
+    }
+    .modal-backdrop.is-open { display: grid; }
+    .modal-box { width: min(1140px, 100%); display: flex; flex-direction: column; gap: 12px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; color: #e4e4ea; font-size: 13.5px; }
+    .modal-close { padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,0.12); color: #fff; font-size: 13px; }
+    .modal-stage {
+      width: 100%; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden;
+      background: #08080a; border: 1px solid rgba(255,255,255,0.12); position: relative;
+    }
+    .modal-stage img { width: 100%; height: 100%; object-fit: cover; opacity: 0.72; }
+    .modal-playing-badge {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      padding: 14px 22px; border-radius: 14px; background: rgba(12,12,15,0.88); color: #fff;
+      border: 1px solid rgba(255,255,255,0.2); text-align: center; font-size: 14px; line-height: 1.65;
+    }
+
+    @media (max-width: 1050px) {
+      .nav, .signin-link { display: none; }
+      .menu-btn { display: inline-flex; }
+      .walkthrough-grid, .collab-grid, .memory-grid, .node-grid, .dl-grid, .steps-row, .faq-grid { grid-template-columns: 1fr; }
+      .section-head { display: block; }
+      .section-head p { margin-top: 12px; }
+      .cinema-frame { width: 100%; min-width: 0; }
+    }
+    @media (max-width: 767px) {
+      .header-cta { display: none; }
+    }
+    @media (max-width: 560px) {
+      .header-inner { padding: 0 18px; height: 60px; }
+      .hero { padding: 26px 18px 46px; }
+      .hero-br { display: inline; }
+      .band { padding: 54px 18px; }
+      .cinema-frame { border-radius: 14px; }
+      .cinema-play-disc { width: 54px; height: 54px; }
+      .cinema-plaque { left: 12px; right: 12px; bottom: 12px; }
+      .cinema-pill { font-size: 12px; padding: 6px 11px; }
+      .walk-overlay { padding: 10px 12px; gap: 8px; flex-wrap: nowrap; }
+      .walk-play-btn { font-size: 11.5px; padding: 7px 12px; white-space: nowrap; }
+      .walk-badge { font-size: 11px; padding: 5px 10px; white-space: nowrap; }
+      .cap-panel { padding: 18px; }
+      .dl-shell { padding: 20px 16px; }
+      .site-footer { padding: 24px 18px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-bar" role="region" aria-label="原型演示控制栏">
+    <span><strong>原型 v4（纯白暖灰画廊 × 奶黄主角 × 轻盈淡紫点缀）</strong> · 零深紫疲劳 · 仅设计对齐</span>
+    <div class="proto-controls">
+      <button type="button" id="toggle-media" class="is-active">媒体已部署态</button>
+      <button type="button" id="toggle-fallback">媒体未部署降级态</button>
+    </div>
+  </div>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          <rect width="100" height="100" rx="22" fill="#FFF0B5" />
+          <path fill="#6B43D8" d="M 33,16 H 67 C 81,16 89,24 89,38 V 52 C 89,66 81,74 67,74 H 45 L 25,88 C 22,90 19,88 19,85 V 72 C 13,68 11,61 11,52 V 38 C 11,24 19,16 33,16 Z" />
+          <rect x="33" y="35" width="11" height="18" rx="5.5" fill="#FFF0B5" />
+          <rect x="56" y="35" width="11" height="18" rx="5.5" fill="#FFF0B5" />
+        </svg>
+        <span>crewden</span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#walkthrough">产品实录</a>
+        <a href="#capabilities">核心特性</a>
+        <a href="#download">客户端下载</a>
+        <a href="#questions">常见问题</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="lang-btn">简体中文 ▾</button>
+        <a class="signin-link" href="#download">登录</a>
+        <a class="header-cta" href="#getting-started">创建账号</a>
+        <button type="button" class="menu-btn" aria-label="打开网站导航">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Act 1: Pure White Editorial Hero + Viewport-Fitted 16:9 Brand Cinema Frame -->
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>让 AI 同事，<br class="hero-br" />加入你的团队。</h1>
+        <p class="hero-sub">
+          <strong>人和 AI 一起工作的聊天空间。</strong>个人助手照应你的工作与生活，专职 AI 同事各有所长，在同一个房间里持续跟进并把成果带回来。
+        </p>
+        <div class="hero-cta-row">
+          <a class="btn-primary" href="#download"> 下载 Mac 版</a>
+          <a class="btn-secondary" href="#getting-started">打开网页版</a>
+        </div>
+        <div class="hero-meta">
+          <span>macOS 15.0+ · Apple Silicon</span>
+          <a href="#download">安装说明</a>
+          <a href="#download">Windows / iOS / 全部版本</a>
+        </div>
+      </div>
+
+      <div class="cinema-stage">
+        <!-- Deployed state: interactive cinema trigger button -->
+        <button type="button" class="cinema-frame is-clickable hero-live-trigger" id="open-cinema" aria-label="播放 Crewden 品牌宣传片（1 分钟）">
+          <img src="./evidence/hero-poster.webp" alt="阳光工作室橡木桌面与树影墙面 — Crewden 品牌宣传片封面" />
+          <div class="cinema-scrim"></div>
+          <span class="cinema-play-disc" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"/></svg>
+          </span>
+          <div class="cinema-plaque">
+            <span class="cinema-pill"><span>观看影片</span><time>01:00</time></span>
+          </div>
+        </button>
+
+        <!-- Degraded state (media not deployed): non-interactive figure + real clickable anchor -->
+        <figure class="cinema-frame hero-fallback-figure">
+          <img src="./evidence/hero-poster.webp" alt="阳光工作室橡木桌面与树影墙面 — Crewden 人与 AI 共创空间" />
+          <div class="cinema-scrim"></div>
+        </figure>
+        <div class="cinema-fallback-bar">
+          <span>人和 AI 长期共事的聊天空间</span>
+          <a href="#capabilities">了解核心协作特性 ↓</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 2: Real 2-min Product Walkthrough + 4-Chapter Rail -->
+    <section class="band band--stone" id="walkthrough">
+      <div class="shell">
+        <div class="section-head">
+          <h2>看真实团队怎样在 Crewden 协作。</h2>
+          <p>2 分钟完整研发实录：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付，零概念剪辑。</p>
+        </div>
+
+        <div class="walkthrough-grid">
+          <div class="walk-player">
+            <img src="./evidence/walkthrough-poster.webp" alt="Crewden 真实群聊协作界面 — 2 分钟研发实录封面" />
+            <div class="walk-overlay walk-live-only">
+              <button type="button" class="walk-play-btn" id="walk-play-btn">▶ 播放实录 · 00:00</button>
+              <span class="walk-badge">真实界面实录 · 02:08</span>
+            </div>
+          </div>
+
+          <!-- Deployed interactive chapter rail -->
+          <div class="chapter-rail walk-live-only" role="list" aria-label="实录章节导航">
+            <button type="button" class="chapter-item is-active" data-sec="00:00">
+              <span class="chapter-time">00:00</span>
+              <span class="chapter-title">单窗口工具的断层</span>
+              <p class="chapter-desc">编码终端很强，但脱离群聊背景、换窗失忆，任务一结束就停住。</p>
+            </button>
+            <button type="button" class="chapter-item" data-sec="00:35">
+              <span class="chapter-time">00:35</span>
+              <span class="chapter-title">群聊共创与长期记忆</span>
+              <p class="chapter-desc">产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用队列。</p>
+            </button>
+            <button type="button" class="chapter-item" data-sec="01:09">
+              <span class="chapter-time">01:09</span>
+              <span class="chapter-title">连通本机并行开发与 QA 抓虫</span>
+              <p class="chapter-desc">在独立分支协同 Claude Code / Codex 开发，小衡主动回归拦截弱网 Bug。</p>
+            </button>
+            <button type="button" class="chapter-item" data-sec="01:42">
+              <span class="chapter-time">01:42</span>
+              <span class="chapter-title">次日晨间主动巡检与私聊草稿</span>
+              <p class="chapter-desc">无人发新消息，小衡发来过夜灰度报告，小满把老客户回访草稿放进私聊。</p>
+            </button>
+          </div>
+
+          <!-- Degraded static chapter list (non-interactive <ol>, zero dead buttons!) -->
+          <ol class="chapter-rail-static walk-fallback-only" aria-label="研发协作四阶段摘要">
+            <li class="chapter-item"><span class="chapter-time">01</span><span class="chapter-title">单窗口工具的断层</span><p class="chapter-desc">编码终端很强，但脱离群聊背景、换窗失忆，任务一结束就停住。</p></li>
+            <li class="chapter-item"><span class="chapter-time">02</span><span class="chapter-title">群聊共创与长期记忆</span><p class="chapter-desc">产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用队列。</p></li>
+            <li class="chapter-item"><span class="chapter-time">03</span><span class="chapter-title">连通本机并行开发与 QA 抓虫</span><p class="chapter-desc">在独立分支协同 Claude Code / Codex 开发，小衡主动回归拦截弱网 Bug。</p></li>
+            <li class="chapter-item"><span class="chapter-time">04</span><span class="chapter-title">次日晨间主动巡检与私聊草稿</span><p class="chapter-desc">无人发新消息，小衡发来过夜灰度报告，小满把老客户回访草稿放进私聊。</p></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 3: Upgraded Core Capabilities Interactive Showcase -->
+    <section class="band band--white" id="capabilities">
+      <div class="shell">
+        <div class="section-head">
+          <h2>不只是一段演示，亲自感受核心机制。</h2>
+          <p>用 Crewden 真实的聊天与工作流视图，分别体验多人与 AI 并肩协作、跨聊持久记忆与本机执行边界。</p>
+        </div>
+
+        <div class="cap-tabs" role="tablist" aria-label="核心特性互动切换">
+          <button type="button" class="cap-tab" role="tab" aria-selected="true" data-tab="collab">共享房间协作</button>
+          <button type="button" class="cap-tab" role="tab" aria-selected="false" data-tab="memory">个人助手 vs 专职同事</button>
+          <button type="button" class="cap-tab" role="tab" aria-selected="false" data-tab="node">本机执行与确认边界</button>
+        </div>
+
+        <div class="cap-stage">
+          <div class="cap-topbar">
+            <span><strong>Crewden 互动展台</strong> · 点击按钮或切换会话体验机制</span>
+            <span>本地互动示例 · 不向服务器发送消息</span>
+          </div>
+
+          <!-- Tab 1: Shared Room Collaboration + Human Decision -->
+          <div class="cap-panel collab-grid is-active" data-panel="collab">
+            <div class="msg-stream">
+              <div class="msg-row">
+                <span class="av av--human">林</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><strong>林岚</strong><span class="role-tag role-tag--human">产品负责人</span></div>
+                  <div class="msg-bubble">客户希望明天看移动端演示，我们把导出改期和回归清单按新节奏对齐一下。</div>
+                </div>
+              </div>
+              <div class="msg-row">
+                <span class="av av--pa">满</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><strong>小满</strong><span class="role-tag role-tag--pa">你的个人助手</span></div>
+                  <div class="msg-bubble msg-bubble--pa">已按你习惯先写结论再列时间点，同步更新了客户说明草稿并放进你的私聊待确认。</div>
+                </div>
+              </div>
+              <div class="msg-row">
+                <span class="av av--spec">衡</span>
+                <div class="msg-body">
+                  <div class="msg-meta"><strong>小衡</strong><span class="role-tag role-tag--spec">专职 QA 同事</span></div>
+                  <div class="msg-bubble msg-bubble--spec">已补跑权限与导出回归（18/18 通过）。是否按这份清单锁定明天演示版本，等你和林岚拍板。</div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="decision-card">
+              <div class="decision-head">
+                <h3>明天演示准备清单</h3>
+                <span class="status-chip" id="collab-chip">待你拍板</span>
+              </div>
+              <ul class="check-list">
+                <li><div><strong>客户说明草稿</strong><small>仅送回你的私聊，未外发</small></div><span class="state">已就绪</span></li>
+                <li><div><strong>导出与权限回归</strong><small>小衡在测试环境复验全绿</small></div><span class="state">18/18 通过</span></li>
+                <li><div><strong>最终确认发布</strong><small id="collab-final-note">关键决策与对外发送始终留给你</small></div><span class="state" id="collab-final-state">等待确认</span></li>
+              </ul>
+              <div class="decision-actions">
+                <button type="button" class="btn-action" id="collab-approve">确认并锁定准备清单</button>
+                <button type="button" class="btn-ghost" id="collab-reset" style="display:none">重置示例</button>
+              </div>
+            </aside>
+          </div>
+
+          <!-- Tab 2: Persistent Memory & Cross-Chat PA vs Specialist (FULL WORKING INTERACTION!) -->
+          <div class="cap-panel memory-grid" data-panel="memory">
+            <div>
+              <div class="role-switch" role="group" aria-label="选择 AI 角色">
+                <button type="button" aria-pressed="true" data-role="pa">个人助手 · 小满</button>
+                <button type="button" aria-pressed="false" data-role="spec">专职同事 · 小衡</button>
+              </div>
+              <div class="chat-list" id="mem-chat-list"></div>
+            </div>
+            <div class="memory-card">
+              <div class="memory-head">
+                <strong id="mem-channel-title"># 新版本发布</strong>
+                <span id="mem-role-label">你的个人助手 · 跨工作与生活</span>
+              </div>
+              <div class="memory-banner" id="mem-recall"></div>
+              <div class="msg-bubble" id="mem-trigger"></div>
+              <div class="msg-bubble msg-bubble--pa" id="mem-result"></div>
+              <div class="dest-bar" id="mem-dest"></div>
+              <div class="parallel-strip" id="mem-parallel"></div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Local Computer Execution & Honest Boundaries -->
+          <div class="cap-panel node-grid" data-panel="node">
+            <div class="node-card">
+              <h3>在你的电脑上真实干活</h3>
+              <p>安装桌面端后即自带常驻本机节点，AI 同事可在你授权的目录中操作文件、运行脚本或协同本机 Claude Code / Codex。</p>
+              <div class="node-toggle" role="group" aria-label="切换电脑状态">
+                <button type="button" aria-pressed="true" data-node="online">电脑保持在线</button>
+                <button type="button" aria-pressed="false" data-node="offline">电脑关机 / 离线</button>
+              </div>
+              <div class="node-status-box" id="node-status-text">
+                <strong>在线状态：</strong>即使你离开工位，只要连接的电脑保持在线，AI 同事就会继续执行已安排的任务，并把进展实时同步到你的手机与网页端。
+              </div>
+            </div>
+            <div class="node-card">
+              <h3>清晰透明的权限与数据边界</h3>
+              <p>加入团队不会把你的私人助手记录暴露给同事；敏感本地命令、外部发送与发布动作始终需要你本人授权。</p>
+              <div class="node-status-box">
+                <strong>三大真实边界：</strong><br/>
+                1. 私人上下文与团队频道天然隔离<br/>
+                2. 模型服务由你自备（API 或已支持的订阅授权）<br/>
+                3. 关键确认跨手机与桌面随时可点，绝不越权代发
+              </div>
+            </div>
+          </div>
+
+          <div class="cap-foot">
+            <span>不同聊天，同一位记得前因后果的 AI 伙伴。</span>
+            <span>示例内容仅用于说明产品机制 · 实际能力受所连电脑在线状态与授权范围约束</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 4: Unified Get Started + Multi-Platform Download -->
+    <section class="band band--stone" id="getting-started">
+      <div class="shell">
+        <div class="section-head">
+          <h2>先拥有自己的空间，三步开始。</h2>
+          <p>个人可以先从自己的助手开始；准备好了，再邀请真实同事与专职 AI 同事加入同一个空间。</p>
+        </div>
+
+        <ol class="steps-row">
+          <li><span class="step-num">01</span><h3>创建账号</h3><p>先拥有你的个人空间，随时从网页预览或直接进入引导。</p></li>
+          <li><span class="step-num">02</span><h3>装客户端连接电脑</h3><p>桌面端自带常驻节点，让助手能在你授权的本机环境里干活。</p></li>
+          <li><span class="step-num">03</span><h3>接入模型，认识助手</h3><p>连接你自己的模型 API 或订阅授权，在聊天里告诉它你的协作习惯。</p></li>
+        </ol>
+
+        <div class="dl-shell" id="download">
+          <div class="dl-head">
+            <div>
+              <h3>装进你的常用设备</h3>
+              <p>桌面端内置聊天工作台与常驻本机节点；手机端离桌也能随时查看进展与审批确认。</p>
+            </div>
+            <a class="btn-secondary" href="#top">打开网页版</a>
+          </div>
+          <div class="dl-grid">
+            <article class="plat-card is-detected">
+              <div class="plat-top"><span></span><span class="plat-badge">当前设备</span></div>
+              <h4>macOS</h4>
+              <div class="plat-req">macOS 15.0+ · Apple Silicon · DMG · <a href="#download">安装说明</a></div>
+              <p class="plat-desc">自带本机节点与菜单栏常驻，工作区文件与轨迹直读秒开。</p>
+              <a class="plat-btn" href="#download">下载 Mac 版</a>
+            </article>
+            <article class="plat-card">
+              <div class="plat-top"><span>⊞</span></div>
+              <h4>Windows</h4>
+              <div class="plat-req">Windows 10 / 11 (x64) · EXE · <a href="#download">安装后连接此 IM</a></div>
+              <p class="plat-desc">免装命令行环境点开即用，支持系统托盘常驻与通知提醒。</p>
+              <a class="plat-btn" href="#download">下载 Windows 版</a>
+            </article>
+            <article class="plat-card">
+              <div class="plat-top"><span>📱</span></div>
+              <h4>iOS</h4>
+              <div class="plat-req">iPhone · iOS 17+</div>
+              <p class="plat-desc">原生流畅聊天体验，离桌随时查看任务进度、回复同伴与审批权限。</p>
+              <span class="plat-btn is-soon">即将上线</span>
+            </article>
+          </div>
+          <div class="dl-foot">
+            <span>运行助手需要一台可保持在线的电脑和模型 API / 订阅授权（费用由模型服务商计费）。</span>
+            <a href="#download">查看轻量后台节点安装方式 ▾</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Act 5: Complete 6-Question FAQ -->
+    <section class="band band--white" id="questions">
+      <div class="shell faq-grid">
+        <div>
+          <h2 style="margin:0 0 12px;font-size:34px;letter-spacing:-0.03em;">开始之前，你可能想知道</h2>
+          <p style="margin:0;font-size:15px;line-height:1.72;color:var(--muted);">先了解清楚运行前提、数据隐私和能力边界，再决定怎么开始。</p>
+        </div>
+        <div class="faq-list">
+          <details open><summary>可以一个人先用 Crewden 吗？<span>▾</span></summary><p>可以。先拥有个人空间和个人助手，后续加入团队时仍沿用同一位助手，按需再配置专职数字同事。</p></details>
+          <details><summary>注册完账号后，助手能立刻工作吗？<span>▾</span></summary><p>注册后会创建账号与个人空间。要让自己的助手实际干活，还需要连接电脑、添加模型服务并完成首次助手设置，流程随时可中断继续。</p></details>
+          <details><summary>需要自备模型服务吗？<span>▾</span></summary><p>需要。连接你的模型 API 或产品支持的订阅授权即可，模型费用由你的服务商直接计费。</p></details>
+          <details><summary>加入团队后，同事会看到我的私聊吗？<span>▾</span></summary><p>不会。私人对话和私有工作不会因加入团队自动公开，共享资源严格按群聊成员与你的授权范围生效。</p></details>
+          <details><summary>电脑关机后，助手还会继续工作吗？<span>▾</span></summary><p>助手在已连接的电脑上执行任务。电脑离线后，依赖它的任务会暂停直至重新在线；你可以随时在手机或其他浏览器里查看记录和交流，但执行仍需电脑保持在线。</p></details>
+          <details><summary>专职角色是系统预先配好的吗？<span>▾</span></summary><p>你可以按团队需要创建并配置专职数字同事的职责、模型、工作目录和工具；首页展示的角色用于说明协作机制，注册不会自动预设这些岗位。</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <a class="brand" href="#top" style="font-size:18px;">crewden</a>
+      <span>让人和 AI，一起把事情做好。</span>
+      <a href="#download">客户端下载</a>
+      <a href="#questions">常见问题</a>
+      <a href="#top">登录</a>
+    </div>
+  </footer>
+
+  <!-- Deep-Black Cinema Lightbox Modal -->
+  <div class="modal-backdrop" id="cinema-modal" role="dialog" aria-modal="true" aria-label="Crewden 品牌宣传片">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span>Crewden 品牌宣传片 · 01:00</span>
+        <button type="button" class="modal-close" id="close-cinema">关闭 (Esc)</button>
+      </div>
+      <div class="modal-stage">
+        <img src="./evidence/hero-poster.webp" alt="" />
+        <div class="modal-playing-badge">
+          深色沉浸影院播放器（原型示意）<br/>
+          真实实现中播放同源 <code>/media/crewden-hero-en.mp4</code>（60s · 206 分段播放）
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const bMedia = document.getElementById('toggle-media');
+    const bFall = document.getElementById('toggle-fallback');
+    bMedia.onclick = () => { document.body.classList.remove('media-missing'); bMedia.classList.add('is-active'); bFall.classList.remove('is-active'); };
+    bFall.onclick = () => { document.body.classList.add('media-missing'); bFall.classList.add('is-active'); bMedia.classList.remove('is-active'); };
+
+    const modal = document.getElementById('cinema-modal');
+    document.getElementById('open-cinema').onclick = () => modal.classList.add('is-open');
+    document.getElementById('close-cinema').onclick = () => modal.classList.remove('is-open');
+    modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('is-open'); };
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') modal.classList.remove('is-open'); });
+
+    document.querySelectorAll('button.chapter-item').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('button.chapter-item').forEach((b) => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+        document.getElementById('walk-play-btn').textContent = `▶ 从 ${btn.dataset.sec} 播放`;
+      };
+    });
+
+    document.querySelectorAll('.cap-tab').forEach((tab) => {
+      tab.onclick = () => {
+        document.querySelectorAll('.cap-tab').forEach((t) => t.setAttribute('aria-selected', String(t === tab)));
+        document.querySelectorAll('.cap-panel').forEach((p) => p.classList.toggle('is-active', p.dataset.panel === tab.dataset.tab));
+      };
+    });
+
+    const approveBtn = document.getElementById('collab-approve');
+    const resetBtn = document.getElementById('collab-reset');
+    approveBtn.onclick = () => {
+      document.getElementById('collab-chip').textContent = '已由你确认';
+      document.getElementById('collab-chip').classList.add('is-done');
+      document.getElementById('collab-final-state').textContent = '已锁定';
+      document.getElementById('collab-final-note').textContent = '小满与小衡已收到确认，按锁定清单收口';
+      approveBtn.style.display = 'none';
+      resetBtn.style.display = 'inline-flex';
+    };
+    resetBtn.onclick = () => {
+      document.getElementById('collab-chip').textContent = '待你拍板';
+      document.getElementById('collab-chip').classList.remove('is-done');
+      document.getElementById('collab-final-state').textContent = '等待确认';
+      document.getElementById('collab-final-note').textContent = '关键决策与对外发送始终留给你';
+      approveBtn.style.display = 'inline-flex';
+      resetBtn.style.display = 'none';
+    };
+
+    // Full interactive Tab 2 data (PA vs Specialist x 3 chats each)
+    const MEM_DATA = {
+      pa: {
+        roleLabel: '你的个人助手 · 跨工作与生活',
+        bubbleClass: 'msg-bubble msg-bubble--pa',
+        parallel: ['并行跟进：客户说明草稿', '并行跟进：周末行程清单', '并行跟进：方案对比摘要'],
+        chats: [
+          {
+            title: '# 新版本发布', preview: '发布从周三改到周五',
+            recall: '<strong>记住上次约定：</strong>「客户说明优先先写结论，再列时间节点。」',
+            trigger: '林岚在群里同步：发布时间从周三改到周五，客户说明也要跟着调。',
+            result: '小满按新节奏改好客户说明草稿，自动保留了你偏好的先结论后细节结构。',
+            dest: '成果去向：仅送回「你与小满的私聊」待确认，绝不越权自动外发或公开你的私聊。'
+          },
+          {
+            title: '周末活动群', preview: '集合改到周六上午',
+            recall: '<strong>记住上次约定：</strong>「行程时间或地点变动时，顺手更新我的出门清单。」',
+            trigger: '陈屿发来消息：改到周六上午 9:30 在滨江入口集合，地址发在群里了。',
+            result: '小满同步更新了你的周六出发时间、地铁换乘提醒与随身清单，和工作事项各自清晰归档。',
+            dest: '成果去向：送回「你与小满的私聊」清单，不向团队群透露任何私人生活安排。'
+          },
+          {
+            title: '方案讨论', preview: '同事提出新的备选方向',
+            recall: '<strong>记住上次约定：</strong>「做技术选型前帮我整理成本与回退风险。」',
+            trigger: '研发同事在群里补充了方案 B 的性能数据，询问今天下班前能否定下来。',
+            result: '小满把前两次讨论的约束和今天的测试数据汇成一页对比表，标出需要你拍板的 2 个取舍点。',
+            dest: '成果去向：先发回你的私聊供审阅，确认后再由你决定是否同步回群。'
+          }
+        ]
+      },
+      spec: {
+        roleLabel: '专职 QA 数字同事 · 跨项目持续负责质量',
+        bubbleClass: 'msg-bubble msg-bubble--spec',
+        parallel: ['并行跟进：导出回归 18/18', '并行跟进：弱网重连排查', '并行跟进：过夜灰度巡检'],
+        chats: [
+          {
+            title: '# 异步导出改造', preview: 'PR #418 已提交测试',
+            recall: '<strong>项目质量记忆：</strong>「导出改造曾出现弱网重连后重复发送完成通知的问题。」',
+            trigger: '代码合并到测试分支，未专门 @ 催促。',
+            result: '小衡自动拉起回归套件并定向复测弱网重连边界，揪出重复通知 Bug 并跟踪修复至 18/18 全绿。',
+            dest: '成果去向：将复验报告与录屏摘要同步回「# 异步导出改造」供全员查看。'
+          },
+          {
+            title: '# 客户端发布', preview: '发布窗口移至周五',
+            recall: '<strong>发布门禁记忆：</strong>「发版前必须完成桌面端安装校验与权限矩阵抽检。」',
+            trigger: '产品同步新发版时间表后，小衡自动重排回归队列。',
+            result: '小衡把待测清单按周五节奏重新归档，标出 1 项需人确认的灰度白名单变更。',
+            dest: '成果去向：同步回「# 客户端发布」，等待发布负责人点击确认。'
+          },
+          {
+            title: '# 过夜灰度巡检', preview: '次日 09:00 自动汇总',
+            recall: '<strong>长期职责：</strong>「灰度开启后持续关注错误率、超时告警与异常回放。」',
+            trigger: '次日早上九点，无人发起新指令。',
+            result: '小衡主动发出过夜灰度健康报告：错误率 0%、关键指标平稳，建议可进入下一阶段放量。',
+            dest: '成果去向：直接送达团队发布群，结论与证据一键可追溯。'
+          }
+        ]
+      }
+    };
+
+    let currentRole = 'pa';
+    let currentChat = 0;
+    function renderMemoryPanel() {
+      const roleObj = MEM_DATA[currentRole];
+      const chatObj = roleObj.chats[currentChat];
+      const list = document.getElementById('mem-chat-list');
+      list.innerHTML = roleObj.chats.map((c, idx) =>
+        `<button type="button" class="chat-item" aria-pressed="${idx === currentChat}" data-chat="${idx}"><strong>${c.title}</strong><small>${c.preview}</small></button>`
+      ).join('');
+      list.querySelectorAll('.chat-item').forEach((btn) => {
+        btn.onclick = () => { currentChat = Number(btn.dataset.chat); renderMemoryPanel(); };
+      });
+      document.getElementById('mem-channel-title').textContent = chatObj.title;
+      document.getElementById('mem-role-label').textContent = roleObj.roleLabel;
+      document.getElementById('mem-recall').innerHTML = chatObj.recall;
+      document.getElementById('mem-trigger').textContent = chatObj.trigger;
+      const resEl = document.getElementById('mem-result');
+      resEl.className = roleObj.bubbleClass;
+      resEl.textContent = chatObj.result;
+      document.getElementById('mem-dest').textContent = chatObj.dest;
+      document.getElementById('mem-parallel').innerHTML = roleObj.parallel.map(t => `<span>${t}</span>`).join('');
+    }
+    document.querySelectorAll('[data-role]').forEach((btn) => {
+      btn.onclick = () => {
+        currentRole = btn.dataset.role;
+        currentChat = 0;
+        document.querySelectorAll('[data-role]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        renderMemoryPanel();
+      };
+    });
+    renderMemoryPanel();
+
+    document.querySelectorAll('[data-node]').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('[data-node]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        document.getElementById('node-status-text').innerHTML = btn.dataset.node === 'online'
+          ? '<strong>在线状态：</strong>即使你离开工位，只要连接的电脑保持在线，AI 同事就会继续执行已安排的任务，并把进展实时同步到你的手机与网页端。'
+          : '<strong>离线边界：</strong>当连接的电脑关机或断网时，依赖该电脑的本地执行会自动暂停直到恢复在线；你仍可从手机或浏览器查看历史记录与留言。';
+      };
+    });
+  </script>
+</body>
+</html>

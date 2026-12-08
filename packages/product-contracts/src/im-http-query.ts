@@ -76,10 +76,12 @@ export const imHttpQueries = {
   'GET /oauth/gmail/callback': {...fields([], ['code','state','error']), open:true},
   'GET /im/v1/auth/oauth/:provider/start': fields([], ['client','return_to','invite_code','locale']),
   'GET /im/v1/auth/oauth/:provider/callback': {...fields([], ['code','state','error','error_description']), open:true},
-  // The embedded viewer and static download recipients own their document/asset query strings.
+  // The embedded viewer and static download/media recipients own their document/asset query strings.
   'GET /trajectory/*': {...fields([], ['rev']), open:true},
   'GET /downloads': {...noQuery, open:true},
   'GET /downloads/*': {...noQuery, open:true},
+  'GET /media': {...noQuery, open:true},
+  'GET /media/*': {...noQuery, open:true},
 } as const satisfies Partial<Record<Operations,HttpQueryFields>>;
 
 export function getImQueryFields(method: string, template: string): HttpQueryFields {

@@ -1,51 +1,135 @@
-.public-home section[id] { scroll-margin-top: 24px; }
-.crew-section-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 60px; margin-bottom: 48px; }
-.crew-section-heading h2 { font-size: 42px; letter-spacing: -1.6px; line-height: 1.3; font-weight: 550; margin: 0; white-space: pre-line; }
-.crew-section-heading > p { max-width: 460px; font-size: 16px; line-height: 1.9; color: var(--home-muted); margin: 0; }
-.crew-questions-section { background: #fff; padding: 90px max(40px, calc((100% - 1224px) / 2)); }
-.crew-setup-section { padding: 80px max(40px, calc((100% - 1224px) / 2)); background: #eee9fb; }
-.crew-setup-steps { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 42px; margin: 0; padding: 0; }
-.crew-setup-steps li { display: flex; align-items: flex-start; gap: 16px; }
-.crew-setup-steps li > span { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #cbbbe2; border-radius: 50%; color: #6b43d8; font-size: 12px; flex: none; }
-.crew-setup-steps h3 { margin: 3px 0 11px; font-size: 17px; font-weight: 550; }
-.crew-setup-steps p { font-size: 14px; line-height: 1.85; color: var(--home-muted); margin: 0; }
-.crew-setup-bottom { display: flex; justify-content: space-between; align-items: center; gap: 40px; border-top: 1px solid #dcd0ed; margin-top: 42px; padding-top: 30px; }
-.crew-setup-requirements { display: flex; align-items: center; gap: 15px; max-width: 740px; }
-.crew-setup-requirements svg { width: 22px; height: 22px; color: #6b43d8; }
-.crew-setup-requirements p { font-size: 12px; line-height: 1.85; color: var(--home-muted); margin: 0; }
-.crew-setup-bottom > a { min-width: 150px; }
-.crew-questions-section { display: grid; grid-template-columns: .8fr 1.2fr; gap: 100px; }
-.crew-questions-section .crew-section-heading { display: block; margin: 0; }
-.crew-questions-section h2 { font-size: 36px; }
-.crew-questions-section .crew-section-heading p { font-size: 14px; margin-top: 16px; }
-.crew-questions details { border-bottom: 1px solid #e9e2ef; }
-.crew-questions summary { display: flex; justify-content: space-between; gap: 20px; align-items: center; font-size: 15px; line-height: 1.6; padding: 20px 0; cursor: pointer; list-style: none; }
-.crew-questions summary::-webkit-details-marker { display: none; }
-.crew-questions summary svg { width: 16px; height: 16px; color: #8a769b; }
-.crew-questions details[open] summary svg { transform: rotate(180deg); }
-.crew-questions summary:focus-visible { outline: 3px solid #6b43d8; outline-offset: 5px; }
-.crew-questions details p { font-size: 14px; line-height: 1.9; color: var(--home-muted); margin: 0; padding: 0 30px 24px 0; }
-
-@media (max-width: 850px) {
-  .crew-setup-section, .crew-questions-section { padding: 65px 28px; }
-  .crew-section-heading { display: block; margin-bottom: 32px; }
-  .crew-section-heading > p { margin-top: 18px; max-width: 600px; }
-  .crew-section-heading h2 { font-size: 36px; }
-  .crew-questions-section { grid-template-columns: minmax(0,1fr); gap: 24px; }
-  .crew-setup-steps { gap: 20px; }
-  .crew-setup-steps h3 { font-size: 16px; }
+/* Act 4 Steps & Act 5 FAQ */
+.crew-setup-steps {
+  list-style: none;
+  margin: 0 0 38px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
 }
+
+.crew-setup-steps li {
+  padding-top: 18px;
+  border-top: 1px solid var(--crew-line-strong);
+}
+
+.crew-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--crew-lilac-pill);
+  border: 1px solid var(--crew-lilac-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--crew-lilac-ink);
+  margin-bottom: 12px;
+}
+
+.crew-setup-steps h3 {
+  margin: 0 0 6px;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--crew-ink);
+}
+
+.crew-setup-steps p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.68;
+  color: var(--crew-muted);
+}
+
+.crew-faq-grid {
+  display: grid;
+  grid-template-columns: 0.78fr 1.22fr;
+  gap: 72px;
+  align-items: start;
+}
+
+.crew-faq-head h2 {
+  margin: 0 0 12px;
+  font-size: clamp(28px, 2.8vw, 36px);
+  font-weight: 610;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  color: var(--crew-ink);
+}
+
+.crew-faq-head p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.72;
+  color: var(--crew-muted);
+}
+
+.crew-questions details {
+  border-bottom: 1px solid var(--crew-line);
+}
+
+.crew-questions summary {
+  list-style: none;
+  padding: 18px 0;
+  font-size: 15px;
+  font-weight: 560;
+  line-height: 1.55;
+  color: var(--crew-ink);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  gap: 16px;
+}
+
+.crew-questions summary::-webkit-details-marker {
+  display: none;
+}
+
+.crew-questions summary svg {
+  color: var(--crew-muted);
+  transition: transform 150ms ease;
+}
+
+.crew-questions details[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.crew-questions details p {
+  margin: 0 0 18px;
+  padding-right: 24px;
+  font-size: 14px;
+  line-height: 1.78;
+  color: var(--crew-muted);
+}
+
+@media (max-width: 1050px) {
+  .crew-setup-steps,
+  .crew-faq-grid {
+    grid-template-columns: 1fr;
+  }
+  .crew-faq-grid {
+    gap: 28px;
+  }
+}
+
 @media (max-width: 560px) {
-  .crew-setup-section, .crew-questions-section { padding: 52px 24px; }
-  .crew-section-heading h2 { font-size: 30px; letter-spacing: -1px; }
-  .crew-section-heading > p { font-size: 14px; }
-  .crew-setup-steps { display: block; }
-  .crew-setup-steps li { margin-bottom: 26px; gap: 15px; }
-  .crew-setup-steps p { font-size: 14px; }
-  .crew-setup-bottom { display: block; padding-top: 24px; margin-top: 30px; }
-  .crew-setup-requirements { align-items: flex-start; gap: 12px; }
-  .crew-setup-requirements svg { margin-top: 4px; }
-  .crew-setup-bottom > a { display: flex; margin-top: 24px; padding: 16px 22px; font-size: 14px; }
-  .crew-questions summary { font-size: 14px; }
-  .crew-questions details p { font-size: 13px; padding-right: 0; }
+  .crew-setup-steps {
+    gap: 20px;
+    margin-bottom: 28px;
+  }
+  .crew-questions summary {
+    font-size: 14.5px;
+  }
+  .crew-questions details p {
+    padding-right: 0;
+    font-size: 13.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crew-questions summary svg {
+    transition: none;
+  }
 }

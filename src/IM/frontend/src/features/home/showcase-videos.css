@@ -1,0 +1,418 @@
+/* Act 1 Hero Brand Cinema Stage */
+.crew-cinema-stage {
+  max-width: 1080px;
+  margin: 24px auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.crew-cinema-frame {
+  position: relative;
+  width: min(100%, calc((100svh - 385px) * 16 / 9));
+  min-width: min(100%, 640px);
+  aspect-ratio: 16 / 9;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--crew-cinema-bg);
+  border: 1px solid rgba(24, 23, 21, 0.08);
+  box-shadow: 0 32px 72px -34px rgba(24, 23, 21, 0.24), 0 4px 16px -6px rgba(24, 23, 21, 0.08);
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+
+.crew-cinema-stage[data-testid='hero-cinema-fallback'] .crew-cinema-frame {
+  width: min(100%, calc((100svh - 420px) * 16 / 9));
+}
+
+.crew-cinema-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.crew-cinema-frame.is-clickable:hover img {
+  transform: scale(1.016);
+}
+
+.crew-cinema-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(21, 20, 18, 0.02) 48%, rgba(21, 20, 18, 0.44) 100%);
+  pointer-events: none;
+}
+
+.crew-cinema-play-disc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1.5px solid rgba(255, 255, 255, 0.98);
+  box-shadow: 0 16px 36px -10px rgba(21, 20, 24, 0.36);
+  display: grid;
+  place-items: center;
+  color: var(--crew-lilac-ink);
+  transition: transform 180ms ease, background 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.crew-cinema-play-disc svg {
+  margin-left: 2px;
+}
+
+.crew-cinema-frame.is-clickable:hover .crew-cinema-play-disc {
+  transform: translate(-50%, -50%) scale(1.07);
+  background: #ffffff;
+  color: var(--crew-ink);
+  box-shadow: 0 0 0 6px rgba(255, 241, 184, 0.42), 0 18px 40px -10px rgba(21, 20, 24, 0.42);
+}
+
+.crew-cinema-plaque {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.crew-cinema-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(21, 20, 18, 0.74);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 520;
+  border: 1px solid rgba(255, 240, 181, 0.28);
+}
+
+.crew-cinema-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--crew-butter);
+  flex: none;
+}
+
+.crew-cinema-pill time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.crew-cinema-fallback-bar {
+  margin-top: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--crew-muted);
+}
+
+.crew-cinema-fallback-bar a {
+  color: var(--crew-ink);
+  font-weight: 560;
+  text-decoration: underline;
+  text-decoration-color: var(--crew-line-strong);
+  text-underline-offset: 3px;
+}
+
+.crew-cinema-fallback-bar a:hover {
+  text-decoration-color: var(--crew-ink);
+}
+
+/* Warm-Obsidian Cinema Lightbox Modal */
+.crew-cinema-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgba(21, 20, 18, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.crew-cinema-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 111;
+  width: min(1140px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  outline: none;
+}
+
+.crew-cinema-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #eae6de;
+}
+
+.crew-cinema-dialog-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 520;
+  color: #f3f0e8;
+}
+
+.crew-cinema-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 520;
+  cursor: pointer;
+}
+
+.crew-cinema-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.crew-cinema-close:focus-visible {
+  outline: 2px solid var(--crew-butter);
+  outline-offset: 3px;
+}
+
+.crew-cinema-player-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0c0b0a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55);
+}
+
+.crew-cinema-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #0c0b0a;
+}
+
+/* Act 2 Walkthrough Player + 4-Chapter Rail */
+.crew-walk-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.58fr) minmax(300px, 1fr);
+  gap: 24px;
+  align-items: stretch;
+}
+
+.crew-walk-player {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--crew-cinema-bg);
+  border: 1px solid var(--crew-line);
+  box-shadow: 0 22px 48px -32px rgba(24, 23, 21, 0.2);
+  align-self: center;
+  margin: 0;
+}
+
+.crew-walk-video,
+.crew-walk-player--fallback img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  background: var(--crew-cinema-bg);
+}
+
+.crew-walk-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(21, 20, 18, 0) 58%, rgba(21, 20, 18, 0.48) 100%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  pointer-events: none;
+}
+
+.crew-walk-play-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--crew-butter);
+  color: var(--crew-butter-ink);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 12px 26px -10px rgba(21, 20, 18, 0.45);
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.crew-walk-play-btn:hover {
+  background: var(--crew-butter-hover);
+}
+
+.crew-walk-badge {
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(21, 20, 18, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 520;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.crew-chapter-rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid var(--crew-line);
+  border-radius: 16px;
+  background: #ffffff;
+  padding: 8px;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+}
+
+.crew-chapter-item {
+  width: 100%;
+  text-align: left;
+  padding: 14px 15px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 3px 12px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+button.crew-chapter-item:hover {
+  background: var(--crew-bg-warm);
+}
+
+button.crew-chapter-item.is-active {
+  background: var(--crew-lilac-soft);
+  border-color: var(--crew-lilac-border);
+}
+
+.crew-chapter-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--crew-muted);
+  padding-top: 2px;
+}
+
+button.crew-chapter-item.is-active .crew-chapter-time {
+  color: var(--crew-lilac-ink);
+}
+
+.crew-chapter-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--crew-ink);
+  line-height: 1.35;
+}
+
+.crew-chapter-desc {
+  grid-column: 2;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--crew-muted);
+  margin: 2px 0 0;
+}
+
+@media (max-width: 1050px) {
+  .crew-cinema-frame {
+    width: 100%;
+    min-width: 0;
+  }
+  .crew-walk-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .crew-cinema-frame {
+    border-radius: 14px;
+  }
+  .crew-cinema-play-disc {
+    width: 54px;
+    height: 54px;
+  }
+  .crew-cinema-plaque {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+  }
+  .crew-cinema-pill {
+    font-size: 12px;
+    padding: 6px 11px;
+  }
+  /* R2-R1: keep both walkthrough overlay pills on one crisp line at <=560px */
+  .crew-walk-overlay {
+    padding: 10px 12px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .crew-walk-play-btn {
+    font-size: 11.5px;
+    padding: 7px 12px;
+  }
+  .crew-walk-badge {
+    font-size: 11px;
+    padding: 5px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crew-chapter-item {
+    padding: 12px;
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 2px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crew-cinema-frame img,
+  .crew-cinema-play-disc,
+  .crew-walk-play-btn,
+  .crew-chapter-item {
+    transition: none;
+  }
+  .crew-cinema-frame.is-clickable:hover img {
+    transform: none;
+  }
+}
