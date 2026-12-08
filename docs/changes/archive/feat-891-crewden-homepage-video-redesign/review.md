@@ -3,38 +3,38 @@
 ## 范围与版本
 
 - 本次问题与需求/设计位置：`spec.md`、`design.md`、`design-review.md`（Gate 2 Round 2 Approved）、`specs/im/auth-tenancy.md`、`deployment-prompt.md`
-- 实际 `executed_base` / `validated_at`：`f8212536937d6950adaf88e6e1e34088ebb7b92e`（`origin/develop`） / Round 1 实施冻结 `2b1f761f3502417316a700d57f4b693c38c848fd` → Round 2 闭环修复冻结 `10df13718208caf63b5a2908cd982e7f48141d14`
-- 最终 `effective_base` / `effective_through` 与保留依据：`f8212536937d6950adaf88e6e1e34088ebb7b92e` → `10df13718208caf63b5a2908cd982e7f48141d14`；Round 2 仅针对 `F1`–`F4` 与 3 项非阻塞 polish 改动 14 个文件，未触及 `/media/*` 206 流式播放、双视频互斥、`/login` 隔离与跨 SPA 跳转核心链路，相关实测证据经独立审查者确认保留自 Round 1（`retained_from: Round 1`），改动区域全部独立复验通过。
+- 实际 `executed_base` / `validated_at`：`f8212536937d6950adaf88e6e1e34088ebb7b92e`（`origin/develop`） / Round 1 实施冻结 `2b1f761f3502417316a700d57f4b693c38c848fd` → Round 2 闭环修复 `10df13718208caf63b5a2908cd982e7f48141d14` → Round 3 用户实机预览迭代冻结 `e61b3e3a8d8050601abdf5f0b8bfed296e66bd66`
+- 最终 `effective_base` / `effective_through` 与保留依据：`f8212536937d6950adaf88e6e1e34088ebb7b92e` → `e61b3e3a8d8050601abdf5f0b8bfed296e66bd66`（及顺手落地的两条非阻塞微调：`/blog` 空分类不回退至 Issue 01 预览、专题卡标题 `text-wrap: balance`）；未触及的 `/media/*` 206 流式分段播放、`preload="none"` 首次选章定位、双视频互斥、降级态与 `/login` 隔离沿用 Round 1/2 实测证据（`retained_from: Round 1 & Round 2`），Round 3 改动区域全部完成独立复验。
 
 ## 审查结果
 
 | 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
 |---|---|---|---|
-| 代码、安全与契约正确性（`@nano/product-contracts`、`apps/im-server` `/media/*` 206/白名单/防穿越、`scripts/prepare_homepage_media.py`、前端重构与测试） | `change-code-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · Round 1 `full` + Round 2 `closure`/`patch` | `pass` | `F1`、`F2`、`F3` 全部闭环；`2b1f761f3..10df13718` 逐行复核零回归（含 `static-range.ts` 路径段与 `rootPrefix` 纵深防御）。独立实跑 `docs_check.py`（250 Markdown sources / 75 routes）、`check_platform_parity.py`、`ruff check` + `ruff format --check`、`apps/im-server` 后端测试与 `src/IM/frontend` 前端测试全绿。 |
-| 真实产品画面与交互体验（Pure Gallery White + Warm Butter + Airy Lilac v4 视觉定调、双视频影院/章节实播、三合一互动展台、390px 窄屏与无视频降级态） | `frontend-experience-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · 实施模式（Round 1 全量 + Round 2 刷新核查） | `pass` | `F4` 全部闭环。Round 1 隔离实跑 `im-server` + Playwright Chromium 验证 `206 Partial Content`、首次选章 `00:35` 定位、Hero 影院层 `Esc` 归还焦点、双视频互斥、`/login` → `/about` 跨 SPA 导航、1440/1024/390 中英布局与零 4XX 降级；Round 2 逐张目视核查 8 张刷新实测截图（`evidence/live-zh-1440-top.png`、`evidence/live-zh-1440-walkthrough.png`、`evidence/live-zh-1440-tab3.png`、`evidence/live-zh-390-top.png`、`evidence/live-zh-390-walkthrough.png`、`evidence/live-1440-degraded-top.png`、`evidence/live-1440-degraded-walkthrough.png`、`evidence/live-zh-1440-degraded-top.png`），确认 Tab 3 `1./2./3.` 序号清晰、中英降级首屏次 CTA 为无播放图标的「了解核心特性 / Explore capabilities」、降级条完整落于 `1440×900` 视口内、降级实录副标题如实描述四阶段脉络。限制：未在真实 Safari/iOS 真机复测视频播放。 |
-| 最终 delta-spec 与实现及 canonical spec 校对 | `change-code-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · `corrected-delta` | `aligned` | `specs/im/auth-tenancy.md` 与 `docs/specs/im/auth-tenancy.md`、`docs/specs/im/spec.md`（保留 `#scenario-协作示例与真实工作明确区分` 锚点）及 `10df13718` 最终代码与测试完全一致，无 `delta-mismatch` 或 `implementation-mismatch`。 |
+| 代码、安全、路由与契约正确性（`@nano/product-contracts`、`apps/im-server` `/media/*` 206/白名单/防穿越与 `/blog` SPA 回退、`scripts/prepare_homepage_media.py`、前端首页与 `/blog` 重构及单测） | `change-code-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · Round 1 `full` + Round 2 `closure` + Round 3 `patch` | `pass` | `F1`–`F4` 全部闭环；Round 3 独立复核 `68141f9da..e61b3e3a8` 全部 21 文件：`/blog` 已接入 `server.ts:464` SPA 路由并由 `frontend.test.ts:17` 覆盖、站点级 3 入口顶栏（产品 / 下载 / 博客）严格隔离认证与 Desktop 顶栏、4 卡 Bento 与 `/blog` 零额外网络请求、`zh.json`/`en.json` 键集 100% 对等；`docs_check.py`、`check_platform_parity.py`、`check_change_unit_archived.py`、`ruff`、`tsc -b --noEmit`、后端 4 files / 14 tests 与前端 5 files / 29 tests 全绿。 |
+| 真实产品画面与交互体验（v5 清透纯白 + 50/50 淡紫×暖奶黄视觉体系、站点级顶栏、双视频实播、新 Slogan、4 卡 Bento 核心价值展台、`/blog` 技术博客、390px 窄屏与无视频降级态） | `frontend-experience-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · 实施模式（Round 1/2/3） | `pass` | Round 1/2 隔离实跑验证 `/media/*` 206、首次选章 `00:35`、影院层 `Esc` 归还焦点、双视频互斥、降级态零 4XX；Round 3 逐张目视核查 11 张刷新实拍图（`evidence/v5-slogan-{zh,en}.png`、`evidence/v5-home-{walkthrough,download}.png`、`evidence/bento-{0-head-card1,2-pa-spec,3-node,mobile-390}.png`、`evidence/v5-blog-{top,series,390}.png`），确认 v5 双色平衡、单行 Slogan、四卡 Bento 无隐藏页签直观展示、`/blog` 主题筛选与 390px 零溢出均表现良好。限制：未在真实 Safari/iOS 真机复测视频播放。 |
+| 最终 delta-spec 与实现及 canonical spec 校对 | `change-code-review` · 独立审查 subagent (`a0ecfd69-3d2a-4775-8fac-cb401e423b1c`) · `corrected-delta`（Round 2 + Round 3） | `aligned` | `docs/specs/im/auth-tenancy.md` 与 `specs/im/auth-tenancy.md` 逐字一致，已同步涵盖站点级顶栏、公开 `/blog` 路由及四卡 Bento 核心价值展台，完整保留 `#scenario-协作示例与真实工作明确区分` 锚点（`docs/specs/im/spec.md:15` 不断链），与最终实现及测试完全一致。 |
 
 ## Findings 与关闭
 
 - **`F1`（`high` · 已关闭 `closed`）**
-  - 位置与影响：`src/IM/frontend/src/i18n/en.json` 中 `crewdenHome.download.macNotarized` 误改为 `"Not notarized by Apple"`，与公证安装包文案相反。
-  - 修复与独立关闭依据：`10df13718` 恢复为 `"Notarized by Apple"`，并在 `src/IM/frontend/src/features/home/public-download-section.test.tsx` 新增英文 `developer-id-notarized` 回归用例；独立审查者于 `10df13718` 实跑通过（9/9）并确认关闭。
+  - 位置与影响：`src/IM/frontend/src/i18n/en.json` 中 `crewdenHome.download.macNotarized` 误改为 `"Not notarized by Apple"`。
+  - 修复与独立关闭依据：`10df13718` 恢复为 `"Notarized by Apple"` 并新增英文回归用例；Round 2 与 Round 3 均独立复核通过。
 - **`F2`（`high` · 已关闭 `closed`）**
-  - 位置与影响：`design.md` 与 `design-review.md` 中对 gitignored `evidence/*.png` 使用 Markdown 链接导致 `scripts/docs_check.py` 报 47 处断链；`scripts/prepare_homepage_media.py` 未通过 `ruff format --check`。
-  - 修复与独立关闭依据：`10df13718` 将上述路径统一改为行内代码并对脚本执行 `ruff format`；独立审查者于 `10df13718` 实跑 `python3 scripts/docs_check.py` 与 `ruff format --check` 全部通过并确认关闭。
+  - 位置与影响：`design.md` 与 `design-review.md` 中对 gitignored `evidence/*.png` 使用 Markdown 链接导致 `docs_check.py` 报断链；`scripts/prepare_homepage_media.py` 未通过 `ruff format --check`。
+  - 修复与独立关闭依据：`10df13718` 修复并格式化；Round 2 与 Round 3 独立实跑 `docs_check.py` 与 `ruff` 全绿。
 - **`F3`（`medium` · 已关闭 `closed`）**
-  - 位置与影响：`src/IM/frontend/src/features/home/showcase-videos.tsx` 章节 rail 使用 `<div role="list"><button role="listitem">`，覆盖原生 `button` ARIA 语义。
-  - 修复与独立关闭依据：`10df13718` 改为语义化 `<ol className="crew-chapter-rail"><li><button type="button">` 并在 `public-home-showcase.test.tsx` 中以 `getByRole('button', { name: /00:35/ })` 校验；独立审查者于 `10df13718` 实跑测试并目视核对 `evidence/live-zh-1440-walkthrough.png` 与 `evidence/live-zh-390-walkthrough.png` 确认关闭。
+  - 位置与影响：`showcase-videos.tsx` 章节 rail 使用 `<button role="listitem">` 覆盖原生按钮语义。
+  - 修复与独立关闭依据：`10df13718` 改为 `<ol><li><button type="button">` 并以 `getByRole('button')` 覆盖；Round 2 独立复核关闭。
 - **`F4`（`medium` · 已关闭 `closed`）**
-  - 位置与影响：Tab 3 `.crew-node-boundary-list` 受 Tailwind preflight 影响缺少有序编号；无视频降级态 Hero 次 CTA 仍显示播放图标「观看产品实录 / Watch walkthrough」且 Walkthrough 副标题仍提及「2 分钟完整研发实录」。
-  - 修复与独立关闭依据：`10df13718` 在 `feature-showcase.css` 补充 `list-style: decimal`；在 `public-home-page.tsx` 与 `public-download-section.tsx` 传入 `hasWalkthrough`，降级态改为无播放图标的「了解核心特性 / Explore capabilities」并滚动至 `#capabilities`；在 `showcase-videos.tsx`、`zh.json`、`en.json` 增加 `subtitleFallback` 及单测断言。独立审查者于 `10df13718` 核查刷新实测截图与测试确认关闭。
-- **当前存活 Findings**：`findings: []`（无阻塞及非阻塞遗留缺陷）。
+  - 位置与影响：Tab 3 `<ol>` 缺序号；无视频降级态 Hero 次 CTA 与 Walkthrough 副标题仍提示播放视频。
+  - 修复与独立关闭依据：`10df13718` 补齐降级态文案与样式；Round 3 将核心特性进一步重构为无隐藏页签的 4 卡 Bento 展示并通过独立验收。
+- **当前存活 Findings**：`findings: []`（无阻塞缺陷）。
 
 ## 流程收口
 
-- 重要目标和关键设计覆盖：双视频同源 `/media/*`（`Range 206`、白名单、`realpath` 防穿越、未部署静态封面降级）、前端 Vite 内联海报与 `/media` 开发代理、Web 规范转码脚本 `scripts/prepare_homepage_media.py`、Pure Gallery White + Warm Butter + Airy Lilac 视觉重构（去除大面积紫色与饱和深紫主按钮）、统一「打开网页版 / 观看影片」文案、三合一核心特性互动展台及多端转化收口区均已完整落地并验收。
-- 开放问题 / pending / inconclusive：无；Safari/iOS 真机播放将在后续公网部署 `IM_PUBLIC_MEDIA_DIR` 后随发布验证。
-- 最终 delta 校对：`aligned`（已并入 `docs/specs/im/auth-tenancy.md`）。
-- 版本变化后保留 / 补验的判断与依据：所有修复与 polish 均在冻结提交 `10df13718` 上完成定向单测、静态门禁与刷新截图实测复核，未改动核心 HTTP Range/播放互斥链路合理沿用 Round 1 实测证据。
-- 测试资源回收结果：隔离测试启动的临时 `im-server` 进程与临时 DB 目录已于脚本 `finally` 释放；用于隔离实跑转码验证的 `/tmp/feat891_media` 目录已清理，并核实本机无残留测试 `im-server` 进程；开发 worktree `.worktrees/feat-891-crewden-homepage-video-redesign` 按仓库规则保留至 PR 合入后由接手或合并 Agent 清理。
-- 交付范围与剩余事项：分支 `unit/feat-891-crewden-homepage-video-redesign` 已完成 spec 回合、审查落盘与 unit 归档（未提交任何大型 MP4 或 `src/IM/frontend/dist/`）；线上生产服务器 `/media/*` 视频转码拷贝与 `IM_PUBLIC_MEDIA_DIR` 配置不在本轮代码修改范围内，完整步骤见 `deployment-prompt.md`。
+- 重要目标和关键设计覆盖：同源 `/media/*`（`Range 206`、白名单、`realpath` 防穿越、静态封面降级）、Web 规范转码脚本 `scripts/prepare_homepage_media.py`、v5 纯白+瓷白+50/50 淡紫×暖奶黄视觉体系、站点级顶栏（产品 / 下载 / 博客）、`/blog` 技术博客骨架页、新 Slogan「从一问一答，到长期共事。」、四卡 Bento 核心价值展台及统一多端下载收口区均已落地并通过用户实机预览验收。
+- 开放问题 / pending / inconclusive：无；Safari/iOS 真机播放随后续线上部署 `IM_PUBLIC_MEDIA_DIR` 一起验证。
+- 最终 delta 校对：`aligned`（已同步合入 `docs/specs/im/auth-tenancy.md`）。
+- 版本变化后保留 / 补验的判断与依据：Round 3 改动已于 `e61b3e3a8` 完成全量增量独立审查与测试；合入前补入的两条 1 行非阻塞微调（`public-blog-page.tsx` 空分类判断与 `public-blog-page.css` 标题折行平衡）已重跑单测与构建确认无回归。
+- 测试资源回收结果：隔离实跑与本机预览使用的临时进程（`task-2320`）、`/tmp/feat891_media` 与 `/tmp/crewden-preview-feat891` 均已停止与清理，确认本机无残留测试 `im-server` 进程；PR 合入 `develop` 后立即按仓库规则移除开发 worktree `.worktrees/feat-891-crewden-homepage-video-redesign` 并核实目录与 Git 登记均已清除。
+- 交付范围与剩余事项：分支 `unit/feat-891-crewden-homepage-video-redesign` 交付至 `develop`（不提交大型 MP4 或 `src/IM/frontend/dist/`）；线上公网服务器转码拷贝与 `IM_PUBLIC_MEDIA_DIR` 环境变量配置步骤见 `deployment-prompt.md`。

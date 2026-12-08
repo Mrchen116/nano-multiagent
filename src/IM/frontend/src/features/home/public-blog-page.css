@@ -310,6 +310,7 @@
   line-height: 1.38;
   letter-spacing: -0.015em;
   color: var(--crew-ink);
+  text-wrap: balance;
 }
 
 .crew-blog-card p {

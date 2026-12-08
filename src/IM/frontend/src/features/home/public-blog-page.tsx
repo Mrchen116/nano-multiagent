@@ -68,27 +68,7 @@ export function PublicBlogPage({
               </div>
             </div>
 
-            {featuredPost ? (
-              <article className="crew-blog-lead" data-testid="blog-featured-post">
-                <div className="crew-blog-lead-plate" aria-hidden="true">
-                  <span className="crew-blog-plate-kicker">
-                    {t(`crewdenBlog.categories.${featuredPost.category}`)}
-                  </span>
-                </div>
-                <div className="crew-blog-lead-copy">
-                  <div className="crew-blog-meta">
-                    <span className="crew-blog-cat crew-blog-cat--lilac">
-                      {t(`crewdenBlog.categories.${featuredPost.category}`)}
-                    </span>
-                    <time dateTime={featuredPost.publishedAt}>{featuredPost.publishedAt}</time>
-                    <span>{t('crewdenBlog.readingTime', { minutes: featuredPost.readingMinutes })}</span>
-                  </div>
-                  <h2>{featuredPost.title[locale]}</h2>
-                  <p>{featuredPost.excerpt[locale]}</p>
-                  <div className="crew-blog-authors">{featuredPost.authors.join(' · ')}</div>
-                </div>
-              </article>
-            ) : (
+            {posts.length === 0 ? (
               <section className="crew-blog-lead crew-blog-lead--upcoming" data-testid="blog-issue-preview">
                 <div className="crew-blog-lead-plate" aria-hidden="true">
                   <div className="crew-blog-plate-grid" />
@@ -125,7 +105,27 @@ export function PublicBlogPage({
                   </div>
                 </div>
               </section>
-            )}
+            ) : featuredPost ? (
+              <article className="crew-blog-lead" data-testid="blog-featured-post">
+                <div className="crew-blog-lead-plate" aria-hidden="true">
+                  <span className="crew-blog-plate-kicker">
+                    {t(`crewdenBlog.categories.${featuredPost.category}`)}
+                  </span>
+                </div>
+                <div className="crew-blog-lead-copy">
+                  <div className="crew-blog-meta">
+                    <span className="crew-blog-cat crew-blog-cat--lilac">
+                      {t(`crewdenBlog.categories.${featuredPost.category}`)}
+                    </span>
+                    <time dateTime={featuredPost.publishedAt}>{featuredPost.publishedAt}</time>
+                    <span>{t('crewdenBlog.readingTime', { minutes: featuredPost.readingMinutes })}</span>
+                  </div>
+                  <h2>{featuredPost.title[locale]}</h2>
+                  <p>{featuredPost.excerpt[locale]}</p>
+                  <div className="crew-blog-authors">{featuredPost.authors.join(' · ')}</div>
+                </div>
+              </article>
+            ) : null}
           </div>
         </section>
 
