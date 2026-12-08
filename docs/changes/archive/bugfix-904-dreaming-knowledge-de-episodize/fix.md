@@ -25,7 +25,7 @@
    - `packages/dsh-integration/src/knowledge/dreaming-prompts.ts`（`consolidationPrompt`）与随包内置 Skill `packages/personal-assistant/assets/skills/nano-memory/SKILL.md` 目前仅对 `MEMORY.md` 的 `## 主动性与介入偏好` 声明了冷热分离红线（`STRICTLY NO one-off items`），**未对 `knowledge/*.md` 明确“通用规则/方法论页与一次性事件经过及工具回执解耦”**。
    - 同时，Prompt 多处强调 `Ground every claim and pointer in evidence`、`Keep evidence and scope with those lessons`、`Preserve actual tool calls and outcomes` 及硬锚点保活，导致模型在沉淀通用操作经验时，习惯性地把一次性具体事件名、日期钟点与工具回执编号内联写进 `knowledge/*.md` 正文。
 2. **原始设计意图追溯与必须保住的不变量**：
-   - 追溯 `feat-676`（[design.md](../archive/feat-676-role-memory-dreaming/design.md)、[layout-and-documents.md](../archive/feat-676-role-memory-dreaming/input/nano-memory-research-v2/design/layout-and-documents.md)）及存档参考原件（Meta Muse `operating-notes.original.md` / `self_improvement.original.md`、OpenAI Codex `consolidation_v2.md`、Instinct、memoryrepo）：设计本意就是 **“时间线是过去发生什么，实体/知识是现在怎样理解；现况/通用准则写主题页，变化经过与单次事件/回执留在历史层（`timeline/daily/` 或 `work-history/`），主题页通过相对链接引用”**。
+   - 追溯 `feat-676`（[design.md](../feat-676-role-memory-dreaming/design.md)、[layout-and-documents.md](../feat-676-role-memory-dreaming/input/nano-memory-research-v2/design/layout-and-documents.md)）及存档参考原件（Meta Muse `operating-notes.original.md` / `self_improvement.original.md`、OpenAI Codex `consolidation_v2.md`、Instinct、memoryrepo）：设计本意就是 **“时间线是过去发生什么，实体/知识是现在怎样理解；现况/通用准则写主题页，变化经过与单次事件/回执留在历史层（`timeline/daily/` 或 `work-history/`），主题页通过相对链接引用”**。
    - 追溯 `feat-860`（硬锚点保活与 16K 活跃主题页预算）与 `feat-885`（冷热分离）：本次修复**必须保住以下不变量**：
      1. 不削弱长期事实、稳定偏好、已确认决定、联系人邮箱与确立长期规则的显式来源消息引用（`hard anchors`），不影响 `memory-anchors.ts` 既有硬锚点校验与 DolphinBench 长期事实保真；
      2. 不把 `timeline/daily/` 或 `work-history/` 重新变成活跃主题页超 16K 的溢出倾倒区；
