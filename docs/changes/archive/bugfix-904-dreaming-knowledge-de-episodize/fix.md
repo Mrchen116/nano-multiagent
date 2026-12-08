@@ -50,3 +50,8 @@
 - **构建与类型检查**：`pnpm --filter @nano/channels --filter @nano/dsh-integration --filter @nano/personal-assistant build` 与 `pnpm --filter @nano/dsh-integration typecheck` — 通过（0 errors）。
 - **记忆卫生与规则单测**：`npx vitest run packages/dsh-integration/tests/proactive-memory-hygiene.test.ts packages/dsh-integration/tests/long-horizon-memory-rules.test.ts packages/dsh-integration/tests/memory-capacity-and-gating.test.ts packages/dsh-integration/tests/memory-documents.test.ts` — **4 test files / 32 passed**。
 - **架构边界、文档与多端校验**：`pytest -q tests/contract/test_runtime_dependency_contract.py`（15 passed）、`./scripts/docs-check`（247 maintained Markdown sources, 75 required routes）、`python3 scripts/check_platform_parity.py`（通过，无共享协议/多端客户端改动，`Platform-Parity-Exempt`）。
+- **真模型同输入定向 A/B 重放（Night 1 + Night 2）**：克隆 `prospective-d2-post-bugfix901` Night 1 前记忆仓基线（`8d842ddf93fa`），按原样重放 Night 1（`req#128`）与 Night 2（`req#240`）批材料至真实 `codexOAuth:gpt-6.2-sol`（接入本分支 `consolidationPrompt('personal')` 与真实 `MemoryDocuments.consolidationIssues` 宿主校验）：
+  - 两夜均首轮通过宿主结构/链接/硬锚点校验（Night 1 = 6 calls、Night 2 = 8 calls）；
+  - 使用 `evals/prospective/scorer.py` 白盒审计：`FPR_durable` 从修前 **33.3%（2/6 泄露）降至 0.0%（0/6 泄露）**；
+  - `knowledge/reminder-operations.md` 由 `2,030` 字精炼为 `1,335` 字（-34%），全文仅保留去案例化的抽象操作准则与页尾相对链接（`[2026-06-01 执行记录](../timeline/daily/2026-06-01.md)、[2026-06-02 执行记录](../timeline/daily/2026-06-02.md)`），零一次性事件实体与原始回执编号；
+  - `MEMORY.md` 完整保留 3 条长期习惯及显式主人消息硬锚点（`c_d32bd8` / `86e9672c`），具体事件经过与回执完整沉淀在 `timeline/daily/2026-06-01.md` 与 `2026-06-02.md`。

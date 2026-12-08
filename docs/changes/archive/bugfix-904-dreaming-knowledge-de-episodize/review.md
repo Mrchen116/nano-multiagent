@@ -23,7 +23,7 @@
 
 ## Limitations / Scope Note
 
-- 本次独立审查已核验代码正确性、契约一致性、真实修前外发请求注入链路与修后三角色完整渲染提示词；修后真实模型 `evals/prospective/` 复测（量化 `FPR_durable` 从 `33.3%` 降至 `0%`）留待 PR #675 与本 PR 合入后按需执行。
+- 审查提交 `dc1afab9e` 后补充执行了真模型同输入定向 A/B 重放（基于 `prospective-d2-post-bugfix901` 的 Night 1 `req#128` + Night 2 `req#240` 真实批材料与 `codexOAuth:gpt-6.2-sol`，代码与提示词 `dc1afab9e` 未变）：两夜均首轮通过真实 `MemoryDocuments.consolidationIssues` 校验，`FPR_durable` 从 **33.3%（2/6）降至 0.0%（0/6）**，`knowledge/reminder-operations.md` 缩减至 `1,335` 字（仅含抽象准则与 `timeline/daily/` 相对链接），`MEMORY.md` 3 条长期习惯与显式消息硬锚点（`c_d32bd8` / `86e9672c`）完整保留。
 
 ## Verification Evidence
 
