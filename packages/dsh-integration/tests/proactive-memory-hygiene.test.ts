@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local';
@@ -357,10 +358,11 @@ describe('Memory capacity guardrails, substantive token estimation, and anti-dis
     expect(substantiveSourceTokens([globalChatUnit])).toBeGreaterThan(20);
   });
 
-  it('encodes section quota, current-state topic cap, and anti-disclaimer rules in extraction and consolidation prompts', () => {
+  it('encodes section quota, current-state topic cap, and anti-disclaimer rules in extraction and consolidation prompts', async () => {
     const extract = extractionPromptForRole('personal');
     const consolidatePa = consolidationPrompt('personal');
     const consolidateGlobal = consolidationPrompt('global_expert');
+    const consolidateSingle = consolidationPrompt('single_thread_expert');
     expect(extract).toContain('never append generic runtime-policy');
     expect(consolidatePa).toContain('<= 2,000 UTF-16 code units');
     expect(consolidatePa).toContain('knowledge/proactivity-policy.md');
@@ -369,5 +371,23 @@ describe('Memory capacity guardrails, substantive token estimation, and anti-dis
     expect(consolidatePa).not.toContain('never truncate or drop confirmed conditions');
     expect(consolidateGlobal).toContain('<= 2,000 UTF-16 code units');
     expect(consolidateGlobal).toContain('knowledge/proactivity-policy.md');
+
+    // bugfix-904: knowledge/*.md must stay de-episodized across PA and expert roles while preserving durable hard anchors.
+    expect(consolidatePa).toContain('Keep knowledge/*.md de-episodized');
+    expect(consolidatePa).toContain('timeline/daily/YYYY-MM-DD.md (or workstreams/completed/)');
+    expect(consolidatePa).toContain('Still preserve durable user facts, contact emails, and explicit owner message references');
+    for (const expertPrompt of [consolidateGlobal, consolidateSingle]) {
+      expect(expertPrompt).toContain('Keep knowledge/*.md de-episodized');
+      expect(expertPrompt).toContain('work-history/<task>.md (or projects/completed/)');
+      expect(expertPrompt).toContain('Still preserve durable domain facts, contact emails, and explicit message references');
+    }
+
+    const skillPath = fileURLToPath(
+      new URL('../../personal-assistant/assets/skills/nano-memory/SKILL.md', import.meta.url),
+    );
+    const skillText = await readFile(skillPath, 'utf-8');
+    expect(skillText).toContain('去案例化');
+    expect(skillText).toContain('原始工具/定时回执编号');
+    expect(skillText).toContain('work-history/');
   });
 });
