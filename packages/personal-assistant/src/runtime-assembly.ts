@@ -1,0 +1,303 @@
+import type { ProtocolFrame } from '@nano/channels';
+import type { AgentConfiguration, RuntimePort, TaskWaitInspection } from '@nano/product-contracts';
+import type { EventInboxStore } from './event-inbox.js';
+import type { ManagedEventSources } from './event-sources.js';
+import { GlobalAgent } from './global-agent.js';
+import type { InboxStore } from './inbox.js';
+import { ProactiveCoordinator } from './proactive-coordinator.js';
+import type { AttachmentDownloader, AttachmentUploader, ScreenshotUploader } from './screenshot-delivery.js';
+import type { NodeStore } from './store.js';
+import { TaskContext } from './task-context.js';
+import { TaskExecution } from './task-execution.js';
+
+export interface PersonalAssistantRelayPort {
+  readonly ready?: boolean;
+  request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame>;
+}
+
+export interface PersonalAssistantProactiveOptions {
+  available(agentId: string): boolean;
+  onError?(error: unknown): void;
+  reviewQuietMs?: number;
+  nightlyQuietMs?: number;
+}
+
+export interface PersonalAssistantTaskGatewayHooks {
+  onGatewayFrame(frame: { type: string; payload: unknown }): void;
+  taskRuntimeHooks: {
+    validateWait(input: Record<string, unknown>): Promise<TaskWaitInspection>;
+  };
+}
+
+export interface PersonalAssistantRuntimeOptions<
+  TProactive extends false | PersonalAssistantProactiveOptions = false | PersonalAssistantProactiveOptions,
+> {
+  nodeId: string;
+  ownerId: string;
+  agents: AgentConfiguration[];
+  store: NodeStore;
+  inbox: InboxStore;
+  runtime: RuntimePort;
+  relay: PersonalAssistantRelayPort;
+  taskContextRelay?: { request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  image(url: string, agentId: string): Promise<string>;
+  onError(error: unknown): void;
+  drain?(sessionId: string): Promise<void>;
+  clockNow?(): number;
+  uploadScreenshot?: ScreenshotUploader;
+  stageExternalImage?: ScreenshotUploader;
+  uploadAttachment?: AttachmentUploader;
+  downloadAttachment?: AttachmentDownloader;
+  onWork?(): void;
+  authorityEpoch?(): number | undefined;
+  eventSources?: {
+    eventInbox: EventInboxStore;
+    managedEventSources?: ManagedEventSources;
+  };
+  proactive: TProactive;
+}
+
+export interface PersonalAssistantLogicalTickOptions {
+  /** Run ProactiveCoordinator tick when proactive is enabled (defaults to `true`). */
+  runProactive?: boolean;
+  /** Drain GlobalAgent background inbox queues around the tick (defaults to `false`). */
+  runBackground?: boolean;
+  /** Optional host step run after event-cue expiry and before proactive tick (e.g., Node Heartbeat). */
+  beforeProactive?: () => Promise<void> | void;
+}
+
+export interface PersonalAssistantRuntime<
+  TProactive extends ProactiveCoordinator | undefined = ProactiveCoordinator | undefined,
+> {
+  readonly globalAgent: GlobalAgent;
+  readonly taskContext: TaskContext;
+  readonly tasks: TaskExecution;
+  readonly proactive: TProactive;
+  /** Switch GlobalAgent, TaskExecution, and ProactiveCoordinator onto the same logical clock atomically. */
+  useClock(now: () => number): void;
+  /** Run one canonical PA logical-clock tick across event-cue expiry, optional background drains, and proactive windows. */
+  tickLogicalClock(
+    nowMs: number,
+    options?: PersonalAssistantLogicalTickOptions,
+  ): Promise<{ expiredEventCues: number }>;
+  /** Start background wall-clock watchers (TaskExecution expiry watcher and ProactiveCoordinator). */
+  startWatchers(onError?: (error: unknown) => void): void;
+  /** Stop background watchers without stopping GlobalAgent (preserves Node shutdown order around runtime.shutdown). */
+  stopWatchers(): Promise<void>;
+  /** Idempotently stop watchers and GlobalAgent cleanly. */
+  stop(): Promise<void>;
+  /** Handle a `task.execution.changed` gateway notification (`recover: true` recovers scopes; otherwise notifies change with `reset = false` by default). */
+  handleTaskExecutionChanged(agentId: string, options?: { recover?: boolean; reset?: boolean }): Promise<void>;
+  /** Validate a schedule-backed task wait through TaskExecution. */
+  validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string }): Promise<TaskWaitInspection>;
+  /** Build gateway frame and wait-validation hooks for offline EvaluationChat hosts. */
+  evaluationGatewayHooks(options?: {
+    defaultAgentId?: string;
+    recoverOnChange?: boolean;
+    resetOnChange?: boolean;
+    onError?: (error: unknown) => void;
+  }): PersonalAssistantTaskGatewayHooks;
+}
+
+/**
+ * Assemble and cross-wire the canonical Personal Assistant runtime components.
+ *
+ * Shared by production Node (`apps/node`) and offline evaluation harnesses (`evals/`)
+ * so task execution, task context, proactive scheduling, logical clock handoff, and
+ * gateway hooks stay aligned by construction.
+ *
+ * Args:
+ *   options: Host ports, optional production adapters, and explicit proactive configuration.
+ * Returns:
+ *   Assembled PA runtime handle exposing core services and unified lifecycle methods.
+ */
+export function assemblePersonalAssistantRuntime(
+  options: PersonalAssistantRuntimeOptions<PersonalAssistantProactiveOptions>,
+): PersonalAssistantRuntime<ProactiveCoordinator>;
+export function assemblePersonalAssistantRuntime(
+  options: PersonalAssistantRuntimeOptions<false>,
+): PersonalAssistantRuntime<undefined>;
+export function assemblePersonalAssistantRuntime(
+  options: PersonalAssistantRuntimeOptions,
+): PersonalAssistantRuntime;
+export function assemblePersonalAssistantRuntime(
+  options: PersonalAssistantRuntimeOptions,
+): PersonalAssistantRuntime {
+  let readClockNow: () => number = options.clockNow ?? (() => Date.now());
+  let proactive: ProactiveCoordinator | undefined;
+
+  // Bind late-resolved callbacks through closures so construction order cannot leave stale hooks.
+  let tasks!: TaskExecution;
+  let taskContext!: TaskContext;
+
+  const globalAgent = new GlobalAgent({
+    nodeId: options.nodeId,
+    ownerId: options.ownerId,
+    agents: options.agents,
+    store: options.store,
+    inbox: options.inbox,
+    runtime: options.runtime,
+    relay: options.relay,
+    image: options.image,
+    ...(options.uploadScreenshot ? { uploadScreenshot: options.uploadScreenshot } : {}),
+    ...(options.stageExternalImage ? { stageExternalImage: options.stageExternalImage } : {}),
+    ...(options.uploadAttachment ? { uploadAttachment: options.uploadAttachment } : {}),
+    ...(options.downloadAttachment ? { downloadAttachment: options.downloadAttachment } : {}),
+    onError: options.onError,
+    ...(options.onWork ? { onWork: options.onWork } : {}),
+    ...(options.authorityEpoch ? { authorityEpoch: options.authorityEpoch } : {}),
+    onProactiveActivity: agentId => proactive?.recordActivity(agentId),
+    clockNow: () => readClockNow(),
+    taskStop: (binding, input) => tasks.stop(binding, input),
+  });
+
+  taskContext = new TaskContext({
+    nodeId: options.nodeId,
+    ownerId: options.ownerId,
+    agents: options.agents,
+    store: options.store,
+    inbox: options.inbox,
+    runtime: options.runtime,
+    relay: options.taskContextRelay ?? options.relay,
+    refreshSources: agentId => globalAgent.prepareSystemContext(agentId),
+    settlePersonalInputs: (agentId, sessionId) => globalAgent.settleSyncedTaskContext(agentId, sessionId),
+  });
+  globalAgent.attachTaskContext(taskContext);
+
+  if (options.eventSources) {
+    globalAgent.attachEventSources(
+      options.eventSources.eventInbox,
+      options.eventSources.managedEventSources,
+    );
+  }
+
+  tasks = new TaskExecution({
+    nodeId: options.nodeId,
+    ownerId: options.ownerId,
+    agents: options.agents,
+    store: options.store,
+    runtime: options.runtime,
+    relay: options.relay,
+    context: binding => taskContext.prepare({
+      sessionId: binding.sessionId,
+      agentId: binding.agentId,
+      ownerId: binding.ownerId,
+    }),
+    drain: options.drain ?? (async () => {}),
+  });
+
+  if (options.proactive !== false) {
+    proactive = new ProactiveCoordinator({
+      ownerId: options.ownerId,
+      agents: options.agents,
+      store: options.store,
+      inbox: options.inbox,
+      runtime: options.runtime,
+      binding: agent => globalAgent.heartbeatBinding(agent),
+      available: options.proactive.available,
+      syncObservations: (agent, binding) => globalAgent.syncProactiveObservations(agent, binding),
+      onError: options.proactive.onError ?? options.onError,
+      ...(options.proactive.reviewQuietMs !== undefined ? { reviewQuietMs: options.proactive.reviewQuietMs } : {}),
+      ...(options.proactive.nightlyQuietMs !== undefined ? { nightlyQuietMs: options.proactive.nightlyQuietMs } : {}),
+    });
+  }
+
+  const stopWatchers = async (): Promise<void> => {
+    tasks.stopExpiryWatcher();
+    if (proactive) {
+      await proactive.stop();
+    }
+  };
+
+  const handleTaskExecutionChanged = async (
+    agentId: string,
+    changeOptions?: { recover?: boolean; reset?: boolean },
+  ): Promise<void> => {
+    if (changeOptions?.recover) {
+      await tasks.recover([agentId]);
+      return;
+    }
+    await tasks.changed(agentId, changeOptions?.reset ?? false);
+  };
+
+  const validateTaskWait = (input: {
+    agent_id: string;
+    conversation_id: string;
+    schedule_id: string;
+  }): Promise<TaskWaitInspection> => tasks.inspect(input);
+
+  return {
+    globalAgent,
+    taskContext,
+    tasks,
+    proactive,
+    useClock(now: () => number): void {
+      readClockNow = now;
+      tasks.useClock(now);
+      proactive?.useClock(now);
+    },
+    async tickLogicalClock(
+      nowMs: number,
+      tickOptions?: PersonalAssistantLogicalTickOptions,
+    ): Promise<{ expiredEventCues: number }> {
+      const runProactive = tickOptions?.runProactive ?? true;
+      const runBackground = tickOptions?.runBackground ?? false;
+      const expiredEventCues = await tasks.expireDueEventCues(nowMs);
+      if (runBackground) {
+        await globalAgent.tickBackground();
+      }
+      if (tickOptions?.beforeProactive) {
+        await tickOptions.beforeProactive();
+      }
+      if (runProactive && proactive) {
+        await proactive.tick(nowMs);
+        if (runBackground) {
+          await globalAgent.tickBackground();
+        }
+      }
+      return { expiredEventCues };
+    },
+    startWatchers(onError?: (error: unknown) => void): void {
+      tasks.startExpiryWatcher(onError ?? options.onError);
+      proactive?.start();
+    },
+    stopWatchers,
+    async stop(): Promise<void> {
+      await stopWatchers();
+      await globalAgent.stop();
+    },
+    handleTaskExecutionChanged,
+    validateTaskWait,
+    evaluationGatewayHooks(hookOptions?: {
+      defaultAgentId?: string;
+      recoverOnChange?: boolean;
+      resetOnChange?: boolean;
+      onError?: (error: unknown) => void;
+    }): PersonalAssistantTaskGatewayHooks {
+      const fallbackAgentId = hookOptions?.defaultAgentId ?? options.agents[0]?.agentId;
+      return {
+        onGatewayFrame(frame: { type: string; payload: unknown }): void {
+          if (frame.type !== 'task.execution.changed') return;
+          const payload = (frame.payload ?? {}) as { agent_id?: unknown };
+          const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id
+            ? payload.agent_id
+            : fallbackAgentId;
+          if (!targetAgentId) return;
+          void handleTaskExecutionChanged(targetAgentId, {
+            recover: hookOptions?.recoverOnChange ?? false,
+            reset: hookOptions?.resetOnChange ?? false,
+          }).catch(error => {
+            hookOptions?.onError?.(error);
+          });
+        },
+        taskRuntimeHooks: {
+          validateWait: input => validateTaskWait(input as {
+            agent_id: string;
+            conversation_id: string;
+            schedule_id: string;
+          }),
+        },
+      };
+    },
+  };
+}

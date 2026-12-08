@@ -32,7 +32,7 @@ import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, WorkerApprovals, GlobalAgent, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, ProactiveCoordinator, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
+import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
@@ -206,6 +206,7 @@ let lifecycleSync: Promise<void> = Promise.resolve();
 const supervisors = new Map<string, RuntimeSupervisor>();
 const runningSessionsByPartition = new Map<string, Set<string>>();
 let product: SingleThread;
+let paRuntime: PersonalAssistantRuntime<ProactiveCoordinator>;
 let tasks:TaskExecution;
 const productCalls=new Map<string,{sessionId:string;promise:Promise<unknown>}>();
 let globalProduct: GlobalAgent;
@@ -470,7 +471,7 @@ const relay = new WebRelayConnection({
     admissions++;
     try {
     if (command) {await dispatch(command,payload);return;}
-    if(frame.type==='task.execution.changed'){await tasks.recover([String(payload.agent_id)]);return;}
+    if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id), { recover: true });return;}
     if (frame.type === 'trajectory.prepare') {
       const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
       trajectory.prepare(scope,ticket); return;
@@ -732,7 +733,7 @@ const handlers:NodeHandlers = {
     const result = await runtime.request('task.execution.state',{agentId:input.agent_id}).catch(()=>({state:'unknown'}));
     return nodeCommands['task.execution.state'].result.parse(result);
   },
-  'task.wait.validate':input=>tasks.inspect(input).catch(error=>({error:String(error)})),
+  'task.wait.validate':input=>paRuntime.validateTaskWait(input).catch(error=>({error:String(error)})),
   'node.event_source.retry':input=>managedEventSources.retry(input.agent_id,input.source_id),
 };
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
@@ -899,9 +900,38 @@ wechatLogin = new WeChatLoginCoordinator({
 managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('feishu:') && (channel.enabled !== false || channel.settings.appId)).map(channel => ({
   agentId: channel.name.slice(7), enabled: channel.enabled !== false, appId: channel.settings.appId!, appSecret: channel.settings.appSecret!, botOpenId: channel.settings.botOpenId, ownerOpenId: channel.settings.ownerOpenId,
 })));
-tasks=new TaskExecution({nodeId:config.node.node_id,ownerId:config.node.user_id,agents,store,runtime: runtime.product,relay:external,context:binding=>taskContext.prepare({sessionId:binding.sessionId,agentId:binding.agentId,ownerId:binding.ownerId}),
-  drain:async sessionId=>{await Promise.allSettled([...productCalls.values()].filter(c=>c.sessionId===sessionId).map(c=>c.promise));},
+let workAvailable=false;
+const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
+  readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
+    session => store.bindingForSession(session)?.agentId),
 });
+paRuntime = assemblePersonalAssistantRuntime({
+  nodeId: config.node.node_id,
+  ownerId: config.node.user_id,
+  agents,
+  store,
+  inbox,
+  runtime: runtime.product,
+  relay: external,
+  taskContextRelay: relay,
+  image: downloadImage,
+  uploadScreenshot: input => uploadScreenshot(im, input),
+  stageExternalImage: input => external.stageOutboundImage(input),
+  uploadAttachment: input => uploadAttachment(im, input),
+  downloadAttachment: input => downloadAttachment({ baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
+  onError: reportError,
+  onWork: () => workSync.signal(),
+  authorityEpoch: () => relay.registration?.node_epoch,
+  drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
+  eventSources: { eventInbox, managedEventSources },
+  proactive: {
+    available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
+  },
+});
+tasks = paRuntime.tasks;
+globalProduct = paRuntime.globalAgent;
+const taskContext = paRuntime.taskContext;
+proactiveCoordinator = paRuntime.proactive;
 const workerApprovals = new WorkerApprovals({nodeId: config.node.node_id, agents, store, runtime: runtime.product, relay, onError: reportError});
 product = new SingleThread({
   nodeId: config.node.node_id, ownerId: config.node.user_id, agents, store, runtime: runtime.product, relay: external, onError: reportError,
@@ -926,12 +956,6 @@ runtime.handle('session.recovery.mark', value => {
   store.markSessionWritable(sessionId, generation);
   return {marked: true};
 });
-let workAvailable=false;
-const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
-  readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
-    session => store.bindingForSession(session)?.agentId),
-});
-globalProduct = new GlobalAgent({ nodeId: config.node.node_id, ownerId: config.node.user_id, agents, store, inbox, runtime: runtime.product, relay: external, image: downloadImage, uploadScreenshot: input => uploadScreenshot(im, input), stageExternalImage: input => external.stageOutboundImage(input), uploadAttachment: input => uploadAttachment(im, input), downloadAttachment: input => downloadAttachment({ baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input), onError: reportError, onWork:()=>workSync.signal(), onProactiveActivity: agentId => proactiveCoordinator?.recordActivity(agentId), clockNow: () => logicalClock ? logicalClock.now() : Date.now(), authorityEpoch:()=>relay.registration?.node_epoch,taskStop:(binding,input)=>tasks.stop(binding,input) });
 async function syncRuntimeTimeZone(): Promise<void> {
   const timezone = proactiveCoordinator.effectiveTimeZone();
   await settlePartitions(
@@ -955,9 +979,6 @@ const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agent
  notify:async intent=>{
   await runtime.request('schedule.deleted.notify',{agentId:intent.agentId,sessionId:intent.sessionId,inputId:intent.changeInputId,content:[{type:'text',text:'The user deleted the Schedule identified below. It will no longer wake you as planned. Account for this change when checking your existing arrangements. This is a Schedule change, not a new task or permission, and it does not resume paused work.\n'+JSON.stringify({schedule_id:intent.scheduleId,title:intent.title,agent_id:intent.agentId,session_id:intent.sessionId,deleted_at:intent.deletedAt,actor:intent.actor})}]});
  }});
-const taskContext=new TaskContext({nodeId:config.node.node_id,ownerId:config.node.user_id,agents,store,inbox,runtime: runtime.product,relay,refreshSources:agentId=>globalProduct.prepareSystemContext(agentId),settlePersonalInputs:(agentId,sessionId)=>globalProduct.settleSyncedTaskContext(agentId,sessionId)});
-globalProduct.attachTaskContext(taskContext);
-globalProduct.attachEventSources(eventInbox, managedEventSources);
 runtime.handle('product.task_context.prepare',value=>taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]));
 runtime.handle('product.task_context.commit',value=>taskContext.commit(value as Parameters<TaskContext['commit']>[0]));
 runtime.handle('product.task_execution.snapshot', value=>tasks.snapshot(value as Parameters<TaskExecution['snapshot']>[0]));
@@ -1056,17 +1077,6 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
-proactiveCoordinator = new ProactiveCoordinator({
-  ownerId: config.node.user_id,
-  agents,
-  store,
-  inbox,
-  runtime: runtime.product,
-  binding: agent => globalProduct.heartbeatBinding(agent),
-  available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
-  syncObservations: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
-  onError: reportError,
-});
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
     await settlePartitions(
@@ -1076,17 +1086,17 @@ logicalClock = LogicalClockController.fromEnvironment({
     );
   },
   tickNode: async nowMs => {
-    await tasks.expireDueEventCues(nowMs);
-    await heartbeat.tick(undefined, false, nowMs);
-    await proactiveCoordinator.tick(nowMs);
+    await paRuntime.tickLogicalClock(nowMs, {
+      runProactive: true,
+      beforeProactive: () => heartbeat.tick(undefined, false, nowMs),
+    });
   },
   isNodeBusy: () => admissions > 0 || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || knowledge.busy || workflows.busy,
 });
 if (logicalClock) {
   const readLogicalNow = () => logicalClock!.now();
-  tasks.useClock(readLogicalNow);
+  paRuntime.useClock(readLogicalNow);
   heartbeat.useClock(readLogicalNow);
-  proactiveCoordinator.useClock(readLogicalNow);
 }
 runtime.onNotification((method, value) => {
   if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
@@ -1247,9 +1257,8 @@ void workerModelCatalog.snapshot().then(items => {
   if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
 }).catch(reportError);
 void relay.start().catch(reportError);
-tasks.startExpiryWatcher(reportError);
+paRuntime.startWatchers(reportError);
 heartbeat.start();
-proactiveCoordinator.start();
 const taskWatch=setInterval(()=>{
   if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
 },60_000);taskWatch.unref();
@@ -1268,7 +1277,7 @@ async function stop() {
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
-    ()=>tasks.stopExpiryWatcher(), ()=>proactiveCoordinator.stop(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {

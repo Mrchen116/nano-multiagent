@@ -109,7 +109,7 @@ pnpm memory-eval score --output /absolute/path/existing-run --allow-model-calls
 ## 边界与维护位置
 
 - `dataset.ts`、`runner.ts`、`judge.ts` 不读取 Nano 记忆目录，不依赖 DSH、Dreaming 游标、批次数或存储介质。稳定协议类型在 `packages/product-contracts/src/memory-evaluation.ts`。
-- `nano.ts` 只在显式运行时加载 `@nano/dsh-integration/evaluation` 与 `nano-product.ts`；后者组合现有 `GlobalAgent`、`InboxStore`、`NodeStore` 及 `@nano/im-server/evaluation` 离线聊天入口。PA 不 import DSH，DSH 接入包通过注入的 product 接口调用 PA，不反向 import PA。当前 Nano adapter 负责历史的 `inbox` / `send_message` 原生映射、先空基线后导入、真实记忆准备和完成判定。
+- `nano.ts` 只在显式运行时加载 `@nano/dsh-integration/evaluation` 与 `nano-product.ts`；后者经 `../owner-chat-product.ts` 调用与生产 `apps/node` 共享的 `assemblePersonalAssistantRuntime`（显式 `proactive: false`）装配 `GlobalAgent` / `TaskContext` / `TaskExecution`，并结合 `InboxStore`、`NodeStore` 及 `@nano/im-server/evaluation`（同步 `setLogicalNow` 与 `attachTaskRuntimeHooks`）运行离线聊天入口。PA 不 import DSH，DSH 接入包通过注入的 product 接口调用 PA，不反向 import PA。当前 Nano adapter 负责历史的 `inbox` / `send_message` 原生映射、先空基线后导入、真实记忆准备和完成判定。
 - 当前文档候选封存整个记忆目录及必要的文档版本/来源状态，连同聊天数据库快照保留同一 PA、主人、节点、常驻私聊和 Global session 标识。冷答题使用新的 runtime/workspace，将该 session 恢复为空活动上下文，先同步来源资格再接收原问题；不新建另一段“评测问题”聊天，也不使用 evaluation-answer 等会话名。旧原始 session 内容、Inbox、维护输入和恢复笔记不复制。
 - 当前 adapter `nano-document-memory-v6` 对接 feat-676 的连续原文 Dreaming：准备阶段保留原生 `source_history` 补查与维护自身的 `notes/history/new_context` 恢复能力；这些维护记录不复制到答题环境。按产品自动准入执行；`ready` 仅表示本协议准备和冻结完成，不能解读成 backlog 必然为空。每次已触发的连续分批必须正常结束。
 - LongMemEval 提供双方对话，没有子任务执行轨迹；本候选按 Global 历史导入，不伪造第一层任务。因此这里评测新版记忆对这些对话的处理效果，子任务提炼仍由产品自己的测试验证。评测不连接生产 IM；准备阶段原生 `source_history` 与 `conversations` 均可回查本题已导入且符合批次范围的原文。答题阶段通过普通 `conversations` 回查封存聊天；原 DSH 轨迹仍不开放。聊天时间规范化为 UTC ISO，数据集原始日期与 session 精度保留在原生映射和审计材料中。
