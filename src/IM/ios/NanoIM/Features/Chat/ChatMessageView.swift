@@ -171,6 +171,7 @@ struct ChatMessageView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if message.process_summary != nil {
                             Button(L("读取过程详情", "Load process details"), action: refreshed)
+                                .buttonStyle(.crewdenChipAccent)
                         }
                         ForEach(processItems) { item in
                             switch item.content {
@@ -267,7 +268,7 @@ struct ChatMessageView: View {
                 if let input = tool.input { NavigationLink(L("输入", "Input")) { JSONDetailPage(value: input) } }
                 if let detail = tool.detail { NavigationLink(L("结果详情", "Result details")) { JSONDetailPage(value: detail) } }
             }
-        } label: { HStack { Text((tool.emoji ?? "🔧") + " " + tool.name); Spacer(); Text(tool.status).font(.caption); if let ms = tool.duration_ms { Text(String(format: "%.1fs", ms / 1000)).font(.caption) } } }
+        } label: { HStack { Text((tool.emoji ?? "🔧") + " " + tool.name); Spacer(); Text(agentWorkStatus(tool.status)).font(.caption).foregroundStyle(NanoTheme.muted); if let ms = tool.duration_ms { Text(String(format: "%.1fs", ms / 1000)).font(.caption).foregroundStyle(NanoTheme.muted) } } }
     }
 }
 
@@ -869,6 +870,9 @@ struct ChatEventSourceProposalCard: View {
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
     let attachments: [ChatAttachment]
+    @Environment(\.localMediaImageStore) private var localMediaStore
+    @State private var galleryIndex: Int?
+    @State private var previewThumbs: [Int: UIImage] = [:]
 
     private let columns = [
         GridItem(.flexible(), spacing: 4),
@@ -893,13 +897,32 @@ private struct ChatConfirmedPhotoGrid: View {
                         source: attachment.url,
                         label: attachment.file_name ?? "",
                         contentType: attachment.content_type,
-                        fillsCell: true
+                        fillsCell: true,
+                        onTapOverride: { thumb in
+                            if let thumb { previewThumbs[index] = thumb }
+                            galleryIndex = index
+                        }
                     )
                     .frame(height: 132)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
             .frame(minWidth: 220, maxWidth: 280)
+            .fullScreenCover(isPresented: Binding(get: { galleryIndex != nil }, set: { if !$0 { galleryIndex = nil } })) {
+                if let startIndex = galleryIndex {
+                    let galleryItems: [ImageGalleryItem] = attachments.enumerated().map { idx, att in
+                        let local = localMediaStore?.image(for: att.url)
+                        let placeholder = local ?? previewThumbs[idx]
+                        let fetch: (() async throws -> UIImage)? = local != nil ? nil : {
+                            let bytes = try await client.protectedResource(att.url).0
+                            guard let original = UIImage(data: bytes) else { throw URLError(.cannotDecodeContentData) }
+                            return original
+                        }
+                        return ImageGalleryItem(id: "\(idx)-\(att.url)", image: placeholder, fetchOriginal: fetch)
+                    }
+                    ImageGalleryPreview(items: galleryItems, initialIndex: startIndex)
+                }
+            }
         }
     }
 }

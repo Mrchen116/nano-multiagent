@@ -1295,7 +1295,16 @@ export function MessagePane({
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
-          {messages.length > 0 && !hasFocusedMessage && <DesktopHistoryRows id={conversation.id} onlineIds={anchoredMessageIds}/>}
+          {messages.length > 0 && !hasFocusedMessage && (
+            <DesktopHistoryRows
+              id={conversation.id}
+              onlineIds={anchoredMessageIds}
+              participants={conversation.participants}
+              selfUserId={selfUserId}
+              isGroup={isGroup}
+              showSender={isGroup || Boolean(conversation.is_observer)}
+            />
+          )}
           {savedTopicLinks}
           {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}

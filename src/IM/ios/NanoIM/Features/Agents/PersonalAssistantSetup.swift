@@ -129,6 +129,7 @@ struct PersonalAssistantSetup: View {
                         assistantIdentity
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
+                                .opacity(canSubmit ? 1 : 0.45)
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("assistant.setup.submit")
                             .disabled(!canSubmit)
@@ -160,6 +161,7 @@ struct PersonalAssistantSetup: View {
         }.background(NanoTheme.surface)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(L("设置个人助手", "Set up your assistant")).navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear { restoreDraft() }
         .onChange(of: draft) { saveDraft() }
         .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
@@ -195,10 +197,13 @@ struct PersonalAssistantSetup: View {
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("协作范围", "Collaboration scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                    Picker(L("协作范围", "Collaboration scope"), selection: $draft.collaborationScope) {
-                        Text(L("团队公开", "Team public")).tag("team")
-                        Text(L("私有（仅自己与名下助手）", "Private")).tag("owner_only")
-                    }.pickerStyle(.segmented)
+                    CrewdenSegmentControl(
+                        options: [
+                            CrewdenSegmentOption(value: "team", title: L("团队公开", "Team public")),
+                            CrewdenSegmentOption(value: "owner_only", title: L("私有", "Private")),
+                        ],
+                        selection: $draft.collaborationScope
+                    )
                     Text(draft.collaborationScope == "owner_only"
                          ? L("对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。", "Hidden from teammates; still silently observes allowed chats.")
                          : L("团队同事可见并可发起协作；随时可在设置中改为私有。", "Visible to teammates; change to Private anytime in settings."))
@@ -212,10 +217,10 @@ struct PersonalAssistantSetup: View {
 
     private func primaryLabel(_ title: String, symbol: String) -> some View {
         HStack(spacing: 8) {
-            if busy { ProgressView().tint(.white) } else { Image(systemName: symbol) }
+            if busy { ProgressView().tint(NanoTheme.accentForeground) } else { Image(systemName: symbol) }
             Text(title)
         }.font(.headline).padding(.vertical, 14).frame(maxWidth: .infinity)
-            .background(NanoTheme.accent, in: RoundedRectangle(cornerRadius: 14)).foregroundStyle(.white)
+            .background(NanoTheme.accent, in: RoundedRectangle(cornerRadius: 14)).foregroundStyle(NanoTheme.accentForeground)
     }
 
     private func firstComputer(_ onboarding: AssistantOnboarding) -> some View {
@@ -281,7 +286,16 @@ struct PersonalAssistantSetup: View {
     }
 
     @ViewBuilder private var modelOptions: some View {
-        if let setup, setup.ready { Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline) }
+        if setup == nil && modelError == nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(L("正在检查模型服务…", "Checking model services…"))
+                    .font(.subheadline)
+                    .foregroundStyle(NanoTheme.muted)
+            }
+        } else if let setup, setup.ready {
+            Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
+        }
         NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID) }
     }
 

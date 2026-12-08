@@ -94,13 +94,16 @@ struct ChatListView: View {
             ForEach(filtered.filter { !showPersonalRow || $0.id != personalID }) { chat in
                 conversationRow(chat)
             }
-            if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ChatMessageSearch(store: store, query: search, category: category, open: open)
+            let trimmedQuery = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedQuery.isEmpty {
+                ChatMessageSearch(store: store, query: trimmedQuery, category: category, open: open)
             } else if filtered.isEmpty, [.empty, .loaded].contains(store.listPhase), personalID == nil || !showPersonalRow {
                 VStack(spacing: 10) {
                     Text(category == "all" ? L("还没有聊天", "No conversations yet") : L("这里还没有会话", "No conversations here yet"))
                         .font(.headline)
-                    Button(L("发起聊天", "Start a chat")) { newChat = true }.buttonStyle(.crewdenPrimary)
+                    if category != "network" {
+                        Button(L("发起聊天", "Start a chat")) { newChat = true }.buttonStyle(.crewdenPrimary)
+                    }
                 }.frame(maxWidth: .infinity).padding(.vertical, 20).listRowSeparator(.hidden)
             }
         }
@@ -138,7 +141,7 @@ struct ChatListView: View {
             .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
-    private var showPersonalRow: Bool { !searching && search.isEmpty && (category == "all" || category == "agent") }
+    private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
     private func readPersonal() async {
         do {
             let state: NativePersonalAgentState = try await store.client.get("/im/v1/personal-agent")
@@ -364,37 +367,91 @@ struct DistillView: View {
     private var candidates: [Conversation] { store.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
     var body: some View {
         NavigationStack {
-            Form {
+            CrewdenFormPage {
                 if candidates.isEmpty {
-                    ContentUnavailableView(L("还没有可整理的对话", "No conversations to distill yet"), systemImage: "text.bubble",
-                        description: Text(L("和助手完成一轮对话后，就可以在这里把它整理成笔记草稿。", "Finish a conversation with an assistant to turn it into a draft note here.")))
+                    CrewdenSection(contentPadding: EdgeInsets(top: 22, leading: 16, bottom: 22, trailing: 16)) {
+                        ContentUnavailableView(L("还没有可整理的对话", "No conversations to distill yet"), systemImage: "text.bubble",
+                            description: Text(L("和助手完成一轮对话后，就可以在这里把它整理成笔记草稿。", "Finish a conversation with an assistant to turn it into a draft note here.")))
+                    }
                 } else {
-                    Section {
-                        ForEach(candidates) { item in
-                            Toggle(item.title, isOn: Binding(get: { selected.contains(item.id) }, set: {
-                                if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
-                                if !executionCandidates.contains(execution) { execution = executionCandidates.count == 1 ? executionCandidates[0] : "" }
-                            }))
-                            .disabled(selectedNode != nil && selectedNode != item.source_node_id)
+                    CrewdenSection(
+                        L("从哪些对话整理？", "Choose conversations"),
+                        footer: L("一次可以整理同一台电脑上的多段对话。", "Choose conversations from one computer at a time.")
+                    ) {
+                        ForEach(Array(candidates.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { CrewdenDivider() }
+                            CrewdenToggleRow(
+                                title: item.title,
+                                subtitle: item.source_node_id.map { L("设备：", "Computer: ") + $0 },
+                                isOn: Binding(get: { selected.contains(item.id) }, set: {
+                                    if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
+                                    if !executionCandidates.contains(execution) { execution = executionCandidates.count == 1 ? executionCandidates[0] : "" }
+                                })
+                            )
+                            .disabled(busy || (selectedNode != nil && selectedNode != item.source_node_id))
                         }
-                    } header: { Text(L("从哪些对话整理？", "Choose conversations")) } footer: { Text(L("一次可以整理同一台电脑上的多段对话。", "Choose conversations from one computer at a time.")) }
+                    }
+
                     if !selected.isEmpty {
-                        Section {
-                            Picker(L("交给谁整理", "Choose an assistant"), selection: $execution) {
-                                Text(L("请选择", "Select")).tag("")
-                                ForEach(executionCandidates, id: \.self) { id in
-                                    Text(candidates.first { $0.source_agent_id == id }?.peerAgent?.display_name ?? candidates.first { $0.source_agent_id == id }?.title ?? id).tag(id)
+                        CrewdenSection(L("整理目标", "Destination")) {
+                            let executionLabel: String = {
+                                guard !execution.isEmpty else { return L("请选择", "Select") }
+                                return candidates.first { $0.source_agent_id == execution }?.peerAgent?.display_name
+                                    ?? candidates.first { $0.source_agent_id == execution }?.title
+                                    ?? execution
+                            }()
+                            Menu {
+                                Picker(L("交给谁整理", "Choose an assistant"), selection: $execution) {
+                                    Text(L("请选择", "Select")).tag("")
+                                    ForEach(executionCandidates, id: \.self) { id in
+                                        Text(candidates.first { $0.source_agent_id == id }?.peerAgent?.display_name ?? candidates.first { $0.source_agent_id == id }?.title ?? id).tag(id)
+                                    }
                                 }
-                            }.pickerStyle(.navigationLink)
-                            Picker(L("保存范围", "Scope"), selection: $scope) { Text(L("此助手", "This assistant")).tag("agent"); Text(L("全局", "Global")).tag("global") }.pickerStyle(.navigationLink)
+                            } label: {
+                                CrewdenRow(L("交给谁整理", "Choose an assistant"), subtitle: executionLabel, symbol: "sparkles", tone: .brand) {
+                                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(busy)
+
+                            CrewdenDivider()
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("保存范围", "Scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                CrewdenSegmentControl(
+                                    options: [
+                                        CrewdenSegmentOption(value: "agent", title: L("此助手", "This assistant")),
+                                        CrewdenSegmentOption(value: "global", title: L("全局", "Global")),
+                                    ],
+                                    selection: $scope,
+                                    disabled: busy
+                                )
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                         }
-                        if let error { ErrorNotice(message: error) }
-                        Button(L("生成待发草稿", "Generate draft")) { Task { await create() } }.disabled(busy || execution.isEmpty)
+
+                        CrewdenFeedbackBanner(error: error)
+
+                        Button {
+                            Task { await create() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if busy { ProgressView().controlSize(.mini).tint(NanoTheme.accentForeground) }
+                                Text(busy ? L("正在生成草稿…", "Generating draft…") : L("生成待发草稿", "Generate draft"))
+                            }
+                        }
+                        .buttonStyle(.crewdenPrimaryFull)
+                        .disabled(busy || execution.isEmpty)
                     }
                 }
-            }.navigationTitle(L("整理知识", "Distill knowledge"))
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() } } }
+            }
+            .navigationTitle(L("整理知识", "Distill knowledge"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() }.disabled(busy) } }
         }
+        .interactiveDismissDisabled(busy)
     }
     private var selectedNode: String? { candidates.first { selected.contains($0.id) }?.source_node_id }
     private var executionCandidates: [String] {

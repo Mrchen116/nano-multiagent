@@ -5,6 +5,7 @@ import { macDistributions } from './node-update.js';
 const windowsInstall = z.object({ download_url: z.string(), connect_url: z.string() });
 const desktopInstall = windowsInstall.extend({ version: z.string(), macos_distribution: z.enum(macDistributions).optional() });
 const iosInstall = z.object({ download_url: z.string() });
+const publicMediaItem = z.object({ video_url: z.string(), poster_url: z.string().optional() });
 
 export const publicInstall = {
   id: 'nano-public-install',
@@ -14,12 +15,21 @@ export const publicInstall = {
     desktop_win32_x64: desktopInstall.nullish(), ios: iosInstall.nullish(),
   }),
 } as const;
+export const publicMedia = {
+  id: 'nano-public-media',
+  schema: z.object({
+    hero: publicMediaItem.nullish(),
+    walkthrough: publicMediaItem.nullish(),
+  }),
+} as const;
 export const agentPage = {
   id: 'nano-page-bootstrap',
   schema: z.object({ session: identityHttp.login.session.browser, data: z.record(z.string(), z.unknown()) }),
 } as const;
 
 export type PublicInstallMaterials = z.output<typeof publicInstall.schema>;
+export type PublicMediaItem = z.output<typeof publicMediaItem>;
+export type PublicMediaMaterials = z.output<typeof publicMedia.schema>;
 export type DesktopInstall = z.output<typeof desktopInstall>;
 export type WindowsInstall = z.output<typeof windowsInstall>;
 export type IosInstall = z.output<typeof iosInstall>;

@@ -77,6 +77,8 @@ export class EvaluationChat {
   private readonly connection: Connection;
   private readonly outbound: EvaluationOutboundRecord[] = [];
   private logicalNowMs: number;
+  private gatewayFrameHandler?: EvaluationChatOptions['onGatewayFrame'];
+  private taskRuntimeHooks?: EvaluationChatOptions['taskRuntimeHooks'];
   private closed = false;
 
   /** Create a case database, or a writable copy of its sealed chat state.
@@ -85,6 +87,8 @@ export class EvaluationChat {
    */
   constructor(private readonly options: EvaluationChatOptions) {
     this.logicalNowMs = options.startTime;
+    this.gatewayFrameHandler = options.onGatewayFrame;
+    this.taskRuntimeHooks = options.taskRuntimeHooks ? { ...options.taskRuntimeHooks } : undefined;
     if (options.snapshot) copyFileSync(options.snapshot, options.path);
     const db = openDatabase(options.path);
     try {
@@ -142,8 +146,8 @@ export class EvaluationChat {
               if (this.closed || !this.ctx.db.isOpen) return;
               try {
                 const reply = command === 'task.execution.state'
-                  ? await (this.options.taskRuntimeHooks?.state?.(String(payload.agent_id ?? agentId)) ?? { state: 'idle' as const })
-                  : await (this.options.taskRuntimeHooks?.validateWait?.(payload) ?? {
+                  ? await (this.taskRuntimeHooks?.state?.(String(payload.agent_id ?? agentId)) ?? { state: 'idle' as const })
+                  : await (this.taskRuntimeHooks?.validateWait?.(payload) ?? {
                     valid: true,
                     checked_at: new Date(this.logicalNowMs).toISOString(),
                   });
@@ -156,7 +160,7 @@ export class EvaluationChat {
             });
             return;
           }
-          this.options.onGatewayFrame?.({ type: frame.type, payload: frame.payload });
+          this.gatewayFrameHandler?.({ type: frame.type, payload: frame.payload });
         },
       } as unknown as WebSocket;
       this.connection = {
@@ -205,6 +209,25 @@ export class EvaluationChat {
   /** Return the current isolated offline logical clock in epoch milliseconds. */
   getLogicalNow(): number {
     return this.logicalNowMs;
+  }
+
+  /** Attach or merge gateway-frame and task-runtime hooks after PA runtime assembly.
+   * Args:
+   *   hooks: Partial hook overrides; taskRuntimeHooks merges field-by-field so constructor-supplied hooks stay intact.
+   */
+  attachTaskRuntimeHooks(hooks: {
+    onGatewayFrame?: EvaluationChatOptions['onGatewayFrame'];
+    taskRuntimeHooks?: EvaluationChatOptions['taskRuntimeHooks'];
+  }): void {
+    if (hooks.onGatewayFrame !== undefined) {
+      this.gatewayFrameHandler = hooks.onGatewayFrame;
+    }
+    if (hooks.taskRuntimeHooks !== undefined) {
+      this.taskRuntimeHooks = {
+        ...this.taskRuntimeHooks,
+        ...hooks.taskRuntimeHooks,
+      };
+    }
   }
 
   /** Persist an owner direct message and matching relay_tasks row so GlobalAgent receipts settle cleanly.

@@ -10,6 +10,14 @@ struct AgentWorkerPolicySection: View {
     var serverRevokedRuntimes: [String] = []
     var disabled = false
     var embeddedInCard = false
+    var dirty = false
+    var canSave = false
+    var busy = false
+    var error: String? = nil
+    var saved = false
+    var scopeWidenMessage = ""
+    var onDiscard: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
     private var nodeEnabledRuntimes: [String] {
@@ -54,6 +62,14 @@ struct AgentWorkerPolicySection: View {
                 personal: personal,
                 serverRevokedRuntimes: serverRevokedRuntimes,
                 disabled: disabled,
+                dirty: dirty,
+                canSave: canSave,
+                busy: busy,
+                error: error,
+                saved: saved,
+                scopeWidenMessage: scopeWidenMessage,
+                onDiscard: onDiscard,
+                onSave: onSave,
                 onWorkersRefreshed: onWorkersRefreshed
             )
         } label: {
@@ -91,11 +107,21 @@ struct AgentWorkerPolicyDetailView: View {
     var personal = false
     var serverRevokedRuntimes: [String] = []
     var disabled = false
+    var dirty = false
+    var canSave = false
+    var busy = false
+    var error: String? = nil
+    var saved = false
+    var scopeWidenMessage = ""
+    var onDiscard: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
+    @Environment(\.dismiss) private var dismiss
     @State private var localCatalog: [WorkerRuntimeCatalogItem]? = nil
     @State private var refreshing = false
     @State private var refreshError: String? = nil
+    @State private var confirmScopeWiden = false
 
     private var catalog: [WorkerRuntimeCatalogItem] {
         localCatalog ?? capabilities?.worker_runtimes ?? []
@@ -142,25 +168,12 @@ struct AgentWorkerPolicyDetailView: View {
                     .foregroundStyle(NanoTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        if draft.worker_policy != nil {
-                            Button(L("恢复跟随节点默认", "Reset to node defaults")) {
-                                draft.worker_policy = nil
-                            }
-                            .buttonStyle(.crewdenOutline)
-                            .disabled(disabled)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            workerHeaderButtons
                         }
-                        if let client, let nodeID, !nodeID.isEmpty {
-                            Button {
-                                Task { await refreshWorkers(client: client, nodeID: nodeID) }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if refreshing { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
-                                    Text(refreshing ? L("刷新中…", "Refreshing…") : L("刷新引擎与模型", "Refresh engines & models"))
-                                }
-                            }
-                            .buttonStyle(.crewdenSecondary)
-                            .disabled(disabled || refreshing)
+                        VStack(alignment: .leading, spacing: 8) {
+                            workerHeaderButtons
                         }
                     }
                 }
@@ -207,11 +220,15 @@ struct AgentWorkerPolicyDetailView: View {
 
                         if isChecked && !isRevoked {
                             HStack(spacing: 8) {
-                                Button(isDefault ? L("当前默认引擎", "Default engine") : L("设为默认", "Set as default")) {
-                                    setDefaultRuntime(rt)
+                                if isDefault {
+                                    CrewdenStatusPill(text: L("当前默认引擎", "Default engine"), tone: .brand)
+                                } else {
+                                    Button(L("设为默认", "Set as default")) {
+                                        setDefaultRuntime(rt)
+                                    }
+                                    .buttonStyle(CrewdenButtonStyle(.compactChip))
+                                    .disabled(disabled || effectiveAllowed.count <= 1)
                                 }
-                                .buttonStyle(CrewdenButtonStyle(isDefault ? .compactChipAccent : .compactChip))
-                                .disabled(disabled || isDefault || effectiveAllowed.count <= 1)
 
                                 Spacer()
 
@@ -226,6 +243,14 @@ struct AgentWorkerPolicyDetailView: View {
                                         disabled: disabled,
                                         refreshing: refreshing,
                                         refreshError: refreshError,
+                                        dirty: dirty,
+                                        canSave: canSave,
+                                        busy: busy,
+                                        error: error,
+                                        saved: saved,
+                                        scopeWidenMessage: scopeWidenMessage,
+                                        onDiscard: onDiscard,
+                                        onSave: onSave,
                                         onRefreshWorkers: (client != nil && !(nodeID ?? "").isEmpty)
                                             ? { await refreshWorkers(client: client!, nodeID: nodeID!) }
                                             : nil
@@ -253,9 +278,64 @@ struct AgentWorkerPolicyDetailView: View {
             if let error = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) {
                 CrewdenFeedbackBanner(error: error)
             }
+            if let error {
+                CrewdenFeedbackBanner(error: error)
+            }
+            if saved {
+                CrewdenFeedbackBanner(notice: L("已保存配置", "Configuration saved"))
+            }
+        } footer: {
+            if let onDiscard, let onSave {
+                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
+                    Task { await triggerSave(onSave, confirmed: false) }
+                }
+            }
+        }
+        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
+            if let onSave {
+                Button(L("确认放宽并保存", "Confirm and save")) {
+                    Task { await triggerSave(onSave, confirmed: true) }
+                }
+            }
+        } message: {
+            Text(scopeWidenMessage)
         }
         .navigationTitle(L("后台执行引擎", "Background engines"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private var workerHeaderButtons: some View {
+        if draft.worker_policy != nil {
+            Button(L("恢复跟随节点默认", "Reset to node defaults")) {
+                draft.worker_policy = nil
+            }
+            .buttonStyle(.crewdenOutline)
+            .disabled(disabled)
+        }
+        if let client, let nodeID, !nodeID.isEmpty {
+            Button {
+                Task { await refreshWorkers(client: client, nodeID: nodeID) }
+            } label: {
+                HStack(spacing: 6) {
+                    if refreshing { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
+                    Text(refreshing ? L("刷新中…", "Refreshing…") : L("刷新引擎与模型", "Refresh engines & models"))
+                }
+            }
+            .buttonStyle(.crewdenSecondary)
+            .disabled(disabled || refreshing)
+        }
+    }
+
+    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
+        switch await action(confirmed) {
+        case .needsScopeWiden:
+            confirmScopeWiden = true
+        case .conflicted, .pending:
+            dismiss()
+        case .saved, .blocked, .failed:
+            break
+        }
     }
 
     private func statusLine(runtime: String, entry: WorkerRuntimeCatalogItem?, isRevoked: Bool) -> String {
@@ -360,7 +440,18 @@ struct AgentWorkerRuntimeModelsView: View {
     var disabled = false
     var refreshing = false
     var refreshError: String? = nil
+    var dirty = false
+    var canSave = false
+    var busy = false
+    var error: String? = nil
+    var saved = false
+    var scopeWidenMessage = ""
+    var onDiscard: (() -> Void)? = nil
+    var onSave: ((Bool) async -> AgentConfigSaveOutcome)? = nil
     var onRefreshWorkers: (() async -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmScopeWiden = false
 
     private var discoveredModels: [WorkerModelOption] {
         if runtime == "dsh" {
@@ -658,9 +749,42 @@ struct AgentWorkerRuntimeModelsView: View {
                     }
                 }
             }
+
+            if let error {
+                CrewdenFeedbackBanner(error: error)
+            }
+            if saved {
+                CrewdenFeedbackBanner(notice: L("已保存配置", "Configuration saved"))
+            }
+        } footer: {
+            if let onDiscard, let onSave {
+                CrewdenSaveBar(dirty: dirty, canSave: canSave, busy: busy, onDiscard: onDiscard) {
+                    Task { await triggerSave(onSave, confirmed: false) }
+                }
+            }
+        }
+        .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
+            if let onSave {
+                Button(L("确认放宽并保存", "Confirm and save")) {
+                    Task { await triggerSave(onSave, confirmed: true) }
+                }
+            }
+        } message: {
+            Text(scopeWidenMessage)
         }
         .navigationTitle(WorkerRuntimeOrder.displayName(runtime))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func triggerSave(_ action: (Bool) async -> AgentConfigSaveOutcome, confirmed: Bool) async {
+        switch await action(confirmed) {
+        case .needsScopeWiden:
+            confirmScopeWiden = true
+        case .conflicted, .pending:
+            dismiss()
+        case .saved, .blocked, .failed:
+            break
+        }
     }
 
     private func updateModelPolicy(defaultModel: String?, allowedModels: [String]?, reasoningEffort: String? = nil, explicitEffort: Bool = false) {

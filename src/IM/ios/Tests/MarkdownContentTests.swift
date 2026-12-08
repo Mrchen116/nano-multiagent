@@ -76,4 +76,26 @@ final class MarkdownContentTests: XCTestCase {
         """
         XCTAssertEqual(MarkdownContent.copy(markdown), "Intro bold\n\n- Alpha\n- Beta\n  - Nested\n\n3. Third\n4. Fourth\n\nName\tValue\nCount\t2\n\nif ready:\n\n  run()\n\nDocs (https://example.com/docs)")
     }
+
+    func testCodeBlockDisplayStripsTrailingNewlineAndFallsBackEmptyLanguage() {
+        XCTAssertEqual(MarkdownContent.codeText("let x = 1\n"), "let x = 1")
+        XCTAssertEqual(MarkdownContent.codeText("line1\nline2\n"), "line1\nline2")
+        XCTAssertFalse(MarkdownContent.codeLanguage("").isEmpty)
+        XCTAssertFalse(MarkdownContent.codeLanguage("   ").isEmpty)
+        XCTAssertEqual(MarkdownContent.codeLanguage("swift"), "swift")
+    }
+
+    func testHeadingAndTableCellPiecesPreserveImagesAndProtectedAttachments() throws {
+        let base = URL(string: "https://im.example.com")!
+        let path = "/im/v1/conversations/c1/attachments/a1"
+        let doc = Document(parsing: "## ![badge](https://example.com/b.png) [file.pdf](\(path))\n\n| Col |\n| --- |\n| ![pic](https://example.com/p.png) |")
+        let children = Array(doc.children)
+        let headingPieces = MarkdownContent.pieces(try XCTUnwrap(children.first), baseURL: base)
+        XCTAssertTrue(headingPieces.contains { if case .image(let src, _) = $0 { return src == "https://example.com/b.png" }; return false })
+        XCTAssertTrue(headingPieces.contains { if case .attachment(let att) = $0 { return att.url == "https://im.example.com\(path)" }; return false })
+        let table = try XCTUnwrap(children.last as? Markdown.Table)
+        let bodyCell = try XCTUnwrap(Array(table.body.rows).first.flatMap { Array($0.cells).first })
+        let cellPieces = MarkdownContent.pieces(bodyCell, baseURL: base)
+        XCTAssertTrue(cellPieces.contains { if case .image(let src, _) = $0 { return src == "https://example.com/p.png" }; return false })
+    }
 }

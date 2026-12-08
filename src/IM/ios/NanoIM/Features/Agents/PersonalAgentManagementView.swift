@@ -107,6 +107,11 @@ struct PersonalAgentManagementView: View {
                 CrewdenFeedbackBanner(notice: notice)
                     .accessibilityAddTraits(.updatesFrequently)
             }
+            if ready && !current && error == nil {
+                CrewdenFeedbackBanner(
+                    notice: L("工作电脑当前离线或助手暂不可用，以下配置仅供查看。", "Work computer is offline or assistant is unavailable. Settings are read-only.")
+                )
+            }
             if !ready && error == nil {
                 CrewdenLoadingCard(title: L("正在读取个人助手设置…", "Loading personal assistant settings…"))
             }
@@ -175,8 +180,14 @@ struct PersonalAgentManagementView: View {
             if name != binding.display_name {
                 Button(L("保存名称", "Save name")) {
                     Task {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         await perform {
-                            let _: PersonalSettings = try await client.send(base, method: "PATCH", body: ["display_name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+                            let updated: PersonalSettings = try await client.send(base, method: "PATCH", body: ["display_name": trimmed])
+                            if let updatedName = updated.binding?.display_name {
+                                name = updatedName
+                            } else {
+                                name = trimmed
+                            }
                         }
                     }
                 }
@@ -214,6 +225,14 @@ struct PersonalAgentManagementView: View {
             CrewdenDivider()
             NavigationLink { AgentEventSourcesView(client: client, agentID: agentID) } label: {
                 CrewdenNavRow(title: L("外部事件源", "Event sources"), symbol: "bolt.horizontal.circle", tone: .warm)
+            }
+            .buttonStyle(.plain)
+
+            CrewdenDivider()
+            NavigationLink {
+                AgentWorkView(client: client, agentID: agentID, canManage: true, onOpenChat: openChat, displayName: state?.binding?.display_name)
+            } label: {
+                CrewdenNavRow(title: L("工作记录", "Work records"), symbol: "clock.arrow.circlepath", tone: .brand)
             }
             .buttonStyle(.plain)
 
@@ -295,18 +314,29 @@ struct PersonalAgentManagementView: View {
                         Text(item.reason).font(.caption).foregroundStyle(NanoTheme.ink).fixedSize(horizontal: false, vertical: true)
                         source(item.conversation_id, item.source_message_id)
                         if item.status == "open" {
-                            HStack(spacing: 8) {
-                                ForEach(["dismiss", "misunderstanding", "block"], id: \.self) { action in
-                                    Button(actionLabel(action), role: action == "block" ? .destructive : nil) {
-                                        Task {
-                                            await perform {
-                                                let _: PersonalIncident = try await client.send(base + "/incidents/" + agentSegment(item.id), body: ["action": action])
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    ForEach(["dismiss", "misunderstanding"], id: \.self) { action in
+                                        Button(actionLabel(action)) {
+                                            Task {
+                                                await perform {
+                                                    let _: PersonalIncident = try await client.send(base + "/incidents/" + agentSegment(item.id), body: ["action": action])
+                                                }
                                             }
                                         }
+                                        .buttonStyle(.crewdenOutline)
+                                        .disabled(!current || busy)
                                     }
-                                    .buttonStyle(CrewdenButtonStyle(action == "block" ? .destructive : .outline))
-                                    .disabled(!current || busy)
                                 }
+                                Button(actionLabel("block"), role: .destructive) {
+                                    Task {
+                                        await perform {
+                                            let _: PersonalIncident = try await client.send(base + "/incidents/" + agentSegment(item.id), body: ["action": "block"])
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.crewdenDestructive)
+                                .disabled(!current || busy)
                             }
                         }
                     }

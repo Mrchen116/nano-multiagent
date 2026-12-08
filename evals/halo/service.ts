@@ -22,17 +22,19 @@ import {
   type HaloEvaluationIdentity,
 } from '@nano/dsh-integration/evaluation';
 import {
+  assemblePersonalAssistantRuntime,
   builtinSkillsRoot,
   EventInboxStore,
-  GlobalAgent,
   InboxStore,
   NodeStore,
-  ProactiveCoordinator,
-  TaskContext,
-  TaskExecution,
   type EventSourceDiagnosticView,
+  type GlobalAgent,
   type IngestExternalEventInput,
   type ManagedEventSources,
+  type PersonalAssistantRuntime,
+  type ProactiveCoordinator,
+  type TaskContext,
+  type TaskExecution,
 } from '@nano/personal-assistant';
 
 const execFileAsync = promisify(execFile);
@@ -342,9 +344,9 @@ async function launchRig(params: {
   let store!: NodeStore;
   let inbox!: InboxStore;
   let eventInbox!: EventInboxStore;
+  let paRuntime!: PersonalAssistantRuntime<ProactiveCoordinator>;
   let globalAgent!: GlobalAgent;
   let proactive!: ProactiveCoordinator;
-  let taskExecution!: TaskExecution;
 
   const resolvedProvider = params.modelConfig.provider || 'halo-eval';
   const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
@@ -377,20 +379,6 @@ async function launchRig(params: {
         rootSessionId: params.identity.rootSessionId,
         startTime: params.startTimeMs,
         collaborationScope: 'team',
-        onGatewayFrame: frame => {
-          if (frame.type === 'task.execution.changed' && taskExecution) {
-            const payload = (frame.payload ?? {}) as { agent_id?: string };
-            const targetAgentId = typeof payload.agent_id === 'string' ? payload.agent_id : params.identity.agentId;
-            void taskExecution.changed(targetAgentId, false).catch(() => {});
-          }
-        },
-        taskRuntimeHooks: {
-          validateWait: async payload => (
-            taskExecution
-              ? await taskExecution.inspect(payload as Parameters<TaskExecution['inspect']>[0])
-              : { valid: false, checked_at: new Date(logicalNowMs).toISOString(), reason_code: 'runtime_unavailable' }
-          ),
-        },
       });
       store = new NodeStore(nodePath, params.identity.ownerId);
       store.setOwnerTimezone(params.timezone);
@@ -405,24 +393,20 @@ async function launchRig(params: {
       inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
       eventInbox = new EventInboxStore(eventsDbPath);
 
-      proactive = new ProactiveCoordinator({
-        ownerId: params.identity.ownerId,
-        agents: [input.configuration],
-        store,
-        inbox,
-        runtime: input.runtime,
-        binding: agent => globalAgent.heartbeatBinding(agent),
-        available: agentId => agentId === params.identity.agentId,
-        syncObservations: (agent, binding) => globalAgent.syncProactiveObservations(agent, binding),
-        onError: error => console.error('[halo-proactive-error]', error),
-      });
-      proactive.useClock(() => logicalNowMs);
-
       type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
       const executeRelay = async (type: string, payload: Record<string, unknown>): Promise<RelayReply> =>
         (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as RelayReply;
 
-      globalAgent = new GlobalAgent({
+      const haloDiagnosticSources: EventSourceDiagnosticView[] = [
+        { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+        { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+      ];
+
+      paRuntime = assemblePersonalAssistantRuntime({
         nodeId: params.identity.nodeId,
         ownerId: params.identity.ownerId,
         agents: [input.configuration],
@@ -435,55 +419,27 @@ async function launchRig(params: {
         },
         image: async url => url,
         onError: error => console.error('[halo-global-error]', error),
-        onProactiveActivity: agentId => proactive.recordActivity(agentId),
         clockNow: () => logicalNowMs,
-      });
-
-      const haloDiagnosticSources: EventSourceDiagnosticView[] = [
-        { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-      ];
-      globalAgent.attachEventSources(
-        eventInbox,
-        {
-          listAgentSources: (agentId: string) =>
-            agentId === params.identity.agentId
-              ? haloDiagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
-              : [],
-        } as unknown as ManagedEventSources,
-      );
-
-      const taskContext = new TaskContext({
-        nodeId: params.identity.nodeId,
-        ownerId: params.identity.ownerId,
-        agents: [input.configuration],
-        store,
-        inbox,
-        runtime: input.runtime,
-        relay: {
-          request: executeRelay,
+        eventSources: {
+          eventInbox,
+          managedEventSources: {
+            listAgentSources: (agentId: string) =>
+              agentId === params.identity.agentId
+                ? haloDiagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
+                : [],
+          } as unknown as ManagedEventSources,
         },
-        refreshSources: agentId => globalAgent.prepareSystemContext(agentId),
-        settlePersonalInputs: (agentId, sessionId) => globalAgent.settleSyncedTaskContext(agentId, sessionId),
-      });
-      globalAgent.attachTaskContext(taskContext);
-      taskExecution = new TaskExecution({
-        nodeId: params.identity.nodeId,
-        ownerId: params.identity.ownerId,
-        agents: [input.configuration],
-        store,
-        runtime: input.runtime,
-        relay: {
-          request: executeRelay,
+        proactive: {
+          available: agentId => agentId === params.identity.agentId,
+          onError: error => console.error('[halo-proactive-error]', error),
         },
-        context: b => taskContext.prepare({ sessionId: b.sessionId, agentId: b.agentId, ownerId: b.ownerId }),
-        drain: async () => {},
       });
-      taskExecution.useClock(() => logicalNowMs);
+      paRuntime.useClock(() => logicalNowMs);
+      im.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: params.identity.agentId }));
+      globalAgent = paRuntime.globalAgent;
+      proactive = paRuntime.proactive;
+      const taskContext = paRuntime.taskContext;
+      const taskExecution = paRuntime.tasks;
 
       return {
         call: async value => {
@@ -554,8 +510,7 @@ async function launchRig(params: {
         },
         modelCheck: async () => ({ published: true }),
         close: async () => {
-          proactive.stop();
-          await globalAgent.stop();
+          await paRuntime.stop();
           eventInbox.close();
           inbox.close();
           store.close();
@@ -586,11 +541,8 @@ async function launchRig(params: {
     logicalNowMs = Math.max(logicalNowMs, targetMs);
     im.setLogicalNow(logicalNowMs);
     await sandbox.advanceClock(logicalNowMs, true);
-    await taskExecution.expireDueEventCues(logicalNowMs);
-    await globalAgent.tickBackground();
+    await paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true });
     if (runProactive) {
-      await proactive.tick(logicalNowMs);
-      await globalAgent.tickBackground();
       await sandbox.idle();
     }
   };

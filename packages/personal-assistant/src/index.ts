@@ -34,7 +34,16 @@ export { ExternalStore } from './external-store.js';
 
 export { WorkSync } from './work-sync.js';
 
-export {TaskExecution} from './task-execution.js';
+export { TaskExecution } from './task-execution.js';
+export {
+  assemblePersonalAssistantRuntime,
+  type PersonalAssistantLogicalTickOptions,
+  type PersonalAssistantProactiveOptions,
+  type PersonalAssistantRelayPort,
+  type PersonalAssistantRuntime,
+  type PersonalAssistantRuntimeOptions,
+  type PersonalAssistantTaskGatewayHooks,
+} from './runtime-assembly.js';
 export {
   ProactiveCoordinator,
   DEFAULT_PROACTIVE_REVIEW_QUIET_MS,

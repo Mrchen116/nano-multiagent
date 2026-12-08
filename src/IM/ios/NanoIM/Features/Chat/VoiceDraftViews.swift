@@ -235,7 +235,7 @@ struct VoiceDraftButton: View {
                     .overlay {
                         Image(systemName: cancelling ? "trash.fill" : "mic.fill")
                             .font(.system(size: 24, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(cancelling ? Color.white : NanoTheme.accentForeground)
                     }
             }
             .offset(x: voice.gesture.horizontalShift * 0.20, y: voice.gesture.verticalShift * 0.28)
@@ -334,7 +334,7 @@ struct VoiceLockedBar: View {
             Button { voice.finish(client: client) } label: {
                 Label(L("转文字", "Transcribe"), systemImage: "checkmark")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(NanoTheme.accentForeground)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(NanoTheme.accent, in: Capsule())

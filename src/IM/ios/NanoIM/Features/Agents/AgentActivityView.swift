@@ -99,6 +99,7 @@ struct AgentActivityView: View {
                 if let error {
                     ErrorNotice(message: error)
                     Button(L("重试", "Retry")) { Task { await refresh() } }
+                        .buttonStyle(.crewdenSecondary)
                 }
                 if let page {
                     if page.node_connection_state == "online", ["running", "waiting_permission"].contains(page.main_execution), let tool = page.latest_tool {
@@ -123,7 +124,16 @@ struct AgentActivityView: View {
                                         }
                                     }
                                     if cursor != nil {
-                                        Button(L("查看更多", "Show more")) { Task { await loadMore() } }.disabled(paging)
+                                        Button {
+                                            Task { await loadMore() }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                if paging { ProgressView().controlSize(.mini) }
+                                                Text(L("查看更多", "Show more"))
+                                            }
+                                        }
+                                        .buttonStyle(.crewdenChip)
+                                        .disabled(paging)
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                             } label: {
@@ -136,6 +146,8 @@ struct AgentActivityView: View {
                         Text(page.record_sync_state == "catching_up" ? L("正在同步协作进度…", "Syncing delegated work…") : L("协作进度暂未确认", "Delegated work status is unavailable"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                if page != nil || error != nil {
                     HStack(spacing: 10) {
                         NavigationLink {
                             AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, displayName: contact.display_name)
@@ -143,7 +155,7 @@ struct AgentActivityView: View {
                         } label: {
                             Label(L("查看工作记录", "View work records"), systemImage: "clock.arrow.circlepath")
                                 .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                                .foregroundStyle(.white).background(NanoTheme.accent, in: Capsule())
+                                .foregroundStyle(NanoTheme.accentForeground).background(NanoTheme.accent, in: Capsule())
                         }
                         if canManage {
                             NavigationLink {
@@ -193,9 +205,12 @@ struct AgentActivityView: View {
             contentHeight: measuredContentHeight,
             isAccessibilitySize: typeSize.isAccessibilitySize
         )
+        let userDraggedLarge = !expandToLarge && detent == .large
         fittedSheetHeight = sizing.height
         expandToLarge = sizing.expandToLarge
-        detent = sizing.expandToLarge ? .large : .height(sizing.height)
+        if !userDraggedLarge {
+            detent = sizing.expandToLarge ? .large : .height(sizing.height)
+        }
     }
 
     private func sessionLabel(_ session: AgentActivitySession) -> some View {

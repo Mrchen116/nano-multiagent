@@ -30,6 +30,7 @@ const owners = {
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
     'src/IM/frontend/src/features/auth/auth-session.ts', 'src/IM/frontend/src/features/auth/page-bootstrap.ts',
     'src/IM/frontend/src/features/home/public-download-section.tsx',
+    'src/IM/frontend/src/features/home/showcase-videos.tsx',
     'src/IM/frontend/src/features/chat/interactive/open-intelligent-ui/components/html-view.tsx',
     'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
     'src/IM/frontend/src/features/settings/agents/trajectory-frame-port.ts',

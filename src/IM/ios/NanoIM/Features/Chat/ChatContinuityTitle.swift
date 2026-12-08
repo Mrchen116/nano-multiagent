@@ -55,20 +55,32 @@ private struct ChatContinuityTitle: ViewModifier {
             }
             .sheet(isPresented: $showingDetails) {
                 NavigationStack {
-                    Form {
-                        Section { Text(title).font(.headline).textSelection(.enabled) }
-                        Section {
-                            if let current = store.connectionPresentation(surface) {
-                                Text(current.text)
-                            } else { Text(L("连接反馈已恢复。", "Connection feedback has cleared.")) }
-                            if let stamp = ChatConnectionText.absoluteTimestamp(store.lastFullAt) {
-                                Text(L("上次更新 \(stamp)", "Last updated \(stamp)"))
-                            } else { Text(L("尚无成功更新记录", "No successful update recorded yet")) }
-                            ForEach(relevantFailures, id: \.key) { failure in
-                                Text(failure.value.message).font(.callout).textSelection(.enabled)
-                            }
-                            if !relevantFailures.isEmpty {
-                                Button(L("重试更新", "Retry update")) { Task { await store.retryConnectionReads(surface, loadEarlier: loadEarlier) } }
+                    CrewdenFormPage {
+                        CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                            Text(title).font(.headline).foregroundStyle(NanoTheme.ink).textSelection(.enabled)
+                        }
+                        CrewdenSection(L("同步状态", "Sync status"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if let current = store.connectionPresentation(surface) {
+                                    Text(current.text).font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.ink)
+                                } else {
+                                    Text(L("连接反馈已恢复。", "Connection feedback has cleared.")).font(.subheadline).foregroundStyle(NanoTheme.successText)
+                                }
+                                if let stamp = ChatConnectionText.absoluteTimestamp(store.lastFullAt) {
+                                    Text(L("上次更新 \(stamp)", "Last updated \(stamp)")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                } else {
+                                    Text(L("尚无成功更新记录", "No successful update recorded yet")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                }
+                                ForEach(relevantFailures, id: \.key) { failure in
+                                    Text(failure.value.message).font(.callout).foregroundStyle(NanoTheme.dangerText).textSelection(.enabled)
+                                }
+                                if !relevantFailures.isEmpty {
+                                    Button(L("重试更新", "Retry update")) {
+                                        Task { await store.retryConnectionReads(surface, loadEarlier: loadEarlier) }
+                                    }
+                                    .buttonStyle(.crewdenSecondaryFull)
+                                    .padding(.top, 4)
+                                }
                             }
                         }
                     }
