@@ -41,6 +41,14 @@ struct ChatWorkDestinations: ViewModifier {
     let store: ChatStore
     let openChat: (String) -> Void
     @State private var activityDetent: PresentationDetent = AgentActivityView.compactDetent
+    @State private var fittedSheetHeight: CGFloat = AgentActivityPresentation.compactHeight
+    @State private var expandToLarge = false
+    @State private var isSummaryVisible = true
+
+    private var availableDetents: Set<PresentationDetent> {
+        if expandToLarge { return [.large] }
+        return [.height(fittedSheetHeight), .large]
+    }
 
     func body(content: Content) -> some View {
         content
@@ -48,13 +56,26 @@ struct ChatWorkDestinations: ViewModifier {
                 AgentMessageWorkView(client: store.client, agentID: target.agentID, messageID: target.messageID,
                                      canManage: target.canManage, onOpenChat: openChat)
             }
-            .sheet(item: $navigation.activity, onDismiss: { activityDetent = AgentActivityView.compactDetent }) { contact in
+            .sheet(item: $navigation.activity, onDismiss: {
+                fittedSheetHeight = AgentActivityPresentation.compactHeight
+                expandToLarge = false
+                isSummaryVisible = true
+                activityDetent = AgentActivityView.compactDetent
+            }) { contact in
                 NavigationStack {
-                    AgentActivityView(client: store.client, contact: contact,
-                                      canManage: contact.owner_id == store.user.id || contact.owner_id == store.user.owner_id,
-                                      onOpenChat: { id in navigation.activity = nil; openChat(id) }, detent: $activityDetent)
-                }.presentationDetents([AgentActivityView.compactDetent, .medium, .large], selection: $activityDetent)
-                    .presentationDragIndicator(.visible)
+                    AgentActivityView(
+                        client: store.client,
+                        contact: contact,
+                        canManage: contact.owner_id == store.user.id || contact.owner_id == store.user.owner_id,
+                        onOpenChat: { id in navigation.activity = nil; openChat(id) },
+                        detent: $activityDetent,
+                        fittedSheetHeight: $fittedSheetHeight,
+                        expandToLarge: $expandToLarge,
+                        isSummaryVisible: $isSummaryVisible
+                    )
+                }
+                .presentationDetents(availableDetents, selection: $activityDetent)
+                .presentationDragIndicator(.visible)
             }
     }
 }

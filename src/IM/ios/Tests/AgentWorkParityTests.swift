@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import NanoIM
 
 struct AgentWorkParityTests {
@@ -99,5 +100,101 @@ struct AgentWorkParityTests {
         #expect(page.nodes[2].usage == nil)
         #expect(!page.nodes[2].canOpenRecords)
         #expect(page.next_cursor == "child")
+    }
+
+    @Test func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
+        let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
+        UserDefaults.standard.set("en", forKey: "nano.locale")
+        defer {
+            if let previousLocale { UserDefaults.standard.set(previousLocale, forKey: "nano.locale") }
+            else { UserDefaults.standard.removeObject(forKey: "nano.locale") }
+        }
+
+        let runningChild: AgentActivityPage = try decode(#"{"revision":1,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
+        #expect(AgentActivityPresentation.headline(for: runningChild) == "Working in the background")
+
+        let waitingChild: AgentActivityPage = try decode(#"{"revision":2,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":1,"waiting_permission_count":1,"sessions":[],"next_cursor":null}"#)
+        #expect(AgentActivityPresentation.headline(for: waitingChild) == "Delegated work awaits permission")
+
+        let free: AgentActivityPage = try decode(#"{"revision":3,"node_connection_state":"online","record_sync_state":"current","main_execution":"idle","latest_tool":null,"running_count":0,"waiting_permission_count":0,"sessions":[],"next_cursor":null}"#)
+        #expect(AgentActivityPresentation.headline(for: free) == "Free for a chat")
+
+        let unconfirmed: AgentActivityPage = try decode(#"{"revision":4,"node_connection_state":"online","record_sync_state":"catching_up","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
+        #expect(AgentActivityPresentation.headline(for: unconfirmed) == "The assistant is idle")
+
+        let offline: AgentActivityPage = try decode(#"{"revision":5,"node_connection_state":"offline","record_sync_state":"unknown","main_execution":"idle","latest_tool":null,"running_count":null,"waiting_permission_count":null,"sessions":[],"next_cursor":null}"#)
+        #expect(AgentActivityPresentation.headline(for: offline) == "Computer offline. Activity is unavailable.")
+    }
+
+    @Test func activitySheetSizingFitsSingleItemAndOverflowsToLargeWhenNeeded() {
+        let compact = AgentActivityPresentation.fittedSizing(contentHeight: 120)
+        #expect(compact.height == AgentActivityPresentation.compactHeight)
+        #expect(!compact.expandToLarge)
+
+        let singleItem = AgentActivityPresentation.fittedSizing(contentHeight: 274.2)
+        #expect(singleItem.height == 287)
+        #expect(!singleItem.expandToLarge)
+
+        let overflow = AgentActivityPresentation.fittedSizing(contentHeight: 520)
+        #expect(overflow.expandToLarge)
+
+        let accessibility = AgentActivityPresentation.fittedSizing(contentHeight: 200, isAccessibilitySize: true)
+        #expect(accessibility.expandToLarge)
+    }
+
+    @Test func imageZoomGeometrySupportsTallDesignSheetsAndDismissThresholds() {
+        let viewport = CGSize(width: 402, height: 874)
+        let tallDesignSheet = CGSize(width: 2280, height: 6840)
+        let fitted = ImageZoomGeometry.aspectFitSize(imageSize: tallDesignSheet, viewportSize: viewport)
+        #expect(abs(fitted.height - 874) < 0.5)
+        #expect(fitted.width < viewport.width)
+
+        let maxScale = ImageZoomGeometry.maxZoomScale(imageSize: tallDesignSheet, viewportSize: viewport)
+        #expect(maxScale >= 6.0)
+        let doubleTapScale = ImageZoomGeometry.doubleTapZoomScale(imageSize: tallDesignSheet, viewportSize: viewport)
+        #expect(doubleTapScale >= 2.75 && doubleTapScale <= maxScale)
+
+        let rect = ImageZoomGeometry.zoomRect(scale: 3.0, center: CGPoint(x: 150, y: 200), viewportSize: viewport)
+        #expect(abs(rect.midX - 150) < 0.5)
+        #expect(abs(rect.midY - 200) < 0.5)
+
+        #expect(ImageZoomGeometry.preservesAspectRatio(CGSize(width: 200, height: 400), CGSize(width: 1000, height: 2000)))
+        #expect(!ImageZoomGeometry.preservesAspectRatio(CGSize(width: 200, height: 400), CGSize(width: 400, height: 400)))
+
+        #expect(ImageZoomGeometry.shouldDismiss(translationY: 130, velocityY: 50))
+        #expect(ImageZoomGeometry.shouldDismiss(translationY: 55, velocityY: 900))
+        #expect(!ImageZoomGeometry.shouldDismiss(translationY: 30, velocityY: 120))
+
+        #expect(ChatAttachment(url: "/a.png", content_type: "image/png").isRenderableRasterImage)
+        #expect(ChatAttachment(url: "/b.heic", content_type: "image/heic").isRenderableRasterImage)
+        #expect(!ChatAttachment(url: "/c.svg", content_type: "image/svg+xml").isRenderableRasterImage)
+        #expect(!ChatAttachment(url: "/d.pdf", content_type: "application/pdf").isRenderableRasterImage)
+    }
+
+    @Test @MainActor func localMediaImageStoreEvictsByConversationAndBoundsLRU() {
+        let store = LocalMediaImageStore(capacity: 2)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let img1 = renderer.image { _ in }
+        let img2 = renderer.image { _ in }
+        let img3 = renderer.image { _ in }
+
+        store.store(img1, for: "/u/1", conversationID: "c1")
+        store.store(img2, for: "/u/2", conversationID: "c2")
+        #expect(store.image(for: "/u/1") != nil)
+        #expect(store.image(for: "/u/2") != nil)
+
+        // LRU evicts /u/1 when capacity 2 is exceeded.
+        store.store(img3, for: "/u/3", conversationID: "c1")
+        #expect(store.image(for: "/u/1") == nil)
+        #expect(store.image(for: "/u/2") != nil)
+        #expect(store.image(for: "/u/3") != nil)
+
+        // Revoking c1 removes only c1 entries.
+        store.remove(conversationID: "c1")
+        #expect(store.image(for: "/u/3") == nil)
+        #expect(store.image(for: "/u/2") != nil)
+
+        store.clear()
+        #expect(store.image(for: "/u/2") == nil)
     }
 }

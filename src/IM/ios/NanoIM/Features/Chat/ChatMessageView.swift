@@ -1,5 +1,15 @@
 import SwiftUI
 
+struct OptimisticPhotoPresentation {
+    let photos: [DraftPhoto]
+    let uploadingIDs: Set<UUID>
+    let failedIDs: Set<UUID>
+    let canCancel: Bool
+    let isNonRetryable: Bool
+    let onCancel: () -> Void
+    let onRetry: () -> Void
+}
+
 struct ChatMessageView: View {
     let client: IMClient
     let chat: ChatStore
@@ -13,9 +23,11 @@ struct ChatMessageView: View {
     var locateQuote: ((String) -> Void)?
     var openActivity: (() -> Void)?
     var optimisticLeadingStatus: AnyView?
+    var optimisticPhotos: OptimisticPhotoPresentation?
     var suppressDeliveryMetadata = false
     let refreshed: () -> Void
     @State private var showProcess = false
+    @State private var previewLocalImage: UIImage?
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
     private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
@@ -126,8 +138,26 @@ struct ChatMessageView: View {
                     .id(InteractiveCardIdentity(message))
                     .textSelection(.disabled)
             } else {
-                ForEach(message.attachments.indices, id: \.self) { index in
-                    AttachmentView(client: client, attachment: message.attachments[index])
+                if let optimisticPhotos, !optimisticPhotos.photos.isEmpty {
+                    ChatOptimisticPhotoGrid(
+                        presentation: optimisticPhotos,
+                        onPreview: { previewLocalImage = $0 }
+                    )
+                    .textSelection(.disabled)
+                    let nonPhotoAttachments = message.attachments.filter { !$0.isRenderableRasterImage }
+                    ForEach(nonPhotoAttachments.indices, id: \.self) { index in
+                        AttachmentView(client: client, attachment: nonPhotoAttachments[index])
+                    }
+                } else {
+                    let rasterAttachments = message.attachments.filter(\.isRenderableRasterImage)
+                    let otherAttachments = message.attachments.filter { !$0.isRenderableRasterImage }
+                    if !rasterAttachments.isEmpty {
+                        ChatConfirmedPhotoGrid(client: client, attachments: rasterAttachments)
+                            .textSelection(.disabled)
+                    }
+                    ForEach(otherAttachments.indices, id: \.self) { index in
+                        AttachmentView(client: client, attachment: otherAttachments[index])
+                    }
                 }
             }
             if let taskCards = message.task_cards, !taskCards.isEmpty {
@@ -173,6 +203,11 @@ struct ChatMessageView: View {
                     if !receipts.isEmpty {
                         MessageReceiptButton(cached: receipts, client: client, conversationID: message.conversation_id, messageID: message.id)
                             .padding(.bottom, 4)
+                    }
+                }
+                .fullScreenCover(isPresented: Binding(get: { previewLocalImage != nil }, set: { if !$0 { previewLocalImage = nil } })) {
+                    if let previewLocalImage {
+                        ImagePreview(image: previewLocalImage)
                     }
                 }
     }
@@ -810,6 +845,168 @@ struct ChatEventSourceProposalCard: View {
             refreshed()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+
+/// Shared single-image and 2-column grid layout for confirmed raster image attachments.
+private struct ChatConfirmedPhotoGrid: View {
+    let client: IMClient
+    let attachments: [ChatAttachment]
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 4),
+        GridItem(.flexible(), spacing: 4)
+    ]
+
+    var body: some View {
+        if attachments.count == 1, let first = attachments.first {
+            ProtectedImageView(
+                client: client,
+                source: first.url,
+                label: first.file_name ?? "",
+                contentType: first.content_type,
+                fillsCell: false
+            )
+        } else {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(attachments.indices, id: \.self) { index in
+                    let attachment = attachments[index]
+                    ProtectedImageView(
+                        client: client,
+                        source: attachment.url,
+                        label: attachment.file_name ?? "",
+                        contentType: attachment.content_type,
+                        fillsCell: true
+                    )
+                    .frame(height: 132)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            .frame(minWidth: 220, maxWidth: 280)
+        }
+    }
+}
+
+/// Identical single-image and 2-column grid layout for optimistic outgoing photos,
+/// overlaying upload progress/cancel and retry controls directly on the bubble media.
+private struct ChatOptimisticPhotoGrid: View {
+    let presentation: OptimisticPhotoPresentation
+    let onPreview: (UIImage) -> Void
+    @Environment(\.localMediaImageStore) private var localMediaImageStore
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 4),
+        GridItem(.flexible(), spacing: 4)
+    ]
+
+    var body: some View {
+        if presentation.photos.count == 1, let photo = presentation.photos.first {
+            photoTile(photo, fillsCell: false)
+        } else {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(presentation.photos) { photo in
+                    photoTile(photo, fillsCell: true)
+                        .frame(height: 132)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            .frame(minWidth: 220, maxWidth: 280)
+        }
+    }
+
+    @ViewBuilder
+    private func photoImage(_ uiImage: UIImage, fillsCell: Bool) -> some View {
+        if fillsCell {
+            Color.clear
+                .overlay {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
+        } else {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    @ViewBuilder
+    private func photoTile(_ photo: DraftPhoto, fillsCell: Bool) -> some View {
+        let uiImage = localMediaImageStore?.image(for: "draft://\(photo.id.uuidString)") ?? UIImage(data: photo.data)
+        let isUploading = presentation.uploadingIDs.contains(photo.id)
+        let isPhotoFailed = presentation.failedIDs.contains(photo.id)
+        ZStack {
+            if let uiImage {
+                if isUploading || isPhotoFailed {
+                    photoImage(uiImage, fillsCell: fillsCell)
+                } else {
+                    Button { onPreview(uiImage) } label: {
+                        photoImage(uiImage, fillsCell: fillsCell)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("查看图片", "View image"))
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(NanoTheme.canvas)
+                    .frame(minHeight: 120)
+            }
+
+            if isUploading {
+                ZStack {
+                    Color.black.opacity(0.36)
+                    ProgressView()
+                        .tint(.white)
+                        .padding(12)
+                        .background(Color.black.opacity(0.55), in: Circle())
+                }
+                .overlay(alignment: .topTrailing) {
+                    if presentation.canCancel {
+                        Button(action: presentation.onCancel) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Color.black.opacity(0.72), in: Circle())
+                                .frame(width: 34, height: 34, alignment: .topTrailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(6)
+                        .accessibilityLabel(L("取消发送", "Cancel send"))
+                        .accessibilityIdentifier("optimistic.photo.cancel")
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else if isPhotoFailed {
+                let reedit = presentation.isNonRetryable
+                Button(action: presentation.onRetry) {
+                    ZStack {
+                        Color.black.opacity(0.42)
+                        VStack(spacing: 4) {
+                            Image(systemName: reedit ? "pencil" : "arrow.clockwise")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text(reedit ? L("重新编辑", "Re-edit") : L("点击重试", "Tap to retry"))
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.62), in: Capsule())
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(reedit ? L("重新编辑", "Re-edit") : L("重试上传", "Retry upload"))
+                .accessibilityIdentifier(reedit ? "optimistic.photo.reedit" : "optimistic.photo.retry")
+            }
         }
     }
 }

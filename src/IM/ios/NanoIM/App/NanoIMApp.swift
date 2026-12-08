@@ -510,6 +510,7 @@ private struct RootTabs: View {
         }
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
+        .environment(\.localMediaImageStore, chat.localMediaImages)
         .onReceive(NotificationCenter.default.publisher(for: ContactDirectoryUpdate.notification)) { event in
             guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? ContactDirectoryUpdate,
                   update.userID == user.id else { return }

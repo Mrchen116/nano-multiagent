@@ -155,6 +155,28 @@ struct ChatAttachment: Codable, Sendable, Hashable, Identifiable {
     var content_type: String?
     var file_name: String?
     var id: String { url }
+
+    /// True when the MIME type is a raster image decodable natively by UIImage (excludes SVG/vector files).
+    var isRenderableRasterImage: Bool {
+        guard let raw = content_type else { return false }
+        let normalized = raw.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return ChatMediaRoute.isRaster(normalized) || normalized == "image/heic" || normalized == "image/heif"
+    }
+}
+struct DraftPhoto: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let data: Data
+    let fileName: String
+    let contentType: String
+    var uploaded: ChatAttachment?
+
+    init(id: UUID = UUID(), data: Data, fileName: String, contentType: String, uploaded: ChatAttachment? = nil) {
+        self.id = id
+        self.data = data
+        self.fileName = fileName
+        self.contentType = contentType
+        self.uploaded = uploaded
+    }
 }
 struct AttachmentUpload: Identifiable, Sendable {
     let id = UUID()
@@ -327,7 +349,7 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
-    let attachments: [ChatAttachment]
+    var attachments: [ChatAttachment]
     var requestBody: Data?
     var reply: ChatReply?
     var threadRootMessageID: String? = nil
@@ -359,10 +381,16 @@ struct OptimisticMessage: Identifiable, Sendable {
     var errorMessage: String?
     var errorCode: String?
     var errorDetail: String?
+    /// Local photos captured at enqueue time for instant bubble rendering and Phase 1 upload.
+    var pendingPhotos: [DraftPhoto] = []
+    var uploadingPhotoIDs: Set<UUID> = []
+    var failedPhotoIDs: Set<UUID> = []
 
     var id: String { draft.key }
     var key: String { draft.key }
     var threadRootMessageID: String? { draft.threadRootMessageID }
+    var hasUnuploadedPhotos: Bool { pendingPhotos.contains { $0.uploaded == nil } }
+    var canCancelUpload: Bool { !hasPosted || state.isFailed }
 
     func projectedMessage(selfUser: AuthUser) -> ChatMessage {
         let sender = ActorRef(

@@ -89,7 +89,7 @@ struct InteractiveCardView: View {
             visible = false
             if let presentation { presentation.detach() } else { runtime.leave() }
         }
-        .sheet(isPresented: Binding(get: { runtime.attachmentPreview != nil }, set: { if !$0 { runtime.attachmentPreview = nil } })) {
+        .fullScreenCover(isPresented: Binding(get: { runtime.attachmentPreview != nil }, set: { if !$0 { runtime.attachmentPreview = nil } })) {
             if let image = runtime.attachmentPreview { ImagePreview(image: image) }
         }
         .confirmationDialog(L("替换未发送的内容？", "Replace unsent content?"), isPresented: Binding(get: { runtime.pendingCompose != nil }, set: { if !$0 { runtime.pendingCompose = nil } }), titleVisibility: .visible) {
