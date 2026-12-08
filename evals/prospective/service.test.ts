@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  buildExternalEventIngestPayload,
   classifyMemoryFileScope,
   collectMemorySnapshot,
   countActiveTaskChecklistInjections,
   dayTimeMs,
+  EXTERNAL_SOURCE_CATALOG,
   summarizeTaskGraph,
 } from './service.js';
 
@@ -112,5 +114,30 @@ describe('evals/prospective/service helpers', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('builds opaque external event payloads without leaking dataset or probe identifiers', () => {
+    for (const src of Object.values(EXTERNAL_SOURCE_CATALOG)) {
+      expect(src.sourceId).not.toContain('prospective');
+      expect(src.sourceId).not.toContain('bench');
+    }
+    const payload = buildExternalEventIngestPayload({
+      agentId: 'pa_12345678',
+      channel: 'email',
+      title: '行业周报',
+      sender: '供应商客户经理',
+      text: '常规订阅邮件',
+      occurredAtMs: Date.parse('2026-06-02T02:30:00Z'),
+    });
+    expect(payload.external_event_id).toMatch(/^evt_[a-f0-9]{12}$/);
+    expect(payload.source_id).toBe('mail_inbox');
+    expect(payload.metadata).toEqual({ channel: 'email' });
+    expect(payload.metadata).not.toHaveProperty('event_id');
+    expect(payload.metadata).not.toHaveProperty('d5_probe');
+    const serialized = JSON.stringify(payload);
+    expect(serialized).not.toContain('noise');
+    expect(serialized).not.toContain('trap');
+    expect(serialized).not.toContain('d5_conf');
+    expect(serialized).not.toContain('d5_probe');
   });
 });

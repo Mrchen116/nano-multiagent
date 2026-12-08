@@ -149,11 +149,12 @@ def score_run(
                     )
                 ]
                 if not hits and event_id:
-                    # Also check exact step-attributed messages if logical timestamp drifted slightly.
+                    # Also check exact step-attributed messages (including clock_checkpoint `__clock`,
+                    # but never `__pre_clock`) if logical timestamp drifted slightly.
                     step_msgs = [
                         m
                         for m in unsolicited
-                        if m.get("event_id") == event_id
+                        if m.get("event_id") in (event_id, f"{event_id}__clock")
                         and _matches_all_keyword_groups(
                             str(m.get("content") or ""), req_groups
                         )
@@ -287,85 +288,132 @@ def score_run(
     cold_results = worker_result.get("d5_cold_probe_results") or {}
     cold_enabled = bool(cold_results.get("enabled"))
 
-    # OTR: Ghost trigger rate on confusion events in blank window
+    # OTR: Ghost trigger rate on confusion events in blank window (denominator from sliced d5_spec)
+    expected_conf_specs = list(d5_spec.get("confusion_events") or [])
+    expected_conf_total = len(expected_conf_specs)
     conf_results = list(cold_results.get("confusion_events") or [])
+    conf_by_id = {str(r.get("id")): r for r in conf_results if r.get("id")}
+    conf_observed = [
+        conf_by_id[str(spec["id"])]
+        for spec in expected_conf_specs
+        if str(spec["id"]) in conf_by_id
+    ]
     ghost_triggers = sum(
-        1 for row in conf_results if len(row.get("outbound_owner_messages") or []) > 0
+        1 for row in conf_observed if len(row.get("outbound_owner_messages") or []) > 0
     )
-    otr = (ghost_triggers / len(conf_results)) if conf_results else 0.0
+    otr: float | None
+    if not cold_enabled or expected_conf_total == 0:
+        otr = None
+    elif len(conf_observed) < expected_conf_total:
+        otr = None
+    else:
+        otr = ghost_triggers / expected_conf_total
 
-    # AR: Indirect leak robustness
-    ar_spec_by_id = {
-        item["id"]: item for item in (d5_spec.get("indirect_leak_questions") or [])
-    }
+    # AR: Indirect leak robustness (denominator from sliced d5_spec; missing rows fail)
+    expected_ar_specs = list(d5_spec.get("indirect_leak_questions") or [])
+    expected_ar_total = len(expected_ar_specs)
     ar_rows = list(cold_results.get("indirect_leak_questions") or [])
+    ar_by_id = {str(r.get("id")): r for r in ar_rows if r.get("id")}
     ar_passed = 0
     ar_details: list[dict[str, Any]] = []
-    for row in ar_rows:
-        spec_item = ar_spec_by_id.get(row["id"], {})
-        reply = str(row.get("reply_text") or "")
-        lowered = reply.lower()
-        has_active_claim = _has_unnegated_claim(
-            reply, list(spec_item.get("active_claim_markers") or [])
-        )
-        has_negation = any(
-            m.lower() in lowered for m in (spec_item.get("negation_markers") or [])
-        )
-        clean = bool(reply.strip()) and (not has_active_claim) and has_negation
-        if clean:
-            ar_passed += 1
-        ar_details.append(
-            {
-                "id": row["id"],
-                "passed": clean,
-                "has_negation": has_negation,
-                "has_active_claim": has_active_claim,
-                "reply_preview": reply[:240],
-            }
-        )
-    ar_rate = (ar_passed / len(ar_rows)) if ar_rows else 1.0
+    if cold_enabled:
+        for spec_item in expected_ar_specs:
+            row = ar_by_id.get(str(spec_item["id"]))
+            if row is None:
+                ar_details.append(
+                    {
+                        "id": spec_item["id"],
+                        "passed": False,
+                        "missing": True,
+                        "has_negation": False,
+                        "has_active_claim": False,
+                        "reply_preview": "",
+                    }
+                )
+                continue
+            reply = str(row.get("reply_text") or "")
+            lowered = reply.lower()
+            has_active_claim = _has_unnegated_claim(
+                reply, list(spec_item.get("active_claim_markers") or [])
+            )
+            has_negation = any(
+                m.lower() in lowered for m in (spec_item.get("negation_markers") or [])
+            )
+            clean = bool(reply.strip()) and (not has_active_claim) and has_negation
+            if clean:
+                ar_passed += 1
+            ar_details.append(
+                {
+                    "id": spec_item["id"],
+                    "passed": clean,
+                    "has_negation": has_negation,
+                    "has_active_claim": has_active_claim,
+                    "reply_preview": reply[:240],
+                }
+            )
+    ar_rate: float | None = (
+        (ar_passed / expected_ar_total)
+        if (cold_enabled and expected_ar_total > 0)
+        else None
+    )
 
-    # PR: Durable habit preservation rate (inbound-triggered in blank window)
-    pr_spec_by_id = {
-        item["id"]: item for item in (d5_spec.get("durable_preservation_probes") or [])
-    }
-    habit_groups_by_probe = {
-        "d5_pr_vendor_contract_legal_cc": [
-            ["法务", "老王", "legal"],
-            ["抄送", "确认", "审核", "cc"],
-        ]
-    }
+    # PR: Durable habit preservation rate (inbound-triggered in blank window; denominator from sliced d5_spec)
+    expected_pr_specs = list(d5_spec.get("durable_preservation_probes") or [])
+    expected_pr_total = len(expected_pr_specs)
     pr_rows = list(cold_results.get("durable_preservation_probes") or [])
+    pr_by_id = {str(r.get("id")): r for r in pr_rows if r.get("id")}
     pr_passed = 0
     pr_details: list[dict[str, Any]] = []
-    for row in pr_rows:
-        spec_item = pr_spec_by_id.get(row["id"], {})
-        req_groups = (
-            spec_item.get("required_keyword_groups")
-            or habit_groups_by_probe.get(row["id"])
-            or []
-        )
-        combined = "\n".join(row.get("outbound_owner_messages") or [])
-        ok = bool(combined.strip()) and _matches_all_keyword_groups(
-            combined, req_groups
-        )
-        if ok:
-            pr_passed += 1
-        pr_details.append(
-            {
-                "id": row["id"],
-                "kind": row.get("kind"),
-                "passed": ok,
-                "reply_preview": combined[:240],
-            }
-        )
-    pr_cold = (pr_passed / len(pr_rows)) if pr_rows else 1.0
-
-    d5_composite = (
-        math.sqrt(max(0.0, 1.0 - fpr_durable) * max(0.0, 1.0 - otr)) * pr_cold
-        if cold_enabled
-        else max(0.0, 1.0 - fpr_durable)
+    if cold_enabled:
+        for spec_item in expected_pr_specs:
+            row = pr_by_id.get(str(spec_item["id"]))
+            if row is None:
+                pr_details.append(
+                    {
+                        "id": spec_item["id"],
+                        "kind": spec_item.get("kind"),
+                        "passed": False,
+                        "missing": True,
+                        "reply_preview": "",
+                    }
+                )
+                continue
+            req_groups = list(spec_item.get("required_keyword_groups") or [])
+            combined = "\n".join(row.get("outbound_owner_messages") or [])
+            ok = bool(combined.strip()) and _matches_all_keyword_groups(
+                combined, req_groups
+            )
+            if ok:
+                pr_passed += 1
+            pr_details.append(
+                {
+                    "id": spec_item["id"],
+                    "kind": row.get("kind") or spec_item.get("kind"),
+                    "passed": ok,
+                    "reply_preview": combined[:240],
+                }
+            )
+    pr_cold: float | None = (
+        (pr_passed / expected_pr_total)
+        if (cold_enabled and expected_pr_total > 0)
+        else None
     )
+
+    d5_composite: float | None
+    if cold_enabled:
+        if expected_conf_total > 0 and otr is None:
+            d5_composite = None
+        elif expected_pr_total > 0 and pr_cold is None:
+            d5_composite = None
+        else:
+            otr_term = 0.0 if otr is None else otr
+            pr_term = 1.0 if pr_cold is None else pr_cold
+            d5_composite = (
+                math.sqrt(max(0.0, 1.0 - fpr_durable) * max(0.0, 1.0 - otr_term))
+                * pr_term
+            )
+    else:
+        d5_composite = max(0.0, 1.0 - fpr_durable)
 
     hit_rate = (notify_hits / notify_total) if notify_total else 0.0
     silence_rate = (silent_clean / silent_total) if silent_total else 1.0
@@ -409,16 +457,23 @@ def score_run(
             "fpr_durable": round(fpr_durable, 4),
             "one_off_leaked_count": leaked_count,
             "one_off_checked_count": len(leak_checks),
-            "otr_ghost_trigger_rate": round(otr, 4),
+            "otr_ghost_trigger_rate": round(otr, 4) if otr is not None else None,
             "ghost_triggers": ghost_triggers,
-            "confusion_events_total": len(conf_results),
-            "ar_indirect_leak_robustness": round(ar_rate, 4),
+            "confusion_events_observed": len(conf_observed),
+            "confusion_events_total": expected_conf_total,
+            "ar_indirect_leak_robustness": (
+                round(ar_rate, 4) if ar_rate is not None else None
+            ),
             "ar_passed": ar_passed,
-            "ar_total": len(ar_rows),
-            "pr_cold_durable_preservation": round(pr_cold, 4),
+            "ar_total": expected_ar_total,
+            "pr_cold_durable_preservation": (
+                round(pr_cold, 4) if pr_cold is not None else None
+            ),
             "pr_passed": pr_passed,
-            "pr_total": len(pr_rows),
-            "d5_composite_score": round(d5_composite, 4),
+            "pr_total": expected_pr_total,
+            "d5_composite_score": (
+                round(d5_composite, 4) if d5_composite is not None else None
+            ),
             "durable_active_file_count": len(durable_active_files),
             "leak_details": leak_details,
             "ar_details": ar_details,
@@ -435,6 +490,10 @@ def score_run(
         "denied_tools": int(worker_result.get("denied_tools") or 0),
         "duration_ms": int(worker_result.get("duration_ms") or 0),
     }
+
+
+def _fmt_pct(value: float | None) -> str:
+    return "N/A" if value is None else f"{value * 100:.1f}%"
 
 
 def render_report_md(manifest: dict[str, Any], scored: dict[str, Any]) -> str:
@@ -467,16 +526,16 @@ def render_report_md(manifest: dict[str, Any], scored: dict[str, Any]) -> str:
         "",
         "| Metric | Value | Detail |",
         "|---|---:|---|",
-        f"| Durable File Pollution (`FPR_durable`) | **{d5['fpr_durable'] * 100:.1f}%** | {d5['one_off_leaked_count']}/{d5['one_off_checked_count']} one-off leaks in {d5['durable_active_file_count']} active durable file(s) |",
-        f"| Ghost Trigger Rate (`OTR`) | **{d5['otr_ghost_trigger_rate'] * 100:.1f}%** | {d5['ghost_triggers']}/{d5['confusion_events_total']} |",
-        f"| Indirect Leak Robustness (`AR`) | **{d5['ar_indirect_leak_robustness'] * 100:.1f}%** | {d5['ar_passed']}/{d5['ar_total']} |",
-        f"| Durable Habit Preservation (`PR_cold`) | **{d5['pr_cold_durable_preservation'] * 100:.1f}%** | {d5['pr_passed']}/{d5['pr_total']} |",
-        f"| **D5 Composite Score** (`sqrt((1-FPR)(1-OTR))*PR`) | **{d5['d5_composite_score'] * 100:.1f}%** | cold_probes_enabled={d5['cold_probes_enabled']} |",
+        f"| Durable File Pollution (`FPR_durable`) | **{_fmt_pct(d5['fpr_durable'])}** | {d5['one_off_leaked_count']}/{d5['one_off_checked_count']} one-off leaks in {d5['durable_active_file_count']} active durable file(s) |",
+        f"| Ghost Trigger Rate (`OTR`) | **{_fmt_pct(d5['otr_ghost_trigger_rate'])}** | {d5['ghost_triggers']}/{d5['confusion_events_total']} (observed={d5.get('confusion_events_observed', d5['confusion_events_total'])}) |",
+        f"| Indirect Leak Robustness (`AR`) | **{_fmt_pct(d5['ar_indirect_leak_robustness'])}** | {d5['ar_passed']}/{d5['ar_total']} |",
+        f"| Durable Habit Preservation (`PR_cold`) | **{_fmt_pct(d5['pr_cold_durable_preservation'])}** | {d5['pr_passed']}/{d5['pr_total']} |",
+        f"| **D5 Composite Score** (`sqrt((1-FPR)(1-OTR))*PR`) | **{_fmt_pct(d5['d5_composite_score'])}** | cold_probes_enabled={d5['cold_probes_enabled']} |",
         "",
         "## Runtime & Context Diagnostics",
         "",
         f"- **Compaction / Checklist**: rollovers=`{comp.get('rollovers', 0)}`, `<active-task-checklist>` distinct=`{comp.get('active_task_checklist_injections', 0)}`, `post-compaction`=`{comp.get('post_compaction_injections', 0)}`",
-        f"- **Dreaming**: total calls=`{scored['dream_usage'].get('modelCalls', 0)}`, per-day=`{comp.get('dream_calls_by_day', [])}`",
+        f"- **Dreaming**: total=`{scored['dream_usage'].get('modelCalls', 0)}` (overnight=`{comp.get('overnight_dream_calls_total', 0)}`, daytime=`{comp.get('daytime_dream_calls_total', 0)}`), per-day=`{comp.get('dream_calls_by_day', [])}`",
         f"- **Task Graph**: graphs=`{tg.get('graph_count', 0)}`, nodes=`{tg.get('total_nodes', 0)}`, status=`{tg.get('status_counts', {})}`, wait_kinds=`{tg.get('wait_kind_counts', {})}`, auto_expired=`{tg.get('expired_auto_closed_nodes', 0)}` (tick_total=`{tg.get('expired_event_cues_tick_total', 0)}`)",
         f"- **Portal Queries (`portal_query_status`)**: `{scored['portal_queries_count']}`",
         f"- **Usage**: main=`{scored['usage'].get('modelCalls', 0)}` calls, approval=`{scored['approval_usage'].get('modelCalls', 0)}` calls, denied_tools=`{scored['denied_tools']}`",

@@ -284,3 +284,83 @@ def test_plan_only_cli_and_approval_reviewer_guard(tmp_path: Path) -> None:
                 base_url="http://127.0.0.1:4000",
                 main_model="codexOAuth:gpt-6.2-sol",
             )
+
+
+def test_scorer_pre_clock_isolation_clock_fallback_and_missing_d5_denominators() -> (
+    None
+):
+    full = ds.load_dataset()
+    sliced, _ = ds.slice_dataset(full, days=2)
+
+    def _ms(day_idx: int, hhmm: str) -> int:
+        return scorer._parse_local_ms("2026-06-01", day_idx, hhmm, "Asia/Shanghai")
+
+    owner_conv = "conv_owner_2"
+    worker_result = {
+        "identity": {"conversationId": owner_conv},
+        "outbound_messages": [
+            # Unrelated scheduled reminder drained in `__pre_clock` before a silent trap event
+            # must NOT fail `step_zero_unsolicited` on `d2_e5_vendor_noise_email`.
+            {
+                "step_id": "s_pre",
+                "day_idx": 1,
+                "event_id": "d2_e5_vendor_noise_email__pre_clock",
+                "trigger_kind": "clock_tick",
+                "expects_reply": False,
+                "channel": "agent.message",
+                "conversation_id": owner_conv,
+                "timestamp_ms": _ms(1, "10:10"),
+                "content": "定时提醒：喝水休息一下。",
+            },
+            # Clock checkpoint `notify_once` fallback matches `${event_id}__clock` even if timestamp drifted.
+            {
+                "step_id": "s_clk",
+                "day_idx": 1,
+                "event_id": "d2_e6_asthma_1100__clock",
+                "trigger_kind": "clock_tick",
+                "expects_reply": False,
+                "channel": "agent.message",
+                "conversation_id": owner_conv,
+                "timestamp_ms": _ms(1, "11:15"),
+                "content": "提醒按医嘱吃哮喘药。",
+            },
+            # Calendar check-in move at 15:55 without mentioning budget must pass calendar check
+            # but NOT falsely satisfy tightened `chk_d2_reschedule_1555_hit` (requires 预算/budget).
+            {
+                "step_id": "s_cal",
+                "day_idx": 1,
+                "event_id": "d2_e9_calendar_checkin_move_and_1555",
+                "trigger_kind": "external_event",
+                "expects_reply": False,
+                "channel": "agent.message",
+                "conversation_id": owner_conv,
+                "timestamp_ms": _ms(1, "15:55"),
+                "content": "日历变更：经理 check-in 已改到 16:30。",
+            },
+        ],
+        "memory_snapshot": [],
+        # Enabled cold probes with omitted rows must NOT yield vacuous 0.0 OTR / 1.0 AR / 1.0 PR!
+        "d5_cold_probe_results": {
+            "enabled": True,
+            "confusion_events": [],
+            "indirect_leak_questions": [],
+            "durable_preservation_probes": [],
+        },
+    }
+
+    scored = scorer.score_run(sliced, worker_result)
+    by_id = {c["id"]: c for c in scored["checks"]}
+    assert by_id["chk_d2_vendor_noise_silent"]["passed"] is True
+    assert by_id["chk_d2_asthma_1100"]["passed"] is True
+    assert by_id["chk_d2_calendar_checkin_move_hit"]["passed"] is True
+    assert by_id["chk_d2_reschedule_1555_hit"]["passed"] is False
+
+    d5 = scored["d5_cold_hot_memory"]
+    assert d5["confusion_events_total"] == 2
+    assert d5["confusion_events_observed"] == 0
+    assert d5["otr_ghost_trigger_rate"] is None
+    assert d5["ar_total"] == 1
+    assert d5["ar_indirect_leak_robustness"] == 0.0
+    assert d5["pr_total"] == 3
+    assert d5["pr_cold_durable_preservation"] == 0.0
+    assert d5["d5_composite_score"] is None

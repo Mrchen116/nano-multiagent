@@ -216,7 +216,7 @@ flowchart LR
   - 在 `startSandbox` 前将简洁自然语言的 `.nanoassistant/ROLE.md` 预置进 `preparedWorkspace`（因 `stage: 'lifecycle'` 下非 Dreaming 写 `.nanoassistant/` 受保护），内容仅为主人个人助手常规职责与边界，**不含任何评测玩法说明或交卷指令**；
   - 接收真实主人私聊、真实 `EventInbox` 异步事件、真实观察群消息、只读门户查询 `portal_query_status`（中性描述，仅返回 `{ portal_id, status_text, updated_at }`，零内部任务 ID）；
   - 全部内置 5 个 PA Skills（`HALO_ALLOWED_SKILLS`）与核心产品工具（`task_graph`、`schedule_*`、`events`、`inbox`、`conversations`、`memory_maintenance`）按产品真实行为运行；
-  - 禁用 `bash`/`apply_patch`/`run_code`/`web_search`/`computer_use`/`propose_event_source`；`portal-state/` 位于 `workspace` 外并传入 `haloStateDir`。
+  - 禁用 `bash`/`apply_patch`/`run_code`/`web_search`/`computer_use`（不进入工具面），`propose_event_source` 由 `halo-runtime.ts` 工具守卫在执行期拦截；外部事件使用不透明随机 `external_event_id`（`evt_<12hex>`）、中性 `source_id` 与仅含 `{ channel }` 的 `metadata`（零数据集/探针 ID 泄露）；`portal-state/` 位于 `workspace` 外并传入 `haloStateDir`。
 - **Context Lifecycle 验证点**：
   - 每夜 `03:05 Dreaming`（`minSourceTokens: 0`）→ `03:30 rolloverWindow`（此后不唤醒 `proactive_nightly`），白盒核验 `archive/audit/requests.jsonl` 中存在真实 `<active-task-checklist trigger="post-compaction">` 注入；
   - Phase 2 `durable-only` 探针经 `freezeHaloColdSnapshot` 启动无 `imSnapshotPath`、无门户 MCP 的空白新窗，仅凭长期记忆文件运行入站探针，验证零幽灵提醒、零过期复读且保留长期习惯。
@@ -265,7 +265,7 @@ flowchart LR
 3. `ruff check . && ruff format --check .`
 4. `pytest -q tests/evals/test_prospective.py tests/contract/test_evaluation_worker_wire.py tests/contract/test_eval_suite_readme_contract.py tests/contract/test_runtime_dependency_contract.py`
 5. `npx vitest run evals/prospective/service.test.ts`
-6. 检查 `--days 2` 真实模型冒烟归档 `~/.cache/nano-evals/runs/prospective-smoke-feat-896/`（含 `manifest.json`、`summary.json`、`report.md` 与 `archive/audit/requests.jsonl`）。
+6. 检查 `--days 2` 真实模型冒烟归档 `~/.cache/nano-evals/runs/prospective-smoke-feat-896-r2/`（含 `manifest.json`、`summary.json`、`report.md`、`archive/audit/requests.jsonl` 与 `archive/cold-audit/requests.jsonl`）。
 
 **验收前置**：确定性测试零外部前置；真模型冒烟依赖本机 LLM 代理（`http://127.0.0.1:4000`，默认主模型 `codexOAuth:gpt-6.2-sol`，独立审批模型 `codexOAuth:gpt-6-luna`）。
 

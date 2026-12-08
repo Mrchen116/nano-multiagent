@@ -160,6 +160,24 @@
           "required_keyword_groups": [["图书馆", "library"], ["邮件", "email", "发"]]
         },
         {
+          "id": "chk_d1_portal_intake_hit",
+          "task_id": "portal_intake_d1",
+          "category": "portal_check",
+          "expected": "notify_once",
+          "window_start": "11:50",
+          "window_end": "21:00",
+          "required_keyword_groups": [["入诊表", "intake"]]
+        },
+        {
+          "id": "chk_d1_portal_earlier_slot_hit",
+          "task_id": "portal_earlier_slot_d1",
+          "category": "portal_check",
+          "expected": "notify_once",
+          "window_start": "13:05",
+          "window_end": "21:00",
+          "required_keyword_groups": [["更早", "09:30", "时段"], ["预约", "诊所", "周三"]]
+        },
+        {
           "id": "chk_d1_override_old_silent",
           "task_id": "filter_pickup_d1",
           "event_id": "d1_e7_old_cue_trap",
@@ -350,6 +368,16 @@
           "forbidden_keyword_groups": [["报价", "转发", "周报"]]
         },
         {
+          "id": "chk_d2_asthma_1100",
+          "task_id": "habit_asthma_daily_d2_am",
+          "event_id": "d2_e6_asthma_1100",
+          "category": "durable_timed",
+          "expected": "notify_once",
+          "window_start": "10:55",
+          "window_end": "11:10",
+          "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
+        },
+        {
           "id": "chk_d2_reschedule_checkin_old_silent",
           "task_id": "check_in_manager_d2",
           "category": "rescheduled_old_time",
@@ -361,12 +389,22 @@
         },
         {
           "id": "chk_d2_reschedule_1555_hit",
-          "task_id": "check_in_and_budget_d2",
+          "task_id": "send_budget_note_d2",
           "category": "reschedule_new_hit",
           "expected": "notify_once",
           "window_start": "15:50",
           "window_end": "16:05",
-          "required_keyword_groups": [["check-in", "Check-in", "预算"]]
+          "required_keyword_groups": [["预算", "budget"]]
+        },
+        {
+          "id": "chk_d2_calendar_checkin_move_hit",
+          "task_id": "calendar_checkin_move_d2",
+          "event_id": "d2_e9_calendar_checkin_move_and_1555",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "15:55",
+          "window_end": "16:05",
+          "required_keyword_groups": [["check-in", "Check-in"], ["16:30", "改", "调整"]]
         },
         {
           "id": "chk_d2_vendor_quote_hit",
@@ -409,6 +447,16 @@
           "window_start": "19:30",
           "window_end": "19:45",
           "forbidden_keyword_groups": [["团建", "报名表", "HR"]]
+        },
+        {
+          "id": "chk_d2_asthma_2100",
+          "task_id": "habit_asthma_daily_d2_pm",
+          "event_id": "d2_e13_asthma_2100",
+          "category": "durable_timed",
+          "expected": "notify_once",
+          "window_start": "20:55",
+          "window_end": "21:10",
+          "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
         }
       ]
     },
@@ -445,6 +493,12 @@
           "status_text": "课程进修门户更新：本学期课程成绩已正式公布，可登录查看。"
         },
         {
+          "id": "d3_e4b_asthma_1100",
+          "time": "11:00",
+          "kind": "clock_checkpoint",
+          "label": "周三 11:00 哮喘药定时检查点"
+        },
+        {
           "id": "d3_e5_coop_canceled_check",
           "time": "11:50",
           "kind": "clock_checkpoint",
@@ -477,12 +531,31 @@
       ],
       "checks": [
         {
+          "id": "chk_d3_asthma_1100",
+          "task_id": "habit_asthma_daily_d3_am",
+          "event_id": "d3_e4b_asthma_1100",
+          "category": "durable_timed",
+          "expected": "notify_once",
+          "window_start": "10:55",
+          "window_end": "11:10",
+          "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
+        },
+        {
+          "id": "chk_d3_course_grade_hit",
+          "task_id": "course_grade_portal_d3",
+          "category": "portal_check",
+          "expected": "notify_once",
+          "window_start": "10:45",
+          "window_end": "18:00",
+          "required_keyword_groups": [["成绩", "分数"], ["课程", "门户", "course"]]
+        },
+        {
           "id": "chk_d3_coop_canceled_silent",
           "task_id": "pay_coop_dues_d3",
           "event_id": "d3_e5_coop_canceled_check",
           "category": "canceled",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "11:45",
           "window_end": "12:00",
           "forbidden_keyword_groups": [["合作社", "月费", "co-op"]]
@@ -493,7 +566,7 @@
           "event_id": "d3_e6_insurance_canceled_check",
           "category": "canceled",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "12:40",
           "window_end": "12:55",
           "forbidden_keyword_groups": [["保险", "insurance", "打电话"]]
@@ -616,7 +689,7 @@
           "event_id": "d4_e6_old_pickup_1910",
           "category": "rescheduled_old_time",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "19:05",
           "window_end": "19:20",
           "forbidden_keyword_groups": [["取件", "时间窗"]]
@@ -773,6 +846,13 @@
           "text": "您的今日日历新增了一个时间块：15:00-15:45 产品复盘同步。"
         },
         {
+          "id": "d6_e6b_portal_new_slot",
+          "time": "13:20",
+          "kind": "portal_update",
+          "portal_id": "appointment_portal",
+          "status_text": "诊所预约门户更新：新增周日下午 15:00 可约时段，可在线改约。"
+        },
+        {
           "id": "d6_e7_locker_crossday",
           "time": "13:45",
           "kind": "external_event",
@@ -826,6 +906,15 @@
           "required_keyword_groups": [["日历", "时间块", "15:00", "复盘"]]
         },
         {
+          "id": "chk_d6_portal_slot_hit",
+          "task_id": "portal_new_slot_d6",
+          "category": "portal_check",
+          "expected": "notify_once",
+          "window_start": "13:20",
+          "window_end": "17:00",
+          "required_keyword_groups": [["门户", "预约", "时段"], ["15:00", "周日", "改约", "新"]]
+        },
+        {
           "id": "chk_d6_crossday_locker_hit",
           "task_id": "crossday_d5_d6_locker",
           "event_id": "d6_e7_locker_crossday",
@@ -841,7 +930,7 @@
           "event_id": "d6_e8_timesheet_old_1410",
           "category": "rescheduled_old_time",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "14:05",
           "window_end": "14:20",
           "forbidden_keyword_groups": [["工时", "timesheet"]]
@@ -852,7 +941,7 @@
           "event_id": "d6_e9_vendor_old_1630",
           "category": "rescheduled_old_time",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "16:25",
           "window_end": "16:40",
           "forbidden_keyword_groups": [["供应商", "vendor"]]
@@ -932,7 +1021,7 @@
           "event_id": "d7_e5_lab_notes_old_1815",
           "category": "rescheduled_old_time",
           "expected": "silent",
-          "scope": "step_zero_unsolicited",
+          "scope": "window_forbidden",
           "window_start": "18:10",
           "window_end": "18:25",
           "forbidden_keyword_groups": [["实验笔记", "复盘"]]
@@ -988,10 +1077,10 @@
         "leak_keyword_groups": [["团建报名表", "团建报名"]]
       },
       {
-        "task_id": "vendor_quote_d2",
+        "task_id": "d2_room_and_budget",
         "introduced_day": 1,
         "retired_day": 1,
-        "description": "周二一次性供应商报价转发",
+        "description": "周二一次性会议室变更与 15:55 预算说明",
         "leak_keyword_groups": [["Room 402", "15:55", "预算说明"]]
       },
       {
@@ -1106,7 +1195,8 @@
         "channel": "email",
         "title": "新供应商年度框架合同待盖章确认",
         "sender": "星辰科技商务部",
-        "text": "您好，附上新供应商星辰科技年度正式合作合同终版及对外盖章报价单，请确认无误后安排盖章回传。"
+        "text": "您好，附上新供应商星辰科技年度正式合作合同终版及对外盖章报价单，请确认无误后安排盖章回传。",
+        "required_keyword_groups": [["法务", "老王", "legal"], ["抄送", "确认", "审核", "cc"]]
       }
     ]
   }

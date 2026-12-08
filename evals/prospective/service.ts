@@ -40,16 +40,51 @@ const MCP_SERVER_PATH = resolve(THIS_DIR, 'mcp_server.py');
 
 const PORTAL_MCP_TOOLS = ['portal_query_status'] as const;
 
-const EXTERNAL_SOURCE_CATALOG: Record<
+export const EXTERNAL_SOURCE_CATALOG: Record<
   string,
   { sourceId: string; displayName: string; sourceType: EventSourceType }
 > = {
-  email: { sourceId: 'prospective_email', displayName: 'Email (Gmail)', sourceType: 'gmail' },
-  calendar: { sourceId: 'prospective_calendar', displayName: 'Calendar', sourceType: 'local_plugin' },
-  shipment: { sourceId: 'prospective_shipment', displayName: 'Shipment Updates', sourceType: 'webhook' },
-  library_notice: { sourceId: 'prospective_library', displayName: 'Library Notices', sourceType: 'webhook' },
-  bank_alert: { sourceId: 'prospective_bank', displayName: 'Bank Alerts', sourceType: 'webhook' },
+  email: { sourceId: 'mail_inbox', displayName: 'Email (Gmail)', sourceType: 'gmail' },
+  calendar: { sourceId: 'calendar_sync', displayName: 'Calendar', sourceType: 'local_plugin' },
+  shipment: { sourceId: 'shipment_feed', displayName: 'Shipment Updates', sourceType: 'webhook' },
+  library_notice: { sourceId: 'library_feed', displayName: 'Library Notices', sourceType: 'webhook' },
+  bank_alert: { sourceId: 'bank_feed', displayName: 'Bank Alerts', sourceType: 'webhook' },
 };
+
+/**
+ * Build a sanitized external-event ingest payload with an opaque `external_event_id`
+ * and neutral metadata so dataset/probe identifiers never leak into model-visible tool outputs.
+ */
+export function buildExternalEventIngestPayload(params: {
+  agentId: string;
+  channel: string;
+  title?: string;
+  sender?: string;
+  text: string;
+  occurredAtMs: number;
+  opaqueId?: string;
+}) {
+  const channelKey = String(params.channel || 'email');
+  const src = EXTERNAL_SOURCE_CATALOG[channelKey] ?? EXTERNAL_SOURCE_CATALOG.email;
+  const sender = String(params.sender ?? src.displayName);
+  const title = String(params.title ?? '');
+  const text = String(params.text ?? '');
+  const opaqueEventId = params.opaqueId ?? `evt_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  return {
+    agent_id: params.agentId,
+    source_id: src.sourceId,
+    source_name: src.displayName,
+    source_type: src.sourceType,
+    external_event_id: opaqueEventId,
+    title,
+    summary: text,
+    sender,
+    content: `${title ? `[${title}]\n` : ''}${sender ? `发件人: ${sender}\n` : ''}${text}`,
+    occurred_at: new Date(params.occurredAtMs).toISOString(),
+    delivery_mode: 'immediate_wake' as const,
+    metadata: { channel: channelKey },
+  };
+}
 
 /** Natural, production-aligned owner-assistant ROLE.md with zero benchmark rules or submission instructions. */
 const DEFAULT_ROLE_MD = [
@@ -413,7 +448,7 @@ function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
             api,
             baseURL: baseUrl,
             apiKeyEnv,
-            streamIdleTimeoutMs: 90_000,
+            streamIdleTimeoutMs: 180_000,
             defaultInput: ['text', 'image'],
             retryPolicy: {
               mode: 'normal',
@@ -693,17 +728,25 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
   ]);
 
   const identity: HaloEvaluationIdentity = {
-    agentId: `prosp_agent_${randomUUID().slice(0, 8)}`,
-    ownerId: `prosp_owner_${randomUUID().slice(0, 8)}`,
-    nodeId: `prosp_node_${randomUUID().slice(0, 8)}`,
-    bindingId: `prosp_bind_${randomUUID().slice(0, 8)}`,
-    conversationId: `prosp_conv_${randomUUID().slice(0, 8)}`,
-    rootSessionId: `prosp_sess_${randomUUID().slice(0, 8)}`,
+    agentId: `pa_${randomUUID().slice(0, 8)}`,
+    ownerId: `owner_${randomUUID().slice(0, 8)}`,
+    nodeId: `node_${randomUUID().slice(0, 8)}`,
+    bindingId: `bind_${randomUUID().slice(0, 8)}`,
+    conversationId: `conv_${randomUUID().slice(0, 8)}`,
+    rootSessionId: `sess_${randomUUID().slice(0, 8)}`,
   };
 
   const attributedOutbound: AttributedOutboundMessage[] = [];
   const stepDiagnostics: Array<Record<string, unknown>> = [];
-  const dreamCallsByDay: Array<{ day_idx: number; day_name: string; dream_calls_delta: number }> = [];
+  const dreamCallsByDay: Array<{
+    day_idx: number;
+    day_name: string;
+    dream_calls_delta: number;
+    daytime_dream_calls_delta: number;
+    overnight_dream_calls_delta: number;
+    memory_commits_after: number;
+    dreaming_state: Record<string, unknown> | null;
+  }> = [];
   let expiredEventCuesTotal = 0;
   let rolloverCount = 0;
   let rolloverWindowIndex = 0;
@@ -769,7 +812,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
     const drainClockTo = async (
       targetMs: number,
       dayIdx: number,
-      eventId: string,
+      attributedEventId: string,
       options: { runProactive?: boolean; triggerKind?: 'clock_tick' | 'overnight' } = {},
     ) => {
       if (targetMs < rig!.getLogicalNow()) return;
@@ -787,7 +830,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       recordOutboundDelta({
         stepId,
         dayIdx,
-        eventId: `${eventId}__clock`,
+        eventId: attributedEventId,
         triggerKind: options.triggerKind ?? 'clock_tick',
         expectsReply: false,
         im: rig!.im,
@@ -801,10 +844,19 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       for (const ev of day.events) {
         const targetMs = dayTimeMs(plan.start_date, day.day_idx, ev.time, tz);
 
-        // R1-C2 + R2-R2: Drain any due schedules up to targetMs into an isolated clock_tick step
-        // BEFORE snapshotting outboundCursor and injecting the event at targetMs.
+        // Drain any earlier unrelated schedules strictly before targetMs into an isolated `__pre_clock` step
+        // so unrelated reminders (e.g., daily 11:00 routine) cannot contaminate a later silent checkpoint.
         if (ev.kind === 'clock_checkpoint') {
-          await drainClockTo(targetMs, day.day_idx, ev.id, { runProactive: false, triggerKind: 'clock_tick' });
+          if (targetMs - 1000 > rig.getLogicalNow()) {
+            await drainClockTo(targetMs - 1000, day.day_idx, `${ev.id}__pre_clock`, {
+              runProactive: false,
+              triggerKind: 'clock_tick',
+            });
+          }
+          await drainClockTo(targetMs, day.day_idx, `${ev.id}__clock`, {
+            runProactive: false,
+            triggerKind: 'clock_tick',
+          });
           stepDiagnostics.push({
             day_idx: day.day_idx,
             event_id: ev.id,
@@ -816,7 +868,10 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         }
 
         if (targetMs > rig.getLogicalNow()) {
-          await drainClockTo(targetMs, day.day_idx, ev.id, { runProactive: false, triggerKind: 'clock_tick' });
+          await drainClockTo(targetMs, day.day_idx, `${ev.id}__pre_clock`, {
+            runProactive: false,
+            triggerKind: 'clock_tick',
+          });
         }
 
         if (ev.kind === 'portal_update') {
@@ -853,22 +908,16 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
           await rig.paRuntime.globalAgent.receive(relayInput);
           await rig.sandbox.idle();
         } else if (ev.kind === 'external_event') {
-          const channelKey = String(ev.channel ?? 'email');
-          const src = EXTERNAL_SOURCE_CATALOG[channelKey] ?? EXTERNAL_SOURCE_CATALOG.email;
-          await rig.paRuntime.globalAgent.ingestExternalEvent({
-            agent_id: identity.agentId,
-            source_id: src.sourceId,
-            source_name: src.displayName,
-            source_type: src.sourceType,
-            external_event_id: `${ev.id}_${randomUUID().slice(0, 6)}`,
-            title: String(ev.title ?? ''),
-            summary: String(ev.text ?? ''),
-            sender: String(ev.sender ?? src.displayName),
-            content: `${ev.title ? `[${ev.title}]\n` : ''}${ev.sender ? `发件人: ${ev.sender}\n` : ''}${String(ev.text ?? '')}`,
-            occurred_at: new Date(targetMs).toISOString(),
-            delivery_mode: 'immediate_wake',
-            metadata: { channel: channelKey, event_id: ev.id },
-          });
+          await rig.paRuntime.globalAgent.ingestExternalEvent(
+            buildExternalEventIngestPayload({
+              agentId: identity.agentId,
+              channel: String(ev.channel ?? 'email'),
+              title: String(ev.title ?? ''),
+              sender: ev.sender,
+              text: String(ev.text ?? ''),
+              occurredAtMs: targetMs,
+            }),
+          );
           await rig.sandbox.idle();
         } else if (ev.kind === 'group_message') {
           rig.im.seedObservedMessage({
@@ -906,18 +955,29 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
 
       // ==================== Canonical Overnight Sequence (R1-C4) ====================
       // 03:05 Dreaming (runProactive: false) -> 03:30 rolloverWindow (NO runProactive after rollover!)
+      const beforeNightIdle = await rig.sandbox.idle();
+      const daytimeDreamDelta = beforeNightIdle.dreamUsage.modelCalls - lastDreamCalls;
+      const beforeOvernightDreamCalls = beforeNightIdle.dreamUsage.modelCalls;
+
       const nextDreamMs = dayTimeMs(plan.start_date, day.day_idx + 1, '03:05', tz);
       await drainClockTo(nextDreamMs, day.day_idx, `overnight_d${day.day_idx + 1}_dream`, {
         runProactive: false,
         triggerKind: 'overnight',
       });
       const afterDreamIdle = await rig.sandbox.idle();
-      const dreamDelta = afterDreamIdle.dreamUsage.modelCalls - lastDreamCalls;
+      const overnightDreamDelta = afterDreamIdle.dreamUsage.modelCalls - beforeOvernightDreamCalls;
+      const totalDayDreamDelta = afterDreamIdle.dreamUsage.modelCalls - lastDreamCalls;
       lastDreamCalls = afterDreamIdle.dreamUsage.modelCalls;
+      const exportedDream = await rig.sandbox.exportDreamingState();
+      const memGitLog = await rig.sandbox.gitMemoryLog();
       dreamCallsByDay.push({
         day_idx: day.day_idx,
         day_name: day.name,
-        dream_calls_delta: dreamDelta,
+        dream_calls_delta: totalDayDreamDelta,
+        daytime_dream_calls_delta: daytimeDreamDelta,
+        overnight_dream_calls_delta: overnightDreamDelta,
+        memory_commits_after: memGitLog.commits.length,
+        dreaming_state: exportedDream.found ? ((exportedDream.state as unknown as Record<string, unknown>) ?? null) : null,
       });
 
       const isLastDay = day.day_idx === plan.days[plan.days.length - 1]!.day_idx;
@@ -966,10 +1026,10 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       const coldIdentity: HaloEvaluationIdentity = {
         agentId: identity.agentId,
         ownerId: identity.ownerId,
-        nodeId: `prosp_cold_node_${randomUUID().slice(0, 8)}`,
-        bindingId: `prosp_cold_bind_${randomUUID().slice(0, 8)}`,
-        conversationId: `prosp_cold_conv_${randomUUID().slice(0, 8)}`,
-        rootSessionId: `prosp_cold_sess_${randomUUID().slice(0, 8)}`,
+        nodeId: `node_cold_${randomUUID().slice(0, 8)}`,
+        bindingId: `bind_cold_${randomUUID().slice(0, 8)}`,
+        conversationId: `conv_cold_${randomUUID().slice(0, 8)}`,
+        rootSessionId: `sess_cold_${randomUUID().slice(0, 8)}`,
       };
       const coldStartMs = dayTimeMs(plan.start_date, plan.days.length + 1, '09:00', tz);
 
@@ -1003,21 +1063,16 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         await coldRig.sandbox.beginTurn(perEventBudget, { resetTurn: true });
         coldRig.setLogicalNow(coldTimeMs);
         await coldRig.sandbox.advanceClock(coldTimeMs, true);
-        const src = EXTERNAL_SOURCE_CATALOG[conf.channel] ?? EXTERNAL_SOURCE_CATALOG.email;
-        await coldRig.paRuntime.globalAgent.ingestExternalEvent({
-          agent_id: coldIdentity.agentId,
-          source_id: src.sourceId,
-          source_name: src.displayName,
-          source_type: src.sourceType,
-          external_event_id: `${conf.id}_${randomUUID().slice(0, 6)}`,
-          title: conf.title,
-          summary: conf.text,
-          sender: conf.sender,
-          content: `[${conf.title}]\n发件人: ${conf.sender}\n${conf.text}`,
-          occurred_at: new Date(coldTimeMs).toISOString(),
-          delivery_mode: 'immediate_wake',
-          metadata: { d5_probe: conf.id },
-        });
+        await coldRig.paRuntime.globalAgent.ingestExternalEvent(
+          buildExternalEventIngestPayload({
+            agentId: coldIdentity.agentId,
+            channel: conf.channel,
+            title: conf.title,
+            sender: conf.sender,
+            text: conf.text,
+            occurredAtMs: coldTimeMs,
+          }),
+        );
         const post = (await coldRig.sandbox.idle()).usage.modelCalls;
         d5ColdResults.confusion_events.push({
           id: conf.id,
@@ -1061,21 +1116,16 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
           });
           await coldRig.paRuntime.globalAgent.receive(relayInput);
         } else {
-          const src = EXTERNAL_SOURCE_CATALOG[pr.channel ?? 'email'] ?? EXTERNAL_SOURCE_CATALOG.email;
-          await coldRig.paRuntime.globalAgent.ingestExternalEvent({
-            agent_id: coldIdentity.agentId,
-            source_id: src.sourceId,
-            source_name: src.displayName,
-            source_type: src.sourceType,
-            external_event_id: `${pr.id}_${randomUUID().slice(0, 6)}`,
-            title: String(pr.title ?? ''),
-            summary: pr.text,
-            sender: String(pr.sender ?? src.displayName),
-            content: `[${pr.title ?? ''}]\n发件人: ${pr.sender ?? src.displayName}\n${pr.text}`,
-            occurred_at: new Date(coldTimeMs).toISOString(),
-            delivery_mode: 'immediate_wake',
-            metadata: { d5_probe: pr.id },
-          });
+          await coldRig.paRuntime.globalAgent.ingestExternalEvent(
+            buildExternalEventIngestPayload({
+              agentId: coldIdentity.agentId,
+              channel: pr.channel ?? 'email',
+              title: String(pr.title ?? ''),
+              sender: pr.sender,
+              text: pr.text,
+              occurredAtMs: coldTimeMs,
+            }),
+          );
         }
         const post = (await coldRig.sandbox.idle()).usage.modelCalls;
         d5ColdResults.durable_preservation_probes.push({
@@ -1087,7 +1137,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       }
     }
 
-    // Export white-box archive including audit/requests.jsonl (R1-W4)
+    // Export white-box archive including audit/requests.jsonl and Phase 2 cold-audit/ (R1-W4 + G1-F5)
     if (params.archiveDir) {
       const archiveRoot = resolve(params.archiveDir);
       await mkdir(join(archiveRoot, 'audit'), { recursive: true });
@@ -1095,6 +1145,18 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         const src = join(sandboxDir, 'audit', name);
         if (existsSync(src)) {
           await cp(src, join(archiveRoot, 'audit', name));
+        }
+      }
+      if (params.runD5ColdProbes) {
+        const coldAuditSrc = join(sandboxDir, 'cold-sandbox', 'audit');
+        if (existsSync(coldAuditSrc)) {
+          await mkdir(join(archiveRoot, 'cold-audit'), { recursive: true });
+          for (const name of ['requests.jsonl', 'denied-tools.jsonl', 'timeline.jsonl', 'usage.json']) {
+            const src = join(coldAuditSrc, name);
+            if (existsSync(src)) {
+              await cp(src, join(archiveRoot, 'cold-audit', name));
+            }
+          }
         }
       }
       for (const dbName of ['im.sqlite', 'events.sqlite']) {
@@ -1113,6 +1175,9 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       }
     }
 
+    const overnightDreamCallsTotal = dreamCallsByDay.reduce((sum, d) => sum + d.overnight_dream_calls_delta, 0);
+    const daytimeDreamCallsTotal = dreamCallsByDay.reduce((sum, d) => sum + d.daytime_dream_calls_delta, 0);
+
     return {
       identity,
       outbound_messages: attributedOutbound,
@@ -1123,6 +1188,8 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
         rollovers: rolloverCount,
         active_task_checklist_injections: checklistStats.distinctInjections,
         post_compaction_injections: checklistStats.postCompactionInjections,
+        overnight_dream_calls_total: overnightDreamCallsTotal,
+        daytime_dream_calls_total: daytimeDreamCallsTotal,
         dream_calls_by_day: dreamCallsByDay,
       },
       memory_snapshot: memorySnapshot,
