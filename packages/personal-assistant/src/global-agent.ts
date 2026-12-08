@@ -42,6 +42,21 @@ const callPosition = (event: RuntimeEvent | undefined): PublicationPosition | un
   seq: event.seq, turn: typeof event.data.turn === 'number' ? event.data.turn : undefined,
 };
 
+function unwrapCredentialGatewayResult(payload: Record<string, unknown>, operation: string): Record<string, unknown> {
+  if (payload.ok === false) {
+    const detail = payload.error;
+    const message =
+      detail && typeof detail === 'object' && typeof (detail as { message?: unknown }).message === 'string'
+        ? (detail as { message: string }).message
+        : JSON.stringify(detail ?? `${operation} failed`);
+    throw Object.assign(new Error(message), { detail });
+  }
+  if (payload.ok === true && payload.result && typeof payload.result === 'object') {
+    return payload.result as Record<string, unknown>;
+  }
+  throw new Error(`Invalid gateway response envelope for ${operation}`);
+}
+
 /** Cross-chat cognition and delivery. The runtime alone schedules model turns. */
 export class GlobalAgent {
   private readonly sourceRefreshes = new Map<string, Promise<ReadonlySet<string>>>();
@@ -1246,7 +1261,7 @@ export class GlobalAgent {
           ...call.args,
           ...(conversationId ? { conversation_id: conversationId } : {}),
         });
-        return reply.payload;
+        return unwrapCredentialGatewayResult(reply.payload, 'credential.request.create');
       }
       if (call.method === 'credential.handoff.clear_fence') {
         const lifecycleRevision = call.lifecycle_revision ?? this.options.store.lifecycle.assert(call.agentId);
@@ -1260,7 +1275,7 @@ export class GlobalAgent {
           ...paFields,
           ...call.args,
         });
-        return reply.payload;
+        return unwrapCredentialGatewayResult(reply.payload, 'credential.request.clear_fence');
       }
       if (call.method === 'credential.resume.check') {
         const lifecycleRevision = call.lifecycle_revision ?? this.options.store.lifecycle.assert(call.agentId);
@@ -1274,7 +1289,7 @@ export class GlobalAgent {
           ...paFields,
           ...call.args,
         });
-        return reply.payload;
+        return unwrapCredentialGatewayResult(reply.payload, 'credential.request.resume_check');
       }
       if (call.method === 'events') {
         if (agentConfig?.mode !== 'global') throw new Error('External events require a global mode Agent');

@@ -138,7 +138,41 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
     const relay = {
       request: vi.fn(async (type: string, payload: Record<string, unknown>) => {
         relayRequests.push({ type, payload });
-        return { payload: { request_id: 'cred_ok', status: 'pending' } };
+        if (type === 'credential.request.create') {
+          return {
+            payload: {
+              request_id: 'rpc-corr-1',
+              ok: true,
+              result: {
+                request_id: 'cred_ok',
+                message_id: 'msg_card_1',
+                conversation_id: 'conv-dm-ord',
+                status: 'pending',
+                card_seq: 1,
+                lifecycle_revision: 1,
+              },
+            },
+          };
+        }
+        if (type === 'credential.request.clear_fence') {
+          return {
+            payload: {
+              request_id: 'rpc-corr-2',
+              ok: true,
+              result: { clear_seq: 1, cleared_through_card_seq: 1 },
+            },
+          };
+        }
+        if (type === 'credential.request.resume_check') {
+          return {
+            payload: {
+              request_id: 'rpc-corr-3',
+              ok: false,
+              error: { code: 'agent_disabled', message: 'Agent disabled' },
+            },
+          };
+        }
+        return { payload: { request_id: 'rpc-corr-other', ok: true, result: {} } };
       }),
     };
 
@@ -207,7 +241,7 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
     // 2. Ordinary global product.call('credential.handoff.create') resolves short message ref and omits PA binding fields.
     const ordBinding = store.bindingFor('ord-gl', 'global:ord-gl')!;
     const shortMsgRef = store.toolReferences.messageRef('ord-gl', 'long-canonical-message-id-999');
-    await gl.call({
+    const createResult = await gl.call({
       operationId: 'op-1',
       callId: 'call-1',
       method: 'credential.handoff.create',
@@ -227,11 +261,49 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
         source_message_id: shortMsgRef,
       },
     });
+    expect(createResult).toEqual({
+      request_id: 'cred_ok',
+      message_id: 'msg_card_1',
+      conversation_id: 'conv-dm-ord',
+      status: 'pending',
+      card_seq: 1,
+      lifecycle_revision: 1,
+    });
     const ordCall = relayRequests.find(r => r.type === 'credential.request.create');
     expect(ordCall?.payload).toMatchObject({
       agent_id: 'ord-gl',
       source_message_id: 'long-canonical-message-id-999',
     });
     expect(ordCall?.payload.binding_id).toBeUndefined();
+
+    // 3. clear_fence unwraps `.result` and resume_check surfaces gateway `{ ok: false, error }` envelopes.
+    const clearResult = await gl.call({
+      operationId: 'op-2',
+      callId: 'call-2',
+      method: 'credential.handoff.clear_fence',
+      sessionId: ordBinding.sessionId,
+      rootSessionId: ordBinding.sessionId,
+      agentId: 'ord-gl',
+      ownerId: 'owner-1',
+      args: {
+        consumer_id: 'mcp.amap',
+        credential_slot: 'api_key',
+        clear_operation_id: 'clear-op-1',
+      },
+    });
+    expect(clearResult).toEqual({ clear_seq: 1, cleared_through_card_seq: 1 });
+
+    await expect(
+      gl.call({
+        operationId: 'op-3',
+        callId: 'call-3',
+        method: 'credential.resume.check',
+        sessionId: ordBinding.sessionId,
+        rootSessionId: ordBinding.sessionId,
+        agentId: 'ord-gl',
+        ownerId: 'owner-1',
+        args: { request_id: 'cred_ok' },
+      }),
+    ).rejects.toThrow('Agent disabled');
   });
 });

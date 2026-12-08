@@ -295,11 +295,16 @@ export function registerCredentialAndMcpTools(
           },
           exec,
         );
+        if (typeof created.request_id !== 'string' || !created.request_id || typeof created.conversation_id !== 'string' || !created.conversation_id) {
+          throw new Error('Gateway returned an incomplete credential handoff response.');
+        }
         return {
           status: 'pending_user_input',
           request_id: created.request_id,
           conversation_id: created.conversation_id,
-          ...(created.conversation_url ? { conversation_url: created.conversation_url } : {}),
+          ...(typeof created.conversation_url === 'string' && created.conversation_url
+            ? { conversation_url: created.conversation_url }
+            : {}),
           guidance:
             '受保护凭据卡片已发送到主人私聊。请告知用户核对卡片目标后填写并提交，然后结束本轮等待系统自动唤醒续办；严禁要求用户在聊天中发送明文凭据或自行轮询重试。',
         };

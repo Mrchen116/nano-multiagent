@@ -831,7 +831,13 @@ async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise
         agent_id: agent.agentId,
         limit: 20,
       });
-      const items = Array.isArray(res.payload?.items) ? (res.payload.items as Array<{
+      if (res.payload?.ok !== true) {
+        throw new Error(
+          `credential.wakeups.read failed: ${JSON.stringify(res.payload?.error ?? 'invalid_envelope')}`,
+        );
+      }
+      const wakeResult = res.payload.result as { items?: unknown } | undefined;
+      const items = Array.isArray(wakeResult?.items) ? (wakeResult.items as Array<{
         wakeup_id: string;
         agent_id: string;
         conversation_id: string;
@@ -850,11 +856,16 @@ async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise
         ackIds.push(item.wakeup_id);
       }
       if (ackIds.length) {
-        await relay.request('credential.wakeups.ack', {
+        const ackRes = await relay.request('credential.wakeups.ack', {
           node_id: config.node.node_id,
           agent_id: agent.agentId,
           wakeup_ids: ackIds,
         });
+        if (ackRes.payload?.ok !== true) {
+          throw new Error(
+            `credential.wakeups.ack failed: ${JSON.stringify(ackRes.payload?.error ?? 'invalid_envelope')}`,
+          );
+        }
       }
     } catch (error) {
       reportError(error);
