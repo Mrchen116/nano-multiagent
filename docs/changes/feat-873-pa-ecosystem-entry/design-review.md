@@ -233,3 +233,55 @@ N/A（Round 1 首轮审查，无历史问题）。
 
 - **`R2-W1` — `accepted`**：已将 `specs/gateway/agent-capabilities.md` 中 `Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离` 重新精确锚定到其真实 canonical 父级 `### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`（L1242），完整保留 canonical L1272 的全部适用子句（含外部 CLI `explicit_denylist` 边界与通用端到端闭环职责引导），并明确保留两个 `MODIFIED` Requirement 下其余全部适用既有 Scenario。
 - **`R2-R1` — `accepted`**：已在 `design.md` §关键决策-2 将携程旧本地凭证存在性探测改为跨平台只读参数 `node .../scripts/ctrip-query.mjs --check-local-file`，替代 POSIX `test -s`，实现 macOS / Windows / Linux 行为一致。
+
+
+---
+
+## Round 3
+
+- **Reviewer Target**: Independent Gate 2 Design Reviewer (`change-design-reviewer`, integrated `agent-context-review` design mode, conversation `fe13382d-8532-4c32-801c-d7a1f7700258`)
+- **Target Artifact / Commit**: `docs/changes/feat-873-pa-ecosystem-entry/` at frozen commit `b3e2843203969a888ad14a8be1d927177a9b1dee` (branch `unit/feat-892-agent-credential-handoff-and-dynamic-mcp`)
+- **review_mode**: `closure`
+- **mode_reason**: `d2f2f2508..b3e284320` 仅包含针对 Round 2 唯一剩余告警 `R2-W1` 的 delta-spec 锚点修正与既有 Scenario/条款保全，以及采纳可选建议 `R2-R1` 的单行跨平台只读探测参数更新，未引入新的架构决策、共享接口或里程碑变化，适合以 `closure` 模式核实闭环。
+- **started_at**: `2026-12-08T14:29:46+09:00`
+- **completed_at**: `2026-12-08T14:30:20+09:00`
+- **duration**: `34s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL`, `0 WARNING`, `0 Recommendations`
+
+> 全部历史问题（Round 1 `R1-C1..C3`、`R1-W1..W2`、`R1-R1..R3` 及 Round 2 `R2-W1`、`R2-R1`）均已核实闭环，delta-spec 锚点与 canonical 契约逐条对齐无遗漏，满足进入实施阶段（Gate 2 通过）条件。
+
+---
+
+### Coverage 与证据
+
+- **变更核查（`d2f2f2508..b3e284320`）**：
+  - `docs/changes/feat-873-pa-ecosystem-entry/specs/gateway/agent-capabilities.md`（L37-62）：逐字对照 canonical `docs/specs/gateway/agent-capabilities.md` L293-366 与 L1242-1274，确认：
+    1. `PA 内置 skill 启动自举` 正文完整更新 `personal/` 为 PA 根会话专属 `nano-pa-ecosystem` 且明确清理旧 `tripai-skill`，并逐一列出原样保留的全部 10 条既有 Scenario；
+    2. `Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离` 已精确锚定到真实父级 `### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`（canonical L1242），前 4 条既有 Scenario 逐一列出原样保留，L61 完整保留 canonical L1272 的全部适用子句（含外部 CLI `explicit_denylist` 边界与通用端到端闭环职责引导），L62 将 `builtin-skills/personal/` 与 `external_credential`/`dynamic_mcp` 同步归入对所有 Worker 统一不可见项。
+  - `docs/changes/feat-873-pa-ecosystem-entry/design.md`（L78）：核实已改为跨平台 `node <personal-builtin-root>/nano-pa-ecosystem/scripts/ctrip-query.mjs --check-local-file`（兼容 macOS / Windows / Linux），保留禁 `cat`/`read` 明文泄露约束。
+  - 完整性脚本验证：`python3 scripts/docs_check.py` 在 `b3e284320` 通过（`259 maintained Markdown sources, 75 required routes`）。
+- **未受影响项（`retained_from: Round 1, Round 2`）**：其余现状断言、架构边界、`personal/` `root_only` 与 `capabilities.ts:8` 必改点、携程 `ctrip-query.mjs` 与 `feat-892` 接口闭合、Agent Context Engineering 约束、五端对齐矩阵、审查编组与 M1 范围未发生变化，沿用 Round 1 与 Round 2 证据。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R2-W1`（继承自 `R1-C2` 残余项） | `accepted`（重新锚定到 canonical L1242 并完整保留 L1272 子句与全部适用既有 Scenario） | 核对 `specs/gateway/agent-capabilities.md` L37-62 与 canonical `docs/specs/gateway/agent-capabilities.md` L293-366、L1242-1274：父级 Requirement 标题、保留 Scenario 列表（10 条 + 4 条）与 L1272 全部适用子句均逐字对齐无丢失。 | `closed` |
+| `R2-R1` | `accepted`（`design.md` L78 改用 `--check-local-file` 替代 `test -s`） | 核对 `git diff d2f2f2508..b3e284320 -- docs/changes/feat-873-pa-ecosystem-entry/design.md`：已更新为跨平台 `node <personal-builtin-root>/nano-pa-ecosystem/scripts/ctrip-query.mjs --check-local-file`。 | `closed` |
+
+---
+
+### Issues
+
+无（`0 CRITICAL`, `0 WARNING`）。
+
+---
+
+### Recommendations
+
+无。

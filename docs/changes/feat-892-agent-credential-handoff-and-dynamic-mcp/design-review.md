@@ -232,3 +232,48 @@ Round 1 全部 **4 项 CRITICAL**（`R1-C1`–`R1-C4`）、**3 项 WARNING**（`
 - **`R2-W1` — `accepted`**：已在 `specs/gateway/agent-capabilities.md` 的两条 `MODIFIED Requirements`（`全局主 Agent 保留默认工具并具备固定基础能力` 与 `Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`）中完整保留 canonical L451–463 与 L848–888 的全部适用规范段落及 7 条既有 Scenario，并显式更新 `显式空名单拒绝业务工具但保留上下文内部操作与根基础设施工具` 与 `显式工具白名单不被默认集合自动扩宽` 以衔接全模式根固定项 `external_credential`/`dynamic_mcp` 与动态 MCP 准入。
 - **`R2-W2` — `accepted`**：已将 `design.md` §关键决策-2 中的动态 MCP 子 Agent 排除条件由 `isOrdinaryChild(agent) || isWorkWorker` 修正为 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`，完整覆盖普通 subagent、DSH Worker、`worker-fork` 与嵌套子 Agent。
 - **`R2-R1` — `accepted`**：已在 `design.md` §关键决策-2 补充在 `agent-config.ts` `system-prompt/assemble` 中对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))` 过滤 `section.name.startsWith('mcp:')`，防止 `dsh-mcp-client` server instructions 泄露至无 MCP 工具的子 Agent 提示词。
+
+
+---
+
+## Round 3
+
+### Metadata
+
+- **reviewer**: Independent Gate 2 Design Reviewer (`change-design-reviewer`, Antigravity subagent `2d932360-3ed3-491d-8d12-dfcb7fc027d3`, same reviewer as Rounds 1–2)
+- **target**: `docs/changes/feat-892-agent-credential-handoff-and-dynamic-mcp/` @ frozen commit `b3e284320` (closure diff from `d2f2f2508`)
+- **review_mode**: `closure`
+- **mode_reason**: 本轮仅针对 Round 2 遗留的 2 项有界 WARNING（`R2-W1`、`R2-W2`）及 1 项 Recommendation（`R2-R1`）做了精确修订，未改变需求、核心架构边界、共享接口或 milestone；采用 `closure` 模式核实全部历史问题闭环并确认无新引入缺陷。
+- **started_at**: `2026-12-08T14:30:02+09:00`
+- **completed_at**: `2026-12-08T14:30:18+09:00`
+- **duration**: `16s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL`, `0 WARNING`, `0 Recommendations`
+
+全部历史问题（Round 1 的 4 CRITICAL / 4 WARNING / 2 Recommendations 与 Round 2 的 2 WARNING / 1 Recommendation）均已获实质闭环，无未决阻塞项，设计文档与 5 份 delta-spec 一致且通过 `scripts/docs_check.py`，可进入 Gate 2 之后的实施阶段。
+
+### Coverage & Evidence
+
+- **Retained from Rounds 1 & 2**（`retained_from: Round 1, Round 2`）：除 `design.md` §关键决策-2（L118）与 `specs/gateway/agent-capabilities.md`（L5-66）外，其余章节、其余 4 份 delta-spec、DSH `0.2.2-rc.5` 契约核对与代码库装配证据均无变更（`git diff --stat d2f2f2508..b3e284320 -- docs/changes/feat-892-agent-credential-handoff-and-dynamic-mcp/` 确认仅 3 个文件变动）。
+- **Closure Verification（`d2f2f2508..b3e284320`）**：
+  - 逐行对照 `docs/specs/gateway/agent-capabilities.md:451-463, 848-888` 与修订后 `specs/gateway/agent-capabilities.md:5-66`，确认两条 `MODIFIED Requirements` 已完整保留全部 3 段规范正文及全部 7 条既有 Scenario，并准确衔接 `external_credential`/`dynamic_mcp` 根固定项与动态 MCP 准入及子 Agent 服务端指令隔离。
+  - 核对 `git diff d2f2f2508..b3e284320 -- docs/changes/feat-892-agent-credential-handoff-and-dynamic-mcp/design.md`，确认 L118 已精确对齐 `capabilities.ts:146,156,160`（`isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`）并采纳 `system-prompt/assemble` 过滤 `section.name.startsWith('mcp:')`。
+  - 运行 `python3 scripts/docs_check.py` 通过（`259 maintained Markdown sources, 75 required routes`）。
+
+### Historical Issue Closure
+
+| 原 Issue ID | Author Resolution | 本轮核查证据 | 状态 |
+|---|---|---|---|
+| `R2-W1` | `accepted` | `specs/gateway/agent-capabilities.md:5-66` 已完整保留 canonical L451–463 与 L848–888 的 3 段规范正文与全部 7 条既有 Scenario（并更新白名单条款衔接全模式根固定项与动态 MCP），新增动态 MCP Scenario 语义闭合且 `docs_check.py` 通过 | **closed** |
+| `R2-W2` | `accepted` | `design.md` L118 已修正为 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`，完整覆盖普通 subagent、DSH Worker、`worker-fork` 与嵌套子 Agent | **closed** |
+| `R2-R1` | `accepted` | `design.md` L118 已补充在 `agent-config.ts` `system-prompt/assemble` 中对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))` 过滤 `section.name.startsWith('mcp:')`，`specs/gateway/agent-capabilities.md:65` 同步覆盖 | **closed** |
+
+### Issues
+
+None.
+
+### Recommendations
+
+None.
