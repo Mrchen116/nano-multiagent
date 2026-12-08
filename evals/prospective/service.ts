@@ -244,7 +244,7 @@ export function dayTimeMs(startDateIso: string, dayOffset: number, hhmm: string,
 
 /** Aggregate `EvaluationChat.taskGraphSummary()` into status counts, wait kinds, and expired auto-closed count. */
 export function summarizeTaskGraph(
-  rawSummary: { graphs: Array<{ document: unknown }> },
+  rawSummary: unknown,
   expiredEventCuesTickTotal = 0,
 ): {
   graph_count: number;
@@ -259,8 +259,17 @@ export function summarizeTaskGraph(
   let totalNodes = 0;
   let expiredAutoClosed = 0;
 
-  for (const graph of rawSummary.graphs ?? []) {
-    const doc = graph.document as { nodes?: Array<Record<string, unknown>> } | null;
+  const rawGraphs =
+    rawSummary && typeof rawSummary === 'object' && 'graphs' in rawSummary
+      ? (rawSummary as { graphs?: unknown }).graphs
+      : undefined;
+  const graphs = Array.isArray(rawGraphs) ? rawGraphs : [];
+
+  for (const graph of graphs) {
+    const doc =
+      graph && typeof graph === 'object' && 'document' in graph
+        ? ((graph as { document?: unknown }).document as { nodes?: Array<Record<string, unknown>> } | null)
+        : null;
     const nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
     for (const node of nodes) {
       totalNodes++;
@@ -278,7 +287,7 @@ export function summarizeTaskGraph(
   }
 
   return {
-    graph_count: (rawSummary.graphs ?? []).length,
+    graph_count: graphs.length,
     total_nodes: totalNodes,
     status_counts: statusCounts,
     wait_kind_counts: waitKindCounts,
