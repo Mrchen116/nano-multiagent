@@ -3,6 +3,7 @@
 ## Relations
 
 - Related: `feat-885-prospective-waiting-and-proactive-memory`, `feat-898-triggerbench-pa-eval`
+- Source Eval Run: [`tb-baseline-100-high`](../../../../evals/triggerbench/runs/2026-12-08-bc29265-base100.md#4-bad-cases-与根因归类)
 
 ## 原始报告
 
