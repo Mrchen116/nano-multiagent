@@ -1,3 +1,4 @@
+import '@fontsource-variable/inter';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import { NanoBrand } from '../../app/shell/nano-brand';
@@ -13,9 +14,29 @@ import './public-home.css';
 
 type ActiveVideo = 'none' | 'hero' | 'walkthrough';
 
+function upsertMetaTag(attr: 'name' | 'property', key: string, content: string) {
+  let el = document.head.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
+function upsertCanonicalLink(href: string) {
+  let el = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+  if (!el) {
+    el = document.createElement('link');
+    el.setAttribute('rel', 'canonical');
+    document.head.appendChild(el);
+  }
+  el.setAttribute('href', href);
+}
+
 /** Present the public product story while preserving returning users' entry route. */
 export function PublicHomePage({ restoreSession = false }: { restoreSession?: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const location = useLocation();
   const text = (key: string) => t(`crewdenHome.${key}`);
   const user = useAuthStore(s => s.user);
@@ -30,6 +51,32 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   useEffect(() => {
     if ((restoreSession || desktop) && !hydrated) void useAuthStore.getState().hydrate();
   }, [restoreSession, desktop, hydrated]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const isZh = i18n.language?.startsWith('zh');
+    const seoTitle = t('crewdenHome.seo.title');
+    const seoDescription = t('crewdenHome.seo.description');
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const canonicalUrl = origin ? `${origin}/about` : '/about';
+    const ogImageUrl = origin ? `${origin}/og-image.png` : '/og-image.png';
+
+    document.documentElement.lang = isZh ? 'zh-CN' : 'en';
+    document.title = seoTitle;
+    upsertMetaTag('name', 'description', seoDescription);
+    upsertMetaTag('property', 'og:type', 'website');
+    upsertMetaTag('property', 'og:site_name', 'Crewden');
+    upsertMetaTag('property', 'og:title', seoTitle);
+    upsertMetaTag('property', 'og:description', seoDescription);
+    upsertMetaTag('property', 'og:image', ogImageUrl);
+    upsertMetaTag('property', 'og:url', canonicalUrl);
+    upsertMetaTag('property', 'og:locale', isZh ? 'zh_CN' : 'en_US');
+    upsertMetaTag('name', 'twitter:card', 'summary_large_image');
+    upsertMetaTag('name', 'twitter:title', seoTitle);
+    upsertMetaTag('name', 'twitter:description', seoDescription);
+    upsertMetaTag('name', 'twitter:image', ogImageUrl);
+    upsertCanonicalLink(canonicalUrl);
+  }, [i18n.language, t]);
 
   useEffect(() => {
     if (!location.hash) return;
@@ -80,7 +127,9 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
               {titleSecond}
             </h1>
             <p className="crew-hero-sub">
-              <strong>{text('definition')}</strong> {text('intro')}
+              <strong>{text('definition')}</strong>
+              {needsDesktopSpace ? ' ' : null}
+              {text('intro')}
             </p>
             <HeroDownloadActions
               materials={materials}

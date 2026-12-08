@@ -120,6 +120,27 @@ function IphoneGlyph() {
   );
 }
 
+function useIsMobileViewport(): boolean {
+  const [mobile, setMobile] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(max-width: 640px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 640px)');
+    setMobile(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => setMobile(event.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
+
+  return mobile;
+}
+
 /** Render the focused Hero primary/secondary CTA pair matched to the visitor's detected OS. */
 export function HeroDownloadActions({
   materials,
@@ -134,6 +155,7 @@ export function HeroDownloadActions({
   const dl = (key: string, opts?: Record<string, unknown>) => t(`crewdenDownload.${key}`, opts);
   const user = useAuthStore(s => s.user);
   const [platform] = useState<VisitorPlatform>(() => detectVisitorPlatform());
+  const isMobileViewport = useIsMobileViewport();
   const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register';
   const webEntryLabel = user ? dl('openWorkspace') : dl('useInBrowser');
 
@@ -157,7 +179,9 @@ export function HeroDownloadActions({
   const macDownload = mac?.download_url;
   const win = platform === 'windows' ? materials?.desktop_win32_x64 : null;
   const iosDownload = platform === 'ios' ? materials?.ios?.download_url : undefined;
-  const matchedDownload = macDownload || win?.download_url || iosDownload;
+  // On narrow mobile viewports, avoid pushing a desktop DMG/EXE installer as the primary Hero CTA.
+  const suppressDesktopInstallerOnMobile = isMobileViewport && (platform === 'macos' || platform === 'windows');
+  const matchedDownload = suppressDesktopInstallerOnMobile ? undefined : (macDownload || win?.download_url || iosDownload);
 
   if (matchedDownload) {
     const heroCtaLabel =

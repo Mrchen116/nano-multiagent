@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BookmarkCheck,
   Check,
   Clock3,
   FolderGit2,
@@ -7,7 +8,6 @@ import {
   Laptop,
   Lock,
   ShieldCheck,
-  Sparkles,
   Terminal,
 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
@@ -34,10 +34,7 @@ export function FeatureShowcase() {
     <section className="crew-band crew-band--white" id="capabilities" aria-labelledby="crew-capabilities-title">
       <div className="crew-shell">
         <div className="crew-section-head crew-bento-head">
-          <div>
-            <h2 id="crew-capabilities-title">{cap('title')}</h2>
-            <p className="crew-bento-disclosure">{cap('localDisclosure')}</p>
-          </div>
+          <h2 id="crew-capabilities-title">{cap('title')}</h2>
           <p>{cap('subtitle')}</p>
         </div>
 
@@ -166,6 +163,11 @@ export function FeatureShowcase() {
             </div>
 
             <div className="crew-pa-scene">
+              <div className="crew-pa-identity">
+                <span className="crew-pa-identity-pill">{cap('pa.identityPill')}</span>
+                <span className="crew-pa-identity-note">{cap('pa.scopeNote')}</span>
+              </div>
+
               <div className="crew-pa-tabs" role="group" aria-label={cap('pa.switchAria')}>
                 {(['work', 'life'] as const).map(ctx => (
                   <button
@@ -184,7 +186,7 @@ export function FeatureShowcase() {
                 <p className="crew-pa-event">{cap(`pa.contexts.${paContext}.event`)}</p>
 
                 <div className="crew-pa-memory">
-                  <Sparkles size={14} strokeWidth={2} aria-hidden="true" />
+                  <BookmarkCheck size={14} strokeWidth={2} aria-hidden="true" />
                   <div>
                     <strong>{cap(`pa.contexts.${paContext}.memoryLabel`)}</strong>
                     <span>{cap(`pa.contexts.${paContext}.memoryBody`)}</span>

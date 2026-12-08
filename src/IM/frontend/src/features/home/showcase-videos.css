@@ -98,7 +98,7 @@
   -webkit-backdrop-filter: blur(14px);
   color: #ffffff;
   font-size: 13px;
-  font-weight: 520;
+  font-weight: 500;
   border: 1px solid rgba(255, 240, 181, 0.28);
 }
 
@@ -129,7 +129,7 @@
 
 .crew-cinema-fallback-bar a {
   color: var(--crew-ink);
-  font-weight: 560;
+  font-weight: 500;
   text-decoration: underline;
   text-decoration-color: var(--crew-line-strong);
   text-underline-offset: 3px;
@@ -173,7 +173,7 @@
 .crew-cinema-dialog-title {
   margin: 0;
   font-size: 14px;
-  font-weight: 520;
+  font-weight: 500;
   color: #f3f0e8;
 }
 
@@ -187,7 +187,7 @@
   background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
   font-size: 13px;
-  font-weight: 520;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -221,9 +221,9 @@
 /* Act 2 Walkthrough Player + 4-Chapter Rail */
 .crew-walk-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.58fr) minmax(300px, 1fr);
-  gap: 24px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1.56fr) minmax(300px, 1fr);
+  gap: 20px;
+  align-items: start;
 }
 
 .crew-walk-player {
@@ -233,8 +233,8 @@
   overflow: hidden;
   background: var(--crew-cinema-bg);
   border: 1px solid var(--crew-line);
-  box-shadow: 0 22px 48px -32px rgba(24, 23, 21, 0.2);
-  align-self: center;
+  box-shadow: 0 20px 44px -30px rgba(24, 23, 28, 0.2);
+  align-self: start;
   margin: 0;
 }
 
@@ -250,7 +250,7 @@
 .crew-walk-overlay {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(21, 20, 18, 0) 58%, rgba(21, 20, 18, 0.48) 100%);
+  background: linear-gradient(180deg, rgba(21, 20, 18, 0) 68%, rgba(21, 20, 18, 0.28) 100%);
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -264,31 +264,39 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 18px;
+  padding: 9px 17px;
   border-radius: 999px;
-  background: var(--crew-butter);
-  color: var(--crew-butter-ink);
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--crew-ink);
+  border: 1px solid rgba(255, 255, 255, 0.98);
   font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
-  box-shadow: 0 12px 26px -10px rgba(21, 20, 18, 0.45);
-  transition: background 140ms ease, transform 140ms ease;
+  box-shadow: 0 12px 26px -10px rgba(21, 20, 24, 0.36);
+  transition: background 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.crew-walk-play-btn svg {
+  color: var(--crew-lilac-ink);
 }
 
 .crew-walk-play-btn:hover {
-  background: var(--crew-butter-hover);
+  background: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px -10px rgba(21, 20, 24, 0.44);
 }
 
 .crew-walk-badge {
   padding: 7px 13px;
   border-radius: 999px;
-  background: rgba(21, 20, 18, 0.72);
+  background: rgba(24, 23, 28, 0.72);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: #ffffff;
   font-size: 12px;
-  font-weight: 520;
+  font-weight: 500;
   white-space: nowrap;
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
@@ -300,22 +308,23 @@
   border: 1px solid var(--crew-line);
   border-radius: 16px;
   background: #ffffff;
-  padding: 8px;
-  gap: 4px;
+  padding: 6px;
+  gap: 3px;
   list-style: none;
   margin: 0;
+  box-shadow: 0 16px 36px -32px rgba(24, 23, 28, 0.18);
 }
 
 .crew-chapter-item {
   width: 100%;
   text-align: left;
-  padding: 14px 15px;
+  padding: 11px 14px;
   border-radius: 11px;
   border: 1px solid transparent;
   background: transparent;
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: 3px 12px;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 2px 10px;
   transition: background 140ms ease, border-color 140ms ease;
 }
 
@@ -330,7 +339,7 @@ button.crew-chapter-item.is-active {
 
 .crew-chapter-time {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--crew-muted);
   padding-top: 2px;
@@ -341,16 +350,16 @@ button.crew-chapter-item.is-active .crew-chapter-time {
 }
 
 .crew-chapter-title {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--crew-ink);
-  line-height: 1.35;
+  line-height: 1.32;
 }
 
 .crew-chapter-desc {
   grid-column: 2;
-  font-size: 13px;
-  line-height: 1.58;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--crew-muted);
   margin: 2px 0 0;
 }
@@ -399,9 +408,9 @@ button.crew-chapter-item.is-active .crew-chapter-time {
     text-overflow: ellipsis;
   }
   .crew-chapter-item {
-    padding: 12px;
-    grid-template-columns: 42px minmax(0, 1fr);
-    gap: 2px 10px;
+    padding: 10px 12px;
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 2px 8px;
   }
 }
 
