@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { publicMedia, readBootstrap, type PublicMediaMaterials } from '@nano/product-contracts/im-bootstrap';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { Play, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
@@ -61,7 +62,12 @@ export function usePublicMediaMaterials(): PublicMediaMaterials {
     const controller = new AbortController();
     const probe = async (url: string) => {
       try {
-        const res = await fetch(url, { method: 'HEAD', signal: controller.signal });
+        const res = await fetchImHttp(url, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-0' },
+          signal: controller.signal,
+        });
+        void res.body?.cancel?.();
         return res.ok ? { video_url: url } : null;
       } catch {
         return null;
