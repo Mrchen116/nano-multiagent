@@ -37,6 +37,13 @@ struct NodeRuntimeSettingsView: View {
                         symbol: node.status != "online" ? "wifi.slash" : "clock",
                         tone: .warm
                     )
+                    CrewdenDivider()
+                    Button(L("重新检查", "Retry")) {
+                        Task { await load() }
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                    .disabled(loading)
+                    .padding(14)
                 }
             } else if loading && capabilities == nil {
                 CrewdenLoadingCard(title: L("正在读取节点执行引擎与模型…", "Loading node execution engines and models…"))

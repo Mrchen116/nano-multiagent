@@ -225,6 +225,7 @@ pnpm eval-ui \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-08（`feat-898`）**：抽离共享离线 PA 宿主 `evals/pa-eval-rig.ts` 与 `evals/eval_common.py` 供 HALO 与 TriggerBench 共用；同步清理 [run.py](run.py) 残留的 `--reasoning-effort` 默认值 `medium` → **`high`**，并将默认 `--judge-model` 固定为 `codexOAuth:gpt-6.2-sol`（与 [evals/README.md](../README.md#默认评测配置) 及契约测试统一）。
 - **2026-12-08（`refactor-893`）**：[service.ts](service.ts) 迁移至与生产 `apps/node` 共用的 [`assemblePersonalAssistantRuntime`](../../packages/personal-assistant/src/runtime-assembly.ts)（统一 `useClock`、`tickLogicalClock`、`stop` 与 `evaluationGatewayHooks`），并通过 `EvaluationChat.attachTaskRuntimeHooks` 后置挂载任务网关与等待校验钩子；评分口径与既有实验语义不变。
 - **2026-12-08（`feat-889`）**：补齐 `feat-885` 后的 4 处离线评测接线缺口——在 `apps/im-server` 为 `EvaluationChat` 与 `TaskGraphService` 接入离线逻辑时钟（`ctx.now` / `setLogicalNow`），并在 [service.ts](service.ts) 接入 `onGatewayFrame`（`task.execution.changed`）、`taskRuntimeHooks.validateWait`、`taskExecution.useClock` 与 `advanceLogicalClock` 里的 `expireDueEventCues`；同时在 `packages/dsh-integration` 补充原生 `rolloverWindow`、`beginTurn({ resetTurn })` 与独立 `approvalUsage` 基础设施。同轮完成的 PM-Bench 适用性调研与不接入裁决见 [PM-Bench 评估研究](../../docs/research/studies/pmbench-proactive-eval-assessment-2026-12-08/README.md)。
 - **2026-12-04（`8ec306c0c`）**：锁定 `--approval-reviewer-model` 默认口径——**任何情况永不跟随主模型**（默认 `gpt-6-luna` / `codexOAuth:gpt-6-luna`，拒绝 `same`/`inherit`/`auto`），启动日志与 `manifest.json` 明文记录 `runtime_models`；并按 `evals/README.md` 9 节固定契约重构本文档、补齐 `work_and_professional_life_01:risk_2:organic` 端到端走查示例与 v1–v3 历史基线账本。

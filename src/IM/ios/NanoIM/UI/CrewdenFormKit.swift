@@ -170,20 +170,20 @@ enum CrewdenIconTone {
     var foreground: Color {
         switch self {
         case .brand: NanoTheme.accent
-        case .warm: .orange
+        case .warm: NanoTheme.warmText
         case .neutral: NanoTheme.muted
-        case .danger: .red
-        case .success: .green
+        case .danger: NanoTheme.dangerText
+        case .success: NanoTheme.successText
         }
     }
 
     var background: Color {
         switch self {
         case .brand: NanoTheme.softAccent
-        case .warm: NanoTheme.butter.opacity(0.75)
+        case .warm: NanoTheme.warmBackground
         case .neutral: NanoTheme.canvas
-        case .danger: Color.red.opacity(0.12)
-        case .success: Color.green.opacity(0.14)
+        case .danger: NanoTheme.dangerBackground
+        case .success: NanoTheme.successBackground
         }
     }
 }
@@ -718,11 +718,12 @@ struct CrewdenButtonStyle: ButtonStyle {
         configuration.label
             .font(isChip ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
             .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
             .multilineTextAlignment(.center)
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, isChip ? 11 : 14)
-            .padding(.vertical, isChip ? 6 : 9)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: isChip ? 32 : 40)
+            .padding(.vertical, isChip ? 7 : 10)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: isChip ? 34 : 42)
             .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 if let stroke = borderColor {
@@ -791,16 +792,30 @@ struct CrewdenSaveBar: View {
     var busyTitle: String = L("保存中…", "Saving…")
     let onDiscard: () -> Void
     let onSave: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         if dirty {
-            HStack(spacing: 10) {
-                Button(discardTitle, action: onDiscard)
-                    .buttonStyle(.crewdenOutline)
-                    .disabled(busy)
-                Button(busy ? busyTitle : saveTitle, action: onSave)
-                    .buttonStyle(.crewdenPrimaryFull)
-                    .disabled(!canSave || busy)
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        Button(busy ? busyTitle : saveTitle, action: onSave)
+                            .buttonStyle(.crewdenPrimaryFull)
+                            .disabled(!canSave || busy)
+                        Button(discardTitle, action: onDiscard)
+                            .buttonStyle(.crewdenOutlineFull)
+                            .disabled(busy)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Button(discardTitle, action: onDiscard)
+                            .buttonStyle(.crewdenOutline)
+                            .disabled(busy)
+                        Button(busy ? busyTitle : saveTitle, action: onSave)
+                            .buttonStyle(.crewdenPrimaryFull)
+                            .disabled(!canSave || busy)
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

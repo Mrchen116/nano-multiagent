@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { capabilityBlock } from './capabilities.js';
+import { chatCredentialRequestSchema } from './credential-requests.js';
 
 const text = z.string();
 /** Structured rejection details consumed by browser, native and program clients. */
@@ -14,6 +15,7 @@ export const imHttpErrorDetail = z.strictObject({
   current_revision: z.int().optional(),
   current: z.record(text, z.unknown()).optional(),
   submission_message_id: text.optional(),
+  credential_request: chatCredentialRequestSchema.optional(),
   errors: z.array(z.object({source:text,code:text,message:text,statementId:text.optional(),component:text.optional(),
     path:text.optional(),toolName:text.optional(),hint:text.optional(),severity:z.literal('warning').optional()})).optional(),
 });

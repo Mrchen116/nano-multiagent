@@ -2743,9 +2743,9 @@
     }
   },
   "crewdenHome": {
-    "titleFirst": "Your team.",
-    "titleSecond": "With AI colleagues.",
-    "intro": "Your personal assistant looks after work and life. Specialist AI colleagues bring their craft. Together in one chat space, they follow through and bring the results back.",
+    "titleFirst": "Beyond chat.",
+    "titleSecond": "Work with AI over time.",
+    "intro": "No more starting from zero when a tab closes. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room.",
     "watch": "See it in action",
     "scenario": "A new release date. One team moving together.",
     "navigation": "Collaboration demo stages",
@@ -2846,7 +2846,170 @@
         "detail": "The customer notes are drafted. Export regression and permission checks have passed. Nothing has been released; the final decision is yours."
       }
     },
-    "definition": "A shared workspace for people and AI."
+    "definition": "A shared workspace for people and AI.",
+    "watchWalkthrough": "Watch walkthrough",
+    "exploreCapabilities": "Explore capabilities",
+    "video": {
+      "posterAlt": "Sunlit oak studio desk and tree shadows — Crewden brand film poster",
+      "triggerAria": "Play Crewden brand film (1 minute)",
+      "plaqueLabel": "Watch the film",
+      "duration": "01:00",
+      "modalTitle": "Crewden Brand Film",
+      "closeLabel": "Close",
+      "closeAria": "Close brand film player",
+      "fallbackCaption": "A shared chat workspace where people and AI work together over time",
+      "fallbackAction": "Explore core capabilities ↓"
+    },
+    "walkthrough": {
+      "title": "See how a real team works in Crewden.",
+      "subtitle": "A 2-minute real engineering walkthrough: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
+      "subtitleFallback": "Four stages of real engineering teamwork in Crewden: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
+      "badge": "02:08 · ZH audio",
+      "posterAlt": "Crewden real group chat interface — 2-minute engineering walkthrough poster",
+      "playAt": "Play walkthrough · {{timecode}}",
+      "chaptersAria": "Walkthrough chapter navigation",
+      "chaptersFallbackAria": "Four stages of the engineering walkthrough",
+      "chapters": {
+        "gap": {
+          "title": "Where single-window tools break",
+          "desc": "Coding terminals are strong, yet they sit outside team chat, forget across windows, and stop the moment a run ends."
+        },
+        "memory": {
+          "title": "Room co-creation & persistent memory",
+          "desc": "Product assistant Azhou pulls in peer comparisons while personal assistant Xiaoman recalls last month’s queue constraint."
+        },
+        "parallel": {
+          "title": "Local parallel coding & proactive QA",
+          "desc": "Work runs in isolated branches with Claude Code / Codex while QA colleague Xiaoheng catches a weak-network retry bug."
+        },
+        "proactive": {
+          "title": "Morning canary report & private draft",
+          "desc": "With no new prompt, Xiaoheng posts the overnight canary digest and Xiaoman leaves a customer follow-up draft in your DM."
+        }
+      }
+    },
+    "capabilities": {
+      "title": "Built for ongoing work, not one-off prompts.",
+      "subtitle": "Shared rooms, clear role boundaries, persistent memory, and real local execution—everything AI needs to work like a real teammate.",
+      "room": {
+        "eyebrow": "01 · Shared rooms",
+        "title": "One message. People and AI moving in parallel.",
+        "body": "Stop copying context between isolated chat tabs. Teammates, your personal assistant, and specialist AI colleagues see the same room, take ownership in parallel, and bring results back for your sign-off.",
+        "takeaway": "Key decisions and external messages always stay with you",
+        "windowTitle": "# product-eng",
+        "windowMeta": "2 teammates · 3 AI online",
+        "statusPending": "Awaiting your sign-off",
+        "statusApproved": "Confirmed by you",
+        "humanInitial": "LL",
+        "humanName": "Lin Lan",
+        "humanRole": "Product",
+        "humanMessage": "Customer wants large-table export on Friday—let’s switch to async background export with progress updates.",
+        "lanes": {
+          "pa": {
+            "initial": "XM",
+            "name": "Xiaoman",
+            "tag": "Personal assistant",
+            "action": "Recalled last month’s queue rule and left a summary-first customer draft in your private DM"
+          },
+          "dev": {
+            "initial": "AC",
+            "name": "Achen",
+            "tag": "Specialist Dev",
+            "action": "Paired with local Claude Code on an isolated branch for streaming export (+420 / ‑68)"
+          },
+          "qa": {
+            "initial": "XH",
+            "name": "Xiaoheng",
+            "tag": "Specialist QA",
+            "action": "Ran 18 weak-network regression checks (18/18 green) and caught a retry bug before merge"
+          }
+        },
+        "decisionPending": "Merge async export branch & send customer update",
+        "decisionDone": "Plan locked—Xiaoman and Xiaoheng received your sign-off",
+        "approveAction": "Approve plan",
+        "approvedState": "Approved",
+        "resetAction": "Reset"
+      },
+      "pa": {
+        "eyebrow": "02 · Your personal assistant",
+        "title": "Remembers you across chats. Keeps private life private.",
+        "body": "One continuous assistant follows your preferences across work channels and personal plans—while keeping drafts and private notes strictly inside your DM.",
+        "switchAria": "Switch personal assistant context",
+        "contexts": {
+          "work": {
+            "tab": "# New Release",
+            "event": "Launch moved from Wednesday to Friday; customer notes and client schedule need to align.",
+            "memoryLabel": "Remembers your preference",
+            "memoryBody": "“Lead customer notes with the conclusion, then list key dates.”",
+            "vault": "Delivered only to your private DM with Xiaoman · Never auto-sent"
+          },
+          "life": {
+            "tab": "Weekend Meetup",
+            "event": "Friends moved Saturday’s meetup to 9:30 AM at Riverside Gate.",
+            "memoryLabel": "Remembers your habit",
+            "memoryBody": "“When plans shift, refresh my departure checklist automatically.”",
+            "vault": "Saved only in your personal checklist · Invisible to team rooms"
+          }
+        },
+        "identityPill": "Xiaoman · Personal assistant",
+        "scopeNote": "Private by default"
+      },
+      "specialist": {
+        "eyebrow": "03 · Specialists & proactive work",
+        "title": "No prompt needed. Work keeps moving while you’re away.",
+        "body": "Specialist AI colleagues hold ongoing roles, remember project constraints across days, and wake up on real changes so results are ready when you return.",
+        "roster": {
+          "dev": "Achen · Specialist Dev",
+          "qa": "Xiaoheng · Specialist QA"
+        },
+        "timeline": {
+          "memory": {
+            "time": "Last Tue",
+            "label": "Long-term memory captured",
+            "detail": "Saved the room’s architectural rule: “Large exports must reuse the existing async queue.”"
+          },
+          "overnight": {
+            "time": "23:40 last night",
+            "label": "Proactive check, zero prompt",
+            "detail": "Xiaoheng ran overnight canary stress tests and caught a duplicate-enqueue retry bug."
+          },
+          "morning": {
+            "time": "09:00 today",
+            "label": "Ready before standup",
+            "detail": "Canary digest posted in #product-eng; customer follow-up draft waiting in your DM."
+          }
+        }
+      },
+      "node": {
+        "eyebrow": "04 · Local execution & boundaries",
+        "title": "Real work on your computer, with clear boundaries.",
+        "body": "Crewden Desktop ships with an always-on local node so AI colleagues can edit files, run tests, or pair with local Claude Code & Codex inside folders you authorize.",
+        "boundaries": {
+          "byok": "Bring your own model API or supported subscription",
+          "confirm": "Sensitive commands & external sends require your approval",
+          "privacy": "Personal context stays isolated from team channels"
+        },
+        "consoleName": "MacBook Pro · Local Node",
+        "toggleAria": "Toggle local computer online state",
+        "onlineButton": "Online",
+        "offlineButton": "Offline / asleep",
+        "workspaceLabel": "Authorized folder",
+        "workspacePath": "~/Repos/your-project",
+        "tools": {
+          "claude": "Claude Code",
+          "codex": "Codex",
+          "branch": "Isolated branches"
+        },
+        "onlineLabel": "Node online",
+        "onlineDesc": "Even when you step away, tasks keep running inside your authorized folder and stream live progress to mobile and web—while sensitive actions still wait for your click.",
+        "offlineLabel": "Paused while offline",
+        "offlineDesc": "When your computer sleeps or disconnects, local code & file tasks pause automatically and resume when it’s back online. History and chat stay accessible everywhere."
+      }
+    },
+    "seo": {
+      "title": "Crewden — Beyond chat. Work with AI over time.",
+      "description": "A shared workspace for people and AI. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room."
+    }
   },
   "crewdenDownload": {
     "macUnnotarized": "Not notarized by Apple",
@@ -2858,12 +3021,12 @@
     "macFirstOpen": "On first launch, macOS may say it cannot verify the developer. If you downloaded the installer from the official Crewden site, go to System Settings → Privacy & Security and choose Open Anyway.",
     "heroWindows": "Download for Windows",
     "heroIos": "Get iOS app",
-    "useInBrowser": "Use in browser",
+    "useInBrowser": "Open web app",
     "openWorkspace": "Open workspace",
     "heroMetaMac": "macOS 15.0+ · Apple Silicon",
     "heroMetaWindows": "Windows 10 / 11 x64 (.exe) · Zero terminal setup",
     "heroMetaIos": "iPhone (iOS 17+) · Native experience",
-    "iosSoonHeroHint": "iOS app coming soon · Use Crewden in your browser today",
+    "iosSoonHeroHint": "iOS app coming soon · Open the web app today",
     "otherFromMac": "Windows / iOS / All platforms ↓",
     "otherFromWindows": "macOS / iOS / All platforms ↓",
     "otherFromIos": "See macOS / Windows desktop apps ↓",
@@ -2872,11 +3035,11 @@
     "sectionSubtitle": "Desktop apps bundle the workspace and resident local node; mobile keeps your work within reach anywhere.",
     "currentDevice": "Current device",
     "macosReq": "macOS 15.0+ · Apple Silicon (M-series) · DMG",
-    "macosDesc": "Built-in local node and menu bar presence with instant local file and trajectory access.",
+    "macosDesc": "Built-in local node and menu bar presence with instant access to local files and activity history.",
     "macosAction": "Download for Mac",
     "windowsReq": "Windows 10 / 11 (x64) · EXE",
     "windowsDesc": "Ready out of the box with system tray presence, login autostart, and desktop notifications.",
-    "windowsConnect": "Connect to this IM after installation",
+    "windowsConnect": "Connect to this workspace after installation",
     "windowsAction": "Download for Windows",
     "desktopUnpublished": "Installer not published yet",
     "iosReq": "iPhone · iOS 17+",
@@ -2889,11 +3052,67 @@
     "headlessWindowsPrefix": "On Windows, you can also use:",
     "headlessWindowsLink": "Windows lightweight node installer (.exe)"
   },
+  "crewdenBlog": {
+    "eyebrow": "CREWDEN ENGINEERING",
+    "title": "Engineering Blog",
+    "subtitle": "Architectural notes and field essays on multi-agent coordination, context engineering, persistent memory, and local execution boundaries behind Crewden.",
+    "filterAria": "Filter engineering essays by topic",
+    "categories": {
+      "all": "All topics",
+      "architecture": "Architecture",
+      "context": "Context Engineering",
+      "local": "Local Execution",
+      "product": "Product"
+    },
+    "plate": {
+      "pillLeft": "Multi-Agent Context",
+      "pillRight": "Local Nodes & Boundaries"
+    },
+    "empty": {
+      "badge": "Issue 01 in progress",
+      "edition": "First essays coming soon",
+      "title": "First engineering essays are being prepared",
+      "description": "We are turning internal engineering notes from building Crewden—covering multi-node architecture, prompt cache prefix stability, and assistant boundaries—into public essays. While Issue 01 is being edited, watch the 2-minute walkthrough or explore the product.",
+      "primaryCta": "Watch 2-min walkthrough",
+      "secondaryCta": "Back to product"
+    },
+    "archiveTitle": "All essays",
+    "archiveSubtitle": "Engineering and product notes ordered by publication date.",
+    "emptyFilter": "No published essays in this category yet.",
+    "readingTime": "{{minutes}} min read",
+    "upcoming": {
+      "title": "Planned series for Issue 01",
+      "subtitle": "Topics currently being written from real production traces and architecture reviews.",
+      "note": "Unpublished previews · Coming soon",
+      "statusLabel": "In preparation · Coming soon",
+      "topics": {
+        "shared-rooms": {
+          "title": "Why multi-agent teamwork needs shared chat rooms, not another single-player terminal",
+          "summary": "Designing shared human-and-AI rooms where state, decisions, and handoffs stay legible to the entire team across time."
+        },
+        "context-cache": {
+          "title": "Balancing persistent memory with prompt cache prefix stability",
+          "summary": "How Crewden recalls cross-chat context while keeping prompt prefixes deterministic, cache-friendly, and auditable."
+        },
+        "local-nodes": {
+          "title": "Always-on local nodes: letting Claude Code & Codex do real work inside explicit boundaries",
+          "summary": "Walking through stdio runtime isolation, isolated branch execution, offline pause semantics, and human approval checkpoints."
+        },
+        "assistant-boundaries": {
+          "title": "Personal assistants vs. specialist AI colleagues: shared continuity with strict private boundaries",
+          "summary": "Why one continuous personal assistant and dedicated specialist roles need distinct memory scopes and permission guarantees."
+        }
+      }
+    }
+  },
   "crewdenStory": {
     "nav": {
+      "product": "Product",
+      "blog": "Blog",
+      "walkthrough": "Walkthrough",
       "download": "Download",
       "how": "Meet your AI partners",
-      "capabilities": "How work continues",
+      "capabilities": "Capabilities",
       "start": "Getting started",
       "faq": "Questions",
       "menu": "Open site navigation",
@@ -2903,7 +3122,7 @@
     "example": "Product example",
     "setup": {
       "title": "Start with a space of your own.",
-      "intro": "Start with your own assistant. Bring in people and specialist Agents when you need them.",
+      "intro": "Start with your own assistant. Bring in teammates and specialist AI colleagues when you need them.",
       "account": {
         "title": "Create an account",
         "body": "Get your personal space. Explore first, or continue straight into setup."
@@ -2923,7 +3142,7 @@
       "intro": "Understand the setup and boundaries, then decide how to begin.",
       "solo": {
         "question": "Can I use Crewden on my own?",
-        "answer": "Yes. Start with a private space and a personal assistant for your own work. Keep the same assistant if you later join a team, and configure specialist digital colleagues as needed."
+        "answer": "Yes. Start with a private space and a personal assistant for your own work. Keep the same assistant if you later join a team, and configure specialist AI colleagues as needed."
       },
       "ready": {
         "question": "Can my assistant work as soon as I sign up?",
@@ -2942,8 +3161,8 @@
         "answer": "Your assistant executes work on the connected computer. When that computer is offline, work that depends on it pauses or becomes unavailable until it reconnects. You can view and communicate from a phone or another browser, but the execution computer still needs to be online."
       },
       "roles": {
-        "question": "Are specialist roles already set up for me?",
-        "answer": "You can create and configure digital colleagues with responsibilities, models, work environments, and tools for your needs. The engineering and QA roles shown here illustrate collaboration; signing up does not automatically configure or validate those roles."
+        "question": "Are specialist AI colleagues already set up for me?",
+        "answer": "You can create and configure specialist AI colleagues with responsibilities, models, work environments, and tools for your needs. The engineering and QA roles shown here illustrate collaboration; signing up does not automatically configure or validate those roles."
       }
     },
     "companions": {
@@ -3239,5 +3458,33 @@
       "Rose",
       "Wheat"
     ]
+  },
+  "credentialRequest": {
+    "requesterLabel": "Requested by {{name}}",
+    "targetLabel": "Credential destination",
+    "statusPending": "Pending",
+    "statusVerified": "Connected",
+    "statusCancelled": "Cancelled",
+    "statusExpired": "Expired",
+    "officialGuideLink": "Get credentials from official site",
+    "insecureOriginWarning": "This connection is not HTTPS. Credential submission is disabled for your security—open this page over HTTPS to continue.",
+    "localMaybeExpiredHint": "This card may have expired according to your device clock. You can still try submitting; the server clock is authoritative.",
+    "privacyHostOnly": "Used only to establish this service connection; never enters chat history, model context, or local commands.",
+    "privacyControlledCli": "Never enters chat history or model context, and is provided only to this specific command when run.",
+    "privacySshLocal": "Never enters chat history or model context; used locally only to establish the specified SSH connection.",
+    "submit": "Verify & Save",
+    "submitSave": "Save",
+    "submitting": "Verifying...",
+    "cancel": "Cancel",
+    "cancelling": "Cancelling...",
+    "clearAndRefill": "Clear & refill",
+    "showSecret": "Show secret",
+    "hideSecret": "Hide secret",
+    "errorMissingFields": "Please fill in all required credential fields.",
+    "errorOwnerMismatch": "Signed-in account does not match the owner of this card.",
+    "errorNetwork": "Network or node error. Your input is preserved so you can retry.",
+    "terminalVerifiedNote": "Credentials verified and stored on your node. Your assistant will resume your request.",
+    "terminalCancelledNote": "Credential setup was cancelled. Ask your assistant again whenever you're ready.",
+    "terminalExpiredNote": "This credential card has expired. Ask your assistant to issue a new one."
   }
 }

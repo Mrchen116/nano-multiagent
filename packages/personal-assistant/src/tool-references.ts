@@ -37,6 +37,7 @@ const PROJECTED_RESULT_METHODS = new Set([
   'inbox', 'conversations', 'read_messages', 'search_messages', 'threads',
   'send_message', 'send_user_message', 'send_message.context', 'send_user_message.context',
   'download_attachment', 'task_graph', 'personal_sources', 'propose_event_source',
+  'credential.handoff.create', 'credential.handoff.clear_fence', 'credential.resume.check',
 ]);
 const NATIVE_ATTACHMENT_URL_RE = /^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/;
 
@@ -291,8 +292,9 @@ export class ToolReferences {
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.conversation_id === 'string') next.conversation_id = this.resolveTarget(agent, args.conversation_id);
+    if (typeof args.target_conversation_id === 'string') next.target_conversation_id = this.resolveTarget(agent, args.target_conversation_id);
     if (typeof args.cursor === 'string' && args.cursor.startsWith('p_')) next.cursor = this.resolve(agent, `cursor:${method}`, args.cursor);
-    for (const field of ['message_id', 'reply_to_message_id', 'around_message_id', 'before_message_id', 'thread_root_message_id', 'source_message_id']) {
+    for (const field of ['message_id', 'reply_to_message_id', 'around_message_id', 'before_message_id', 'thread_root_message_id', 'source_message_id', 'original_message_id']) {
       if (typeof args[field] === 'string') next[field] = this.resolveMessageId(agent, args[field] as string);
     }
     if (typeof args.participant_id === 'string') next.participant_id = this.resolveUserId(agent, args.participant_id);
@@ -549,8 +551,11 @@ export class ToolReferences {
     if (typeof out.incident_id === 'string') out.incident_id = this.incidentRef(agent, out.incident_id);
     if (typeof out.owner_target === 'string') out.owner_target = this.targetRef(agent, out.owner_target);
     if (typeof out.peer_target === 'string') out.peer_target = this.targetRef(agent, out.peer_target);
+    if (typeof out.target_conversation_target === 'string') out.target_conversation_target = this.targetRef(agent, out.target_conversation_target);
+    if (typeof out.fallback_owner_target === 'string') out.fallback_owner_target = this.targetRef(agent, out.fallback_owner_target);
     if (typeof out.conversation_id === 'string') out.conversation_id = this.conversationRef(agent, out.conversation_id);
     if (typeof out.source_message_id === 'string') out.source_message_id = this.messageRef(agent, out.source_message_id);
+    if (typeof out.original_message_id === 'string') out.original_message_id = this.messageRef(agent, out.original_message_id);
     if (typeof out.owner_notice_message_id === 'string') out.owner_notice_message_id = this.messageRef(agent, out.owner_notice_message_id);
     if (typeof out.peer_notice_message_id === 'string') out.peer_notice_message_id = this.messageRef(agent, out.peer_notice_message_id);
     if (typeof out.actor_id === 'string') out.actor_id = this.userRef(agent, out.actor_id);

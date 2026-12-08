@@ -39,6 +39,21 @@ def _run_archive_check(
     )
 
 
+VALID_REVIEW_MD = (
+    "# unit: Review\n\n"
+    "## 范围与版本\n\n"
+    "- 实际 `executed_base` / `validated_at`：`1111111` / `abcdef1`\n"
+    "- 最终 `effective_base` / `effective_through`：`1111111` / `abcdef1`\n"
+    "- 整体结论（`Approved` / `Changes Requested` / `Blocked (Inconclusive)`）：**Approved**\n\n"
+    "## 审查结果\n\n"
+    "| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |\n"
+    "|---|---|---|---|\n"
+    "| 核心实现与测试覆盖 | `change-code-review`（独立审查者） | pass | diff + pytest 全绿 |\n\n"
+    "## 流程收口\n\n"
+    "- 开放问题 / pending / inconclusive：无\n"
+)
+
+
 def _create_unit(
     repo_root: Path,
     scope: str,
@@ -57,7 +72,7 @@ def _create_unit(
             "spec.md": "# unit spec\n",
             "design.md": "# unit design\n",
             "design-review.md": "## Round 1\n\n### Verdict\n**Approved** — 0 CRITICAL / 0 WARNING\n",
-            "review.md": "# review\nPassed.\n",
+            "review.md": VALID_REVIEW_MD,
         }
     )
     for name, content in payloads.items():
@@ -191,7 +206,7 @@ def test_archived_unit_distinguishes_bugfix_lite_fast_close_and_full_artifacts(
         tmp_path,
         "archive",
         "bugfix-801-lite",
-        {"fix.md": "# fix\n", "review.md": "# review\npass\n"},
+        {"fix.md": "# fix\n", "review.md": VALID_REVIEW_MD},
     )
     lite = _run_archive_check(tmp_path, "unit/bugfix-801-lite")
     assert lite.returncode == 0
@@ -209,7 +224,7 @@ def test_archived_unit_distinguishes_bugfix_lite_fast_close_and_full_artifacts(
             tmp_path,
             "archive",
             f"feat-{idx}-fast",
-            {"spec.md": "# spec\n", "design.md": header, "review.md": "# review\nok\n"},
+            {"spec.md": "# spec\n", "design.md": header, "review.md": VALID_REVIEW_MD},
         )
         res = _run_archive_check(tmp_path, f"unit/feat-{idx}-fast")
         assert res.returncode == 0
@@ -270,11 +285,206 @@ def test_full_unit_design_review_last_round_verdict(
             "spec.md": "# spec\n",
             "design.md": "# design\n",
             "design-review.md": review_text,
-            "review.md": "# review\npass\n",
+            "review.md": VALID_REVIEW_MD,
         },
     )
     result = _run_archive_check(tmp_path, "unit/feat-830-verdict")
     assert result.returncode == (0 if expect_pass else 1)
+
+
+def test_review_md_gate_accepts_official_template_waivers_and_findings_history(
+    tmp_path: Path,
+) -> None:
+    design_with_negated_note = (
+        "# feat-840: Design\n\n"
+        "## 本次审查安排\n\n"
+        "| 审查编组 | 必须回答的问题 | 能力与使用阶段 | 证据 |\n"
+        "|---|---|---|---|\n"
+        "| 组 1 | 后端逻辑 | `change-code-review` | pytest |\n\n"
+        "> 说明：本次不涉及模型上下文或前端界面，无需追加 `agent-context-review` 或 `frontend-experience-review`。\n"
+    )
+    review_with_history_and_waiver = (
+        "# feat-840: Review\n\n"
+        "## 范围与版本\n\n"
+        "- 实际 `executed_base` / `validated_at`：`1111111` / `abcdef1`\n"
+        "- 最终 `effective_base` / `effective_through`：`1111111` / `abcdef1`\n"
+        "- 整体结论（`Approved` / `Changes Requested` / `Blocked (Inconclusive)`）：Approved\n\n"
+        "## 审查结果\n\n"
+        "| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |\n"
+        "|---|---|---|---|\n"
+        "| 后端逻辑 | `change-code-review`（独立审查者） | `pass` | pytest 12/12 |\n"
+        "| 最终 delta-spec 校对 | `change-code-review`（`corrected-delta`） | `aligned` | canonical 契约一致 |\n"
+        "| 契约无变更确认 | `change-code-review`（独立审查者） | `no spec delta` | 无产品契约变化 |\n"
+        "| 真人收费 Key 实调 | `product-journey-review`（独立审查者） | `inconclusive` | "
+        "隔离回显桩已验通；User-Waived: 用户明确授权由真人用个人 Key 合入前实测 |\n\n"
+        "## Findings 与关闭\n\n"
+        "| ID | 轮次 | 状态 | 说明 |\n"
+        "|---|---|---|---|\n"
+        "| R1-1 | Round 1 Changes Requested | fail -> closed | 已于 `abcdef1` 修复 |\n\n"
+        "## 流程收口\n\n"
+        "- 开放问题 / pending / inconclusive：无\n"
+    )
+    _create_unit(
+        tmp_path,
+        "archive",
+        "feat-840-template-ok",
+        {
+            "spec.md": "# spec\n",
+            "design.md": design_with_negated_note,
+            "design-review.md": "## Round 1\n\n### Verdict\nApproved\n",
+            "review.md": review_with_history_and_waiver,
+        },
+    )
+    res = _run_archive_check(tmp_path, "unit/feat-840-template-ok")
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    ("case_slug", "review_md", "expected_err"),
+    [
+        (
+            "feat-841-no-version",
+            "# Review\n\n## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "missing version anchor",
+        ),
+        (
+            "feat-842-no-table",
+            "# Review\n\n- Reviewed HEAD: `abcdef1`\n\nAll tests passed.\n",
+            "missing a structured review results Markdown table",
+        ),
+        (
+            "feat-843-blocked-verdict",
+            "# Review\n\n- `validated_at`: `abcdef1`\n"
+            "- 整体结论（`Approved` / `Changes Requested` / `Blocked (Inconclusive)`）：**Blocked (Inconclusive)**\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "blocking verdict",
+        ),
+        (
+            "feat-844-unwaived-inconclusive",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n"
+            "| 窄屏画面 | `frontend-experience-review` | `inconclusive` | 未启动测试服务 |\n",
+            "unresolved/blocking judgment",
+        ),
+        (
+            "feat-845-placeholder-waiver",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n"
+            "| 窄屏画面 | `frontend-experience-review` | `inconclusive` | User-Waived: TBD |\n",
+            "unresolved/blocking judgment",
+        ),
+        (
+            "feat-846-partial-judgment",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n"
+            "| 旅程 | `product-journey-review` | `pass`；真机 `inconclusive` | 仅跑本地 |\n",
+            "unresolved/blocking judgment",
+        ),
+        (
+            "feat-847-closure-open-inconclusive",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n\n"
+            "## 流程收口\n\n- 开放问题 / pending / inconclusive：无开放缺陷；真机窗口视觉过渡标记为 inconclusive\n",
+            "closure field",
+        ),
+        (
+            "feat-851-delta-mismatch-mixed",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n"
+            "| 契约校对 | `change-code-review` | `pass`；`delta-mismatch` | 需修正 |\n",
+            "unresolved/blocking judgment",
+        ),
+        (
+            "feat-852-final-verdict-section-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n## Final Verdict\n\n**Changes Requested**\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "blocking verdict",
+        ),
+        (
+            "feat-853-top-level-standalone-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n### Verdict\n**Blocked (Inconclusive)**\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "blocking verdict",
+        ),
+        (
+            "feat-854-closure-standalone-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n\n"
+            "## 流程收口\n\n**Blocked (Inconclusive)**\n",
+            "blocking verdict",
+        ),
+    ],
+)
+def test_review_md_gate_rejects_unclosed_or_malformed_records(
+    tmp_path: Path, case_slug: str, review_md: str, expected_err: str
+) -> None:
+    _create_unit(
+        tmp_path,
+        "archive",
+        case_slug,
+        {
+            "spec.md": "# spec\n",
+            "design.md": "# design\n",
+            "design-review.md": "## Round 1\n\n### Verdict\nApproved\n",
+            "review.md": review_md,
+        },
+    )
+    res = _run_archive_check(tmp_path, f"unit/{case_slug}")
+    assert res.returncode == 1
+    assert expected_err in res.stderr
+
+
+def test_review_md_gate_requires_selected_specialists_from_full_design(
+    tmp_path: Path,
+) -> None:
+    design_md = (
+        "# feat-848: Design\n\n"
+        "## 本次审查安排\n\n"
+        "| 审查编组 | 必须回答的问题 | 能力与使用阶段 | 证据 |\n"
+        "|---|---|---|---|\n"
+        "| 组 1 | 契约与上下文 | `change-code-review` + `agent-context-review` | 出站日志 |\n"
+        "| 组 2 | 真实旅程与界面 | `product-journey-review` + `frontend-experience-review` | 活栈 |\n"
+    )
+    _create_unit(
+        tmp_path,
+        "archive",
+        "feat-848-missing-specialist",
+        {
+            "spec.md": "# spec\n",
+            "design.md": design_md,
+            "design-review.md": "## Round 1\n\n### Verdict\nApproved\n",
+            "review.md": VALID_REVIEW_MD,
+        },
+    )
+    missing = _run_archive_check(tmp_path, "unit/feat-848-missing-specialist")
+    assert missing.returncode == 1
+    assert "agent-context-review" in missing.stderr
+    assert "product-journey-review" in missing.stderr
+    assert "frontend-experience-review" in missing.stderr
+
+    complete_review = (
+        "# feat-848: Review\n\n"
+        "- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+        "## 审查结果\n\n"
+        "| 问题 | 能力与执行者 | 判断 | 决定性证据 |\n"
+        "|---|---|---|---|\n"
+        "| 契约与上下文 | `change-code-review` + `agent-context-review`（独立） | pass | 已读出站日志 |\n"
+        "| 真实旅程与界面 | `product-journey-review` + `frontend-experience-review`（独立） | pass | 活栈实测+截图 |\n\n"
+        "## 流程收口\n\n- 开放问题 / pending / inconclusive：无\n"
+    )
+    _create_unit(
+        tmp_path,
+        "archive",
+        "feat-849-complete-specialist",
+        {
+            "spec.md": "# spec\n",
+            "design.md": design_md,
+            "design-review.md": "## Round 1\n\n### Verdict\nApproved\n",
+            "review.md": complete_review,
+        },
+    )
+    passed = _run_archive_check(tmp_path, "unit/feat-849-complete-specialist")
+    assert passed.returncode == 0, passed.stderr
 
 
 def test_non_unit_docs_only_and_chinese_paths_pass_but_runtime_assets_fail(

@@ -8,6 +8,7 @@
 | Memory / LongMemEval | 完整历史准备记忆、冷上下文答题和固定评分；默认计划零模型调用 | [memory/](memory/README.md) |
 | DolphinBench | 多月应用行动与交互摄取、自然日 Dreaming、冷上下文行动与模拟应用工具轨迹评分 | [dolphinbench/](dolphinbench/README.md) |
 | HALO Proactivity | PA 冷启动建档对比（Organic vs Oracle）、HALO-8K 单点榜单对齐与多天连续主动/拒访演化 | [halo/](halo/README.md) |
+| TriggerBench | 单聊隐式前瞻记忆（零词重叠、注意力过载与负样本克制）真实逐轮 PA 内部 A/B 基准 | [triggerbench/](triggerbench/README.md) |
 | Prospective Proactivity | 7 天真实中文人话前瞻条件等待、异步推送与观察群聊五态裁决、改期/取消/过期迟到、压缩恢复与 ROMC+Bemula 冷热记忆分离（零基准交卷工具） | [prospective/](prospective/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
@@ -24,6 +25,11 @@
 ## 默认评测配置
 
 除非 case 明确要测试特殊配置，评测按被测产品角色的新建默认值启用工具、Feature 和 Skill。复用产品的能力清单、固定工具、Feature 依赖和 Skill 发现规则。A/B 记录实际生效的配置，除实验变量外保持一致。特殊配置在运行前写明差异和原因，结果单独标记适用范围。
+
+- **统一默认模型与推理强度**（与生产 PA 口径一致，由 `evals/eval_common.py` 提供单一真值并由 [test_evaluation_worker_wire.py](../tests/contract/test_evaluation_worker_wire.py) 契约守卫，禁止在新旧套件中私自降档为 `medium`/`low` 或跟随上游论文弱模型）：
+  - **主被测模型（PA / Global）**：`codexOAuth:gpt-6.2-sol`，`--reasoning-effort high`（`--api anthropic-messages`）；
+  - **LLM 裁判模型**：`codexOAuth:gpt-6.2-sol`，`high`（仅在显式对标上游论文口径时手动覆盖，且不得默认跟随弱候选模型）；
+  - **独立自动审批模型**：固定 `codexOAuth:gpt-6-luna`（直连 OpenAI 时 `gpt-6-luna`，审核执行优先 `low`，永不跟随主模型）。
 
 依赖项目知识的 case，应在对应项目的独立仓库快照中运行，保留源码、AGENTS.md 和项目技能。两个候选从相同版本开始，工作区彼此独立。运行前核验工作目录和实际加载的项目指令。评分答案、回放脚本和其他评测控制资产放在候选工作区之外。
 
@@ -44,4 +50,7 @@
 维护规则：
 - 引入新评测集并准备开跑前，必须按上述 9 节写齐 `evals/<suite>/README.md`；
 - 后续改动评测接线、默认模型或评分口径时，必须同步更新对应 README 的第 5、6、7、8、9 节；
+- **写作视角分层**：
+  - **§1、§2、§3、§6 面向第一次接触该评测集的读者**：用直白人话写清“到底给 Agent 输入了什么 → 每一轮如何交互（人怎么说、Agent 怎么回应与行动）→ 拿什么结果怎么判分”；§6 按真实时间顺序展开一条具体案例的完整交互过程，禁止按源码文件名或内部函数名分步、禁止用高度抽象的概括替代具体对话/动作、不要生造抽象概念小标题；
+  - **§5、§7、§9 面向维护者**：再集中记录源码路径、内部类名、CLI 参数、接线实现与口径变更细节；
 - 结构完整性由 [test_eval_suite_readme_contract.py](../tests/contract/test_eval_suite_readme_contract.py) 自动验收（存量未迁移套件记录在收缩式白名单中，随改造逐个迁出；新增套件默认强制校验）。

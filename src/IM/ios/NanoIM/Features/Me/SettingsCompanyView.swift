@@ -15,6 +15,7 @@ struct SettingsCompanyView: View {
     @State private var error: String?
     @State private var feedback: String?
     @State private var suspendTarget: SettingsMember?
+    @State private var revokeTarget: IMInviteCodeItem?
     @State private var generatedReset: (member: SettingsMember, reply: IMMemberResetLinkReply)?
     @State private var resetLinkCopied = false
     @State private var createInvitePresented = false
@@ -85,7 +86,7 @@ struct SettingsCompanyView: View {
 
                                         Spacer(minLength: 0)
 
-                                        if member.membership_status == "active" {
+                                        if member.membership_status == "active" && member.id != user.id {
                                             Button(L("停用成员", "Suspend"), role: .destructive) { error = nil; suspendTarget = member }
                                                 .buttonStyle(.crewdenChipDestructive)
                                                 .disabled(changing)
@@ -157,7 +158,7 @@ struct SettingsCompanyView: View {
                                     .buttonStyle(.crewdenChipAccent)
                                     if invite.status == "active" {
                                         Button(L("撤销", "Revoke"), role: .destructive) {
-                                            Task { await revokeInvite(invite) }
+                                            revokeTarget = invite
                                         }
                                         .buttonStyle(.crewdenChipDestructive)
                                         .disabled(changing)
@@ -193,6 +194,15 @@ struct SettingsCompanyView: View {
             Button(L("取消", "Cancel"), role: .cancel) { suspendTarget = nil }
         } message: { target in
             Text(L("停用 \(target.name) 将撤销其登录与 \(target.node_count) 台设备、\(target.agent_count) 个 Agent 的接入。历史和配置会保留；设备不会关机或转交他人。", "Suspending \(target.name) revokes account access and access for \(target.node_count) devices and \(target.agent_count) agents. History and settings are retained. Devices are not shut down or transferred."))
+        }
+        .confirmationDialog(L("撤销此注册邀请码？", "Revoke this invite code?"), isPresented: Binding(get: { revokeTarget != nil }, set: { if !$0 { revokeTarget = nil } }), titleVisibility: .visible, presenting: revokeTarget) { invite in
+            Button(L("确认撤销", "Confirm revoke"), role: .destructive) {
+                revokeTarget = nil
+                Task { await revokeInvite(invite) }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) { revokeTarget = nil }
+        } message: { invite in
+            Text(L("撤销后，邀请码 \(invite.code) 将立即失效，无法用于新成员注册。", "Revoking \(invite.code) immediately disables it for new registrations."))
         }
         .sheet(isPresented: Binding(get: { generatedReset != nil }, set: { if !$0 { generatedReset = nil } })) {
             if let current = generatedReset {
@@ -265,11 +275,9 @@ struct SettingsCompanyView: View {
     }
 
     private func formatInviteExpiry(_ iso: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return iso }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        guard let date = nanoDate(iso) else { return iso }
+        let appLocale = Locale(identifier: (UserDefaults.standard.string(forKey: "nano.locale") ?? "zh").hasPrefix("zh") ? "zh_Hans" : "en")
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: appLocale))
     }
 
     @MainActor private func load(more: Bool = false) async {
@@ -375,19 +383,39 @@ private struct CreateInviteSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(busy)
+        .presentationDetents([.large])
     }
 
     @MainActor private func submit() async {
-        busy = true; error = nil
+        error = nil
+        let rawMaxUses = maxUsesText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxUses: Int?
+        if rawMaxUses.isEmpty {
+            maxUses = nil
+        } else if let parsed = Int(rawMaxUses), parsed > 0 {
+            maxUses = parsed
+        } else {
+            error = L("最大使用次数必须为大于 0 的整数，或留空表示不限。", "Max uses must be a positive integer, or blank for unlimited.")
+            return
+        }
+        let rawHours = expiresHoursText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expiresInHours: Int?
+        if rawHours.isEmpty {
+            expiresInHours = nil
+        } else if let parsed = Int(rawHours), parsed > 0 {
+            expiresInHours = parsed
+        } else {
+            error = L("有效期（小时）必须为大于 0 的整数，或留空表示永不过期。", "Expiry hours must be a positive integer, or blank for no expiry.")
+            return
+        }
+        busy = true
         defer { busy = false }
-        let maxUses = Int(maxUsesText.trimmingCharacters(in: .whitespacesAndNewlines))
-        let expiresInHours = Int(expiresHoursText.trimmingCharacters(in: .whitespacesAndNewlines))
         do {
             let created = try await client.createCompanyInvite(
                 note: note,
-                maxUses: (maxUses ?? 0) > 0 ? maxUses : nil,
-                expiresInHours: (expiresInHours ?? 0) > 0 ? expiresInHours : nil
+                maxUses: maxUses,
+                expiresInHours: expiresInHours
             )
             onCreated(created)
         } catch {

@@ -26,9 +26,14 @@ struct TasksView: View {
     @FocusState private var searchFocused: Bool
 
     @State private var focus: TaskFocusResponse?
+    @State private var loadedFilterKey: String?
+    @State private var paginatedSections: Set<String> = []
+    @State private var paginatedTailIDs: [String: Set<String>] = [:]
     @State private var loading = false
+    @State private var reloadPending = false
     @State private var loaded = false
     @State private var error: String?
+    @State private var mutationError: String?
 
     @State private var quickTitle = ""
     @State private var captureConversationID = ""
@@ -113,9 +118,14 @@ struct TasksView: View {
                     .padding(.horizontal, 12)
                     .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 12))
                 }
-                if let error {
-                    ErrorNotice(message: error)
-                    Button(L("重试", "Retry")) { Task { await load() } }.buttonStyle(.bordered)
+                if let displayError = mutationError ?? error {
+                    CrewdenFeedbackBanner(error: displayError, retryTitle: L("重试", "Retry")) {
+                        mutationError = nil
+                        Task {
+                            await loadMetadata()
+                            await load()
+                        }
+                    }
                 }
                 if !loaded && error == nil {
                     ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
@@ -167,12 +177,16 @@ struct TasksView: View {
         .navigationDestination(item: $pushedGraph) { route in
             TaskGraphView(client: client, graphID: route.graphID, scopeID: route.scopeID, onReference: onReference)
         }
-        .refreshable { await load() }
+        .refreshable {
+            await loadMetadata()
+            await load()
+        }
         .onSubmit {
             if searching { Task { await load() } }
         }
         .onChange(of: scope) { _, _ in
             completedItems = []; completedCursor = nil
+            paginatedSections = []; paginatedTailIDs = [:]
             Task {
                 await load()
                 if completedExpanded { await loadCompleted(more: false) }
@@ -180,6 +194,7 @@ struct TasksView: View {
         }
         .onChange(of: ownerKey) { _, _ in
             completedItems = []; completedCursor = nil
+            paginatedSections = []; paginatedTailIDs = [:]
             Task {
                 await load()
                 if completedExpanded { await loadCompleted(more: false) }
@@ -187,6 +202,7 @@ struct TasksView: View {
         }
         .onChange(of: filterConversationID) { _, _ in
             completedItems = []; completedCursor = nil
+            paginatedSections = []; paginatedTailIDs = [:]
             Task {
                 await load()
                 if completedExpanded { await loadCompleted(more: false) }
@@ -213,7 +229,7 @@ struct TasksView: View {
         .task(id: "\(phase == .active)-\(visible)") {
             guard phase == .active, visible else { return }
             while !Task.isCancelled {
-                await load()
+                await load(isPoll: true)
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -342,32 +358,20 @@ struct TasksView: View {
                         }
                     }
 
-                    Button { creatingGoal = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "point.3.connected.trianglepath.dotted")
-                            Text(L("拆多步目标", "Multi-step goal"))
+                    if !writableConversations.isEmpty {
+                        Button { creatingGoal = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "point.3.connected.trianglepath.dotted")
+                                Text(L("拆多步目标", "Multi-step goal"))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(NanoTheme.softAccent, in: Capsule())
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(NanoTheme.accent)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(NanoTheme.softAccent, in: Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-
-                    Button { showingHelp = true } label: {
-                        HStack(spacing: 4) {
-                            Text("?").font(.caption.bold())
-                            Text(L("状态说明", "Statuses"))
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(NanoTheme.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(NanoTheme.surface, in: Capsule())
-                        .overlay { Capsule().stroke(NanoTheme.border, lineWidth: 1) }
-                    }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -416,10 +420,11 @@ struct TasksView: View {
     }
 
     private var quickCaptureBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if let chat = selectedCaptureChat {
-                    let isPA = chat.category == "agent"
+        let canSubmitQuick = !quickSaving && !quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedCaptureChat != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            if let chat = selectedCaptureChat {
+                let isPA = chat.category == "agent"
+                HStack(spacing: 6) {
                     Menu {
                         ForEach(writableConversations) { option in
                             Button {
@@ -435,35 +440,46 @@ struct TasksView: View {
                             Image(systemName: "chevron.down").font(.caption2)
                         }
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isPA ? Color(red: 0.39, green: 0.29, blue: 0.03) : NanoTheme.accent)
+                        .foregroundStyle(isPA ? NanoTheme.warmText : NanoTheme.accent)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(isPA ? Color("Butter") : NanoTheme.softAccent, in: Capsule())
+                        .background(isPA ? NanoTheme.warmBackground : NanoTheme.softAccent, in: Capsule())
                     }
+                    Spacer(minLength: 0)
                 }
+            }
 
+            HStack(spacing: 8) {
                 TextField(L("随手记件小事…", "Jot down a quick task…"), text: $quickTitle)
                     .font(.subheadline)
                     .submitLabel(.done)
                     .onSubmit { Task { await submitQuickCapture() } }
                     .disabled(quickSaving)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 Button {
                     Task { await submitQuickCapture() }
                 } label: {
                     if quickSaving {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(.small).frame(minWidth: 58, minHeight: 32)
                     } else {
                         Text(L("＋ 记下来", "＋ Add"))
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(NanoTheme.accent, in: Capsule())
+                            .foregroundStyle(canSubmitQuick ? NanoTheme.accentForeground : NanoTheme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(canSubmitQuick ? NanoTheme.accent : NanoTheme.canvas, in: Capsule())
+                            .overlay {
+                                if !canSubmitQuick {
+                                    Capsule().stroke(NanoTheme.border, lineWidth: 1)
+                                }
+                            }
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(quickSaving || quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedCaptureChat == nil)
+                .disabled(!canSubmitQuick)
             }
         }
         .padding(10)
@@ -543,10 +559,10 @@ struct TasksView: View {
                 Text("\(count)")
                     .font(.caption2.weight(.bold))
                     .monospacedDigit()
-                    .foregroundStyle(butter ? Color(red: 0.37, green: 0.28, blue: 0.06) : (active ? NanoTheme.accent : NanoTheme.muted))
+                    .foregroundStyle(butter ? NanoTheme.warmText : (active ? NanoTheme.accent : NanoTheme.muted))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(butter ? Color("Butter") : (active ? NanoTheme.softAccent : NanoTheme.canvas), in: Capsule())
+                    .background(butter ? NanoTheme.warmBackground : (active ? NanoTheme.softAccent : NanoTheme.canvas), in: Capsule())
             }
             .font(.caption.weight(active ? .bold : .semibold))
             .foregroundStyle(active ? NanoTheme.accent : NanoTheme.muted)
@@ -603,10 +619,11 @@ struct TasksView: View {
                         } label: {
                             Text(L("确认完成", "Confirm done"))
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(NanoTheme.accentForeground)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(NanoTheme.accent, in: Capsule())
+                                .opacity(isBusy ? 0.45 : 1)
                         }
                         .buttonStyle(.plain)
                         .disabled(isBusy)
@@ -995,7 +1012,7 @@ struct TasksView: View {
                     }
                 }
                 .font(.caption)
-                .foregroundStyle(Color(red: 0.60, green: 0.38, blue: 0.09))
+                .foregroundStyle(NanoTheme.warmText)
             }
         }
     }
@@ -1036,18 +1053,73 @@ struct TasksView: View {
         }
     }
 
-    private func load() async {
-        guard !loading else { return }
+    private static func filterKey(scope: String, ownerKey: String, conversationID: String, query: String) -> String {
+        "\(scope)\u{1F}\(ownerKey)\u{1F}\(conversationID)\u{1F}\(query)"
+    }
+
+    /// Preserves already-paginated page 2+ items when a background 3s poll refreshes page 1.
+    static func mergePolledPage1(
+        current: TaskFocusResponse?,
+        fresh: TaskFocusResponse,
+        paginatedSections: Set<String>,
+        paginatedTailIDs: [String: Set<String>]
+    ) -> TaskFocusResponse {
+        guard let current, !paginatedSections.isEmpty else { return fresh }
+        let allFreshIDs = Set(
+            fresh.needs_you.map(\.id)
+                + fresh.stashed.map(\.id)
+                + fresh.active.map(\.id)
+                + fresh.goals.map(\.id)
+        )
+        func mergeSection(
+            _ name: String,
+            _ old: [TaskSummary],
+            _ head: [TaskSummary],
+            oldCursor: String?,
+            headCursor: String?
+        ) -> ([TaskSummary], String?) {
+            guard paginatedSections.contains(name) else {
+                return (head, headCursor)
+            }
+            let tailIDs = paginatedTailIDs[name] ?? []
+            let tail = old.filter { tailIDs.contains($0.id) && !allFreshIDs.contains($0.id) }
+            return (head + tail, oldCursor)
+        }
+        let (needsYou, needsYouCursor) = mergeSection("needs_you", current.needs_you, fresh.needs_you, oldCursor: current.next_cursors.needs_you, headCursor: fresh.next_cursors.needs_you)
+        let (stashed, stashedCursor) = mergeSection("stashed", current.stashed, fresh.stashed, oldCursor: current.next_cursors.stashed, headCursor: fresh.next_cursors.stashed)
+        let (active, activeCursor) = mergeSection("active", current.active, fresh.active, oldCursor: current.next_cursors.active, headCursor: fresh.next_cursors.active)
+        let (goals, goalsCursor) = mergeSection("goals", current.goals, fresh.goals, oldCursor: current.next_cursors.goals, headCursor: fresh.next_cursors.goals)
+        var merged = fresh
+        merged.needs_you = needsYou
+        merged.stashed = stashed
+        merged.active = active
+        merged.goals = goals
+        merged.next_cursors = TaskFocusCursors(
+            needs_you: needsYouCursor,
+            stashed: stashedCursor,
+            active: activeCursor,
+            goals: goalsCursor,
+            completed: fresh.next_cursors.completed
+        )
+        return merged
+    }
+
+    private func load(isPoll: Bool = false) async {
+        if loading {
+            if !isPoll { reloadPending = true }
+            return
+        }
         if scope == "assignee" && ownerKey.isEmpty {
             loaded = true
             return
         }
         loading = true
-        defer { loading = false }
         let capturedScope = scope
         let capturedQuery = query
         let capturedConv = filterConversationID
+        let capturedOwnerKey = ownerKey
         let capturedAssignee = selectedOwnerActor
+        let capturedFilterKey = Self.filterKey(scope: capturedScope, ownerKey: capturedOwnerKey, conversationID: capturedConv, query: capturedQuery)
         do {
             let response = try await client.taskFocus(
                 scope: capturedScope,
@@ -1056,14 +1128,33 @@ struct TasksView: View {
                 conversationID: capturedConv.isEmpty ? nil : capturedConv
             )
             try Task.checkCancellation()
-            guard capturedScope == scope, capturedQuery == query, capturedConv == filterConversationID else { return }
-            focus = response
-            error = nil
-            loaded = true
+            if capturedScope == scope, capturedQuery == query, capturedConv == filterConversationID, capturedOwnerKey == ownerKey {
+                if isPoll && loadedFilterKey == capturedFilterKey {
+                    focus = Self.mergePolledPage1(
+                        current: focus,
+                        fresh: response,
+                        paginatedSections: paginatedSections,
+                        paginatedTailIDs: paginatedTailIDs
+                    )
+                } else {
+                    focus = response
+                    paginatedSections = []
+                    paginatedTailIDs = [:]
+                    loadedFilterKey = capturedFilterKey
+                }
+                error = nil
+                if !isPoll { mutationError = nil }
+                loaded = true
+            }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
             if [403, 404].contains((error as? APIError)?.status ?? 0) { focus = nil }
+        }
+        loading = false
+        if reloadPending {
+            reloadPending = false
+            await load(isPoll: false)
         }
     }
 
@@ -1071,6 +1162,7 @@ struct TasksView: View {
         guard !loading else { return }
         loading = true
         defer { loading = false }
+        let capturedFilterKey = Self.filterKey(scope: scope, ownerKey: ownerKey, conversationID: filterConversationID, query: query)
         do {
             let more = try await client.taskFocus(
                 scope: scope,
@@ -1080,10 +1172,14 @@ struct TasksView: View {
                 section: section,
                 cursor: cursor
             )
-            guard var current = focus else { return }
+            guard loadedFilterKey == capturedFilterKey,
+                  Self.filterKey(scope: scope, ownerKey: ownerKey, conversationID: filterConversationID, query: query) == capturedFilterKey,
+                  var current = focus else { return }
+            var addedIDs = paginatedTailIDs[section] ?? []
             func appendUnique(_ target: inout [TaskSummary], _ additions: [TaskSummary]) {
                 for item in additions where !target.contains(where: { $0.id == item.id }) {
                     target.append(item)
+                    addedIDs.insert(item.id)
                 }
             }
             switch section {
@@ -1101,6 +1197,8 @@ struct TasksView: View {
                 current.next_cursors.goals = more.next_cursors.goals
             default: break
             }
+            paginatedSections.insert(section)
+            paginatedTailIDs[section] = addedIDs
             focus = current
         } catch {
             self.error = error.localizedDescription
@@ -1142,11 +1240,12 @@ struct TasksView: View {
         do {
             try await client.createQuickTask(conversationID: chat.id, title: trimmed)
             quickTitle = ""
+            mutationError = nil
             lens = .actions
             showToast(L("已记入进行中（\(chat.title)）：\(trimmed)", "Added to Active (\(chat.title)): \(trimmed)"))
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.mutationError = error.localizedDescription
         }
     }
 
@@ -1155,12 +1254,13 @@ struct TasksView: View {
         defer { busyTaskIDs.remove(item.id) }
         do {
             try await client.approveTask(graphID: item.graph_id, revision: item.revision, nodeID: item.effectiveNodeID)
+            mutationError = nil
             showToast(item.isPrereqBlocked
                       ? L("已批准立项（进入待办）：\(item.title)", "Approved to To do: \(item.title)")
                       : L("已批准开工：\(item.title)", "Approved & started: \(item.title)"))
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.mutationError = error.localizedDescription
         }
     }
 
@@ -1173,13 +1273,14 @@ struct TasksView: View {
                 revision: item.revision,
                 operations: [TaskOperations.setStatus(nodeID: item.effectiveNodeID, status: status)]
             )
+            mutationError = nil
             showToast(toast)
             await load()
             if completedExpanded && ["done", "closed"].contains(status) {
                 await loadCompleted(more: false)
             }
         } catch {
-            self.error = error.localizedDescription
+            self.mutationError = error.localizedDescription
         }
     }
 
@@ -1197,10 +1298,11 @@ struct TasksView: View {
             if !ops.isEmpty {
                 try await client.applyTaskOperations(graphID: item.graph_id, revision: item.revision, operations: ops)
             }
+            mutationError = nil
             await load()
             pushedGraph = GoalRoute(graphID: item.graph_id, scopeID: item.effectiveNodeID)
         } catch {
-            self.error = error.localizedDescription
+            self.mutationError = error.localizedDescription
         }
     }
 }

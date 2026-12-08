@@ -82,6 +82,28 @@ extension IMClient {
         try await encodedRequest(.mediaUpload, "/im/v1/uploads", body: .binary(data, contentType: contentType),
                           query: IMQuery.mediaUpload(file_name: fileName, conversation_id: conversationID))
     }
+    func submitCredentialRequest(requestID: String, credentialKeyID: String, envelope: CredentialHandoffEnvelope) async throws -> ChatCredentialRequest {
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatSubmitCredentialRequest]
+            let credential_key_id: String
+            let envelope: CredentialHandoffEnvelope
+        }
+        let reply: ChatCredentialRequestReply = try await send(
+            "/im/v1/credential-requests/\(requestID.pathComponent)/submit",
+            body: Body(credential_key_id: credentialKeyID, envelope: envelope)
+        )
+        return reply.credential_request
+    }
+    func cancelCredentialRequest(requestID: String) async throws -> ChatCredentialRequest {
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCancelCredentialRequest]
+        }
+        let reply: ChatCredentialRequestReply = try await send(
+            "/im/v1/credential-requests/\(requestID.pathComponent)/cancel",
+            body: Body()
+        )
+        return reply.credential_request
+    }
 }
 
 extension IMClient {

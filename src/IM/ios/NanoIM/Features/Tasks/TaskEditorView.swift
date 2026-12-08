@@ -9,11 +9,13 @@ struct TaskEditorView: View {
     private let initialDraft: TaskDraft
     private let initialConversationID: String
     private let actionConversationID: String?
+    @State private var baselineConversationID: String
     @State private var graph: TaskGraph?
     @State private var baseline: TaskNode?
     @State private var draft: TaskDraft
     @State private var parentMode = "dag"
     @State private var conversations: [Conversation] = []
+    @State private var conversationsLoaded = false
     @State private var conversationID = ""
     @State private var participants: [ActorRef] = []
     @State private var error: String?
@@ -40,12 +42,13 @@ struct TaskEditorView: View {
         self.actionConversationID = actionConversationID
         initialDraft = TaskDraft(node: node, defaultMode: initialMode ?? "none")
         initialConversationID = graph?.conversation.id ?? conversationID ?? ""
+        _baselineConversationID = State(initialValue: initialConversationID)
         _graph = State(initialValue: graph); _baseline = State(initialValue: node)
         _draft = State(initialValue: initialDraft)
         _conversationID = State(initialValue: initialConversationID)
     }
 
-    private var dirty: Bool { draft != initialDraft || conversationID != initialConversationID || parentMode != "dag" }
+    private var dirty: Bool { draft != initialDraft || conversationID != baselineConversationID || parentMode != "dag" }
     private var reworking: Bool { baseline?.status == "done" && draft.status == "doing" }
     private var showWaitingFields: Bool { node != nil && baseline?.status == "waiting" && draft.status == "waiting" }
     private var proposalIncomplete: Bool {
@@ -101,7 +104,8 @@ struct TaskEditorView: View {
                     if graph == nil {
                         Button { showingConversation = true } label: {
                             TaskPropertyRow(title: L("所属会话", "Conversation")) {
-                                Text(conversations.first { $0.id == conversationID }?.title ?? L("请选择", "Select"))
+                                Text(conversations.first { $0.id == conversationID }?.title
+                                     ?? (!conversationID.isEmpty && !conversationsLoaded ? L("读取中…", "Loading…") : L("请选择", "Select")))
                                     .foregroundStyle(NanoTheme.accent)
                             }
                         }.buttonStyle(.plain)
@@ -141,7 +145,12 @@ struct TaskEditorView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(L("截止时间", "Expires at")).font(.subheadline).foregroundStyle(NanoTheme.muted)
                                 if let exp = draft.waitExpiresAt, !exp.isEmpty {
-                                    DatePicker(L("截止时间", "Expires at"), selection: waitExpiresBinding, displayedComponents: [.date, .hourAndMinute])
+                                    DatePicker(
+                                        L("截止时间", "Expires at"),
+                                        selection: waitExpiresBinding,
+                                        in: Date()...Date().addingTimeInterval(180 * 86400),
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
                                         .labelsHidden()
                                     Button(L("清除截止时间", "Clear deadline"), role: .destructive) {
                                         draft.waitExpiresAt = nil
@@ -232,12 +241,15 @@ struct TaskEditorView: View {
                 if graph == nil {
                     do {
                         let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations")
-                        let writable = page.items.filter { $0.can_write == true }
+                        let writable = page.items.filter { $0.can_write == true && $0.dissolved_at == nil }
                         conversations = writable
+                        conversationsLoaded = true
                         if conversationID.isEmpty {
-                            conversationID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
+                            let defaultID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
+                            conversationID = defaultID
+                            baselineConversationID = defaultID
                         }
-                    } catch { self.error = error.localizedDescription }
+                    } catch { conversationsLoaded = true; self.error = error.localizedDescription }
                 }
                 await loadMembers()
             }
@@ -342,7 +354,8 @@ struct TaskEditorView: View {
         do {
             let receipt: JSONValue = try await client.send(path, body: body)
             if let id = graph?.graph_id ?? receipt["graph_id"].stringValue {
-                _ = try await client.taskGraph(id)
+                // Best-effort prefetch; do not turn a succeeded POST/PATCH into an error if the follow-up GET fails transiently.
+                _ = try? await client.taskGraph(id)
                 client.notifyTaskGraphChanged(id)
             }
             busy = false; completed()

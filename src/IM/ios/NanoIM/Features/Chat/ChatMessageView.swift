@@ -25,6 +25,8 @@ struct ChatMessageView: View {
     var optimisticLeadingStatus: AnyView?
     var optimisticPhotos: OptimisticPhotoPresentation?
     var suppressDeliveryMetadata = false
+    var composerEditing = false
+    var onCardFocus: (() -> Void)?
     let refreshed: () -> Void
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
@@ -169,6 +171,7 @@ struct ChatMessageView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if message.process_summary != nil {
                             Button(L("读取过程详情", "Load process details"), action: refreshed)
+                                .buttonStyle(.crewdenChipAccent)
                         }
                         ForEach(processItems) { item in
                             switch item.content {
@@ -193,6 +196,19 @@ struct ChatMessageView: View {
             }
             ForEach(message.event_source_proposals ?? []) { proposal in
                 ChatEventSourceProposalCard(client: client, proposal: proposal, readOnly: readOnly, refreshed: refreshed)
+                    .textSelection(.disabled)
+            }
+            ForEach(message.credential_requests ?? []) { credRequest in
+                ChatCredentialRequestCard(
+                    client: client,
+                    chat: chat,
+                    message: message,
+                    request: credRequest,
+                    readOnly: readOnly,
+                    composerEditing: composerEditing,
+                    onCardFocus: onCardFocus,
+                    refreshed: refreshed
+                )
                     .textSelection(.disabled)
             }
             }.padding(intelligentUI ? 0 : 10)
@@ -252,7 +268,7 @@ struct ChatMessageView: View {
                 if let input = tool.input { NavigationLink(L("输入", "Input")) { JSONDetailPage(value: input) } }
                 if let detail = tool.detail { NavigationLink(L("结果详情", "Result details")) { JSONDetailPage(value: detail) } }
             }
-        } label: { HStack { Text((tool.emoji ?? "🔧") + " " + tool.name); Spacer(); Text(tool.status).font(.caption); if let ms = tool.duration_ms { Text(String(format: "%.1fs", ms / 1000)).font(.caption) } } }
+        } label: { HStack { Text((tool.emoji ?? "🔧") + " " + tool.name); Spacer(); Text(agentWorkStatus(tool.status)).font(.caption).foregroundStyle(NanoTheme.muted); if let ms = tool.duration_ms { Text(String(format: "%.1fs", ms / 1000)).font(.caption).foregroundStyle(NanoTheme.muted) } } }
     }
 }
 
@@ -854,6 +870,9 @@ struct ChatEventSourceProposalCard: View {
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
     let attachments: [ChatAttachment]
+    @Environment(\.localMediaImageStore) private var localMediaStore
+    @State private var galleryIndex: Int?
+    @State private var previewThumbs: [Int: UIImage] = [:]
 
     private let columns = [
         GridItem(.flexible(), spacing: 4),
@@ -878,13 +897,32 @@ private struct ChatConfirmedPhotoGrid: View {
                         source: attachment.url,
                         label: attachment.file_name ?? "",
                         contentType: attachment.content_type,
-                        fillsCell: true
+                        fillsCell: true,
+                        onTapOverride: { thumb in
+                            if let thumb { previewThumbs[index] = thumb }
+                            galleryIndex = index
+                        }
                     )
                     .frame(height: 132)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
             .frame(minWidth: 220, maxWidth: 280)
+            .fullScreenCover(isPresented: Binding(get: { galleryIndex != nil }, set: { if !$0 { galleryIndex = nil } })) {
+                if let startIndex = galleryIndex {
+                    let galleryItems: [ImageGalleryItem] = attachments.enumerated().map { idx, att in
+                        let local = localMediaStore?.image(for: att.url)
+                        let placeholder = local ?? previewThumbs[idx]
+                        let fetch: (() async throws -> UIImage)? = local != nil ? nil : {
+                            let bytes = try await client.protectedResource(att.url).0
+                            guard let original = UIImage(data: bytes) else { throw URLError(.cannotDecodeContentData) }
+                            return original
+                        }
+                        return ImageGalleryItem(id: "\(idx)-\(att.url)", image: placeholder, fetchOriginal: fetch)
+                    }
+                    ImageGalleryPreview(items: galleryItems, initialIndex: startIndex)
+                }
+            }
         }
     }
 }
@@ -1007,6 +1045,413 @@ private struct ChatOptimisticPhotoGrid: View {
                 .accessibilityLabel(reedit ? L("重新编辑", "Re-edit") : L("重试上传", "Retry upload"))
                 .accessibilityIdentifier(reedit ? "optimistic.photo.reedit" : "optimistic.photo.retry")
             }
+        }
+    }
+}
+
+/// Consumer-agnostic native iOS protected credential handoff card (CryptoKit X25519 + 6-field AAD).
+/// Supports PA and ordinary Agents with explicit requester identity, full-wrapping target binding,
+/// and 3-tier plain-language privacy notices (`host_only`, `controlled_cli`, `ssh_local`).
+struct ChatCredentialRequestCard: View {
+    let client: IMClient
+    let chat: ChatStore
+    let message: ChatMessage
+    let request: ChatCredentialRequest
+    let readOnly: Bool
+    var composerEditing = false
+    var onCardFocus: (() -> Void)?
+    let refreshed: () -> Void
+
+    @State private var resolvedOverride: ChatCredentialRequest?
+    @State private var values: [String: String] = [:]
+    @State private var revealed: [String: Bool] = [:]
+    @State private var busyAction: String?
+    @State private var error: String?
+    @FocusState private var focusedField: String?
+
+    private var effective: ChatCredentialRequest {
+        request.status != "pending" ? request : (resolvedOverride ?? request)
+    }
+
+    private var isPending: Bool { effective.status == "pending" }
+
+    private var localMaybeExpired: Bool {
+        guard isPending else { return false }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: effective.expires_at) {
+            return Date() >= date
+        }
+        let fallback = ISO8601DateFormatter()
+        if let date = fallback.date(from: effective.expires_at) {
+            return Date() >= date
+        }
+        return false
+    }
+
+    private var allFieldsFilled: Bool {
+        effective.fields.allSatisfy { field in
+            if field.required == false { return true }
+            return !(values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+    }
+
+    private var hasAnyInput: Bool {
+        effective.fields.contains { !(values[$0.key]?.isEmpty ?? true) }
+    }
+
+    private var statusTitle: String {
+        switch effective.status {
+        case "verified": return L("已接通", "Connected")
+        case "cancelled": return L("已取消", "Cancelled")
+        case "expired": return L("已过期", "Expired")
+        default: return L("待填写", "Pending")
+        }
+    }
+
+    private var statusTone: CrewdenIconTone {
+        switch effective.status {
+        case "verified": .success
+        case "cancelled", "expired": .neutral
+        default: .warm
+        }
+    }
+
+    private var effectivePrivacyKind: String {
+        effective.privacy_notice_kind ?? "host_only"
+    }
+
+    private var effectiveDeliveryMode: String {
+        effective.delivery_mode ?? "mcp"
+    }
+
+    private var isControlledCli: Bool {
+        effectivePrivacyKind == "controlled_cli" || effectiveDeliveryMode == "cli"
+    }
+
+    private var privacyNoticeText: String {
+        switch effectivePrivacyKind {
+        case "controlled_cli":
+            return L(
+                "仅保存在你的电脑本地，只在运行上方这条命令时临时传给该命令，不进入聊天记录；系统会尽力遮蔽命令输出里的密钥。",
+                "Saved only on your computer and passed only when running the command above. Never enters chat history, and outputs are redacted on a best-effort basis."
+            )
+        case "ssh_local":
+            return L(
+                "仅保存在你的电脑本地，仅用于连接上方声明的远程主机，不进入聊天记录，也不会发给模型。",
+                "Saved only on your computer and used solely to connect to the host declared above. Never enters chat history or model context."
+            )
+        default:
+            return L(
+                "仅保存在你的电脑本地并直接发往上方服务，不进入聊天记录，也不会发给模型。",
+                "Saved only on your computer and sent directly to the service above. Never enters chat history or model context."
+            )
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Section 1: Requester identity + title + status badge
+            HStack(alignment: .top, spacing: 8) {
+                CrewdenIconBadge(symbol: "key.fill", tone: .brand, size: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let requester = effective.requester_display_name, !requester.isEmpty {
+                        Text(L("发起方：", "Requested by: ") + requester)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(NanoTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("credential.requester")
+                    }
+                    Text(effective.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NanoTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                CrewdenStatusPill(text: statusTitle, tone: statusTone)
+            }
+
+            // Section 2: Non-truncating target binding summary + description + official guide link
+            if let target = effective.target_display, !target.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("目标与绑定", "Target & binding"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(NanoTheme.muted)
+                    Text(target)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(NanoTheme.ink)
+                        .lineLimit(nil)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("credential.target")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(NanoTheme.border, lineWidth: 1)
+                }
+            }
+
+            if !effective.description.isEmpty {
+                Text(effective.description)
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let rawUrl = effective.official_url, let url = URL(string: rawUrl), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                Link(destination: url) {
+                    Label(L("前往官方获取凭据", "Get credentials from official site"), systemImage: "arrow.up.right.square")
+                        .font(.caption.weight(.medium))
+                }
+            }
+
+            if localMaybeExpired {
+                Text(L("该卡片按本机时间可能已超过有效期，你仍可尝试提交，最终以服务端校验为准。", "This card may have expired according to your device clock. You can still try submitting; the server clock is authoritative."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Section 3: 3-tier plain-language privacy notice (above inputs) + masked inputs
+            if isPending {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: isControlledCli ? "exclamationmark.shield.fill" : "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
+                        .padding(.top, 1)
+                    Text(privacyNoticeText)
+                        .font(.caption2)
+                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, isControlledCli ? 10 : 0)
+                .padding(.vertical, isControlledCli ? 8 : 0)
+                .background(
+                    isControlledCli ? Color.orange.opacity(0.10) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay {
+                    if isControlledCli {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                    }
+                }
+                .accessibilityIdentifier("credential.privacy.\(effectivePrivacyKind)")
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(effective.fields) { field in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(field.label)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(NanoTheme.ink)
+                            HStack(spacing: 6) {
+                                let binding = Binding<String>(
+                                    get: { values[field.key] ?? "" },
+                                    set: { values[field.key] = $0 }
+                                )
+                                let showPlain = !field.secret || (revealed[field.key] == true)
+                                Group {
+                                    if showPlain {
+                                        TextField(field.placeholder ?? "", text: binding)
+                                    } else {
+                                        SecureField(field.placeholder ?? "", text: binding)
+                                    }
+                                }
+                                .font(.caption.monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .textContentType(.none)
+                                .focused($focusedField, equals: field.key)
+                                .disabled(readOnly || busyAction != nil)
+
+                                if field.secret {
+                                    Button {
+                                        revealed[field.key] = !(revealed[field.key] ?? false)
+                                    } label: {
+                                        Image(systemName: (revealed[field.key] ?? false) ? "eye.slash" : "eye")
+                                            .font(.caption)
+                                            .foregroundStyle(NanoTheme.muted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(readOnly || busyAction != nil)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(NanoTheme.border, lineWidth: 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            CrewdenFeedbackBanner(error: error)
+
+            // Section 4: Actions & terminal convergence state
+            if isPending && !readOnly {
+                HStack(spacing: 8) {
+                    Button(
+                        busyAction == "submit"
+                            ? (isControlledCli ? L("正在保存…", "Saving…") : L("正在验证…", "Verifying…"))
+                            : (isControlledCli ? L("保存", "Save") : L("验证并保存", "Verify & Save"))
+                    ) {
+                        Task { await submit() }
+                    }
+                    .buttonStyle(.crewdenPrimary)
+                    .disabled(busyAction != nil || !allFieldsFilled)
+
+                    Button(busyAction == "cancel" ? L("正在取消…", "Cancelling…") : L("取消", "Cancel"), role: .cancel) {
+                        Task { await cancel() }
+                    }
+                    .buttonStyle(.crewdenSecondary)
+                    .disabled(busyAction != nil)
+
+                    if error != nil && hasAnyInput {
+                        Button(L("清空重填", "Clear")) {
+                            clearInputs()
+                            error = nil
+                        }
+                        .font(.caption)
+                        .disabled(busyAction != nil)
+                    }
+                }
+            } else if !isPending {
+                Text(
+                    effective.status == "verified"
+                        ? L("凭据已保存在你的电脑本地，助手将继续处理你的原请求。", "Credentials saved on your computer. Your assistant will resume your request.")
+                        : effective.status == "cancelled"
+                            ? L("已取消本次凭据配置。", "Credential setup was cancelled.")
+                            : L("该凭据卡片已失效或过期。", "This credential card has expired.")
+                )
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
+        }
+        .textSelection(.disabled)
+        .onChange(of: effective.status) { _, next in
+            if next != "pending" {
+                clearInputs()
+                error = nil
+            }
+        }
+        .onChange(of: composerEditing) { _, isEditing in
+            if isEditing { focusedField = nil }
+        }
+        .onChange(of: focusedField) { _, field in
+            if field != nil { onCardFocus?() }
+        }
+        .onDisappear {
+            clearInputs()
+        }
+    }
+
+    private func clearInputs() {
+        focusedField = nil
+        values.removeAll(keepingCapacity: false)
+        revealed.removeAll(keepingCapacity: false)
+    }
+
+    private func submit() async {
+        guard isPending, !readOnly, allFieldsFilled else { return }
+        focusedField = nil
+        busyAction = "submit"
+        error = nil
+        defer { busyAction = nil }
+        do {
+            if let user = await client.session.currentUser(), !user.owner_id.isEmpty, user.owner_id != effective.owner_id {
+                error = L("当前登录账号与卡片归属主人不一致，无法提交。", "Signed-in account does not match the owner of this card.")
+                return
+            }
+            var clean: [String: String] = [:]
+            for field in effective.fields {
+                let trimmed = (values[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty || field.required != false {
+                    clean[field.key] = trimmed
+                }
+            }
+            let aad = CredentialHandoffAad(
+                agent_id: effective.agent_id,
+                consumer_id: effective.consumer_id,
+                credential_slot: effective.credential_slot,
+                node_id: effective.node_id,
+                owner_id: effective.owner_id,
+                request_id: effective.request_id
+            )
+            let envelope = try CredentialHandoffCrypto.seal(
+                nodePublicKeyBase64: effective.credential_public_key,
+                values: clean,
+                aad: aad
+            )
+            clean.removeAll(keepingCapacity: false)
+            let updated = try await client.submitCredentialRequest(
+                requestID: effective.request_id,
+                credentialKeyID: effective.credential_key_id,
+                envelope: envelope
+            )
+            resolvedOverride = updated
+            if updated.status != "pending" { clearInputs() }
+            await chat.convergeCredentialRequest(message: message, updated: updated)
+            refreshed()
+        } catch let apiError as APIError {
+            if let authoritative = apiError.credentialRequest {
+                resolvedOverride = authoritative
+                await chat.convergeCredentialRequest(message: message, updated: authoritative)
+                if authoritative.status != "pending" {
+                    clearInputs()
+                    refreshed()
+                    if apiError.status == 409 { return }
+                }
+            } else if apiError.status == 409 {
+                refreshed()
+            }
+            error = apiError.localizedDescription
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func cancel() async {
+        guard isPending, !readOnly else { return }
+        focusedField = nil
+        busyAction = "cancel"
+        error = nil
+        defer { busyAction = nil }
+        do {
+            let updated = try await client.cancelCredentialRequest(requestID: effective.request_id)
+            resolvedOverride = updated
+            if updated.status != "pending" { clearInputs() }
+            await chat.convergeCredentialRequest(message: message, updated: updated)
+            refreshed()
+        } catch let apiError as APIError {
+            if let authoritative = apiError.credentialRequest {
+                resolvedOverride = authoritative
+                await chat.convergeCredentialRequest(message: message, updated: authoritative)
+                if authoritative.status != "pending" {
+                    clearInputs()
+                    refreshed()
+                    if apiError.status == 409 { return }
+                }
+            } else if apiError.status == 409 {
+                refreshed()
+            }
+            error = apiError.localizedDescription
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

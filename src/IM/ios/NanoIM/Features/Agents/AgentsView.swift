@@ -40,14 +40,24 @@ struct AgentsView: View {
                 if let binding, personalMatches { personalEntry(binding) }
                 if personal?.creation != nil {
                     CrewdenSection {
-                        CrewdenRow(
-                            L("个人助手正在设置", "Setting up personal assistant"),
-                            subtitle: L("完成后会显示在顶部入口。", "It will appear at the top once ready."),
-                            symbol: "sparkles",
-                            tone: .brand
-                        ) {
-                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                        NavigationLink {
+                            PersonalAssistantSetup(client: client, user: user, openChat: onOpenChat)
+                        } label: {
+                            CrewdenRow(
+                                L("个人助手正在设置", "Setting up personal assistant"),
+                                subtitle: L("点击查看或继续完成设置。", "Tap to view or resume setup."),
+                                symbol: "sparkles",
+                                tone: .brand
+                            ) {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small).tint(NanoTheme.accent)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(NanoTheme.muted)
+                                }
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 if !regular.isEmpty {
@@ -79,8 +89,16 @@ struct AgentsView: View {
                     }
                 }
                 if directory.nextCursor != nil {
-                    Button(L("更多助手", "More assistants")) { Task { await directory.more(client, kind: "agent") } }
-                        .disabled(directory.loading)
+                    Button {
+                        Task { await directory.more(client, kind: "agent") }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if directory.loading { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
+                            Text(directory.loading ? L("加载中…", "Loading…") : L("更多助手", "More assistants"))
+                        }
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                    .disabled(directory.loading)
                 }
             }
             .padding(.horizontal, 16)
@@ -506,7 +524,7 @@ struct AgentCreateView: View {
     @State private var confirmWorkspace = false
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
-    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
@@ -1105,7 +1123,12 @@ struct AgentCreateView: View {
         }
     }
     private func create(confirmed: Bool) async {
-        guard draft.agent_id.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil else { error = L("Agent ID 仅允许小写字母、数字、下划线和短横线。", "Agent ID accepts lowercase letters, digits, underscores, and hyphens only."); return }
+        let trimmedID = draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedID.range(of: "^[a-z0-9_-]+$", options: .regularExpression) != nil else { error = L("Agent ID 仅允许小写字母、数字、下划线和短横线。", "Agent ID accepts lowercase letters, digits, underscores, and hyphens only."); return }
+        draft.agent_id = trimmedID
+        if customWorkspace {
+            draft.workspace_root = draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             var payload = draft.payload(creating: true, customWorkspace: customWorkspace, confirmed: confirmed, capabilities: capabilities)
@@ -1158,6 +1181,7 @@ extension AgentPrompt: Identifiable { var id: String { prompt } }
 struct AgentTextSheet: View {
     let title: String; let text: String; var preview = false
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -1165,7 +1189,26 @@ struct AgentTextSheet: View {
                     if preview { Text(L("当前草稿的稳定提示词；不包含角色约定、群聊、心跳及本轮运行时上下文。", "Stable prompt for the current draft; excludes role agreement, group, heartbeat, and current-turn runtime context.")).font(.callout).foregroundStyle(.secondary) }
                     Text(text.isEmpty ? L("文件不存在或内容为空", "The file is absent or empty") : text).font(.system(.body, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.padding()
-            }.navigationTitle(title).toolbar { Button(L("完成", "Done")) { dismiss() } }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !text.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(copied ? L("已复制", "Copied") : L("复制", "Copy")) {
+                            UIPasteboard.general.string = text
+                            copied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copied = false
+                            }
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("完成", "Done")) { dismiss() }
+                }
+            }
         }
     }
 }

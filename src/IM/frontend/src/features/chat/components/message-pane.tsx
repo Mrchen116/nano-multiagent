@@ -31,6 +31,7 @@ import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-action
 import { useTranslation } from "../../../i18n";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
+import { CredentialRequestCard } from "./credential-request-card";
 import { MessageTaskCards } from "./message-task-cards";
 import {
   classifyChatLink,
@@ -145,6 +146,7 @@ export interface MessagePaneProps {
   messages?: Message[];
   mentionCandidates: MentionCandidate[];
   onComposeMessage?(target: string, text: string): Promise<void>;
+  onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
   draftSeed?: { id: string; conversationId?: string; text: string; replace?: boolean; focusOnly?: boolean } | null;
   mentionSeed?: { id: string; conversationId: string; userId: string; displayName: string } | null;
   onMentionSeedConsumed?: () => void;
@@ -256,6 +258,7 @@ export function MessagePane({
   contacts,
   onStartDirectChat,
   onComposeMessage,
+  onCredentialConverged,
   slashSkills = [],
   slashCommands = [],
   nodeName,
@@ -1292,7 +1295,16 @@ export function MessagePane({
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
         <div ref={messageListRef} className="chat-pane-message-list">
-          {messages.length > 0 && !hasFocusedMessage && <DesktopHistoryRows id={conversation.id} onlineIds={anchoredMessageIds}/>}
+          {messages.length > 0 && !hasFocusedMessage && (
+            <DesktopHistoryRows
+              id={conversation.id}
+              onlineIds={anchoredMessageIds}
+              participants={conversation.participants}
+              selfUserId={selfUserId}
+              isGroup={isGroup}
+              showSender={isGroup || Boolean(conversation.is_observer)}
+            />
+          )}
           {savedTopicLinks}
           {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
@@ -1361,6 +1373,7 @@ export function MessagePane({
                     interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
                     interactiveSubmissionId={submittedMessages.get(m.id)}
                     onComposeMessage={onComposeMessage}
+                    onCredentialConverged={onCredentialConverged}
                     onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
                   />
                   </React.Fragment>
@@ -1572,7 +1585,7 @@ export function MessagePane({
             participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
             interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || context?.replacedIds.has(message.id))}
             submittedMessageId={submittedMessageId} onSend={sendCard} historyProcess={historyProcess}
-            onComposeMessage={onComposeMessage} onNavigateMessage={locate}
+            onComposeMessage={onComposeMessage} onCredentialConverged={onCredentialConverged} onNavigateMessage={locate}
             interactiveMentionIds={interactiveMentionIds}
             onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
           renderSystemNotice={message => (
@@ -1928,13 +1941,14 @@ function MessageBubble({
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, isGroup = false, showSender = true,
+  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, isGroup = false, showSender = true,
 }: {
   message: Message;
   threadSelected?: boolean;
   repeatedTime?: boolean;
   historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
+  onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
   interactiveReadOnly?: boolean;
   isGroup?: boolean;
   showSender?: boolean;
@@ -2063,6 +2077,7 @@ function MessageBubble({
           <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
             participants={participants} onActorClick={onActorClick} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
             submittedMessageId={interactiveSubmissionId} onSend={onInteractionSend} onComposeMessage={onComposeMessage}
+            onCredentialConverged={onCredentialConverged}
             historyProcess={historyProcess} availableMessageIds={availableMessageIds}
             interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick}
             onNavigateMessage={id => document.getElementById(`chat-message-${id}`)?.scrollIntoView({block:"center",behavior:"smooth"})} />
@@ -2479,7 +2494,7 @@ function renderInlineMarkdown(text: string) {
 
 /** Both reading surfaces preserve card actions, attachments, process history and approvals. */
 function MessageContents({message, participants, onActorClick, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
-  submittedMessageId, onSend, onComposeMessage, historyProcess, availableMessageIds, onNavigateMessage,
+  submittedMessageId, onSend, onComposeMessage, onCredentialConverged, historyProcess, availableMessageIds, onNavigateMessage,
   interactiveMentionIds, onMentionClick}: {
   message: Message;
   participants?: Actor[];
@@ -2492,6 +2507,7 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
   submittedMessageId?:string;
   onSend(input:InteractionReplyInput,key:string):Promise<unknown>;
   onComposeMessage?:MessagePaneProps["onComposeMessage"];
+  onCredentialConverged?:MessagePaneProps["onCredentialConverged"];
   historyProcess?: MessagePaneProps["historyProcess"];
   availableMessageIds?:ReadonlySet<string>;
   onNavigateMessage(id:string):void;
@@ -2609,6 +2625,14 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
         key={proposal.proposal_id}
         proposal={proposal}
         readOnly={readOnly}
+      />
+    ))}
+    {isAgent && (message.credential_requests ?? []).map((credReq) => (
+      <CredentialRequestCard
+        key={credReq.request_id}
+        request={credReq}
+        readOnly={readOnly}
+        onConverged={onCredentialConverged ? (updated) => onCredentialConverged(message.id, updated) : undefined}
       />
     ))}
   </WorkspaceAgentContext.Provider>;

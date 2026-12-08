@@ -76,6 +76,10 @@ import { formatWorkerUsage } from './local-workers/inspector.js';
 import { InterruptedWork } from './interrupted-work.js';
 import { SessionDeletion } from './agent-deletion.js';
 import { ownedLinks, purgeDerived } from './agent-deletion-derived.js';
+import { CredentialHandoffService } from './credentials/handoff-service.js';
+import { installCredentialFileGuard } from './credentials/guard.js';
+import { installToolRedactionHooks } from './credentials/redaction.js';
+import { DynamicMcpService } from './mcp/dynamic-mcp.js';
 
 /** Configuration accepted by the runtime, including partial inspection presets. */
 export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
@@ -102,7 +106,7 @@ type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; triggerKind?: 'manual' };
-    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[] };
+    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
   }
 }
 
@@ -379,6 +383,28 @@ export default class NanoRuntime {
     }, {prepend: true});
     ctx.on('tools/result', exec => { if (exec.agent) { this.capabilities.end(`${exec.agent.id}:${exec.callId}`); this.capabilities.end(`${exec.agent.id}:${exec.callId}:skill`); } });
     ctx.plugin(ProductBridge, { peer: this.peer, bindings: this.bindings });
+    const credentialFiber = ctx.plugin(CredentialHandoffService, {
+      getLifecycleRevision: (agentId: string) => lifecycle.current(agentId).revision,
+    });
+    const credentialsSvc = new Promise<CredentialHandoffService>(resolve => {
+      ctx.inject(['nanoCredentials'], child => { resolve(child.nanoCredentials); });
+    });
+    let dynamicMcpFiber: ReturnType<Context['plugin']> | undefined;
+    let credentialGuardDisposer: (() => void) | undefined;
+    const redactionReady = credentialsSvc.then(service => {
+      installToolRedactionHooks(ctx, service.redaction);
+      dynamicMcpFiber = ctx.plugin(DynamicMcpService, {
+        redaction: service.redaction,
+        resolveSlotValues: async (agentId, consumerId, slotId) => {
+          const slot = await service.resolveSlot(agentId, consumerId, slotId);
+          return slot?.values;
+        },
+        onToolsChanged: agentId => {
+          configurationService?.refreshTools(agentId);
+        },
+      });
+      return service;
+    });
     this.tasks=new TaskExecutionDriver(ctx,{peer:this.peer,bindings:this.bindings,configuration:agent=>configurationService.forAgent(agent),lifecycleRevision:agentId=>lifecycle.current(agentId).revision,allowed:agentId=>!lifecycle.current(agentId).disabled,clockNow:this.clockNow,timeZone:()=>this.ownerTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone});
     ctx.on('agent/disposed', ({ agent }) => { this.syncedScheduleTurns.delete(agent.id); });
     ctx.on('agent/pre-step', async ({ agent, messages, turn }, next) => {
@@ -506,7 +532,10 @@ export default class NanoRuntime {
       await (await workflow).recordWorkChild(agent);
       liveAgents.add(agent);
     });
-    const toolViews = recordToolPresentations(ctx, process.env.DSH_HOME!);
+    const toolViews = recordToolPresentations(ctx, process.env.DSH_HOME!, value => {
+      const creds = ctx.get('nanoCredentials');
+      return creds ? creds.redaction.redactJson(value).value : value;
+    });
     ctx.on('session/event', (session, event) => {
       if (event.type === 'turn/end' && session.header.origin === 'subagent' && session.isOwnSeq(event.seq)) {
         workers.captureDshUsageSync(session);
@@ -540,7 +569,14 @@ export default class NanoRuntime {
       const turnStart = history.findLast(event => event.type === 'turn/start')?.seq ?? -1;
       const human = history.some(event => event.seq > turnStart && event.type === 'user/message' && isHumanSource(event.data.source));
       const taskTurn=history.some(event=>event.seq>turnStart&&event.type==='user/message'&&event.data.source?.kind==='nano-system'&&['task-execution','task-change'].includes(String(event.data.source.channel)));
-      if (request.agent.session.header.origin === 'subagent' || config?.mode === 'global' || !human&&!taskTurn) return 'rejected';
+      const credResumeTurn = history.some(event =>
+        event.seq > turnStart
+        && event.type === 'user/message'
+        && event.data.source?.kind === 'nano-system'
+        && event.data.source.channel === 'credential-handoff'
+        && (event.data.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized',
+      );
+      if (request.agent.session.header.origin === 'subagent' || config?.mode === 'global' || (!human && !taskTurn && !credResumeTurn)) return 'rejected';
       const approvalSessionId = request.agent.id;
       if(!this.bindings.has(approvalSessionId)) return 'rejected';
       const {outcome, reason, requestId} = await this.waitForApproval({
@@ -563,7 +599,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0] };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; channelKeyPath?: string };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels);
       }
@@ -606,6 +642,17 @@ export default class NanoRuntime {
       await workflowFiber.await();
       await workflow;
       await knowledgeFiber.await();
+      await credentialFiber.await();
+      const credsService = await redactionReady;
+      await dynamicMcpFiber?.await();
+      credentialGuardDisposer?.();
+      credentialGuardDisposer = installCredentialFileGuard(ctx, {
+        nodeDshHome: config.nodeDshHome,
+        partitionHome: process.env.DSH_HOME,
+        channelKeyPath: config.channelKeyPath,
+        getActiveTempCredentialDirs: () => [...credsService.activeTempDirs],
+      });
+      ctx.effect(() => () => { credentialGuardDisposer?.(); credentialGuardDisposer = undefined; });
       if (typeof config.initialLogicalNowMs === 'number' && Number.isSafeInteger(config.initialLogicalNowMs)) {
         this.logicalNowMs = config.initialLogicalNowMs;
         (await knowledge).dreaming.useClock(this.clockNow);
@@ -1443,6 +1490,7 @@ export default class NanoRuntime {
           toolViews.purge(ids),
         ]);
         await purgeDerived(ctx, process.env.DSH_HOME!, agentId, sessionIds);
+        await (await redactionReady).purgeAgent(agentId);
         descendantReader.forget(ids);
         (await workflow).forgetWorkChildren(ids);
         for (const id of ids) await catalogs.forget(id);
@@ -1455,6 +1503,67 @@ export default class NanoRuntime {
     };
     this.peer.handle('agent.deletion.plan', value => removeAgentExecution(value, false));
     this.peer.handle('agent.deletion.purge', value => removeAgentExecution(value, true));
+    handle('credential.handoff.submit_and_verify', async value => {
+      const input = value as {
+        agentId: string;
+        consumer_id: string;
+        credential_slot: string;
+        request_id: string;
+        submit_attempt_id: string;
+        card_seq: number;
+        attempt_seq: number;
+        delivery_mode: import('@nano/product-contracts').CredentialDeliveryMode;
+        target_display: string;
+        target_binding: import('@nano/product-contracts').CredentialTargetBinding;
+        mount_spec?: import('@nano/product-contracts').CredentialMountSpec;
+        values: Record<string, string>;
+      };
+      const service = await redactionReady;
+      return service.submitAndVerify({
+        agent_id: input.agentId,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        request_id: input.request_id,
+        submit_attempt_id: input.submit_attempt_id,
+        card_seq: input.card_seq,
+        attempt_seq: input.attempt_seq,
+        delivery_mode: input.delivery_mode,
+        target_display: input.target_display,
+        target_binding: input.target_binding,
+        mount_spec: input.mount_spec,
+        values: input.values,
+      });
+    });
+    handle('credential.handoff.status', async value => {
+      const input = value as {
+        agentId: string;
+        consumer_id: string;
+        credential_slot: string;
+        submit_attempt_id: string;
+        card_seq: number;
+        attempt_seq: number;
+      };
+      const service = await redactionReady;
+      return service.attemptStatus({
+        agent_id: input.agentId,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        submit_attempt_id: input.submit_attempt_id,
+        card_seq: input.card_seq,
+        attempt_seq: input.attempt_seq,
+      });
+    });
+    handle('credential.handoff.clear', async value => {
+      const input = value as {
+        agentId: string;
+        consumer_id: string;
+        credential_slot: string;
+        clear_seq: number;
+        cleared_through_card_seq: number;
+      };
+      const service = await redactionReady;
+      return service.clearFromRemote(input);
+    });
     this.peer.handle('agent.disable', value => {
       const {agentId, revision} = value as {agentId: string; revision: number};
       if (deletion?.retiredRevision(agentId) === revision) return {confirmed: true};

@@ -34,6 +34,7 @@ export const serviceHttp = {
   ])),
   script:read('/install.sh'), archiveRedirect:read('/install/nano-node.tgz'),
   downloads:read('/downloads'), artifact:read('/downloads/*'),
+  media:read('/media'), mediaAsset:read('/media/*'),
   unix:manifest('/install/manifest.json'),
   windows:manifest('/install/manifest.win32-x64.json','win32-x64'),
   macDesktop:manifest('/install/manifest.desktop-darwin-arm64.json','desktop-darwin-arm64'),

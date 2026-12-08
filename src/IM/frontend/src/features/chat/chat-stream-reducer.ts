@@ -198,6 +198,7 @@ function liveMessageSender(ev: LiveMessageEvent, names?: SenderNames): Message["
 function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderNames): Message {
   const cards = ev.task_cards === undefined ? current?.task_cards : ev.task_cards;
   const proposals = ev.event_source_proposals === undefined ? current?.event_source_proposals : ev.event_source_proposals;
+  const credentialRequests = ev.credential_requests === undefined ? current?.credential_requests : ev.credential_requests;
   const common = {
     id: ev.message_id,
     conversation_id: ev.conversation_id,
@@ -214,6 +215,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     attachments: ev.type === "message.created" ? ev.attachments ?? [] : ev.attachments,
     ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
+    ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
     delivery_status: ev.delivery_status,
     created_at: ev.created_at,
     tool_calls: ev.tool_calls,
@@ -280,6 +282,7 @@ export function applyWsEvent(
         ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
         ...(ev.permission_requests !== undefined ? { permission_requests: ev.permission_requests } : {}),
         ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
+        ...(ev.credential_requests !== undefined ? { credential_requests: ev.credential_requests } : {}),
         reply_process: m.reply_process?.map(item => item.kind === "revalidation" && item.status === "running" ? {...item, status: ev.delivery_status === "failed" ? "failed" : "completed"} : item),
         delivery_status: ev.delivery_status === "failed" ? "failed" : "completed",
         token_usage: ev.token_usage,

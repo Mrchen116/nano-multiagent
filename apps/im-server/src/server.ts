@@ -7,7 +7,7 @@ import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTempl
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { checkErrorResponse, jsonRouteOptions } from './json-response.js';
-import { agentPage as agentPageBootstrap, publicInstall, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { agentPage as agentPageBootstrap, publicInstall, publicMedia, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
@@ -21,6 +21,7 @@ import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js
 import { registerOnboardingRoutes } from "./onboarding.js";
 import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from "./install.js";
 import { registerDesktopDownloads } from "./desktop-downloads.js";
+import { inspectPublicMedia, registerPublicMedia } from "./public-media.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
 import { resolveAuthConfig, type AuthServerConfig } from "./auth-config.js";
 import { syncMessageFts } from "./lexical-search.js";
@@ -42,6 +43,7 @@ import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { EventDeliveryLoop } from "./event-delivery.js";
 import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
 import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
+import { CredentialRequestsService, registerCredentialRequestRoutes } from "./credential-requests.js";
 import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
   dbPath?: string;
@@ -53,6 +55,7 @@ export interface ServerOptions {
   trajectoryDistDir?: string;
   nodeReleaseDir?: string;
   downloadDir?: string;
+  publicMediaDir?: string;
   iosDownloadUrl?: string;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
@@ -252,7 +255,9 @@ export async function createServer(options: ServerOptions = {}) {
   const releaseDirectory = options.nodeReleaseDir ?? process.env.IM_NODE_RELEASE_DIR ?? defaultReleaseDirectory;
   const iosDownloadUrl = options.iosDownloadUrl ?? process.env.IM_IOS_DOWNLOAD_URL;
   const downloadDir = options.downloadDir ?? process.env.IM_DOWNLOAD_DIR?.trim();
+  const publicMediaDir = options.publicMediaDir ?? process.env.IM_PUBLIC_MEDIA_DIR?.trim();
   if (downloadDir) registerDesktopDownloads(app, downloadDir);
+  registerPublicMedia(app, publicMediaDir);
   registerInstallRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
   registerNodeUpdateRoutes(app, ctx, releaseDirectory);
   registerOnboardingRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
@@ -357,6 +362,9 @@ export async function createServer(options: ServerOptions = {}) {
   const eventDeliveries = new EventDeliveryLoop(ctx);
   const eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
+  const credentialRequests = new CredentialRequestsService(ctx);
+  ctx.credentialRequests = credentialRequests;
+  registerCredentialRequestRoutes(app, ctx, credentialRequests);
   registerEventSourceRoutes(app, ctx, eventSources);
   registerEventSourceProposalRoutes(app, ctx, eventSourceProposals);
   ctx.gateway.eventSourceInitialize = (nodeId) => {
@@ -416,6 +424,10 @@ export async function createServer(options: ServerOptions = {}) {
     ".html": "text/html",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".vtt": "text/vtt",
     ".json": "application/json",
     ".webmanifest": "application/manifest+json",
     ".woff2": "font/woff2",
@@ -453,12 +465,14 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(chat|tasks|people|settings|bind\/confirm|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
+      /^\/(blog|chat|tasks|people|settings|bind\/confirm|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
         const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
+        const publicMediaScript = renderBootstrap(publicMedia, await inspectPublicMedia(publicMediaDir));
+        const sharedScripts = `${publicInstallScript}${publicMediaScript}`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
         const directoryEntry = path === '/' || path === '/chat' || path.startsWith('/chat/')
           || path === '/settings/agents' || path === '/settings/agents/new';
@@ -501,10 +515,10 @@ export async function createServer(options: ServerOptions = {}) {
             }
             ctx.identity.browserSession(cookie);
             const bootstrap = renderBootstrap(agentPageBootstrap, { session, data });
-            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}${bootstrap}<div id="root">`));
+            return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${sharedScripts}${bootstrap}<div id="root">`));
           } catch { /* Invalidated browser sessions use the normal login flow. */ }
         }
-        return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${publicInstallScript}<div id="root">`));
+        return reply.type('text/html').send(readFileSync(index,'utf8').replace('<div id="root">',`${sharedScripts}<div id="root">`));
       }
       return reply.redirect(dev.replace(/\/$/, "") + req.url);
     }
@@ -540,6 +554,7 @@ export async function createServer(options: ServerOptions = {}) {
       }
       ctx.messaging.workerPermissions.expire();
       eventSourceProposals.expire();
+      credentialRequests.expire();
       channels.pruneAppliedRemovals();
     },
     Number(process.env.IM_RELAY_WATCHDOG_INTERVAL_SECONDS ?? 30) * 1000,

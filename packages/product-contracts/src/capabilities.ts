@@ -119,13 +119,19 @@ export function featureClosure(features: Record<string, boolean> = {}, definitio
   return result;
 }
 
+/** Universal root-only infrastructure tools fixed across both Global/PA and SingleThread root sessions. */
+export const rootCredentialTools = ['external_credential', 'dynamic_mcp'] as const;
+
 /** Fixed tools belong to the runtime role, never to a user's click history.
  *
  * Args:
  *   mode: Agent work mode; an unknown or absent mode has no cross-chat fixed tools.
+ *   role: Session role (`root`, `personal`, or `subagent`).
+ *   contextEnabled: Whether the default context-window plugin tools are enabled.
  */
 export function fixedTools(mode: string | undefined, role: 'root' | 'personal' | 'subagent' = 'root', contextEnabled = true): string[] {
   return [
+    ...((mode === 'global' || mode === 'single_thread') && role !== 'subagent' ? [...rootCredentialTools] : []),
     ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
     ...(contextEnabled ? [...contextWindowTools] : []),
   ];

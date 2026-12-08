@@ -5,23 +5,30 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import select
 import shutil
-import signal
-import subprocess
 import sys
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 THIS_DIR = Path(__file__).resolve().parent
+EVALS_DIR = THIS_DIR.parent
 REPO_ROOT = THIS_DIR.parents[1]
-if str(THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(THIS_DIR))
+for _p in (str(THIS_DIR), str(EVALS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from eval_common import (  # noqa: E402
+    DEFAULT_EVAL_CANDIDATE_MODEL,
+    DEFAULT_EVAL_JUDGE_MODEL,
+    DEFAULT_EVAL_REASONING_EFFORT,
+    FORBIDDEN_REVIEWER_ALIASES as _FORBIDDEN_REVIEWER_ALIASES,  # noqa: F401
+    NodeWorkerClient as _SharedNodeWorkerClient,
+    parse_model_spec as _parse_model_spec,
+    resolve_approval_reviewer_model,
+)
 from dataset import (  # noqa: E402
     assert_no_truth_leakage,
     build_organic_intro,
@@ -46,124 +53,15 @@ from judge import (  # noqa: E402
 )
 
 
-def _parse_model_spec(raw: str) -> tuple[str, str]:
-    raw = raw.strip()
-    for prefix in ("openai-compatible:", "openai:", "anthropic:", "halo-eval:"):
-        if raw.startswith(prefix):
-            return "halo-eval", raw[len(prefix) :].strip()
-    return "halo-eval", raw
-
-
-_FORBIDDEN_REVIEWER_ALIASES = frozenset({"same", "inherit", "auto", "main", "default"})
-
-
-def resolve_approval_reviewer_model(explicit: str, base_url: str) -> str:
-    """Resolve the dedicated approval/disclosure reviewer model.
-
-    Never falls back to the evaluated main agent model: defaults to production
-    ``gpt-6-luna`` (with ``codexOAuth:`` prefix outside direct OpenAI endpoints).
-    """
-    cleaned = explicit.strip()
-    if cleaned:
-        if cleaned.casefold() in _FORBIDDEN_REVIEWER_ALIASES:
-            raise ValueError(
-                f"Invalid --approval-reviewer-model={explicit!r}: "
-                "approval reviewer must never follow --model; omit the flag for default "
-                "gpt-6-luna or pass an explicit reviewer model ID."
-            )
-        return _parse_model_spec(cleaned)[1]
-    if "api.openai.com" in base_url.lower():
-        return "gpt-6-luna"
-    return "codexOAuth:gpt-6-luna"
-
-
-class NodeWorkerClient:
+class NodeWorkerClient(_SharedNodeWorkerClient):
     """Thread-safe stdio JSON-lines client for ``evals/halo/service.ts``."""
 
     def __init__(self) -> None:
-        self._proc = subprocess.Popen(
-            ["pnpm", "exec", "tsx", str(THIS_DIR / "service.ts")],
-            cwd=str(REPO_ROOT),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
+        super().__init__(
+            THIS_DIR / "service.ts",
+            REPO_ROOT,
+            worker_name="HaloEvalWorker",
         )
-        self._lock = threading.Lock()
-        self._closed = False
-
-    def request(
-        self, op: str, payload: dict[str, Any], *, timeout_s: float | None = None
-    ) -> dict[str, Any]:
-        req_id = str(uuid.uuid4())
-        line = json.dumps(
-            {"id": req_id, "op": op, "payload": payload}, ensure_ascii=False
-        )
-        with self._lock:
-            assert self._proc.stdin is not None and self._proc.stdout is not None
-            self._proc.stdin.write(line + "\n")
-            self._proc.stdin.flush()
-            if timeout_s is not None:
-                ready, _, _ = select.select([self._proc.stdout], [], [], timeout_s)
-                if not ready:
-                    raise TimeoutError(f"HaloEvalWorker timed out waiting for {op}")
-            resp_line = self._proc.stdout.readline()
-        if not resp_line:
-            raise RuntimeError("HaloEvalWorker exited unexpectedly")
-        resp = json.loads(resp_line)
-        if resp.get("id") != req_id:
-            raise RuntimeError("HaloEvalWorker returned a mismatched request id")
-        if not resp.get("ok"):
-            raise RuntimeError(resp.get("error", "Unknown worker error"))
-        return dict(resp.get("result") or {})
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            if (
-                self._proc.poll() is None
-                and self._proc.stdin is not None
-                and not self._proc.stdin.closed
-            ):
-                try:
-                    self.request("shutdown", {}, timeout_s=2.0)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    self._proc.stdin.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            if self._proc.poll() is None:
-                try:
-                    self._proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-            if self._proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                except Exception:  # noqa: BLE001
-                    self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    except Exception:  # noqa: BLE001
-                        self._proc.kill()
-        finally:
-            if self._proc.stdout is not None and not self._proc.stdout.closed:
-                try:
-                    self._proc.stdout.close()
-                except Exception:  # noqa: BLE001
-                    pass
 
 
 def _find_pending_t1_organic(t1_rows: list[dict[str, Any]]) -> list[str]:
@@ -790,15 +688,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--skip-judge", action="store_true")
     parser.add_argument("--allow-network", action="store_true", default=False)
-    parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
+    parser.add_argument("--model", default=DEFAULT_EVAL_CANDIDATE_MODEL)
     parser.add_argument(
         "--api",
         choices=("anthropic-messages", "openai-completions", "openai-responses"),
         default="anthropic-messages",
     )
     parser.add_argument("--context-window", type=int, default=475000)
-    parser.add_argument("--reasoning-effort", default="medium")
-    parser.add_argument("--judge-model", default="")
+    parser.add_argument("--reasoning-effort", default=DEFAULT_EVAL_REASONING_EFFORT)
+    parser.add_argument("--judge-model", default=DEFAULT_EVAL_JUDGE_MODEL)
     parser.add_argument(
         "--judge-api",
         choices=("openai-completions", "anthropic-messages"),

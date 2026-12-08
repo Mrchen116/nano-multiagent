@@ -385,6 +385,35 @@ export class MessageRecords {
         created_source_id: row.created_source_id,
       }));
     }
+    const credRows = this.db.prepare(
+      `SELECT r.*, k.key_id AS live_key_id, k.public_key AS live_public_key
+       FROM credential_requests r
+       LEFT JOIN node_credential_keys k ON k.node_id=r.node_id AND k.owner_id=r.owner_id
+       WHERE r.message_id=? ORDER BY r.rowid ASC`,
+    ).all(id) as unknown as Array<Record<string, unknown>>;
+    if (credRows.length) {
+      result.credential_requests = credRows.map(row => ({
+        request_id: String(row.request_id),
+        owner_id: String(row.owner_id),
+        agent_id: String(row.agent_id),
+        node_id: String(row.node_id),
+        consumer_id: String(row.consumer_id),
+        credential_slot: String(row.credential_slot),
+        delivery_mode: String(row.delivery_mode || 'mcp') as import('@nano/product-contracts').CredentialDeliveryMode,
+        ...(row.requester_display_name ? { requester_display_name: String(row.requester_display_name) } : {}),
+        ...(row.target_display ? { target_display: String(row.target_display) } : {}),
+        privacy_notice_kind: String(row.privacy_notice_kind || 'host_only') as import('@nano/product-contracts').CredentialPrivacyNoticeKind,
+        title: String(row.title),
+        description: String(row.description),
+        ...(row.official_url ? { official_url: String(row.official_url) } : {}),
+        fields: JSON.parse(String(row.fields_json || '[]')),
+        status: row.status as import('@nano/product-contracts').ChatCredentialRequestStatus,
+        expires_at: String(row.expires_at),
+        resolved_at: row.resolved_at ? String(row.resolved_at) : null,
+        credential_key_id: String(row.live_key_id ?? row.credential_key_id ?? ''),
+        credential_public_key: String(row.live_public_key ?? row.credential_public_key ?? ''),
+      }));
+    }
     const interactive=this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
     Object.defineProperties(result,{
       awaiting_permission_at:{value:m.awaiting_permission_at},

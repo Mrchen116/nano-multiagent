@@ -1,6 +1,109 @@
 import SwiftUI
 import QuickLook
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Off-main-thread image preparation that keeps screenshots/tall images crisp while downsampling oversized photos.
+enum MediaImageDownsampler {
+    static let maxChatPhotoDimension: CGFloat = 2048
+    static let maxDirectBytes = 5 * 1024 * 1024
+    static let tallAspectThreshold: CGFloat = 2.2
+
+    struct PreparedPhoto: Sendable {
+        let data: Data
+        let contentType: String
+        let fileExtension: String
+    }
+
+    nonisolated static func prepareChatPhoto(from rawData: Data, maxPixelSize: CGFloat = maxChatPhotoDimension, quality: CGFloat = 0.85) -> PreparedPhoto? {
+        guard !rawData.isEmpty else { return nil }
+        if let source = CGImageSourceCreateWithData(rawData as CFData, nil),
+           CGImageSourceGetCount(source) > 0 {
+            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let width = (props?[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
+            let height = (props?[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
+            let shortSide = min(width, height)
+            let longSide = max(width, height)
+            let hasValidDimensions = shortSide > 0 && longSide > 0
+            let isTall = hasValidDimensions && (longSide / shortSide) >= tallAspectThreshold
+            let utType = (CGImageSourceGetType(source) as String?).flatMap { UTType($0) }
+            let webSafeFormat: (mime: String, ext: String)? = {
+                guard let utType else { return nil }
+                if utType.conforms(to: .png) { return ("image/png", "png") }
+                if utType.conforms(to: .jpeg) { return ("image/jpeg", "jpg") }
+                if utType.conforms(to: .gif) { return ("image/gif", "gif") }
+                if utType.conforms(to: .webP) { return ("image/webp", "webp") }
+                return nil
+            }()
+
+            // Preserve screenshots, transparent PNGs, GIFs, and tall scrolling images under 5 MB verbatim.
+            if let safe = webSafeFormat,
+               hasValidDimensions,
+               rawData.count <= maxDirectBytes,
+               (shortSide <= maxPixelSize || utType?.conforms(to: .gif) == true) {
+                return PreparedPhoto(data: rawData, contentType: safe.mime, fileExtension: safe.ext)
+            }
+
+            let targetMaxPixel: CGFloat
+            if isTall {
+                // Keep tall screenshots legible by bounding width instead of crushing width via longest edge.
+                let cappedShort = min(shortSide, min(maxPixelSize, 1600))
+                targetMaxPixel = max(maxPixelSize, (longSide * (cappedShort / shortSide)).rounded())
+            } else {
+                targetMaxPixel = maxPixelSize
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(targetMaxPixel)
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+               let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: quality) {
+                return PreparedPhoto(data: jpeg, contentType: "image/jpeg", fileExtension: "jpg")
+            }
+        }
+        guard let image = UIImage(data: rawData) else { return nil }
+        return prepareChatPhoto(from: image, maxPixelSize: maxPixelSize, quality: quality)
+    }
+
+    nonisolated static func prepareChatPhoto(from image: UIImage, maxPixelSize: CGFloat = maxChatPhotoDimension, quality: CGFloat = 0.85) -> PreparedPhoto? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else {
+            return image.jpegData(compressionQuality: quality).map { PreparedPhoto(data: $0, contentType: "image/jpeg", fileExtension: "jpg") }
+        }
+        let pixelWidth = size.width * image.scale
+        let pixelHeight = size.height * image.scale
+        let shortSide = min(pixelWidth, pixelHeight)
+        let longSide = max(pixelWidth, pixelHeight)
+        let isTall = shortSide > 0 && (longSide / shortSide) >= tallAspectThreshold
+
+        if shortSide <= maxPixelSize {
+            if let png = image.pngData(), png.count <= maxDirectBytes {
+                return PreparedPhoto(data: png, contentType: "image/png", fileExtension: "png")
+            }
+            if let jpeg = image.jpegData(compressionQuality: quality) {
+                return PreparedPhoto(data: jpeg, contentType: "image/jpeg", fileExtension: "jpg")
+            }
+        }
+        let ratio: CGFloat
+        if isTall {
+            let cappedShort = min(shortSide, min(maxPixelSize, 1600))
+            ratio = cappedShort / shortSide
+        } else {
+            ratio = maxPixelSize / longSide
+        }
+        let target = CGSize(width: max(1, (pixelWidth * ratio).rounded()), height: max(1, (pixelHeight * ratio).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        let scaled = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return scaled.jpegData(compressionQuality: quality).map { PreparedPhoto(data: $0, contentType: "image/jpeg", fileExtension: "jpg") }
+    }
+}
 
 /// Account-scoped in-memory decoded image cache keyed by attachment source URL,
 /// retaining `conversationID` so revoking or clearing a chat evicts its images immediately.
@@ -116,9 +219,10 @@ struct ProtectedImageView: View {
     var label: String = ""
     var contentType: String?
     var fillsCell: Bool = false
+    var onTapOverride: ((UIImage?) -> Void)? = nil
 
     var body: some View {
-        ImageRow(client: client, source: source, label: label, contentType: contentType, fillsCell: fillsCell)
+        ImageRow(client: client, source: source, label: label, contentType: contentType, fillsCell: fillsCell, onTapOverride: onTapOverride)
             .id(source).id(ObjectIdentifier(client))
     }
 }
@@ -129,6 +233,7 @@ private struct ImageRow: View {
     let label: String
     let contentType: String?
     let fillsCell: Bool
+    let onTapOverride: ((UIImage?) -> Void)?
     @Environment(\.localMediaImageStore) private var localMediaStore
     @State private var image: UIImage?
     @State private var error: String?
@@ -147,7 +252,10 @@ private struct ImageRow: View {
     var body: some View {
         Group {
             if let displayed = displayedImage {
-                Button { preview = true } label: {
+                Button {
+                    if let onTapOverride { onTapOverride(displayed) }
+                    else { preview = true }
+                } label: {
                     if fillsCell {
                         Color.clear
                             .overlay {
@@ -335,7 +443,7 @@ struct ImagePreview: View {
                                 .lineLimit(2)
                             Button(L("重试", "Retry")) { loadRevision += 1 }
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(NanoTheme.accentForeground)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(NanoTheme.accent, in: Capsule())
@@ -630,20 +738,82 @@ struct AttachmentView: View {
     }
 }
 
+/// Multi-photo full-screen gallery pager allowing horizontal swipe between photos in one message.
+struct ImageGalleryItem: Identifiable {
+    let id: String
+    let image: UIImage?
+    let fetchOriginal: (() async throws -> UIImage)?
+}
+
+struct ImageGalleryPreview: View {
+    let items: [ImageGalleryItem]
+    @State private var selection: Int
+    @Environment(\.dismiss) private var dismiss
+
+    init(items: [ImageGalleryItem], initialIndex: Int = 0) {
+        self.items = items
+        let clamped = items.isEmpty ? 0 : min(max(0, initialIndex), items.count - 1)
+        _selection = State(initialValue: clamped)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if items.count <= 1, let single = items.first {
+                ImagePreview(image: single.image, fetchOriginal: single.fetchOriginal)
+            } else {
+                TabView(selection: $selection) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        ImagePreview(image: item.image, fetchOriginal: item.fetchOriginal)
+                            .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+                .overlay(alignment: .top) {
+                    Text("\(selection + 1) / \(items.count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(.top, 14)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+}
+
 /// Public card images never receive the authenticated IM transport.
 struct InteractiveImage: View {
     let client: IMClient
     let source: String
     let label: String
+    @State private var externalPreview = false
+
     var body: some View {
         if let url = URL(string: source), let external = ExternalImageURL(url, imOrigin: client.baseURL) {
             AsyncImage(url: external.url) { phase in
                 switch phase {
-                case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 260)
+                case .success(let image):
+                    Button { externalPreview = true } label: {
+                        image.resizable().scaledToFit().frame(maxHeight: 260)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(label.isEmpty ? L("查看图片", "View image") : label)
                 case .failure: Label(label.isEmpty ? L("图片暂不可用", "Image unavailable") : label, systemImage: "photo").font(.caption)
                 default: ProgressView().frame(minHeight: 44)
                 }
-            }.accessibilityLabel(label)
+            }
+            .fullScreenCover(isPresented: $externalPreview) {
+                ImagePreview(image: nil) {
+                    let bytes = try await external.data()
+                    guard let decoded = UIImage(data: bytes) else { throw URLError(.cannotDecodeContentData) }
+                    return decoded
+                }
+            }
         } else { ProtectedImageView(client: client, source: source, label: label) }
     }
 }

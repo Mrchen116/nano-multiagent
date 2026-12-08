@@ -194,6 +194,7 @@ struct ComputerInstallView: View {
             }
         }
         .navigationTitle(L("连接电脑", "Connect computer")).navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .task { await load() }.onChange(of: manual) { _, _ in copied = false }
     }
     private func load() async {

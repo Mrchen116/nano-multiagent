@@ -2,12 +2,19 @@ import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-h
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
 import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { EventSourceAad } from '@nano/product-contracts';
+import {
+  CREDENTIAL_HANDOFF_ALGORITHM,
+  CREDENTIAL_HANDOFF_HKDF_INFO,
+  type CredentialHandoffAad,
+  type CredentialHandoffEnvelope,
+  type EventSourceAad,
+} from '@nano/product-contracts';
 
-const algorithm = 'X25519-HKDF-SHA256-AES-256-GCM';
+const algorithm = CREDENTIAL_HANDOFF_ALGORITHM;
 const context = 'nano-multiagent/channel-envelope-v1';
 const eventSourceContext = 'nano-multiagent/event-source-envelope-v1';
-export type { EventSourceAad };
+const credentialHandoffContext = CREDENTIAL_HANDOFF_HKDF_INFO;
+export type { CredentialHandoffAad, CredentialHandoffEnvelope, EventSourceAad };
 export interface ChannelAad { owner_id: string; node_id: string; agent_id: string; channel_id: string; provider: string; credential_revision: number }
 export interface CredentialEnvelope { version: number; algorithm: string; ephemeral_public_key: string; salt: string; nonce: string; ciphertext: string }
 
@@ -60,6 +67,32 @@ export class ChannelKey {
   /** Open event source credentials bound to the event-source HKDF info domain and AAD. */
   openEventSource(envelope: CredentialEnvelope, aad: EventSourceAad): Record<string, string> {
     return this.openWithContext(envelope, aad, eventSourceContext);
+  }
+  /** Seal protected chat credential handoff values under the isolated credential-handoff HKDF domain. */
+  sealCredentialHandoff(values: Record<string, string>, aad: CredentialHandoffAad): CredentialHandoffEnvelope {
+    return this.sealWithContext(values, aad, credentialHandoffContext) as CredentialHandoffEnvelope;
+  }
+  /**
+   * Open a client-sealed protected credential handoff envelope bound to 6-field AAD.
+   *
+   * Args:
+   *   envelope: Client-sealed X25519-HKDF-SHA256-AES-256-GCM envelope.
+   *   aad: Authoritative 6-field AAD reconstructed from the IM/Node request.
+   *   expectedKeyId: Optional key ID sent with the request; mismatch throws `credential_key_rotated`.
+   * Returns:
+   *   Decrypted string map of credential field values.
+   */
+  openCredentialHandoff(
+    envelope: CredentialHandoffEnvelope,
+    aad: CredentialHandoffAad,
+    expectedKeyId?: string,
+  ): Record<string, string> {
+    if (expectedKeyId && expectedKeyId !== this.registration.credential_key_id) {
+      throw Object.assign(new Error('Node credential key has rotated; refresh the card and retry.'), {
+        code: 'credential_key_rotated',
+      });
+    }
+    return this.openWithContext(envelope, aad, credentialHandoffContext);
   }
   private sealWithContext(secret: Record<string, string>, aad: object, info: string): CredentialEnvelope {
     const ephemeral = generateKeyPairSync('x25519'); const salt = randomBytes(32); const nonce = randomBytes(12);

@@ -1764,7 +1764,7 @@ final class ChatStore {
     @discardableResult
     func addDraftPhoto(_ id: String, data: Data, fileName: String, contentType: String) -> UUID? {
         guard !checkingAccess.contains(id), !revokedChats.contains(id),
-              conversations.contains(where: { $0.id == id }) else { return nil }
+              inspectedConversation?.id == id || conversations.contains(where: { $0.id == id }) else { return nil }
         let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
         cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         draftPhotos[id, default: []].append(photo)
@@ -2016,23 +2016,37 @@ final class ChatStore {
 
     /// Synchronously enqueue a 0ms optimistic thread reply with Idempotency-Key and FIFO delivery.
     @discardableResult
-    func enqueueThreadSend(_ id: String, rootID: String, text: String, reply: ChatReply? = nil) -> String? {
+    func enqueueThreadSend(
+        _ id: String,
+        rootID: String,
+        text: String,
+        reply: ChatReply? = nil,
+        photos: [DraftPhoto] = [],
+        attachments: [ChatAttachment] = []
+    ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
         let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
         guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
         let now = Date()
         let createdAt = ISO8601DateFormatter().string(from: now)
+        let needsPhotoUpload = photos.contains { $0.uploaded == nil }
+        let readyAttachments = needsPhotoUpload ? attachments : (attachments + photos.compactMap(\.uploaded))
+        for photo in photos {
+            cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
+        }
         let rawDraft = PendingSend(
             content: trimmed,
-            attachments: [],
+            attachments: readyAttachments,
             requestBody: nil,
             reply: reply,
             threadRootMessageID: rootID,
             createdAt: createdAt
         )
-        let preparedDraft = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let preparedDraft = needsPhotoUpload
+            ? rawDraft
+            : ((try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft)
         let item = OptimisticMessage(
             conversationID: id,
             draft: preparedDraft,
@@ -2043,7 +2057,10 @@ final class ChatStore {
             isDirectChat: false,
             errorMessage: nil,
             errorCode: nil,
-            errorDetail: nil
+            errorDetail: nil,
+            pendingPhotos: photos,
+            uploadingPhotoIDs: Set(photos.filter { $0.uploaded == nil }.map(\.id)),
+            failedPhotoIDs: []
         )
         optimisticMessages.append(item)
         syncLegacyPending()
@@ -2238,7 +2255,7 @@ final class ChatStore {
                             return
                         }
                         if let api = error as? APIError, [403, 404].contains(api.status) {
-                            await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
+                            await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
                             await revokeConversation(conversationID, reason: .detailForbidden)
                             errors[conversationID] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
                             await loadConversations()
@@ -2769,6 +2786,41 @@ final class ChatStore {
         guard let request = try? await readRequest() else { return }
         let item = TimelineItem(type: "message", message: message)
         try? await applyPage(message.conversation_id, page: MessagePage(items: [item], execution_cleanup_revision: cleanupRevision), older: false, request: request, recordsHistory: false)
+    }
+
+    /// Persist authoritative terminal/updated credential card state into both in-memory timelines
+    /// and the local SQLite partition so stale offline/scrolled-out pages converge immediately.
+    func convergeCredentialRequest(message: ChatMessage, updated: ChatCredentialRequest) async {
+        let conversationID = message.conversation_id
+        var patched = (timelines[conversationID]?.compactMap(\.message).first { $0.id == message.id }) ?? message
+        var list = patched.credential_requests ?? []
+        if let idx = list.firstIndex(where: { $0.request_id == updated.request_id }) {
+            // Never let a stale pending snapshot overwrite an authoritative terminal card.
+            if list[idx].status != "pending" && updated.status == "pending" { return }
+            list[idx] = updated
+        } else {
+            list.append(updated)
+        }
+        patched.credential_requests = list
+
+        let item = TimelineItem(type: "message", message: patched)
+        let revision = executionCleanupRevisions[conversationID] ?? 0
+        if let request = try? await readRequest() {
+            try? await applyPage(
+                conversationID,
+                page: MessagePage(items: [item], execution_cleanup_revision: revision),
+                older: false,
+                request: request,
+                recordsHistory: false
+            )
+        } else {
+            timelines[conversationID] = TimelineMerge.merge(
+                current: timelines[conversationID] ?? [],
+                page: [item],
+                older: false,
+                discarded: discarded
+            )
+        }
     }
 
     private func persistAttempt(_ attempt: SendAttempt, revision: Int) async throws {

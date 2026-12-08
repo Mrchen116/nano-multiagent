@@ -93,6 +93,11 @@ function purgeCenterExecution(ctx: ImContext, id: string): string[] {
   db.prepare('DELETE FROM agent_event_recent WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM oauth_pending_states WHERE agent_id=?').run(id);
   db.prepare("UPDATE event_source_proposals SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
+  db.prepare("UPDATE credential_requests SET status='expired',resolved_at=COALESCE(resolved_at,datetime('now')) WHERE agent_id=? AND status='pending'").run(id);
+  db.prepare('DELETE FROM credential_requests WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM credential_clear_operations WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM credential_slot_sequences WHERE agent_id=?').run(id);
+  db.prepare('DELETE FROM agent_credential_wakeups WHERE agent_id=?').run(id);
   db.prepare('DELETE FROM agent_event_sources WHERE agent_id=?').run(id);
   db.prepare(`UPDATE agent_event_source_removals SET apply_state='applied',apply_error_code=NULL,
     apply_error_message=NULL,applied_at=COALESCE(applied_at,datetime('now')) WHERE agent_id=?`).run(id);

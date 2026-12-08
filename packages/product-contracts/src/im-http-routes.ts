@@ -50,6 +50,8 @@ const routes = {
   '/im/v1/agents/:agent_id/event-sources/:source_id/oauth/gmail/start': route({ POST: 'json' }),
   '/im/v1/event-source-proposals/:proposal_id/confirm': route({ POST: 'json' }),
   '/im/v1/event-source-proposals/:proposal_id/cancel': route({ POST: 'json' }),
+  '/im/v1/credential-requests/:request_id/submit': route({ POST: 'json' }),
+  '/im/v1/credential-requests/:request_id/cancel': route({ POST: 'json' }),
   '/hooks/events/:source_id': route({ POST: 'json' }),
   '/oauth/gmail/callback': read,
   '/im/v1/agents/:agent_id/heartbeat-md': read,
@@ -203,6 +205,8 @@ const routes = {
   '/install/manifest.json': read,
   '/install/manifest.win32-x64.json': read,
   '/install/nano-node.tgz': read,
+  '/media': read,
+  '/media/*': read,
   '/trajectory/*': read,
 } as const satisfies Record<string, ImRouteIdentity>;
 

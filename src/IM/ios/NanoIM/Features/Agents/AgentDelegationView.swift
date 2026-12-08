@@ -70,7 +70,11 @@ private struct AgentDelegationWindow: View {
                               systemImage: "clock").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if let error { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await read(more: false) } } }
+                if let error {
+                    ErrorNotice(message: error)
+                    Button(L("重试", "Retry")) { Task { await read(more: false) } }
+                        .buttonStyle(.crewdenSecondary)
+                }
                 if head == nil && error == nil { ProgressView() }
                 if head != nil {
                     Section {
@@ -95,7 +99,15 @@ private struct AgentDelegationWindow: View {
                                 if row.node.canOpenRecords {
                                     NavigationLink {
                                         AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, sessionID: row.node.id)
-                                    } label: { nodeLabel(row.node) }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            nodeLabel(row.node)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(NanoTheme.muted)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier("work.delegation." + row.node.id)
                                 } else { nodeLabel(row.node) }
                             }
@@ -104,7 +116,9 @@ private struct AgentDelegationWindow: View {
                             .padding(.leading, CGFloat(min(row.depth, 3)) * 12)
                         }
                         if cursor != nil {
-                            Button(L("加载更多派工", "Load more delegations")) { Task { await read(more: true) } }.disabled(loadingMore)
+                            Button(L("加载更多派工", "Load more delegations")) { Task { await read(more: true) } }
+                                .buttonStyle(.crewdenChip)
+                                .disabled(loadingMore)
                         }
                     }
                     Section {
@@ -127,7 +141,7 @@ private struct AgentDelegationWindow: View {
             Text(ambiguous ? title + " · " + node.id.suffix(8) : title).font(.headline)
             HStack {
                 Text(agentWorkStatus(node.status))
-                if let runtime = node.runtime { Text(runtime) }
+                if let runtime = node.runtime { Text(WorkerRuntimeOrder.displayName(runtime)) }
                 if let time = node.last_active_at { NanoTimestamp(value: time) }
             }.font(.caption).foregroundStyle(.secondary)
             if let usage = node.usage {
@@ -192,15 +206,29 @@ private struct AgentHistoricalSessions: View {
     var body: some View {
         DisclosureGroup(L("历史主执行与定时任务", "Historical sessions and scheduled tasks"), isExpanded: $expanded) {
             ForEach(sessions) { session in
-                NavigationLink(session.label) {
+                NavigationLink {
                     AgentWorkView(client: client, agentID: agentID, canManage: canManage, onOpenChat: onOpenChat, sessionID: session.id)
+                } label: {
+                    HStack {
+                        Text(session.label)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(NanoTheme.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                    .padding(.vertical, 6)
                 }
+                .buttonStyle(.plain)
             }
             if loading { ProgressView() }
             if let error { ErrorNotice(message: error) }
             if loaded && sessions.isEmpty && error == nil { Text(L("暂无历史执行", "No historical sessions")).foregroundStyle(.secondary) }
             if cursor != nil || error != nil {
-                Button(error == nil ? L("加载更多", "Load more") : L("重试", "Retry")) { Task { await load() } }.disabled(loading)
+                Button(error == nil ? L("加载更多", "Load more") : L("重试", "Retry")) { Task { await load() } }
+                    .buttonStyle(.crewdenChip)
+                    .disabled(loading)
             }
         }.task(id: expanded) { if expanded && !loaded { await load() } }
     }

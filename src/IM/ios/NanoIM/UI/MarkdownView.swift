@@ -64,6 +64,15 @@ enum MarkdownContent {
            ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") { text.link = url }
         return text
     }
+    static func codeText(_ raw: String) -> String {
+        raw.hasSuffix("\n") ? String(raw.dropLast()) : raw
+    }
+
+    static func codeLanguage(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? L("代码", "Code") : trimmed
+    }
+
     static func copy(_ text: String) -> String { plain(Document(parsing: text)) }
     private static func plain(_ node: any Markup, depth: Int = 0) -> String {
         if let code = node as? CodeBlock { return code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code }
@@ -92,6 +101,50 @@ enum MarkdownContent {
         return node.children.map { plain($0, depth: depth) }.joined(separator: node is Document || node is BlockQuote ? "\n\n" : "")
     }
 }
+private struct MarkdownCodeBlockView: View {
+    let language: String?
+    let rawCode: String
+    @State private var copied = false
+
+    private var cleanCode: String { MarkdownContent.codeText(rawCode) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SwiftUI.Text(MarkdownContent.codeLanguage(language))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(NanoTheme.muted)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = cleanCode
+                    copied = true
+                } label: {
+                    Label(copied ? L("已复制", "Copied") : L("复制", "Copy"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.crewdenChip)
+            }
+            ScrollView(.horizontal, showsIndicators: true) {
+                SwiftUI.Text(cleanCode)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(10)
+        .background(NanoTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(NanoTheme.border.opacity(0.8), lineWidth: 0.75)
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .milliseconds(1600))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
 private struct MarkdownBlockView: View {
     let node: any Markup
     let client: IMClient
@@ -99,13 +152,11 @@ private struct MarkdownBlockView: View {
     var body: some View { block(node) }
     private func block(_ node: any Markup) -> AnyView {
         if let code = node as? CodeBlock {
-            return AnyView(VStack(alignment: .leading, spacing: 6) {
-                HStack { SwiftUI.Text(code.language ?? L("代码", "Code")).font(.caption).foregroundStyle(.secondary); Spacer(); Button { UIPasteboard.general.string = code.code } label: { Label(L("复制", "Copy"), systemImage: "doc.on.doc") }.font(.caption) }
-                ScrollView(.horizontal) { SwiftUI.Text(code.code).font(.system(.callout, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: true, vertical: false) }
-            }.padding(12).background(.gray.opacity(0.08), in: RoundedRectangle(cornerRadius: 10)))
+            return AnyView(MarkdownCodeBlockView(language: code.language, rawCode: code.code))
         }
         if let heading = node as? Heading {
-            return AnyView(SwiftUI.Text(inline(heading)).font(heading.level <= 2 ? .title3.bold() : .headline).accessibilityAddTraits(.isHeader))
+            let font: Font = heading.level <= 2 ? .title3.bold() : .headline
+            return AnyView(renderPieces(heading, font: font).accessibilityAddTraits(.isHeader))
         }
         if node is ThematicBreak { return AnyView(Divider()) }
         if node is BlockQuote { return AnyView(HStack(alignment: .top, spacing: 10) { RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(NanoTheme.accent.opacity(0.45)).frame(width: 3); children(node) }.fixedSize(horizontal: false, vertical: true)) }
@@ -117,7 +168,11 @@ private struct MarkdownBlockView: View {
                         if let checkbox = (child as? ListItem)?.checkbox {
                             Image(systemName: checkbox == .checked ? "checkmark.square" : "square")
                                 .accessibilityLabel(checkbox == .checked ? L("已完成", "Completed") : L("未完成", "Incomplete"))
-                        } else { SwiftUI.Text(node is OrderedList ? "\(Int(start) + index)." : "•").foregroundStyle(.secondary) }
+                        } else {
+                            SwiftUI.Text(node is OrderedList ? "\(Int(start) + index)." : "•")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
                         children(child)
                     }
                 }
@@ -129,7 +184,8 @@ private struct MarkdownBlockView: View {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 10) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                         GridRow { ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                            SwiftUI.Text(inline(cell)).fontWeight(rowIndex == 0 ? .semibold : .regular).frame(minWidth: 80, maxWidth: 220, alignment: .leading)
+                            renderPieces(cell, font: rowIndex == 0 ? baseFont.weight(.semibold) : baseFont)
+                                .frame(minWidth: 80, maxWidth: 220, alignment: .leading)
                         } }
                         if rowIndex == 0 { Divider().gridCellColumns(max(1, cells.count)) }
                     }
@@ -137,20 +193,20 @@ private struct MarkdownBlockView: View {
             }.background(.gray.opacity(0.06), in: RoundedRectangle(cornerRadius: 8)))
         }
         if let html = node as? HTMLBlock { return AnyView(SwiftUI.Text(html.rawHTML).font(baseFont)) }
-        return AnyView(VStack(alignment: .leading, spacing: 8) {
+        return AnyView(renderPieces(node, font: baseFont))
+    }
+    private func renderPieces(_ node: any Markup, font: Font) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL).enumerated()), id: \.offset) { _, piece in
                 switch piece {
-                case .text(let text): SwiftUI.Text(text).font(baseFont).tint(NanoTheme.accent).fixedSize(horizontal: false, vertical: true)
+                case .text(let text): SwiftUI.Text(text).font(font).tint(NanoTheme.accent).fixedSize(horizontal: false, vertical: true)
                 case .image(let source, let label): ProtectedImageView(client: client, source: source, label: label)
                 case .attachment(let attachment): AttachmentView(client: client, attachment: attachment)
                 }
             }
-        })
+        }
     }
     private func children(_ node: any Markup) -> some View {
         VStack(alignment: .leading, spacing: 8) { ForEach(Array(node.children.enumerated()), id: \.offset) { _, child in MarkdownBlockView(node: child, client: client, baseFont: baseFont) } }
-    }
-    private func inline(_ node: any Markup) -> AttributedString {
-        MarkdownContent.inline(node, baseURL: client.baseURL)
     }
 }
