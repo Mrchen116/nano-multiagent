@@ -186,6 +186,20 @@ function parseLogicalUpdateTiming(raw: unknown): ScheduleTiming {
   return value as unknown as ScheduleTiming;
 }
 
+function sameScheduleRule(left: ScheduleRecord, right: ScheduleRecord): boolean {
+  if (left.kind === 'after' && right.kind === 'at') return left.scheduledAt === right.scheduledAt;
+  if (left.kind !== right.kind) return false;
+  switch (left.kind) {
+    case 'after': return right.kind === 'after' && left.afterSeconds === right.afterSeconds;
+    case 'at': return right.kind === 'at' && left.scheduledAt === right.scheduledAt;
+    case 'every': return right.kind === 'every' && left.everySeconds === right.everySeconds;
+    case 'daily': return right.kind === 'daily' && left.time === right.time && left.timeZone === right.timeZone;
+    case 'weekly': return right.kind === 'weekly' && left.time === right.time && left.timeZone === right.timeZone && JSON.stringify(left.weekdays) === JSON.stringify(right.weekdays);
+    case 'cron': return right.kind === 'cron' && left.expression === right.expression && left.timeZone === right.timeZone;
+    case 'rrule': return right.kind === 'rrule' && left.rrule === right.rrule;
+  }
+}
+
 export async function createSessionSchedule(
   service: ScheduleService,
   sessionId: string,
@@ -412,6 +426,7 @@ export class CronOwners {
     const sid = SessionId(sessionId);
     const nowIso = new Date(nowMs).toISOString();
     return this.command(agentId, 'create', async owner => {
+      if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
         signal?.throwIfAborted();
@@ -434,7 +449,7 @@ export class CronOwners {
   /** List active session schedules projected under the isolated E2E logical clock. */
   async listAtLogicalClock(agentId: string, sessionId: string): Promise<ScheduleOutput<'list'>> {
     return this.command(agentId, 'list', async owner => {
-      if (owner.fiber) return listSessionSchedules(owner.schedule!, sessionId);
+      if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
         return [...domain.table('tasks').entries()]
@@ -458,6 +473,7 @@ export class CronOwners {
     const id = ScheduleId(args.id);
     const sid = SessionId(sessionId);
     return this.command(agentId, 'update', async owner => {
+      if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
         signal?.throwIfAborted();
@@ -482,12 +498,19 @@ export class CronOwners {
         }
         const nowMs = this.now();
         let nextRecord: ScheduleRecord;
+        let changedRule = false;
         try {
           const nextTitle = scheduleTitle(args.title === undefined ? current.record.title : args.title);
           const nextPrompt = rawPrompt.trim();
           if (args.change !== undefined) {
             const timing = parseLogicalUpdateTiming(args.change);
-            nextRecord = buildLogicalScheduleRecord(id, nextTitle, nextPrompt, timing, nowMs);
+            const candidate = buildLogicalScheduleRecord(id, nextTitle, nextPrompt, timing, nowMs);
+            if (current.status === 'active' && sameScheduleRule(current.record, candidate)) {
+              nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
+            } else {
+              nextRecord = candidate;
+              changedRule = true;
+            }
           } else {
             nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
           }
@@ -496,8 +519,6 @@ export class CronOwners {
             ? { code: error.code, message: error.message }
             : { code: 'internal_error', message: 'The schedule operation failed.' };
         }
-        const changedRule = args.change !== undefined
-          && JSON.stringify({ ...nextRecord, title: current.record.title, prompt: current.record.prompt }) !== JSON.stringify(current.record);
         const nextStatus = args.change !== undefined && current.status !== 'active' ? 'active' : current.status;
         const updatedAt = new Date(Math.max(nowMs, current.updatedAt ? Date.parse(current.updatedAt) + 1 : nowMs)).toISOString();
         const involvedSessionIds = current.involvedSessionIds.includes(sid)
@@ -525,6 +546,7 @@ export class CronOwners {
   async deleteAtLogicalClock(agentId: string, sessionId: string, rawId: string): Promise<ScheduleOutput<'delete'>> {
     const id = ScheduleId(rawId);
     return this.command(agentId, 'delete', async owner => {
+      if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
         const tasks = domain.table('tasks');
@@ -552,7 +574,7 @@ export class CronOwners {
       if (this.stopped || this.disabled.has(agentId)) continue;
       const owner = await this.owner(agentId);
       const step = owner.chain.then(async () => {
-        if (this.stopped || this.disabled.has(agentId)) return;
+        if (this.stopped || this.disabled.has(agentId) || !owner.availabilityFiber) return;
         const pendingDeliveries: { sessionId: string; message: UserMessage }[] = [];
         const domain = await owner.domain.open(scheduleDomain);
         try {

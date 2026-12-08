@@ -215,6 +215,21 @@ export function apply(ctx) {
       })).toMatchObject({ effective: true });
       const capsDisabled = await client.rpc.request('session.capabilities', { sessionId: binding.sessionId }) as { tools: string[] };
       expect(capsDisabled.tools.filter(name => name.startsWith('schedule_'))).toEqual([]);
+      // While schedule owner is unmounted, logical-clock CRUD RPCs must reject symmetrically with wall-clock withSchedule.
+      await expect(client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'create',
+        args: { title: 'Blocked while disabled', prompt: 'Should fail', after_seconds: 60 },
+      })).rejects.toThrow('Schedule service is unavailable');
+      await expect(client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'list',
+      })).rejects.toThrow('Schedule service is unavailable');
+      await expect(client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'update',
+        args: { id: meds.id, expected: meds, title: 'Blocked update' },
+      })).rejects.toThrow('Schedule service is unavailable');
+      await expect(client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'delete', args: { id: meds.id },
+      })).rejects.toThrow('Schedule service is unavailable');
 
       const reenabledConfig = {
         ...disabledConfig, revision: '3',
@@ -224,6 +239,18 @@ export function apply(ctx) {
       expect(await client.rpc.request('configuration.apply', reenabledConfig)).toMatchObject({ effective: true });
       const capsReenabled = await client.rpc.request('session.capabilities', { sessionId: binding.sessionId }) as { tools: string[] };
       expect(capsReenabled.tools.filter(name => name.startsWith('schedule_')).sort()).toEqual([...ALL_SCHEDULE_TOOLS]);
+
+      // Updating an active recurring schedule with the exact same timing rule must preserve its committed scheduledAt.
+      const recurring = await client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'create',
+        args: { title: 'Hourly check', prompt: 'Check status', every_seconds: 3600 },
+      }) as { id: string; scheduledAt: string };
+      await client.rpc.request('runtime.clock.advance', { nowMs: at1105 + 15 * 60_000, settle: true });
+      const renamed = await client.rpc.request('schedule.command', {
+        agentId: 'pa', sessionId: binding.sessionId, action: 'update',
+        args: { id: recurring.id, expected: recurring, title: 'Hourly check renamed', change: { kind: 'every', every_seconds: 3600 } },
+      }) as { updated: boolean; record: { scheduledAt: string } };
+      expect(renamed).toMatchObject({ updated: true, record: { scheduledAt: recurring.scheduledAt } });
     } finally {
       await removeHome(client, 'shutdown');
     }
