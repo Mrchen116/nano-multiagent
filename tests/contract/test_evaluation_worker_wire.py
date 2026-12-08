@@ -9,9 +9,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 _PA_HOST_ENTRYPOINTS = (
     ROOT / "apps/node/src/main.ts",
-    ROOT / "evals/halo/service.ts",
+    ROOT / "evals/pa-eval-rig.ts",
     ROOT / "evals/dolphinbench/service.ts",
     ROOT / "evals/owner-chat-product.ts",
+)
+_PA_SHARED_RIG_CONSUMERS = (
+    ROOT / "evals/halo/service.ts",
+    ROOT / "evals/triggerbench/service.ts",
 )
 _BARE_PA_CONSTRUCTOR_RE = re.compile(
     r"\bnew\s+(?:GlobalAgent|TaskContext|TaskExecution|ProactiveCoordinator)\s*\("
@@ -59,23 +63,31 @@ def _iter_non_test_eval_scripts() -> list[Path]:
 
 @pytest.mark.parametrize(
     ("evaluation", "caller", "selector"),
-    [("halo", "request", "req.op"), ("dolphinbench", "call", "method")],
+    [
+        ("halo", "request", "req.op"),
+        ("triggerbench", "request", "req.op"),
+        ("dolphinbench", "call", "method"),
+    ],
 )
 def test_evaluation_worker_operations(
     evaluation: str, caller: str, selector: str
 ) -> None:
     root = ROOT / "evals" / evaluation
-    client = ast.parse((root / "run.py").read_text())
+    run_source = (root / "run.py").read_text(encoding="utf-8")
+    sources = [run_source]
+    if "eval_common" in run_source:
+        sources.append((ROOT / "evals" / "eval_common.py").read_text(encoding="utf-8"))
     calls = {
         expr.args[0].value
-        for expr in ast.walk(client)
+        for src in sources
+        for expr in ast.walk(ast.parse(src))
         if isinstance(expr, ast.Call)
         and isinstance(expr.func, ast.Attribute)
         and expr.func.attr == caller
         and expr.args
         and isinstance(expr.args[0], ast.Constant)
     }
-    worker = (root / "service.ts").read_text()
+    worker = (root / "service.ts").read_text(encoding="utf-8")
     handlers = set(re.findall(rf"\b{re.escape(selector)}\s*===\s*'([^']+)'", worker))
     assert calls and calls == handlers
 
@@ -97,6 +109,12 @@ def test_pa_hosts_use_shared_runtime_assembly() -> None:
         if "assemblePersonalAssistantRuntime(" not in stripped:
             missing_shared.append(str(path.relative_to(ROOT)))
 
+    missing_rig_delegation: list[str] = []
+    for path in _PA_SHARED_RIG_CONSUMERS:
+        stripped = _strip_js_comments(path.read_text(encoding="utf-8"))
+        if "launchPaEvalRig(" not in stripped:
+            missing_rig_delegation.append(str(path.relative_to(ROOT)))
+
     assert not bare_violations, (
         "PA hosts must use assemblePersonalAssistantRuntime instead of bare core constructors:\n  "
         + "\n  ".join(bare_violations)
@@ -104,4 +122,8 @@ def test_pa_hosts_use_shared_runtime_assembly() -> None:
     assert not missing_shared, (
         "Expected PA host entrypoints to call assemblePersonalAssistantRuntime:\n  "
         + "\n  ".join(missing_shared)
+    )
+    assert not missing_rig_delegation, (
+        "Expected shared-rig evaluation workers to delegate via launchPaEvalRig:\n  "
+        + "\n  ".join(missing_rig_delegation)
     )
