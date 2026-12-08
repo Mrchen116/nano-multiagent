@@ -6,9 +6,16 @@
 - **Review Group**: `G1-prospective-eval-and-context-review` (`change-code-review` + `agent-context-review`)
 - **Independent Reviewer**: subagent `3e6e9926-71ed-457f-99dc-69770cb8bf4d`
 - **Base**: `origin/develop` (`4d4c2f87d`)
-- **Final Reviewed Head**: `14c46c2f3`
+- **Final Reviewed Head**: `6ee9af83a`（核心评审 `14c46c2f3`，后续仅补 `summarizeTaskGraph` 参数类型收窄以通过 `tsc -p evals/tsconfig.json`）
 - **Corrected-Delta Verdict**: `aligned` (`no spec delta` confirmed — zero production packages, shared protocols, or built-in Skills modified)
 - **Final Verdict**: **Approved** (`0` surviving findings)
+
+## 审查结果
+
+| 审查编组 | 审查能力 | 审查轮次 | 判断 | 关键证据摘要 |
+|---|---|---|---|---|
+| `G1-prospective-eval-and-context-review` | `change-code-review` | Round 1 → Round 2 (`14c46c2f3`) | **Approved** | 全部 6 项 Round 1 发现（`F1`–`F6`）已闭环；`no spec delta` 确认零生产包改动；`docs-check`、`check_platform_parity`、`ruff`、`vitest`（5/5）、`pytest`（27/27）与 `tsc` 类型检查通过 |
+| `G1-prospective-eval-and-context-review` | `agent-context-review` | Round 1 → Round 2 (`14c46c2f3`) | **Approved** | 实检 `prospective-smoke-feat-896-r2` 全量 293 条 Phase 1 (`archive/audit/requests.jsonl`) 与 30 条 Phase 2 (`archive/cold-audit/requests.jsonl`) 请求：0 标签/真值泄密、`<active-task-checklist trigger="post-compaction">` 真实注入（`req#193 msg[5]`）、两夜自动 `03:05 Dreaming` 真实执行并提交（Night 1=13、Night 2=13）、D5 非空洞检出 1/6 一次性泄露 |
 
 ## Round 1 (`full` on `origin/develop..127096d1f`)
 
