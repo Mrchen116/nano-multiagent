@@ -2,6 +2,12 @@ import {z} from 'zod';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
 import {eventRequests} from './event-sources.js';
 import {taskHttp} from './im-task-http.js';
+import {
+  chatCredentialFieldDescriptorSchema,
+  credentialDeliveryModeSchema,
+  credentialMountSpecSchema,
+  credentialTargetBindingSchema,
+} from './credential-requests.js';
 
 const text=z.string(), id=text.min(1), number=z.int(), record=z.record(text,z.unknown());
 const agent=z.object({agent_id:id});
@@ -92,4 +98,36 @@ export const gatewayInputs = {
     credential_key_id:id,credential_envelope:record}))}),
   'channel.reconcile.result':z.object({manifest_revision:number,outcome:z.enum(['applied','retryable_failed','stale']),
     removal_outcomes:z.array(z.object({channel_id:id,removal_token:id})).optional()}),
+  'credential.request.create':personal.extend({
+    lifecycle_revision:number,
+    conversation_id:id.optional(),
+    consumer_id:id,
+    credential_slot:id,
+    delivery_mode:credentialDeliveryModeSchema,
+    target_display:id,
+    target_binding:credentialTargetBindingSchema,
+    mount_spec:credentialMountSpecSchema.optional(),
+    title:id,
+    description:id,
+    official_url:text.optional(),
+    fields:z.array(chatCredentialFieldDescriptorSchema).min(1).max(8),
+    source_message_id:id.optional(),
+    reason:text.optional(),
+  }),
+  'credential.request.clear_fence':personal.extend({
+    lifecycle_revision:number,
+    consumer_id:id,
+    credential_slot:id,
+    clear_operation_id:id,
+    snapshot_card_seq:number.nonnegative(),
+    is_retry:z.boolean(),
+  }),
+  'credential.request.resume_check':personal.extend({
+    lifecycle_revision:number,
+    consumer_id:id,
+    original_message_id:id.optional(),
+    target_conversation_id:id,
+  }),
+  'credential.wakeups.read':agent.extend({limit:number.optional()}),
+  'credential.wakeups.ack':agent.extend({wakeup_ids:z.array(id)}),
 };

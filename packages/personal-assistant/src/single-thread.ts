@@ -297,6 +297,121 @@ export class SingleThread {
     await this.reconcile(binding.sessionId);
   }
 
+  /**
+   * Deliver a durable ordinary `single_thread` credential handoff wakeup as a synthetic `RelayInput`.
+   *
+   * Registers the input through `store.receive` + `ensure` + `submit` + `reconcile` (mirroring
+   * `backgroundAdmitted` without a `relay_task_id`, deduped by `dedupe_key`) so `reconcileAdmitted`
+   * publishes the resumed turn's reply back to the 1:1 owner IM chat.
+   *
+   * Args:
+   *   wakeup: Durable wakeup item pulled from IM `credential.wakeups.read`.
+   */
+  async credentialWakeup(wakeup: {
+    wakeup_id: string;
+    agent_id: string;
+    conversation_id: string;
+    dedupe_key: string;
+    lifecycle_revision: number;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    const config = this.options.agents.find(agent => agent.agentId === wakeup.agent_id && agent.mode !== 'global' && !agent.personal);
+    if (!config) return;
+    const payload = wakeup.payload;
+    const consumerId = typeof payload.consumer_id === 'string' ? payload.consumer_id : '';
+    const credentialSlot = typeof payload.credential_slot === 'string' ? payload.credential_slot : 'default';
+    const deliveryMode =
+      payload.delivery_mode === 'mcp' || payload.delivery_mode === 'cli' || payload.delivery_mode === 'ssh'
+        ? payload.delivery_mode
+        : undefined;
+    const outcome = typeof payload.outcome === 'string' ? payload.outcome : 'expired';
+    const targetAllowed = payload.target_conversation_still_allowed === true;
+    const requestAuthorized = payload.original_request_still_authorized === true;
+    const rawOriginalMsgId = typeof payload.original_message_id === 'string' ? payload.original_message_id : undefined;
+    const mountedTools = Array.isArray(payload.mounted_tools)
+      ? payload.mounted_tools.filter((t): t is string => typeof t === 'string')
+      : undefined;
+    const cliDelivery = payload.cli_delivery === 'env' || payload.cli_delivery === 'file' ? payload.cli_delivery : undefined;
+    const envNames = Array.isArray(payload.env_names)
+      ? payload.env_names.filter((e): e is string => typeof e === 'string')
+      : undefined;
+
+    let credentialResume: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext;
+    if (payload.target_conversation_still_allowed === false || payload.original_request_still_authorized === false) {
+      credentialResume = { status: 'revoked', consumerId, credentialSlot };
+    } else if (outcome === 'ready' && targetAllowed && requestAuthorized) {
+      credentialResume = {
+        status: 'authorized',
+        consumerId,
+        credentialSlot,
+        ...(deliveryMode ? { deliveryMode } : {}),
+        ...(rawOriginalMsgId ? { originalMessageId: rawOriginalMsgId } : {}),
+        targetConversationId: wakeup.conversation_id,
+        isOwnerPrivate: true,
+        ...(mountedTools?.length ? { mountedTools } : {}),
+        ...(cliDelivery ? { cliDelivery } : {}),
+        ...(envNames?.length ? { envNames } : {}),
+      };
+    } else if (outcome === 'cancelled' || outcome === 'expired') {
+      credentialResume = { status: outcome, consumerId, credentialSlot };
+    } else {
+      credentialResume = { status: 'ended', consumerId, credentialSlot };
+    }
+
+    const lines = [
+      '[Host Credential Handoff Event — grants NO new human authorization]',
+      JSON.stringify({
+        kind: 'credential.handoff.resolved',
+        status: credentialResume.status,
+        consumer_id: consumerId,
+        credential_slot: credentialSlot,
+        ...(deliveryMode ? { delivery_mode: deliveryMode } : {}),
+        outcome,
+        ...(mountedTools?.length ? { mounted_tools: mountedTools } : {}),
+        ...(cliDelivery ? { cli_delivery: cliDelivery } : {}),
+        ...(envNames?.length ? { env_names: envNames } : {}),
+      }, null, 2),
+      credentialResume.status === 'authorized'
+        ? deliveryMode === 'cli'
+          ? `Guidance: Credential ready for CLI (${cliDelivery ?? 'env'}). Call external_credential(action="run_cli", consumer_id=${JSON.stringify(consumerId)}, credential_slot=${JSON.stringify(credentialSlot)}, ...) to complete the owner's original request.`
+          : `Guidance: Credential verified and MCP mounted (${(mountedTools ?? []).join(', ') || 'check dynamic_mcp(action="list")'}). Call the mounted native MCP tools to complete the owner's original request.`
+        : credentialResume.status === 'revoked'
+          ? 'Guidance: Authorization was revoked. Do not execute the original request.'
+          : `Guidance: Credential setup ended (${outcome}). Briefly inform the owner and stop waiting.`,
+    ];
+
+    const syntheticInput: RelayInput = {
+      agent_id: wakeup.agent_id,
+      conversation_id: wakeup.conversation_id,
+      relay_task_id: wakeup.dedupe_key,
+      idempotency_key: wakeup.dedupe_key,
+      lifecycle_revision: wakeup.lifecycle_revision,
+      message: {
+        id: wakeup.dedupe_key,
+        sender_user_id: wakeup.agent_id,
+        sender_type: 'system',
+        content: lines.join('\n'),
+        created_at: new Date().toISOString(),
+        attachments: [],
+      },
+      metadata: {
+        channel: 'credential-handoff',
+        runtime_input_id: `${wakeup.agent_id}:${wakeup.dedupe_key}`,
+        conversation_type: 'direct',
+        context_only: false,
+        credential_resume: credentialResume,
+      },
+    };
+
+    const binding = this.chatBinding(config, wakeup.conversation_id, true);
+    await this.options.store.lifecycle.run(wakeup.agent_id, wakeup.lifecycle_revision, async () => {
+      this.options.store.receive(binding.sessionId, syntheticInput);
+      await this.ensure(binding);
+      await this.submit(binding, syntheticInput);
+      await this.reconcile(binding.sessionId);
+    });
+  }
+
   async background(sessionId: string, input: RelayInput): Promise<void> {
     input=this.options.store.admitInput(input);
     return this.options.store.lifecycle.run(input.agent_id,input.lifecycle_revision,()=>this.backgroundAdmitted(sessionId,input));
@@ -345,12 +460,16 @@ export class SingleThread {
         ['direct','group'].includes(String(input.metadata.conversation_type));
       const teamChat = chat && chatDelivery(input,{...config,collaborationScope:'owner_only'},this.options.ownerId) === 'skip';
       const computerRequest = config.toolAllowlist?.includes('computer_use') && computerOwnerText(input,binding.ownerId,!!config.personal);
+      const credentialResume = input.metadata.channel === 'credential-handoff' && input.metadata.credential_resume
+        ? input.metadata.credential_resume as import('@nano/product-contracts/runtime-rpc').CredentialResumeContext
+        : undefined;
       const source: SubmitInput['source'] = deadline
         ? {kind:'system', channel:'chat-background', actorId:binding.agentId, messageId:inputId}
         : {kind:input.message.sender_type === 'user' ? 'human' : 'system', actorId:input.message.sender_user_id,
           ...((input.metadata.channel === 'feishu' || input.metadata.channel === 'wechat') && input.metadata.owner_user_id === binding.ownerId ? {roleAccountId:binding.ownerId} : {}),
           channel:typeof input.metadata.channel === 'string' ? input.metadata.channel : 'web_relay', messageId:input.message.id, sender:{id:input.message.sender_user_id,kind:input.message.sender_type,...input.message.sender},
           ...(input.message.pa_agent_id ? {pa_agent_id:input.message.pa_agent_id} : {}), contextEnvelope,
+          ...(credentialResume ? {credentialResume} : {}),
           ...(computerRequest ? {computerOwnerRequest:store.toolReferences.messageRef(binding.agentId,input.message.id)} : {}),
           ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id) ? {directHumanText:input.message.content} : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,

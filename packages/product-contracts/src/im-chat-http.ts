@@ -1,5 +1,6 @@
 import {encodeImQuery} from './im-http-query.js';
 import {eventProposal} from './event-sources.js';
+import {chatCredentialRequestSchema, credentialHandoffEnvelopeSchema} from './credential-requests.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
 import type { RelayInput } from './index.js';
@@ -86,7 +87,7 @@ const background = z.object({
 const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
-  event_source_proposals:z.array(eventProposal).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
+  event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
     reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
@@ -211,6 +212,11 @@ export const chatHttp = {
   saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number.int().nonnegative(),state:record}),none),
   discardInteractionBackground:{...endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',
     z.object({discarded_through:string.nullable()}),z.object({through:string}),none), emptySuccess:true},
+  submitCredentialRequest:endpoint('/im/v1/credential-requests/:request_id/submit','POST',
+    z.object({credential_request:chatCredentialRequestSchema}),
+    z.object({credential_key_id:string.min(1),envelope:credentialHandoffEnvelopeSchema}),none),
+  cancelCredentialRequest:endpoint('/im/v1/credential-requests/:request_id/cancel','POST',
+    z.object({credential_request:chatCredentialRequestSchema}),empty,none),
 };
 
 export type ChatOperation = keyof typeof chatHttp;

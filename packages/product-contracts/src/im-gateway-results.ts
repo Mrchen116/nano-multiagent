@@ -108,6 +108,43 @@ const directResults={
   'task.execution.scopes':z.object({conversation_ids:strings}),'task.execution.pause':z.object({paused:integer}),
   'task.execution.expire_waiting':z.object({expired_count:integer,expired_nodes:z.array(z.object({graph_id:id,node_id:id})),next_expiry_at:text.nullable()}),
   'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
+  'credential.request.create':z.object({
+    request_id:id,
+    message_id:id,
+    conversation_id:id,
+    conversation_url:text.optional(),
+    status:z.enum(['pending','verified']),
+    card_seq:integer,
+    lifecycle_revision:integer,
+  }),
+  'credential.request.clear_fence':z.union([
+    z.object({
+      clear_seq:integer,
+      cleared_through_card_seq:integer,
+      idempotent:flag.optional(),
+    }),
+    z.object({
+      error_code:z.literal('clear_superseded_by_newer_card'),
+      message:text.optional(),
+    }),
+  ]),
+  'credential.request.resume_check':z.object({
+    authorized:flag,
+    reason:text.optional(),
+  }),
+  'credential.wakeups.read':z.object({
+    items:z.array(z.object({
+      wakeup_id:id,
+      agent_id:id,
+      conversation_id:id,
+      request_id:id,
+      dedupe_key:id,
+      lifecycle_revision:integer,
+      payload:record,
+      created_at:text,
+    })),
+  }),
+  'credential.wakeups.ack':z.object({acknowledged:z.array(id)}),
 };
 const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),
   capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),

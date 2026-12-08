@@ -22,6 +22,12 @@ export class ProductBridge extends Service {
     if (!binding) throw new Error('Agent has no product identity');
     if (method === 'send_user_message' && (exec.agent.id !== root.id || exec.agent.session.header.origin === 'subagent')) throw new Error('Only the bound root PA can represent its owner');
     if (method === 'agent_creation' && (exec.agent.id !== root.id || exec.agent.session.header.origin === 'subagent')) throw new Error('Only the bound root PA can create product Agents');
+    if (
+      (method === 'credential.handoff.create' || method === 'credential.handoff.clear_fence' || method === 'credential.resume.check')
+      && (exec.agent.id !== root.id || exec.agent.session.header.origin === 'subagent')
+    ) {
+      throw new Error('Only the bound root Agent can manage external credentials');
+    }
     exec.signal.throwIfAborted();
     const operationId = `${exec.agent.id}:${exec.callId}`;
     const cancel = () => this.options.peer.notify('product.cancel', { operationId });

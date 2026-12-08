@@ -264,6 +264,8 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/event-sources", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/confirm", ["POST": .json]),
         .init("/im/v1/event-source-proposals/:proposal_id/cancel", ["POST": .json]),
+        .init("/im/v1/credential-requests/:request_id/submit", ["POST": .json]),
+        .init("/im/v1/credential-requests/:request_id/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/heartbeat-md", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/lifecycle", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/agents/:agent_id/plugins", ["GET": .none, "HEAD": .none, "POST": .json]),
@@ -492,6 +494,8 @@ extension IMNativeOperation {
     static let chatReadInteractionDraft = Self("chat.readInteractionDraft", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
     static let chatSaveInteractionDraft = Self("chat.saveInteractionDraft", "PUT", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
     static let chatDiscardInteractionBackground = Self("chat.discardInteractionBackground", "POST", "/im/v1/conversations/:conversation_id/interaction-background/discard")
+    static let chatSubmitCredentialRequest = Self("chat.submitCredentialRequest", "POST", "/im/v1/credential-requests/:request_id/submit")
+    static let chatCancelCredentialRequest = Self("chat.cancelCredentialRequest", "POST", "/im/v1/credential-requests/:request_id/cancel")
     static let chatRelayWsTicket = Self("chatRelay.wsTicket", "POST", "/im/v1/auth/ws-ticket")
     static let chatRelaySync = Self("chatRelay.sync", "GET", "/im/v1/sync")
     static let chatRelayReceipts = Self("chatRelay.receipts", "POST", "/im/v1/message-receipts")

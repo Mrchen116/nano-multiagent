@@ -2771,6 +2771,41 @@ final class ChatStore {
         try? await applyPage(message.conversation_id, page: MessagePage(items: [item], execution_cleanup_revision: cleanupRevision), older: false, request: request, recordsHistory: false)
     }
 
+    /// Persist authoritative terminal/updated credential card state into both in-memory timelines
+    /// and the local SQLite partition so stale offline/scrolled-out pages converge immediately.
+    func convergeCredentialRequest(message: ChatMessage, updated: ChatCredentialRequest) async {
+        let conversationID = message.conversation_id
+        var patched = (timelines[conversationID]?.compactMap(\.message).first { $0.id == message.id }) ?? message
+        var list = patched.credential_requests ?? []
+        if let idx = list.firstIndex(where: { $0.request_id == updated.request_id }) {
+            // Never let a stale pending snapshot overwrite an authoritative terminal card.
+            if list[idx].status != "pending" && updated.status == "pending" { return }
+            list[idx] = updated
+        } else {
+            list.append(updated)
+        }
+        patched.credential_requests = list
+
+        let item = TimelineItem(type: "message", message: patched)
+        let revision = executionCleanupRevisions[conversationID] ?? 0
+        if let request = try? await readRequest() {
+            try? await applyPage(
+                conversationID,
+                page: MessagePage(items: [item], execution_cleanup_revision: revision),
+                older: false,
+                request: request,
+                recordsHistory: false
+            )
+        } else {
+            timelines[conversationID] = TimelineMerge.merge(
+                current: timelines[conversationID] ?? [],
+                page: [item],
+                older: false,
+                discarded: discarded
+            )
+        }
+    }
+
     private func persistAttempt(_ attempt: SendAttempt, revision: Int) async throws {
         let token = sendEpoch, projection = projectionRevision
         let currentRepository = repository

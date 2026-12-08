@@ -337,6 +337,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
           providers: providerProfiles(config.llm).providers,
+          nodeDshHome: home,
+          channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
           bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
       },
@@ -438,6 +440,11 @@ const relay = new WebRelayConnection({
       await agentLifecycle.waitFor(payload.agent_id);
     else await lifecycleSync;
     if (frame.type === 'pa.observations.available') { await globalProduct.recoverPersonalObservations(); return; }
+    if (frame.type === 'credential.handoff.resolved') {
+      const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
+      await recoverOrdinaryCredentialWakeups(targetAgentId);
+      return;
+    }
     if (frame.type === 'agent.conversation.externalized') {
       const agentId = String(payload.agent_id), cid = String(payload.conversation_id);
       globalProduct.externalizeConversation(agentId, cid);
@@ -594,6 +601,7 @@ const relay = new WebRelayConnection({
           for(const partition of runtime.partitions.values())await reportPersonalAvailability(partition,partition.runtime.available);
           if(current())await managed.flush();
           if(current())await managedEventSources.flush();
+          if(current())await recoverOrdinaryCredentialWakeups();
         });
         if (current()) await lifecycle.connected(true);
       } catch (error) {
@@ -734,7 +742,126 @@ const handlers:NodeHandlers = {
   },
   'task.wait.validate':input=>tasks.inspect(input).catch(error=>({error:String(error)})),
   'node.event_source.retry':input=>managedEventSources.retry(input.agent_id,input.source_id),
+  'node.credential.handoff':async input=>{
+    if (!runtime.availableFor(input.agent_id)) {
+      return {
+        status: 'unknown' as const,
+        error_code: 'runtime_unavailable',
+        message: 'Target agent runtime is not ready on this node.',
+      };
+    }
+    if (input.action === 'status') {
+      return (await runtime.request('credential.handoff.status', {
+        agentId: input.agent_id,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        submit_attempt_id: input.submit_attempt_id,
+        card_seq: input.card_seq,
+        attempt_seq: input.attempt_seq,
+      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+    }
+    if (input.action === 'clear') {
+      return (await runtime.request('credential.handoff.clear', {
+        agentId: input.agent_id,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        clear_seq: input.clear_seq,
+        cleared_through_card_seq: input.cleared_through_card_seq,
+      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+    }
+    let values: Record<string, string>;
+    try {
+      values = channelKey.openCredentialHandoff(
+        input.envelope,
+        {
+          owner_id: input.owner_id,
+          node_id: input.node_id,
+          agent_id: input.agent_id,
+          consumer_id: input.consumer_id,
+          credential_slot: input.credential_slot,
+          request_id: input.request_id,
+        },
+        input.credential_key_id,
+      );
+    } catch (error) {
+      const code = (error as { code?: string })?.code === 'credential_key_rotated'
+        ? 'credential_key_rotated'
+        : 'credential_envelope_invalid';
+      return {
+        status: 'failed' as const,
+        error_code: code,
+        message: code === 'credential_key_rotated'
+          ? 'Node credential key rotated; please refresh and re-submit.'
+          : 'Unable to decrypt credential envelope on this node.',
+      };
+    }
+    return (await runtime.request('credential.handoff.submit_and_verify', {
+      agentId: input.agent_id,
+      consumer_id: input.consumer_id,
+      credential_slot: input.credential_slot,
+      request_id: input.request_id,
+      submit_attempt_id: input.submit_attempt_id,
+      card_seq: input.card_seq,
+      attempt_seq: input.attempt_seq,
+      delivery_mode: input.delivery_mode,
+      target_display: input.target_display,
+      target_binding: input.target_binding,
+      ...(input.mount_spec ? { mount_spec: input.mount_spec } : {}),
+      fields: input.fields,
+      values,
+    })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+  },
 };
+const ordinaryWakeupPullInFlight = new Set<string>();
+async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise<void> {
+  if (!relay.ready) return;
+  const targets = agents.filter(agent =>
+    !agent.personal
+    && (!targetAgentId || agent.agentId === targetAgentId)
+    && store.lifecycle.allowed(agent.agentId)
+    && runtime.availableFor(agent.agentId),
+  );
+  for (const agent of targets) {
+    if (ordinaryWakeupPullInFlight.has(agent.agentId)) continue;
+    ordinaryWakeupPullInFlight.add(agent.agentId);
+    try {
+      const res = await relay.request('credential.wakeups.read', {
+        node_id: config.node.node_id,
+        agent_id: agent.agentId,
+        limit: 20,
+      });
+      const items = Array.isArray(res.payload?.items) ? (res.payload.items as Array<{
+        wakeup_id: string;
+        agent_id: string;
+        conversation_id: string;
+        request_id: string;
+        dedupe_key: string;
+        lifecycle_revision: number;
+        payload: Record<string, unknown>;
+      }>) : [];
+      const ackIds: string[] = [];
+      for (const item of items) {
+        if (agent.mode === 'global') {
+          await globalProduct.deliverOrdinaryCredentialWakeup(agent.agentId, item);
+        } else {
+          await product.credentialWakeup(item);
+        }
+        ackIds.push(item.wakeup_id);
+      }
+      if (ackIds.length) {
+        await relay.request('credential.wakeups.ack', {
+          node_id: config.node.node_id,
+          agent_id: agent.agentId,
+          wakeup_ids: ackIds,
+        });
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      ordinaryWakeupPullInFlight.delete(agent.agentId);
+    }
+  }
+}
 function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
   return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
 }

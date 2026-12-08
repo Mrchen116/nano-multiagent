@@ -3239,5 +3239,33 @@
       "Rose",
       "Wheat"
     ]
+  },
+  "credentialRequest": {
+    "requesterLabel": "Requested by {{name}}",
+    "targetLabel": "Credential destination",
+    "statusPending": "Pending",
+    "statusVerified": "Connected",
+    "statusCancelled": "Cancelled",
+    "statusExpired": "Expired",
+    "officialGuideLink": "Get credentials from official site",
+    "insecureOriginWarning": "This connection is not HTTPS. Credential submission is disabled for your security—open this page over HTTPS to continue.",
+    "localMaybeExpiredHint": "This card may have expired according to your device clock. You can still try submitting; the server clock is authoritative.",
+    "privacyHostOnly": "Used only to establish this service connection; never enters chat history, model context, or local commands.",
+    "privacyControlledCli": "Never enters chat history or model context, and is provided only to this specific command when run.",
+    "privacySshLocal": "Never enters chat history or model context; used locally only to establish the specified SSH connection.",
+    "submit": "Verify & Save",
+    "submitSave": "Save",
+    "submitting": "Verifying...",
+    "cancel": "Cancel",
+    "cancelling": "Cancelling...",
+    "clearAndRefill": "Clear & refill",
+    "showSecret": "Show secret",
+    "hideSecret": "Hide secret",
+    "errorMissingFields": "Please fill in all required credential fields.",
+    "errorOwnerMismatch": "Signed-in account does not match the owner of this card.",
+    "errorNetwork": "Network or node error. Your input is preserved so you can retry.",
+    "terminalVerifiedNote": "Credentials verified and stored on your node. Your assistant will resume your request.",
+    "terminalCancelledNote": "Credential setup was cancelled. Ask your assistant again whenever you're ready.",
+    "terminalExpiredNote": "This credential card has expired. Ask your assistant to issue a new one."
   }
 }

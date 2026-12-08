@@ -112,6 +112,7 @@ export class AgentLifecycles {
     if(withdrawals.length)this.ctx.messaging.publishMessages(withdrawals,{deferDelivery:true});
     if(state.desired==='disabled') {
       this.interruptMessages(agentId);
+      this.ctx.credentialRequests?.expireForAgent(agentId);
       this.ctx.gateway.tasks.freezeAgent(agentId,userId,state.revision);
     }
     this.publish(state);

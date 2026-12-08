@@ -84,6 +84,10 @@
       "types": "./lib/approval.d.ts",
       "default": "./lib/approval.js"
     },
+    "./credential-requests": {
+      "types": "./lib/credential-requests.d.ts",
+      "default": "./lib/credential-requests.js"
+    },
     "./configuration": {
       "types": "./lib/configuration.d.ts",
       "default": "./lib/configuration.js"

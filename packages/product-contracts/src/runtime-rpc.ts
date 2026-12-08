@@ -21,12 +21,33 @@ const attachments = z.array(z.discriminatedUnion('kind', [
   z.object({kind: z.literal('chat'), conversationId: id, messageId: id, url: text}),
   z.object({kind: z.literal('workspace'), path: text}),
 ]).nullable());
+export const credentialResumeSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('authorized'),
+    consumerId: id,
+    credentialSlot: id,
+    deliveryMode: z.enum(['mcp', 'cli', 'ssh']).optional(),
+    originalMessageId: id.optional(),
+    targetConversationId: id,
+    isOwnerPrivate: bool,
+    mountedTools: ids.optional(),
+    cliDelivery: z.enum(['env', 'file']).optional(),
+    envNames: ids.optional(),
+  }),
+  z.object({
+    status: z.enum(['cancelled', 'expired', 'revoked', 'ended']),
+    consumerId: id,
+    credentialSlot: id.optional(),
+  }),
+]);
+export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
 const source = z.object({
   kind: z.enum(['human','system']), actorId: id, channel: id, messageId: id,
   lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
   sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
+  credentialResume: credentialResumeSchema.optional(),
 });
 const snapshot = z.object({revision: id, allowed: ids, excluded: ids});
 const receipt = z.object({operationId: id, path: text, beforeHash: text.nullable(), afterHash: text.nullable(),

@@ -274,6 +274,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?
+    var credential_requests: [ChatCredentialRequest]?
     var token_usage: JSONValue?
     var elapsed_ms: Double?
     var kernel_message_id: String?
@@ -308,6 +309,55 @@ struct ChatEventSourceProposal: Codable, Sendable, Identifiable {
     var resolved_at: String?
     var created_source_id: String?
     var id: String { proposal_id }
+}
+struct ChatCredentialFieldDescriptor: Codable, Sendable, Identifiable, Hashable {
+    var key: String
+    var label: String
+    var placeholder: String?
+    var secret: Bool
+    var id: String { key }
+}
+struct ChatCredentialRequest: Codable, Sendable, Identifiable, Hashable {
+    var request_id: String
+    var owner_id: String
+    var agent_id: String
+    var node_id: String
+    var consumer_id: String
+    var credential_slot: String
+    var delivery_mode: String
+    var requester_display_name: String
+    var target_display: String
+    var privacy_notice_kind: String
+    var title: String
+    var description: String
+    var official_url: String?
+    var fields: [ChatCredentialFieldDescriptor]
+    var status: String
+    var expires_at: String
+    var resolved_at: String?
+    var credential_key_id: String
+    var credential_public_key: String
+    var id: String { request_id }
+}
+struct CredentialHandoffAad: Codable, Sendable, Hashable {
+    var agent_id: String
+    var consumer_id: String
+    var credential_slot: String
+    var node_id: String
+    var owner_id: String
+    var request_id: String
+}
+struct CredentialHandoffEnvelope: Codable, Sendable, Hashable {
+    var version: Int
+    var algorithm: String
+    var ephemeral_public_key: String
+    var salt: String
+    var nonce: String
+    var ciphertext: String
+}
+struct ChatCredentialRequestReply: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatSubmitCredentialRequest, .chatCancelCredentialRequest]
+    var credential_request: ChatCredentialRequest
 }
 struct ThreadSummary: Codable, Sendable { var reply_count: Int; var unread_count: Int? = nil; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
 struct TimelineItem: Codable, Sendable, Identifiable {

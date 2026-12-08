@@ -3,6 +3,7 @@ import type { InteractionSnapshot, MessageInteractive } from './interactive-type
 import type { WorkerRuntime } from './worker-runtimes.js';
 import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal } from './event-sources.js';
+import type { ChatCredentialRequest } from './credential-requests.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -177,7 +178,7 @@ export interface ChatMessage {
     participants?: {id: string; display_name: string; actor?: ChatActor}[];
   };
   attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; token_usage: ChatUsage | null;
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
   receipts_requested?: true;

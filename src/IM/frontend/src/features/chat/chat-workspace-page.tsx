@@ -208,7 +208,30 @@ function streamReducer(
     | { type: "append_optimistic"; message: Message }
     | { type: "patch_thread_unread"; rootMessageId: string; unreadCount: number }
     | { type: "patch_thread_root"; message: Message }
+    | { type: "converge_credential_request"; conversationId: string; messageId: string; credentialRequest: import("@nano/product-contracts").ChatCredentialRequest }
 ): ConversationState {
+  if (action.type === "converge_credential_request") {
+    if (state.conversation_id !== action.conversationId) return state;
+    let changed = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.messageId || !item.message.credential_requests?.length) {
+        return item;
+      }
+      const nextCreds = item.message.credential_requests.map((c) => {
+        if (c.request_id !== action.credentialRequest.request_id) return c;
+        if (c.status !== "pending" && action.credentialRequest.status === "pending") return c;
+        changed = true;
+        return action.credentialRequest;
+      });
+      return { ...item, message: { ...item.message, credential_requests: nextCreds } };
+    });
+    if (!changed) return state;
+    return {
+      ...state,
+      timeline,
+      messages: timeline.flatMap((item) => (item.type === "message" ? [item.message] : [])),
+    };
+  }
   if (action.type === "retire_history") return { ...emptyConversationState, conversation_id: action.conversationId };
   if (action.type === "patch_thread_unread") {
     let changed = false;
@@ -2179,6 +2202,10 @@ export function ChatWorkspacePage() {
               queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);
               return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
             })}
+            onCredentialConverged={(messageId, credentialRequest) => {
+              const cid = activeConversation.id;
+              dispatch({ type: "converge_credential_request", conversationId: cid, messageId, credentialRequest });
+            }}
             agentNodeNames={Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!]))}
             globalAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.role!=='personal'||(a.owner_user_id ?? a.owner_id)===selfUserId)).map(a => a.agent_id!)}
             manageableWorkAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId).map(a => a.agent_id!)}

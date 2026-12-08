@@ -535,13 +535,20 @@ actor Session {
             let payload = try? JSONDecoder().decode(JSONValue.self, from: data)
             let detail = payload?["detail"].stringValue ?? payload?["detail"]["message"].stringValue
                 ?? payload?["error"]["message"].stringValue ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
+            let credEnvelope = try? JSONDecoder().decode(CredentialErrorEnvelope.self, from: data)
             throw APIError(status: response.statusCode, detail: detail,
                            retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0,
                            code: payload?["code"].stringValue ?? payload?["detail"]["code"].stringValue,
-                           blocks: (try? JSONDecoder().decode(CapabilityErrorEnvelope.self, from: data))?.detail.blocks ?? [])
+                           blocks: (try? JSONDecoder().decode(CapabilityErrorEnvelope.self, from: data))?.detail.blocks ?? [],
+                           credentialRequest: credEnvelope?.detail?.credential_request ?? credEnvelope?.credential_request)
         }
         return (data, response)
     }
 }
 
 private struct CapabilityErrorEnvelope: Decodable { struct Detail: Decodable { var blocks: [CapabilityBlock]? }; var detail: Detail }
+private struct CredentialErrorEnvelope: Decodable {
+    struct Detail: Decodable { var credential_request: ChatCredentialRequest? }
+    var detail: Detail?
+    var credential_request: ChatCredentialRequest?
+}

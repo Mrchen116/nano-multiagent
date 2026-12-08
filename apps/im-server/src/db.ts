@@ -30,6 +30,8 @@ export function openDatabase(path: string): DatabaseSync {
   }
 
   addColumn("pa_operations", "result_json", "TEXT");
+  addColumn("pa_source_events", "dedupe_key", "TEXT");
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL');
   addColumn("messages", "caller_payload_json", "TEXT");
   addColumn("messages", "lifecycle_revision", "INTEGER");
   addColumn("messages", "reply_to_json", "TEXT");

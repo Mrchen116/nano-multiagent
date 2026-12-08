@@ -619,7 +619,7 @@ export class Gateway {
       this.requireAgent(c,p.agent_id);
       return ack({schedule_ids:all(db,'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?',p.agent_id).map(row=>row.schedule_id)});
     }
-    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit'].includes(type);
+    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
     if(effect) {
       const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
@@ -649,12 +649,35 @@ export class Gateway {
         return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:structured}};
       }
     }
+    if (type.startsWith('credential.')) {
+      try {
+        this.requireAgent(c, p.agent_id);
+        const svc = this.ctx.credentialRequests!;
+        const result =
+          type === 'credential.request.create' ? svc.create(c, p)
+          : type === 'credential.request.clear_fence' ? svc.clearFence(c, p)
+          : type === 'credential.request.resume_check' ? svc.resumeCheck(c, p)
+          : type === 'credential.wakeups.read' ? svc.readWakeups(c, p)
+          : type === 'credential.wakeups.ack' ? svc.ackWakeups(c, p)
+          : fail(400, 'unsupported_credential_operation');
+        return { type: `${type}.result`, payload: { request_id: p.request_id, ok: true, result } };
+      } catch (error) {
+        const e = error as any;
+        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
+          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+          : { code: typeof e.detail === 'string' ? e.detail : 'credential_operation_failed', message: e.message };
+        return { type: `${type}.result`, payload: { request_id: p.request_id, ok: false, error: structured } };
+      }
+    }
     if (type === "node.heartbeat") {
       db.prepare(
         "UPDATE nodes SET status=?,last_heartbeat_at=?,last_error=?,agent_count=COALESCE(?,agent_count) WHERE node_id=?",
       ).run(p.status ?? "online", now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
       // Pending observations survive transient review failures. Existing heartbeats retry them without a new user message.
-      if((p.status??'online')==='online') this.ctx.personal?.retryObservations(c);
+      if((p.status??'online')==='online') {
+        this.ctx.personal?.retryObservations(c);
+        this.ctx.credentialRequests?.retryWakeups(c);
+      }
       // A durable Node receipt may outlive a failed IM commit on this same connection.
       if (c.agent_deletion_v1) {
         for (const intent of resumableAgentDeletions(this.ctx,c.node_id,c.owner_id,c.node_epoch))

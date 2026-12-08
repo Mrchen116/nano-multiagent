@@ -43,6 +43,7 @@ struct APIError: Error, LocalizedError, Sendable {
     var retryAfter: TimeInterval = 0
     var code: String? = nil
     var blocks: [CapabilityBlock] = []
+    var credentialRequest: ChatCredentialRequest? = nil
     var errorDescription: String? {
         if let code {
             switch code {

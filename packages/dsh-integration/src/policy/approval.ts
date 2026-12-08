@@ -141,13 +141,36 @@ export class NanoApproval extends Service {
       return source?.kind === 'nano-system' && String(source.channel) === 'external_event';
     });
   }
+  private isCredentialResumeTurn(agent: Agent): boolean {
+    const events = agent.session.snapshotEvents();
+    const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
+    return events.some(event => {
+      if (event.seq <= start || event.type !== 'user/message') return false;
+      const source = (event.data as UserMessage).source as {
+        kind?: string;
+        channel?: string;
+        credentialResume?: { status?: string };
+      } | undefined;
+      return (
+        source?.kind === 'nano-system'
+        && source.channel === 'credential-handoff'
+        && source.credentialResume?.status === 'authorized'
+      );
+    });
+  }
   private route(agent: Agent, config: AgentConfiguration): 'interactive' | 'unattended' | 'return_to_agent' {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
     if (inputs.some(input => input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
-    return inputs.some(input => isHumanSource(input.source) || input.source?.kind==='nano-system' && ['task-execution','task-change'].includes(String(input.source.channel))) ? 'interactive' : 'unattended';
+    return inputs.some(input =>
+      isHumanSource(input.source)
+      || input.source?.kind === 'nano-system' && ['task-execution', 'task-change'].includes(String(input.source.channel))
+      || (input.source?.kind === 'nano-system'
+        && String(input.source.channel) === 'credential-handoff'
+        && (input.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized')
+    ) ? 'interactive' : 'unattended';
   }
   private async record(exec: ReviewAction, source: string, decision: string, reason: string, config: ApprovalConfiguration, details: Partial<Pick<ApprovalAudit, 'reviewer' | 'elapsedMs' | 'usage' | 'metadata'>> = {}, superseded?: number) {
     let reached = { consecutive: 0, total: 0 };
@@ -180,14 +203,28 @@ export class NanoApproval extends Service {
       return { kind: 'ask', reason };
     }
     const isExternalEvent = this.isExternalEventTurn(exec.agent!);
-    const allowed = !isExternalEvent && exec.name !== 'computer_use' && route === 'unattended' && config.approval!.unattendedFallback === 'allow';
-    await this.record(exec, isExternalEvent ? 'external_event' : route, allowed ? 'allow' : 'deny', reason, config.approval!);
+    const isProtectedCredentialTool =
+      exec.name === 'external_credential'
+      || exec.name === 'dynamic_mcp'
+      || exec.name.startsWith('mcp__');
+    const allowed = !isExternalEvent
+      && exec.name !== 'computer_use'
+      && !isProtectedCredentialTool
+      && route === 'unattended'
+      && config.approval!.unattendedFallback === 'allow';
+    await this.record(
+      exec,
+      isExternalEvent ? 'external_event' : isProtectedCredentialTool && route === 'unattended' ? 'credential_unattended_fail_closed' : route,
+      allowed ? 'allow' : 'deny',
+      reason,
+      config.approval!,
+    );
     return allowed
       ? { kind: 'allow' }
       : {
           kind: 'deny',
           reason: withNonInteractiveGuidance(
-            `${reason} (${source}; ${isExternalEvent ? 'external_event_fail_closed' : route})`,
+            `${reason} (${source}; ${isExternalEvent ? 'external_event_fail_closed' : isProtectedCredentialTool && route === 'unattended' ? 'credential_unattended_fail_closed' : route})`,
             exec.agent!,
             route,
           ),
@@ -244,13 +281,47 @@ export class NanoApproval extends Service {
         return allow('owner_event_source_proposal');
       }
       if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
+      if (exec.name === 'external_credential') {
+        const action = String((exec.arguments as { action?: unknown })?.action ?? '');
+        if (action === 'status') return allow('safe_tool');
+        const currentRoute = this.route(agent, config);
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || currentRoute === 'unattended') {
+          await this.record(exec, isExt ? 'external_event' : 'credential_unattended_fail_closed', 'deny', 'credential_action_forbidden_in_unattended_turn', policy);
+          return { kind: 'deny', reason: 'credential_action_forbidden_in_unattended_turn' };
+        }
+        if (action === 'request') {
+          return allow('owner_credential_request');
+        }
+      }
+      if (exec.name === 'dynamic_mcp') {
+        const action = String((exec.arguments as { action?: unknown })?.action ?? '');
+        if (action === 'list') return allow('safe_tool');
+        const currentRoute = this.route(agent, config);
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || currentRoute === 'unattended') {
+          await this.record(exec, isExt ? 'external_event' : 'credential_unattended_fail_closed', 'deny', 'dynamic_mcp_mutation_forbidden_in_unattended_turn', policy);
+          return { kind: 'deny', reason: 'dynamic_mcp_mutation_forbidden_in_unattended_turn' };
+        }
+      }
+      if (exec.name.startsWith('mcp__')) {
+        const currentRoute = this.route(agent, config);
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || currentRoute === 'unattended') {
+          await this.record(exec, isExt ? 'external_event' : 'credential_unattended_fail_closed', 'deny', 'dynamic_mcp_call_forbidden_in_unattended_turn', policy);
+          return { kind: 'deny', reason: 'dynamic_mcp_call_forbidden_in_unattended_turn' };
+        }
+      }
       if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
         || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
         || policy.enabled && (['schedule_list', 'schedule_history', 'get_goal', 'todo_write'].includes(exec.name)
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message'].includes(exec.name) && exec.name !== 'computer_use' && policy.alwaysAllowTools.includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'external_credential', 'dynamic_mcp'].includes(exec.name)
+          && !exec.name.startsWith('mcp__')
+          && exec.name !== 'computer_use'
+          && policy.alwaysAllowTools.includes(exec.name)
         || exec.name === 'send_message' && allowInternalSend && isInternalSendArgs(exec.arguments))) return allow('safe_tool');
       // The product reviews the exact external payload at commit; avoid a duplicate automatic verdict.
       if (config.personal && policy.enabled && ['send_message', 'send_user_message'].includes(exec.name)) return allow('product_disclosure_gate');
