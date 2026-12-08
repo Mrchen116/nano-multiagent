@@ -72,10 +72,11 @@ export function CredentialRequestCard({
     setRevealed({});
   }, []);
 
-  // Immediately clear sensitive inputs on terminal state transition or component unmount.
+  // Immediately clear sensitive inputs and stale retry errors on terminal state transition or unmount.
   useEffect(() => {
     if (!isPending) {
       clearInputs();
+      setError(null);
     }
   }, [clearInputs, isPending]);
 
@@ -265,7 +266,7 @@ export function CredentialRequestCard({
         </div>
       ) : null}
 
-      {effective.official_url ? (
+      {effective.official_url && /^https?:\/\//i.test(effective.official_url) ? (
         <div className="mt-2">
           <a
             href={effective.official_url}

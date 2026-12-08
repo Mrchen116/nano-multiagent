@@ -128,6 +128,37 @@ final class CredentialHandoffTests: XCTestCase {
         let encoded = try JSONEncoder().encode(msg)
         let decoded = try JSONDecoder().decode(ChatMessage.self, from: encoded)
         XCTAssertEqual(decoded.credential_requests, [mcpCard, cliCard])
+
+        // Wire payloads where optional requester_display_name / target_display are omitted and
+        // fields include required=false + privacy_notice_kind="ssh_local" must decode cleanly.
+        let minimalJSON = Data("""
+        {
+          "request_id": "cred_minimal_1",
+          "owner_id": "owner-1",
+          "agent_id": "agent-1",
+          "node_id": "node-1",
+          "consumer_id": "ssh.prod",
+          "credential_slot": "ssh_key",
+          "delivery_mode": "ssh",
+          "privacy_notice_kind": "ssh_local",
+          "title": "SSH Key",
+          "description": "Connect to prod host",
+          "fields": [
+            {"key": "private_key", "label": "Private Key", "secret": true, "required": true},
+            {"key": "passphrase", "label": "Passphrase", "secret": true, "required": false}
+          ],
+          "status": "pending",
+          "expires_at": "2026-12-06T03:00:00.000Z",
+          "resolved_at": null,
+          "credential_key_id": "sha256:ghi",
+          "credential_public_key": "\(Data(repeating: 6, count: 32).base64EncodedString())"
+        }
+        """.utf8)
+        let minimal = try JSONDecoder().decode(ChatCredentialRequest.self, from: minimalJSON)
+        XCTAssertNil(minimal.requester_display_name)
+        XCTAssertNil(minimal.target_display)
+        XCTAssertEqual(minimal.privacy_notice_kind, "ssh_local")
+        XCTAssertEqual(minimal.fields.last?.required, false)
     }
 
     @MainActor

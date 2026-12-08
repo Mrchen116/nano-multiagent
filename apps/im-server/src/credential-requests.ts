@@ -433,8 +433,15 @@ export class CredentialRequestsService {
     const targetDisplay = String(input.target_display ?? '').trim();
     const deliveryMode = credentialDeliveryModeSchema.parse(input.delivery_mode);
     const targetBinding = credentialTargetBindingSchema.parse(input.target_binding);
+    const modeMatches =
+      (deliveryMode === 'mcp' && (targetBinding.kind === 'mcp_http' || targetBinding.kind === 'mcp_stdio'))
+      || (deliveryMode === 'cli' && targetBinding.kind === 'cli')
+      || (deliveryMode === 'ssh' && targetBinding.kind === 'ssh');
+    if (!modeMatches) fail(422, 'invalid_credential_target_binding');
     const mountSpec = input.mount_spec !== undefined ? credentialMountSpecSchema.parse(input.mount_spec) : undefined;
-    const officialUrl = typeof input.official_url === 'string' && input.official_url.trim() ? input.official_url.trim() : null;
+    const rawOfficialUrl = typeof input.official_url === 'string' && input.official_url.trim() ? input.official_url.trim() : null;
+    if (rawOfficialUrl && !/^https?:\/\//i.test(rawOfficialUrl)) fail(422, 'invalid_official_url');
+    const officialUrl = rawOfficialUrl;
     if (!consumerId || !slotId || !title || !targetDisplay) fail(422, 'invalid_credential_request');
 
     let cardConversationId: string;

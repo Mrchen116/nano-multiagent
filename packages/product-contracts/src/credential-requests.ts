@@ -100,7 +100,7 @@ export const chatCredentialRequestSchema = z.object({
   privacy_notice_kind: credentialPrivacyNoticeKindSchema.default('host_only'),
   title: z.string().min(1),
   description: z.string(),
-  official_url: z.string().url().optional(),
+  official_url: z.string().url().refine(url => /^https?:\/\//i.test(url), 'official_url must use http:// or https://').optional(),
   fields: z.array(chatCredentialFieldDescriptorSchema).min(1).max(8),
   status: chatCredentialRequestStatusSchema,
   expires_at: z.string().min(1),

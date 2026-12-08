@@ -1028,7 +1028,7 @@ private struct ChatOptimisticPhotoGrid: View {
 
 /// Consumer-agnostic native iOS protected credential handoff card (CryptoKit X25519 + 6-field AAD).
 /// Supports PA and ordinary Agents with explicit requester identity, full-wrapping target binding,
-/// and 3-tier plain-language privacy notices (`host_only`, `controlled_cli`, `ssh_host`).
+/// and 3-tier plain-language privacy notices (`host_only`, `controlled_cli`, `ssh_local`).
 struct ChatCredentialRequestCard: View {
     let client: IMClient
     let chat: ChatStore
@@ -1067,7 +1067,10 @@ struct ChatCredentialRequestCard: View {
     }
 
     private var allFieldsFilled: Bool {
-        effective.fields.allSatisfy { !(values[$0.key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        effective.fields.allSatisfy { field in
+            if field.required == false { return true }
+            return !(values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
     }
 
     private var hasAnyInput: Bool {
@@ -1076,7 +1079,7 @@ struct ChatCredentialRequestCard: View {
 
     private var statusTitle: String {
         switch effective.status {
-        case "verified": return L("已验证保存", "Verified")
+        case "verified": return L("已接通", "Connected")
         case "cancelled": return L("已取消", "Cancelled")
         case "expired": return L("已过期", "Expired")
         default: return L("待填写", "Pending")
@@ -1091,26 +1094,34 @@ struct ChatCredentialRequestCard: View {
         }
     }
 
+    private var effectivePrivacyKind: String {
+        effective.privacy_notice_kind ?? "host_only"
+    }
+
+    private var effectiveDeliveryMode: String {
+        effective.delivery_mode ?? "mcp"
+    }
+
     private var isControlledCli: Bool {
-        effective.privacy_notice_kind == "controlled_cli"
+        effectivePrivacyKind == "controlled_cli" || effectiveDeliveryMode == "cli"
     }
 
     private var privacyNoticeText: String {
-        switch effective.privacy_notice_kind {
+        switch effectivePrivacyKind {
         case "controlled_cli":
             return L(
-                "本机端到端加密后由你的节点通过受控命令行临时注入该命令；不会进入聊天记录，但子进程执行期间可读取并由节点尽力脱敏输出。",
-                "Encrypted on this device and injected transiently into the bound command by your node. Never enters chat history, though the child process can read it during execution while your node applies best-effort output redaction."
+                "仅保存在你的电脑本地，只在运行上方这条命令时临时传给该命令，不进入聊天记录；系统会尽力遮蔽命令输出里的密钥。",
+                "Saved only on your computer and passed only when running the command above. Never enters chat history, and outputs are redacted on a best-effort basis."
             )
-        case "ssh_host":
+        case "ssh_local":
             return L(
-                "本机端到端加密后仅由你的节点宿主机 SSH 客户端持有与使用，不进入聊天正文，也不会发送给模型。",
-                "Encrypted on this device and held exclusively by your node's host SSH client. Plaintext never enters chat messages or model context."
+                "仅保存在你的电脑本地，仅用于连接上方声明的远程主机，不进入聊天记录，也不会发给模型。",
+                "Saved only on your computer and used solely to connect to the host declared above. Never enters chat history or model context."
             )
         default:
             return L(
-                "本机端到端加密后仅由你的节点宿主机持有并使用，不进入聊天正文，也不会发送给模型。",
-                "Encrypted on this device and held exclusively by your node host. Plaintext never enters chat messages or model context."
+                "仅保存在你的电脑本地并直接发往上方服务，不进入聊天记录，也不会发给模型。",
+                "Saved only on your computer and sent directly to the service above. Never enters chat history or model context."
             )
         }
     }
@@ -1121,8 +1132,8 @@ struct ChatCredentialRequestCard: View {
             HStack(alignment: .top, spacing: 8) {
                 CrewdenIconBadge(symbol: "key.fill", tone: .brand, size: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    if !effective.requester_display_name.isEmpty {
-                        Text(L("发起方：", "Requested by: ") + effective.requester_display_name)
+                    if let requester = effective.requester_display_name, !requester.isEmpty {
+                        Text(L("发起方：", "Requested by: ") + requester)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(NanoTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1138,12 +1149,12 @@ struct ChatCredentialRequestCard: View {
             }
 
             // Section 2: Non-truncating target binding summary + description + official guide link
-            if !effective.target_display.isEmpty {
+            if let target = effective.target_display, !target.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L("目标与绑定", "Target & binding"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(NanoTheme.muted)
-                    Text(effective.target_display)
+                    Text(target)
                         .font(.caption.monospaced())
                         .foregroundStyle(NanoTheme.ink)
                         .lineLimit(nil)
@@ -1182,8 +1193,33 @@ struct ChatCredentialRequestCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Section 3: Masked inputs + 3-tier plain-language privacy notice
+            // Section 3: 3-tier plain-language privacy notice (above inputs) + masked inputs
             if isPending {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: isControlledCli ? "exclamationmark.shield.fill" : "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
+                        .padding(.top, 1)
+                    Text(privacyNoticeText)
+                        .font(.caption2)
+                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, isControlledCli ? 10 : 0)
+                .padding(.vertical, isControlledCli ? 8 : 0)
+                .background(
+                    isControlledCli ? Color.orange.opacity(0.10) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay {
+                    if isControlledCli {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                    }
+                }
+                .accessibilityIdentifier("credential.privacy.\(effectivePrivacyKind)")
+
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(effective.fields) { field in
                         VStack(alignment: .leading, spacing: 4) {
@@ -1232,31 +1268,6 @@ struct ChatCredentialRequestCard: View {
                         }
                     }
                 }
-
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: isControlledCli ? "exclamationmark.shield.fill" : "lock.shield")
-                        .font(.caption)
-                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
-                        .padding(.top, 1)
-                    Text(privacyNoticeText)
-                        .font(.caption2)
-                        .foregroundStyle(isControlledCli ? Color.orange : NanoTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, isControlledCli ? 10 : 0)
-                .padding(.vertical, isControlledCli ? 8 : 0)
-                .background(
-                    isControlledCli ? Color.orange.opacity(0.10) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay {
-                    if isControlledCli {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-                    }
-                }
-                .accessibilityIdentifier("credential.privacy.\(effective.privacy_notice_kind)")
             }
 
             CrewdenFeedbackBanner(error: error)
@@ -1264,7 +1275,11 @@ struct ChatCredentialRequestCard: View {
             // Section 4: Actions & terminal convergence state
             if isPending && !readOnly {
                 HStack(spacing: 8) {
-                    Button(busyAction == "submit" ? L("正在验证…", "Verifying…") : L("验证并保存", "Verify & Save")) {
+                    Button(
+                        busyAction == "submit"
+                            ? (isControlledCli ? L("正在保存…", "Saving…") : L("正在验证…", "Verifying…"))
+                            : (isControlledCli ? L("保存", "Save") : L("验证并保存", "Verify & Save"))
+                    ) {
                         Task { await submit() }
                     }
                     .buttonStyle(.crewdenPrimary)
@@ -1288,7 +1303,7 @@ struct ChatCredentialRequestCard: View {
             } else if !isPending {
                 Text(
                     effective.status == "verified"
-                        ? L("凭据已验证并安全保存在节点本地，助手将继续处理你的原请求。", "Credentials verified and stored on your node. Your assistant will resume your request.")
+                        ? L("凭据已保存在你的电脑本地，助手将继续处理你的原请求。", "Credentials saved on your computer. Your assistant will resume your request.")
                         : effective.status == "cancelled"
                             ? L("已取消本次凭据配置。", "Credential setup was cancelled.")
                             : L("该凭据卡片已失效或过期。", "This credential card has expired.")
@@ -1306,7 +1321,10 @@ struct ChatCredentialRequestCard: View {
         }
         .textSelection(.disabled)
         .onChange(of: effective.status) { _, next in
-            if next != "pending" { clearInputs() }
+            if next != "pending" {
+                clearInputs()
+                error = nil
+            }
         }
         .onChange(of: composerEditing) { _, isEditing in
             if isEditing { focusedField = nil }
@@ -1338,7 +1356,10 @@ struct ChatCredentialRequestCard: View {
             }
             var clean: [String: String] = [:]
             for field in effective.fields {
-                clean[field.key] = (values[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = (values[field.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty || field.required != false {
+                    clean[field.key] = trimmed
+                }
             }
             let aad = CredentialHandoffAad(
                 agent_id: effective.agent_id,

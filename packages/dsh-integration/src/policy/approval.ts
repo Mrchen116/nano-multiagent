@@ -141,23 +141,6 @@ export class NanoApproval extends Service {
       return source?.kind === 'nano-system' && String(source.channel) === 'external_event';
     });
   }
-  private isCredentialResumeTurn(agent: Agent): boolean {
-    const events = agent.session.snapshotEvents();
-    const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
-    return events.some(event => {
-      if (event.seq <= start || event.type !== 'user/message') return false;
-      const source = (event.data as UserMessage).source as {
-        kind?: string;
-        channel?: string;
-        credentialResume?: { status?: string };
-      } | undefined;
-      return (
-        source?.kind === 'nano-system'
-        && source.channel === 'credential-handoff'
-        && source.credentialResume?.status === 'authorized'
-      );
-    });
-  }
   private route(agent: Agent, config: AgentConfiguration): 'interactive' | 'unattended' | 'return_to_agent' {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;

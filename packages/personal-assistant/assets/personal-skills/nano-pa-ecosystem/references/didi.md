@@ -7,7 +7,18 @@
 ## 1. 静默复连与就绪检查顺序
 
 1. 调用 `dynamic_mcp(action="list")`，检查 `server_name: "didi"` 是否已挂载；已挂载时直接调用当前可见的 `mcp__didi__*` 原生工具。
-2. 未挂载时调用 `external_credential(action="status", consumer_id="didi-mcp", slot_id="api_key")`；若 `configured: true`，调用 `dynamic_mcp(action="mount")` 静默恢复挂载。
+2. 未挂载时调用 `external_credential(action="status", consumer_id="didi-mcp")`；若返回包含 `credential_slot: "api_key"` 且 `configured: true`，调用 `dynamic_mcp` 静默恢复挂载：
+   ```json
+   {
+     "action": "mount",
+     "server_name": "didi",
+     "transport": "streamable-http",
+     "url_template": "https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}",
+     "consumer_id": "didi-mcp",
+     "credential_slot": "api_key",
+     "target_display": "滴滴官方出行 MCP：https://mcp.didichuxing.com/mcp-servers"
+   }
+   ```
 3. 仅当凭据缺失或失效时，调用 `external_credential(action="request")` 弹受保护凭据卡片（切勿让用户在聊天中发送明文 Key）。
 
 ## 2. 统一受保护凭据卡片参数（按需挂载）
@@ -16,7 +27,7 @@
 {
   "action": "request",
   "consumer_id": "didi-mcp",
-  "slot_id": "api_key",
+  "credential_slot": "api_key",
   "delivery_mode": "mcp",
   "title": "滴滴出行官方 MCP Key",
   "description": "用于动态挂载滴滴官方出行 MCP，支持打车估价与官方出行流程。请按滴滴官方 Skill 说明在滴滴平台获取个人 MCP Key。",
@@ -35,8 +46,8 @@
     "path_prefix": "/mcp-servers"
   },
   "mount_spec": {
+    "kind": "mcp_http",
     "server_name": "didi",
-    "transport": "http",
     "url_template": "https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}"
   }
 }

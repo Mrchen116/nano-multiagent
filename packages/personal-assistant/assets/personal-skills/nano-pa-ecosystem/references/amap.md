@@ -8,8 +8,19 @@
 
 1. 调用 `dynamic_mcp(action="list")`，检查 `server_name: "amap"` 是否已挂载。
    - 若已挂载：直接调用当前可见的 `mcp__amap__*` 原生工具完成查询，不重复引导配置。
-2. 若未挂载：调用 `external_credential(action="status", consumer_id="amap-mcp", slot_id="api_key")`。
-   - 若 `configured: true`：直接调用 `dynamic_mcp(action="mount", server_name="amap", consumer_id="amap-mcp", slot_id="api_key", target_binding=..., mount_spec=...)` 静默恢复挂载，然后直接调用 `mcp__amap__*` 工具。
+2. 若未挂载：调用 `external_credential(action="status", consumer_id="amap-mcp")`。
+   - 若返回的槽位列表包含 `credential_slot: "api_key"` 且 `configured: true`：直接调用 `dynamic_mcp` 静默恢复挂载，然后直接调用 `mcp__amap__*` 工具：
+     ```json
+     {
+       "action": "mount",
+       "server_name": "amap",
+       "transport": "streamable-http",
+       "url_template": "https://mcp.amap.com/mcp?key=${slot:api_key}",
+       "consumer_id": "amap-mcp",
+       "credential_slot": "api_key",
+       "target_display": "高德地图官方 MCP：https://mcp.amap.com/mcp"
+     }
+     ```
 3. **仅当未配置或挂载返回认证失效时**：调用 `external_credential(action="request")` 发起受保护凭据卡片（切勿要求用户在聊天正文发送明文 Key）。
 
 ## 2. 统一受保护凭据卡片参数（按需挂载）
@@ -18,7 +29,7 @@
 {
   "action": "request",
   "consumer_id": "amap-mcp",
-  "slot_id": "api_key",
+  "credential_slot": "api_key",
   "delivery_mode": "mcp",
   "title": "高德地图 Web 服务 API Key",
   "description": "用于动态挂载高德地图官方 MCP，支持天气查询、路线规划与地点检索。请在高德开放平台控制台创建「Web 服务」类型的 Key。",
@@ -37,8 +48,8 @@
     "path_prefix": "/mcp"
   },
   "mount_spec": {
+    "kind": "mcp_http",
     "server_name": "amap",
-    "transport": "http",
     "url_template": "https://mcp.amap.com/mcp?key=${slot:api_key}"
   }
 }
@@ -48,4 +59,4 @@
 
 - 宿主验证成功并自动挂载 `amap` 后，PA 会收到系统续办唤醒；此时直接调用 `mcp__amap__*` 原生工具回答主人最初的天气/路线/地点查询，不重复询问。
 - 若验证失败（如 Key 类型误选为 Web 端 JS API 而非「Web 服务」或配额超限），如实提示用户在高德控制台确认 Key 平台类型为 **Web 服务**，由用户在卡片中重试或重新发起卡片。
-- 若主人要求撤销/清除高德 Key，调用 `external_credential(action="clear", consumer_id="amap-mcp", slot_id="api_key")`，宿主将同步卸载 `amap` MCP 并回收本地密文。
+- 若主人要求撤销/清除高德 Key，调用 `external_credential(action="clear", consumer_id="amap-mcp", credential_slot="api_key")`，宿主将同步卸载 `amap` MCP 并回收本地密文。

@@ -1,7 +1,17 @@
 import { basename } from 'node:path';
 import type { CredentialMountSpec, CredentialTargetBinding } from '@nano/product-contracts';
 
-/** Bare shells and general-purpose interpreters that MUST NOT be bound without a fixed script path `args_prefix`. */
+/** Commands unconditionally prohibited as CLI `target_binding.command` (trampolines that can launch arbitrary shells/commands). */
+const ALWAYS_BANNED_CLI_EXECUTABLES = new Set([
+  'env',
+  'env.exe',
+  'xargs',
+  'sudo',
+  'su',
+  'doas',
+]);
+
+/** Bare shells and general-purpose interpreters that MUST NOT be bound without a concrete fixed script path as `args_prefix[0]`. */
 const INTERPRETER_EXECUTABLES = new Set([
   'bash',
   'sh',
@@ -29,10 +39,9 @@ const INTERPRETER_EXECUTABLES = new Set([
   'perl',
   'php',
   'osascript',
-  'env',
 ]);
 
-/** Inline code execution flags forbidden in interpreter `args_prefix` or `args`. */
+/** Exact inline-execution or code-preload flags forbidden in interpreter `args_prefix`. */
 const INLINE_EXEC_FLAGS = new Set([
   '-c',
   '-e',
@@ -41,6 +50,10 @@ const INLINE_EXEC_FLAGS = new Set([
   '--print',
   '-r',
   '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '--input-type',
   '-m',
   '-command',
   '-encodedcommand',
@@ -48,6 +61,32 @@ const INLINE_EXEC_FLAGS = new Set([
   '/c',
   '/k',
 ]);
+
+/** Flag prefixes (including `=` or glued short forms like `--eval=...`, `--import=...`, `-e...`, `-c...`) forbidden in interpreter `args_prefix`. */
+const INLINE_EXEC_PREFIXES = [
+  '--eval=',
+  '--print=',
+  '--require=',
+  '--import=',
+  '--loader=',
+  '--experimental-loader=',
+  '--input-type=',
+  '-command=',
+  '-encodedcommand=',
+  '-e',
+  '-c',
+  '-p',
+  '-r',
+];
+
+function isForbiddenInterpreterFlag(arg: string): boolean {
+  const lower = arg.trim().toLowerCase();
+  if (INLINE_EXEC_FLAGS.has(lower)) return true;
+  for (const prefix of INLINE_EXEC_PREFIXES) {
+    if (lower.startsWith(prefix) && lower.length > prefix.length) return true;
+  }
+  return false;
+}
 
 const SLOT_OR_CRED_TOKEN_RE = /\$\{(slot|credential):([A-Za-z0-9_.-]+)\}/g;
 
@@ -77,6 +116,11 @@ export function assertSafeCliBinding(binding: Extract<CredentialTargetBinding, {
     throw new Error('CLI target binding requires a non-empty command without NUL bytes.');
   }
   const base = executableBasename(cmd);
+  if (ALWAYS_BANNED_CLI_EXECUTABLES.has(base)) {
+    throw new Error(
+      `Refusing prohibited trampoline command "${base}" in CLI target binding: bind the target executable directly and use delivery="env" for environment injection.`,
+    );
+  }
   const prefix = binding.args_prefix ?? [];
   for (const arg of prefix) {
     if (arg.includes('\0')) throw new Error('CLI args_prefix must not contain NUL bytes.');
@@ -88,14 +132,14 @@ export function assertSafeCliBinding(binding: Extract<CredentialTargetBinding, {
       );
     }
     for (const arg of prefix) {
-      if (INLINE_EXEC_FLAGS.has(arg.toLowerCase())) {
-        throw new Error(`Refusing inline-execution flag "${arg}" in CLI binding for "${base}".`);
+      if (isForbiddenInterpreterFlag(arg)) {
+        throw new Error(`Refusing inline-execution or preload flag "${arg}" in CLI binding for "${base}".`);
       }
     }
-    const firstScript = prefix.find(arg => !arg.startsWith('-'));
-    if (!firstScript || firstScript.trim().length === 0) {
+    const firstArg = prefix[0]!.trim();
+    if (!firstArg || firstArg.startsWith('-') || firstArg.startsWith('/c') || firstArg.startsWith('/k')) {
       throw new Error(
-        `CLI binding for interpreter "${base}" must lock a concrete script path in args_prefix.`,
+        `CLI binding for interpreter "${base}" must lock a concrete non-flag script path as args_prefix[0].`,
       );
     }
   }
@@ -194,7 +238,17 @@ export function parseHttpUrlTemplate(urlTemplate: string): { origin: string; pat
 export function assertTargetBindingAndMountSpec(
   binding: CredentialTargetBinding,
   mountSpec?: CredentialMountSpec,
+  deliveryMode?: import('@nano/product-contracts').CredentialDeliveryMode,
 ): void {
+  if (deliveryMode) {
+    const modeMatches =
+      (deliveryMode === 'mcp' && (binding.kind === 'mcp_http' || binding.kind === 'mcp_stdio'))
+      || (deliveryMode === 'cli' && binding.kind === 'cli')
+      || (deliveryMode === 'ssh' && binding.kind === 'ssh');
+    if (!modeMatches) {
+      throw new Error(`delivery_mode "${deliveryMode}" does not match target_binding.kind "${binding.kind}".`);
+    }
+  }
   if (binding.kind === 'cli') {
     assertSafeCliBinding(binding);
     if (mountSpec && mountSpec.kind !== 'cli') {

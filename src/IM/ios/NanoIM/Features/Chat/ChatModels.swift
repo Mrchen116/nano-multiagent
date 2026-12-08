@@ -315,6 +315,7 @@ struct ChatCredentialFieldDescriptor: Codable, Sendable, Identifiable, Hashable 
     var label: String
     var placeholder: String?
     var secret: Bool
+    var required: Bool? = nil
     var id: String { key }
 }
 struct ChatCredentialRequest: Codable, Sendable, Identifiable, Hashable {
@@ -324,10 +325,10 @@ struct ChatCredentialRequest: Codable, Sendable, Identifiable, Hashable {
     var node_id: String
     var consumer_id: String
     var credential_slot: String
-    var delivery_mode: String
-    var requester_display_name: String
-    var target_display: String
-    var privacy_notice_kind: String
+    var delivery_mode: String? = nil
+    var requester_display_name: String? = nil
+    var target_display: String? = nil
+    var privacy_notice_kind: String? = nil
     var title: String
     var description: String
     var official_url: String?

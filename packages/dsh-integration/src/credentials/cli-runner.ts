@@ -158,25 +158,28 @@ export async function runControlledCli(
 
     let spawnArgv: string[] = [command, ...effectiveArgs];
     const sandboxPolicy = ctx.get('sandboxPolicy');
-    if (sandboxPolicy) {
-      const resolvedPolicy = sandboxPolicy.resolve({ session: exec.agent?.session });
-      if (resolvedPolicy.mode !== 'danger-full-access') {
-        const sandbox = ctx.get('sandbox');
-        if (!sandbox) {
-          throw new Error(
-            `Refusing unconfined CLI execution under sandbox mode "${resolvedPolicy.mode}": sandbox service is unavailable.`,
-          );
-        }
-        const confined = await sandbox.confine(
-          spawnArgv,
-          {
-            ...resolvedPolicy,
-            mode: resolvedPolicy.mode,
-          },
-          exec.signal,
+    if (!sandboxPolicy) {
+      throw new Error(
+        'Refusing unconfined CLI execution: sandboxPolicy service is unavailable in this runtime.',
+      );
+    }
+    const resolvedPolicy = sandboxPolicy.resolve({ session: exec.agent?.session });
+    if (resolvedPolicy.mode !== 'danger-full-access') {
+      const sandbox = ctx.get('sandbox');
+      if (!sandbox) {
+        throw new Error(
+          `Refusing unconfined CLI execution under sandbox mode "${resolvedPolicy.mode}": sandbox service is unavailable.`,
         );
-        spawnArgv = confined.argv;
       }
+      const confined = await sandbox.confine(
+        spawnArgv,
+        {
+          ...resolvedPolicy,
+          mode: resolvedPolicy.mode,
+        },
+        exec.signal,
+      );
+      spawnArgv = confined.argv;
     }
 
     const timeoutController = new AbortController();

@@ -323,7 +323,7 @@ export class CredentialHandoffService extends Service {
     const deliveryMode = credentialDeliveryModeSchema.parse(input.delivery_mode);
     const targetBinding = credentialTargetBindingSchema.parse(input.target_binding);
     const mountSpec = input.mount_spec !== undefined ? credentialMountSpecSchema.parse(input.mount_spec) : undefined;
-    assertTargetBindingAndMountSpec(targetBinding, mountSpec);
+    assertTargetBindingAndMountSpec(targetBinding, mountSpec, deliveryMode);
 
     const targetDisplay = (input.target_display ?? '').trim() || formatTargetDisplay(targetBinding, mountSpec);
     const lifecycleRevision = this.getLifecycleRevision(agentId);

@@ -16,8 +16,8 @@
      node <nano-pa-ecosystem目录>/scripts/ctrip-query.mjs --use-local-file --query "<尽量详细的中文自然语言查询>"
      ```
      若上游返回认证失效，再转入第 2 步通过受保护卡片更新 Key。
-2. 若本地文件不存在：检查 `external_credential(action="status", consumer_id="ctrip-wendao", slot_id="api_key")`：
-   - 若 `configured: true`：直接进入第 3 步 `run_cli` 执行。
+2. 若本地文件不存在：检查 `external_credential(action="status", consumer_id="ctrip-wendao")`：
+   - 若返回包含 `credential_slot: "api_key"` 且 `configured: true`：直接进入第 3 步 `run_cli` 执行。
    - 若未配置：调用 `external_credential(action="request")` 弹受保护凭据卡片（严禁要求用户在聊天正文发送明文 Key）。
 
 ## 2. 统一受保护凭据卡片参数（受控 CLI 注入）
@@ -28,7 +28,7 @@
 {
   "action": "request",
   "consumer_id": "ctrip-wendao",
-  "slot_id": "api_key",
+  "credential_slot": "api_key",
   "delivery_mode": "cli",
   "title": "携程问道 API Key",
   "description": "用于通过固定携程官方脚本查询机票、酒店、火车票、门票与行程。请前往携程问道页面申请个人 API Key。",
@@ -59,7 +59,7 @@
 {
   "action": "run_cli",
   "consumer_id": "ctrip-wendao",
-  "slot_id": "api_key",
+  "credential_slot": "api_key",
   "command": "node",
   "args": [
     "<nano-pa-ecosystem目录>/scripts/ctrip-query.mjs",

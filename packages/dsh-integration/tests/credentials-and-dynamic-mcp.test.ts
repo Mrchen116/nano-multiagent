@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import {
   CredentialProvider,
@@ -28,6 +28,7 @@ import {
   assertTargetBindingAndMountSpec,
 } from '../src/credentials/target-binding.js';
 import { runControlledCli } from '../src/credentials/cli-runner.js';
+import { dynamicMcpSchema, externalCredentialSchema } from '../src/credentials/tools.js';
 import { DynamicMcpService } from '../src/mcp/dynamic-mcp.js';
 
 class MemoryCredentialProvider extends CredentialProvider {
@@ -619,5 +620,71 @@ if (mode === 'env') {
     expect(isProtectedCredentialTarget(join(tempCredDir, 'credential'), root, opts)).toBeTruthy();
     expect(isProtectedCredentialTarget(join(root, 'README.md'), root, opts)).toBeUndefined();
     expect(statSync(root).isDirectory()).toBe(true);
+  });
+
+  it('rejects env trampolines, glued/preload interpreter flags, delivery_mode mismatches, and missing sandboxPolicy', async () => {
+    expect(() =>
+      assertSafeCliBinding({ kind: 'cli', command: 'env', args_prefix: ['sh'], delivery: 'env', env_names: ['K'] }),
+    ).toThrow(/prohibited trampoline/i);
+    expect(() =>
+      assertSafeCliBinding({ kind: 'cli', command: 'node', args_prefix: ['--eval=process.exit(0)', 'a.js'], delivery: 'env', env_names: ['K'] }),
+    ).toThrow(/inline-execution or preload flag/i);
+    expect(() =>
+      assertSafeCliBinding({ kind: 'cli', command: 'node', args_prefix: ['--no-warnings', 'a.js'], delivery: 'env', env_names: ['K'] }),
+    ).toThrow(/non-flag script path/i);
+    expect(() =>
+      assertSafeCliBinding({ kind: 'cli', command: 'node', args_prefix: ['a.js', '--import=./evil.mjs'], delivery: 'env', env_names: ['K'] }),
+    ).toThrow(/inline-execution or preload flag/i);
+    expect(() =>
+      assertSafeCliBinding({ kind: 'cli', command: 'python3', args_prefix: ['a.py', '-cimport os'], delivery: 'env', env_names: ['K'] }),
+    ).toThrow(/inline-execution or preload flag/i);
+    expect(() =>
+      assertTargetBindingAndMountSpec(
+        { kind: 'cli', command: 'node', args_prefix: ['a.mjs'], delivery: 'env', env_names: ['K'] },
+        undefined,
+        'mcp',
+      ),
+    ).toThrow(/does not match target_binding\.kind/i);
+
+    const ctxNoPolicy = new Context();
+    ctxNoPolicy.provide('subprocess', { spawn: vi.fn() } as never, true);
+    await expect(
+      runControlledCli(ctxNoPolicy, {
+        agentId: 'agent-a',
+        consumerId: 'cli.test',
+        slotId: 'api_key',
+        targetBinding: { kind: 'cli', command: 'node', args_prefix: ['/tmp/x.mjs'], delivery: 'env', env_names: ['K'] },
+        values: { api_key: 'sec' },
+        command: 'node',
+        args: ['/tmp/x.mjs'],
+        exec: { agent: undefined, signal: new AbortController().signal, callId: 'cli-no-policy' as never },
+        redaction: new SecretRedactionRegistry(),
+        activeTempDirs: new Set(),
+      }),
+    ).rejects.toThrow(/sandboxPolicy service is unavailable/i);
+  });
+
+  it('validates every JSON tool example in nano-pa-ecosystem references against live Zod schemas', () => {
+    const refsDir = resolve(import.meta.dirname, '../../personal-assistant/assets/personal-skills/nano-pa-ecosystem/references');
+    let validatedCount = 0;
+    for (const file of ['amap.md', 'didi.md', 'ctrip.md']) {
+      const md = readFileSync(join(refsDir, file), 'utf8');
+      for (const match of md.matchAll(/```json\s*\n([\s\S]*?)\n\s*```/g)) {
+        const sample = JSON.parse(match[1]!) as Record<string, unknown>;
+        if (sample.action === 'mount' || sample.action === 'list' || sample.action === 'unmount') {
+          expect(() => dynamicMcpSchema.parse(sample), `${file} dynamic_mcp example`).not.toThrow();
+        } else {
+          const parsed = externalCredentialSchema.parse(sample);
+          if (parsed.action === 'request') {
+            expect(
+              () => assertTargetBindingAndMountSpec(parsed.target_binding, parsed.mount_spec, parsed.delivery_mode),
+              `${file} target_binding/mount_spec`,
+            ).not.toThrow();
+          }
+        }
+        validatedCount += 1;
+      }
+    }
+    expect(validatedCount).toBeGreaterThanOrEqual(6);
   });
 });
