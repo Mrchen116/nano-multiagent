@@ -22,8 +22,8 @@ it('preserves default versus empty selections and ordered local/global Skill roo
     const ordinary=config.runtime({...agent,work_mode:'global'});
     const builtinRoot = config.builtinSkillsRoot();
     expect(personal.extensions).toEqual(ordinary.extensions);
-    expect(personal.skillRoots).toEqual([...ordinary.skillRoots!, {path:join(builtinRoot,'personal'),source:'builtin',audience:'shared'}]);
-    expect(config.runtime(agent).skillRoots).not.toContainEqual({path:join(builtinRoot,'personal'),source:'builtin',audience:'shared'});
+    expect(personal.skillRoots).toEqual([...ordinary.skillRoots!, {path:join(builtinRoot,'personal'),source:'builtin',audience:'root_only'}]);
+    expect(config.runtime(agent).skillRoots).not.toContainEqual({path:join(builtinRoot,'personal'),source:'builtin',audience:'root_only'});
     expect(personal.knowledge).toEqual(ordinary.knowledge);
     expect(personal.toolAllowlist).toEqual(ordinary.toolAllowlist);
     expect(config.runtime({ ...agent, tool_allowlist: [], skills: [], skills_selection_mode: 'explicit_denylist' })).toMatchObject({ toolAllowlist: [], skillSelection: { mode: 'explicit_denylist', names: [] } });

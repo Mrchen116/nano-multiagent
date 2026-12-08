@@ -6,8 +6,8 @@ Skill 是按需加载的专业知识或工作流，不会因为处于启用状�
 
 - 运行时在提示中提供可见 skill 的名称与描述；相关问题命中后，Agent 用 `skill` 工具读取 `SKILL.md`，再用 `read` 读取入口指定的 reference。
 - `skill` 是可选工具；关闭后 Agent 仍可能看到候选名称，但无法读取正文。
-- Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal,computer}/`（其中 `root/` 仅主 Agent 可见，`shared/` 与 PA 的 `personal/` 同时对所有 DSH / 外部 CLI Worker 可见，`computer/` 存放受 `computer_use` Feature 门控的 `nano-computer-use`，仅在开启该 Feature 时对主 Agent 与所有 Worker 可见）。
-- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nano-computer-use`、`nanoassistant-docs` 与 Lark bundle）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
+- Skill 发现源按两层纯净标准目录 + 节点托管内置目录分层：项目级 `<workspace>/.agents/skills/`（及只读兼容 `<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`）、用户全局 `~/.agents/skills/`（及只读兼容 `~/.claude/skills/`、`<workspace>` 外 `~/.codex/skills/`），以及节点统一托管的随包内置目录 `~/.nanoassistant/builtin-skills/{root,shared,personal,computer}/`（其中 `root/` 仅主 Agent 可见，`shared/` 同时对所有 DSH / 外部 CLI Worker 可见，PA 的 `personal/` 仅对 PA 根主 Agent 可见、`computer/` 存放受 `computer_use` Feature 门控的 `nano-computer-use`，仅在开启该 Feature 时对主 Agent 与所有 Worker 可见）。
+- 随 PA 包发布的内置 skills 是产品托管内容（如 `nano-memory`、`nano-role-agreement`、`nano-ongoing-work`、`nano-proactive-care`、`nano-agent-creation`、`nano-interactive-ui`、`nano-plugin-development`、`nano-computer-use`、`nano-pa-ecosystem`、`nanoassistant-docs` 与 Lark bundle）。其中 `nano-pa-ecosystem` 为 PA 根会话默认装配的轻量国内生活生态目录（零预装、按需分层披露、按官方原生 MCP/CLI 方式执行；既有可选 `nano-social-tools` 独立保留用于单条公开抖音链接读取与下载）。Gateway 启动时原子刷新 `~/.nanoassistant/builtin-skills/`，绝不混入用户的 `~/.agents/skills/` 或 `<workspace>/.agents/skills/`；需要定制内置 skill 时请复制为新名称放到标准用户目录。
 - `nano-proactive-care` 仅面向 `global` 模式 Agent（含 PA 与全局数字员工）展示并默认启用；`single_thread` 模式会自动隐藏该 skill。`nano-computer-use` 与「电脑操作」（`computer_use`）Feature 强绑定：普通 Global / SingleThread 助手默认关闭该 Feature 并自动隐藏此 skill；新建个人助手（PA）在节点支持时默认开启该 Feature 并自动装配此 skill。
 - Agent 的 Skill 选择采用禁用名单（黑名单）模式：新发现或随版本新增的可选 Skill 默认启用，用户明确禁用的 Skill 在升级与重启后继续保持禁用。当前产品手册名为 `nanoassistant-docs`，关闭后 Agent 不再调用本手册。
 
@@ -33,7 +33,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 
 每个 Agent 的实际可用工具由「模式固定工具面 + `tool_allowlist`（静态白名单）+ 已启用的 Agent 私有/节点共享插件工具」共同决定：
 
-- **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`delegate_worker`、`read_worker`、`send_message`（PA 另固定 `personal_sources`、`send_user_message`），不向任何 Worker（无论是 DSH 还是 Codex / Claude / Antigravity 外部 CLI）开放主 Agent 专属工具（IM 聊天与公开消息、正式记忆与角色、`agent_creation`、`events`、`propose_event_source`、`plugin_manager`、`workflow`、`task_graph`、`schedule_*` 等）；DSH Worker 与外部 CLI Worker 在工作区操作、标准与共享内置 Skills、已启用插件工具（经受控桥接与审批）及开启后由宿主自动授权并兜底安全与并发保护的 `computer_use` 上保持能力对等（`delegate_worker` 不保留能力开关参数）。默认无摘要换窗包 `dsh-agent-context` 启用时，会话内上下文工具（`notes`、`history`、`new_context`、`get_context_remaining`）在显式空业务白名单下仍保持可用。
+- **固定工具面**：`global` 根主 Agent 固定具备 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`delegate_worker`、`read_worker`、`send_message`、`external_credential`、`dynamic_mcp`（PA 另固定 `personal_sources`、`send_user_message`）；`single_thread` 根主 Agent 亦固定具备 `external_credential` 与 `dynamic_mcp`。宿主不向任何子 Agent 或 Worker（无论是 DSH 还是 Codex / Claude / Antigravity 外部 CLI）开放主 Agent 专属工具（IM 聊天与公开消息、正式记忆与角色、`agent_creation`、`events`、`propose_event_source`、`plugin_manager`、`workflow`、`task_graph`、`schedule_*`、`external_credential`、`dynamic_mcp` 及动态挂载的 `mcp__*` 工具）；DSH Worker 与外部 CLI Worker 在工作区操作、标准与共享内置 Skills、已启用插件工具（经受控桥接与审批）及开启后由宿主自动授权并兜底安全与并发保护的 `computer_use` 上保持能力对等（`delegate_worker` 不保留能力开关参数）。默认无摘要换窗包 `dsh-agent-context` 启用时，会话内上下文工具（`notes`、`history`、`new_context`、`get_context_remaining`）在显式空业务白名单下仍保持可用。
 - **可配置工具**：如 `read`、`write`、`edit`、`apply_patch`、`glob`、`grep`、`bash`、`skill`、`web_fetch`、`web_search`、`task_graph`、`memory_maintenance`、`schedule_*`、`plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、`workflow`、`computer_use`、`agent_creation`（主 PA）等，以目标节点当前 capabilities 和 Agent 保存的选择为准。旧版 `memory` 工具在默认文档记忆模式下已下线并从标准工具目录过滤。
 - **白名单与审批边界**：显式空业务白名单表示不提供额外业务工具，调用名单外工具会被执行层拒绝且无副作用。权限批准解决“这次允许不允许执行”，不能临时赋予未在白名单中的工具。
 
@@ -65,4 +65,4 @@ Agent 默认开启「插件开发与管理」（`plugin_management`）运行特�
 
 插件压缩引擎作用于当前 Agent，接管自动与人工压缩，关闭后恢复默认方式；无需停用宿主引擎。定时任务与消息交付仍使用已有 Nano 产品入口。
 
-这些插件是可信本地代码，Agent 私有 profile 不是操作系统沙箱。身份、权限、凭据、Inbox 路由、交付、节点生命周期和其他 Agent 由宿主管理。DSH Web UI 插件不会自动扩展 Web IM、Desktop、原生 iOS、飞书或微信界面；MCP 尚未纳入当前开发入口的支持承诺。
+这些插件是可信本地代码，Agent 私有 profile 不是操作系统沙箱。身份、权限、凭据、Inbox 路由、交付、节点生命周期和其他 Agent 由宿主管理。DSH Web UI 插件不会自动扩展 Web IM、Desktop、原生 iOS、飞书或微信界面。根主 Agent 可通过内置的 `external_credential`（端到端加密聊天内受保护凭据卡片与受控单次 CLI 交付）和 `dynamic_mcp`（按需动态挂载/卸载官方 Streamable HTTP 或 stdio MCP 并在重启后静默复用）安全接入外部服务，凭据明文不进入聊天记录或模型上下文，且全出口自动精确脱敏。

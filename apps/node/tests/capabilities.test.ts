@@ -5,7 +5,7 @@ it("exposes selectable effort and native Workflow commands without a duplicate s
   const catalog = {
     tools: [{ name: "workflow", description: "workflow" }, {name: "expense_summary", description: "Expenses", source_group: "workspace" as const, enabled: true}],
     skills: [
-      {name: 'tripai-skill', description: '携程问道', source: 'builtin'},
+      {name: 'nano-pa-ecosystem', description: 'PA 国内生活生态目录', source: 'builtin'},
       {name: 'other-skill', description: 'Optional', source: 'builtin'},
     ],
     workflows: [{ name: "saved", description: "Saved workflow" }],
@@ -29,10 +29,10 @@ it("exposes selectable effort and native Workflow commands without a duplicate s
     toolAllowlist: ["workflow"],
   };
   const capabilities = projectCapabilities(catalog, node, agent);
-  expect(capabilities.skills.find(skill => skill.name === 'tripai-skill')).toMatchObject({source_group: 'global', default_on: false});
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global'}).skills.find(skill => skill.name === 'tripai-skill')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node).skills.find(skill => skill.name === 'tripai-skill')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global', personal:{bindingId:'b',ownerId:'owner',conversationId:'dm',epoch:1}}).skills.find(skill => skill.name === 'tripai-skill')?.default_on).toBe(true);
+  expect(capabilities.skills.find(skill => skill.name === 'nano-pa-ecosystem')).toMatchObject({source_group: 'global', default_on: false});
+  expect(projectCapabilities(catalog, node, {...agent, mode:'global'}).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(false);
+  expect(projectCapabilities(catalog, node).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(false);
+  expect(projectCapabilities(catalog, node, {...agent, mode:'global', personal:{bindingId:'b',ownerId:'owner',conversationId:'dm',epoch:1}}).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(true);
   expect(capabilities.skills.find(skill => skill.name === 'other-skill')).toMatchObject({source_group: 'global', default_on: true});
   expect(capabilities.tools.find(tool => tool.name === "expense_summary")).toMatchObject({source_group: "workspace", enabled: true, default_on: false});
   expect(capabilities.features.find(feature => feature.key === "intelligent_ui")).toMatchObject({default_on: true, requires: {features: [], tools: ["send_message", "skill"], skills: ["nano-interactive-ui"]}, available: false});
