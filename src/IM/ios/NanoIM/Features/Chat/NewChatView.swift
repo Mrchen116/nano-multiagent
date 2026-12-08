@@ -59,21 +59,25 @@ struct NewChatView: View {
                         .listRowSeparator(.hidden)
                 }
 
-                if let error { ErrorNotice(message: error) }
+                if let error { ErrorNotice(message: error).listRowSeparator(.hidden) }
                 if let failure = directory.error {
-                    ErrorNotice(message: failure)
+                    ErrorNotice(message: failure).listRowSeparator(.hidden)
                     Button(L("重试", "Retry")) { Task { await directory.reload(client, kind: nil, search: search) } }
+                        .buttonStyle(.crewdenSecondary)
+                        .listRowSeparator(.hidden)
                 }
-                if directory.loading && directory.items.isEmpty { ProgressView(L("正在加载联系人…", "Loading contacts…")) }
+                if directory.loading && directory.items.isEmpty { ProgressView(L("正在加载联系人…", "Loading contacts…")).listRowSeparator(.hidden) }
                 if !directory.loading && filtered.isEmpty && directory.error == nil && directory.nextCursor == nil {
-                    Text(search.isEmpty ? L("暂无联系人", "No contacts") : L("没有匹配的联系人", "No matching contacts")).foregroundStyle(.secondary)
+                    Text(search.isEmpty ? L("暂无联系人", "No contacts") : L("没有匹配的联系人", "No matching contacts")).foregroundStyle(.secondary).listRowSeparator(.hidden)
                 }
                 let visible = filtered
                 contactSection(visible.filter { $0.kind != "agent" }, title: L("同事", "People"))
                 contactSection(visible.filter { $0.kind == "agent" }, title: L("助手", "Assistants"))
                 if directory.nextCursor != nil {
                     Button(L("更多联系人", "More contacts")) { Task { await directory.more(client, kind: nil) } }
+                        .buttonStyle(.crewdenSecondary)
                         .disabled(directory.loading)
+                        .listRowSeparator(.hidden)
                 }
             }
             .contactDirectory(directory, client: client, search: search)
@@ -83,7 +87,7 @@ struct NewChatView: View {
             .navigationTitle(L("新建聊天", "New conversation")).navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: L("搜索联系人", "Search contacts"))
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if search.isEmpty && !group {
+                if search.isEmpty {
                     NavigationLink { PublicGroupsView(client: client, completed: completed) } label: {
                         Label(L("发现公开群", "Discover public groups"), systemImage: "person.2.badge.plus")
                             .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 46)
@@ -128,7 +132,8 @@ struct NewChatView: View {
     private func create(with selected: [Contact], confirmProjectContextShare: Bool = false) async {
         guard !busy, !selected.isEmpty else { return }
         busy = true; error = nil; defer { busy = false }
-        let groupTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? selected.map(\.display_name).joined(separator: "、") : title
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let groupTitle = trimmedTitle.isEmpty ? selected.map(\.display_name).joined(separator: L("、", ", ")) : trimmedTitle
         let effectiveVisibility = lockPrivate ? "private" : visibility
         do { let chat = try await client.createConversation(title: group ? groupTitle : selected.first?.display_name ?? "", type: group ? "group" : "direct", participants: selected.map(\.actor), userID: userID, visibility: effectiveVisibility, confirmProjectContextShare: confirmProjectContextShare); completed(chat) }
         catch {

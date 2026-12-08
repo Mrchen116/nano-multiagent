@@ -63,4 +63,22 @@ final class ChatTextTests: XCTestCase {
         let onlyTruncatedMention = #"<mention type="user" target_id="u_two"#
         XCTAssertEqual(ChatText.plainPreview(onlyTruncatedMention, participants: members), "")
     }
+
+    func testMentionWiringHandlesPunctuationAndCJKPrefixWithoutBreakingEmails() {
+        let people = members + [ActorRef(type: "user", id: "u_person", display_name: "小陈", user_id: nil)]
+        XCTAssertEqual(
+            ChatText.wire("@小陈，帮我看看", participants: people),
+            #"<mention type="user" target_id="u_person"/>，帮我看看"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("@Plan Two, please check!", participants: people),
+            #"<mention type="user" target_id="u_two"/>, please check!"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("请@小陈：确认一下", participants: people),
+            #"请<mention type="user" target_id="u_person"/>：确认一下"#
+        )
+        // Emails and ASCII prefix collisions must remain untouched.
+        XCTAssertEqual(ChatText.wire("mail a@Plan and @PlanTwo", participants: people), "mail a@Plan and @PlanTwo")
+    }
 }

@@ -54,7 +54,8 @@ struct AgentChannelsView: View {
                 AgentChannelAddPicker(
                     client: client,
                     agentID: agentID,
-                    existingProviders: Set(channels.map(\.provider))
+                    existingProviders: Set(channels.map(\.provider)),
+                    onCloseSheet: { adding = false }
                 )
             }
         }
@@ -231,6 +232,7 @@ private struct AgentChannelAddPicker: View {
     let client: IMClient
     let agentID: String
     let existingProviders: Set<String>
+    var onCloseSheet: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -242,7 +244,7 @@ private struct AgentChannelAddPicker: View {
                     }
                 } else {
                     NavigationLink {
-                        AgentChannelEditor(client: client, agentID: agentID)
+                        AgentChannelEditor(client: client, agentID: agentID, onCloseSheet: onCloseSheet)
                     } label: {
                         CrewdenNavRow(
                             title: L("飞书", "Feishu"),
@@ -262,7 +264,7 @@ private struct AgentChannelAddPicker: View {
                     }
                 } else {
                     NavigationLink {
-                        WeChatWebSetupGuideView()
+                        WeChatWebSetupGuideView(onCloseSheet: onCloseSheet)
                     } label: {
                         CrewdenNavRow(
                             title: L("微信", "WeChat"),
@@ -279,13 +281,14 @@ private struct AgentChannelAddPicker: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(L("取消", "Cancel")) { dismiss() }
+                Button(L("取消", "Cancel")) { (onCloseSheet ?? { dismiss() })() }
             }
         }
     }
 }
 
 private struct WeChatWebSetupGuideView: View {
+    var onCloseSheet: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -306,7 +309,7 @@ private struct WeChatWebSetupGuideView: View {
                     .foregroundStyle(NanoTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(L("知道了", "Got it")) { dismiss() }
+            Button(L("知道了", "Got it")) { (onCloseSheet ?? { dismiss() })() }
                 .buttonStyle(.crewdenPrimaryFull)
         }
         .navigationTitle(L("绑定微信", "Bind WeChat"))
@@ -316,6 +319,7 @@ private struct WeChatWebSetupGuideView: View {
 
 struct AgentChannelEditor: View {
     let client: IMClient; let agentID: String; var existing: AgentChannel? = nil
+    var onCloseSheet: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var appID = ""
@@ -324,6 +328,7 @@ struct AgentChannelEditor: View {
     @State private var replace = false
     @State private var busy = false
     @State private var error: String?
+    @State private var reloadNotice: String?
     @State private var conflict = false
     @State private var latest: AgentChannel?
     @State private var saved = false
@@ -331,6 +336,11 @@ struct AgentChannelEditor: View {
     private var baseline: AgentChannel? { latest ?? existing }
     private var dirty: Bool { !saved && (appID != (existing?.config?["app_id"] ?? "") || enabled != (existing?.enabled ?? true) || !secret.isEmpty || (existing != nil && replace)) }
     private var needsSecret: Bool { existing == nil || replace || appID != baseline?.config?["app_id"] }
+    private var canSubmit: Bool {
+        !busy
+            && !appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (!needsSecret || !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
     var body: some View {
         CrewdenFormPage {
             CrewdenSection(
@@ -379,43 +389,45 @@ struct AgentChannelEditor: View {
 
             CrewdenFeedbackBanner(
                 error: error,
-                notice: saved ? L("期望配置已保存。请返回查看实际连接与诊断。", "Desired configuration saved. Return to check the actual connection and diagnostics.") : nil
+                notice: saved
+                    ? L("期望配置已保存。请返回查看实际连接与诊断。", "Desired configuration saved. Return to check the actual connection and diagnostics.")
+                    : reloadNotice
             )
 
             if conflict {
                 Button(L("重读通道版本，保留表单", "Reload channel version and keep form")) { Task { await reload() } }
                     .buttonStyle(.crewdenSecondaryFull)
             } else if saved {
-                Button(L("完成", "Done")) { dismiss() }
+                Button(L("完成", "Done")) { (onCloseSheet ?? { dismiss() })() }
                     .buttonStyle(.crewdenPrimaryFull)
             } else {
                 Button {
                     Task { await save() }
                 } label: {
                     HStack(spacing: 6) {
-                        if busy { ProgressView().controlSize(.mini).tint(NanoTheme.surface) }
+                        if busy { ProgressView().controlSize(.mini).tint(NanoTheme.accentForeground) }
                         Text(busy ? L("保存中…", "Saving…") : L("保存", "Save"))
                     }
                 }
                 .buttonStyle(.crewdenPrimaryFull)
-                .disabled(busy || appID.trimmingCharacters(in: .whitespaces).isEmpty || (needsSecret && secret.isEmpty))
+                .disabled(!canSubmit)
             }
         }
         .navigationTitle(existing == nil ? L("添加通道", "Add channel") : L("编辑通道", "Edit channel"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { if dirty { confirmCancel = true } else { secret = ""; dismiss() } } }
-            ToolbarItem(placement: .confirmationAction) { if !saved && !conflict { Button(L("保存", "Save")) { Task { await save() } }.disabled(busy || appID.trimmingCharacters(in: .whitespaces).isEmpty || (needsSecret && secret.isEmpty)) } }
+            ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { if dirty { confirmCancel = true } else { secret = ""; (onCloseSheet ?? { dismiss() })() } } }
+            ToolbarItem(placement: .confirmationAction) { if !saved && !conflict { Button(L("保存", "Save")) { Task { await save() } }.disabled(!canSubmit) } }
         }
         .interactiveDismissDisabled(dirty || busy)
-        .confirmationDialog(L("放弃未保存的通道配置？", "Discard unsaved channel settings?"), isPresented: $confirmCancel, titleVisibility: .visible) { Button(L("放弃", "Discard"), role: .destructive) { secret = ""; dismiss() } }
+        .confirmationDialog(L("放弃未保存的通道配置？", "Discard unsaved channel settings?"), isPresented: $confirmCancel, titleVisibility: .visible) { Button(L("放弃", "Discard"), role: .destructive) { secret = ""; (onCloseSheet ?? { dismiss() })() } }
         .onAppear { appID = existing?.config?["app_id"] ?? ""; enabled = existing?.enabled ?? true; replace = existing == nil }
         .onDisappear { secret = "" }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { secret = "" } }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { secret = "" } }
         .onChange(of: appID) { _, value in if value != baseline?.config?["app_id"] { replace = true } }
     }
     private func save() async {
-        busy = true; error = nil; defer { busy = false; secret = "" }
+        busy = true; error = nil; reloadNotice = nil; defer { busy = false; secret = "" }
         var credentials: [String: JSONValue] = ["mode": .string(needsSecret ? "replace" : "keep")]
         if needsSecret { credentials["app_secret"] = .string(secret.trimmingCharacters(in: .whitespacesAndNewlines)) }
         var body: [String: JSONValue] = ["enabled": .bool(enabled), "config": .object(["app_id": .string(appID.trimmingCharacters(in: .whitespacesAndNewlines))]), "credentials": .object(credentials)]
@@ -430,8 +442,8 @@ struct AgentChannelEditor: View {
         do {
             let channels: [AgentChannel] = try await client.get(agentPath(agentID) + "/channels")
             guard let current = channels.first(where: { $0.id == existing?.id }), !current.isRemoval else { error = L("通道已移除或正在删除，请返回列表。", "Channel removed or being deleted. Return to the list."); return }
-            latest = current; conflict = false
-            error = L("已重读版本。请核对 App ID、开关及凭据后再保存。", "Version reloaded. Review App ID, enabled state, and credentials before saving.")
+            latest = current; conflict = false; error = nil
+            reloadNotice = L("已重读版本。请核对 App ID、开关及凭据后再保存。", "Version reloaded. Review App ID, enabled state, and credentials before saving.")
         } catch { self.error = agentError(error) }
     }
 }

@@ -12,6 +12,7 @@ struct AccountSecuritySection: View {
     @State private var success: String?
     @State private var showPasswordSheet = false
     @State private var showEmailSheet = false
+    @State private var confirmUnlinkProvider: String?
 
     private var allProviders: [String] {
         guard let security else { return [] }
@@ -85,7 +86,7 @@ struct AccountSecuritySection: View {
                     ) {
                         if linked != nil {
                             Button(busyProvider == provider ? L("处理中…", "Working…") : L("解绑", "Unlink"), role: .destructive) {
-                                Task { await unlink(provider: provider) }
+                                confirmUnlinkProvider = provider
                             }
                             .buttonStyle(.crewdenChipDestructive)
                             .disabled(busyProvider != nil || isLastMethod)
@@ -128,6 +129,20 @@ struct AccountSecuritySection: View {
                     }
                 }
             )
+        }
+        .confirmationDialog(
+            L("解绑第三方登录方式？", "Unlink third-party sign-in?"),
+            isPresented: Binding(get: { confirmUnlinkProvider != nil }, set: { if !$0 { confirmUnlinkProvider = nil } }),
+            titleVisibility: .visible,
+            presenting: confirmUnlinkProvider
+        ) { provider in
+            Button(L("确认解绑", "Confirm unlink"), role: .destructive) {
+                confirmUnlinkProvider = nil
+                Task { await unlink(provider: provider) }
+            }
+        } message: { provider in
+            let label = provider == "google" ? "Google" : (provider == "github" ? "GitHub" : provider)
+            Text(L("解绑后将无法再使用 \(label) 登录该账号。", "You will no longer be able to sign in to this account with \(label)."))
         }
         .sheet(isPresented: $showEmailSheet) {
             BindEmailSheet(
@@ -248,7 +263,8 @@ private struct ChangePasswordSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(busy)
+        .presentationDetents([.large])
     }
 
     @MainActor private func submit() async {
@@ -344,7 +360,8 @@ private struct BindEmailSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(busy)
+        .presentationDetents([.large])
     }
 
     @MainActor private func sendCode() async {
@@ -352,7 +369,8 @@ private struct BindEmailSheet: View {
         defer { busy = false }
         do {
             let receipt = try await client.sendBindEmailCode(email: email, locale: locale)
-            cooldownUntil = Date().addingTimeInterval(TimeInterval(receipt.cooldown_seconds))
+            now = Date()
+            cooldownUntil = now.addingTimeInterval(TimeInterval(receipt.cooldown_seconds))
             codeSent = true
         } catch {
             self.error = settingsError(error)

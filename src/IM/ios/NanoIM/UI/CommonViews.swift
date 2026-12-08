@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 func L(_ zh: String, _ en: String) -> String {
     (UserDefaults.standard.string(forKey: "nano.locale") ?? "zh").hasPrefix("zh") ? zh : en
@@ -42,6 +43,47 @@ enum NanoTheme {
     static let canvas = Color("Canvas")
     static let surface = Color("Surface")
     static let softAccent = Color("SoftAccent")
+    /// Accessible text/icon foreground on `NanoTheme.accent` in both Light (white) and Dark (deep charcoal) mode.
+    static let accentForeground = Color("Surface")
+
+    static func adaptive(light: UIColor, dark: UIColor) -> Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+
+    static let warmText = adaptive(
+        light: UIColor(red: 0.50, green: 0.30, blue: 0.02, alpha: 1),
+        dark: UIColor(red: 1.00, green: 0.78, blue: 0.36, alpha: 1)
+    )
+    static let warmBackground = adaptive(
+        light: UIColor(red: 1.00, green: 0.94, blue: 0.76, alpha: 1),
+        dark: UIColor(red: 0.30, green: 0.23, blue: 0.10, alpha: 1)
+    )
+    static let successText = adaptive(
+        light: UIColor(red: 0.07, green: 0.42, blue: 0.22, alpha: 1),
+        dark: UIColor(red: 0.44, green: 0.90, blue: 0.62, alpha: 1)
+    )
+    static let successBackground = adaptive(
+        light: UIColor(red: 0.87, green: 0.97, blue: 0.90, alpha: 1),
+        dark: UIColor(red: 0.11, green: 0.25, blue: 0.18, alpha: 1)
+    )
+    static let dangerText = adaptive(
+        light: UIColor(red: 0.72, green: 0.11, blue: 0.11, alpha: 1),
+        dark: UIColor(red: 1.00, green: 0.52, blue: 0.50, alpha: 1)
+    )
+    static let dangerBackground = adaptive(
+        light: UIColor(red: 0.99, green: 0.90, blue: 0.90, alpha: 1),
+        dark: UIColor(red: 0.32, green: 0.13, blue: 0.15, alpha: 1)
+    )
+    static let infoText = adaptive(
+        light: UIColor(red: 0.08, green: 0.34, blue: 0.62, alpha: 1),
+        dark: UIColor(red: 0.53, green: 0.79, blue: 1.00, alpha: 1)
+    )
+    static let infoBackground = adaptive(
+        light: UIColor(red: 0.89, green: 0.94, blue: 1.00, alpha: 1),
+        dark: UIColor(red: 0.12, green: 0.22, blue: 0.34, alpha: 1)
+    )
 }
 
 struct NanoSearchField: View {
@@ -53,10 +95,15 @@ struct NanoSearchField: View {
             TextField(prompt, text: $text).font(.subheadline).submitLabel(.search)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(NanoTheme.muted) }
-                    .buttonStyle(.plain).accessibilityLabel(L("清除搜索", "Clear search"))
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(NanoTheme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(L("清除搜索", "Clear search"))
             }
-        }.padding(.horizontal, 12).padding(.vertical, 11)
+        }.padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
             .background(NanoTheme.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).stroke(NanoTheme.border, lineWidth: 1) }
     }
@@ -85,9 +132,21 @@ private struct NanoUnsavedChanges: ViewModifier {
     @State private var confirmLeave = false
     func body(content: Content) -> some View {
         content.navigationBarBackButtonHidden(dirty)
-            .toolbar { if dirty { ToolbarItem(placement: .navigation) { Button(L("返回", "Back")) { confirmLeave = true } } } }
+            .toolbar {
+                if dirty {
+                    ToolbarItem(placement: .navigation) {
+                        Button { confirmLeave = true } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                                Text(L("返回", "Back"))
+                            }
+                        }
+                    }
+                }
+            }
             .confirmationDialog(L("放弃未保存的修改？", "Discard unsaved changes?"), isPresented: $confirmLeave, titleVisibility: .visible) {
                 Button(L("放弃并返回", "Discard and go back"), role: .destructive) { dismiss() }
+                Button(L("继续编辑", "Keep editing"), role: .cancel) {}
             }
     }
 }
@@ -107,9 +166,19 @@ struct NanoDateParser {
     }
 }
 
+private enum CachedNanoDateParser {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var parser = NanoDateParser()
+
+    static func parse(_ value: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return parser.date(from: value)
+    }
+}
+
 func nanoDate(_ value: String) -> Date? {
-    var parser = NanoDateParser()
-    return parser.date(from: value)
+    CachedNanoDateParser.parse(value)
 }
 
 struct NanoTimestamp: View {

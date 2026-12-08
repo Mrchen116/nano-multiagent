@@ -1,5 +1,25 @@
 import SwiftUI
 
+/// Pure presentation helpers for Agent Work views so status wording can be verified directly in unit tests.
+enum AgentWorkPresentation {
+    /// Produce a header status that reflects active background work when `main_execution` is `"idle"`.
+    static func headerStatus(root: AgentWorkPage, online: Bool) -> String {
+        guard online else { return L("离线", "Offline") }
+        let main = root.main_execution ?? "unknown"
+        if main == "idle" {
+            let otherStatuses = (root.other_executions ?? []).compactMap(\.status)
+            let activeTurnStatuses = root.turns.map(\.status)
+            if otherStatuses.contains("waiting_permission") || activeTurnStatuses.contains("waiting_permission") {
+                return L("协作待授权", "Delegation awaiting permission")
+            }
+            if otherStatuses.contains("running") || activeTurnStatuses.contains("running") {
+                return L("后台进行中", "Running in background")
+            }
+        }
+        return agentWorkStatus(main)
+    }
+}
+
 /// Refresh visible Work only; original chat navigation still requires server authorization.
 struct AgentWorkView: View {
     let client: IMClient; let agentID: String; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
@@ -44,7 +64,7 @@ struct AgentWorkView: View {
                     workTab(L("派工关系", "Delegation"), showDelegation: true)
                     Spacer(minLength: 0)
                     if let root {
-                        Text(online ? agentWorkStatus(root.main_execution ?? "unknown") : L("离线", "Offline"))
+                        Text(AgentWorkPresentation.headerStatus(root: root, online: online))
                             .font(.caption).foregroundStyle(NanoTheme.muted)
                     }
                 }
@@ -74,8 +94,15 @@ struct AgentWorkView: View {
             if let root, !delegation {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
-                        List { workDetails(root) }
-                            .navigationTitle(L("更多工作信息", "Work details")).navigationBarTitleDisplayMode(.inline)
+                        CrewdenFormPage {
+                            CrewdenSection {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    workDetails(root)
+                                }
+                                .padding(14)
+                            }
+                        }
+                        .navigationTitle(L("更多工作信息", "Work details")).navigationBarTitleDisplayMode(.inline)
                     } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel(L("更多工作信息", "More work details"))
                 }
@@ -106,7 +133,11 @@ struct AgentWorkView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if executionDeleted { Text(L("执行记录已删除", "Execution record deleted")).foregroundStyle(.secondary) }
-                else if let error { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await refresh() } } }
+                else if let error {
+                    ErrorNotice(message: error)
+                    Button(L("重试", "Retry")) { Task { await refresh() } }
+                        .buttonStyle(.crewdenSecondary)
+                }
                 if !loaded { ProgressView() }
                 let displayed = visibleTurns
                 ForEach(Array(displayed.enumerated()), id: \.element.id) { index, turn in
@@ -182,14 +213,16 @@ struct AgentWorkView: View {
         }
     }
     private func earlierPage(_ turn: AgentWorkTurn) -> some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 8) {
             if loadingEarlier.contains(turn.id) {
                 ProgressView()
             } else if let error = earlierErrors[turn.id] {
                 ErrorNotice(message: error)
                 Button(L("重试", "Retry")) { Task { await loadMore(turn) } }
+                    .buttonStyle(.crewdenSecondary)
             } else {
-                Color.clear.frame(height: 1).accessibilityHidden(true)
+                Button(L("加载更早记录", "Load earlier records")) { Task { await loadMore(turn) } }
+                    .buttonStyle(.crewdenChip)
             }
         }
         .id("earlier:" + turn.id)
@@ -392,15 +425,23 @@ struct AgentWorkTurnView: View {
                         store([current], linksReadAt: linkRevision)
                     }
             }
-            if (didLoad ? extraCursor : turn.next_items_cursor) != nil { Button(L("加载更多过程", "Load more process")) { Task { await loadMore() } }.disabled(busy) }
+            if (didLoad ? extraCursor : turn.next_items_cursor) != nil {
+                Button(L("加载更多过程", "Load more process")) { Task { await loadMore() } }
+                    .buttonStyle(.crewdenChip)
+                    .disabled(busy)
+            }
             if busy && separate && !didLoad { ProgressView() }
             if let error {
                 ErrorNotice(message: error)
-                Button(L("重试", "Retry")) { Task { await loadMore() } }.disabled(busy)
+                Button(L("重试", "Retry")) { Task { await loadMore() } }
+                    .buttonStyle(.crewdenSecondary)
+                    .disabled(busy)
             }
             if let changesError { ErrorNotice(message: changesError) }
             if moreChanges || changesError != nil {
-                Button(changesError == nil ? L("加载更多更新", "Load more updates") : L("重试", "Retry")) { Task { await refreshItems() } }.disabled(busy)
+                Button(changesError == nil ? L("加载更多更新", "Load more updates") : L("重试", "Retry")) { Task { await refreshItems() } }
+                    .buttonStyle(.crewdenChip)
+                    .disabled(busy)
             }
             let elapsed = turn.elapsed_ms.map { ms in
                 let units: Set<Duration.UnitsFormatStyle.Unit> = ms < 1000 ? [.milliseconds] : [.minutes, .seconds]
@@ -467,8 +508,15 @@ private struct WorkInlineDisclosure: DisclosureGroupStyle {
             Button {
                 configuration.isExpanded.toggle()
             } label: {
-                configuration.label.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(alignment: .center, spacing: 8) {
+                    configuration.label
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(NanoTheme.muted)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(configuration.isExpanded ? L("已展开", "Expanded") : L("已收起", "Collapsed"))
@@ -719,9 +767,13 @@ private struct WorkSourceLink: View {
     let onOpenChat: @MainActor (String) -> Void
     @Environment(\.openURL) private var openURL
     @State private var error: String?
+    @State private var busy = false
     var body: some View {
         Button(message?.isEmpty == false ? L("查看原消息", "View original message") : L("打开来源聊天", "Open source chat")) {
+            guard !busy else { return }
+            busy = true
             Task {
+                defer { busy = false }
                 do {
                     let _: AgentChatCreated = try await client.get("/im/v1/conversations/" + agentSegment(conversation))
                     // The presenting Activity sheet may need to close before the root resolves an exact message.
@@ -735,6 +787,8 @@ private struct WorkSourceLink: View {
                 } catch { self.error = agentError(error) }
             }
         }
+        .buttonStyle(.crewdenChipAccent)
+        .disabled(busy)
         if let error { ErrorNotice(message: error) }
     }
 }

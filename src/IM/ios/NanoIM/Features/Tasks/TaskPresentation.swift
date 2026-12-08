@@ -21,15 +21,16 @@ struct TaskProposalButtons: View {
         Button(action: approve) {
             Text(Self.approveTitle(blocked: prereqBlocked))
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(NanoTheme.accentForeground)
                 .padding(.horizontal, placement == .chat ? 11 : 12)
                 .padding(.vertical, verticalInset)
                 .background(NanoTheme.accent, in: Capsule())
+                .opacity(busy ? 0.45 : 1)
         }
         .buttonStyle(.plain)
         .disabled(busy)
 
-        Button(action: stash) { stashLabel }
+        Button(action: stash) { stashLabel.opacity(busy ? 0.45 : 1) }
             .buttonStyle(.plain)
             .disabled(busy)
 
@@ -39,6 +40,9 @@ struct TaskProposalButtons: View {
                 .foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, placement == .desk ? 10 : 8)
                 .padding(.vertical, verticalInset)
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
+                .opacity(busy ? 0.45 : 1)
         }
         .buttonStyle(.plain)
         .disabled(busy)
@@ -59,10 +63,10 @@ struct TaskProposalButtons: View {
                 .padding(.vertical, 6)
                 .background(NanoTheme.canvas, in: Capsule())
         case .desk:
-            title.foregroundStyle(Color(red: 0.36, green: 0.32, blue: 0.21))
+            title.foregroundStyle(NanoTheme.warmText)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color("Butter").opacity(0.55), in: Capsule())
+                .background(NanoTheme.warmBackground, in: Capsule())
         }
     }
 }
@@ -106,7 +110,7 @@ struct TaskWaitView: View {
             if !condition.isEmpty {
                 Text((compact ? L("触发条件：", "Condition: ") : L("触发/解除条件：", "Condition: ")) + condition)
                     .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
-                    .foregroundStyle(Color(red: 0.60, green: 0.38, blue: 0.09))
+                    .foregroundStyle(NanoTheme.warmText)
                     .lineLimit(compact ? 2 : nil)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -222,31 +226,86 @@ struct TaskStatusPalette {
     let background: Color
     let foreground: Color
     let border: Color
+    let dot: Color
     let dashed: Bool
 
     static func forStatus(_ status: String) -> TaskStatusPalette {
         guard let known = TaskStatusContract(rawValue: status) else {
-            return .init(background: NanoTheme.canvas, foreground: NanoTheme.muted, border: NanoTheme.muted.opacity(0.4), dashed: true)
+            return .init(background: NanoTheme.canvas, foreground: NanoTheme.muted, border: NanoTheme.muted.opacity(0.4), dot: NanoTheme.muted, dashed: true)
         }
         switch known {
         case .proposed:
-            return .init(background: Color("Butter"), foreground: Color(red: 0.37, green: 0.28, blue: 0.06), border: Color(red: 0.92, green: 0.83, blue: 0.47), dashed: false)
+            return .init(
+                background: NanoTheme.warmBackground,
+                foreground: NanoTheme.warmText,
+                border: NanoTheme.warmText.opacity(0.32),
+                dot: NanoTheme.warmText,
+                dashed: false
+            )
         case .todo:
-            return .init(background: NanoTheme.softAccent, foreground: NanoTheme.accent, border: NanoTheme.accent.opacity(0.28), dashed: false)
+            return .init(
+                background: NanoTheme.softAccent,
+                foreground: NanoTheme.accent,
+                border: NanoTheme.accent.opacity(0.28),
+                dot: NanoTheme.accent,
+                dashed: false
+            )
         case .doing:
-            return .init(background: Color.green.opacity(0.13), foreground: Color(red: 0.14, green: 0.42, blue: 0.27), border: Color.green.opacity(0.30), dashed: false)
+            return .init(
+                background: NanoTheme.successBackground,
+                foreground: NanoTheme.successText,
+                border: NanoTheme.successText.opacity(0.30),
+                dot: NanoTheme.successText,
+                dashed: false
+            )
         case .waiting:
-            return .init(background: Color.orange.opacity(0.14), foreground: Color(red: 0.60, green: 0.38, blue: 0.09), border: Color.orange.opacity(0.32), dashed: false)
+            return .init(
+                background: NanoTheme.warmBackground,
+                foreground: NanoTheme.warmText,
+                border: NanoTheme.warmText.opacity(0.32),
+                dot: NanoTheme.warmText,
+                dashed: false
+            )
         case .inReview:
-            return .init(background: Color.blue.opacity(0.12), foreground: Color(red: 0.11, green: 0.36, blue: 0.55), border: Color.blue.opacity(0.28), dashed: false)
+            return .init(
+                background: NanoTheme.infoBackground,
+                foreground: NanoTheme.infoText,
+                border: NanoTheme.infoText.opacity(0.30),
+                dot: NanoTheme.infoText,
+                dashed: false
+            )
         case .backlog:
-            return .init(background: NanoTheme.canvas, foreground: Color(red: 0.36, green: 0.33, blue: 0.27), border: NanoTheme.muted.opacity(0.45), dashed: true)
+            return .init(
+                background: NanoTheme.canvas,
+                foreground: NanoTheme.ink,
+                border: NanoTheme.muted.opacity(0.45),
+                dot: NanoTheme.muted,
+                dashed: true
+            )
         case .paused:
-            return .init(background: Color.secondary.opacity(0.12), foreground: Color.secondary, border: Color.secondary.opacity(0.25), dashed: false)
+            return .init(
+                background: NanoTheme.canvas,
+                foreground: NanoTheme.muted,
+                border: NanoTheme.muted.opacity(0.35),
+                dot: NanoTheme.muted,
+                dashed: false
+            )
         case .done:
-            return .init(background: Color.green.opacity(0.08), foreground: Color(red: 0.24, green: 0.39, blue: 0.29), border: Color.green.opacity(0.22), dashed: false)
+            return .init(
+                background: NanoTheme.successBackground,
+                foreground: NanoTheme.successText,
+                border: NanoTheme.successText.opacity(0.26),
+                dot: NanoTheme.successText,
+                dashed: false
+            )
         case .closed:
-            return .init(background: NanoTheme.canvas, foreground: NanoTheme.muted, border: NanoTheme.border, dashed: false)
+            return .init(
+                background: NanoTheme.canvas,
+                foreground: NanoTheme.muted,
+                border: NanoTheme.border,
+                dot: NanoTheme.muted,
+                dashed: false
+            )
         }
     }
 }

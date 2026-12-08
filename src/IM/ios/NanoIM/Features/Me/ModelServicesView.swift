@@ -473,7 +473,16 @@ private struct ModelServiceEditorFields: View {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(L("上下文窗口", "Context window")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(L("留空使用默认值", "Blank for default"), value: $model.context_window, format: .number)
+                            TextField(
+                                L("留空使用默认值", "Blank for default"),
+                                text: Binding(
+                                    get: { model.context_window.map(String.init) ?? "" },
+                                    set: { next in
+                                        let digits = next.filter(\.isNumber)
+                                        model.context_window = digits.isEmpty ? nil : Int(digits)
+                                    }
+                                )
+                            )
                                 .keyboardType(.numberPad)
                                 .font(.subheadline)
                                 .padding(.horizontal, 11).padding(.vertical, 8)
@@ -482,7 +491,16 @@ private struct ModelServiceEditorFields: View {
                         }
                         VStack(alignment: .leading, spacing: 5) {
                             Text(L("最大输出 token", "Maximum output tokens")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-                            TextField(L("留空使用默认值", "Blank for default"), value: $model.max_tokens, format: .number)
+                            TextField(
+                                L("留空使用默认值", "Blank for default"),
+                                text: Binding(
+                                    get: { model.max_tokens.map(String.init) ?? "" },
+                                    set: { next in
+                                        let digits = next.filter(\.isNumber)
+                                        model.max_tokens = digits.isEmpty ? nil : Int(digits)
+                                    }
+                                )
+                            )
                                 .keyboardType(.numberPad)
                                 .font(.subheadline)
                                 .padding(.horizontal, 11).padding(.vertical, 8)

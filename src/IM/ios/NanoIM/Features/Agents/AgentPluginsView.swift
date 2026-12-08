@@ -21,13 +21,16 @@ struct AgentPluginsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var read: PluginRead?
     @State private var error: String?
+    @State private var actionError: String?
     @State private var removing: PluginCatalog.Entry?
-    @State private var busy = false
+    @State private var refreshing = false
+    @State private var mutating = false
     @State private var hadPending = false
-    private var writable: Bool { !busy && error == nil && read?.source == "current" && read?.data?.pending == nil }
+    private var writable: Bool { !mutating && error == nil && read?.source == "current" && read?.data?.pending == nil }
     var body: some View {
         CrewdenFormPage {
-            CrewdenFeedbackBanner(error: error, retryTitle: L("重新读取", "Refresh")) {
+            CrewdenFeedbackBanner(error: actionError ?? error, retryTitle: L("重新读取", "Refresh")) {
+                actionError = nil
                 Task { await refresh() }
             }
             if read == nil && error == nil {
@@ -133,8 +136,8 @@ struct AgentPluginsView: View {
         return values[L("zh", "en")]?.stringValue ?? values[L("zh-CN", "en-US")]?.stringValue ?? values["en"]?.stringValue ?? values.sorted { $0.key < $1.key }.first?.value.stringValue ?? ""
     }
     private func refresh() async {
-        guard !busy else { return }
-        busy = true; defer { busy = false }
+        guard !refreshing, !mutating else { return }
+        refreshing = true; defer { refreshing = false }
         do {
             let result: PluginRead = try await client.get(agentPath(agentID) + "/settings/sections/plugins")
             try Task.checkCancellation()
@@ -153,7 +156,7 @@ struct AgentPluginsView: View {
     }
     private func manage(_ plugin: PluginCatalog.Entry, enabled: Bool?) async {
         guard writable else { return }
-        busy = true
+        mutating = true; actionError = nil
         var body: [String: JSONValue] = ["action": .string(enabled == nil ? "remove_bundle" : "set_bundle"), "target": .string(plugin.name)]
         if let enabled { body["enabled"] = .bool(enabled) }
         var failure: String?
@@ -163,8 +166,8 @@ struct AgentPluginsView: View {
             if result.pending != nil { hadPending = true } else { appliedImmediately = true }
         }
         catch { failure = agentError(error) }
-        busy = false; await refresh()
+        mutating = false; await refresh()
         if appliedImmediately { await onChanged?() }
-        if let failure { error = failure }
+        if let failure { actionError = failure }
     }
 }

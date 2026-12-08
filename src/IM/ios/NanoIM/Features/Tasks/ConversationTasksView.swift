@@ -50,40 +50,21 @@ struct ConversationTasksView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                scopePicker
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                    .listRowBackground(Color.clear)
-            }
+        CrewdenFormPage {
+            scopePicker
 
             if let error {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ErrorNotice(message: error)
-                        Button(L("重试", "Retry")) { Task { await load() } }
-                            .buttonStyle(.crewdenSecondary)
-                    }
-                    .listRowBackground(Color.clear)
+                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                    Task { await load() }
                 }
             }
 
             if loading && !loaded && items.isEmpty {
-                Section {
-                    HStack {
-                        Spacer()
-                        ProgressView(L("正在读取任务记录…", "Loading task records…"))
-                        Spacer()
-                    }
-                    .padding(.vertical, 24)
-                    .listRowBackground(Color.clear)
-                }
+                CrewdenLoadingCard(title: L("正在读取任务记录…", "Loading task records…"))
             } else if groupedStatuses.isEmpty && loaded {
-                Section {
+                CrewdenSection(contentPadding: EdgeInsets(top: 24, leading: 16, bottom: 24, trailing: 16)) {
                     VStack(spacing: 10) {
-                        Image(systemName: "checklist")
-                            .font(.title2)
-                            .foregroundStyle(NanoTheme.muted)
+                        CrewdenIconBadge(symbol: "checklist", tone: .neutral, size: 40)
                         Text(filter == .mine
                              ? L("当前没有与你相关的任务", "Nothing assigned to you here")
                              : L("本会话暂无任务", "No tasks in this conversation"))
@@ -96,21 +77,50 @@ struct ConversationTasksView: View {
                             .foregroundStyle(NanoTheme.muted)
                             .multilineTextAlignment(.center)
                         if filter == .all && canWrite {
-                            Button(L("创建根任务", "Create task")) { creating = true }
+                            Button(L("创建任务", "Create task")) { creating = true }
                                 .buttonStyle(.crewdenPrimary)
                                 .padding(.top, 4)
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 28)
-                    .listRowBackground(Color.clear)
                 }
             } else {
                 ForEach(groupedStatuses, id: \.status) { group in
                     let isCollapsed = collapsed.contains(group.status)
-                    Section {
+                    CrewdenSection {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                if isCollapsed { collapsed.remove(group.status) }
+                                else { collapsed.insert(group.status) }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(statusDotColor(group.status))
+                                    .frame(width: 8, height: 8)
+                                Text(taskStatus(group.status))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.ink)
+                                Text("\(group.items.count)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(NanoTheme.muted)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(NanoTheme.canvas, in: Capsule())
+                                Spacer()
+                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NanoTheme.muted)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
                         if !isCollapsed {
                             ForEach(group.items) { item in
+                                CrewdenDivider()
                                 NavigationLink {
                                     TaskDetailLoader(
                                         client: client,
@@ -123,41 +133,23 @@ struct ConversationTasksView: View {
                                         actionConversationID: canWrite ? conversationID : nil
                                     )
                                 } label: {
-                                    taskRow(item)
+                                    HStack(spacing: 10) {
+                                        taskRow(item)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(NanoTheme.muted.opacity(0.7))
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
-                    } header: {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                if isCollapsed { collapsed.remove(group.status) }
-                                else { collapsed.insert(group.status) }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(statusDotColor(group.status))
-                                    .frame(width: 8, height: 8)
-                                Text(taskStatus(group.status))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(NanoTheme.muted)
-                                Text("\(group.items.count)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(NanoTheme.muted.opacity(0.8))
-                                Spacer()
-                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(NanoTheme.muted.opacity(0.7))
-                            }
-                            .contentShape(Rectangle())
-                            .textCase(nil)
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .nanoList()
         .navigationTitle(L("本会话任务", "Conversation tasks"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -260,6 +252,7 @@ struct ConversationTasksView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(NanoTheme.ink)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 if let assignee = item.assignee {
                     Text(assignee.display_name ?? assignee.id)
@@ -311,38 +304,38 @@ struct ConversationTasksView: View {
     }
 
     private func itemHint(_ item: TaskActivity) -> String {
-        if item.status == "waiting", let reason = item.wait?.reason.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
-            return reason
+        if item.status == "waiting", let wait = item.wait {
+            return taskWaitSummaryLine(wait: wait, askedUser: nil)
         }
         if item.status == "proposed", let desc = item.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-            return desc.replacingOccurrences(of: "\n", with: " ")
+            return ChatText.plainPreview(desc, participants: []).replacingOccurrences(of: "\n", with: " ")
         }
         return ""
     }
 
     private func statusDotColor(_ status: String) -> Color {
-        switch status {
-        case "proposed": return Color(red: 0.87, green: 0.66, blue: 0.16)
-        case "doing": return Color(red: 0.18, green: 0.55, blue: 1.0)
-        case "waiting": return Color(red: 0.88, green: 0.53, blue: 0.17)
-        case "in_review": return Color(red: 0.54, green: 0.36, blue: 0.96)
-        case "todo": return Color(red: 0.39, green: 0.45, blue: 0.55)
-        case "done": return Color(red: 0.13, green: 0.63, blue: 0.42)
-        default: return NanoTheme.muted
-        }
+        TaskStatusPalette.forStatus(status).dot
     }
 
     private func load() async {
+        let targetID = conversationID
         loading = true
-        defer { loading = false }
+        defer { if targetID == conversationID { loading = false } }
         do {
-            let chat: Conversation = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)")
+            let chat: Conversation = try await client.get("/im/v1/conversations/\(targetID.pathComponent)")
+            try Task.checkCancellation()
+            guard targetID == conversationID else { return }
             canWrite = chat.can_write == true && chat.dissolved_at == nil
-            let page: ItemsPage<TaskActivity> = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)/task-activity")
+            let page: ItemsPage<TaskActivity> = try await client.get("/im/v1/conversations/\(targetID.pathComponent)/task-activity")
+            try Task.checkCancellation()
+            guard targetID == conversationID else { return }
             items = page.items
             loaded = true
             error = nil
+        } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled, targetID == conversationID else { return }
+            if (error as? URLError)?.code == .cancelled { return }
             let status = (error as? APIError)?.status ?? 0
             if status == 403 || status == 404 {
                 items = []
@@ -368,6 +361,7 @@ struct ConversationTasksSheetModifier: ViewModifier {
     let conversationID: String
     @Binding var isPresented: Bool
     let openChat: (String) -> Void
+    @Environment(\.openTaskOverview) private var openTaskOverview
 
     func body(content: Content) -> some View {
         content
@@ -390,6 +384,11 @@ struct ConversationTasksSheetModifier: ViewModifier {
                         }
                     }
                 }
+                .environment(\.openTaskOverview, {
+                    isPresented = false
+                    openTaskOverview?()
+                })
+                .presentationDragIndicator(.visible)
             }
             .onChange(of: conversationID) { _, _ in isPresented = false }
             .onChange(of: store.revokedChats) { _, revoked in

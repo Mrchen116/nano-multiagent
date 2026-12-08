@@ -14,6 +14,7 @@ struct MeView: View {
     @State private var confirmSignOut = false
     @State private var applying = false
     @State private var membershipError: String?
+    @State private var spaceTask: Task<Void, Never>?
 
     private var assistant: NativePersonalAgentState.Binding? {
         guard personal?.creation == nil, personal?.binding?.status == "active" else { return nil }
@@ -48,7 +49,14 @@ struct MeView: View {
                     .accessibilityLabel(L("设置", "Settings"))
             }
         }
-        .task { await refreshSpace() }
+        .onAppear {
+            spaceTask?.cancel()
+            spaceTask = Task { await refreshSpace() }
+        }
+        .onDisappear {
+            spaceTask?.cancel()
+            spaceTask = nil
+        }
         .refreshable { await refreshSpace() }
     }
 
@@ -260,6 +268,8 @@ struct SettingsAccountView: View {
     @State private var success: String?
     @State private var busy = false
     @State private var avatarBusy = false
+    @State private var loadingPhoto = false
+    @State private var cropUploadError: String?
     @State private var pickedPhoto: PhotosPickerItem?
     @State private var cropCandidate: IdentifiableCropImage?
     @State private var showAccountMeta = false
@@ -294,10 +304,14 @@ struct SettingsAccountView: View {
 
                     HStack(spacing: 8) {
                         PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                            Label(
-                                profile.avatar_version != nil ? L("更换头像", "Change photo") : L("上传头像", "Upload photo"),
-                                systemImage: "camera.fill"
-                            )
+                            HStack(spacing: 6) {
+                                if loadingPhoto {
+                                    ProgressView().controlSize(.mini).tint(NanoTheme.accent)
+                                } else {
+                                    Image(systemName: "camera.fill")
+                                }
+                                Text(loadingPhoto ? L("读取照片中…", "Loading photo…") : (profile.avatar_version != nil ? L("更换头像", "Change photo") : L("上传头像", "Upload photo")))
+                            }
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(NanoTheme.accent)
                             .padding(.horizontal, 14)
@@ -310,7 +324,7 @@ struct SettingsAccountView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .disabled(busy || avatarBusy)
+                        .disabled(busy || avatarBusy || loadingPhoto)
 
                         if profile.avatar_version != nil {
                             Button(L("移除头像", "Remove photo"), role: .destructive) {
@@ -376,7 +390,7 @@ struct SettingsAccountView: View {
                             ForEach(ownedNodes) { node in
                                 Text(node.name + " · " + settingsStatus(node.status)).tag(node.node_id)
                             }
-                            if let current = profile.default_entry_node_id, !nodes.contains(where: { $0.node_id == current }) {
+                            if let current = profile.default_entry_node_id, !ownedNodes.contains(where: { $0.node_id == current }) {
                                 Text(current).tag(current)
                             }
                         }
@@ -446,7 +460,8 @@ struct SettingsAccountView: View {
             AvatarCropSheet(
                 image: candidate.image,
                 saving: avatarBusy,
-                onCancel: { if !avatarBusy { cropCandidate = nil } },
+                uploadError: cropUploadError,
+                onCancel: { if !avatarBusy { cropUploadError = nil; cropCandidate = nil } },
                 onConfirm: { croppedData, mimeType in
                     Task { await uploadAvatar(croppedData, mimeType: mimeType) }
                 }
@@ -461,7 +476,9 @@ struct SettingsAccountView: View {
         locale = value.locale
     }
     @MainActor private func loadPickedPhoto(_ item: PhotosPickerItem) async {
-        error = nil; success = nil
+        error = nil; success = nil; cropUploadError = nil
+        loadingPhoto = true
+        defer { loadingPhoto = false }
         do {
             guard let rawData = try await item.loadTransferable(type: Data.self) else {
                 error = AvatarImageProcessor.ValidationError.decodeFailed.localizedDescription
@@ -475,7 +492,7 @@ struct SettingsAccountView: View {
     }
     @MainActor private func uploadAvatar(_ data: Data, mimeType: String) async {
         guard !avatarBusy else { return }
-        avatarBusy = true; error = nil; success = nil
+        avatarBusy = true; error = nil; success = nil; cropUploadError = nil
         defer { avatarBusy = false }
         do {
             let updated = try await client.uploadSettingsAvatar(data, mimeType: mimeType)
@@ -488,8 +505,7 @@ struct SettingsAccountView: View {
             success = L("个人头像已更新", "Profile photo updated")
             onAccountUpdated()
         } catch is CancellationError {} catch {
-            cropCandidate = nil
-            self.error = settingsError(error)
+            cropUploadError = settingsError(error)
         }
     }
     @MainActor private func removeAvatar() async {
@@ -525,7 +541,7 @@ struct SettingsAccountView: View {
                 default_entry_node_id: defaultNode.isEmpty ? nil : defaultNode, locale: locale))
             try Task.checkCancellation()
             profile = updated; reset(updated)
-            UserDefaults.standard.set(updated.locale, forKey: "nano.locale")
+            UserDefaults.standard.set(updated.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale")
             success = L("已保存", "Saved")
             onAccountUpdated()
         } catch is CancellationError {} catch { self.error = settingsError(error) }
@@ -535,30 +551,64 @@ struct SettingsAccountView: View {
 struct SettingsHelpView: View {
     @AppStorage("nano.foregroundReminders") private var reminders = true
     var body: some View {
-        Form {
-            Section(L("版本", "Version")) {
-                LabeledContent("Crewden", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")")
-                if let revision = Bundle.main.object(forInfoDictionaryKey: "NanoIMBuildRevision") as? String { LabeledContent(L("代码版本", "Source revision"), value: revision).font(.caption).textSelection(.enabled) }
+        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+            + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")"
+        CrewdenFormPage {
+            CrewdenSection(L("版本", "Version")) {
+                CrewdenKeyValueRow(label: "Crewden", value: appVersion)
+                if let revision = Bundle.main.object(forInfoDictionaryKey: "NanoIMBuildRevision") as? String, !revision.isEmpty {
+                    CrewdenDivider()
+                    CrewdenKeyValueRow(label: L("代码版本", "Source revision"), value: revision, monospaced: true, selectable: true)
+                }
             }
-            Section {
-                Toggle(L("前台新消息提醒", "Foreground message reminders"), isOn: $reminders)
-            } header: { Text(L("消息提醒", "Message reminders")) } footer: {
-                Text(L("App 打开时，提示其他未静音聊天的新消息，不显示正文。后台或锁屏时暂不提供系统推送；重新打开后会同步消息。", "While the app is active, show reminders for new messages in other unmuted chats without message text. Chat works with reminders off. This version does not guarantee system notifications in the background, on the lock screen or after termination. Messages catch up when you return."))
+
+            CrewdenSection(
+                L("消息提醒", "Message reminders"),
+                footer: L("App 打开时，提示其他未静音聊天的新消息，不显示正文。后台或锁屏时暂不提供系统推送；重新打开后会同步消息。", "While the app is active, show reminders for new messages in other unmuted chats without message text. Chat works with reminders off. This version does not guarantee system notifications in the background, on the lock screen or after termination. Messages catch up when you return.")
+            ) {
+                CrewdenToggleRow(
+                    title: L("前台新消息提醒", "Foreground message reminders"),
+                    symbol: "bell.badge",
+                    tone: .brand,
+                    isOn: $reminders
+                )
             }
-            Section(L("免费安装", "Free installation")) {
-                Text(L("通过 AltStore 安装和管理 Crewden。首次安装时，在 Mac 上运行 AltServer，并用 USB 连接手机完成配对。Apple 账号和验证码请只在系统或 AltStore 中输入。", "Install and manage Crewden with AltStore. For first installation, run AltServer on your Mac and pair your iPhone over USB. Enter Apple credentials only in the system or AltStore."))
-                Text(L("首次安装：USB 连接并信任 iPhone，在 Mini 的 AltServer 菜单选择 Install AltStore。按系统提示启用开发者模式，然后在 AltStore 的 My Apps 使用 + 选择本次构建的 IPA。", "First installation: connect and trust your iPhone over USB, then choose Install AltStore from Mini’s AltServer menu. Enable Developer Mode when prompted, then use + in AltStore → My Apps to select the built IPA."))
-                Text(L("免费签名通常有效 7 天。请在 AltStore 的 My Apps 查看 Crewden 的实际到期时间和刷新结果。", "Free signing typically lasts 7 days. Check Crewden’s actual expiration and refresh result in AltStore → My Apps."))
+
+            CrewdenSection(L("免费安装", "Free installation"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L("通过 AltStore 安装和管理 Crewden。首次安装时，在 Mac 上运行 AltServer，并用 USB 连接手机完成配对。Apple 账号和验证码请只在系统或 AltStore 中输入。", "Install and manage Crewden with AltStore. For first installation, run AltServer on your Mac and pair your iPhone over USB. Enter Apple credentials only in the system or AltStore."))
+                    Text(L("首次安装：USB 连接并信任 iPhone，在 Mac 的 AltServer 菜单选择 Install AltStore。按系统提示启用开发者模式，然后在 AltStore 的 My Apps 使用 + 选择本次构建的 IPA。", "First installation: connect and trust your iPhone over USB, then choose Install AltStore from your Mac’s AltServer menu. Enable Developer Mode when prompted, then use + in AltStore → My Apps to select the built IPA."))
+                    Text(L("免费签名通常有效 7 天。请在 AltStore 的 My Apps 查看 Crewden 的实际到期时间和刷新结果。", "Free signing typically lasts 7 days. Check Crewden’s actual expiration and refresh result in AltStore → My Apps."))
+                }
+                .font(.subheadline)
+                .foregroundStyle(NanoTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Section(L("同一 Wi-Fi 下续签", "Refresh on the same Wi-Fi")) {
-                Label(L("让 Mini 与 iPhone 连到同一局域网，并保持 AltServer 运行。", "Connect Mini and iPhone to the same local network and keep AltServer running."), systemImage: "1.circle")
-                Label(L("先完成 USB 配对并开启 Wi-Fi 同步；在 AltStore 的 My Apps 手动刷新 Crewden。", "Pair over USB first and enable Wi-Fi sync. Refresh Crewden in AltStore → My Apps."), systemImage: "2.circle")
-                Label(L("在 AltStore 检查新的到期时间，再打开 Crewden。自动刷新依赖系统调度，不保证每次成功。", "Check the new expiration in AltStore, then open Crewden. Automatic refresh depends on system scheduling and may not succeed every time."), systemImage: "3.circle")
+
+            CrewdenSection(L("同一 Wi-Fi 下续签", "Refresh on the same Wi-Fi"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(L("让 Mac 与 iPhone 连到同一局域网，并保持 AltServer 运行。", "Connect your Mac and iPhone to the same local network and keep AltServer running."), systemImage: "1.circle")
+                    Label(L("先完成 USB 配对并开启 Wi-Fi 同步；在 AltStore 的 My Apps 手动刷新 Crewden。", "Pair over USB first and enable Wi-Fi sync. Refresh Crewden in AltStore → My Apps."), systemImage: "2.circle")
+                    Label(L("在 AltStore 检查新的到期时间，再打开 Crewden。自动刷新依赖系统调度，不保证每次成功。", "Check the new expiration in AltStore, then open Crewden. Automatic refresh depends on system scheduling and may not succeed every time."), systemImage: "3.circle")
+                }
+                .font(.subheadline)
+                .foregroundStyle(NanoTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Section(L("失败与过期恢复", "Failure and expiration recovery")) {
-                Text(L("找不到 AltServer：检查同网连接、Mini 是否唤醒及 AltServer 是否运行；必要时重新通过 USB 连接并确认设备信任。账号或签名错误按 AltStore 提示在系统界面处理。", "If AltServer cannot be found, check the network, ensure Mini is awake and AltServer is running. Reconnect over USB and confirm device trust if needed. Resolve account or signing errors through the AltStore and system prompts."))
-                Text(L("如果 Crewden 已无法打开，若 AltStore 也已过期，USB 连接后从 AltServer 菜单重新安装 AltStore，再以同一 Apple 账号和 App 标识重新签名安装。不要先删除 App；服务端历史仍保留，重新登录后可继续访问有权限的聊天。续签不需要删除聊天数据或重启 Mini 的 IM/Gateway。", "If Crewden can no longer open, if AltStore is also expired, reconnect over USB and reinstall AltStore from AltServer’s menu, then re-sign the app with the same Apple account and app identity. Do not delete the app first. Server history is retained and authorized chats remain accessible after signing in. Refreshing does not require deleting chat data or restarting Mini’s IM/Gateway."))
-                Link(L("AltStore 官方帮助", "Official AltStore help"), destination: URL(string: "https://faq.altstore.io/altstore-classic/your-altstore")!)
+
+            CrewdenSection(L("失败与过期恢复", "Failure and expiration recovery"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L("找不到 AltServer：检查同网连接、电脑是否唤醒及 AltServer 是否运行；必要时重新通过 USB 连接并确认设备信任。账号或签名错误按 AltStore 提示在系统界面处理。", "If AltServer cannot be found, check the network, ensure your Mac is awake and AltServer is running. Reconnect over USB and confirm device trust if needed. Resolve account or signing errors through the AltStore and system prompts."))
+                    Text(L("如果 Crewden 已无法打开，若 AltStore 也已过期，USB 连接后从 AltServer 菜单重新安装 AltStore，再以同一 Apple 账号和 App 标识重新签名安装。不要先删除 App；服务端历史仍保留，重新登录后可继续访问有权限的聊天。续签不需要删除聊天数据或重启服务端。", "If Crewden can no longer open, if AltStore is also expired, reconnect over USB and reinstall AltStore from AltServer’s menu, then re-sign the app with the same Apple account and app identity. Do not delete the app first. Server history is retained and authorized chats remain accessible after signing in. Refreshing does not require deleting chat data or restarting your server."))
+                    Link(destination: URL(string: "https://faq.altstore.io/altstore-classic/your-altstore")!) {
+                        Label(L("AltStore 官方帮助", "Official AltStore help"), systemImage: "arrow.up.right.square")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(NanoTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .navigationTitle(L("提醒与安装", "Reminders and installation"))
@@ -573,6 +623,7 @@ private struct IdentifiableCropImage: Identifiable {
 
 enum AvatarImageProcessor {
     static let maxUploadBytes = 5 * 1024 * 1024
+    static let maxInputBytes = 50 * 1024 * 1024
     static let maxWorkingDimension = 2048
 
     enum ValidationError: LocalizedError, Equatable {
@@ -586,7 +637,7 @@ enum AvatarImageProcessor {
             case .empty:
                 L("所选图片文件为空。", "The selected image file is empty.")
             case .tooLarge:
-                L("仅支持 5 MB 以内的静态图片，当前已生效头像保持不变。", "Only static images up to 5 MB are supported. Your current photo was kept.")
+                L("图片过大，无法压缩到 5 MB 以内，请选择其他图片。", "The image could not be compressed under 5 MB. Please choose another photo.")
             case .unsupported:
                 L("仅支持单帧静态照片（不支持 GIF 动图），当前已生效头像保持不变。", "Only single-frame static photos are supported (animated GIFs are not allowed).")
             case .decodeFailed:
@@ -597,7 +648,7 @@ enum AvatarImageProcessor {
 
     static func prepareWorkingImage(from data: Data) throws -> UIImage {
         guard !data.isEmpty else { throw ValidationError.empty }
-        guard data.count <= maxUploadBytes else { throw ValidationError.tooLarge }
+        guard data.count <= maxInputBytes else { throw ValidationError.tooLarge }
         if data.count >= 6 {
             let magic = String(decoding: data.prefix(6), as: UTF8.self)
             if magic == "GIF87a" || magic == "GIF89a" {
@@ -672,12 +723,15 @@ enum AvatarImageProcessor {
 private struct AvatarCropSheet: View {
     let image: UIImage
     let saving: Bool
+    var uploadError: String? = nil
     let onCancel: () -> Void
     let onConfirm: (Data, String) -> Void
 
     @State private var zoom: CGFloat = 1.15
+    @State private var pinchStartZoom: CGFloat?
     @State private var committedPan: CGSize = .zero
     @State private var dragDelta: CGSize = .zero
+    @State private var exportError: String?
 
     private let stageSize: CGFloat = 280
     private let ringDiameter: CGFloat = 240
@@ -694,6 +748,9 @@ private struct AvatarCropSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 24) {
+                if let activeError = exportError ?? uploadError {
+                    CrewdenFeedbackBanner(error: activeError)
+                }
                 Spacer(minLength: 8)
                 ZStack {
                     Color(red: 0.11, green: 0.09, blue: 0.15)
@@ -709,20 +766,34 @@ private struct AvatarCropSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture()
-                        .onChanged { value in
-                            guard !saving else { return }
-                            dragDelta = value.translation
-                        }
-                        .onEnded { value in
-                            committedPan = AvatarImageProcessor.clampPan(
-                                CGSize(width: committedPan.width + value.translation.width, height: committedPan.height + value.translation.height),
-                                imageSize: image.size,
-                                zoom: zoom,
-                                ringDiameter: ringDiameter
-                            )
-                            dragDelta = .zero
-                        }
+                    SimultaneousGesture(
+                        DragGesture()
+                            .onChanged { value in
+                                guard !saving else { return }
+                                dragDelta = value.translation
+                            }
+                            .onEnded { value in
+                                committedPan = AvatarImageProcessor.clampPan(
+                                    CGSize(width: committedPan.width + value.translation.width, height: committedPan.height + value.translation.height),
+                                    imageSize: image.size,
+                                    zoom: zoom,
+                                    ringDiameter: ringDiameter
+                                )
+                                dragDelta = .zero
+                            },
+                        MagnificationGesture()
+                            .onChanged { value in
+                                guard !saving else { return }
+                                let base = pinchStartZoom ?? zoom
+                                if pinchStartZoom == nil { pinchStartZoom = zoom }
+                                let clamped = min(2.8, max(1.0, base * value))
+                                zoom = clamped
+                                committedPan = AvatarImageProcessor.clampPan(committedPan, imageSize: image.size, zoom: clamped, ringDiameter: ringDiameter)
+                            }
+                            .onEnded { _ in
+                                pinchStartZoom = nil
+                            }
+                    )
                 )
 
                 HStack(spacing: 12) {
@@ -746,6 +817,7 @@ private struct AvatarCropSheet: View {
                 Spacer()
             }
             .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(NanoTheme.canvas)
             .navigationTitle(L("调整头像", "Adjust avatar"))
             .navigationBarTitleDisplayMode(.inline)
@@ -756,13 +828,17 @@ private struct AvatarCropSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? L("保存中…", "Saving…") : L("保存", "Save")) {
-                        if let (data, mime) = try? AvatarImageProcessor.exportCroppedAvatar(
-                            source: image,
-                            zoom: zoom,
-                            pan: effectivePan,
-                            ringDiameter: ringDiameter
-                        ) {
+                        exportError = nil
+                        do {
+                            let (data, mime) = try AvatarImageProcessor.exportCroppedAvatar(
+                                source: image,
+                                zoom: zoom,
+                                pan: effectivePan,
+                                ringDiameter: ringDiameter
+                            )
                             onConfirm(data, mime)
+                        } catch {
+                            exportError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                         }
                     }
                     .fontWeight(.semibold)

@@ -127,7 +127,7 @@ struct SettingsNodeView: View {
         _draft = State(initialValue: SettingsNodeUpdate(initial))
     }
     private var dirty: Bool { draft != SettingsNodeUpdate(node) }
-    private var canManage: Bool { accessible && refreshError == nil && node.owner_id == ownerID }
+    private var canManage: Bool { accessible && node.owner_id == ownerID }
     private var switching: Bool { node.update?.operation?.switching == true }
 
     var body: some View {

@@ -11,6 +11,7 @@ struct SettingsPoliciesView: View {
     @State private var success: String?
     @State private var saving = false
     @State private var capacityLoading = false
+    @FocusState private var focusedField: String?
 
     var body: some View {
         CrewdenFormPage {
@@ -30,7 +31,7 @@ struct SettingsPoliciesView: View {
                     CrewdenFieldRow(
                         label: L("默认模型", "Default model"),
                         prompt: L("模型 ID", "Model ID"),
-                        text: field(\.default_model),
+                        text: stringField(\.default_model),
                         monospaced: true,
                         autocapitalization: .never,
                         autocorrectionDisabled: true,
@@ -47,7 +48,7 @@ struct SettingsPoliciesView: View {
                                 CrewdenSegmentOption(value: "basic", title: L("基本", "Basic")),
                                 CrewdenSegmentOption(value: "strict", title: L("严格", "Strict")),
                             ],
-                            selection: field(\.audit_level),
+                            selection: stringField(\.audit_level),
                             disabled: !isAdmin || saving
                         )
                     }
@@ -59,13 +60,13 @@ struct SettingsPoliciesView: View {
                     L("运行与存储限制", "Runtime and storage limits"),
                     footer: L("所有数值必须为大于零的整数。", "All numeric values must be positive integers.")
                 ) {
-                    integerField(L("每轮最大步数", "Maximum turns per run"), keyPath: \.max_turn_per_run)
+                    integerField(L("每轮最大步数", "Maximum turns per run"), id: "max_turn_per_run", keyPath: \.max_turn_per_run)
                     CrewdenDivider()
-                    integerField(L("每分钟请求限制", "Requests per minute"), keyPath: \.rate_limit_per_min)
+                    integerField(L("每分钟请求限制", "Requests per minute"), id: "rate_limit_per_min", keyPath: \.rate_limit_per_min)
                     CrewdenDivider()
-                    integerField(L("单附件大小上限（MB）", "Attachment size limit (MB)"), keyPath: \.max_attachment_size_mb)
+                    integerField(L("单附件大小上限（MB）", "Attachment size limit (MB)"), id: "max_attachment_size_mb", keyPath: \.max_attachment_size_mb)
                     CrewdenDivider()
-                    integerField(L("保留天数", "Retention days"), keyPath: \.retention_days)
+                    integerField(L("保留天数", "Retention days"), id: "retention_days", keyPath: \.retention_days)
                 }
                 .disabled(!isAdmin || saving)
             } else {
@@ -125,24 +126,44 @@ struct SettingsPoliciesView: View {
         .toolbar {
             if isAdmin {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(saving ? L("保存中…", "Saving…") : L("保存", "Save")) { Task { await save() } }
+                    Button(saving ? L("保存中…", "Saving…") : L("保存", "Save")) {
+                        focusedField = nil
+                        Task { await save() }
+                    }
                         .fontWeight(.semibold)
                         .disabled(saving || draft == saved || draft?.valid != true)
                 }
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(L("完成", "Done")) { focusedField = nil }
             }
         }
         .task { await load() }
         .task { if isAdmin { await loadCapacity() } }
     }
-    private func field<Value>(_ keyPath: WritableKeyPath<SettingsPolicy, Value>) -> Binding<Value> {
-        Binding(get: { draft![keyPath: keyPath] }, set: { draft?[keyPath: keyPath] = $0; success = nil })
+    private func stringField(_ keyPath: WritableKeyPath<SettingsPolicy, String>) -> Binding<String> {
+        Binding(get: { draft?[keyPath: keyPath] ?? "" }, set: { draft?[keyPath: keyPath] = $0; success = nil })
     }
-    private func integerField(_ label: String, keyPath: WritableKeyPath<SettingsPolicy, Int>) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func integerField(_ label: String, id: String, keyPath: WritableKeyPath<SettingsPolicy, Int>) -> some View {
+        // Live String-backed binding so .numberPad updates draft on every keystroke without requiring a Return key.
+        let binding = Binding<String>(
+            get: {
+                guard let value = draft?[keyPath: keyPath] else { return "" }
+                return value > 0 ? String(value) : ""
+            },
+            set: { next in
+                let digits = next.filter(\.isNumber)
+                draft?[keyPath: keyPath] = Int(digits) ?? 0
+                success = nil
+            }
+        )
+        return VStack(alignment: .leading, spacing: 5) {
             Text(label).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
-            TextField(label, value: field(keyPath), format: .number.grouping(.never))
+            TextField(label, text: binding)
                 .font(.subheadline)
                 .keyboardType(.numberPad)
+                .focused($focusedField, equals: id)
                 .accessibilityLabel(label)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
