@@ -40,9 +40,9 @@
 
 1. **纯文档 / 评测运行报告 / 包 `README.md` PR**：仅运行 `archive` + `changes` + `tooling`（含 `docs-check`、`check_platform_parity`、`test_eval_suite_readme_contract`、`ruff`），端到端墙钟由 **~6–12 分钟降至 ~60 秒**；同时 `packages/*/assets/**`、`apps/*/assets/**`（随包内置 Skill）与 `tests/**` 下的 `.md` 100% 保持原完整触发面。
 2. **非跨包共享 `evals/` PR**：
-   - 纯 Python / 数据评测改动仅跑 `tooling`（~60 秒）；
-   - 非跨包共享的 `evals/**/*.ts` / `*.js` 改动仅跑 `tooling` + `backend-checks`（内联执行 `pnpm exec vitest run evals/`，总耗时 **~2.5 分钟 / 单 runner**，不再触发多片全量后端回归）；
-   - 被 `packages/` / `apps/` 真实依赖的 `evals/` 文件（`evals/memory/nano-product.ts`、`evals/eval_common.py`、`evals/pa-eval-rig.ts`、`evals/halo/**`、`evals/dolphinbench/**` 非文档代码）100% 继续触发完整 `backend_tests`，并由动态源码扫描契约测试防漂移。
+   - 经实证仅由 `tooling`（`pytest` + `ruff`）覆盖的纯 Python / 数据白名单评测文件（如 `evals/prospective/{dataset,mcp_server,run,scorer}.py`、`evals/prospective/data/**`、`evals/triggerbench/{dataset,judge,run}.py` 等）仅跑 `tooling`（~60 秒）；
+   - 其余非跨包共享的 `evals/` 文件（含 `evals/**/*.ts` / `*.js`、`evals/**/tsconfig.json`、`evals/memory/{judge-prompts.json,examples/**}`、`evals/intelligent-ui/**`、`evals/agent_coordination/{primitives.json,cases/**}`、`evals/spec_design_alignment/{dataset.json,cases/**}` 及任何未分类 `evals/` 文件）fail-safe 跑 `tooling` + `backend-checks`（内联执行 `pnpm exec vitest run evals/`，总耗时 **~2.5 分钟 / 单 runner**，不再触发多片全量后端回归）；
+   - 被 `packages/` / `apps/` 直接或传递依赖的 `evals/` 文件（`evals/memory/nano-product.ts`、`evals/owner-chat-product.ts`、`evals/memory/dataset.ts`、`evals/eval_common.py`、`evals/pa-eval-rig.ts`、`evals/halo/**`、`evals/dolphinbench/**` 非文档代码）100% 继续触发完整 `backend_tests`，并由传递依赖动态扫描契约测试防漂移。
 3. **`Frontend checks`**：热缓存下 `Verify team membership through Chromium and IM` 由 **3–8 分钟降至 ~20–30 秒**，整 job 墙钟稳定在 **~2.5–3.5 分钟**。
 4. **`TypeScript backend tests`**：由 4 分片扩至 **6 分片**，消除 Shard 4 长尾（448s → 预计 **~3.5–4.5 分钟**）。
 5. **`iOS test` / `iOS archive`**：新增 SwiftPM `SourcePackages` 只读源码缓存，消除每次重复 clone 外部依赖仓库耗时；`desktop-candidate.yml` / `windows-candidate.yml` 排除非资产 `*.md`，不再因修改 `README.md` 触发安装包打包。
@@ -58,7 +58,7 @@
 - **THEN** 全部 CI 范围开关均为 `true`，执行完整全量门禁，与变更前一致。
 
 #### Scenario: 随包运行资产 `.md` 与跨包被依赖的 `evals/` 代码仍触发完整验证
-- **WHEN** PR 修改 `packages/personal-assistant/assets/skills/nano-memory/SKILL.md`、`packages/personal-assistant/assets/skills/nano-interactive-ui/SKILL.md`、`evals/memory/nano-product.ts`、`evals/halo/run.py` 或 `evals/dolphinbench/run.py`
+- **WHEN** PR 修改 `packages/personal-assistant/assets/skills/nano-memory/SKILL.md`、`packages/personal-assistant/assets/skills/nano-interactive-ui/SKILL.md`、`evals/memory/nano-product.ts`、`evals/owner-chat-product.ts`、`evals/memory/dataset.ts`、`evals/halo/run.py` 或 `evals/dolphinbench/run.py`
 - **THEN** 依然触发与变更前等价的完整 `repo_contracts`、`backend_tests`（以及适用时的 `frontend` / `desktop`）门禁，零漏测。
 
 #### Scenario: 全部既有测试用例与静态契约检查一个不少
