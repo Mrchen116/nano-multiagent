@@ -315,7 +315,7 @@ def classify_changed_paths(
         event_name: GitHub Actions event name (`pull_request`, `push`, `merge_group`).
 
     Returns:
-        ScopeDecision with the 6 boolean triggers and diagnostic reasons.
+        ScopeDecision with the 7 boolean triggers and diagnostic reasons.
     """
     if event_name != "pull_request":
         return _all_true(f"non-PR event ({event_name}) -> full run")
