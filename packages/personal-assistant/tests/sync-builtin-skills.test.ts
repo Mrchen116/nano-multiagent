@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -34,6 +34,18 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(await exists(join(dest, 'personal', 'tripai-skill'))).toBe(false);
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'scripts', 'ctrip-query.mjs'))).toBe(true);
+
+    // Every domestic ecosystem reference must carry concrete official install/mount commands so PA never scrapes the web.
+    const refsDir = join(dest, 'personal', 'nano-pa-ecosystem', 'references');
+    const douyinRef = await readFile(join(refsDir, 'douyin.md'), 'utf8');
+    expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md');
+    expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh');
+    expect(douyinRef).toContain('douyin-open-cli auth login --begin');
+
+    const meituanRef = await readFile(join(refsDir, 'meituan-paotui.md'), 'utf8');
+    expect(meituanRef).toContain('git clone https://github.com/meituan/MT-Paotui-For-Client.git');
+    expect(meituanRef).toContain('passport-auth/scripts/install.sh');
+    expect(meituanRef).toContain('pt-passport');
 
     // Plant a stale directory in shared/ and verify refresh prunes it cleanly.
     await mkdir(join(dest, 'shared', 'obsolete-builtin'), { recursive: true });

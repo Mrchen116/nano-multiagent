@@ -1,6 +1,7 @@
 # 抖音官方 CLI（`douyin-open-cli`）
 
 - **官方形态**：抖音开放平台发布的官方命令行工具 `douyin-open-cli`（个人账号扫码授权）。
+- **官方安装指南**：`https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md`
 - **适用场景**：按关键词搜索抖音视频、读取官方返回的文本/摘要信息及原视频链接。
 - **与既有 `nano-social-tools` 的边界**：
   - 若主人直接发来**单条公开抖音视频链接**并要求读视频元信息或下载视频，**请直接使用既有独立能力 `nano-social-tools`（`read_douyin_video` / `download_douyin_video`）**，无需启用本入口。
@@ -8,16 +9,42 @@
 
 ## 1. 最小只读环境与架构探测（第一步）
 
-先执行只读探测：
+先执行只读探测（同时检查 `PATH` 与官方默认安装路径 `~/.local/bin/douyin-open-cli`）：
 
 ```bash
-uname -s -m && command -v douyin-open-cli || true
+uname -s -m && (command -v douyin-open-cli || ls -la "$HOME/.local/bin/douyin-open-cli" 2>/dev/null || true)
 ```
 
 - **Linux `arm64` / `aarch64` 限制**：当前抖音官方 CLI 在 **Linux arm64 架构上不支持扫码登录与续期**。若探测到 Linux `aarch64`/`arm64`，必须立即如实告知主人「本节点受平台架构限制，无法执行抖音官方扫码登录」，并停止继续安装或编造结果。
-- **未安装**：告知主人本机尚未安装 `douyin-open-cli`（处于「目录可发现 / 本节点支持但未安装」阶段），征得确认后按抖音开放平台官方分发渠道指引安装；不安装非官方爬虫或社区包装包。
+- **未安装（仅目录可发现）**：告知主人本机尚未安装 `douyin-open-cli`，征得确认后**直接按下方第 2 节官方脚本安装**。**严禁去全网/npm/GitHub 搜索教程或安装任何第三方社区包装脚本**；若官方 CDN 不可达，直接如实汇报网络错误并停止。
 
-## 2. 扫码登录前的必须告知（强约束）
+## 2. 官方一步安装（经主人确认后直接执行）
+
+### macOS / Linux
+
+```sh
+tmp_dir="$(mktemp -d)"
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  'https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh' \
+  --output "$tmp_dir/install.sh" && sh "$tmp_dir/install.sh"
+```
+
+- 默认安装位置：CLI 为 `~/.local/bin/douyin-open-cli`，官方配套 Skill 为 `~/.agents/skills/douyin-open-cli/`。
+- 若安装后当前 shell 的 `PATH` 尚未包含 `~/.local/bin`，执行命令前加上 `export PATH="$HOME/.local/bin:$PATH"` 或直接调用 `"$HOME/.local/bin/douyin-open-cli"`。
+
+### Windows（PowerShell）
+
+```powershell
+$installer = Join-Path $env:TEMP "douyin-open-cli-install.ps1"
+Invoke-WebRequest -UseBasicParsing `
+  "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.ps1" `
+  -OutFile $installer
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -AddToPath
+```
+
+- 默认安装位置：`%LOCALAPPDATA%\douyin-open-cli\bin\douyin-open-cli.exe`；配套 Skill：`%USERPROFILE%\.agents\skills\douyin-open-cli\`。
+
+## 3. 扫码登录前的必须告知与非阻塞扫码流程（强约束）
 
 在发起官方个人扫码登录前，**必须**向主人明确说明以下四点限制并获得主人同意：
 1. **实验性个人账号扫码**：需使用主人本人抖音 App 扫码授权；
@@ -25,7 +52,22 @@ uname -s -m && command -v douyin-open-cli || true
 3. **默认权限范围较宽**：官方扫码默认申请的个人账号权限较宽，请确认是否接受；
 4. **内容能力边界**：官方接口返回的文本**不保证完整逐字稿**，且本入口**不提供视频文件下载**。
 
-## 3. 原生执行与状态汇报
+获得主人同意后，优先使用官方**非阻塞扫码流程**（避免命令长时间阻塞挂死）：
 
-- 确认已安装后，先用 `douyin-open-cli --help` 核对本机版本支持的具体登录与检索子命令，按官方原生命令执行扫码登录与关键词搜索。
-- 若主人拒绝扫码、二维码过期或上游接口提示个人资格/风控受限，如实报告当前阶段（已安装未授权 / 授权过期 / 上游受限）与恢复步骤，不伪造视频搜索结果。
+```sh
+douyin-open-cli auth login --begin
+```
+
+- 将返回的 `qr_image_path` 对应二维码图片直接展示/发送给主人扫码（如当前已有有效登录态，CLI 会直接复用）。
+- 主人完成扫码确认后执行：
+
+```sh
+douyin-open-cli auth login --complete
+```
+
+- 若仍返回 `pending`，按返回的 `retry_after_seconds` 稍后再检查一次；若二维码过期或主人拒绝扫码，如实汇报并停止。
+
+## 4. 原生执行与状态汇报
+
+- 安装完成后，优先查阅官方随附 Skill `~/.agents/skills/douyin-open-cli/SKILL.md`（若存在）或执行 `douyin-open-cli -h` 核对当前版本支持的检索与视频子命令，直接按官方原生命令执行关键词搜索与文本读取。
+- 写入类操作需先获主人明确确认；若上游接口提示个人资格、风控或登录过期受限，如实报告当前阶段（已安装未授权 / 授权过期 / 上游受限）与恢复步骤，不伪造视频搜索结果。
