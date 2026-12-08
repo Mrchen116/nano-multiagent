@@ -2,13 +2,14 @@
 name: nano-pa-ecosystem
 description: |
   Personal Assistant (PA) domestic life ecosystem directory (progressive disclosure, zero pre-installation).
-  Use ONLY when the owner asks for one of these 6 official Chinese services:
+  Use when the owner asks for Chinese domestic life / local service / travel / ride / errand tasks, including:
   (1) Amap / 高德地图 (routes, nearby POI search, weather, navigation links),
   (2) Fliggy FlyAI / 飞猪 or (3) Ctrip Wendao / 携程问道 (flights, hotels, trains, attractions, tickets, itineraries),
   (4) Douyin official CLI / 抖音关键词搜视频与读取官方文本,
   (5) Didi / 滴滴打车 (ride estimate, hailing, trip status),
   (6) Meituan Errands / 美团跑腿 (errand fee preview and official errand delivery).
-  Do NOT trigger for ordinary daily chat, general web search, single public Douyin video URLs (handled independently by nano-social-tools), or unofficial third-party packages.
+  Also consult this directory to honestly decline unsupported domestic life domains (generic food delivery / 外卖 / 美团外卖, full Dianping / 大众点评, unofficial 12306, express aggregation) instead of pretending they are connected.
+  Do NOT trigger for ordinary daily chat, general programming/knowledge Q&A, single public Douyin video URLs (handled independently by nano-social-tools), or global web search.
 ---
 
 # 国内生活生态目录（PA 专属 · 按需分层披露）

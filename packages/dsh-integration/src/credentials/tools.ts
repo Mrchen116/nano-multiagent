@@ -181,7 +181,10 @@ export function registerCredentialAndMcpTools(
         throw new Error('external_credential is restricted to the root Agent session.');
       }
       const parsed = externalCredentialSchema.parse(rawArgs);
-      const creds = ctx.nanoCredentials;
+      const creds = ctx.get('nanoCredentials');
+      if (!creds) {
+        throw new Error('Credential handoff service is not available in this runtime.');
+      }
       const agentId = config!.agentId;
 
       if (parsed.action === 'status') {
@@ -284,8 +287,11 @@ export function registerCredentialAndMcpTools(
         throw new Error('dynamic_mcp is restricted to the root Agent session.');
       }
       const parsed = dynamicMcpSchema.parse(rawArgs);
-      const mcp = ctx.nanoDynamicMcp;
-      const creds = ctx.nanoCredentials;
+      const mcp = ctx.get('nanoDynamicMcp');
+      const creds = ctx.get('nanoCredentials');
+      if (!mcp || !creds) {
+        throw new Error('Dynamic MCP or credential handoff service is not available in this runtime.');
+      }
       const agentId = config!.agentId;
 
       if (parsed.action === 'list') {
