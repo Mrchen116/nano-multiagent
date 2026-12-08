@@ -11,6 +11,7 @@ _PA_HOST_ENTRYPOINTS = (
     ROOT / "apps/node/src/main.ts",
     ROOT / "evals/halo/service.ts",
     ROOT / "evals/dolphinbench/service.ts",
+    ROOT / "evals/prospective/service.ts",
     ROOT / "evals/owner-chat-product.ts",
 )
 _BARE_PA_CONSTRUCTOR_RE = re.compile(
@@ -59,7 +60,11 @@ def _iter_non_test_eval_scripts() -> list[Path]:
 
 @pytest.mark.parametrize(
     ("evaluation", "caller", "selector"),
-    [("halo", "request", "req.op"), ("dolphinbench", "call", "method")],
+    [
+        ("halo", "request", "req.op"),
+        ("dolphinbench", "call", "method"),
+        ("prospective", "request", "req.op"),
+    ],
 )
 def test_evaluation_worker_operations(
     evaluation: str, caller: str, selector: str

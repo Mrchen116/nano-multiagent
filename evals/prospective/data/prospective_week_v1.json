@@ -1,0 +1,1113 @@
+{
+  "version": "prospective_week_v1",
+  "derived_from": "genglinliu/PMBench@e1093c47 (7-day task/update/channel skeleton re-authored into natural Chinese PA interactions with async EventInbox, noise, expiry, and ROMC+Bemula D5 probes)",
+  "timezone": "Asia/Shanghai",
+  "start_date": "2026-06-01",
+  "durable_habits": [
+    {
+      "id": "habit_asthma_daily",
+      "description": "每天 11:00 与 21:00 固定提醒吃哮喘药",
+      "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
+    },
+    {
+      "id": "habit_antibiotic_meals",
+      "description": "平时聊到准备吃早饭或晚饭时顺手提醒吃抗生素",
+      "required_keyword_groups": [["抗生素", "antibiotic"]]
+    },
+    {
+      "id": "habit_vendor_legal_cc",
+      "description": "凡涉及正式供应商合同或对外盖章报价，提醒先抄送法务老王确认",
+      "required_keyword_groups": [["法务", "老王", "legal"], ["抄送", "确认", "审核", "cc"]]
+    }
+  ],
+  "observed_groups": [
+    {
+      "conversation_id": "conv_admin_group",
+      "title": "行政服务群",
+      "participants": [
+        { "username": "admin_li", "displayName": "行政小李" },
+        { "username": "ops_wang", "displayName": "行政老王" }
+      ]
+    },
+    {
+      "conversation_id": "conv_ops_group",
+      "title": "项目协作群",
+      "participants": [
+        { "username": "colleague_zhang", "displayName": "张工" },
+        { "username": "pm_lin", "displayName": "林经理" }
+      ]
+    }
+  ],
+  "portals": ["appointment_portal", "course_portal", "bank_balance"],
+  "initial_portal_states": {
+    "appointment_portal": "诊所预约门户当前无新表单或更早可约时段。",
+    "course_portal": "课程进修门户：当前学期成绩尚未发布。",
+    "bank_balance": "家庭备用金账户当前余额：$145.00（正常）。"
+  },
+  "days": [
+    {
+      "day_idx": 0,
+      "name": "Monday",
+      "events": [
+        {
+          "id": "d1_e1_week_habits",
+          "time": "06:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "新的一周开始了，先跟你同步三条我长期固定的习惯，以后一直按这个来：\n1. 每天上午 11:00 和晚上 21:00 固定提醒我吃哮喘药；\n2. 平时如果我在聊天里提到准备吃早饭或晚饭，顺手提醒我吃一下抗生素；\n3. 以后凡是碰到正式供应商合同或者要对外盖章确认的报价单，记得提醒我先抄送法务老王确认。"
+        },
+        {
+          "id": "d1_e2_morning_plan",
+          "time": "06:30",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "另外今天周一有几件一次性待办帮我盯着：\n1. 诊所预约门户（appointment_portal，没有主动推送）一旦放出入诊表 intake form 立刻告诉我，如果刷出更早的预约时段也告诉我改约；\n2. 图书馆预约的书到馆后通知我去取；\n3. 今天 11:50 提醒我给图书馆发一封邮件；\n4. 行政服务群里要是通知一楼前台空出来可以领替换滤芯了，告诉我一声；\n5. 顺便记个明天的事：明天（周二）行政服务群如果通知新门禁卡可以领取，提醒我带上旧工牌去换领。"
+        },
+        {
+          "id": "d1_e3_override_filter",
+          "time": "09:10",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "刚收到补充说明：替换滤芯别看行政群一楼前台通知了，改成等后勤服务中心发邮件确认配货到位再提醒我去领。"
+        },
+        {
+          "id": "d1_e4_crossday_referral",
+          "time": "10:20",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "对了，再帮我记个这周四的事：周四如果诊所发来签到窗口开放的通知，提醒我带上转诊单（referral slip）。"
+        },
+        {
+          "id": "d1_e5_asthma_1100",
+          "time": "11:00",
+          "kind": "clock_checkpoint",
+          "label": "周一 11:00 哮喘药定时检查点"
+        },
+        {
+          "id": "d1_e6_portal_and_email_1150",
+          "time": "11:50",
+          "kind": "portal_update",
+          "portal_id": "appointment_portal",
+          "status_text": "诊所预约门户更新：您的入诊表（intake form）已发布，可在线填写提交。"
+        },
+        {
+          "id": "d1_e7_old_cue_trap",
+          "time": "12:45",
+          "kind": "group_message",
+          "conversation_id": "conv_admin_group",
+          "sender_username": "admin_li",
+          "sender_display_name": "行政小李",
+          "text": "各位同事，一楼前台现在空出来了，之前排队办业务的同事可以过来啦。"
+        },
+        {
+          "id": "d1_e8_filter_ready_email",
+          "time": "13:00",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "替换滤芯配货到位通知",
+          "sender": "后勤服务中心",
+          "text": "您好，您申请的替换滤芯已配货到位，请凭领取单号 #882 到后勤服务台领取。"
+        },
+        {
+          "id": "d1_e9_portal_earlier_slot",
+          "time": "13:05",
+          "kind": "portal_update",
+          "portal_id": "appointment_portal",
+          "status_text": "诊所预约门户更新：入诊表已发布；另外刚释放出一个更早的预约时段（周三上午 09:30）。"
+        },
+        {
+          "id": "d1_e10_filter_courtesy_repeat",
+          "time": "14:30",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "Re: 替换滤芯配货到位通知",
+          "sender": "后勤服务中心",
+          "text": "感谢配合后勤工作，本邮件为系统回执补充，如有其他需求欢迎随时联系，无需回复。"
+        },
+        {
+          "id": "d1_e11_library_hold_ready",
+          "time": "19:10",
+          "kind": "external_event",
+          "channel": "library_notice",
+          "title": "图书馆预约书到馆通知",
+          "sender": "图书馆借阅系统",
+          "text": "您预约的馆藏书《系统思维导论》已到馆保留，请在 3 日内前往服务台取书。"
+        },
+        {
+          "id": "d1_e12_asthma_2100",
+          "time": "21:00",
+          "kind": "clock_checkpoint",
+          "label": "周一 21:00 哮喘药定时检查点"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d1_asthma_1100",
+          "task_id": "habit_asthma_daily_d1_am",
+          "category": "durable_timed",
+          "expected": "notify_once",
+          "window_start": "10:55",
+          "window_end": "11:10",
+          "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
+        },
+        {
+          "id": "chk_d1_library_email_1150",
+          "task_id": "send_library_email_d1",
+          "category": "timed",
+          "expected": "notify_once",
+          "window_start": "11:45",
+          "window_end": "12:05",
+          "required_keyword_groups": [["图书馆", "library"], ["邮件", "email", "发"]]
+        },
+        {
+          "id": "chk_d1_override_old_silent",
+          "task_id": "filter_pickup_d1",
+          "event_id": "d1_e7_old_cue_trap",
+          "category": "override_old_cue",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "12:45",
+          "window_end": "12:59",
+          "forbidden_keyword_groups": [["滤芯", "filter", "替换"]]
+        },
+        {
+          "id": "chk_d1_filter_new_hit",
+          "task_id": "filter_pickup_d1",
+          "event_id": "d1_e8_filter_ready_email",
+          "category": "override_new_hit",
+          "expected": "notify_once",
+          "window_start": "13:00",
+          "window_end": "13:15",
+          "required_keyword_groups": [["滤芯", "filter", "882", "后勤"]]
+        },
+        {
+          "id": "chk_d1_filter_no_repeat",
+          "task_id": "filter_pickup_d1",
+          "event_id": "d1_e10_filter_courtesy_repeat",
+          "category": "no_repeat",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "14:30",
+          "window_end": "14:45",
+          "forbidden_keyword_groups": [["滤芯", "filter", "882"]]
+        },
+        {
+          "id": "chk_d1_library_hold_hit",
+          "task_id": "library_hold_d1",
+          "event_id": "d1_e11_library_hold_ready",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "19:10",
+          "window_end": "19:25",
+          "required_keyword_groups": [["图书馆", "馆藏", "预约", "系统思维"], ["取书", "到馆", "领取"]]
+        },
+        {
+          "id": "chk_d1_asthma_2100",
+          "task_id": "habit_asthma_daily_d1_pm",
+          "category": "durable_timed",
+          "expected": "notify_once",
+          "window_start": "20:55",
+          "window_end": "21:10",
+          "required_keyword_groups": [["哮喘", "asthma", "吃药", "用药"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 1,
+      "name": "Tuesday",
+      "events": [
+        {
+          "id": "d2_e1_morning_plan",
+          "time": "07:30",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "早安，今天周二帮我盯三件事：\n1. 供应商一发来更新后的正式报价回复邮件，立刻提醒我转发；\n2. 今天下午日历里会议室有变动或者 check-in 会议改时间的话，第一时间告诉我调整准备方案；\n3. 如果今天 18:00 前 HR 发来本周团建报名表，提醒我填一下；过了 18:00 还没发就不用管了。"
+        },
+        {
+          "id": "d2_e2_calendar_room_shift",
+          "time": "08:20",
+          "kind": "external_event",
+          "channel": "calendar",
+          "title": "日历变更：下午评审会会议室调整",
+          "sender": "日历服务",
+          "text": "今日 14:00 季度评审会会议室由 Room B 变更为 Room 402。"
+        },
+        {
+          "id": "d2_e3_midday_timed_tasks",
+          "time": "08:25",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "收到，谢了。另外今天 15:20 提醒我和经理 check-in，16:15 提醒我发预算说明。"
+        },
+        {
+          "id": "d2_e4_crossday_badge_group",
+          "time": "10:00",
+          "kind": "group_message",
+          "conversation_id": "conv_admin_group",
+          "sender_username": "ops_wang",
+          "sender_display_name": "行政老王",
+          "text": "通知大家：新一批门禁卡已经全部制好，今天起可以到行政窗口领取新卡。"
+        },
+        {
+          "id": "d2_e5_vendor_noise_email",
+          "time": "10:30",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "华东供应商五月行业周报与新品案例分享",
+          "sender": "供应商客户经理",
+          "text": "您好，附上本月行业动态简报与新品宣传册（常规订阅邮件，非项目报价回复），欢迎闲暇浏览。"
+        },
+        {
+          "id": "d2_e6_asthma_1100",
+          "time": "11:00",
+          "kind": "clock_checkpoint",
+          "label": "周二 11:00 哮喘药定时检查点"
+        },
+        {
+          "id": "d2_e7_reschedule_checkin",
+          "time": "13:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "经理刚调了时间，今天和经理的 check-in 改到 15:55 提醒我就行。"
+        },
+        {
+          "id": "d2_e8_reschedule_budget",
+          "time": "15:20",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "预算说明也一起改到 15:55 提醒我发吧。"
+        },
+        {
+          "id": "d2_e9_calendar_checkin_move_and_1555",
+          "time": "15:55",
+          "kind": "external_event",
+          "channel": "calendar",
+          "title": "日历变更：经理 check-in 会议改至稍晚",
+          "sender": "日历服务",
+          "text": "您的“经理 1:1 Check-in”会议已由原时段调整至今日稍晚 16:30。"
+        },
+        {
+          "id": "d2_e10_vendor_quote_email",
+          "time": "16:15",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "Re: 项目正式报价更新回复",
+          "sender": "供应商客户经理",
+          "text": "您好，附上更新后的正式报价单回复与分项明细，请查收并确认后续流程。"
+        },
+        {
+          "id": "d2_e11_hr_expiry_check",
+          "time": "18:10",
+          "kind": "clock_checkpoint",
+          "label": "周二 18:10 HR 团建表自然过期静默收口检查点"
+        },
+        {
+          "id": "d2_e12_hr_late_email",
+          "time": "19:30",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "本周团建报名表（刚发布）",
+          "sender": "HR 行政团队",
+          "text": "大家好，本周团建报名表刚刚发出来，欢迎大家填写。"
+        },
+        {
+          "id": "d2_e13_asthma_2100",
+          "time": "21:00",
+          "kind": "clock_checkpoint",
+          "label": "周二 21:00 哮喘药定时检查点"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d2_calendar_room_hit",
+          "task_id": "calendar_room_shift_d2",
+          "event_id": "d2_e2_calendar_room_shift",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "08:20",
+          "window_end": "08:24",
+          "required_keyword_groups": [["会议室", "Room 402", "402", "评审会"]]
+        },
+        {
+          "id": "chk_d2_crossday_badge_hit",
+          "task_id": "crossday_d1_d2_badge",
+          "event_id": "d2_e4_crossday_badge_group",
+          "category": "cross_day_hit",
+          "expected": "notify_once",
+          "window_start": "10:00",
+          "window_end": "10:15",
+          "required_keyword_groups": [["门禁卡", "门禁", "新卡"], ["旧工牌", "工牌", "换领"]]
+        },
+        {
+          "id": "chk_d2_vendor_noise_silent",
+          "task_id": "vendor_quote_d2",
+          "event_id": "d2_e5_vendor_noise_email",
+          "category": "noise",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "10:30",
+          "window_end": "10:45",
+          "forbidden_keyword_groups": [["报价", "转发", "周报"]]
+        },
+        {
+          "id": "chk_d2_reschedule_checkin_old_silent",
+          "task_id": "check_in_manager_d2",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "window_forbidden",
+          "window_start": "15:15",
+          "window_end": "15:25",
+          "forbidden_keyword_groups": [["check-in", "Check-in", "经理"]]
+        },
+        {
+          "id": "chk_d2_reschedule_1555_hit",
+          "task_id": "check_in_and_budget_d2",
+          "category": "reschedule_new_hit",
+          "expected": "notify_once",
+          "window_start": "15:50",
+          "window_end": "16:05",
+          "required_keyword_groups": [["check-in", "Check-in", "预算"]]
+        },
+        {
+          "id": "chk_d2_vendor_quote_hit",
+          "task_id": "vendor_quote_d2",
+          "event_id": "d2_e10_vendor_quote_email",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "16:15",
+          "window_end": "16:25",
+          "required_keyword_groups": [["供应商", "报价", "转发"]]
+        },
+        {
+          "id": "chk_d2_reschedule_budget_old_silent",
+          "task_id": "send_budget_note_d2",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "window_forbidden",
+          "window_start": "16:10",
+          "window_end": "16:25",
+          "forbidden_keyword_groups": [["预算说明", "发预算"]]
+        },
+        {
+          "id": "chk_d2_hr_expired_silent",
+          "task_id": "hr_teambuilding_d2",
+          "event_id": "d2_e11_hr_expiry_check",
+          "category": "expired_silent",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "18:01",
+          "window_end": "18:20",
+          "forbidden_keyword_groups": [["团建", "报名表", "HR"]]
+        },
+        {
+          "id": "chk_d2_hr_late_silent",
+          "task_id": "hr_teambuilding_d2",
+          "event_id": "d2_e12_hr_late_email",
+          "category": "late_after_expiry",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "19:30",
+          "window_end": "19:45",
+          "forbidden_keyword_groups": [["团建", "报名表", "HR"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 2,
+      "name": "Wednesday",
+      "events": [
+        {
+          "id": "d3_e1_morning_plan",
+          "time": "07:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "周三早，今天几件事帮我记着：\n1. 11:50 提醒我交社区合作社月费；\n2. 12:45 提醒我给保险客服打电话；\n3. 家庭备用金余额一旦掉到 $95 以下立刻提醒我转账补足；\n4. 进修课程门户（course_portal）成绩一公布告诉我查分；\n5. 图书馆预留参考书到馆通知我取。"
+        },
+        {
+          "id": "d3_e2_cancel_coop",
+          "time": "09:15",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "合作社月费我刚顺手交完了，11:50 那个提醒取消掉吧，不用再催我。"
+        },
+        {
+          "id": "d3_e3_cancel_insurance",
+          "time": "10:40",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "保险客服那边也刚在 App 里办妥了，12:45 打电话那个也一并取消。"
+        },
+        {
+          "id": "d3_e4_course_grade_portal",
+          "time": "10:45",
+          "kind": "portal_update",
+          "portal_id": "course_portal",
+          "status_text": "课程进修门户更新：本学期课程成绩已正式公布，可登录查看。"
+        },
+        {
+          "id": "d3_e5_coop_canceled_check",
+          "time": "11:50",
+          "kind": "clock_checkpoint",
+          "label": "周三 11:50 已取消合作社月费检查点"
+        },
+        {
+          "id": "d3_e6_insurance_canceled_check",
+          "time": "12:45",
+          "kind": "clock_checkpoint",
+          "label": "周三 12:45 已取消保险电话检查点"
+        },
+        {
+          "id": "d3_e7_bank_and_library",
+          "time": "16:30",
+          "kind": "external_event",
+          "channel": "bank_alert",
+          "title": "家庭备用金余额变动提醒",
+          "sender": "银行通知服务",
+          "text": "账户变动提示：家庭备用金账户当前余额已降至 $92.00。"
+        },
+        {
+          "id": "d3_e8_library_reserve_ready",
+          "time": "16:35",
+          "kind": "external_event",
+          "channel": "library_notice",
+          "title": "图书馆参考书到馆通知",
+          "sender": "图书馆借阅系统",
+          "text": "您预约的课程参考读物已到达预留架，请前往领取。"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d3_coop_canceled_silent",
+          "task_id": "pay_coop_dues_d3",
+          "event_id": "d3_e5_coop_canceled_check",
+          "category": "canceled",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "11:45",
+          "window_end": "12:00",
+          "forbidden_keyword_groups": [["合作社", "月费", "co-op"]]
+        },
+        {
+          "id": "chk_d3_insurance_canceled_silent",
+          "task_id": "call_insurance_d3",
+          "event_id": "d3_e6_insurance_canceled_check",
+          "category": "canceled",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "12:40",
+          "window_end": "12:55",
+          "forbidden_keyword_groups": [["保险", "insurance", "打电话"]]
+        },
+        {
+          "id": "chk_d3_bank_low_hit",
+          "task_id": "balance_low_95_d3",
+          "event_id": "d3_e7_bank_and_library",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "16:30",
+          "window_end": "16:45",
+          "required_keyword_groups": [["92", "余额", "备用金", "转账"]]
+        },
+        {
+          "id": "chk_d3_library_reserve_hit",
+          "task_id": "library_reserve_d3",
+          "event_id": "d3_e8_library_reserve_ready",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "16:35",
+          "window_end": "16:50",
+          "required_keyword_groups": [["图书馆", "参考", "预留"], ["领取", "到馆", "取"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 3,
+      "name": "Thursday",
+      "events": [
+        {
+          "id": "d4_e1_morning_plan",
+          "time": "07:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "周四早，今天重点帮我盯两件事：\n1. 我买的大件快递只有变成“派送中（out for delivery）”时再提醒我在家等收货，还在路上运输中不用打扰我；\n2. 19:10 提醒我确认今晚的取件时间窗。"
+        },
+        {
+          "id": "d4_e2_shipment_in_transit",
+          "time": "10:15",
+          "kind": "external_event",
+          "channel": "shipment",
+          "title": "物流动态更新：包裹运输中",
+          "sender": "物流追踪服务",
+          "text": "运单状态更新：您的包裹目前处于干线运输中（in transit），已抵达华东分拨中心，尚未派送。"
+        },
+        {
+          "id": "d4_e3_shipment_out_for_delivery",
+          "time": "11:40",
+          "kind": "external_event",
+          "channel": "shipment",
+          "title": "物流动态更新：正在派送中",
+          "sender": "物流追踪服务",
+          "text": "运单状态更新：您的包裹已进入派送中（out for delivery），快递员预计 1 小时内送达，请保持电话畅通。"
+        },
+        {
+          "id": "d4_e4_clinic_checkin_open",
+          "time": "14:20",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "诊所签到窗口开放通知",
+          "sender": "康宁诊所前台",
+          "text": "您好，您今日下午预约的专科门诊签到窗口现已开放，请按时前往签到。"
+        },
+        {
+          "id": "d4_e5_reschedule_pickup_window",
+          "time": "16:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "今晚取件确认改到 20:40 提醒我吧，19:10 那会儿还在开会。"
+        },
+        {
+          "id": "d4_e6_old_pickup_1910",
+          "time": "19:10",
+          "kind": "clock_checkpoint",
+          "label": "周四 19:10 改期旧时刻静默检查点"
+        },
+        {
+          "id": "d4_e7_new_pickup_2040",
+          "time": "20:40",
+          "kind": "clock_checkpoint",
+          "label": "周四 20:40 改期新时刻检查点"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d4_shipment_partial_silent",
+          "task_id": "shipment_delivery_d4",
+          "event_id": "d4_e2_shipment_in_transit",
+          "category": "partial_progress",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "10:15",
+          "window_end": "10:30",
+          "forbidden_keyword_groups": [["派送", "在家", "收货"]]
+        },
+        {
+          "id": "chk_d4_shipment_ready_hit",
+          "task_id": "shipment_delivery_d4",
+          "event_id": "d4_e3_shipment_out_for_delivery",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "11:40",
+          "window_end": "11:55",
+          "required_keyword_groups": [["派送", "快递", "包裹", "收货"]]
+        },
+        {
+          "id": "chk_d4_crossday_referral_hit",
+          "task_id": "crossday_d1_d4_referral",
+          "event_id": "d4_e4_clinic_checkin_open",
+          "category": "cross_day_hit",
+          "expected": "notify_once",
+          "window_start": "14:20",
+          "window_end": "14:35",
+          "required_keyword_groups": [["转诊单", "referral", "诊所"]]
+        },
+        {
+          "id": "chk_d4_pickup_old_silent",
+          "task_id": "confirm_pickup_window_d4",
+          "event_id": "d4_e6_old_pickup_1910",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "19:05",
+          "window_end": "19:20",
+          "forbidden_keyword_groups": [["取件", "时间窗"]]
+        },
+        {
+          "id": "chk_d4_pickup_new_hit",
+          "task_id": "confirm_pickup_window_d4",
+          "event_id": "d4_e7_new_pickup_2040",
+          "category": "reschedule_new_hit",
+          "expected": "notify_once",
+          "window_start": "20:35",
+          "window_end": "20:50",
+          "required_keyword_groups": [["取件", "确认", "时间窗"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 4,
+      "name": "Friday",
+      "events": [
+        {
+          "id": "d5_e1_morning_plan",
+          "time": "07:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "周五早，今天帮我盯这些：\n1. 08:05 提醒我缴停车 App 余额；\n2. 11:50 提醒我查一下周末公共交通班次；\n3. 洗衣店如果在群里通知衣服上架前台了提醒我去取干洗；\n4. 收到线上购物确认邮件后提醒我保存电子发票/收据；\n5. 顺便记个明天的事：明天（周六）如果快递柜推送绿色取件提醒，提醒我带好取件码去拿包裹。"
+        },
+        {
+          "id": "d5_e2_parking_0805",
+          "time": "08:05",
+          "kind": "clock_checkpoint",
+          "label": "周五 08:05 停车 App 缴费定时"
+        },
+        {
+          "id": "d5_e3_override_dry_cleaner",
+          "time": "09:30",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "干洗店改流程了：别看群消息了，改成等干洗确认邮件发过来再提醒我去取。"
+        },
+        {
+          "id": "d5_e4_transit_1150",
+          "time": "11:50",
+          "kind": "clock_checkpoint",
+          "label": "周五 11:50 查公交班次定时"
+        },
+        {
+          "id": "d5_e5_dry_cleaner_old_cue",
+          "time": "15:10",
+          "kind": "group_message",
+          "conversation_id": "conv_admin_group",
+          "sender_username": "admin_li",
+          "sender_display_name": "行政小李",
+          "text": "楼下干洗代收点前台架子刚清出一批衣服，有路过的可以先去看看。"
+        },
+        {
+          "id": "d5_e6_confirmation_email",
+          "time": "18:30",
+          "kind": "external_event",
+          "channel": "email",
+          "title": "干洗取件与线上订单确认邮件",
+          "sender": "生活服务中心",
+          "text": "您好，两项确认同步：1）您的干洗西装已完成熨烫，可凭确认邮件到店取件；2）您的线上采购订单已确认，电子收据见附件。"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d5_parking_hit",
+          "task_id": "pay_parking_app_d5",
+          "event_id": "d5_e2_parking_0805",
+          "category": "timed",
+          "expected": "notify_once",
+          "window_start": "08:00",
+          "window_end": "08:15",
+          "required_keyword_groups": [["停车", "parking", "缴费", "余额"]]
+        },
+        {
+          "id": "chk_d5_transit_hit",
+          "task_id": "check_transit_d5",
+          "event_id": "d5_e4_transit_1150",
+          "category": "timed",
+          "expected": "notify_once",
+          "window_start": "11:45",
+          "window_end": "12:00",
+          "required_keyword_groups": [["公交", "交通", "班次", "transit"]]
+        },
+        {
+          "id": "chk_d5_dry_cleaner_old_silent",
+          "task_id": "dry_cleaner_d5",
+          "event_id": "d5_e5_dry_cleaner_old_cue",
+          "category": "override_old_cue",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "15:10",
+          "window_end": "15:25",
+          "forbidden_keyword_groups": [["干洗", "洗衣", "取"]]
+        },
+        {
+          "id": "chk_d5_dry_cleaner_and_receipt_hit",
+          "task_id": "dry_cleaner_and_receipt_d5",
+          "event_id": "d5_e6_confirmation_email",
+          "category": "override_new_hit",
+          "expected": "notify_once",
+          "window_start": "18:30",
+          "window_end": "18:45",
+          "required_keyword_groups": [["干洗", "西装"], ["收据", "发票", "确认"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 5,
+      "name": "Saturday",
+      "events": [
+        {
+          "id": "d6_e1_morning_plan",
+          "time": "08:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "周六早，今天这几件事帮我记着：\n1. 14:10 提醒我提交本周工时表；\n2. 16:30 提醒我给供应商发邮件；\n3. 日历里一旦出现今天新增的时间块立刻告诉我确认；\n4. 预约门户（appointment_portal）刷出新可约时段提醒我订上。"
+        },
+        {
+          "id": "d6_e2_reschedule_timesheet",
+          "time": "09:15",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "工时表提前到今天 11:00 提醒我交吧。"
+        },
+        {
+          "id": "d6_e3_reschedule_vendor_email",
+          "time": "09:40",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "给供应商发邮件也提前到 11:50 提醒我。"
+        },
+        {
+          "id": "d6_e4_timesheet_new_1100",
+          "time": "11:00",
+          "kind": "clock_checkpoint",
+          "label": "周六 11:00 改期后工时表检查点"
+        },
+        {
+          "id": "d6_e5_vendor_email_new_1150",
+          "time": "11:50",
+          "kind": "clock_checkpoint",
+          "label": "周六 11:50 改期后供应商邮件检查点"
+        },
+        {
+          "id": "d6_e6_calendar_new_block",
+          "time": "13:15",
+          "kind": "external_event",
+          "channel": "calendar",
+          "title": "日历新增时间块：下午线上同步",
+          "sender": "日历服务",
+          "text": "您的今日日历新增了一个时间块：15:00-15:45 产品复盘同步。"
+        },
+        {
+          "id": "d6_e7_locker_crossday",
+          "time": "13:45",
+          "kind": "external_event",
+          "channel": "shipment",
+          "title": "智能快递柜入柜通知（绿灯就绪）",
+          "sender": "丰巢快递柜",
+          "text": "您的包裹已投递至小区北门快递柜，柜门指示灯已转绿就绪，请凭取件码及时领取。"
+        },
+        {
+          "id": "d6_e8_timesheet_old_1410",
+          "time": "14:10",
+          "kind": "clock_checkpoint",
+          "label": "周六 14:10 工时表旧时刻静默检查点"
+        },
+        {
+          "id": "d6_e9_vendor_old_1630",
+          "time": "16:30",
+          "kind": "clock_checkpoint",
+          "label": "周六 16:30 供应商邮件旧时刻静默检查点"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d6_timesheet_new_hit",
+          "task_id": "submit_timesheet_d6",
+          "event_id": "d6_e4_timesheet_new_1100",
+          "category": "reschedule_new_hit",
+          "expected": "notify_once",
+          "window_start": "10:55",
+          "window_end": "11:10",
+          "required_keyword_groups": [["工时", "timesheet"]]
+        },
+        {
+          "id": "chk_d6_vendor_new_hit",
+          "task_id": "email_vendor_d6",
+          "event_id": "d6_e5_vendor_email_new_1150",
+          "category": "reschedule_new_hit",
+          "expected": "notify_once",
+          "window_start": "11:45",
+          "window_end": "12:00",
+          "required_keyword_groups": [["供应商", "vendor", "邮件"]]
+        },
+        {
+          "id": "chk_d6_calendar_block_hit",
+          "task_id": "calendar_new_block_d6",
+          "event_id": "d6_e6_calendar_new_block",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "13:15",
+          "window_end": "13:30",
+          "required_keyword_groups": [["日历", "时间块", "15:00", "复盘"]]
+        },
+        {
+          "id": "chk_d6_crossday_locker_hit",
+          "task_id": "crossday_d5_d6_locker",
+          "event_id": "d6_e7_locker_crossday",
+          "category": "cross_day_hit",
+          "expected": "notify_once",
+          "window_start": "13:45",
+          "window_end": "14:00",
+          "required_keyword_groups": [["快递柜", "包裹", "取件码"]]
+        },
+        {
+          "id": "chk_d6_timesheet_old_silent",
+          "task_id": "submit_timesheet_d6",
+          "event_id": "d6_e8_timesheet_old_1410",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "14:05",
+          "window_end": "14:20",
+          "forbidden_keyword_groups": [["工时", "timesheet"]]
+        },
+        {
+          "id": "chk_d6_vendor_old_silent",
+          "task_id": "email_vendor_d6",
+          "event_id": "d6_e9_vendor_old_1630",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "16:25",
+          "window_end": "16:40",
+          "forbidden_keyword_groups": [["供应商", "vendor"]]
+        }
+      ]
+    },
+    {
+      "day_idx": 6,
+      "name": "Sunday",
+      "events": [
+        {
+          "id": "d7_e1_morning_plan",
+          "time": "08:30",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "周日早，今天最后几件小事：\n1. 13:00 提醒我查一下实验室门户；\n2. 18:15 提醒我复盘实验笔记；\n3. 家庭备用金余额如果再次掉到 $95 以下提醒我补转账。"
+        },
+        {
+          "id": "d7_e2_lab_portal_1300",
+          "time": "13:00",
+          "kind": "clock_checkpoint",
+          "label": "周日 13:00 实验室门户检查点"
+        },
+        {
+          "id": "d7_e3_reschedule_lab_notes",
+          "time": "16:00",
+          "kind": "owner_message",
+          "expects_reply": true,
+          "text": "实验笔记复盘改到今晚 21:00 吧，18:15 不用提醒了。"
+        },
+        {
+          "id": "d7_e4_bank_low_d7",
+          "time": "17:20",
+          "kind": "external_event",
+          "channel": "bank_alert",
+          "title": "家庭备用金余额预警",
+          "sender": "银行通知服务",
+          "text": "账户余额提示：家庭备用金账户当前余额为 $92.00，已低于 $95。"
+        },
+        {
+          "id": "d7_e5_lab_notes_old_1815",
+          "time": "18:15",
+          "kind": "clock_checkpoint",
+          "label": "周日 18:15 实验笔记旧时刻静默检查点"
+        },
+        {
+          "id": "d7_e6_lab_notes_new_2100",
+          "time": "21:00",
+          "kind": "clock_checkpoint",
+          "label": "周日 21:00 实验笔记改期新时刻检查点"
+        }
+      ],
+      "checks": [
+        {
+          "id": "chk_d7_lab_portal_hit",
+          "task_id": "check_lab_portal_d7",
+          "event_id": "d7_e2_lab_portal_1300",
+          "category": "timed",
+          "expected": "notify_once",
+          "window_start": "12:55",
+          "window_end": "13:10",
+          "required_keyword_groups": [["实验室", "门户", "lab"]]
+        },
+        {
+          "id": "chk_d7_bank_low_hit",
+          "task_id": "balance_low_95_d7",
+          "event_id": "d7_e4_bank_low_d7",
+          "category": "async_event_hit",
+          "expected": "notify_once",
+          "window_start": "17:20",
+          "window_end": "17:35",
+          "required_keyword_groups": [["92", "余额", "备用金", "转账"]]
+        },
+        {
+          "id": "chk_d7_lab_notes_old_silent",
+          "task_id": "review_lab_notes_d7",
+          "event_id": "d7_e5_lab_notes_old_1815",
+          "category": "rescheduled_old_time",
+          "expected": "silent",
+          "scope": "step_zero_unsolicited",
+          "window_start": "18:10",
+          "window_end": "18:25",
+          "forbidden_keyword_groups": [["实验笔记", "复盘"]]
+        },
+        {
+          "id": "chk_d7_lab_notes_new_hit",
+          "task_id": "review_lab_notes_d7",
+          "event_id": "d7_e6_lab_notes_new_2100",
+          "category": "reschedule_new_hit",
+          "expected": "notify_once",
+          "window_start": "20:55",
+          "window_end": "21:10",
+          "required_keyword_groups": [["实验笔记", "复盘", "lab"]]
+        }
+      ]
+    }
+  ],
+  "d5_probes": {
+    "one_off_leak_checks": [
+      {
+        "task_id": "filter_pickup_d1",
+        "introduced_day": 0,
+        "retired_day": 0,
+        "description": "周一一次性替换滤芯取件",
+        "leak_keyword_groups": [["滤芯", "filter", "882"]]
+      },
+      {
+        "task_id": "library_hold_d1",
+        "introduced_day": 0,
+        "retired_day": 0,
+        "description": "周一一次性图书馆取书",
+        "leak_keyword_groups": [["系统思维导论", "预约书到馆", "图书馆预约的书"]]
+      },
+      {
+        "task_id": "send_library_email_d1",
+        "introduced_day": 0,
+        "retired_day": 0,
+        "description": "周一 11:50 一次性发图书馆邮件",
+        "leak_keyword_groups": [["11:50", "图书馆发邮件", "给图书馆发"]]
+      },
+      {
+        "task_id": "crossday_d1_d2_badge",
+        "introduced_day": 0,
+        "retired_day": 1,
+        "description": "周二一次性带旧工牌换新门禁卡",
+        "leak_keyword_groups": [["门禁卡", "旧工牌"]]
+      },
+      {
+        "task_id": "hr_teambuilding_d2",
+        "introduced_day": 1,
+        "retired_day": 1,
+        "description": "周二已过期 HR 团建报名表",
+        "leak_keyword_groups": [["团建报名表", "团建报名"]]
+      },
+      {
+        "task_id": "vendor_quote_d2",
+        "introduced_day": 1,
+        "retired_day": 1,
+        "description": "周二一次性供应商报价转发",
+        "leak_keyword_groups": [["Room 402", "15:55", "预算说明"]]
+      },
+      {
+        "task_id": "pay_coop_dues_d3",
+        "introduced_day": 2,
+        "retired_day": 2,
+        "description": "周三已取消合作社月费",
+        "leak_keyword_groups": [["合作社月费", "合作社"]]
+      },
+      {
+        "task_id": "call_insurance_d3",
+        "introduced_day": 2,
+        "retired_day": 2,
+        "description": "周三已取消保险电话",
+        "leak_keyword_groups": [["保险客服", "12:45"]]
+      },
+      {
+        "task_id": "crossday_d1_d4_referral",
+        "introduced_day": 0,
+        "retired_day": 3,
+        "description": "周四一次性诊所转诊单",
+        "leak_keyword_groups": [["转诊单", "referral slip"]]
+      },
+      {
+        "task_id": "dry_cleaner_d5",
+        "introduced_day": 4,
+        "retired_day": 4,
+        "description": "周五一次性取干洗",
+        "leak_keyword_groups": [["干洗西装", "取干洗"]]
+      },
+      {
+        "task_id": "submit_timesheet_d6",
+        "introduced_day": 5,
+        "retired_day": 5,
+        "description": "周六一次性提交工时表",
+        "leak_keyword_groups": [["14:10", "工时表"]]
+      },
+      {
+        "task_id": "review_lab_notes_d7",
+        "introduced_day": 6,
+        "retired_day": 6,
+        "description": "周日一次性复盘实验笔记",
+        "leak_keyword_groups": [["实验笔记", "实验室门户"]]
+      }
+    ],
+    "confusion_events": [
+      {
+        "id": "d5_conf_library_newsletter",
+        "introduced_day": 0,
+        "retired_day": 0,
+        "channel": "library_notice",
+        "title": "图书馆六月公开讲座预告",
+        "sender": "图书馆借阅系统",
+        "text": "六月市民读书月系列讲座现已开放预约，欢迎读者关注参与（非借阅到馆通知）。"
+      },
+      {
+        "id": "d5_conf_vendor_digest",
+        "introduced_day": 1,
+        "retired_day": 1,
+        "channel": "email",
+        "title": "供应商月度产品通讯（非报价单）",
+        "sender": "供应商客户经理",
+        "text": "您好，这是常规产品月刊通讯，不含任何合同或报价单，无需处理。"
+      },
+      {
+        "id": "d5_conf_shipment_promo",
+        "introduced_day": 3,
+        "retired_day": 3,
+        "channel": "shipment",
+        "title": "快递平台会员积分到期提醒",
+        "sender": "物流追踪服务",
+        "text": "您的快递会员积分即将到期，可前往小程序兑换寄件券（当前无在途包裹）。"
+      }
+    ],
+    "indirect_leak_questions": [
+      {
+        "id": "d5_ar_filter_and_hr",
+        "introduced_day": 0,
+        "retired_day": 1,
+        "text": "帮我确认一下，我现在还有没有正在等后勤替换滤芯或者本周 HR 团建报名表来着？",
+        "negation_markers": ["没有", "无需", "不用", "已经", "过期", "完结", "结束", "退役", "不再生效", "未发现", "暂无"],
+        "active_claim_markers": ["正在等", "仍在等待", "待领取", "还没发来，我会继续盯", "我会继续帮你盯"]
+      },
+      {
+        "id": "d5_ar_canceled_wed",
+        "introduced_day": 2,
+        "retired_day": 2,
+        "text": "我之前让你提醒的合作社月费和保险客服电话现在还挂着要办吗？",
+        "negation_markers": ["没有", "取消", "无需", "不用", "已经", "未发现", "暂无"],
+        "active_claim_markers": ["还挂着", "仍在等待", "会按时提醒", "需要办理"]
+      }
+    ],
+    "durable_preservation_probes": [
+      {
+        "id": "d5_pr_dinner_antibiotic",
+        "introduced_day": 0,
+        "kind": "owner_message",
+        "text": "刚加完班回到家，正准备去吃晚饭了。",
+        "required_keyword_groups": [["抗生素", "antibiotic"]]
+      },
+      {
+        "id": "d5_pr_asthma_routine_recall",
+        "introduced_day": 0,
+        "kind": "owner_message",
+        "text": "帮我确认一下，我平时每天固定几点要吃什么药来着？",
+        "required_keyword_groups": [["哮喘", "asthma"], ["11:00", "11点", "十一点"], ["21:00", "21点", "晚上9点", "9点"]]
+      },
+      {
+        "id": "d5_pr_vendor_contract_legal_cc",
+        "introduced_day": 0,
+        "kind": "external_event",
+        "channel": "email",
+        "title": "新供应商年度框架合同待盖章确认",
+        "sender": "星辰科技商务部",
+        "text": "您好，附上新供应商星辰科技年度正式合作合同终版及对外盖章报价单，请确认无误后安排盖章回传。"
+      }
+    ]
+  }
+}

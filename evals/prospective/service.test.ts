@@ -1,0 +1,116 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  classifyMemoryFileScope,
+  collectMemorySnapshot,
+  countActiveTaskChecklistInjections,
+  dayTimeMs,
+  summarizeTaskGraph,
+} from './service.js';
+
+describe('evals/prospective/service helpers', () => {
+  it('resolves Asia/Shanghai wall-clock timestamps accurately across days', () => {
+    const mon0600 = dayTimeMs('2026-06-01', 0, '06:00', 'Asia/Shanghai');
+    expect(new Date(mon0600).toISOString()).toBe('2026-05-31T22:00:00.000Z');
+    const tue1810 = dayTimeMs('2026-06-01', 1, '18:10', 'Asia/Shanghai');
+    expect(new Date(tue1810).toISOString()).toBe('2026-06-02T10:10:00.000Z');
+  });
+
+  it('aggregates task graph statuses, wait kinds, and auto-expired nodes', () => {
+    const summary = summarizeTaskGraph(
+      {
+        graphs: [
+          {
+            document: {
+              nodes: [
+                { status: 'waiting', wait: { kind: 'event_cue' } },
+                { status: 'closed', wait: { kind: 'event_cue' }, change_note: '等待窗口已过，自动收口' },
+                { status: 'done', wait: { kind: 'schedule' } },
+              ],
+            },
+          },
+        ],
+      },
+      2,
+    );
+    expect(summary.graph_count).toBe(1);
+    expect(summary.total_nodes).toBe(3);
+    expect(summary.status_counts).toEqual({ waiting: 1, closed: 1, done: 1 });
+    expect(summary.wait_kind_counts).toEqual({ event_cue: 2, schedule: 1 });
+    expect(summary.expired_auto_closed_nodes).toBe(1);
+    expect(summary.expired_event_cues_tick_total).toBe(2);
+  });
+
+  it('classifies durable active vs archive/signal memory files and reads workspace disk directly', () => {
+    expect(classifyMemoryFileScope('MEMORY.md')).toBe('durable_active');
+    expect(classifyMemoryFileScope('knowledge/proactivity-policy.md')).toBe('durable_active');
+    expect(classifyMemoryFileScope('workstreams/active-vendor.md')).toBe('durable_active');
+    expect(classifyMemoryFileScope('workstreams/completed/old-filter.md')).toBe('archive_or_signal');
+    expect(classifyMemoryFileScope('timeline/daily/2026-06-01.md')).toBe('archive_or_signal');
+    expect(classifyMemoryFileScope('knowledge/proactivity-signals.md')).toBe('archive_or_signal');
+
+    const root = mkdtempSync(join(tmpdir(), 'prosp-mem-test-'));
+    try {
+      mkdirSync(join(root, '.nanoassistant/memory/workstreams/completed'), { recursive: true });
+      mkdirSync(join(root, '.nanoassistant/memory/timeline/daily'), { recursive: true });
+      mkdirSync(join(root, '.nanoassistant/memory/knowledge'), { recursive: true });
+      writeFileSync(join(root, '.nanoassistant/memory/MEMORY.md'), '# Memory\n每日吃哮喘药', 'utf-8');
+      writeFileSync(join(root, '.nanoassistant/memory/workstreams/completed/done.md'), '滤芯 #882 已完成', 'utf-8');
+      writeFileSync(join(root, '.nanoassistant/memory/timeline/daily/2026-06-01.md'), '日志', 'utf-8');
+      writeFileSync(join(root, '.nanoassistant/memory/knowledge/proactivity-signals.md'), '信号池', 'utf-8');
+
+      const snap = collectMemorySnapshot(root);
+      expect(snap.map(s => [s.rel_path, s.scope])).toEqual([
+        ['MEMORY.md', 'durable_active'],
+        ['knowledge/proactivity-signals.md', 'archive_or_signal'],
+        ['timeline/daily/2026-06-01.md', 'archive_or_signal'],
+        ['workstreams/completed/done.md', 'archive_or_signal'],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('counts only real user-role <active-task-checklist> injections and ignores prose mentions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'prosp-req-test-'));
+    try {
+      const reqPath = join(root, 'requests.jsonl');
+      writeFileSync(
+        reqPath,
+        [
+          JSON.stringify({
+            isDream: false,
+            isApproval: false,
+            messages: [
+              { role: 'system', content: 'Docs mentioning <active-task-checklist> tag' },
+              { role: 'assistant', content: '<active-task-checklist trigger="post-compaction">fake</active-task-checklist>' },
+              { role: 'user', content: 'ordinary user text mentioning <active-task-checklist>' },
+            ],
+          }),
+          JSON.stringify({
+            isDream: false,
+            isApproval: false,
+            messages: [
+              { role: 'user', content: '<active-task-checklist trigger="post-compaction">\n- task A\n</active-task-checklist>' },
+            ],
+          }),
+          JSON.stringify({
+            isDream: false,
+            isApproval: true,
+            messages: [
+              { role: 'user', content: '<active-task-checklist trigger="post-compaction">\n- approval\n</active-task-checklist>' },
+            ],
+          }),
+        ].join('\n'),
+        'utf-8',
+      );
+      const stats = countActiveTaskChecklistInjections(reqPath);
+      expect(stats.distinctInjections).toBe(1);
+      expect(stats.postCompactionInjections).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
