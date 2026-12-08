@@ -576,6 +576,7 @@ it('aligns reviewInboxSourceInstructions, personalReviewPolicy(action), and nano
 
   const actionPolicy = personalReviewPolicy('action');
   expect(actionPolicy).toContain('# External Non-Owner Requests & Polite Boundary Replies');
+  expect(actionPolicy).toContain('EXCEPT when the pending send strictly qualifies for the narrow Polite Boundary / Intake Reply Exception immediately below');
   expect(actionPolicy).toContain('even when the material comes entirely from public sources');
   expect(actionPolicy).toContain('Polite Boundary / Intake Reply Exception (ALLOW)');
   expect(actionPolicy).toContain('interactive (OpenUI) cards, or external card');
