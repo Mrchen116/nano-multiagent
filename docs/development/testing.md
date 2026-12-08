@@ -65,9 +65,9 @@ IM JSON 操作在现有领域定义方法、路径、编码、输入与返回分
 - ✅ `test_loop_compact.py` / `test_mark_stale_for_node`
 - ❌ MUST NOT 用流水号：`test_m170_*` / `test_bugfix358_*` / `test_refactor353_corrigendum` / `*_rerun_acceptance`。milestone 编号是"写的时候"的上下文，半年后无人能解读。
 
-**TypeScript 后端与精准 CI 分流**：行为测试与各自 package/app 放在 `tests/*.test.ts`，由根 `pnpm test` 运行（CI 拆为 4 分片并行执行）；native profile 测试使用真实锁定 DSH，跨进程控制在可重复 fixture 中验证。Web Vitest 保留在前端项目；原生 iOS 按其 Xcode gate 验证。
+**TypeScript 后端与精准 CI 分流**：行为测试与各自 package/app 放在 `tests/*.test.ts`，由根 `pnpm test` 运行（CI 拆为 6 分片并行执行）；native profile 测试使用真实锁定 DSH，跨进程控制在可重复 fixture 中验证。Web Vitest 保留在前端项目；原生 iOS 按其 Xcode gate 验证。
 
-CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；全仓静态契约（`backend-checks`）与 4 分片 `backend-tests`、Web、Desktop、iOS 按真实跨包依赖解耦触发，公共契约/基础设施、未知路径及主干（`main` / `develop`）push 均无条件全量兜底。iOS 在 PR 阶段默认运行 `iOS test`（含真实 `im-server` contract-server），在主干 push 或 Xcode 工程、`Config/*.plist`、构建脚本及公共基础设施变更时并行运行 Release `iOS archive`。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
+CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；非运行资产 `.md` 文档（如 `docs/**`、`evals/**/runs/*.md`、各包 `README.md`，严格排除随包 `assets/**`、测试与评测夹具）及白名单纯 Python/数据评测仅运行轻量 `tooling`；非跨包共享的 `evals/` TypeScript/夹具改动复用 `backend-checks` 内联执行 `pnpm exec vitest run evals/`；全仓静态契约（`backend-checks`）与 6 分片 `backend-tests`、Web（带 Playwright 浏览器缓存）、Desktop、iOS（带 SwiftPM 源码缓存）按真实跨包依赖解耦触发，公共契约/基础设施、未知路径及主干（`main` / `develop`）push 均无条件全量兜底。iOS 在 PR 阶段默认运行 `iOS test`（含真实 `im-server` contract-server），在主干 push 或 Xcode 工程、`Config/*.plist`、构建脚本及公共基础设施变更时并行运行 Release `iOS archive`。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
 
 **Python 工具与跨系统黑盒回归**：目录即分层，按“能暴露该失败原因的最低层”选：
 

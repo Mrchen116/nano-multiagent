@@ -35,6 +35,7 @@ jobs:
     outputs:
       repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
       backend_tests: ${{ steps.scope.outputs.backend_tests }}
+      eval_tests: ${{ steps.scope.outputs.eval_tests }}
       frontend: ${{ steps.scope.outputs.frontend }}
       desktop: ${{ steps.scope.outputs.desktop }}
       ios_test: ${{ steps.scope.outputs.ios_test }}
@@ -141,15 +142,18 @@ jobs:
           tests/contract/test_client_contract_parity.py::test_generated_client_contracts_are_fresh_and_complete
           tests/unit/test_desktop_packaging.py::test_build_graph_closes_multi_version_hoists_and_dsh_web_zod_edge
           -q
+      - name: Evaluation TypeScript unit tests
+        if: needs.changes.outputs.eval_tests == 'true' && needs.changes.outputs.backend_tests != 'true'
+        run: pnpm exec vitest run evals/
 
   backend-tests:
-    name: TypeScript backend tests (${{ matrix.shard }}/4)
+    name: TypeScript backend tests (${{ matrix.shard }}/6)
     needs: changes
     if: needs.changes.outputs.backend_tests == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     # Keep native runtime regression tests on the validated runner image.
     runs-on: ubuntu-24.04
     steps:
@@ -186,7 +190,7 @@ jobs:
       - name: Build workspace
         run: pnpm build
       - name: Native runtime and IM regressions
-        run: pnpm test --shard=${{ matrix.shard }}/4
+        run: pnpm test --shard=${{ matrix.shard }}/6
 
   ios-test:
     name: iOS test
@@ -215,6 +219,11 @@ jobs:
           path: ${{ runner.temp }}/npm-cache
           key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
           restore-keys: npm-frontend-${{ runner.os }}-
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: /tmp/nano-ios-build/SourcePackages
+          key: ios-spm-${{ runner.os }}-xcode-26.4.1-${{ hashFiles('src/IM/ios/NanoIM.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install shared renderer dependencies
         env:
@@ -248,6 +257,11 @@ jobs:
           path: ${{ runner.temp }}/npm-cache
           key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
           restore-keys: npm-frontend-${{ runner.os }}-
+      - name: Cache SwiftPM source packages
+        uses: actions/cache@v4
+        with:
+          path: /tmp/nano-ios-build/SourcePackages
+          key: ios-spm-${{ runner.os }}-xcode-26.4.1-${{ hashFiles('src/IM/ios/NanoIM.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install shared renderer dependencies
         env:
@@ -342,6 +356,12 @@ jobs:
           path: ${{ runner.temp }}/npm-cache
           key: npm-frontend-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
           restore-keys: npm-frontend-${{ runner.os }}-
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('src/IM/frontend/package-lock.json') }}
 
       - name: Install shared contract dependencies
         working-directory: .
@@ -362,9 +382,13 @@ jobs:
         run: npx tsc -b
       - name: Bundle Web IM for browser
         run: npx vite build
+      - name: Install Playwright Chromium system dependencies (cached browser)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Install Playwright Chromium and system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
       - name: Verify team membership through Chromium and IM
-        run: |
-          npx playwright install --with-deps chromium
-          npx tsx tests/team-membership.browser.ts
+        run: npx tsx tests/team-membership.browser.ts
       - name: vitest run
         run: npm run test

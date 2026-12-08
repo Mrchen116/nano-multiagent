@@ -15,6 +15,7 @@ import sys
 SCOPE_KEYS = (
     "repo_contracts",
     "backend_tests",
+    "eval_tests",
     "frontend",
     "desktop",
     "ios_test",
@@ -86,6 +87,55 @@ NODE_CONTRACT_TESTS = frozenset(
     }
 )
 
+# Markdown paths that are runtime assets or test fixtures rather than plain docs.
+NON_DOC_MARKDOWN_PREFIXES = (
+    "tests/",
+    "evals/spec_design_alignment/base_repo/",
+    "evals/spec_design_alignment/cases/",
+    "evals/agent_coordination/cases/",
+)
+
+# `evals/` paths directly or transitively imported/invoked by `packages/` or `apps/` tests.
+EVAL_BACKEND_FILES = frozenset(
+    {
+        "evals/memory/nano-product.ts",
+        "evals/owner-chat-product.ts",
+        "evals/memory/dataset.ts",
+        "evals/eval_common.py",
+        "evals/pa-eval-rig.ts",
+    }
+)
+EVAL_BACKEND_PREFIXES = (
+    "evals/halo/",
+    "evals/dolphinbench/",
+)
+
+# Strict fail-safe allowlist of `evals/` files verified covered exclusively by `tooling` (pytest/ruff).
+EVAL_TOOLING_ONLY_FILES = frozenset(
+    {
+        "evals/prospective/dataset.py",
+        "evals/prospective/mcp_server.py",
+        "evals/prospective/run.py",
+        "evals/prospective/scorer.py",
+        "evals/triggerbench/dataset.py",
+        "evals/triggerbench/judge.py",
+        "evals/triggerbench/run.py",
+        "evals/spec_design_alignment/validate_dataset.py",
+        "evals/spec_design_alignment/source-roots.json",
+    }
+)
+EVAL_TOOLING_ONLY_PREFIXES = (
+    "evals/prospective/data/",
+    "evals/spec_design_alignment/schema/",
+    "evals/spec_design_alignment/templates/",
+    "evals/spec_design_alignment/receipts/",
+    "evals/spec_design_alignment/diagnostics/",
+)
+EVAL_TOOLING_ONLY_TOP_PY_DIRS = (
+    "evals/agent_coordination/",
+    "evals/pa_disclosure_review/",
+)
+
 # Core frontend auth/cache/i18n modules transitively imported by backend HTTP
 # contract tests, Desktop local-wire fixture, and iOS interactive WKWebView bundle.
 FRONTEND_CORE_SHARED_PREFIXES = (
@@ -148,6 +198,7 @@ class ScopeDecision:
 
     repo_contracts: bool
     backend_tests: bool
+    eval_tests: bool
     frontend: bool
     desktop: bool
     ios_test: bool
@@ -155,10 +206,11 @@ class ScopeDecision:
     reasons: tuple[str, ...]
 
     def as_dict(self) -> dict[str, bool]:
-        """Return boolean switch mapping for all 6 CI scopes."""
+        """Return boolean switch mapping for all 7 CI scopes."""
         return {
             "repo_contracts": self.repo_contracts,
             "backend_tests": self.backend_tests,
+            "eval_tests": self.eval_tests,
             "frontend": self.frontend,
             "desktop": self.desktop,
             "ios_test": self.ios_test,
@@ -167,11 +219,11 @@ class ScopeDecision:
 
 
 def _all_true(reason: str) -> ScopeDecision:
-    return ScopeDecision(True, True, True, True, True, True, (reason,))
+    return ScopeDecision(True, True, True, True, True, True, True, (reason,))
 
 
 def _all_false(reason: str) -> ScopeDecision:
-    return ScopeDecision(False, False, False, False, False, False, (reason,))
+    return ScopeDecision(False, False, False, False, False, False, False, (reason,))
 
 
 def _is_frontend_tsconfig(path: str) -> bool:
@@ -202,12 +254,40 @@ def _is_pure_local_script(path: str) -> bool:
     return False
 
 
+def _is_runtime_asset_path(path: str) -> bool:
+    parts = Path(path).parts
+    return len(parts) >= 3 and parts[0] in {"packages", "apps"} and parts[2] == "assets"
+
+
+def _is_non_runtime_markdown(path: str) -> bool:
+    if not path.endswith(".md"):
+        return False
+    if _is_runtime_asset_path(path):
+        return False
+    return not any(path.startswith(prefix) for prefix in NON_DOC_MARKDOWN_PREFIXES)
+
+
 def _is_docs_or_meta(path: str) -> bool:
     if path in DOCS_AND_META_FILES:
         return True
-    if "/" not in path and path.endswith(".md"):
+    if _is_non_runtime_markdown(path):
         return True
     return any(path.startswith(prefix) for prefix in DOCS_AND_META_PREFIXES)
+
+
+def _is_eval_tooling_only(path: str) -> bool:
+    if path in EVAL_TOOLING_ONLY_FILES:
+        return True
+    if any(path.startswith(prefix) for prefix in EVAL_TOOLING_ONLY_PREFIXES):
+        return True
+    for prefix in EVAL_TOOLING_ONLY_TOP_PY_DIRS:
+        if (
+            path.startswith(prefix)
+            and "/" not in path[len(prefix) :]
+            and path.endswith(".py")
+        ):
+            return True
+    return False
 
 
 def _is_pure_python_tooling(path: str) -> bool:
@@ -235,7 +315,7 @@ def classify_changed_paths(
         event_name: GitHub Actions event name (`pull_request`, `push`, `merge_group`).
 
     Returns:
-        ScopeDecision with the 6 boolean triggers and diagnostic reasons.
+        ScopeDecision with the 7 boolean triggers and diagnostic reasons.
     """
     if event_name != "pull_request":
         return _all_true(f"non-PR event ({event_name}) -> full run")
@@ -319,9 +399,19 @@ def classify_changed_paths(
             matched = True
 
         elif path.startswith("evals/"):
-            flags["repo_contracts"] = True
-            flags["backend_tests"] = True
-            matched = True
+            if path in EVAL_BACKEND_FILES or any(
+                path.startswith(prefix) for prefix in EVAL_BACKEND_PREFIXES
+            ):
+                flags["repo_contracts"] = True
+                flags["backend_tests"] = True
+                matched = True
+            elif _is_eval_tooling_only(path):
+                reasons.append(f"eval python/data tooling ({path}) -> tooling only")
+                continue
+            else:
+                flags["repo_contracts"] = True
+                flags["eval_tests"] = True
+                matched = True
 
         elif path.startswith("packaging/windows-host/") or path.startswith(
             "packaging/desktop/windows/"
@@ -387,6 +477,7 @@ def classify_changed_paths(
     return ScopeDecision(
         repo_contracts=flags["repo_contracts"],
         backend_tests=flags["backend_tests"],
+        eval_tests=flags["eval_tests"],
         frontend=flags["frontend"],
         desktop=flags["desktop"],
         ios_test=flags["ios_test"],
