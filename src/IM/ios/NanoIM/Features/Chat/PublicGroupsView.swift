@@ -14,13 +14,16 @@ struct PublicGroupsView: View {
     var body: some View {
         List {
             if let error {
-                ErrorNotice(message: error)
+                ErrorNotice(message: error).listRowSeparator(.hidden)
                 Button(L("重试", "Retry")) { Task { await load() } }
+                    .buttonStyle(.crewdenSecondary)
+                    .listRowSeparator(.hidden)
             }
-            if !loaded && error == nil { ProgressView() }
+            if !loaded && error == nil { ProgressView().listRowSeparator(.hidden) }
             if loaded && filtered.isEmpty && error == nil {
                 Text(search.isEmpty ? L("暂无公开群", "No public groups") : L("没有匹配的群聊", "No matching groups"))
                     .foregroundStyle(NanoTheme.muted)
+                    .listRowSeparator(.hidden)
             }
             ForEach(filtered) { chat in
                 Button { completed(chat) } label: {

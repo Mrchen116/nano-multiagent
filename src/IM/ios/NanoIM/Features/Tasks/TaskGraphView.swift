@@ -8,8 +8,10 @@ struct TaskDetailLoader: View {
     var onOpenGraph: ((String, String?) -> Void)? = nil
     var showsDismissButton: Bool = true
     var actionConversationID: String? = nil
+    @Environment(\.dismiss) private var dismiss
     @State private var graph: TaskGraph?
     @State private var error: String?
+    @State private var loadRevision = 0
 
     var body: some View {
         Group {
@@ -24,13 +26,36 @@ struct TaskDetailLoader: View {
                     actionConversationID: actionConversationID
                 )
             } else if let error {
-                ContentUnavailableView(L("任务不可用", "Task unavailable"), systemImage: "exclamationmark.circle", description: Text(error))
+                VStack(spacing: 14) {
+                    ContentUnavailableView(L("任务不可用", "Task unavailable"), systemImage: "exclamationmark.circle", description: Text(error))
+                    Button(L("重试", "Retry")) {
+                        self.error = nil
+                        loadRevision += 1
+                    }
+                    .buttonStyle(.crewdenSecondary)
+                }
+                .padding()
+                .toolbar {
+                    if showsDismissButton {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L("关闭", "Close")) { dismiss() }
+                        }
+                    }
+                }
             } else {
                 ProgressView()
+                    .toolbar {
+                        if showsDismissButton {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(L("关闭", "Close")) { dismiss() }
+                            }
+                        }
+                    }
             }
         }
-        .task {
-            do { graph = try await client.taskGraph(graphID) }
+        .task(id: loadRevision) {
+            do { graph = try await client.taskGraph(graphID); error = nil }
+            catch is CancellationError {}
             catch { self.error = error.localizedDescription }
         }
     }
@@ -47,6 +72,7 @@ struct TaskGraphView: View {
     @State private var graph: TaskGraph?
     @State private var selected: TaskNode?
     @State private var error: String?
+    @State private var mutationError: String?
     @State private var creating = false
     @State private var showingHelp = false
     @State private var visible = true
@@ -65,7 +91,7 @@ struct TaskGraphView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         breadcrumbBar(scope: scope, graph: graph)
                         northStarBanner(root: root, scope: scope, graph: graph)
-                        if let error { ErrorNotice(message: error) }
+                        if let activeError = mutationError ?? error { ErrorNotice(message: activeError) }
                         verticalStageSpine(scope: scope, graph: graph)
                     }
                     .padding(14)
@@ -81,7 +107,11 @@ struct TaskGraphView: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button(L("重试", "Retry")) { Task { await load() } }
+                    Button(L("重试", "Retry")) {
+                        mutationError = nil
+                        Task { await load() }
+                    }
+                    .buttonStyle(.crewdenSecondary)
                 }
             } else {
                 ProgressView()
@@ -216,9 +246,10 @@ struct TaskGraphView: View {
 
                 if graph.conversation.can_write {
                     Button { creating = true } label: {
-                        Label(L("+ 子任务", "+ Subtask"), systemImage: "plus")
+                        Label(L("子任务", "Subtask"), systemImage: "plus")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(NanoTheme.ink)
+                            .lineLimit(1)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                             .background(NanoTheme.canvas, in: Capsule())
@@ -360,18 +391,12 @@ struct TaskGraphView: View {
     }
 
     private func dotColor(for status: String) -> Color {
-        switch status {
-        case "done": return .green
-        case "proposed": return Color(red: 0.87, green: 0.66, blue: 0.16)
-        case "doing", "in_review": return NanoTheme.accent
-        case "waiting": return .orange
-        default: return NanoTheme.muted.opacity(0.65)
-        }
+        TaskStatusPalette.forStatus(status).dot
     }
 
     private func stageNodeCard(node: TaskNode, stageIndex: Int?, scope: TaskNode, graph: TaskGraph, nested: Bool = false) -> some View {
         let childCount = graph.directChildren(of: node.id).count
-        let hasSubscope = childCount > 0 || node.mode != "none"
+        let hasSubscope = node.id != scope.id && (childCount > 0 || node.mode != "none")
         let prereqBlocked = node.isPrereqBlocked(in: graph)
         let isSelectedCandidate = scope.selected_candidate_id == node.id
         let isBusy = busyNodeIDs.contains(node.id)
@@ -508,23 +533,25 @@ struct TaskGraphView: View {
 
     private func approveNode(_ node: TaskNode, in graph: TaskGraph) async {
         busyNodeIDs.insert(node.id)
+        mutationError = nil
         defer { busyNodeIDs.remove(node.id) }
         do {
             try await client.approveTask(graphID: graph.graph_id, revision: graph.revision, nodeID: node.id)
             await load()
         } catch {
-            self.error = error.localizedDescription
+            mutationError = error.localizedDescription
         }
     }
 
     private func setNodeStatus(_ node: TaskNode, status: String, in graph: TaskGraph) async {
         busyNodeIDs.insert(node.id)
+        mutationError = nil
         defer { busyNodeIDs.remove(node.id) }
         do {
             try await client.applyTask(graph, operations: [TaskOperations.setStatus(nodeID: node.id, status: status)], key: UUID().uuidString)
             await load()
         } catch {
-            self.error = error.localizedDescription
+            mutationError = error.localizedDescription
         }
     }
 
@@ -561,7 +588,11 @@ private func referenceText(_ node: TaskNode, graph: TaskGraph, base: URL) -> Str
     var url = URLComponents(url: base, resolvingAgainstBaseURL: false)!
     url.path = "/tasks/\(graph.graph_id)"
     url.queryItems = [.init(name: "node", value: node.id)]
-    return "[\(node.title)](\(url.url!.absoluteString))"
+    let escapedTitle = node.title
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "[", with: "\\[")
+        .replacingOccurrences(of: "]", with: "\\]")
+    return "[\(escapedTitle)](\(url.url!.absoluteString))"
 }
 
 private struct TaskNodeGraphTarget: Hashable, Identifiable {
@@ -581,6 +612,7 @@ struct TaskNodeView: View {
     var actionConversationID: String? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var updatedGraph: TaskGraph?
     @State private var editing = false
     @State private var confirmDelete = false
@@ -588,6 +620,8 @@ struct TaskNodeView: View {
     @State private var claiming = false
     @State private var busy = false
     @State private var error: String?
+    @State private var mutationError: String?
+    @State private var copiedReference = false
     @State private var pushedGraph: TaskNodeGraphTarget?
 
     private var currentGraph: TaskGraph { updatedGraph ?? graph }
@@ -608,9 +642,16 @@ struct TaskNodeView: View {
             let prereqBlocked = node.isPrereqBlocked(in: graph)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if let error {
-                        ErrorNotice(message: error)
-                        Button(L("读取最新内容", "Read latest content")) { Task { await refresh() } }
+                    if let activeError = mutationError ?? error {
+                        ErrorNotice(message: activeError)
+                        Button(L("读取最新内容", "Read latest content")) {
+                            mutationError = nil
+                            Task { await refresh() }
+                        }
+                        .buttonStyle(.crewdenSecondary)
+                    }
+                    if copiedReference {
+                        CrewdenFeedbackBanner(notice: L("已复制任务引用", "Copied task reference"))
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -657,25 +698,24 @@ struct TaskNodeView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(L("提议事项 · 你点批准前不会自动执行", "Proposed item · Nothing runs until you approve"))
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(Color(red: 0.37, green: 0.28, blue: 0.06))
+                                .foregroundStyle(NanoTheme.warmText)
                             if node.can_edit == true {
                                 HStack(spacing: 8) {
                                     Button(TaskProposalButtons.approveTitle(blocked: prereqBlocked)) {
                                         Task { await approve() }
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.crewdenPrimary)
                                     Button(L("先存着", "Stash")) { Task { await changeStatus("backlog") } }
-                                        .buttonStyle(.bordered)
-                                    Button(L("不采纳", "Dismiss")) { Task { await changeStatus("closed") } }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.crewdenSecondary)
+                                    Button(L("关闭", "Close")) { Task { await changeStatus("closed") } }
+                                        .buttonStyle(.crewdenOutline)
                                 }
-                                .controlSize(.small)
                                 .disabled(busy)
                             }
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color("Butter").opacity(0.45), in: RoundedRectangle(cornerRadius: 13))
+                        .background(NanoTheme.warmBackground, in: RoundedRectangle(cornerRadius: 13))
                     }
 
                     if node.status == "waiting" {
@@ -687,43 +727,40 @@ struct TaskNodeView: View {
                             HStack(spacing: 8) {
                                 if node.status == "in_review" {
                                     Button(L("确认完成", "Confirm done")) { Task { await changeStatus("done") } }
-                                        .buttonStyle(.borderedProminent)
+                                        .buttonStyle(.crewdenPrimary)
                                 }
                                 if node.status == "backlog" {
                                     Button(L("↑ 提上日程", "↑ Schedule")) { Task { await changeStatus("todo") } }
-                                        .buttonStyle(.borderedProminent)
+                                        .buttonStyle(.crewdenPrimary)
                                 }
                                 if ["waiting", "paused"].contains(node.status) {
                                     Button(L("恢复推进", "Resume")) { Task { await changeStatus("doing") } }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.crewdenSecondary)
                                 }
                                 if node.status == "waiting" {
                                     Button(L("暂缓", "Pause")) { Task { await changeStatus("paused") } }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.crewdenSecondary)
                                 }
                             }
                             if ["waiting", "paused"].contains(node.status) {
                                 HStack(spacing: 8) {
                                     Button(L("先存着", "Stash")) { Task { await changeStatus("backlog") } }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.crewdenSecondary)
                                     if node.status == "waiting" {
                                         Button(L("关闭", "Close")) { Task { await changeStatus("closed") } }
-                                            .buttonStyle(.bordered)
-                                            .tint(NanoTheme.muted)
+                                            .buttonStyle(.crewdenOutline)
                                     }
                                 }
                             }
                         }
-                        .controlSize(.small)
                         .disabled(busy)
                     }
 
-                    if node.can_claim == true && node.status != "proposed" {
+                    if node.can_claim == true && !["proposed", "doing", "closed"].contains(node.status) {
                         Button(L("领取任务", "Claim task")) {
                             if node.status == "done" { claiming = true } else { Task { await claim() } }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.crewdenSecondary)
                         .disabled(busy)
                     }
 
@@ -755,8 +792,8 @@ struct TaskNodeView: View {
                     }
 
                     if node.mode != "none" || (node.direct_counts?.total ?? 0) > 0 {
-                        NavigationLink {
-                            TaskGraphView(client: client, graphID: graph.graph_id, scopeID: node.id, onReference: onReference)
+                        Button {
+                            openGraph(graphID: graph.graph_id, scopeID: node.id)
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -765,8 +802,9 @@ struct TaskNodeView: View {
                                     if let counts = node.direct_counts {
                                         Text(L("已完成 \(counts.done) / \(counts.total)", "\(counts.done) / \(counts.total) done"))
                                             .font(.caption)
+                                            .foregroundStyle(NanoTheme.muted)
                                     }
-                                    Image(systemName: "chevron.right").font(.caption)
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(NanoTheme.muted)
                                 }
                                 if let counts = node.direct_counts, counts.total > 0 {
                                     ProgressView(value: Double(counts.done), total: Double(counts.total))
@@ -845,11 +883,8 @@ struct TaskNodeView: View {
                 if node.can_edit == true {
                     Button { editing = true } label: {
                         Label(L("编辑任务", "Edit task"), systemImage: "square.and.pencil")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.crewdenPrimaryFull)
                     .disabled(busy)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
@@ -875,7 +910,8 @@ struct TaskNodeView: View {
                 Button(L("取消", "Cancel"), role: .cancel) {}
                 Button(L("领取", "Claim")) { Task { await claim() } }
             }
-            .task {
+            .task(id: scenePhase == .active) {
+                guard scenePhase == .active else { return }
                 while !Task.isCancelled {
                     await refresh()
                     try? await Task.sleep(for: .seconds(3))
@@ -891,6 +927,11 @@ struct TaskNodeView: View {
                     Menu {
                         Button(L("复制引用", "Copy reference"), systemImage: "link") {
                             UIPasteboard.general.string = referenceText(node, graph: graph, base: client.baseURL)
+                            copiedReference = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                copiedReference = false
+                            }
                         }
                         if node.can_delete == true {
                             Button(L("删除任务及子树", "Delete task and subtree"), systemImage: "trash", role: .destructive) {
@@ -940,9 +981,11 @@ struct TaskNodeView: View {
         guard !editing else { return }
         do {
             let fresh = try await client.taskGraph(graph.graph_id)
+            try Task.checkCancellation()
             guard !editing else { return }
             updatedGraph = fresh
             error = nil
+        } catch is CancellationError {
         } catch {
             guard !editing else { return }
             self.error = error.localizedDescription
@@ -951,45 +994,45 @@ struct TaskNodeView: View {
     }
 
     private func approve() async {
-        busy = true; error = nil; defer { busy = false }
+        busy = true; mutationError = nil; defer { busy = false }
         do {
             try await client.approveTask(graphID: currentGraph.graph_id, revision: currentGraph.revision, nodeID: nodeID, conversationID: actionConversationID)
             await refresh()
-        } catch { self.error = error.localizedDescription }
+        } catch { mutationError = error.localizedDescription }
     }
 
     private func changeStatus(_ status: String) async {
-        busy = true; error = nil; defer { busy = false }
+        busy = true; mutationError = nil; defer { busy = false }
         do {
             try await client.applyTask(currentGraph, operations: [TaskOperations.setStatus(nodeID: nodeID, status: status)], conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
-        } catch { self.error = error.localizedDescription }
+        } catch { mutationError = error.localizedDescription }
     }
 
     private func expandSingleCardToGoal() async {
-        busy = true; error = nil; defer { busy = false }
+        busy = true; mutationError = nil; defer { busy = false }
         do {
             try await client.applyTask(currentGraph, operations: [TaskOperations.setMode(nodeID: nodeID, mode: "dag")], conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
             openGraph(graphID: currentGraph.graph_id, scopeID: nodeID)
-        } catch { self.error = error.localizedDescription }
+        } catch { mutationError = error.localizedDescription }
     }
 
     private func claim() async {
         if currentGraph.nodes.first(where: { $0.id == nodeID })?.status == "done",
            claimReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            error = L("请填写返工原因。", "Provide a rework reason.")
+            mutationError = L("请填写返工原因。", "Provide a rework reason.")
             return
         }
-        busy = true; defer { busy = false }
+        busy = true; mutationError = nil; defer { busy = false }
         do {
             try await client.applyTask(currentGraph, operations: [.object(["op": .string("claim_task"), "node_id": .string(nodeID)])], note: claimReason, conversationID: actionConversationID, key: UUID().uuidString)
             await refresh()
-        } catch { self.error = error.localizedDescription }
+        } catch { mutationError = error.localizedDescription }
     }
 
     private func delete() async {
-        busy = true; defer { busy = false }
+        busy = true; mutationError = nil; defer { busy = false }
         do {
             let _: JSONValue = try await client.send(
                 "/im/v1/task-graphs/\(graph.graph_id.pathComponent)",
@@ -1002,7 +1045,7 @@ struct TaskNodeView: View {
             )
             client.notifyTaskGraphChanged(graph.graph_id)
             dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch { mutationError = error.localizedDescription }
     }
 
     private func related(_ nodes: [TaskNode], title: String) -> some View {
@@ -1014,7 +1057,7 @@ struct TaskNodeView: View {
                     nodeID: node.id,
                     onReference: onReference,
                     onOpenGraph: onOpenGraph,
-                    showsDismissButton: showsDismissButton,
+                    showsDismissButton: false,
                     actionConversationID: actionConversationID
                 )
             } label: {

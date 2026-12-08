@@ -15,6 +15,8 @@ struct ChatInfoView: View {
     @State private var contactsLoaded = false
     @State private var contactsError: String?
     @State private var error: String?
+    @State private var renameError: String?
+    @State private var memberError: String?
     @State private var personal: NativePersonalAgentState.Binding?
     @State private var busy = false
     @State private var confirmDelete = false
@@ -106,9 +108,17 @@ struct ChatInfoView: View {
                     if let error { ErrorNotice(message: error) }
                 }.padding(.horizontal, 22).padding(.vertical, 16)
             } else if let error {
-                ErrorNotice(message: error)
-                Button(L("重试", "Retry")) { Task { await load() } }
-            } else { ProgressView() }
+                VStack(spacing: 12) {
+                    ErrorNotice(message: error)
+                    Button(L("重试", "Retry")) { Task { await load() } }
+                        .buttonStyle(.crewdenSecondary)
+                }
+                .padding(22)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+            }
         }.background(NanoTheme.surface).foregroundStyle(NanoTheme.ink).buttonStyle(.plain)
         .navigationTitle(L("聊天详情", "Conversation details")).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -132,26 +142,32 @@ struct ChatInfoView: View {
                 }
             }
         }
-        .sheet(isPresented: $editingName, onDismiss: { title = chat?.title ?? "" }) {
+        .sheet(isPresented: $editingName, onDismiss: { title = chat?.title ?? ""; renameError = nil }) {
             NavigationStack {
-                Form {
-                    TextField(L("名称", "Name"), text: $title)
-                    if let error { ErrorNotice(message: error) }
-                }.navigationTitle(L("修改名称", "Rename")).navigationBarTitleDisplayMode(.inline)
+                CrewdenFormPage {
+                    CrewdenSection(L("名称", "Name")) {
+                        CrewdenFieldRow(label: L("聊天名称", "Conversation name"), prompt: L("名称", "Name"), text: $title, accessibilityLabel: L("名称", "Name"))
+                    }
+                    CrewdenFeedbackBanner(error: renameError)
+                }
+                .navigationTitle(L("修改名称", "Rename")).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { editingName = false }.disabled(busy) }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(L("保存", "Save")) { mutate(["title": .string(title)]) }
+                        Button(L("保存", "Save")) {
+                            renameError = nil
+                            mutate(["title": .string(title.trimmingCharacters(in: .whitespacesAndNewlines))], isRename: true)
+                        }
                             .disabled(busy || !dirtyTitle || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }.presentationDetents([.medium, .large]).interactiveDismissDisabled(dirtyTitle || busy)
         }
-        .sheet(isPresented: $showingMembers, onDismiss: { rosterQuery = "" }) {
+        .sheet(isPresented: $showingMembers, onDismiss: { rosterQuery = ""; memberError = nil }) {
             if let chat {
                 NavigationStack {
                     List {
-                        if let error { ErrorNotice(message: error) }
+                        if let memberError { ErrorNotice(message: memberError).listRowSeparator(.hidden) }
                         let members = chat.participants.filter { actor in
                             rosterQuery.isEmpty || (actor.display_name ?? actor.id).localizedCaseInsensitiveContains(rosterQuery)
                                 || actor.id.localizedCaseInsensitiveContains(rosterQuery)
@@ -185,14 +201,16 @@ struct ChatInfoView: View {
             }
         }
             .task { await load() }
-            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; contactsLoaded = false; contacts = []; contactsError = nil }) {
+            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; contactsLoaded = false; contacts = []; contactsError = nil; memberError = nil }) {
                 NavigationStack {
                     List {
-                        if let error { ErrorNotice(message: error) }
+                        if let memberError { ErrorNotice(message: memberError).listRowSeparator(.hidden) }
                         if let contactsError {
-                            ErrorNotice(message: contactsError)
+                            ErrorNotice(message: contactsError).listRowSeparator(.hidden)
                             Button(L("重试", "Retry")) { Task { await loadContacts() } }
-                        } else if !contactsLoaded { ProgressView() }
+                                .buttonStyle(.crewdenSecondary)
+                                .listRowSeparator(.hidden)
+                        } else if !contactsLoaded { ProgressView().listRowSeparator(.hidden) }
                         if groupHasPrivateAgent {
                             Text(L("包含私有助手，不可添加其他团队成员。", "Contains a private assistant: external teammates cannot be added."))
                                 .font(.caption).foregroundStyle(NanoTheme.muted)
@@ -324,7 +342,7 @@ struct ChatInfoView: View {
         }
         catch { self.error = error.localizedDescription }
     }
-    private func mutate(_ patch: [String: JSONValue]) {
+    private func mutate(_ patch: [String: JSONValue], isRename: Bool = false) {
         Task { busy = true; defer { busy = false }
             do {
                 if let name = patch["title"]?.stringValue, chat?.peerAgent?.role == "personal" {
@@ -339,9 +357,12 @@ struct ChatInfoView: View {
                     }
                 }
                 let value: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)", method: "PATCH", body: patch)
-                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; await store.loadConversations()
+                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; renameError = nil; await store.loadConversations()
             }
-            catch { self.error = error.localizedDescription }
+            catch {
+                if isRename { renameError = error.localizedDescription }
+                else { self.error = error.localizedDescription }
+            }
         }
     }
     private func loadContacts() async {
@@ -356,7 +377,7 @@ struct ChatInfoView: View {
             static let imRequests: Set<IMNativeOperation> = [.chatAddParticipants]
             let participants: [ActorRef]; let confirm_project_context_share: Bool?
         }
-        busy = true; defer { busy = false }
+        busy = true; memberError = nil; defer { busy = false }
         do {
             let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/participants", body: Body(participants: members.map(\.actor), confirm_project_context_share: confirmProjectContextShare ? true : nil))
             selected = []; addingMembers = false; await load()
@@ -364,15 +385,15 @@ struct ChatInfoView: View {
             if (error as? APIError)?.code == "project_agent_cross_group_confirmation_required" {
                 confirmCrossGroupShare = true
             } else {
-                self.error = error.localizedDescription
+                memberError = error.localizedDescription
             }
         }
     }
     private func removeMember(_ actor: ActorRef) async {
         guard let userID = actor.user_id else { return }
-        busy = true; defer { busy = false }
+        busy = true; memberError = nil; defer { busy = false }
         do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)/participants/\(userID.pathComponent)"); remove = nil; await load() }
-        catch { self.error = error.localizedDescription }
+        catch { memberError = error.localizedDescription }
     }
     private func leaveGroup() async {
         busy = true; defer { busy = false }
@@ -383,6 +404,8 @@ struct ChatInfoView: View {
         } catch { self.error = error.localizedDescription }
     }
     private func deleteGroup() async {
+        guard !busy else { return }
+        busy = true; defer { busy = false }
         do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.loadConversations(); dismiss() }
         catch { self.error = error.localizedDescription }
     }

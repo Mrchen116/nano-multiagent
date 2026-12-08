@@ -24,6 +24,7 @@ struct AgentConfigView: View {
     var onDeleted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var capabilityToast: CapabilityToastMessage?
     @State private var checkingCapability = false
     @State private var config: AgentConfig?
@@ -201,7 +202,13 @@ struct AgentConfigView: View {
             if old != nil && old != new { Task { await load() } }
         }
         .refreshable { await load() }
-        .task { repeat { lifecycleContact = try? await client.agentContact(id: agentID, userID: lifecycleContact?.user_id); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled }
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                lifecycleContact = try? await client.agentContact(id: agentID, userID: lifecycleContact?.user_id)
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     private var scopeWidenMessage: String {
@@ -545,6 +552,14 @@ struct AgentConfigView: View {
                     serverRevokedRuntimes: serverRevokedRuntimes,
                     disabled: configurationDisabled,
                     embeddedInCard: true,
+                    dirty: dirty && !pending && !conflicted,
+                    canSave: canSave,
+                    busy: busy,
+                    error: error,
+                    saved: saved,
+                    scopeWidenMessage: scopeWidenMessage,
+                    onDiscard: discardDraft,
+                    onSave: { confirmed in await save(confirmedScopeWiden: confirmed, fromSubpage: true) },
                     onWorkersRefreshed: { refreshed in capabilities?.worker_runtimes = refreshed }
                 )
             }
@@ -849,7 +864,10 @@ struct AgentConfigView: View {
         guard let capabilities, !checkingCapability else { return }
         var candidate = draft
         let blocks = candidate.changeCapabilities(actions, capabilities: capabilities, personal: personal)
-        if let block = blocks.first { capabilityToast = .init(text: block.message, anchor: action.kind + ":" + action.name); return }
+        if let block = blocks.first {
+            capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+            return
+        }
         candidate.tool_allowlist = candidate.sanitizeStaticTools(personal: personal, capabilities: capabilities)
         let removed = candidate.removingCapabilities(from: draft, capabilities: capabilities, personal: personal)
         if removed.isEmpty { draft = candidate; return }
@@ -858,11 +876,16 @@ struct AgentConfigView: View {
             defer { checkingCapability = false }
             do {
                 let usage: CapabilityUsage = try await client.get(agentPath(agentID) + "/capability-usage")
-                if let block = usage.blocks(removing: removed).first { capabilityToast = .init(text: block.message, anchor: action.kind + ":" + action.name); return }
+                if let block = usage.blocks(removing: removed).first {
+                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+                    return
+                }
                 // Apply against the current draft so unrelated edits survive the request.
                 let blocks = draft.changeCapabilities(actions, capabilities: capabilities, personal: personal)
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-                if let block = blocks.first { capabilityToast = .init(text: block.message, anchor: action.kind + ":" + action.name) }
+                if let block = blocks.first {
+                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
+                }
             } catch { capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name) }
         }
     }
@@ -1052,13 +1075,20 @@ struct AgentToolsAndFeaturesView: View {
                         let isOn = option.source_group == "workspace"
                             ? (fixed.contains(option.name) || (allowsManager && option.enabled != false))
                             : (fixed.contains(option.name) || effectiveStatic.contains(option.name))
-                        let hasDesc = !(option.description ?? "").isEmpty
+                        let description = option.description ?? ""
+                        let needsExpansion = description.count > 72 || description.contains("\n")
                         let isExpanded = expandedTool == option.name
+                        let collapsedPreview: String? = {
+                            guard !description.isEmpty, !isExpanded else { return nil }
+                            if !needsExpansion { return description }
+                            let firstLine = description.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? description
+                            return firstLine.count > 72 ? String(firstLine.prefix(72)) + "…" : firstLine + "…"
+                        }()
 
                         VStack(alignment: .leading, spacing: 4) {
                             CrewdenToggleRow(
                                 title: option.name,
-                                subtitle: hasDesc && !isExpanded ? option.description : nil,
+                                subtitle: collapsedPreview,
                                 isOn: Binding(
                                     get: { isOn },
                                     set: { onCapabilityChange([.init(kind: "tool", name: option.name, enabled: $0)]) }
@@ -1067,7 +1097,7 @@ struct AgentToolsAndFeaturesView: View {
                             .disabled(disabled)
                             .capabilityAnchor("tool:" + option.name)
 
-                            if let description = option.description, !description.isEmpty {
+                            if needsExpansion {
                                 HStack {
                                     Button(isExpanded ? L("收起说明", "Hide details") : L("查看完整说明", "Full description")) {
                                         withAnimation(.easeInOut(duration: 0.15)) {

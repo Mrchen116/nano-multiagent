@@ -167,7 +167,8 @@ final class AvatarImageStore {
     private var images: [String: UIImage] = [:]
     @ObservationIgnored private var order: [String] = []
     @ObservationIgnored private var inFlight: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var failed: Set<String> = []
+    @ObservationIgnored private var failedAt: [String: Date] = [:]
+    private static let failureRetryInterval: TimeInterval = 30
 
     init(client: IMClient? = nil, maxEntries: Int = 256) {
         self.client = client
@@ -201,10 +202,10 @@ final class AvatarImageStore {
     func loadIfNeeded(_ ref: UserAvatarRef) {
         guard let client, !ref.userID.isEmpty, !ref.version.isEmpty else { return }
         let key = cacheKey(for: ref)
-        if images[key] != nil || inFlight[key] != nil || failed.contains(key) { return }
+        if images[key] != nil || inFlight[key] != nil { return }
+        if let lastFailed = failedAt[key], Date().timeIntervalSince(lastFailed) < Self.failureRetryInterval { return }
 
-        let encodedID = ref.userID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ref.userID
-        let path = "/im/v1/users/\(encodedID)/avatar"
+        let path = "/im/v1/users/\(ref.userID.pathComponent)/avatar"
 
         let task = Task { @MainActor [weak self] in
             defer { self?.inFlight.removeValue(forKey: key) }
@@ -212,16 +213,16 @@ final class AvatarImageStore {
                 let (data, mime) = try await client.protectedResource(path, query: IMQuery.mediaReadAvatar(v: ref.version))
                 guard !Task.isCancelled, let self else { return }
                 guard mime.lowercased().hasPrefix("image/"), let decoded = UIImage(data: data) else {
-                    self.failed.insert(key)
+                    self.failedAt[key] = Date()
                     return
                 }
-                self.failed.remove(key)
+                self.failedAt.removeValue(forKey: key)
                 self.store(decoded, forKey: key)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.failed.insert(key)
+                self?.failedAt[key] = Date()
             }
         }
         inFlight[key] = task
@@ -238,13 +239,13 @@ final class AvatarImageStore {
             images.removeValue(forKey: key)
             order.removeAll { $0 == key }
         }
-        for key in Array(failed) where key.hasPrefix(prefix) {
-            failed.remove(key)
+        for key in Array(failedAt.keys) where key.hasPrefix(prefix) {
+            failedAt.removeValue(forKey: key)
         }
     }
 
     func resetFailures() {
-        failed.removeAll()
+        failedAt.removeAll()
     }
 
     func clear() {
@@ -252,7 +253,7 @@ final class AvatarImageStore {
         inFlight.removeAll()
         images.removeAll()
         order.removeAll()
-        failed.removeAll()
+        failedAt.removeAll()
     }
 }
 

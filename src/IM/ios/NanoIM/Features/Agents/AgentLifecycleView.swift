@@ -48,7 +48,7 @@ struct AgentLifecycleSnapshot: Decodable, Sendable {
     func disablingFeedback(online: Bool) -> String? {
         guard desiredContract == .disabled, !canEnable else { return nil }
         if !online { return L("电脑离线，联网后会继续停用。", "The computer is offline. Disabling will continue when it reconnects.") }
-        if error_code == "node_upgrade_required" { return L("请更新电脑上的 Nano 后再停用。", "Update Nano on the computer to finish disabling.") }
+        if error_code == "node_upgrade_required" { return L("请更新电脑上的 Crewden 后再停用。", "Update Crewden on the computer to finish disabling.") }
         guard let o = observedContract else { return nil }
         switch o {
         case .stopUnconfirmed: return L("停用还没完成。", "Disabling did not finish.")
@@ -104,6 +104,8 @@ struct AgentLifecycleControls: View {
     @State private var state: AgentLifecycleSnapshot?
     @State private var busy = false
     @State private var error: String?
+    @State private var actionError: String?
+    @State private var confirmDisable = false
     @State private var readFailed = false
     @State private var requestGeneration = 0
     private var deleting: Bool { deletionInProgress.wrappedValue }
@@ -124,7 +126,7 @@ struct AgentLifecycleControls: View {
     private var hasFeedback: Bool {
         (state?.canEnable == true && !readFailed)
             || (!compact && !busy && state?.disablingFeedback(online: online) != nil)
-            || (!compact && error != nil)
+            || (!compact && (actionError != nil || error != nil))
             || (readFailed && !compact)
     }
 
@@ -133,7 +135,13 @@ struct AgentLifecycleControls: View {
         VStack(alignment: .leading, spacing: 6) {
             if canManage && !deleting {
                 if configuration && !busy && (action == .disable || action == .enable) {
-                    Toggle(isOn: Binding(get: { state?.desired == "enabled" }, set: { enabled in Task { await change(enabled ? .enable : .disable) } })) {
+                    Toggle(isOn: Binding(get: { state?.desired == "enabled" }, set: { enabled in
+                        if enabled {
+                            Task { await change(.enable) }
+                        } else {
+                            confirmDisable = true
+                        }
+                    })) {
                         Text(L("启用 Agent", "Enable Agent"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(NanoTheme.ink)
@@ -143,7 +151,7 @@ struct AgentLifecycleControls: View {
                     .frame(minHeight: 36)
                 } else if groupDisableAction && action == .disable && !busy {
                     Menu {
-                        Button(actionLabel, role: .destructive) { Task { await change(.disable) } }
+                        Button(actionLabel, role: .destructive) { confirmDisable = true }
                     } label: {
                         Label(L("管理助手", "Manage assistant"), systemImage: "ellipsis.circle")
                             .font(.subheadline.weight(.medium))
@@ -171,12 +179,15 @@ struct AgentLifecycleControls: View {
                     if !compact && !busy, let detail = state?.disablingFeedback(online: online) {
                         Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
                     }
-                    if !compact, let error {
-                        Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    if !compact, let activeError = actionError ?? error {
+                        Text(activeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
                     if readFailed && !compact {
-                        Button(L("刷新状态", "Refresh state")) { Task { await refresh() } }
-                            .buttonStyle(.crewdenChipAccent)
+                        Button(L("刷新状态", "Refresh state")) {
+                            actionError = nil
+                            Task { await refresh() }
+                        }
+                        .buttonStyle(.crewdenChipAccent)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -186,6 +197,11 @@ struct AgentLifecycleControls: View {
                 AgentDeletionControl(client: client, agentID: agentID, name: deletionName, online: online, deleting: deletionInProgress, onDeleted: onDeleted)
             }
         }
+        .confirmationDialog(L("停用该 Agent？", "Disable this Agent?"), isPresented: $confirmDisable, titleVisibility: .visible) {
+            Button(L("停用 Agent", "Disable Agent"), role: .destructive) { Task { await change(.disable) } }
+        } message: {
+            Text(L("停用后该 Agent 将停止处理新消息与任务，稍后可随时重新启用。", "This Agent will stop processing new messages and tasks until you re-enable it."))
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             repeat { await refresh(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
@@ -193,7 +209,12 @@ struct AgentLifecycleControls: View {
     }
     private var actionButton: some View {
         Button(actionLabel, role: action == .disable || action == .retry ? .destructive : nil) {
-            if let action { Task { await change(action) } }
+            guard let action else { return }
+            if action == .disable {
+                confirmDisable = true
+            } else {
+                Task { await change(action) }
+            }
         }
         .buttonStyle(CrewdenButtonStyle(action == .disable || action == .retry ? .destructive : .secondary))
         .disabled(busy || readFailed || action == nil)
@@ -205,7 +226,7 @@ struct AgentLifecycleControls: View {
             let value: AgentLifecycleSnapshot = try await client.get(path)
             guard !Task.isCancelled, generation == requestGeneration else { return }
             state = value; readFailed = false
-            if error != nil { error = nil }
+            error = nil
         } catch {
             guard !Task.isCancelled, generation == requestGeneration else { return }
             readFailed = true
@@ -214,7 +235,7 @@ struct AgentLifecycleControls: View {
     }
     private func change(_ action: AgentLifecycleAction) async {
         guard canManage, !busy, !readFailed, let state, state.action == action else { return }
-        busy = true; requestGeneration += 1; error = nil
+        busy = true; requestGeneration += 1; actionError = nil
         defer { busy = false }
         let requestID = UUID().uuidString
         do {
@@ -234,7 +255,7 @@ struct AgentLifecycleControls: View {
             }
             guard !Task.isCancelled else { return }
             self.state = result
-        } catch { if !Task.isCancelled { self.error = L("操作未完成，请重试。", "The action did not finish. Try again.") } }
+        } catch { if !Task.isCancelled { actionError = L("操作未完成，请重试。", "The action did not finish. Try again.") } }
     }
 }
 

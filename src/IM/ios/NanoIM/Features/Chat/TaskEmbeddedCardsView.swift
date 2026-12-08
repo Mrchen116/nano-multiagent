@@ -10,6 +10,8 @@ struct TaskEmbeddedCardsView: View {
     @Environment(\.openURL) private var openURL
     @State private var summaries: [String: TaskCardNodeSummary] = [:]
     @State private var hasLoadedLive = false
+    @State private var loadingLive = false
+    @State private var loadError: String?
     @State private var busyKeys: Set<String> = []
     @State private var actionError: String?
     @State private var inspectedRef: TaskCardRef?
@@ -25,6 +27,10 @@ struct TaskEmbeddedCardsView: View {
                     cardRow(ref: ref, summary: summary)
                 } else if hasLoadedLive {
                     unavailableRow
+                } else if loadingLive && chat.connection == .online {
+                    loadingPlaceholderRow
+                } else if let loadError, chat.connection == .online {
+                    loadErrorRow(loadError)
                 } else {
                     offlinePlaceholderRow
                 }
@@ -102,7 +108,7 @@ struct TaskEmbeddedCardsView: View {
                     if summary.status == "waiting", let wait = summary.wait {
                         Text(taskWaitSummaryLine(wait: wait, askedUser: summary.wait_asked_user))
                             .font(.caption)
-                            .foregroundStyle(Color(red: 0.60, green: 0.38, blue: 0.09))
+                            .foregroundStyle(NanoTheme.warmText)
                             .lineLimit(2)
                     } else if ["in_review", "done"].contains(summary.status), let res = summary.result, !res.isEmpty {
                         Text(res)
@@ -130,21 +136,38 @@ struct TaskEmbeddedCardsView: View {
                             close: { Task { await updateStatus(ref: ref, summary: summary, status: "closed") } }
                         )
                     }
-                } else if !isOnline {
-                    Text(L("离线只读 · 连接后可操作", "Offline read-only · Connect to update"))
-                        .font(.caption2)
-                        .foregroundStyle(NanoTheme.muted)
+                } else {
+                    HStack {
+                        if !isOnline {
+                            Text(L("离线只读 · 连接后可操作", "Offline read-only · Connect to update"))
+                                .font(.caption2)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                        Spacer()
+                        Button { inspectedRef = ref } label: {
+                            Text(L("查看任务 ›", "Open task ›"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             } else {
                 HStack {
                     Text(statusHint(for: summary))
                         .font(.caption2)
-                        .foregroundStyle(summary.status == "doing" ? Color(red: 0.14, green: 0.42, blue: 0.27) : NanoTheme.muted)
+                        .foregroundStyle(summary.status == "doing" ? NanoTheme.successText : NanoTheme.muted)
                     Spacer()
                     Button { inspectedRef = ref } label: {
                         Text(L("查看任务 ›", "Open task ›"))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(NanoTheme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -198,6 +221,33 @@ struct TaskEmbeddedCardsView: View {
             .overlay { RoundedRectangle(cornerRadius: 10).stroke(NanoTheme.border, lineWidth: 1) }
     }
 
+    private var loadingPlaceholderRow: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).tint(NanoTheme.accent)
+            Text(L("正在同步任务状态…", "Syncing task status…"))
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(NanoTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).stroke(NanoTheme.border, lineWidth: 1) }
+    }
+
+    private func loadErrorRow(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.red).font(.caption)
+            Text(message).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2)
+            Spacer(minLength: 4)
+            Button(L("重试", "Retry")) { Task { await loadCards() } }
+                .buttonStyle(.crewdenChipAccent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(NanoTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).stroke(NanoTheme.border, lineWidth: 1) }
+    }
+
     private var offlinePlaceholderRow: some View {
         Label(L("任务卡片 · 连接后同步状态", "Task card · Connect to sync"), systemImage: "checklist")
             .font(.caption)
@@ -214,17 +264,24 @@ struct TaskEmbeddedCardsView: View {
            !cached.isEmpty, summaries.isEmpty {
             summaries = cached
         }
+        loadingLive = true
+        defer { loadingLive = false }
         do {
             let items = try await client.taskNodes(refs)
             guard !Task.isCancelled else { return }
             summaries = Dictionary(uniqueKeysWithValues: items.map { ($0.cardKey, $0) })
             hasLoadedLive = true
+            loadError = nil
             actionError = nil
             if let repository = chat.repository, !items.isEmpty {
                 try? await repository.cacheTaskCards(items)
             }
+        } catch is CancellationError {
         } catch {
-            // Keep locally cached summaries readable while offline.
+            // Keep locally cached summaries readable while offline, and surface retry when online.
+            if summaries.isEmpty && chat.connection == .online {
+                loadError = L("任务卡片加载失败", "Could not load task card")
+            }
         }
     }
 

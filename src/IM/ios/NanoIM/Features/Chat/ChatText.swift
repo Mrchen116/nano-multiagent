@@ -68,7 +68,8 @@ enum ChatText {
         guard !targets.isEmpty else { return text }
         // Match longer names first, so “Plan Two” never resolves as “Plan”.
         let names = targets.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        guard let regex = try? NSRegularExpression(pattern: "(?<!\\S)@(" + names + ")(?=\\s|$)") else { return text }
+        // Allow punctuation or CJK before/after @mention while keeping email addresses (a@Plan) and ASCII prefix collisions (@PlanTwo) intact.
+        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9._%+-])@(" + names + ")(?=\\s|$|[\\p{P}\\p{S}])") else { return text }
         var result = text
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let nameRange = Range(match.range(at: 1), in: text), let range = Range(match.range, in: result), let id = targets[String(text[nameRange])] else { continue }

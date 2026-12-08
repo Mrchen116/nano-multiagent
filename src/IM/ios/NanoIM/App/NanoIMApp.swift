@@ -25,7 +25,7 @@ struct NanoIMApp: App {
             }
             .scrollContentBackground(.hidden).background(NanoTheme.canvas)
             .tint(NanoTheme.accent)
-            .environment(\.locale, Locale(identifier: locale == "zh" ? "zh-Hans" : "en"))
+            .environment(\.locale, Locale(identifier: locale.hasPrefix("zh") ? "zh-Hans" : "en"))
             .task { await model.start() }
         }
     }
@@ -249,6 +249,7 @@ final class AppModel {
                 oauth_providers: []
             )
         } catch {
+            authConfig = nil
             authConfigError = error.localizedDescription
         }
     }
@@ -451,7 +452,12 @@ private struct RootTabs: View {
             if parts.count == 3, parts[0] == "settings", parts[1] == "agents" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 if query.first(where: { $0.name == "view" })?.value == "work" {
-                    agentWorkLink = NativeAgentWorkLink(id: parts[2], title: nil)
+                    let targetID = parts[2]
+                    Task {
+                        let contact = try? await client.agentContact(id: targetID)
+                        let canManage = contact.map { $0.owner_id == user.id || $0.owner_id == user.owner_id } ?? false
+                        agentWorkLink = NativeAgentWorkLink(id: targetID, title: contact?.display_name, canManage: canManage)
+                    }
                 } else {
                     Task {
                         do { agentLink = try await client.agentContact(id: parts[2]) }
@@ -476,7 +482,7 @@ private struct RootTabs: View {
         }
         .sheet(item: $agentWorkLink) { link in
             NavigationStack {
-                AgentWorkView(client: client, agentID: link.id, canManage: true, onOpenChat: { id in agentWorkLink = nil; openChat(id) }, displayName: link.title)
+                AgentWorkView(client: client, agentID: link.id, canManage: link.canManage, onOpenChat: { id in agentWorkLink = nil; openChat(id) }, displayName: link.title)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { agentWorkLink = nil } } }
             }
         }
@@ -498,16 +504,38 @@ private struct RootTabs: View {
                         if let cid = banner.conversationID,
                            let conversation = chat.conversations.first(where: { $0.id == cid }) {
                             AvatarView(id: .conversation(conversation, selfID: user.id), size: 32)
-                            Text(conversation.title).font(.callout.weight(.semibold)).lineLimit(1)
+                            Text(conversation.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
                         } else if let title = banner.fallbackTitle, !title.isEmpty {
-                            Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                            Text(title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
                         }
-                        Text(banner.summaryLabel).font(.caption).foregroundStyle(NanoTheme.muted)
-                    }.padding(12).background(.regularMaterial, in: Capsule())
+                        Text(banner.summaryLabel)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(NanoTheme.border.opacity(0.6), lineWidth: 0.75) }
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                 }
-                    .padding(.top, 8).task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { chat.banner = nil } }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    if value.translation.height < -16 { withAnimation(.easeOut(duration: 0.18)) { chat.banner = nil } }
+                })
+                .task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { withAnimation(.easeOut(duration: 0.2)) { chat.banner = nil } } }
             }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
         .environment(\.localMediaImageStore, chat.localMediaImages)
@@ -544,10 +572,10 @@ private struct RootTabs: View {
         .onDisappear { chat.stop() }
         .onOpenURL { url in
             guard ServerOrigin.same(client.baseURL, url) else { return }
-            let parts = url.path.split(separator: "/")
+            let parts = url.path.split(separator: "/").map(String.init)
             if parts.count == 2, parts[0] == "chat" {
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                let convID = String(parts[1])
+                let convID = parts[1]
                 let location = ChatMessageLocation.from(url, origin: client.baseURL)
                 if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
                     let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
@@ -559,6 +587,24 @@ private struct RootTabs: View {
                 }
                 chat.messageLocation = location
                 openChat(convID)
+            } else if parts.count == 2, parts[0] == "tasks" {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                taskLink = NativeTaskLink(id: parts[1], scope: query.first { $0.name == "scope" }?.value, node: query.first { $0.name == "node" }?.value)
+            } else if parts.count == 3, parts[0] == "settings", parts[1] == "agents" {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let targetID = parts[2]
+                if query.first(where: { $0.name == "view" })?.value == "work" {
+                    Task {
+                        let contact = try? await client.agentContact(id: targetID)
+                        let canManage = contact.map { $0.owner_id == user.id || $0.owner_id == user.owner_id } ?? false
+                        agentWorkLink = NativeAgentWorkLink(id: targetID, title: contact?.display_name, canManage: canManage)
+                    }
+                } else {
+                    Task {
+                        do { agentLink = try await client.agentContact(id: targetID) }
+                        catch { chat.listError = error.localizedDescription }
+                    }
+                }
             }
         }
     }
@@ -568,7 +614,13 @@ private struct RootTabs: View {
         agentWorkLink = nil
         selectedTab = 0
         let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
-        chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
+        // Use a fresh route requestID when re-entering the same chat from nested pushed views (e.g. ChatInfoView -> Tasks)
+        // so NavigationStack reliably pops back to the conversation timeline.
+        if chatPath.last?.conversationID == id && requestID == nil {
+            chatPath = [ChatRoute(conversationID: id, requestID: UUID())]
+        } else {
+            chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
+        }
     }
     private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {
         chat.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
@@ -577,4 +629,4 @@ private struct RootTabs: View {
 }
 
 private struct NativeTaskLink: Identifiable { let id: String; let scope: String?; let node: String? }
-private struct NativeAgentWorkLink: Identifiable { let id: String; let title: String? }
+private struct NativeAgentWorkLink: Identifiable { let id: String; let title: String?; let canManage: Bool }

@@ -174,6 +174,7 @@ struct ConversationView: View {
                     .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .content))
                 }
                 .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .viewport))
+                .scrollDismissesKeyboard(.interactively)
                 .contentMargins(ChatScrollEndpoint.contentMargin, for: .scrollContent)
                 .defaultScrollAnchor(location == nil ? .bottom : .top, for: .initialOffset)
                 .defaultScrollAnchor(.top, for: .alignment)
@@ -793,8 +794,20 @@ struct ConversationView: View {
                 break
             }
             do {
-                if let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-                    addDraftImage(image)
+                if let rawData = try await item.loadTransferable(type: Data.self) {
+                    let prepared = await Task.detached(priority: .userInitiated) {
+                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
+                    }.value
+                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
+                    if let photo = prepared {
+                        operationError = nil
+                        _ = store.addDraftPhoto(
+                            conversationID,
+                            data: photo.data,
+                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                            contentType: photo.contentType
+                        )
+                    }
                 }
             } catch {
                 operationError = error.localizedDescription
@@ -806,9 +819,19 @@ struct ConversationView: View {
             operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
             return
         }
-        guard let data = image.jpegData(compressionQuality: 0.9) else { return }
         operationError = nil
-        _ = store.addDraftPhoto(conversationID, data: data, fileName: "photo-\(UUID().uuidString.prefix(8)).jpg", contentType: "image/jpeg")
+        Task {
+            let prepared = await Task.detached(priority: .userInitiated) {
+                MediaImageDownsampler.prepareChatPhoto(from: image)
+            }.value
+            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
+            _ = store.addDraftPhoto(
+                conversationID,
+                data: photo.data,
+                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                contentType: photo.contentType
+            )
+        }
     }
     private func uploadFiles(_ result: Result<[URL], Error>) async {
         do {

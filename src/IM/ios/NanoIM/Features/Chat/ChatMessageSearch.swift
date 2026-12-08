@@ -47,10 +47,14 @@ struct ChatMessageSearch: View {
     @State private var generation = UUID()
     @State private var pageRequest: Task<Void, Never>?
 
-    private var key: [String] { [query, category] }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var visibleHits: [MessageSearchPage.Hit] {
+        hits.filter { !store.revokedChats.contains($0.conversation_id) && !store.checkingAccess.contains($0.conversation_id) }
+    }
+    private var key: [String] { [trimmedQuery, category] }
     var body: some View {
         Section(L("历史消息", "Message history")) {
-            ForEach(hits.filter { !store.revokedChats.contains($0.conversation_id) && !store.checkingAccess.contains($0.conversation_id) }) { hit in
+            ForEach(visibleHits) { hit in
                 Button {
                     store.messageLocation = ChatMessageLocation(conversationID: hit.conversation_id, messageID: hit.id, threadRootID: hit.thread_root_message_id)
                     open(hit.conversation_id)
@@ -66,14 +70,18 @@ struct ChatMessageSearch: View {
                     }.padding(.vertical, 4).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            if loading { ProgressView().accessibilityLabel(L("正在搜索历史消息", "Searching message history")) }
-            if let failure { ErrorNotice(message: failure) }
+            if loading { ProgressView().accessibilityLabel(L("正在搜索历史消息", "Searching message history")).listRowSeparator(.hidden) }
+            if let failure { ErrorNotice(message: failure).listRowSeparator(.hidden) }
             if !loading {
                 if next != nil || failure != nil {
                     Button(failure == nil ? L("更多结果", "More results") : L("重试搜索", "Retry search")) {
                         pageRequest = Task { await load(cursor: next, token: generation) }
                     }
-                } else if hits.isEmpty { Text(L("没有找到历史消息", "No matching messages")).foregroundStyle(.secondary) }
+                    .buttonStyle(.crewdenSecondary)
+                    .listRowSeparator(.hidden)
+                } else if visibleHits.isEmpty {
+                    Text(L("没有找到历史消息", "No matching messages")).foregroundStyle(.secondary).listRowSeparator(.hidden)
+                }
             }
         }.task(id: key) {
             pageRequest?.cancel()
@@ -87,9 +95,14 @@ struct ChatMessageSearch: View {
 
     private func highlighted(_ snippet: String) -> AttributedString {
         var text = AttributedString(snippet)
-        if !query.isEmpty, let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) {
+        let needle = trimmedQuery
+        guard !needle.isEmpty else { return text }
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let range = text[searchStart..<text.endIndex].range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) {
             text[range].inlinePresentationIntent = .stronglyEmphasized
             text[range].backgroundColor = Color("Butter")
+            searchStart = range.upperBound
         }
         return text
     }
@@ -99,7 +112,7 @@ struct ChatMessageSearch: View {
         loading = true
         failure = nil
         let kind = ["people": "direct-user", "agent": "direct-agent", "network": "agent-network"][category] ?? category
-        let params = IMQuery.chatSearchMessages(q: query, kind: kind, cursor: cursor)
+        let params = IMQuery.chatSearchMessages(q: trimmedQuery, kind: kind, cursor: cursor)
         do {
             let page: MessageSearchPage = try await store.client.get("/im/v1/messages/search", query: params)
             guard !Task.isCancelled, token == generation else { return }
