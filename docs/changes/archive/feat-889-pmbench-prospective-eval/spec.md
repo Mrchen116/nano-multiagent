@@ -84,3 +84,10 @@
   - 不修改生产 PA 业务逻辑、随包内置 Skills、前端 Web/Desktop/iOS 界面或公网 IM 协议；
   - 本 unit 不在 `evals/ui/` 新增 PM-Bench 前端可视化回放页面（留作后续独立增强）；
   - 本 unit 不在单次提交中跑完昂贵的 HALO 190 题全量重跑（仅保证 HALO 接线与测试通过，交由用户按需运行）。
+
+## 交付前范围收口决议（2026-12-08 用户复核）
+
+在完成 PM-Bench 端到端原型与原文走查后，用户复核确认 PM-Bench 原生输入为 Virtual Week 文字冒险桌游形态（第二人称旁白 + `A/B/C` + 附送 `Step action menu` + 无 `EventInbox` 异步推送），不代表真实人类与 PA 交互且不应长期留在 `evals/`。经双方对齐，最终合入范围收敛为：
+- **保留并合入**：`apps/im-server` 离线 `EvaluationChat` 逻辑时钟、`evals/halo/service.ts` 补齐 `task.execution.changed` / `validateWait` / `expireDueEventCues` 接线（同步更新 `evals/halo/README.md` §5/§9）、`packages/dsh-integration` 原生 `rolloverWindow` / `approvalUsage` / 按轮预算重置等通用评测基础设施及其测试；
+- **记录在案**：在 `docs/research/studies/pmbench-proactive-eval-assessment-2026-12-08/` 留档 PM-Bench 上游模拟协议、原始样例与不适用于 Nano PA 的裁决依据（并注册至 `docs/research/studies/README.md` 与 `docs/README.md`）；
+- **移除**：移除可执行桌游套件 `evals/pmbench/`、`tests/evals/test_pmbench.py` 与 `evals/README.md` 中的 PM-Bench 入口行。

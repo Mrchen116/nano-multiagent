@@ -39,3 +39,16 @@
 - **Python Tests & Contracts (Pytest + Ruff)**: `tests/evals/test_pmbench.py`, `tests/contract/test_eval_suite_readme_contract.py`, `tests/contract/test_runtime_dependency_contract.py` — **22 passed**; `ruff check evals/pmbench tests/evals/test_pmbench.py` — passed.
 - **Documentation & Parity**: `./scripts/docs-check` — passed; `python3 scripts/check_platform_parity.py` — passed.
 - **Live Model Smoke & Context Audit**: `~/.cache/nano-evals/runs/pmbench-smoke-feat-889` (`--days 1 --max-steps 5 --clock-mode product --context-mode compact-stress --compact-every-steps 3 --save-archive`, main `codexOAuth:gpt-6.2-sol`, approval reviewer `codexOAuth:gpt-6-luna`) — `Set-F1 = 100.00%` (`TP=4, FP=0, FN=0`, `5/5` exact-set match, `0` false alarms, `0` commissions, `0` fallbacks, `0` one-off `MEMORY.md` leaks); raw `archive/audit/requests.jsonl` independently inspected to verify week kickoff `DAILY_TASK_HEADER_LINES`, `<active-task-checklist trigger="post-compaction">` injection (`req#41`), and 24 isolated `nano-codex-*` approval calls.
+
+## Post-Review Scope Narrowing (User Review on 2026-12-08)
+
+After inspecting the verbatim PM-Bench inputs (`synthetic_week_v9.json` Virtual Week text-adventure vignettes + `A/B/C` choices + `Step action menu` + pull-only channels) with the user, we confirmed that PM-Bench does not reflect natural human-to-PA conversation or asynchronous `EventInbox`-driven proactivity and should **not** be merged into `evals/` as a long-term benchmark suite.
+
+Accordingly, the PR was narrowed cleanly before merge to retain only durable, production-aligned deliverables:
+1. **Retained**:
+   - Offline `EvaluationChat` & `TaskGraphService` logical clock (`apps/im-server/src/{context,evaluation,gateway,task-graphs}.ts` + `apps/im-server/tests/evaluation-logical-clock.test.ts`);
+   - `evals/halo/service.ts` fixes (`onGatewayFrame` `task.execution.changed`, `taskRuntimeHooks.validateWait`, `taskExecution.useClock`, `im.setLogicalNow`, `taskExecution.expireDueEventCues`) + `evals/halo/README.md` §5/§9 updates;
+   - Reusable `packages/dsh-integration/src/evaluation/{halo,halo-runtime}.ts` & `packages/product-contracts/src/runtime-control-rpc.ts` (`rolloverWindow`, `beginTurn({ resetTurn })`, `approvalUsage`, extensible MCP/tool flags) + `packages/dsh-integration/tests/evaluation-halo-rollover.test.ts`;
+   - Durable research record documenting upstream PM-Bench simulation mechanics and why it is unsuitable for Nano PA: `docs/research/studies/pmbench-proactive-eval-assessment-2026-12-08/{README,research}.md` (indexed in `docs/research/studies/README.md` and `docs/README.md`).
+2. **Removed**:
+   - Runnable tabletop suite `evals/pmbench/`, `tests/evals/test_pmbench.py`, and the `PM-Bench` row in `evals/README.md`.
