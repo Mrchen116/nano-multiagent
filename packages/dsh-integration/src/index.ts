@@ -244,7 +244,7 @@ export default class NanoRuntime {
       now: () => self.clockNow(),
       createSchedule: (agentId, sessionId, args, signal) => self.cron.createAtLogicalClock(agentId, sessionId, args, signal),
       listSchedules: (agentId, sessionId) => self.cron.listAtLogicalClock(agentId, sessionId),
-      alignSchedule: (agentId, scheduleId) => self.cron.alignToLogicalClock(agentId, scheduleId, self.clockNow()),
+      updateSchedule: (agentId, sessionId, args, signal) => self.cron.updateAtLogicalClock(agentId, sessionId, args, signal),
     });
     const activeSubagents = new Set<string>();
     let wakeSubagentIdle: (() => void) | undefined;
@@ -1118,11 +1118,13 @@ export default class NanoRuntime {
       },
       update: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isLogicalClock) return this.cron.updateAtLogicalClock(input.agentId, input.sessionId, input.args);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           updateSessionSchedule(service, input.sessionId, input.args));
       },
       delete: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isLogicalClock) return this.cron.deleteAtLogicalClock(input.agentId, input.sessionId, input.args.id);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           deleteSessionSchedule(service, input.sessionId, input.args.id));
       },

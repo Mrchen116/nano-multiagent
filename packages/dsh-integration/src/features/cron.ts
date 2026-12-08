@@ -1,17 +1,21 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { MAX_TITLE_LENGTH, MIN_EVERY_INTERVAL_SECONDS, ScheduleInputError } from '@deepseek-ai/dsh-schedule';
+import { MAX_TITLE_LENGTH, MIN_EVERY_INTERVAL_SECONDS, ScheduleInputError, type ScheduleService } from '@deepseek-ai/dsh-schedule';
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import type { ScheduleInput, ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { createSessionSchedule, listSessionSchedules, updateSessionSchedule, type ScheduleSelectorInput } from '../cron-owners.js';
+
+export type ScheduleOwnerHandle =
+  | { readonly mode: 'native'; readonly schedule: ScheduleService }
+  | { readonly mode: 'logical' };
 
 export interface LogicalCronClockImpl {
   readonly enabled: boolean;
   now(): number;
   createSchedule(agentId: string, sessionId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ScheduleOutput<'create'> | { code: string; message: string }>;
   listSchedules(agentId: string, sessionId: string): Promise<ScheduleOutput<'list'>>;
-  alignSchedule(agentId: string, scheduleId: string): Promise<void>;
+  updateSchedule(agentId: string, sessionId: string, args: ScheduleInput<'update'>['args'], signal?: AbortSignal): Promise<ScheduleOutput<'update'>>;
 }
 
 export class LogicalCronClock extends Service implements LogicalCronClockImpl {
@@ -26,14 +30,15 @@ export class LogicalCronClock extends Service implements LogicalCronClockImpl {
   listSchedules(agentId: string, sessionId: string) {
     return this.impl.listSchedules(agentId, sessionId);
   }
-  alignSchedule(agentId: string, scheduleId: string) {
-    return this.impl.alignSchedule(agentId, scheduleId);
+  updateSchedule(agentId: string, sessionId: string, args: ScheduleInput<'update'>['args'], signal?: AbortSignal) {
+    return this.impl.updateSchedule(agentId, sessionId, args, signal);
   }
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     nanoCronClock?: LogicalCronClock;
+    nanoScheduleOwner?: ScheduleOwnerHandle;
   }
 }
 
@@ -41,6 +46,7 @@ export const name = 'nano-cron';
 export const inject = ['tools', 'systemPrompt', 'nanoProduct'];
 export interface Config { agentId: string }
 export const scheduleRealm = (agentId: string) => Symbol.for(`nano-schedule:${agentId}`);
+export const scheduleOwnerRealm = (agentId: string) => Symbol.for(`nano-schedule-owner:${agentId}`);
 
 const MANAGEMENT_AUTHORIZATION = "Only create or modify scheduled tasks at the user's explicit request or within a confirmed ROLE.md / proactive check-in rule; prior explicit user authorization for the running scheduled task remains valid.";
 const TITLE_HELP = `Task name of at most ${MAX_TITLE_LENGTH} characters in the user's language.`;
@@ -101,10 +107,11 @@ async function runForRootSession(exec: ToolExecution, operation: (agent: Agent) 
   }
 }
 
-/** Session tools follow the one long-lived native owner for this product Agent while preserving Nano's 6-tool surface. */
+/** Session tools follow the one long-lived owner for this product Agent while preserving Nano's 6-tool surface. */
 export function apply(ctx: Context, config: Config) {
-  const scoped = ctx.isolate('schedule', scheduleRealm(config.agentId));
-  scoped.inject(['schedule', 'tools', 'systemPrompt', 'nanoProduct'], child => {
+  const scoped = ctx.isolate('nanoScheduleOwner', scheduleOwnerRealm(config.agentId));
+  scoped.inject(['nanoScheduleOwner', 'tools', 'systemPrompt', 'nanoProduct'], child => {
+    const ownerHandle = child.nanoScheduleOwner!;
     child.systemPrompt.section({
       name: 'tool:schedule',
       order: child.systemPrompt.getSectionOrder('TOOL_SCHEDULE'),
@@ -135,12 +142,13 @@ export function apply(ctx: Context, config: Config) {
       },
       output: jsonOutput,
       execute: (args, exec) =>
-        runForRootSession(exec, agent => {
-          const clock = ctx.get('nanoCronClock');
-          if (clock?.enabled && (args as { rrule?: unknown }).rrule === undefined) {
+        runForRootSession(exec, async agent => {
+          if (ownerHandle.mode === 'logical') {
+            const clock = ctx.get('nanoCronClock');
+            if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
             return clock.createSchedule(config.agentId, agent.session.id, (args ?? {}) as Record<string, unknown>, exec.signal);
           }
-          return createSessionSchedule(child.schedule, agent.session.id, args as { title: string; prompt: string } & ScheduleSelectorInput, exec.signal);
+          return createSessionSchedule(ownerHandle.schedule, agent.session.id, args as { title: string; prompt: string } & ScheduleSelectorInput, exec.signal);
         }),
     });
 
@@ -153,10 +161,13 @@ export function apply(ctx: Context, config: Config) {
         render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
       },
       isConcurrencySafe: () => true,
-      execute: (_args, exec) => runForRootSession(exec, agent => {
-        const clock = ctx.get('nanoCronClock');
-        if (clock?.enabled) return clock.listSchedules(config.agentId, agent.session.id);
-        return listSessionSchedules(child.schedule, agent.session.id);
+      execute: (_args, exec) => runForRootSession(exec, async agent => {
+        if (ownerHandle.mode === 'logical') {
+          const clock = ctx.get('nanoCronClock');
+          if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
+          return clock.listSchedules(config.agentId, agent.session.id);
+        }
+        return listSessionSchedules(ownerHandle.schedule, agent.session.id);
       }),
     });
 
@@ -182,12 +193,12 @@ export function apply(ctx: Context, config: Config) {
       output: jsonOutput,
       execute: (args, exec) =>
         runForRootSession(exec, async agent => {
-          const updated = await updateSessionSchedule(child.schedule, agent.session.id, args as ScheduleInput<'update'>['args'], exec.signal);
-          const clock = ctx.get('nanoCronClock');
-          if (clock?.enabled && 'record' in updated && updated.record && Date.parse(updated.record.scheduledAt) <= clock.now()) {
-            await clock.alignSchedule(config.agentId, updated.id);
+          if (ownerHandle.mode === 'logical') {
+            const clock = ctx.get('nanoCronClock');
+            if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
+            return clock.updateSchedule(config.agentId, agent.session.id, args as ScheduleInput<'update'>['args'], exec.signal);
           }
-          return updated;
+          return updateSessionSchedule(ownerHandle.schedule, agent.session.id, args as ScheduleInput<'update'>['args'], exec.signal);
         }),
     });
 
