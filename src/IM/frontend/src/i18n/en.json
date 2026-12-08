@@ -2862,7 +2862,7 @@
     },
     "walkthrough": {
       "title": "See how a real team works in Crewden.",
-      "subtitle": "A 2-minute real engineering walkthrough (narrated in Chinese with English chapters): from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
+      "subtitle": "A 2-minute real engineering walkthrough: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
       "subtitleFallback": "Four stages of real engineering teamwork in Crewden: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
       "badge": "02:08 · ZH audio",
       "posterAlt": "Crewden real group chat interface — 2-minute engineering walkthrough poster",
@@ -2891,7 +2891,6 @@
     "capabilities": {
       "title": "Built for ongoing work, not one-off prompts.",
       "subtitle": "Shared rooms, clear role boundaries, persistent memory, and real local execution—everything AI needs to work like a real teammate.",
-      "localDisclosure": "Interactive local previews · Sends nothing to any server",
       "room": {
         "eyebrow": "01 · Shared rooms",
         "title": "One message. People and AI moving in parallel.",
@@ -2901,25 +2900,25 @@
         "windowMeta": "2 teammates · 3 AI online",
         "statusPending": "Awaiting your sign-off",
         "statusApproved": "Confirmed by you",
-        "humanInitial": "L",
+        "humanInitial": "LL",
         "humanName": "Lin Lan",
         "humanRole": "Product",
         "humanMessage": "Customer wants large-table export on Friday—let’s switch to async background export with progress updates.",
         "lanes": {
           "pa": {
-            "initial": "M",
+            "initial": "XM",
             "name": "Xiaoman",
             "tag": "Personal assistant",
             "action": "Recalled last month’s queue rule and left a summary-first customer draft in your private DM"
           },
           "dev": {
-            "initial": "A",
-            "name": "Azhou",
+            "initial": "AC",
+            "name": "Achen",
             "tag": "Specialist Dev",
-            "action": "Paired with local Claude Code on an isolated branch for streaming export (+420 / -68)"
+            "action": "Paired with local Claude Code on an isolated branch for streaming export (+420 / ‑68)"
           },
           "qa": {
-            "initial": "H",
+            "initial": "XH",
             "name": "Xiaoheng",
             "tag": "Specialist QA",
             "action": "Ran 18 weak-network regression checks (18/18 green) and caught a retry bug before merge"
@@ -2951,14 +2950,16 @@
             "memoryBody": "“When plans shift, refresh my departure checklist automatically.”",
             "vault": "Saved only in your personal checklist · Invisible to team rooms"
           }
-        }
+        },
+        "identityPill": "Xiaoman · Personal assistant",
+        "scopeNote": "Private by default"
       },
       "specialist": {
         "eyebrow": "03 · Specialists & proactive work",
         "title": "No prompt needed. Work keeps moving while you’re away.",
         "body": "Specialist AI colleagues hold ongoing roles, remember project constraints across days, and wake up on real changes so results are ready when you return.",
         "roster": {
-          "dev": "Azhou · Specialist Dev",
+          "dev": "Achen · Specialist Dev",
           "qa": "Xiaoheng · Specialist QA"
         },
         "timeline": {
@@ -3004,6 +3005,10 @@
         "offlineLabel": "Paused while offline",
         "offlineDesc": "When your computer sleeps or disconnects, local code & file tasks pause automatically and resume when it’s back online. History and chat stay accessible everywhere."
       }
+    },
+    "seo": {
+      "title": "Crewden — Beyond chat. Work with AI over time.",
+      "description": "A shared workspace for people and AI. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room."
     }
   },
   "crewdenDownload": {
@@ -3030,11 +3035,11 @@
     "sectionSubtitle": "Desktop apps bundle the workspace and resident local node; mobile keeps your work within reach anywhere.",
     "currentDevice": "Current device",
     "macosReq": "macOS 15.0+ · Apple Silicon (M-series) · DMG",
-    "macosDesc": "Built-in local node and menu bar presence with instant local file and trajectory access.",
+    "macosDesc": "Built-in local node and menu bar presence with instant access to local files and activity history.",
     "macosAction": "Download for Mac",
     "windowsReq": "Windows 10 / 11 (x64) · EXE",
     "windowsDesc": "Ready out of the box with system tray presence, login autostart, and desktop notifications.",
-    "windowsConnect": "Connect to this IM after installation",
+    "windowsConnect": "Connect to this workspace after installation",
     "windowsAction": "Download for Windows",
     "desktopUnpublished": "Installer not published yet",
     "iosReq": "iPhone · iOS 17+",
@@ -3117,7 +3122,7 @@
     "example": "Product example",
     "setup": {
       "title": "Start with a space of your own.",
-      "intro": "Start with your own assistant. Bring in people and specialist Agents when you need them.",
+      "intro": "Start with your own assistant. Bring in teammates and specialist AI colleagues when you need them.",
       "account": {
         "title": "Create an account",
         "body": "Get your personal space. Explore first, or continue straight into setup."
@@ -3137,7 +3142,7 @@
       "intro": "Understand the setup and boundaries, then decide how to begin.",
       "solo": {
         "question": "Can I use Crewden on my own?",
-        "answer": "Yes. Start with a private space and a personal assistant for your own work. Keep the same assistant if you later join a team, and configure specialist digital colleagues as needed."
+        "answer": "Yes. Start with a private space and a personal assistant for your own work. Keep the same assistant if you later join a team, and configure specialist AI colleagues as needed."
       },
       "ready": {
         "question": "Can my assistant work as soon as I sign up?",
@@ -3156,8 +3161,8 @@
         "answer": "Your assistant executes work on the connected computer. When that computer is offline, work that depends on it pauses or becomes unavailable until it reconnects. You can view and communicate from a phone or another browser, but the execution computer still needs to be online."
       },
       "roles": {
-        "question": "Are specialist roles already set up for me?",
-        "answer": "You can create and configure digital colleagues with responsibilities, models, work environments, and tools for your needs. The engineering and QA roles shown here illustrate collaboration; signing up does not automatically configure or validate those roles."
+        "question": "Are specialist AI colleagues already set up for me?",
+        "answer": "You can create and configure specialist AI colleagues with responsibilities, models, work environments, and tools for your needs. The engineering and QA roles shown here illustrate collaboration; signing up does not automatically configure or validate those roles."
       }
     },
     "companions": {

@@ -143,9 +143,38 @@ describe('PublicHomePage multi-platform client download entry', () => {
     const heroWinLink = await screen.findByRole('link', { name: '下载 Windows 客户端' });
     expect(heroWinLink).toHaveAttribute('href', SAMPLE_MATERIALS.desktop_win32_x64.download_url);
     for (const entry of ['hero-smart-download', 'download-card-windows']) {
-      expect(within(screen.getByTestId(entry)).getByRole('link', { name: '安装后连接此 IM' })).toHaveAttribute('href', connectUrl);
+      expect(within(screen.getByTestId(entry)).getByRole('link', { name: '安装后连接当前工作空间' })).toHaveAttribute('href', connectUrl);
     }
     expect(within(screen.getByTestId('download-card-windows')).getByText('当前设备')).toBeInTheDocument();
+  });
+
+  it('uses web-first primary CTA on narrow mobile viewports even when UA reports macOS and omits internal jargon', () => {
+    stubNavigator('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel');
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query.includes('max-width: 640px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })));
+    injectPublicInstall(SAMPLE_MATERIALS);
+
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const hero = screen.getByTestId('hero-default-actions');
+    expect(within(hero).getByRole('link', { name: '创建账号' })).toHaveAttribute('href', '/register');
+    expect(within(hero).queryByRole('link', { name: '下载 Mac 版' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/此 IM/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/轨迹直读/)).not.toBeInTheDocument();
   });
 
   it('keeps honest coming-soon state on iPhone until IM_IOS_DOWNLOAD_URL is configured, then activates store links', async () => {

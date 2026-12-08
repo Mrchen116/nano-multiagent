@@ -1,3 +1,4 @@
+import '@fontsource-variable/inter';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, BookOpen } from 'lucide-react';

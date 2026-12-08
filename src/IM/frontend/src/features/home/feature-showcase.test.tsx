@@ -13,11 +13,13 @@ describe('FeatureShowcase Bento value architecture', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     render(<FeatureShowcase />);
 
-    expect(screen.getByText(/可交互本地示例/)).toBeInTheDocument();
+    expect(screen.queryByText(/不向服务器发送消息/)).not.toBeInTheDocument();
     expect(screen.getByTestId('bento-card-room')).toBeInTheDocument();
     expect(screen.getByTestId('bento-card-pa')).toBeInTheDocument();
     expect(screen.getByTestId('bento-card-specialist')).toBeInTheDocument();
     expect(screen.getByTestId('bento-card-node')).toBeInTheDocument();
+    expect(within(screen.getByTestId('bento-card-room')).getByText('阿辰')).toBeInTheDocument();
+    expect(within(screen.getByTestId('bento-card-specialist')).getByText('阿辰 · 专职研发')).toBeInTheDocument();
 
     expect(screen.getByTestId('collab-status-chip')).toHaveTextContent('待你拍板');
     await userEvent.click(screen.getByTestId('collab-approve-btn'));
@@ -51,6 +53,13 @@ describe('FeatureShowcase Bento value architecture', () => {
     render(<FeatureShowcase />);
 
     expect(screen.getByRole('heading', { name: /Built for ongoing work/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Sends nothing to any server/i)).not.toBeInTheDocument();
+    const roomCard = screen.getByTestId('bento-card-room');
+    expect(within(roomCard).getByText('Achen')).toBeInTheDocument();
+    expect(within(roomCard).getByText('XM')).toBeInTheDocument();
+    expect(within(roomCard).getByText('AC')).toBeInTheDocument();
+    expect(within(roomCard).getByText('XH')).toBeInTheDocument();
+    expect(within(screen.getByTestId('bento-card-specialist')).getByText('Achen · Specialist Dev')).toBeInTheDocument();
     expect(within(screen.getByTestId('bento-card-specialist')).getByText(/No prompt needed/i)).toBeInTheDocument();
     expect(within(screen.getByTestId('bento-card-node')).getByText('Claude Code')).toBeInTheDocument();
   });

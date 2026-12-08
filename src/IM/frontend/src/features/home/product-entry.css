@@ -86,16 +86,20 @@
   margin: 0 auto;
   padding: 0 32px;
   min-height: 64px;
-  gap: 28px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 24px;
 }
 
 .public-home .product-header--home .product-brand {
   color: var(--crew-ink);
+  justify-self: start;
 }
 
 .public-home .product-header--home .product-brand .im-nano-brand {
   font-size: 20px;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -0.03em;
   gap: 9px;
 }
@@ -111,6 +115,8 @@
 }
 
 .public-home .product-header--home .product-nav {
+  margin-left: 0;
+  justify-self: center;
   gap: 28px;
   font-size: 13.5px;
   color: var(--crew-muted);
@@ -123,7 +129,7 @@
 
 .public-home .product-header--home .product-nav a[aria-current='page'] {
   color: var(--crew-ink);
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .public-home .product-header--home .product-nav a:hover,
@@ -132,7 +138,26 @@
 }
 
 .public-home .product-header--home .product-header-actions {
+  margin-left: 0;
+  justify-self: end;
   gap: 16px;
+}
+
+.public-home .product-header--home .im-language-select {
+  border-radius: 999px;
+  padding: 0 10px;
+  color: var(--crew-muted);
+}
+
+.public-home .product-header--home .im-language-select:hover,
+.public-home .product-header--home .im-language-select[data-state='open'] {
+  background: var(--crew-bg-warm);
+  color: var(--crew-ink);
+}
+
+.public-home .product-header--home .im-language-select:focus-visible {
+  outline: 2px solid var(--crew-lilac-ink);
+  outline-offset: 2px;
 }
 
 .public-home .product-header--home .product-signin {
@@ -148,7 +173,7 @@
   background: var(--crew-ink);
   color: #ffffff;
   font-size: 13px;
-  font-weight: 560;
+  font-weight: 500;
   transition: background 140ms ease;
 }
 
@@ -162,7 +187,13 @@
   outline-offset: 3px;
 }
 
-@media (max-width: 1050px) { .product-nav { display: none; } }
+@media (max-width: 1050px) {
+  .product-nav { display: none; }
+  .public-home .product-header--home .product-header-inner {
+    display: flex;
+    justify-content: space-between;
+  }
+}
 
 .product-menu-trigger { display: none; width: 38px; height: 38px; align-items: center; justify-content: center; color: var(--home-ink); border-radius: 9px; border: 1px solid transparent; background: transparent; }
 .public-home .product-header--home .product-menu-trigger { color: var(--crew-ink); border-color: var(--crew-line); }
@@ -188,16 +219,28 @@
   }
   .product-mobile-nav > a { padding: 12px 14px; font-size: 14px; border-radius: 9px; color: var(--crew-ink, var(--home-ink)); }
   .product-mobile-nav > a:hover { background: var(--crew-bg-warm, #f7f5fc); }
-  .product-mobile-nav .product-mobile-register { background: var(--crew-ink, #302049); color: #ffffff; margin-top: 6px; text-align: center; font-weight: 560; }
+  .product-mobile-nav .product-mobile-register { background: var(--crew-ink, #302049); color: #ffffff; margin-top: 6px; text-align: center; font-weight: 500; }
+}
+
+@media (max-width: 767px) {
+  .public-home .product-header--home .product-header-button {
+    display: inline-flex;
+    min-height: 32px;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
 }
 
 @media (max-width: 560px) {
-  .public-home .product-header--home { min-height: 60px; }
-  .public-home .product-header--home .product-header-inner { padding: 0 18px; min-height: 60px; gap: 10px; }
-  .product-header .product-brand .im-nano-brand { font-size: 20px; gap: 7px; }
-  .product-header .product-brand svg { width: 26px; height: 26px; }
-  .product-header .product-header-actions { gap: 8px; }
-  .product-mobile-nav { right: 18px; }
+  .public-home .product-header--home { min-height: 58px; }
+  .public-home .product-header--home .product-header-inner { padding: 0 14px; min-height: 58px; gap: 6px; }
+  .public-home .product-header--home .product-brand .im-nano-brand { font-size: 17px; gap: 6px; }
+  .public-home .product-header--home .product-brand svg { width: 24px; height: 24px; }
+  .public-home .product-header--home .product-header-actions { gap: 5px; }
+  .public-home .product-header--home .im-language-select { height: 32px; min-height: 32px; padding: 0 5px; font-size: 11px; gap: 3px; }
+  .public-home .product-header--home .product-header-button { min-height: 31px; padding: 5px 10px; font-size: 11.5px; }
+  .public-home .product-header--home .product-menu-trigger { width: 32px; height: 32px; }
+  .product-mobile-nav { right: 14px; }
 }
 
 @media (min-width: 768px) {

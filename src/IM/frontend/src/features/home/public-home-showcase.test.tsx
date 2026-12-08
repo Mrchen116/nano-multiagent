@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -104,14 +104,14 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
     expect(screen.getByTestId('walkthrough-chapter-proactive')).toHaveAttribute('aria-current', 'true');
   });
 
-  it('explains Chinese audio clearly in English UI and avoids duplicate register CTAs in hero-default-actions', () => {
+  it('keeps clean English walkthrough copy without parenthetical patch, syncs SEO metadata and html lang, and avoids duplicate register CTAs', () => {
     setLanguage('en');
     injectPublicMedia({
       hero: { video_url: '/media/crewden-hero-en.mp4' },
       walkthrough: { video_url: '/media/crewden-walkthrough-v4.mp4' },
     });
 
-    render(
+    const { rerender, unmount } = render(
       <MemoryRouter initialEntries={['/about']}>
         <Routes>
           <Route path="/about" element={<PublicHomePage />} />
@@ -119,9 +119,68 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText(/narrated in Chinese/i)).toBeInTheDocument();
+    expect(screen.queryByText(/narrated in Chinese/i)).not.toBeInTheDocument();
+    expect(screen.getByText('02:08 · ZH audio')).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.title).toContain('Beyond chat');
+    expect(document.querySelector('meta[name="description"]')?.getAttribute('content')).toContain('specialist AI colleagues');
+    expect(document.querySelector('meta[property="og:image"]')?.getAttribute('content')).toContain('/og-image.png');
+    expect(document.querySelector('link[rel="canonical"]')?.getAttribute('href')).toContain('/about');
+
     const defaultHero = screen.getByTestId('hero-default-actions');
     expect(within(defaultHero).getAllByRole('link').filter(a => a.getAttribute('href') === '/register')).toHaveLength(1);
     expect(within(defaultHero).getByRole('button', { name: /Watch walkthrough/i })).toBeInTheDocument();
+
+    act(() => {
+      setLanguage('zh');
+    });
+    rerender(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toContain('从一问一答');
+    expect(screen.queryByText(/数字员工/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/专职 Agent/)).not.toBeInTheDocument();
+
+    // Unmounting /about restores prior document title and removes dynamically added canonical/og:url tags.
+    unmount();
+    expect(document.querySelector('link[rel="canonical"]')).toBeNull();
+    expect(document.querySelector('meta[property="og:url"]')).toBeNull();
+  });
+
+  it('does not leak /about canonical or SEO tags when restoreSession immediately redirects a signed-in user', () => {
+    document.title = 'Crewden';
+    useAuthStore.setState({
+      user: {
+        id: 'u1',
+        username: 'lin',
+        display_name: 'Lin',
+        role: 'member',
+        personal_space_enabled: true,
+        membership_status: 'active',
+        is_company_admin: false,
+      } as never,
+      accessToken: 'tok',
+      hydrated: true,
+      hydrationError: false,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<PublicHomePage restoreSession />} />
+          <Route path="/chat" element={<div>Chat Workspace</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Chat Workspace')).toBeInTheDocument();
+    expect(document.title).toBe('Crewden');
+    expect(document.querySelector('link[rel="canonical"]')).toBeNull();
+    expect(document.querySelector('meta[property="og:url"]')).toBeNull();
   });
 });
