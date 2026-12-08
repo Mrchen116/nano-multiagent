@@ -649,7 +649,13 @@ export class Gateway {
         return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:structured}};
       }
     }
-    if (type.startsWith('credential.')) {
+    if ([
+      'credential.request.create',
+      'credential.request.clear_fence',
+      'credential.request.resume_check',
+      'credential.wakeups.read',
+      'credential.wakeups.ack',
+    ].includes(type)) {
       try {
         this.requireAgent(c, p.agent_id);
         const svc = this.ctx.credentialRequests!;

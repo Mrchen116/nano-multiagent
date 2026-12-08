@@ -95,7 +95,7 @@ export class ToolSelection {
   defaults(): ReadonlySet<string> { return this.nativeDefaults ?? new Set(); }
   /** Whether a Global child tool remains available independently of root selection. */
   independentTool(agent: Agent, config: AgentConfiguration, name: string): boolean {
-    if (name.startsWith('mcp__') || MAIN_AGENT_EXCLUSIVE_TOOLS.has(name)) return false;
+    if (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp') return false;
     return !!globalWorkRole(agent, config) && !!this.nativeDefaults?.has(name) && !goalTools.includes(name) && !userEntryTools.has(name);
   }
   /** Resolve the same configured and workspace-installed collection for dispatch and selection previews. */

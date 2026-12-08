@@ -362,6 +362,40 @@ export class CredentialHandoffService extends Service {
   }
 
   /**
+   * Re-verify live conversation/request authorization with IM before resuming a
+   * credential-triggered CLI/MCP action after a `credential.handoff.resolved` wakeup.
+   *
+   * Args:
+   *   agentId: Owning root Agent ID.
+   *   input: Target conversation and optional original message metadata from the wakeup.
+   *   exec: Tool execution context for runtime product RPC forwarding.
+   * Returns:
+   *   Live IM authorization decision (`authorized` + optional `reason`).
+   */
+  async checkResumeAuthorization(
+    agentId: string,
+    input: {
+      consumer_id: string;
+      target_conversation_id: string;
+      original_message_id?: string;
+    },
+    exec: Pick<ToolRunContext, 'agent' | 'signal' | 'callId'>,
+  ): Promise<{ authorized: boolean; reason?: string }> {
+    const lifecycleRevision = this.getLifecycleRevision(agentId);
+    const result = await this.ctx.nanoProduct.call(
+      'credential.resume.check',
+      {
+        consumer_id: input.consumer_id,
+        target_conversation_id: input.target_conversation_id,
+        ...(input.original_message_id ? { original_message_id: input.original_message_id } : {}),
+        expected_lifecycle_revision: lifecycleRevision,
+      },
+      exec,
+    );
+    return result as { authorized: boolean; reason?: string };
+  }
+
+  /**
    * Verify and atomically commit one user-submitted credential handoff payload.
    *
    * Enforces:

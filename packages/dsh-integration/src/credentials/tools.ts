@@ -33,6 +33,29 @@ function findLatestHumanMessageId(agent: Agent): string | undefined {
   return undefined;
 }
 
+function findActiveCredentialResume(
+  agent: Agent,
+): import('@nano/product-contracts/runtime-rpc').CredentialResumeContext | undefined {
+  const events = agent.session.snapshotEvents();
+  const turnStart = events.findLast(ev => ev.type === 'turn/start')?.seq ?? -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]!;
+    if (ev.seq <= turnStart) break;
+    if (ev.type !== 'user/message') continue;
+    const source = ev.data.source as {
+      kind?: string;
+      channel?: unknown;
+      credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext;
+    } | undefined;
+    if (!source) continue;
+    if (isHumanSource(source as never)) return undefined;
+    if (source.kind === 'nano-system' && source.channel === 'credential-handoff' && source.credentialResume) {
+      return source.credentialResume;
+    }
+  }
+  return undefined;
+}
+
 export const externalCredentialSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('status'),
@@ -315,6 +338,26 @@ export function registerCredentialAndMcpTools(
       }
 
       // action === 'run_cli'
+      const resumeTurn = findActiveCredentialResume(exec.agent!);
+      if (resumeTurn && resumeTurn.status === 'authorized' && resumeTurn.targetConversationId) {
+        const liveCheck = await creds.checkResumeAuthorization(
+          agentId,
+          {
+            consumer_id: parsed.consumer_id,
+            target_conversation_id: resumeTurn.targetConversationId,
+            ...(resumeTurn.originalMessageId ? { original_message_id: resumeTurn.originalMessageId } : {}),
+          },
+          exec,
+        );
+        if (!liveCheck.authorized) {
+          return {
+            status: 'resume_authorization_revoked',
+            reason: liveCheck.reason ?? 'conversation_or_authorization_revoked',
+            guidance:
+              '原会话或授权状态已撤销/变更，不得继续执行原请求或向原会话发送结果。',
+          };
+        }
+      }
       const slot = await creds.resolveSlot(agentId, parsed.consumer_id, parsed.credential_slot);
       if (!slot) {
         return {
