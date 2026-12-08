@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type RefObject } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type {
@@ -18,6 +18,8 @@ export interface SlashPickerProps {
   skillMode: boolean;
   /** Group conversations show each skill's source agents. */
   isGroup: boolean;
+  /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
+  ownerInputRef?: RefObject<HTMLElement | null>;
   onSelect(candidate: SlashCandidate): void;
   onClose(): void;
 }
@@ -42,6 +44,7 @@ export function SlashPicker({
   query,
   skillMode,
   isGroup,
+  ownerInputRef,
   onSelect,
   onClose,
 }: SlashPickerProps) {
@@ -91,6 +94,17 @@ export function SlashPicker({
       // fix-r2 (P1.2): ignore keystrokes during IME composition so committing a CJK
       // candidate with Enter is not hijacked as a picker selection (mirrors message-pane).
       if (e.isComposing) return;
+      const owner = ownerInputRef?.current;
+      if (owner) {
+        const target = e.target;
+        const active = document.activeElement;
+        const targetIsGlobal = target === e.currentTarget || !(target instanceof Element) || target === document.body || target === document.documentElement;
+        const activeIsGlobal = !active || active === document.body || active === document.documentElement;
+        const ownedBySelf = target === owner || active === owner;
+        if (!ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
+          return;
+        }
+      }
       if (candidates.length === 0) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -117,7 +131,7 @@ export function SlashPicker({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [candidates, highlighted, onSelect, onClose]);
+  }, [candidates, highlighted, onSelect, onClose, ownerInputRef]);
 
   if (candidates.length === 0) {
     return (

@@ -3,6 +3,7 @@ import SwiftUI
 struct TopicEntryButton: View {
     let summary: ThreadSummary
     let trailing: Bool
+    var participants: [ActorRef] = []
     let open: () -> Void
 
     private var unreadCount: Int { max(0, summary.unread_count ?? 0) }
@@ -36,8 +37,13 @@ struct TopicEntryButton: View {
                     Text(L("\(summary.reply_count) 条回复", summary.reply_count == 1 ? "1 reply" : "\(summary.reply_count) replies"))
                         .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
                 }
-                if let preview = summary.latest_preview, !preview.isEmpty {
-                    Text(preview).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                if let rawPreview = summary.latest_preview, !rawPreview.isEmpty {
+                    let cleaned = ChatText.plainPreview(rawPreview, participants: participants)
+                    if !cleaned.isEmpty {
+                        Text(cleaned).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                    } else if let latest = summary.latest_at {
+                        NanoTimestamp(value: latest)
+                    }
                 } else if let latest = summary.latest_at {
                     NanoTimestamp(value: latest)
                 }

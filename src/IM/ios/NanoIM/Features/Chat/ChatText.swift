@@ -88,6 +88,24 @@ enum ChatText {
         return result
     }
 
+    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping task/web markdown links (including truncated tails).
+    static func plainPreview(_ text: String, participants: [ActorRef]) -> String {
+        var result = display(text, participants: participants)
+        if let completeLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)"#) {
+            result = completeLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
+        }
+        if let truncatedLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$"#) {
+            result = truncatedLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
+        }
+        if let truncatedMention = try? NSRegularExpression(pattern: #"<mention\b[^>]*$"#) {
+            result = truncatedMention.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        while let last = result.last, last.isWhitespace {
+            result.removeLast()
+        }
+        return result
+    }
+
     struct Completion: Equatable {
         enum Kind: Equatable { case mention, command }
         let kind: Kind
