@@ -6,15 +6,22 @@
 
 ### Requirement: IM 与节点之间通过通用加密通道中继受保护凭据请求与终态持久唤醒（覆盖 PA 与普通 Agent）
 
-IM SHALL 为已绑定节点的 **PA 与普通 Agent** 提供通用受保护凭据中继契约：节点经 `credential.request.create`、`credential.request.clear_fence`、`credential.request.resume_check` 发起卡片创建、清理栅栏与续办活态核验；IM 校验节点归属、Agent 生命周期版本及目标会话为「该 Agent 主人本人的一对一非外部私聊」后持久化请求元数据，**绝不持久化凭据明文**。用户在客户端提交密文后，IM 经 `node.credential.handoff` 中继密文至目标节点验通，校验失败返回 HTTP 422（含脱敏错误说明），终态冲突返回 HTTP 409（含权威终态）。终态（`verified` / `cancelled` / `expired`）达成时，IM 原子写入持久唤醒（PA 写入 `pa_source_events`，普通 Agent 写入 `agent_credential_wakeups` 并推送轻量 `credential.handoff.resolved` 通知供节点经 `credential.wakeups.read` / `credential.wakeups.ack` 幂等拉取确认），保证断线重连后原请求只自动续办一次。
+IM SHALL 为已绑定节点的 **PA 与普通 Agent** 提供通用受保护凭据中继契约：节点经通用凭据请求接口发起卡片创建、清理栅栏与续办活态核验；IM 校验节点归属、Agent 生命周期版本及目标会话准入后持久化非密请求元数据与待验挂接规格，**绝不持久化凭据明文**。
+- 普通 Agent 仅允许在其主人本人的一对一非外部私聊中创建与提交受保护凭据卡片（旁观者、非主人同事与多人协作群聊一律拒绝）。
+- PA 在飞书/微信等外部通道触发缺凭据任务时，IM 将受保护卡片落点固定在 PA 的 Crewden 主人私聊，返回不含任何秘密的回链供外部通道引导，并在验通后自动续办回复原外部会话。
+用户在客户端提交密文后，IM 经 `node.credential.handoff` 中继密文至目标节点验通，校验失败返回 HTTP 422（含脱敏错误说明），终态冲突返回 HTTP 409（含权威终态）。终态（`verified` / `cancelled` / `expired`）达成时，IM 原子持久化唤醒状态并在断线重连后可靠交付，保证原请求只自动续办一次；永久删除 Agent 时同步清理该 Agent 的全部凭据请求与待唤醒记录。
 
 #### Scenario: 普通 Agent 与 PA 均可通过通用中继完成密文投递与持久唤醒
 - **GIVEN** 某节点在线并已注册有效加密公钥，其上的 PA 或普通 Agent 在主人本人一对一私聊中创建了受保护凭据请求
 - **WHEN** 主人在客户端提交加密密文并经节点验通
-- **THEN** IM 不记录明文，将请求推进至 `verified` 并原子写入对应持久唤醒队列（PA 走 `pa_source_events`，普通 Agent 走 `agent_credential_wakeups`）
-- **AND** 节点收到通知或重连拉取后，按去重键仅续办原会话一次并确认消费
+- **THEN** IM 不记录明文，将请求推进至 `verified` 并原子持久化唤醒，节点在实时收到通知或断线重连拉取后按去重键仅续办原会话一次并确认消费
 
-#### Scenario: 非主人或非一对一私聊提交与越权创建被拒绝
+#### Scenario: PA 在外部通道触发缺凭据任务时提供不携密 Crewden 回链并续办回发
+- **GIVEN** 主人在飞书或微信向 PA 发起需要新凭据的任务
+- **WHEN** PA 发起受保护凭据请求
+- **THEN** IM 将受保护卡片创建在 PA 的 Crewden 主人私聊并返回不含秘密的跳转链接；主人进入 Crewden 完成填写验通后，PA 自动续办原请求并将结果回复回原外部会话
+
+#### Scenario: 非主人、旁观者或非一对一私聊提交与越权创建被拒绝
 - **WHEN** 旁观者、非 Agent 主人同事尝试提交或取消卡片，或节点尝试在多人协作群聊、已解散会话或停用 Agent 上创建凭据卡片
 - **THEN** IM 明确拒绝该请求，不向节点转发密文，也不产生唤醒记录
 
