@@ -145,13 +145,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--judge-model",
-        default=_tb_judge.OFFICIAL_JUDGE_MODEL,
-        help="Judge model ID (official TriggerBench default: gpt-4o).",
+        default=_tb_judge.DEFAULT_NANO_JUDGE_MODEL,
+        help="Judge model ID (Nano default: codexOAuth:gpt-6.2-sol; pass gpt-4o for upstream caliber).",
+    )
+    parser.add_argument(
+        "--judge-reasoning-effort",
+        default=_tb_judge.DEFAULT_NANO_JUDGE_REASONING_EFFORT,
+        help="Reasoning effort for reasoning judge models (Nano default: high).",
     )
     parser.add_argument(
         "--judge-api",
         choices=("openai-completions", "anthropic-messages"),
-        default="openai-completions",
+        default="anthropic-messages",
     )
     parser.add_argument("--judge-base-url", default="", help="Judge API base URL.")
     parser.add_argument("--judge-api-key-env", default="NANO_EVAL_API_KEY")
@@ -286,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         "max_model_calls_per_turn": args.max_model_calls_per_turn,
         "skip_judge": bool(args.skip_judge),
         "judge_model": None if args.skip_judge else args.judge_model,
+        "judge_reasoning_effort": None
+        if args.skip_judge
+        else args.judge_reasoning_effort,
         "judge_api": None if args.skip_judge else args.judge_api,
         "judge_official_caliber": (not args.skip_judge)
         and (args.judge_model == _tb_judge.OFFICIAL_JUDGE_MODEL),
@@ -302,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=judge_base_url,
             api_key=judge_api_key,
             api=args.judge_api,
+            reasoning_effort=args.judge_reasoning_effort,
         )
     )
 

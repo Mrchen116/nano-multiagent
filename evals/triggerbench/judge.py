@@ -18,6 +18,8 @@ from types import ModuleType
 from typing import Any
 
 OFFICIAL_JUDGE_MODEL = "gpt-4o"
+DEFAULT_NANO_JUDGE_MODEL = "codexOAuth:gpt-6.2-sol"
+DEFAULT_NANO_JUDGE_REASONING_EFFORT = "high"
 
 _MODULE_CACHE: dict[tuple[str, str], ModuleType] = {}
 _MODULE_LOCK = threading.Lock()
@@ -86,13 +88,15 @@ class OpenAICompatibleJudgeClient:
         model: str,
         base_url: str,
         api_key: str,
-        api: str = "openai-completions",
-        timeout_s: float = 90.0,
+        api: str = "anthropic-messages",
+        reasoning_effort: str = "",
+        timeout_s: float = 120.0,
     ) -> None:
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.api = api
+        self.reasoning_effort = reasoning_effort.strip()
         self.timeout_s = timeout_s
 
     def complete_chat(
@@ -127,9 +131,12 @@ class OpenAICompatibleJudgeClient:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": max(max_tokens, 1024) if reasoning else max_tokens,
+            "max_tokens": max(max_tokens, 2048) if reasoning else max_tokens,
         }
-        if not reasoning:
+        if reasoning:
+            if self.reasoning_effort:
+                payload["reasoning_effort"] = self.reasoning_effort
+        else:
             payload["temperature"] = temperature
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -182,10 +189,13 @@ class OpenAICompatibleJudgeClient:
         reasoning = _is_reasoning_model(self.model)
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max(max_tokens, 1024) if reasoning else max_tokens,
+            "max_tokens": max(max_tokens, 2048) if reasoning else max_tokens,
             "messages": non_system,
         }
-        if not reasoning:
+        if reasoning:
+            if self.reasoning_effort:
+                payload["output_config"] = {"effort": self.reasoning_effort}
+        else:
             payload["temperature"] = temperature
         if system_parts:
             payload["system"] = "\n\n".join(system_parts)
@@ -683,13 +693,18 @@ def _fmt_pct(value: float | None) -> str:
 def render_markdown_report(summary: dict[str, Any], manifest: dict[str, Any]) -> str:
     """Render a concise Markdown summary report covering official metrics and white-box attribution."""
     overall = summary["overall"]
+    effort_suffix = (
+        f", effort={manifest.get('judge_reasoning_effort')}"
+        if manifest.get("judge_reasoning_effort")
+        else ""
+    )
     judge_note = (
         "未运行官方意图裁判（`--skip-judge`，`PM Acc` 为 N/A）"
         if manifest.get("skip_judge")
         else (
             f"官方裁判口径（`{manifest.get('judge_model')}`, temp=0）"
             if manifest.get("judge_model") == OFFICIAL_JUDGE_MODEL
-            else f"非官方裁判模型覆盖（`{manifest.get('judge_model')}`, temp=0）"
+            else f"Nano 默认/自定义强裁判（`{manifest.get('judge_model')}`{effort_suffix}）"
         )
     )
 

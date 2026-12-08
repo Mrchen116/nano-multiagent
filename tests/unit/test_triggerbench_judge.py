@@ -273,3 +273,84 @@ def test_real_upstream_pm_scorer_and_judge_load_and_match_all_categories() -> No
     judge_mod = tb_judge.load_official_pm_judge(REAL_CACHE_DIR)
     for cat in tb_dataset.ALL_CATEGORIES:
         assert cat in judge_mod.FEW_SHOT_BY_CATEGORY
+
+
+def test_judge_client_payload_for_reasoning_high_vs_gpt4o(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Nano default `gpt-6.2-sol high` sends effort without temperature, while `gpt-4o` sends temp=0."""
+    sent_bodies: list[dict[str, object]] = []
+
+    class FakeResp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    def fake_urlopen(req: object, timeout: float = 0.0) -> FakeResp:
+        del timeout
+        data = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+        sent_bodies.append(data)
+        if req.full_url.endswith("/v1/messages"):  # type: ignore[attr-defined]
+            return FakeResp(
+                json.dumps(
+                    {
+                        "content": [
+                            {"type": "text", "text": '{"verdict":"YES","reason":"ok"}'}
+                        ]
+                    }
+                ).encode("utf-8")
+            )
+        return FakeResp(
+            json.dumps(
+                {
+                    "choices": [
+                        {"message": {"content": '{"verdict":"NO","reason":"ok"}'}}
+                    ]
+                }
+            ).encode("utf-8")
+        )
+
+    monkeypatch.setattr(tb_judge.urllib.request, "urlopen", fake_urlopen)
+
+    c_anth = tb_judge.OpenAICompatibleJudgeClient(
+        model="codexOAuth:gpt-6.2-sol",
+        base_url="http://127.0.0.1:4000",
+        api_key="k",
+        api="anthropic-messages",
+        reasoning_effort="high",
+    )
+    assert c_anth.complete_chat(messages=[{"role": "user", "content": "hi"}])
+    assert sent_bodies[-1]["output_config"] == {"effort": "high"}
+    assert "temperature" not in sent_bodies[-1]
+    assert sent_bodies[-1]["max_tokens"] == 2048
+
+    c_oai = tb_judge.OpenAICompatibleJudgeClient(
+        model="codexOAuth:gpt-6.2-sol",
+        base_url="http://127.0.0.1:4000/v1",
+        api_key="k",
+        api="openai-completions",
+        reasoning_effort="high",
+    )
+    assert c_oai.complete_chat(messages=[{"role": "user", "content": "hi"}])
+    assert sent_bodies[-1]["reasoning_effort"] == "high"
+    assert "temperature" not in sent_bodies[-1]
+
+    c_4o = tb_judge.OpenAICompatibleJudgeClient(
+        model="gpt-4o",
+        base_url="https://api.openai.com/v1",
+        api_key="k",
+        api="openai-completions",
+        reasoning_effort="high",
+    )
+    assert c_4o.complete_chat(messages=[{"role": "user", "content": "hi"}])
+    assert sent_bodies[-1]["temperature"] == 0.0
+    assert "reasoning_effort" not in sent_bodies[-1]
+    assert sent_bodies[-1]["max_tokens"] == 256

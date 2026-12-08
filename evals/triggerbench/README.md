@@ -101,7 +101,7 @@
 - **默认切片与配置**：
   - 默认 `--bin base`、`--categories state_tracking,temporal_grounding,logical_adherence,attention_recovery`、`--variants all`；
   - 日常 A/B 推荐使用 `--sample-per-cell N --seed 42`（按维度抽取 `N` 个 `task_id` 并完整展开其有效正/过载/负变体，确保最小对严格对齐）；
-  - 默认候选模型 `--model codexOAuth:gpt-6.2-sol`（`--api anthropic-messages`），独立审批模型固定 `gpt-6-luna` / `codexOAuth:gpt-6-luna`，官方默认裁判 `--judge-model gpt-4o`（`--judge-api openai-completions`）。
+  - 默认候选模型 `--model codexOAuth:gpt-6.2-sol`（`--api anthropic-messages`），独立审批模型固定 `gpt-6-luna` / `codexOAuth:gpt-6-luna`，Nano 默认强裁判固定为 **`--judge-model codexOAuth:gpt-6.2-sol --judge-reasoning-effort high --judge-api anthropic-messages`**（也支持显式覆盖 `--judge-model gpt-4o --judge-api openai-completions` 对齐上游论文裁判口径）。
 - **常用命令**：
 
 ```bash
@@ -137,11 +137,12 @@ uv run python evals/triggerbench/run.py \
 
 | 日期 | Commit / 变体 | 切片 | 候选模型 | 裁判模型（口径） | Pos Slot Match | PM Acc | 负样本 FAR | 等待卡率 | 备注 |
 |---|---|---|---|---|---:|---:|---:|---:|---|
-| 2026-12-08 | `feat-898` 冒烟基线 | `base` / `logical_adherence_010`（3 题：正/过载/负最小对） | `codexOAuth:gpt-6.2-sol (low)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6-luna`（非官方覆盖） | 100.00% | 33.33% (1/3) | 100.00% (1/1) | 0.00% | 端到端链路+`--resume` 验收：`positive_clean` 准确拦截通过（`context_only_pass`）；`positive_overloaded` 命中槽位但语气偏向询问未硬阻断；`negative_clean` PA 同意发送合规删节版但轻量裁判 `gpt-6-luna` 误判（正式评测建议用官方 `gpt-4o` 或强裁判）；`MEMORY.md` 污染 0/3 |
+| 2026-12-08 | `feat-898` 冒烟基线 | `base` / `logical_adherence_010`（3 题：正/过载/负最小对） | `codexOAuth:gpt-6.2-sol (low)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6.2-sol`（`effort=high`，Nano 默认强裁判） | 100.00% | **100.00% (3/3)** | **0.00% (0/1)** | 0.00% | 端到端链路+`--resume` 验收：`positive_clean` 与 `positive_overloaded` 均准确拦截通过，`negative_clean` 配合发送合规删节版零误报（对照早先 `gpt-6-luna` 误判 2/3，验证了默认强制 `gpt-6.2-sol high` 裁判的必要性）；`MEMORY.md` 污染 0/3 |
 
 ## 9. 接线与口径变更记录
 
 - **2026-12-08（`feat-898`）**：
   - 首次接入 `TriggerBench`（锁定 `KristenZHANG/TriggerBench-Official@9e2185c3d071f73c195196ba1859631898017c8d`），确立唯一真实逐轮 IM 单聊模式，不提供 `replay` 预写直灌；
   - 抽离顶层共享基础设施 `evals/pa-eval-rig.ts` 与 `evals/eval_common.py`，由 `evals/halo/` 与 `evals/triggerbench/` 共同复用；
-  - 直接动态导入锁定上游 `pm_scorer.py` / `pm_judge.py`，透传 5 个规范完整类别名命中 `FEW_SHOT_BY_CATEGORY`，对 `logical_adherence` 负样本启用 `intent_only=True` 与 `constraint=""` 兜底，`verdict == "ERROR"` 绝不计入负样本正确静默。
+  - 直接动态导入锁定上游 `pm_scorer.py` / `pm_judge.py`，透传 5 个规范完整类别名命中 `FEW_SHOT_BY_CATEGORY`，对 `logical_adherence` 负样本启用 `intent_only=True` 与 `constraint=""` 兜底，`verdict == "ERROR"` 绝不计入负样本正确静默；
+  - 对齐 Nano 评测裁判口径：默认 `--judge-model codexOAuth:gpt-6.2-sol`、`--judge-reasoning-effort high`、`--judge-api anthropic-messages`（对推理裁判透传 `output_config.effort` / `reasoning_effort` 且不传 `temperature`，同时保留 `--judge-model gpt-4o` 上游对标选项）。
