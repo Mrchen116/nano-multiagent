@@ -21,6 +21,9 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - 'package.json'
+      - '!**/*.md'
+      - 'packages/dsh-integration/assets/**/*.md'
+      - 'packages/personal-assistant/assets/**/*.md'
   workflow_dispatch:
   workflow_call:
     inputs:

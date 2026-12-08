@@ -17,6 +17,7 @@ SCRIPT_PATH = REPO_ROOT / "scripts/ci_change_scope.py"
 ALL_TRUE = {
     "repo_contracts": True,
     "backend_tests": True,
+    "eval_tests": True,
     "frontend": True,
     "desktop": True,
     "ios_test": True,
@@ -104,6 +105,13 @@ def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
     [
         "docs/development/change-workflow.md",
         "AGENTS.md",
+        "evals/README.md",
+        "evals/RUN_REPORT_TEMPLATE.md",
+        "evals/prospective/runs/2026-12-08-8b1ed3e-d2.md",
+        "packages/dsh-integration/README.md",
+        "apps/im-server/README.md",
+        "src/IM/frontend/README.md",
+        "src/IM/ios/README.md",
         ".github/pull_request_template.md",
         "pyproject.toml",
         "tests/unit/test_sample.py",
@@ -115,6 +123,12 @@ def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
         "scripts/fixtures/sample.py",
         "scripts/fixtures/README.md",
         "scripts/verify_pa_proactivity_24h.py",
+        "evals/prospective/scorer.py",
+        "evals/prospective/data/prospective_week_v1.json",
+        "evals/triggerbench/run.py",
+        "evals/agent_coordination/validate.py",
+        "evals/pa_disclosure_review/judge.py",
+        "evals/spec_design_alignment/validate_dataset.py",
     ],
 )
 def test_docs_and_pure_python_paths_skip_heavy_jobs(path: str) -> None:
@@ -157,8 +171,35 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
             {"repo_contracts", "backend_tests"},
         ),
         ("config/e2e/gateway.yaml", {"backend_tests"}),
-        ("evals/memory/cli.ts", {"repo_contracts", "backend_tests"}),
-        ("evals/a/e2e.py", {"repo_contracts", "backend_tests"}),
+        ("evals/memory/cli.ts", {"repo_contracts", "eval_tests"}),
+        ("evals/prospective/service.ts", {"repo_contracts", "eval_tests"}),
+        ("evals/ui/server.ts", {"repo_contracts", "eval_tests"}),
+        ("evals/memory/judge-prompts.json", {"repo_contracts", "eval_tests"}),
+        ("evals/memory/examples/synthetic.json", {"repo_contracts", "eval_tests"}),
+        ("evals/memory/tsconfig.json", {"repo_contracts", "eval_tests"}),
+        ("evals/intelligent-ui/dataset.json", {"repo_contracts", "eval_tests"}),
+        (
+            "evals/intelligent-ui/assets/ad-regional-funnel.csv",
+            {"repo_contracts", "eval_tests"},
+        ),
+        (
+            "evals/agent_coordination/cases/gc01/ios-roadmap-report.md",
+            {"repo_contracts", "eval_tests"},
+        ),
+        (
+            "evals/spec_design_alignment/cases/c1/public/brief.md",
+            {"repo_contracts", "eval_tests"},
+        ),
+        ("evals/a/e2e.py", {"repo_contracts", "eval_tests"}),
+        ("evals/memory/nano-product.ts", {"repo_contracts", "backend_tests"}),
+        ("evals/owner-chat-product.ts", {"repo_contracts", "backend_tests"}),
+        ("evals/memory/dataset.ts", {"repo_contracts", "backend_tests"}),
+        ("evals/eval_common.py", {"repo_contracts", "backend_tests"}),
+        ("evals/pa-eval-rig.ts", {"repo_contracts", "backend_tests"}),
+        ("evals/halo/run.py", {"repo_contracts", "backend_tests"}),
+        ("evals/halo/mcp_server.py", {"repo_contracts", "backend_tests"}),
+        ("evals/dolphinbench/run.py", {"repo_contracts", "backend_tests"}),
+        ("evals/dolphinbench/service.ts", {"repo_contracts", "backend_tests"}),
         ("apps/node/src/cli.ts", {"repo_contracts", "backend_tests", "desktop"}),
         (
             "apps/desktop/src/host_server.rs",
@@ -167,6 +208,14 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
         (
             "apps/im-server/src/server.ts",
             {"repo_contracts", "backend_tests", "frontend", "desktop", "ios_test"},
+        ),
+        (
+            "packages/personal-assistant/assets/skills/nano-memory/SKILL.md",
+            {"repo_contracts", "backend_tests", "desktop"},
+        ),
+        (
+            "packages/dsh-integration/assets/dreaming-provenance.md",
+            {"repo_contracts", "backend_tests", "desktop"},
         ),
         (
             "packages/personal-assistant/assets/skills/nano-interactive-ui/SKILL.md",
@@ -270,6 +319,66 @@ def test_real_cross_directory_runtime_imports_stay_covered_by_scope_script() -> 
                 )
 
 
+def test_packages_and_apps_tests_referencing_evals_always_trigger_backend_tests() -> (
+    None
+):
+    """Any evals/ file transitively imported or invoked by packages/ or apps/ tests must enable backend_tests."""
+    eval_join_re = re.compile(
+        r"""join\([^)]*['"]evals['"]\s*,\s*['"](?P<suite>[A-Za-z0-9_-]+)['"](?:\s*,\s*['"](?P<file>[^'"]+)['"])?"""
+    )
+    eval_literal_re = re.compile(r"""['"]evals/(?P<rest>[A-Za-z0-9_./-]+)['"]""")
+    test_roots = [
+        *sorted((REPO_ROOT / "packages").glob("*/tests/**/*")),
+        *sorted((REPO_ROOT / "apps").glob("*/tests/**/*")),
+    ]
+    checked: set[str] = set()
+    for test_file in test_roots:
+        if not test_file.is_file() or test_file.suffix not in {
+            ".ts",
+            ".tsx",
+            ".js",
+            ".mjs",
+        }:
+            continue
+        for dep in _collect_runtime_closure(test_file):
+            rel_dep = dep.relative_to(REPO_ROOT).as_posix()
+            if rel_dep.startswith("evals/"):
+                checked.add(rel_dep)
+                res = _run_scope([rel_dep])
+                assert res["backend_tests"], (
+                    f"{test_file.relative_to(REPO_ROOT)} transitively imports {rel_dep}, "
+                    "but ci_change_scope did not enable backend_tests"
+                )
+        text = test_file.read_text(encoding="utf-8", errors="ignore")
+        for match in eval_join_re.finditer(text):
+            suite = match.group("suite")
+            filename = match.group("file") or "run.py"
+            rel_ref = f"evals/{suite}/{filename}"
+            checked.add(rel_ref)
+            res = _run_scope([rel_ref])
+            assert res["backend_tests"], (
+                f"{test_file.relative_to(REPO_ROOT)} references {rel_ref} via join(), "
+                "but ci_change_scope did not enable backend_tests"
+            )
+        for match in eval_literal_re.finditer(text):
+            rest = match.group("rest").rstrip("/")
+            if not rest:
+                continue
+            rel_ref = f"evals/{rest}"
+            if (REPO_ROOT / rel_ref).is_dir():
+                rel_ref = f"{rel_ref}/run.py"
+            checked.add(rel_ref)
+            res = _run_scope([rel_ref])
+            assert res["backend_tests"], (
+                f"{test_file.relative_to(REPO_ROOT)} references {rel_ref}, "
+                "but ci_change_scope did not enable backend_tests"
+            )
+    assert "evals/memory/nano-product.ts" in checked
+    assert "evals/owner-chat-product.ts" in checked
+    assert "evals/memory/dataset.ts" in checked
+    assert "evals/halo/mcp_server.py" in checked
+
+
 def test_git_z_diff_handles_chinese_docs_renames_and_github_output(
     tmp_path: Path,
 ) -> None:
@@ -335,19 +444,75 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     assert jobs["backend-checks"]["if"] == (
         "needs.changes.outputs.repo_contracts == 'true'"
     )
+    eval_step = next(
+        s
+        for s in jobs["backend-checks"]["steps"]
+        if "vitest run evals/" in s.get("run", "")
+    )
+    assert eval_step["if"] == (
+        "needs.changes.outputs.eval_tests == 'true' "
+        "&& needs.changes.outputs.backend_tests != 'true'"
+    )
     assert jobs["backend-tests"]["if"] == (
         "needs.changes.outputs.backend_tests == 'true'"
+    )
+    assert jobs["backend-tests"]["name"] == (
+        "TypeScript backend tests (${{ matrix.shard }}/6)"
     )
     assert jobs["backend-tests"]["strategy"]["matrix"]["shard"] == [
         "1",
         "2",
         "3",
         "4",
+        "5",
+        "6",
     ]
     assert jobs["ios-test"]["if"] == "needs.changes.outputs.ios_test == 'true'"
     assert jobs["ios-archive"]["if"] == "needs.changes.outputs.ios_archive == 'true'"
     assert jobs["desktop-contracts"]["if"] == "needs.changes.outputs.desktop == 'true'"
     assert jobs["frontend"]["if"] == "needs.changes.outputs.frontend == 'true'"
+
+    # Playwright Chromium cache in frontend
+    fe_cache_steps = [
+        s
+        for s in jobs["frontend"]["steps"]
+        if s.get("uses", "").startswith("actions/cache")
+    ]
+    assert any(s["with"]["path"] == "~/.cache/ms-playwright" for s in fe_cache_steps)
+    fe_install_deps = next(
+        s
+        for s in jobs["frontend"]["steps"]
+        if "playwright install-deps chromium" in s.get("run", "")
+    )
+    assert "cache-hit == 'true'" in fe_install_deps["if"]
+
+    # SwiftPM SourcePackages cache in ios-test and ios-archive
+    for ios_job in ("ios-test", "ios-archive"):
+        spm_cache = next(
+            s
+            for s in jobs[ios_job]["steps"]
+            if s.get("uses", "").startswith("actions/cache")
+            and s["with"]["path"] == "/tmp/nano-ios-build/SourcePackages"
+        )
+        assert "xcode-26.4.1" in spm_cache["with"]["key"]
+        assert "Package.resolved" in spm_cache["with"]["key"]
+
+    # Candidate packaging workflows must exclude plain *.md while keeping runtime skill assets.
+    for wf_rel in (
+        ".github/workflows/desktop-candidate.yml",
+        ".github/workflows/windows-candidate.yml",
+    ):
+        wf = yaml.load(
+            (REPO_ROOT / wf_rel).read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+        )
+        paths = wf["on"]["pull_request"]["paths"]
+        assert "!**/*.md" in paths
+        neg_idx = paths.index("!**/*.md")
+        for asset_glob in (
+            "packages/dsh-integration/assets/**/*.md",
+            "packages/personal-assistant/assets/**/*.md",
+        ):
+            assert asset_glob in paths and paths.index(asset_glob) > neg_idx
 
     for job_name in (
         "backend-checks",
