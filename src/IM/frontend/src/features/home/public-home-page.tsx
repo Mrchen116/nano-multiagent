@@ -50,8 +50,10 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
     return <Navigate to="/login" replace />;
   }
 
-  function scrollToWalkthrough() {
-    const el = document.getElementById('walkthrough');
+  const hasWalkthrough = Boolean(media.walkthrough?.video_url);
+
+  function scrollToShowcase() {
+    const el = document.getElementById(hasWalkthrough ? 'walkthrough' : 'capabilities');
     if (el && typeof el.scrollIntoView === 'function') {
       const reduced = typeof window.matchMedia === 'function'
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -80,7 +82,11 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
             <p className="crew-hero-sub">
               <strong>{text('definition')}</strong> {text('intro')}
             </p>
-            <HeroDownloadActions materials={materials} onWatch={scrollToWalkthrough} />
+            <HeroDownloadActions
+              materials={materials}
+              hasWalkthrough={hasWalkthrough}
+              onWatch={scrollToShowcase}
+            />
           </div>
 
           <BrandCinemaStage

@@ -232,12 +232,12 @@ PublicHomePage (.public-home)
 
 - **实际渲染与走查范围**：使用无头 Chromium 对纯白画廊版 `prototype.html` v2 实测渲染全部关键视口与状态：`1440×900`（净首屏、含原型条首屏、全页 `4004px`、影院 Modal、Act 2 实录、Act 3 Tab 1 / Tab 2 专职切换 / Tab 3 离线切换、Act 4 上手与下载、媒体未部署降级首屏与降级实录）、`1024×800`（确认 `<=1050px` 汉堡菜单可见）、`390×844`（手机首屏与全页 `5670px`），全部视口横向溢出均为 `0px`。
 - **代表性截图（已逐张实查）**：
-  - 净产品首屏（桌面 `1440×900`，橡木桌面与 `观看品牌宣传片 01:00` 完整落于首屏内）：[proto-1440-top-clean.png](evidence/proto-1440-top-clean.png)、[proto-1440-top.png](evidence/proto-1440-top.png)
-  - 平板 `1024×800`（验证 `<=1050px` 汉堡菜单按钮可见）：[proto-1024-top.png](evidence/proto-1024-top.png)
-  - 手机 `390×844`（首屏 H1 逗号自然断点 + 全页无横向溢出）：[proto-390-top.png](evidence/proto-390-top.png)、[proto-390-full.png](evidence/proto-390-full.png)
-  - 炭黑沉浸影院 Modal：[proto-1440-modal.png](evidence/proto-1440-modal.png)
-  - Act 2 实录（底部玻璃控条零遮挡 IM 顶部）与 Act 3 Tab 1/2/3 与 Act 4 收口：[proto-1440-band1.png](evidence/proto-1440-band1.png)、[proto-1440-band2.png](evidence/proto-1440-band2.png)、[proto-1440-tab2.png](evidence/proto-1440-tab2.png)、[proto-1440-tab3.png](evidence/proto-1440-tab3.png)、[proto-1440-band3.png](evidence/proto-1440-band3.png)、[proto-1440-full.png](evidence/proto-1440-full.png)
-  - 媒体未部署降级态（Hero 非交互 `<figure>` + 可点击锚点；Walkthrough 静态 `<ol>` 无死按钮）：[proto-1440-fallback.png](evidence/proto-1440-fallback.png)、[proto-1440-fallback-band1.png](evidence/proto-1440-fallback-band1.png)
+  - 净产品首屏（桌面 `1440×900`，橡木桌面与 `观看品牌宣传片 01:00` 完整落于首屏内）：`evidence/proto-1440-top-clean.png`、`evidence/proto-1440-top.png`
+  - 平板 `1024×800`（验证 `<=1050px` 汉堡菜单按钮可见）：`evidence/proto-1024-top.png`
+  - 手机 `390×844`（首屏 H1 逗号自然断点 + 全页无横向溢出）：`evidence/proto-390-top.png`、`evidence/proto-390-full.png`
+  - 炭黑沉浸影院 Modal：`evidence/proto-1440-modal.png`
+  - Act 2 实录（底部玻璃控条零遮挡 IM 顶部）与 Act 3 Tab 1/2/3 与 Act 4 收口：`evidence/proto-1440-band1.png`、`evidence/proto-1440-band2.png`、`evidence/proto-1440-tab2.png`、`evidence/proto-1440-tab3.png`、`evidence/proto-1440-band3.png`、`evidence/proto-1440-full.png`
+  - 媒体未部署降级态（Hero 非交互 `<figure>` + 可点击锚点；Walkthrough 静态 `<ol>` 无死按钮）：`evidence/proto-1440-fallback.png`、`evidence/proto-1440-fallback-band1.png`
 - **体验判断与修正记录**：
   1. 响应 Q4 彻底剔除淡紫底色后，首屏由紫调工作坊感跃升为纯白画廊级旗舰视觉，阳光橡木画面与炭黑排版形成强烈对比。
   2. v2 初次实测发现 `.chapter-rail-static` 的 `display: flex` 声明顺序覆写了 `.walk-fallback-only { display: none }` 且 Hero 画框底部略超出 `900px` 27px、实录左上角徽章略遮挡 IM 左侧搜索框 → 已全部修正并重跑截屏复核通过（`frame.bottom = 888 < 900` 含原型条、`848 < 900` 净首屏，`staticRailDisplayInLive = none`，实录顶部零遮挡）。

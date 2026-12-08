@@ -22,6 +22,10 @@
   padding: 0;
 }
 
+.crew-cinema-stage[data-testid='hero-cinema-fallback'] .crew-cinema-frame {
+  width: min(100%, calc((100svh - 420px) * 16 / 9));
+}
+
 .crew-cinema-frame img {
   width: 100%;
   height: 100%;

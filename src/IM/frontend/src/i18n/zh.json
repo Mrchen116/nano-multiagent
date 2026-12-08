@@ -2823,6 +2823,7 @@
     },
     "definition": "人和 AI 一起工作的聊天空间。",
     "watchWalkthrough": "观看产品实录",
+    "exploreCapabilities": "了解核心特性",
     "video": {
       "posterAlt": "阳光工作室橡木桌面与树影墙面 — Crewden 品牌影片封面",
       "triggerAria": "播放 Crewden 品牌影片（1 分钟）",
@@ -2837,6 +2838,7 @@
     "walkthrough": {
       "title": "看真实团队怎样在 Crewden 协作。",
       "subtitle": "2 分钟完整研发实录：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付，零概念剪辑。",
+      "subtitleFallback": "四阶段真实研发协作脉络：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付。",
       "badge": "真实界面实录 · 02:08",
       "posterAlt": "Crewden 真实群聊协作界面 — 2 分钟研发实录封面",
       "playAt": "播放实录 · {{timecode}}",

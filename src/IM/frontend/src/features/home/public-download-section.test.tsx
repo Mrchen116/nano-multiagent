@@ -183,6 +183,28 @@ describe('PublicHomePage multi-platform client download entry', () => {
     );
   });
 
+  it('shows Notarized by Apple accurately in English for developer-id-notarized Mac builds', async () => {
+    setLanguage('en');
+    stubNavigator('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 'MacIntel');
+    injectPublicInstall({
+      ...SAMPLE_MATERIALS,
+      desktop_darwin_arm64: { ...SAMPLE_MATERIALS.desktop_darwin_arm64, macos_distribution: 'developer-id-notarized' },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(within(screen.getByTestId('hero-smart-download')).getByRole('button', { name: 'Installation guide' }));
+    const guide = screen.getByRole('dialog', { name: 'Install on Mac' });
+    expect(within(guide).getByText('Notarized by Apple')).toBeVisible();
+    expect(within(guide).queryByText(/Not notarized/i)).not.toBeInTheDocument();
+  });
+
   it('exposes a Download apps entry inside the authenticated UserMenu', async () => {
     useAuthStore.setState({
       hydrated: true,

@@ -501,7 +501,8 @@
 
 .crew-node-boundary-list {
   margin: 6px 0 0;
-  padding-left: 18px;
+  padding-left: 20px;
+  list-style: decimal;
   display: flex;
   flex-direction: column;
   gap: 4px;

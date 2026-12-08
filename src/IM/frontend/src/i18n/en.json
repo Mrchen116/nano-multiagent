@@ -2848,6 +2848,7 @@
     },
     "definition": "A shared workspace for people and AI.",
     "watchWalkthrough": "Watch walkthrough",
+    "exploreCapabilities": "Explore capabilities",
     "video": {
       "posterAlt": "Sunlit oak studio desk and tree shadows — Crewden brand film poster",
       "triggerAria": "Play Crewden brand film (1 minute)",
@@ -2862,6 +2863,7 @@
     "walkthrough": {
       "title": "See how a real team works in Crewden.",
       "subtitle": "A 2-minute real engineering walkthrough (narrated in Chinese with English chapters): from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
+      "subtitleFallback": "Four stages of real engineering teamwork in Crewden: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
       "badge": "02:08 · ZH audio",
       "posterAlt": "Crewden real group chat interface — 2-minute engineering walkthrough poster",
       "playAt": "Play walkthrough · {{timecode}}",
@@ -3047,7 +3049,7 @@
   },
   "crewdenDownload": {
     "macUnnotarized": "Not notarized by Apple",
-    "macNotarized": "Not notarized by Apple",
+    "macNotarized": "Notarized by Apple",
     "macTestPackage": "Test build · Not notarized by Apple",
     "installGuide": "Installation guide",
     "macInstallTitle": "Install on Mac",

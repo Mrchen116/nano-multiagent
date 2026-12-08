@@ -256,7 +256,7 @@ export function WalkthroughShowcase({
       <div className="crew-shell">
         <div className="crew-section-head">
           <h2 id="crew-walkthrough-title">{txt('title')}</h2>
-          <p>{txt('subtitle')}</p>
+          <p>{videoUrl ? txt('subtitle') : txt('subtitleFallback')}</p>
         </div>
 
         <div className="crew-walk-grid">
@@ -303,23 +303,23 @@ export function WalkthroughShowcase({
           )}
 
           {videoUrl ? (
-            <div className="crew-chapter-rail" role="list" aria-label={txt('chaptersAria')}>
+            <ol className="crew-chapter-rail" aria-label={txt('chaptersAria')}>
               {WALKTHROUGH_CHAPTERS.map((chapter, index) => (
-                <button
-                  key={chapter.id}
-                  type="button"
-                  role="listitem"
-                  className={`crew-chapter-item${activeChapter === index ? ' is-active' : ''}`}
-                  aria-current={activeChapter === index ? 'true' : undefined}
-                  onClick={() => startAt(index)}
-                  data-testid={`walkthrough-chapter-${chapter.id}`}
-                >
-                  <span className="crew-chapter-time">{chapter.timecode}</span>
-                  <span className="crew-chapter-title">{txt(`chapters.${chapter.id}.title`)}</span>
-                  <p className="crew-chapter-desc">{txt(`chapters.${chapter.id}.desc`)}</p>
-                </button>
+                <li key={chapter.id}>
+                  <button
+                    type="button"
+                    className={`crew-chapter-item${activeChapter === index ? ' is-active' : ''}`}
+                    aria-current={activeChapter === index ? 'true' : undefined}
+                    onClick={() => startAt(index)}
+                    data-testid={`walkthrough-chapter-${chapter.id}`}
+                  >
+                    <span className="crew-chapter-time">{chapter.timecode}</span>
+                    <span className="crew-chapter-title">{txt(`chapters.${chapter.id}.title`)}</span>
+                    <p className="crew-chapter-desc">{txt(`chapters.${chapter.id}.desc`)}</p>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ol>
           ) : (
             <ol
               className="crew-chapter-rail crew-chapter-rail--static"

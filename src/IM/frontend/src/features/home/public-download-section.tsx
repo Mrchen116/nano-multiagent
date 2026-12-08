@@ -123,9 +123,11 @@ function IphoneGlyph() {
 /** Render the focused Hero primary/secondary CTA pair matched to the visitor's detected OS. */
 export function HeroDownloadActions({
   materials,
+  hasWalkthrough = false,
   onWatch,
 }: {
   materials: PublicInstallMaterials | null;
+  hasWalkthrough?: boolean;
   onWatch(): void;
 }) {
   const { t } = useTranslation();
@@ -143,8 +145,8 @@ export function HeroDownloadActions({
             {user ? dl('openWorkspace') : t('auth.login.submit')}
           </Link>
           <button type="button" className="crew-secondary-cta" onClick={onWatch}>
-            <Play size={14} aria-hidden="true" />
-            <span>{t('crewdenHome.watch')}</span>
+            {hasWalkthrough && <Play size={14} aria-hidden="true" />}
+            <span>{hasWalkthrough ? t('crewdenHome.watchWalkthrough') : t('crewdenHome.exploreCapabilities')}</span>
           </button>
         </div>
       </div>
@@ -216,8 +218,8 @@ export function HeroDownloadActions({
           {user ? dl('openWorkspace') : t('auth.register.submit')}
         </Link>
         <button type="button" className="crew-secondary-cta" onClick={onWatch}>
-          <Play size={14} aria-hidden="true" />
-          <span>{t('crewdenHome.watchWalkthrough')}</span>
+          {hasWalkthrough && <Play size={14} aria-hidden="true" />}
+          <span>{hasWalkthrough ? t('crewdenHome.watchWalkthrough') : t('crewdenHome.exploreCapabilities')}</span>
         </button>
       </div>
       <div className="crew-hero-platforms">

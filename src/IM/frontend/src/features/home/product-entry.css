@@ -187,14 +187,18 @@
 
 @media (min-width: 768px) {
   html[data-crewden-desktop="true"] .product-header,
-  html[data-crewden-desktop="true"] .public-home .product-header,
   html[data-crewden-desktop="true"] .crew-account .product-header {
     width: min(1200px, calc(100% - 56px));
     min-height: 52px;
     gap: 20px;
   }
+  html[data-crewden-desktop="true"] .public-home .product-header--home {
+    width: 100%;
+    min-height: 52px;
+  }
   html[data-crewden-desktop="true"] .public-home .product-header--home .product-header-inner {
-    padding: 0;
+    max-width: 1200px;
+    padding: 0 28px;
     min-height: 52px;
   }
   html[data-crewden-desktop="true"] .product-brand .im-nano-brand {

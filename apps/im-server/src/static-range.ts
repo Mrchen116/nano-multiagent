@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { open, realpath, stat as fsStat, type FileHandle } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 export interface ByteRange {
   start: number;
@@ -41,9 +41,14 @@ export function parseByteRange(header: string, size: number): ByteRange | undefi
  *   Canonical file path when it resolves strictly under `realpath(directory)`, otherwise `null`.
  */
 export async function resolveSafeFile(directory: string, segments: readonly string[]): Promise<string | null> {
+  if (segments.length === 0 || segments.some(s => !s || s === '.' || s === '..' || s.includes('/') || s.includes('\\'))) {
+    return null;
+  }
   try {
     const root = await realpath(directory);
     const candidate = join(root, ...segments);
+    const rootPrefix = root.endsWith(sep) ? root : root + sep;
+    if (!candidate.startsWith(rootPrefix)) return null;
     // Reject any symlink indirection, including symlinks that point back inside root.
     if (await realpath(candidate) !== candidate) return null;
     return candidate;

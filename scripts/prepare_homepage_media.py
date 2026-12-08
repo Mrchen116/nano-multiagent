@@ -19,9 +19,15 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_HERO_SRC = REPO_ROOT / "output" / "crewden-hero-film" / "out" / "crewden-hero-en.mp4"
+DEFAULT_HERO_SRC = (
+    REPO_ROOT / "output" / "crewden-hero-film" / "out" / "crewden-hero-en.mp4"
+)
 DEFAULT_WALKTHROUGH_SRC = (
-    REPO_ROOT / "output" / "crewden-walkthrough-v4" / "out" / "crewden-walkthrough-v4.mp4"
+    REPO_ROOT
+    / "output"
+    / "crewden-walkthrough-v4"
+    / "out"
+    / "crewden-walkthrough-v4.mp4"
 )
 HERO_FILENAME = "crewden-hero-en.mp4"
 WALKTHROUGH_FILENAME = "crewden-walkthrough-v4.mp4"
@@ -102,11 +108,17 @@ def verify_web_mp4(path: Path) -> dict[str, Any]:
     if "moov" not in atoms or "mdat" not in atoms:
         raise RuntimeError(f"{path.name}: missing moov/mdat boxes ({atoms})")
     if atoms.index("moov") > atoms.index("mdat"):
-        raise RuntimeError(f"{path.name}: moov box must precede mdat for faststart ({atoms})")
+        raise RuntimeError(
+            f"{path.name}: moov box must precede mdat for faststart ({atoms})"
+        )
 
     meta = probe_video(path)
-    video = next((s for s in meta.get("streams", []) if s.get("codec_type") == "video"), None)
-    audio = next((s for s in meta.get("streams", []) if s.get("codec_type") == "audio"), None)
+    video = next(
+        (s for s in meta.get("streams", []) if s.get("codec_type") == "video"), None
+    )
+    audio = next(
+        (s for s in meta.get("streams", []) if s.get("codec_type") == "audio"), None
+    )
     if not video:
         raise RuntimeError(f"{path.name}: no video stream found")
     if video.get("codec_name") != "h264":
@@ -114,11 +126,17 @@ def verify_web_mp4(path: Path) -> dict[str, Any]:
     if video.get("pix_fmt") != "yuv420p":
         raise RuntimeError(f"{path.name}: expected yuv420p, got {video.get('pix_fmt')}")
     if video.get("color_space") != "bt709":
-        raise RuntimeError(f"{path.name}: expected bt709 color_space, got {video.get('color_space')}")
+        raise RuntimeError(
+            f"{path.name}: expected bt709 color_space, got {video.get('color_space')}"
+        )
     if video.get("color_range") != "tv":
-        raise RuntimeError(f"{path.name}: expected tv color_range, got {video.get('color_range')}")
+        raise RuntimeError(
+            f"{path.name}: expected tv color_range, got {video.get('color_range')}"
+        )
     if audio and audio.get("codec_name") != "aac":
-        raise RuntimeError(f"{path.name}: expected aac audio, got {audio.get('codec_name')}")
+        raise RuntimeError(
+            f"{path.name}: expected aac audio, got {audio.get('codec_name')}"
+        )
 
     size_mb = path.stat().st_size / (1024 * 1024)
     return {
@@ -212,13 +230,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--crf", type=int, default=21)
     parser.add_argument("--preset", type=str, default="slow")
-    parser.add_argument("--check", action="store_true", help="Verify outputs after transcoding.")
-    parser.add_argument("--check-only", action="store_true", help="Only verify existing outputs.")
+    parser.add_argument(
+        "--check", action="store_true", help="Verify outputs after transcoding."
+    )
+    parser.add_argument(
+        "--check-only", action="store_true", help="Only verify existing outputs."
+    )
     args = parser.parse_args(argv)
 
     for binary in ("ffmpeg", "ffprobe"):
         if not shutil.which(binary):
-            print(f"error: required binary not found in PATH: {binary}", file=sys.stderr)
+            print(
+                f"error: required binary not found in PATH: {binary}", file=sys.stderr
+            )
             return 2
 
     targets = [
@@ -228,7 +252,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.check_only:
         for src, dst in targets:
-            print(f"Transcoding {src} -> {dst} (preset={args.preset}, crf={args.crf}) ...")
+            print(
+                f"Transcoding {src} -> {dst} (preset={args.preset}, crf={args.crf}) ..."
+            )
             transcode_web_mp4(src, dst, crf=args.crf, preset=args.preset)
 
     if args.check or args.check_only:

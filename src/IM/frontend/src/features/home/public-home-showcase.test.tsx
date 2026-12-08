@@ -43,9 +43,13 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
     const heroFallback = screen.getByTestId('hero-cinema-fallback');
     expect(within(heroFallback).queryByRole('button')).not.toBeInTheDocument();
     expect(within(heroFallback).getByRole('link', { name: /了解核心协作特性/ })).toHaveAttribute('href', '#capabilities');
+    const defaultHero = screen.getByTestId('hero-default-actions');
+    expect(within(defaultHero).getByRole('button', { name: '了解核心特性' })).toBeInTheDocument();
+    expect(within(defaultHero).queryByRole('button', { name: /观看产品实录/ })).not.toBeInTheDocument();
 
     expect(screen.queryByTestId('walkthrough-video')).not.toBeInTheDocument();
     expect(screen.getByTestId('walkthrough-fallback-figure')).toBeInTheDocument();
+    expect(screen.getByText(/四阶段真实研发协作脉络/)).toBeInTheDocument();
     const staticChapters = screen.getByTestId('walkthrough-fallback-chapters');
     expect(within(staticChapters).queryAllByRole('button')).toHaveLength(0);
     expect(within(staticChapters).getAllByRole('listitem')).toHaveLength(4);
@@ -72,8 +76,10 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
     expect(walkVideo).toHaveAttribute('preload', 'none');
     expect(walkVideo).toHaveAttribute('src', '/media/crewden-walkthrough-v4.mp4');
 
-    // Click chapter 2 (00:35) while readyState === 0: play() fires in same gesture and loadedmetadata seeks to 35s.
-    await userEvent.click(screen.getByTestId('walkthrough-chapter-memory'));
+    // Deployed chapter items must keep native ARIA button role inside list items (F3).
+    const chapter2Btn = screen.getByRole('button', { name: /00:35/ });
+    expect(chapter2Btn).toBe(screen.getByTestId('walkthrough-chapter-memory'));
+    await userEvent.click(chapter2Btn);
     expect(playSpy).toHaveBeenCalled();
     expect(screen.queryByTestId('walkthrough-overlay')).not.toBeInTheDocument();
 
