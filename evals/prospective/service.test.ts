@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  executeScheduleDeleteProductCall,
+  launchPaEvalRig,
+} from '../pa-eval-rig.js';
+import {
   buildExternalEventIngestPayload,
   classifyMemoryFileScope,
   collectMemorySnapshot,
@@ -140,4 +144,130 @@ describe('evals/prospective/service helpers', () => {
     expect(serialized).not.toContain('d5_conf');
     expect(serialized).not.toContain('d5_probe');
   });
+
+  it('validates identity/allowlist and forwards schedule.delete product calls in pa-eval-rig', async () => {
+    const forwarded: unknown[] = [];
+    const identity = {
+      agentId: 'pa_1',
+      ownerId: 'owner_1',
+      rootSessionId: 'sess_root',
+    };
+    const res = await executeScheduleDeleteProductCall({
+      call: {
+        agentId: 'pa_1',
+        ownerId: 'owner_1',
+        sessionId: 'sess_root',
+        rootSessionId: 'sess_root',
+        args: { id: 'schedule-abc' },
+      },
+      identity,
+      toolAllowlist: ['schedule_create', 'schedule_delete'],
+      requestScheduleCommand: async payload => {
+        forwarded.push(payload);
+        return { id: payload.args.id, deleted: true };
+      },
+    });
+    expect(res).toEqual({ id: 'schedule-abc', deleted: true });
+    expect(forwarded).toEqual([
+      {
+        agentId: 'pa_1',
+        sessionId: 'sess_root',
+        action: 'delete',
+        args: { id: 'schedule-abc' },
+      },
+    ]);
+
+    await expect(
+      executeScheduleDeleteProductCall({
+        call: {
+          agentId: 'pa_1',
+          ownerId: 'owner_1',
+          sessionId: 'sess_subagent',
+          rootSessionId: 'sess_root',
+          args: { id: 'schedule-abc' },
+        },
+        identity,
+        requestScheduleCommand: async () => ({ deleted: true }),
+      }),
+    ).rejects.toThrow('Invalid Schedule tool identity');
+
+    await expect(
+      executeScheduleDeleteProductCall({
+        call: {
+          agentId: 'pa_1',
+          ownerId: 'owner_1',
+          sessionId: 'sess_root',
+          rootSessionId: 'sess_root',
+          args: { id: 'schedule-abc' },
+        },
+        identity,
+        toolAllowlist: ['schedule_list'],
+        requestScheduleCommand: async () => ({ deleted: true }),
+      }),
+    ).rejects.toThrow('Schedule tool is not enabled');
+  });
+
+  it('executes schedule.delete end-to-end through launchPaEvalRig in logical clock mode', async () => {
+    const sandboxDir = mkdtempSync(join(tmpdir(), 'pa-rig-sched-del-'));
+    const startTimeMs = Date.parse('2026-06-01T01:00:00.000Z');
+    const identity = {
+      agentId: 'pa_sched_del',
+      ownerId: 'owner_sched_del',
+      nodeId: 'node_sched_del',
+      bindingId: 'bind_sched_del',
+      conversationId: 'conv_sched_del',
+      rootSessionId: 'sess_sched_del',
+    };
+    const rig = await launchPaEvalRig({
+      sandboxDir,
+      stage: 'lifecycle',
+      identity,
+      startTimeMs,
+      timezone: 'Asia/Shanghai',
+      modelConfig: {
+        provider: 'prospective-eval',
+        model: 'codexOAuth:gpt-6.2-sol',
+        api: 'anthropic-messages',
+        baseUrl: 'http://127.0.0.1:1',
+        approvalMode: 'mock-skip',
+      },
+      includeHaloMcpTools: false,
+      includeMcpTools: false,
+    });
+    try {
+      const created = (await rig.sandbox.client.rpc.request('schedule.command', {
+        agentId: identity.agentId,
+        sessionId: identity.rootSessionId,
+        action: 'create',
+        args: {
+          title: 'Temporary reminder',
+          prompt: 'Check status',
+          at: { date: '2026-06-01', time: '12:00:00', time_zone: 'Asia/Shanghai' },
+        },
+      })) as { id: string; created?: boolean };
+      expect(created.id).toBeTruthy();
+
+      const deleted = await rig.sandbox.product.call({
+        operationId: 'op_del_1',
+        method: 'schedule.delete',
+        agentId: identity.agentId,
+        ownerId: identity.ownerId,
+        sessionId: identity.rootSessionId,
+        rootSessionId: identity.rootSessionId,
+        args: { id: created.id },
+      });
+      expect(deleted).toEqual({ id: created.id, deleted: true });
+
+      const listed = (await rig.sandbox.client.rpc.request('schedule.command', {
+        agentId: identity.agentId,
+        sessionId: identity.rootSessionId,
+        action: 'list',
+        args: {},
+      })) as Array<{ id: string }>;
+      expect(listed).toEqual([]);
+    } finally {
+      await rig.close();
+      rmSync(sandboxDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

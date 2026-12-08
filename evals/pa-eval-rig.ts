@@ -544,6 +544,57 @@ export interface LaunchPaEvalRigParams {
 }
 
 /**
+ * Handle host-owned `schedule.delete` product calls in offline PA evaluation rigs.
+ *
+ * Mirrors `apps/node/src/main.ts`'s `product.call` interception for `schedule.delete`
+ * (which `GlobalAgent.call` intentionally does not handle) by validating root-session
+ * identity and forwarding to `runtime.request('schedule.command', { action: 'delete' })`.
+ */
+export async function executeScheduleDeleteProductCall(params: {
+  call: {
+    agentId?: string;
+    ownerId?: string;
+    sessionId?: string;
+    rootSessionId?: string;
+    args?: Record<string, unknown>;
+  };
+  identity: Pick<HaloEvaluationIdentity, 'agentId' | 'ownerId' | 'rootSessionId'>;
+  toolAllowlist?: readonly string[];
+  requestScheduleCommand: (payload: {
+    agentId: string;
+    sessionId: string;
+    action: 'delete';
+    args: { id: string };
+  }) => Promise<unknown>;
+}): Promise<unknown> {
+  const { call, identity, toolAllowlist, requestScheduleCommand } = params;
+  const sessionId = call.sessionId;
+  const rootSessionId = call.rootSessionId ?? sessionId;
+  if (
+    !sessionId
+    || sessionId !== rootSessionId
+    || rootSessionId !== identity.rootSessionId
+    || call.agentId !== identity.agentId
+    || call.ownerId !== identity.ownerId
+  ) {
+    throw new Error('Invalid Schedule tool identity');
+  }
+  if (toolAllowlist && !toolAllowlist.includes('schedule_delete')) {
+    throw new Error('Schedule tool is not enabled');
+  }
+  const scheduleId = call.args?.id;
+  if (typeof scheduleId !== 'string' || !scheduleId) {
+    throw new Error('Invalid Schedule identity');
+  }
+  return requestScheduleCommand({
+    agentId: identity.agentId,
+    sessionId: identity.rootSessionId,
+    action: 'delete',
+    args: { id: scheduleId },
+  });
+}
+
+/**
  * Launch an isolated Personal Assistant + real `EvaluationChat` IM evaluation rig.
  *
  * Args:
@@ -656,7 +707,14 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
 
       return {
         call: async value => {
-          const callReq = value as { method?: string; args?: Record<string, unknown> };
+          const callReq = value as {
+            method?: string;
+            args?: Record<string, unknown>;
+            agentId?: string;
+            ownerId?: string;
+            sessionId?: string;
+            rootSessionId?: string;
+          };
           const method = String(callReq.method ?? '');
           const args = callReq.args ?? {};
           const isEventsTool = method === 'events';
@@ -673,7 +731,14 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
               ? `events.${args.action}`
               : method;
           try {
-            const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
+            const res = method === 'schedule.delete'
+              ? await executeScheduleDeleteProductCall({
+                  call: callReq,
+                  identity: params.identity,
+                  toolAllowlist: input.configuration.toolAllowlist,
+                  requestScheduleCommand: payload => input.runtime.request('schedule.command', payload),
+                })
+              : await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
             if (recordInspect) {
               nativeInspectActions.push({
                 timestamp: new Date(logicalNowMs).toISOString(),
