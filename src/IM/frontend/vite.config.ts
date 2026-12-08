@@ -32,6 +32,10 @@ export default defineConfig({
       "/trajectory": {
         target: IM_PROXY_TARGET,
         changeOrigin: true
+      },
+      "/media": {
+        target: IM_PROXY_TARGET,
+        changeOrigin: true
       }
     }
   },

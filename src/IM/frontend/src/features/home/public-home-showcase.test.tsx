@@ -1,0 +1,121 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLanguage } from '../../i18n';
+import { useAuthStore } from '../auth/auth-store';
+import { PublicHomePage } from './public-home-page';
+
+function injectPublicMedia(payload: unknown) {
+  document.getElementById('nano-public-media')?.remove();
+  const script = document.createElement('script');
+  script.id = 'nano-public-media';
+  script.type = 'application/json';
+  script.textContent = JSON.stringify(payload);
+  document.body.appendChild(script);
+}
+
+describe('PublicHomePage dual-video showcase and graceful degradation', () => {
+  beforeEach(() => {
+    setLanguage('zh');
+    document.getElementById('nano-public-media')?.remove();
+    document.getElementById('nano-public-install')?.remove();
+    useAuthStore.setState({ user: null, accessToken: null, hydrated: true, hydrationError: false });
+  });
+
+  afterEach(() => {
+    document.getElementById('nano-public-media')?.remove();
+    document.getElementById('nano-public-install')?.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('degrades cleanly to non-interactive poster figures and static chapter list when media is not deployed', () => {
+    injectPublicMedia({ hero: null, walkthrough: null });
+
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const heroFallback = screen.getByTestId('hero-cinema-fallback');
+    expect(within(heroFallback).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(heroFallback).getByRole('link', { name: /了解核心协作特性/ })).toHaveAttribute('href', '#capabilities');
+
+    expect(screen.queryByTestId('walkthrough-video')).not.toBeInTheDocument();
+    expect(screen.getByTestId('walkthrough-fallback-figure')).toBeInTheDocument();
+    const staticChapters = screen.getByTestId('walkthrough-fallback-chapters');
+    expect(within(staticChapters).queryAllByRole('button')).toHaveLength(0);
+    expect(within(staticChapters).getAllByRole('listitem')).toHaveLength(4);
+  });
+
+  it('opens brand film cinema lightbox, closes on Escape, seeks preload=none walkthrough on loadedmetadata, and enforces mutual exclusion', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    injectPublicMedia({
+      hero: { video_url: '/media/crewden-hero-en.mp4' },
+      walkthrough: { video_url: '/media/crewden-walkthrough-v4.mp4' },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const walkVideo = screen.getByTestId('walkthrough-video') as HTMLVideoElement;
+    expect(walkVideo).toHaveAttribute('preload', 'none');
+    expect(walkVideo).toHaveAttribute('src', '/media/crewden-walkthrough-v4.mp4');
+
+    // Click chapter 2 (00:35) while readyState === 0: play() fires in same gesture and loadedmetadata seeks to 35s.
+    await userEvent.click(screen.getByTestId('walkthrough-chapter-memory'));
+    expect(playSpy).toHaveBeenCalled();
+    expect(screen.queryByTestId('walkthrough-overlay')).not.toBeInTheDocument();
+
+    fireEvent.loadedMetadata(walkVideo);
+    expect(walkVideo.currentTime).toBe(35);
+
+    // Simulate walkthrough actively playing, then open Hero cinema lightbox -> walkthrough must pause.
+    Object.defineProperty(walkVideo, 'paused', { configurable: true, get: () => false });
+    await userEvent.click(screen.getByTestId('hero-cinema-trigger'));
+    expect(screen.getByTestId('hero-cinema-video')).toHaveAttribute('src', '/media/crewden-hero-en.mp4');
+    expect(pauseSpy).toHaveBeenCalled();
+
+    // Escape closes cinema modal and returns focus to trigger button.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByTestId('hero-cinema-video')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hero-cinema-trigger')).toHaveFocus();
+
+    // Clicking native play on walkthrough updates active chapter via timeupdate.
+    fireEvent.play(walkVideo);
+    walkVideo.currentTime = 105;
+    fireEvent.timeUpdate(walkVideo);
+    expect(screen.getByTestId('walkthrough-chapter-proactive')).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('explains Chinese audio clearly in English UI and avoids duplicate register CTAs in hero-default-actions', () => {
+    setLanguage('en');
+    injectPublicMedia({
+      hero: { video_url: '/media/crewden-hero-en.mp4' },
+      walkthrough: { video_url: '/media/crewden-walkthrough-v4.mp4' },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/about']}>
+        <Routes>
+          <Route path="/about" element={<PublicHomePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText(/narrated in Chinese/i)).toBeInTheDocument();
+    const defaultHero = screen.getByTestId('hero-default-actions');
+    expect(within(defaultHero).getAllByRole('link').filter(a => a.getAttribute('href') === '/register')).toHaveLength(1);
+    expect(within(defaultHero).getByRole('button', { name: /Watch walkthrough/i })).toBeInTheDocument();
+  });
+});

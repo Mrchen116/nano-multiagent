@@ -203,6 +203,8 @@ const routes = {
   '/install/manifest.json': read,
   '/install/manifest.win32-x64.json': read,
   '/install/nano-node.tgz': read,
+  '/media': read,
+  '/media/*': read,
   '/trajectory/*': read,
 } as const satisfies Record<string, ImRouteIdentity>;
 

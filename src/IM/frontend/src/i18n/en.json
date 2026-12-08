@@ -2846,11 +2846,208 @@
         "detail": "The customer notes are drafted. Export regression and permission checks have passed. Nothing has been released; the final decision is yours."
       }
     },
-    "definition": "A shared workspace for people and AI."
+    "definition": "A shared workspace for people and AI.",
+    "watchWalkthrough": "Watch walkthrough",
+    "video": {
+      "posterAlt": "Sunlit oak studio desk and tree shadows — Crewden brand film poster",
+      "triggerAria": "Play Crewden brand film (1 minute)",
+      "plaqueLabel": "Watch the film",
+      "duration": "01:00",
+      "modalTitle": "Crewden Brand Film",
+      "closeLabel": "Close",
+      "closeAria": "Close brand film player",
+      "fallbackCaption": "A shared chat workspace where people and AI work together over time",
+      "fallbackAction": "Explore core capabilities ↓"
+    },
+    "walkthrough": {
+      "title": "See how a real team works in Crewden.",
+      "subtitle": "A 2-minute real engineering walkthrough (narrated in Chinese with English chapters): from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
+      "badge": "02:08 · ZH audio",
+      "posterAlt": "Crewden real group chat interface — 2-minute engineering walkthrough poster",
+      "playAt": "Play walkthrough · {{timecode}}",
+      "chaptersAria": "Walkthrough chapter navigation",
+      "chaptersFallbackAria": "Four stages of the engineering walkthrough",
+      "chapters": {
+        "gap": {
+          "title": "Where single-window tools break",
+          "desc": "Coding terminals are strong, yet they sit outside team chat, forget across windows, and stop the moment a run ends."
+        },
+        "memory": {
+          "title": "Room co-creation & persistent memory",
+          "desc": "Product assistant Azhou pulls in peer comparisons while personal assistant Xiaoman recalls last month’s queue constraint."
+        },
+        "parallel": {
+          "title": "Local parallel coding & proactive QA",
+          "desc": "Work runs in isolated branches with Claude Code / Codex while QA colleague Xiaoheng catches a weak-network retry bug."
+        },
+        "proactive": {
+          "title": "Morning canary report & private draft",
+          "desc": "With no new prompt, Xiaoheng posts the overnight canary digest and Xiaoman leaves a customer follow-up draft in your DM."
+        }
+      }
+    },
+    "capabilities": {
+      "title": "More than a demo — explore the core mechanics.",
+      "subtitle": "Step through real Crewden chat and workflow patterns to see shared-room teamwork, cross-chat memory, and local execution boundaries.",
+      "tabsAria": "Core capability tabs",
+      "tabs": {
+        "collab": "Shared-room teamwork",
+        "memory": "Personal assistant vs. Specialists",
+        "node": "Local execution & boundaries"
+      },
+      "stageTitle": "Crewden Interactive Preview",
+      "stageHint": "Click actions or switch threads to explore",
+      "localDisclosure": "Local preview · Sends nothing to any server",
+      "footTagline": "Different chats, the same AI partner who remembers the context.",
+      "footNote": "Illustrative local preview · Live execution depends on your connected computer being online and your permissions",
+      "collab": {
+        "human": {
+          "initial": "L",
+          "name": "Lin Lan",
+          "role": "Product Lead",
+          "text": "The customer wants to see the mobile demo tomorrow. Let’s align the export schedule and regression checklist to match."
+        },
+        "pa": {
+          "initial": "M",
+          "name": "Xiaoman",
+          "role": "Your personal assistant",
+          "text": "Updated the customer note in your preferred summary-first format and placed the draft in your private DM for review."
+        },
+        "spec": {
+          "initial": "H",
+          "name": "Xiaoheng",
+          "role": "Specialist QA",
+          "text": "Re-ran export and permission regression (18/18 green). Ready to lock tomorrow’s demo build whenever you and Lin sign off."
+        },
+        "cardTitle": "Tomorrow’s demo checklist",
+        "statusPending": "Awaiting your sign-off",
+        "statusApproved": "Confirmed by you",
+        "items": {
+          "draft": {
+            "title": "Customer note draft",
+            "desc": "Delivered to your private DM only — never auto-sent",
+            "state": "Ready"
+          },
+          "qa": {
+            "title": "Export & permission checks",
+            "desc": "Verified green by Xiaoheng on staging",
+            "state": "18/18 passed"
+          },
+          "approval": {
+            "title": "Final release sign-off",
+            "descPending": "Key decisions and external messages always stay with you",
+            "descDone": "Xiaoman and Xiaoheng received your sign-off and locked the checklist",
+            "statePending": "Waiting",
+            "stateDone": "Locked"
+          }
+        },
+        "approveAction": "Approve & lock checklist",
+        "resetAction": "Reset preview"
+      },
+      "memory": {
+        "roleAria": "Choose an AI role",
+        "chatAria": "Choose a sample chat",
+        "roles": {
+          "pa": {
+            "button": "Personal assistant · Xiaoman",
+            "label": "Your personal assistant · Across work & life",
+            "parallel": {
+              "p1": "Tracking: Customer draft",
+              "p2": "Tracking: Weekend checklist",
+              "p3": "Tracking: Trade-off brief"
+            },
+            "chats": {
+              "release": {
+                "title": "# New Release",
+                "preview": "Launch moved Wed → Fri",
+                "recallLabel": "Remembers your preference: ",
+                "recallBody": "“Lead customer notes with the conclusion, then list key dates.”",
+                "trigger": "Lin posts in the channel: release moved from Wednesday to Friday, customer notes need an update.",
+                "result": "Xiaoman revises the customer note to the Friday schedule using your summary-first structure.",
+                "destination": "Destination: Sent only to your private DM with Xiaoman — never auto-sent or exposed to team channels."
+              },
+              "weekend": {
+                "title": "Weekend Meetup",
+                "preview": "Moved to Saturday morning",
+                "recallLabel": "Remembers your habit: ",
+                "recallBody": "“When plans shift, refresh my departure checklist automatically.”",
+                "trigger": "Chen messages the group: meet Saturday at 9:30 AM at Riverside Gate instead.",
+                "result": "Xiaoman updates your departure time, transit route, and packing list cleanly apart from work threads.",
+                "destination": "Destination: Saved in your private DM checklist — zero personal details ever cross into work rooms."
+              },
+              "proposal": {
+                "title": "Architecture Review",
+                "preview": "Teammate shared Option B",
+                "recallLabel": "Remembers your rule: ",
+                "recallBody": "“Summarize migration cost and rollback risk before I pick a design.”",
+                "trigger": "Engineering shares Option B benchmarks and asks for a call before end of day.",
+                "result": "Xiaoman distills prior constraints and today’s numbers into a one-page table highlighting two decisions for you.",
+                "destination": "Destination: Delivered to your private DM first so you decide what gets shared back to the room."
+              }
+            }
+          },
+          "spec": {
+            "button": "Specialist QA · Xiaoheng",
+            "label": "Specialist QA colleague · Ongoing quality ownership",
+            "parallel": {
+              "p1": "Tracking: Export suite 18/18",
+              "p2": "Tracking: Weak-network retry",
+              "p3": "Tracking: Overnight canary"
+            },
+            "chats": {
+              "export": {
+                "title": "# Async Export",
+                "preview": "PR #418 ready for QA",
+                "recallLabel": "Quality baseline memory: ",
+                "recallBody": "“Large exports must pass 3G disconnect & idempotent retry checks.”",
+                "trigger": "Backend tags @Xiaoheng: async export queue is on staging, ready for regression.",
+                "result": "Xiaoheng verifies the core path, catches a duplicate-enqueue bug on weak networks, and posts a minimal repro.",
+                "destination": "Destination: Posted back to # Async Export so engineering can fix it immediately."
+              },
+              "client": {
+                "title": "# Client Release",
+                "preview": "Window shifted to Friday",
+                "recallLabel": "Release gate memory: ",
+                "recallBody": "“Every release needs desktop installer checks and a permission spot-check.”",
+                "trigger": "Product shares the updated release calendar and Xiaoheng reorders the QA queue automatically.",
+                "result": "Xiaoheng regroups test runs for Friday and flags one rollout allowlist change that needs human sign-off.",
+                "destination": "Destination: Synced to # Client Release awaiting the release owner’s approval."
+              },
+              "canary": {
+                "title": "# Overnight Canary",
+                "preview": "Daily 09:00 digest",
+                "recallLabel": "Ongoing responsibility: ",
+                "recallBody": "“Report overnight error rate and slow-query shifts every morning at 9 AM.”",
+                "trigger": "Runs on schedule with no manual prompt and pulls overnight telemetry.",
+                "result": "Xiaoheng posts the morning canary digest: 99.98% export success rate and zero blocking alerts.",
+                "destination": "Destination: Delivered to the project room each morning; escalates immediately on anomalies."
+              }
+            }
+          }
+        }
+      },
+      "node": {
+        "localTitle": "Real execution on your own computer",
+        "localBody": "Desktop includes a resident local node so AI colleagues can edit files, run scripts, or delegate to local Claude Code / Codex inside folders you authorize.",
+        "toggleAria": "Toggle computer online state",
+        "onlineButton": "Computer online",
+        "offlineButton": "Computer off / offline",
+        "onlineLabel": "While online: ",
+        "onlineDesc": "Even when you step away, scheduled work keeps running on your connected computer and streams updates to mobile and web.",
+        "offlineLabel": "Offline boundary: ",
+        "offlineDesc": "When that computer sleeps or loses power, tasks relying on it pause until it reconnects. You can still read history and chat from mobile or browser.",
+        "boundaryTitle": "Clear permissions & privacy boundaries",
+        "boundaryBody": "Joining a team never exposes your personal assistant history to teammates; sensitive local commands and external sends always require your approval.",
+        "listHeading": "Three honest boundaries:",
+        "b1": "Private context and team channels stay strictly separated",
+        "b2": "Bring your own model API or supported subscription",
+        "b3": "Approve critical actions from mobile or desktop — never sent behind your back"
+      }
+    }
   },
   "crewdenDownload": {
     "macUnnotarized": "Not notarized by Apple",
-    "macNotarized": "Notarized by Apple",
+    "macNotarized": "Not notarized by Apple",
     "macTestPackage": "Test build · Not notarized by Apple",
     "installGuide": "Installation guide",
     "macInstallTitle": "Install on Mac",
@@ -2858,12 +3055,12 @@
     "macFirstOpen": "On first launch, macOS may say it cannot verify the developer. If you downloaded the installer from the official Crewden site, go to System Settings → Privacy & Security and choose Open Anyway.",
     "heroWindows": "Download for Windows",
     "heroIos": "Get iOS app",
-    "useInBrowser": "Use in browser",
+    "useInBrowser": "Open web app",
     "openWorkspace": "Open workspace",
     "heroMetaMac": "macOS 15.0+ · Apple Silicon",
     "heroMetaWindows": "Windows 10 / 11 x64 (.exe) · Zero terminal setup",
     "heroMetaIos": "iPhone (iOS 17+) · Native experience",
-    "iosSoonHeroHint": "iOS app coming soon · Use Crewden in your browser today",
+    "iosSoonHeroHint": "iOS app coming soon · Open the web app today",
     "otherFromMac": "Windows / iOS / All platforms ↓",
     "otherFromWindows": "macOS / iOS / All platforms ↓",
     "otherFromIos": "See macOS / Windows desktop apps ↓",
@@ -2891,9 +3088,10 @@
   },
   "crewdenStory": {
     "nav": {
+      "walkthrough": "Walkthrough",
       "download": "Download",
       "how": "Meet your AI partners",
-      "capabilities": "How work continues",
+      "capabilities": "Capabilities",
       "start": "Getting started",
       "faq": "Questions",
       "menu": "Open site navigation",

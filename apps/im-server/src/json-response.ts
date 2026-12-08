@@ -17,7 +17,7 @@ export function checkErrorResponse(req: FastifyRequest, reply: FastifyReply, pay
   if (!route) return;
   if (route === '/oauth/gmail/callback' && reply.statusCode === 400 &&
       String(reply.getHeader('content-type')).startsWith('text/html')) return;
-  if (payload == null && (route.startsWith('/install/') || route.startsWith('/downloads/'))) return;
+  if (payload == null && (route.startsWith('/install/') || route.startsWith('/downloads/') || route.startsWith('/media/'))) return;
   const body = jsonBody(reply,payload,`${req.method} ${route} (${reply.statusCode})`);
   if (route.startsWith('/im/v1/intelligent-ui/api/') && imResourceError.safeParse(body).success) return;
   imHttpError.parse(body);

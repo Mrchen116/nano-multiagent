@@ -2821,7 +2821,204 @@
         "detail": "客户说明草稿已完成；导出问题回归和权限检查已通过。材料准备完成，尚未发布，等待负责人确认。"
       }
     },
-    "definition": "人和 AI 一起工作的聊天空间。"
+    "definition": "人和 AI 一起工作的聊天空间。",
+    "watchWalkthrough": "观看产品实录",
+    "video": {
+      "posterAlt": "阳光工作室橡木桌面与树影墙面 — Crewden 品牌影片封面",
+      "triggerAria": "播放 Crewden 品牌影片（1 分钟）",
+      "plaqueLabel": "观看影片",
+      "duration": "01:00",
+      "modalTitle": "Crewden 品牌影片",
+      "closeLabel": "关闭",
+      "closeAria": "关闭品牌影片播放器",
+      "fallbackCaption": "人和 AI 长期共事的聊天空间",
+      "fallbackAction": "了解核心协作特性 ↓"
+    },
+    "walkthrough": {
+      "title": "看真实团队怎样在 Crewden 协作。",
+      "subtitle": "2 分钟完整研发实录：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付，零概念剪辑。",
+      "badge": "真实界面实录 · 02:08",
+      "posterAlt": "Crewden 真实群聊协作界面 — 2 分钟研发实录封面",
+      "playAt": "播放实录 · {{timecode}}",
+      "chaptersAria": "实录章节导航",
+      "chaptersFallbackAria": "研发协作四阶段摘要",
+      "chapters": {
+        "gap": {
+          "title": "单窗口工具的断层",
+          "desc": "编码终端很强，但脱离群聊背景、换窗失忆，任务一结束就停住。"
+        },
+        "memory": {
+          "title": "群聊共创与长期记忆",
+          "desc": "产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用队列。"
+        },
+        "parallel": {
+          "title": "连通本机并行开发与 QA 抓虫",
+          "desc": "在独立分支协同 Claude Code / Codex 开发，小衡主动回归拦截弱网 Bug。"
+        },
+        "proactive": {
+          "title": "次日晨间主动巡检与私聊草稿",
+          "desc": "无人发新消息，小衡发来过夜灰度报告，小满把老客户回访草稿放进私聊。"
+        }
+      }
+    },
+    "capabilities": {
+      "title": "不只是一段演示，亲自感受核心机制。",
+      "subtitle": "用 Crewden 真实的聊天与工作流视图，分别体验多人与 AI 并肩协作、跨聊持久记忆与本机执行边界。",
+      "tabsAria": "核心特性互动切换",
+      "tabs": {
+        "collab": "共享房间协作",
+        "memory": "个人助手 vs 专职同事",
+        "node": "本机执行与确认边界"
+      },
+      "stageTitle": "Crewden 互动展台",
+      "stageHint": "点击按钮或切换会话体验机制",
+      "localDisclosure": "本地互动示例 · 不向服务器发送消息",
+      "footTagline": "不同聊天，同一位记得前因后果的 AI 伙伴。",
+      "footNote": "示例内容仅用于说明产品机制 · 实际能力受所连电脑在线状态与授权范围约束",
+      "collab": {
+        "human": {
+          "initial": "林",
+          "name": "林岚",
+          "role": "产品负责人",
+          "text": "客户希望明天看移动端演示，我们把导出改期和回归清单按新节奏对齐一下。"
+        },
+        "pa": {
+          "initial": "满",
+          "name": "小满",
+          "role": "你的个人助手",
+          "text": "已按你习惯先写结论再列时间点，同步更新了客户说明草稿并放进你的私聊待确认。"
+        },
+        "spec": {
+          "initial": "衡",
+          "name": "小衡",
+          "role": "专职 QA 同事",
+          "text": "已补跑权限与导出回归（18/18 通过）。是否按这份清单锁定明天演示版本，等你和林岚拍板。"
+        },
+        "cardTitle": "明天演示准备清单",
+        "statusPending": "待你拍板",
+        "statusApproved": "已由你确认",
+        "items": {
+          "draft": {
+            "title": "客户说明草稿",
+            "desc": "仅送回你的私聊，未外发",
+            "state": "已就绪"
+          },
+          "qa": {
+            "title": "导出与权限回归",
+            "desc": "小衡在测试环境复验全绿",
+            "state": "18/18 通过"
+          },
+          "approval": {
+            "title": "最终确认发布",
+            "descPending": "关键决策与对外发送始终留给你",
+            "descDone": "小满与小衡已收到确认，按锁定清单收口",
+            "statePending": "等待确认",
+            "stateDone": "已锁定"
+          }
+        },
+        "approveAction": "确认并锁定准备清单",
+        "resetAction": "重置示例"
+      },
+      "memory": {
+        "roleAria": "选择 AI 角色",
+        "chatAria": "选择示例聊天",
+        "roles": {
+          "pa": {
+            "button": "个人助手 · 小满",
+            "label": "你的个人助手 · 跨工作与生活",
+            "parallel": {
+              "p1": "并行跟进：客户说明草稿",
+              "p2": "并行跟进：周末行程清单",
+              "p3": "并行跟进：方案对比摘要"
+            },
+            "chats": {
+              "release": {
+                "title": "# 新版本发布",
+                "preview": "发布从周三改到周五",
+                "recallLabel": "记住上次约定：",
+                "recallBody": "「客户说明优先先写结论，再列时间节点。」",
+                "trigger": "林岚在群里同步：发布时间从周三改到周五，客户说明也要跟着调。",
+                "result": "小满按新节奏改好客户说明草稿，自动保留了你偏好的先结论后细节结构。",
+                "destination": "成果去向：仅送回「你与小满的私聊」待确认，绝不越权自动外发或公开你的私聊。"
+              },
+              "weekend": {
+                "title": "周末活动群",
+                "preview": "集合改到周六上午",
+                "recallLabel": "记住上次约定：",
+                "recallBody": "「行程时间或地点变动时，顺手更新我的出门清单。」",
+                "trigger": "陈屿发来消息：改到周六上午 9:30 在滨江入口集合，地址发在群里了。",
+                "result": "小满同步更新了你的周六出发时间、地铁换乘提醒与随身清单，和工作事项各自清晰归档。",
+                "destination": "成果去向：送回「你与小满的私聊」清单，不向团队群透露任何私人生活安排。"
+              },
+              "proposal": {
+                "title": "方案讨论",
+                "preview": "同事提出新的备选方向",
+                "recallLabel": "记住上次约定：",
+                "recallBody": "「做技术选型前帮我整理成本与回退风险。」",
+                "trigger": "研发同事在群里补充了方案 B 的性能数据，询问今天下班前能否定下来。",
+                "result": "小满把前两次讨论的约束和今天的测试数据汇成一页对比表，标出需要你拍板的 2 个取舍点。",
+                "destination": "成果去向：先发回你的私聊供审阅，确认后再由你决定是否同步回群。"
+              }
+            }
+          },
+          "spec": {
+            "button": "专职同事 · 小衡",
+            "label": "专职 QA 数字同事 · 跨项目持续负责质量",
+            "parallel": {
+              "p1": "并行跟进：导出回归 18/18",
+              "p2": "并行跟进：弱网重连排查",
+              "p3": "并行跟进：过夜灰度巡检"
+            },
+            "chats": {
+              "export": {
+                "title": "# 异步导出改造",
+                "preview": "PR #418 已提交测试",
+                "recallLabel": "质量基线记忆：",
+                "recallBody": "「大表导出必须补测 3G 弱网断连与幂等重试。」",
+                "trigger": "后端同事在群里 @小衡：导出异步队列已推上测试分支，麻烦回归。",
+                "result": "小衡在测试环境自动复验主链路并拦截 1 处弱网重复入队 Bug，附最小复现脚本发回群聊。",
+                "destination": "成果去向：回传「# 异步导出改造」团队群，工程同事看到即可直接修复。"
+              },
+              "client": {
+                "title": "# 客户端发布",
+                "preview": "发布窗口移至周五",
+                "recallLabel": "发布门禁记忆：",
+                "recallBody": "「发版前必须完成桌面端安装校验与权限矩阵抽检。」",
+                "trigger": "产品同步新发版时间表后，小衡自动重排回归队列。",
+                "result": "小衡把待测清单按周五节奏重新归档，标出 1 项需人确认的灰度白名单变更。",
+                "destination": "成果去向：同步回「# 客户端发布」，等待发布负责人点击确认。"
+              },
+              "canary": {
+                "title": "# 过夜灰度巡检",
+                "preview": "次日 09:00 自动汇总",
+                "recallLabel": "持续职责约定：",
+                "recallBody": "「每天早 9 点主动汇报过夜错误率与慢查询波动。」",
+                "trigger": "无需人发新消息，次日清晨定时触发巡检并拉取日志指标。",
+                "result": "小衡按时发来过夜灰度简报：导出任务成功率 99.98%，零新增阻塞告警。",
+                "destination": "成果去向：晨间准时送达项目群，异常时立即提醒负责人。"
+              }
+            }
+          }
+        }
+      },
+      "node": {
+        "localTitle": "在你的电脑上真实干活",
+        "localBody": "安装桌面端后即自带常驻本机节点，AI 同事可在你授权的目录中操作文件、运行脚本或协同本机 Claude Code / Codex。",
+        "toggleAria": "切换电脑在线状态",
+        "onlineButton": "电脑保持在线",
+        "offlineButton": "电脑关机 / 离线",
+        "onlineLabel": "在线状态：",
+        "onlineDesc": "即使你离开工位，只要连接的电脑保持在线，AI 同事就会继续执行已安排的任务，并把进展实时同步到你的手机与网页端。",
+        "offlineLabel": "离线边界：",
+        "offlineDesc": "当连接的电脑关机或断网时，依赖该电脑的本地执行会自动暂停直到恢复在线；你仍可从手机或浏览器查看历史记录与留言。",
+        "boundaryTitle": "清晰透明的权限与数据边界",
+        "boundaryBody": "加入团队不会把你的私人助手记录暴露给同事；敏感本地命令、外部发送与发布动作始终需要你本人授权。",
+        "listHeading": "三大真实边界：",
+        "b1": "私人上下文与团队频道天然隔离",
+        "b2": "模型服务由你自备（API 或已支持的订阅授权）",
+        "b3": "关键确认跨手机与桌面随时可点，绝不越权代发"
+      }
+    }
   },
   "crewdenDownload": {
     "macUnnotarized": "未经 Apple 公证",
@@ -2833,12 +3030,12 @@
     "macFirstOpen": "首次打开时，macOS 可能提示无法验证开发者。如果你确认安装包来自 Crewden 官方下载页，可以在「系统设置 → 隐私与安全性」中选择「仍要打开」。",
     "heroWindows": "下载 Windows 客户端",
     "heroIos": "获取 iOS 客户端",
-    "useInBrowser": "网页版直接使用",
+    "useInBrowser": "打开网页版",
     "openWorkspace": "进入工作空间",
     "heroMetaMac": "macOS 15.0+ · Apple Silicon",
     "heroMetaWindows": "适配 Windows 10 / 11 x64 (.exe) · 零命令行开箱即用",
     "heroMetaIos": "适配 iPhone (iOS 17+) · 原生流畅体验",
-    "iosSoonHeroHint": "iOS 客户端即将上线 · 现可直接用网页版",
+    "iosSoonHeroHint": "iOS 客户端即将上线 · 可先打开网页版",
     "otherFromMac": "Windows / iOS / 全部版本 ↓",
     "otherFromWindows": "macOS / iOS / 全部版本 ↓",
     "otherFromIos": "查看 macOS / Windows 桌面端 ↓",
@@ -2866,9 +3063,10 @@
   },
   "crewdenStory": {
     "nav": {
+      "walkthrough": "产品实录",
       "download": "客户端下载",
       "how": "认识 AI 伙伴",
-      "capabilities": "如何持续工作",
+      "capabilities": "核心特性",
       "start": "如何开始",
       "faq": "常见问题",
       "menu": "打开网站导航",
