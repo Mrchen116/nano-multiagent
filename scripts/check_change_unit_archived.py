@@ -96,18 +96,19 @@ FINDINGS_SECTION_RE = re.compile(
 CLOSURE_SECTION_RE = re.compile(r"(?:流程收口|closure|收口)", re.IGNORECASE)
 SCOPE_VERSION_SECTION_RE = re.compile(r"(?:范围与版本|scope|版本)", re.IGNORECASE)
 VERDICT_SECTION_RE = re.compile(
-    r"(?:^结论$|^verdict$|整体结论|最终结论)", re.IGNORECASE
+    r"(?:整体结论|最终结论|审查结论|final\s+verdict|overall\s+verdict|\bverdict\b|结论)",
+    re.IGNORECASE,
 )
 JUDGMENT_COL_RE = re.compile(
     r"(?:判断|verdict|结果|result|状态|status)",
     re.IGNORECASE,
 )
 BLOCKING_JUDGMENT_RE = re.compile(
-    r"(?:\b(?:fail|failed|pending|inconclusive|blocked|partial|changes\s+requested|issues\s+found|rejected|tbd|todo)\b|未验证|不通过|部分通过|待补验|待验证|阻塞)",
+    r"(?:\b(?:fail|failed|pending|inconclusive|blocked|partial|changes\s+requested|issues\s+found|rejected|tbd|todo|(?:delta|implementation)[-\s]+mismatch)\b|未验证|不通过|部分通过|待补验|待验证|阻塞)",
     re.IGNORECASE,
 )
 POSITIVE_JUDGMENT_RE = re.compile(
-    r"(?:\b(?:pass|passed|retained|approved|closed)\b|通过|沿用)",
+    r"(?:\b(?:pass|passed|retained|approved|closed|aligned|no\s+spec\s+delta)\b|通过|沿用)",
     re.IGNORECASE,
 )
 OPEN_ISSUES_KEY_RE = re.compile(
@@ -446,9 +447,18 @@ def validate_review_record(
         is_explicit_verdict_section = (
             heading is not None and VERDICT_SECTION_RE.search(heading) is not None
         )
+        in_fence = False
         for line in body.splitlines():
             stripped = line.strip()
-            if not stripped or stripped.startswith("|"):
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if (
+                in_fence
+                or not stripped
+                or stripped.startswith("|")
+                or stripped.startswith("#")
+            ):
                 continue
             kv = _parse_kv_line(stripped)
             if kv is not None:
@@ -474,13 +484,14 @@ def validate_review_record(
                         f"{prefix}: verdict section '{heading}' contains a blocking verdict "
                         f"({cleaned_val!r})."
                     )
-            elif is_explicit_verdict_section:
+            else:
                 cleaned_line = _strip_md_emphasis(stripped)
                 if BLOCKING_VERDICT_RE.search(
                     cleaned_line
                 ) or NEGATED_APPROVED_RE.search(cleaned_line):
+                    sec_label = heading or "top-level header"
                     errors.append(
-                        f"{prefix}: verdict section '{heading}' contains a blocking verdict "
+                        f"{prefix}: section '{sec_label}' contains a blocking verdict "
                         f"({cleaned_line!r})."
                     )
 

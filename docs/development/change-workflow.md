@@ -23,7 +23,7 @@
    - `review.md` 除须非空外，还由 `scripts/check_change_unit_archived.py` 执行结构化闭环校验：
      1. 声明非占位受审版本（`validated_at` / `effective_through` / `Reviewed HEAD` / `受审版本`）；
      2. 顶层导语、范围与版本、结论段及 `## 流程收口` 中的总评取值不含阻塞裁决（`Changes Requested` / `Issues Found` / `Rejected` / `Blocked (Inconclusive)` / `Not Approved`）；
-     3. 包含带判断列（`判断` / `Verdict` / `结果` / `Status`）的结构化审查结果表，每行须为正向闭环值（`pass` / `retained`），不得残留未豁免的 `fail` / `pending` / `inconclusive` / `partial` 或空白格；`## 流程收口` 的开放问题行须整值闭环（如 `无`）；例外豁免须在同行或收口对应行显式标注非占位 `User-Waived: <具体理由>`；
+     3. 包含带判断列（`判断` / `Verdict` / `结果` / `Status`）的结构化审查结果表，每行须为正向闭环值（`pass` / `retained` / `aligned` / `no spec delta`），不得残留未豁免的 `fail` / `pending` / `inconclusive` / `partial` / `delta-mismatch` / `implementation-mismatch` 或空白格；`## 流程收口` 的开放问题行须整值闭环（如 `无`）；例外豁免须在同行或收口对应行显式标注非占位 `User-Waived: <具体理由>`；
      4. Full unit 若在 `design.md` 的 `## 本次审查安排` 表格能力列选择了 `product-journey-review`、`frontend-experience-review` 或 `agent-context-review`，`review.md` 审查结果表须显式覆盖对应专项。
 2. **极窄机械豁免（仅限非 `unit/` 分支的极小代码改动）**：
    - 须**同时满足**以下 5 项条件，任一项超限均须改建 change unit：

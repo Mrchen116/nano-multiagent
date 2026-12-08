@@ -313,6 +313,8 @@ def test_review_md_gate_accepts_official_template_waivers_and_findings_history(
         "| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |\n"
         "|---|---|---|---|\n"
         "| 后端逻辑 | `change-code-review`（独立审查者） | `pass` | pytest 12/12 |\n"
+        "| 最终 delta-spec 校对 | `change-code-review`（`corrected-delta`） | `aligned` | canonical 契约一致 |\n"
+        "| 契约无变更确认 | `change-code-review`（独立审查者） | `no spec delta` | 无产品契约变化 |\n"
         "| 真人收费 Key 实调 | `product-journey-review`（独立审查者） | `inconclusive` | "
         "隔离回显桩已验通；User-Waived: 用户明确授权由真人用个人 Key 合入前实测 |\n\n"
         "## Findings 与关闭\n\n"
@@ -384,6 +386,32 @@ def test_review_md_gate_accepts_official_template_waivers_and_findings_history(
             "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n\n"
             "## 流程收口\n\n- 开放问题 / pending / inconclusive：无开放缺陷；真机窗口视觉过渡标记为 inconclusive\n",
             "closure field",
+        ),
+        (
+            "feat-851-delta-mismatch-mixed",
+            "# Review\n\n- `validated_at`: `abcdef1`\n- 整体结论：Approved\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n"
+            "| 契约校对 | `change-code-review` | `pass`；`delta-mismatch` | 需修正 |\n",
+            "unresolved/blocking judgment",
+        ),
+        (
+            "feat-852-final-verdict-section-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n## Final Verdict\n\n**Changes Requested**\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "blocking verdict",
+        ),
+        (
+            "feat-853-top-level-standalone-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n### Verdict\n**Blocked (Inconclusive)**\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n",
+            "blocking verdict",
+        ),
+        (
+            "feat-854-closure-standalone-blocked",
+            "# Review\n\n- `validated_at`: `abcdef1`\n\n"
+            "## 审查结果\n\n| 问题 | 能力 | 判断 | 证据 |\n|---|---|---|---|\n| A | code | pass | ok |\n\n"
+            "## 流程收口\n\n**Blocked (Inconclusive)**\n",
+            "blocking verdict",
         ),
     ],
 )
