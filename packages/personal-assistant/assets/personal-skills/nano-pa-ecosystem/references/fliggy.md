@@ -23,11 +23,12 @@ command -v flyai && flyai --version
 
 `flyai` 基础查询支持免 Key 直接运行，stdout 输出结构化 JSON（日志在 stderr）：
 
-- 关键词 / 景点与玩乐发现：`flyai keyword-search --query "<查询词>"`
+- 关键词 / 全品类旅行搜索：`flyai keyword-search --query "<查询词>"`
 - 自然语言综合旅行检索：`flyai ai-search --query "<自然语言旅行需求>"`
-- 机票查询：`flyai search-flight --origin "<出发地/三字码>" --destination "<目的地/三字码>" --depDate "YYYY-MM-DD"`
-- 酒店查询：`flyai search-hotel --destName "<城市/目的地>" --checkInDate "YYYY-MM-DD" --checkOutDate "YYYY-MM-DD"`
-- 火车票查询：`flyai search-train --origin "<出发站/城市>" --destination "<到达站/城市>" --date "YYYY-MM-DD"`
-- 景点 / POI：`flyai search-poi --query "<景点名>"`
+- 机票查询：`flyai search-flight --origin "<出发地/城市>" --destination "<目的地/城市>" --dep-date "YYYY-MM-DD"`
+- 酒店查询：`flyai search-hotel --dest-name "<城市/目的地>" --check-in-date "YYYY-MM-DD" --check-out-date "YYYY-MM-DD"`
+- 火车票查询：`flyai search-train --origin "<出发站/城市>" --destination "<到达站/城市>" --dep-date "YYYY-MM-DD"`
+- 景点 / POI：`flyai search-poi --city-name "<城市>" --keyword "<景点关键词>"`
+- 万豪酒店 / 套餐：`flyai search-marriott-hotel --dest-name "<城市>"` / `flyai search-marriott-package --keyword "<关键词>"`
 
 > 参数以当前本机 `flyai <subcommand> --help` 为准。若某次返回明确提示额度/登录受限，如实告知主人当前处于「已安装但上游额度或授权受限」阶段；若官方返回了预订链接或跳转流程，直接整理清晰呈现给主人，不在未经确认的情况下代为产生支付或订单。

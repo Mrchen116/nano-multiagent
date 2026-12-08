@@ -1,8 +1,8 @@
 # 滴滴出行（Didi 官方 MCP / Skill）
 
-- **官方形态**：滴滴官方出行 Skill 与远程 Streamable HTTP MCP（官方仓库：`https://github.com/didi/didi-ride-skill`）。
-- **已核实官方 MCP 端点**：`https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}`（如上游仓库更新端点或认证参数，请先查阅 `https://github.com/didi/didi-ride-skill` 最新说明再按实际端点挂载）。
-- **适用场景**：打车费用估价、车型查询、叫车、行程状态查询与取消等滴滴官方 MCP 实际支持的全部出行流程。
+- **官方形态**：滴滴官方出行 Skill 与远程 Streamable HTTP MCP（官方获取 Key 平台：`https://mcp.didichuxing.com/claw`；官方 Skill 仓库：`https://github.com/didi/didi-ride-skill`）。
+- **已核实官方 MCP 端点**：`https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}`（覆盖中国大陆滴滴服务城市；如上游仓库更新端点或认证参数，请先查阅官方仓库最新说明再按实际端点挂载）。
+- **适用场景**：打车费用估价、车型查询、叫车、订单与司机位置查询、取消订单，以及驾车/公交/步行/骑行路线规划与周边地点检索。
 
 ## 1. 静默复连与就绪检查顺序
 
@@ -30,8 +30,8 @@
   "credential_slot": "api_key",
   "delivery_mode": "mcp",
   "title": "滴滴出行官方 MCP Key",
-  "description": "用于动态挂载滴滴官方出行 MCP，支持打车估价与官方出行流程。请按滴滴官方 Skill 说明在滴滴平台获取个人 MCP Key。",
-  "official_url": "https://github.com/didi/didi-ride-skill",
+  "description": "用于动态挂载滴滴官方出行 MCP，支持打车估价与官方出行流程。请前往滴滴 MCP 平台（https://mcp.didichuxing.com/claw）用滴滴出行 App 扫码获取个人 MCP Key。",
+  "official_url": "https://mcp.didichuxing.com/claw",
   "fields": [
     {
       "key": "api_key",

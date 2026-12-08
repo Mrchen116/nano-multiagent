@@ -35,12 +35,26 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'scripts', 'ctrip-query.mjs'))).toBe(true);
 
-    // Every domestic ecosystem reference must carry concrete official install/mount commands so PA never scrapes the web.
+    // Every domestic ecosystem reference must carry concrete official install/mount commands and verified flags.
     const refsDir = join(dest, 'personal', 'nano-pa-ecosystem', 'references');
     const douyinRef = await readFile(join(refsDir, 'douyin.md'), 'utf8');
     expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md');
     expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh');
     expect(douyinRef).toContain('douyin-open-cli auth login --begin');
+    expect(douyinRef).toContain('不支持全站关键词搜索');
+    expect(douyinRef).toContain('video list');
+    expect(douyinRef).toContain('user favorites');
+
+    const fliggyRef = await readFile(join(refsDir, 'fliggy.md'), 'utf8');
+    expect(fliggyRef).toContain('--dep-date');
+    expect(fliggyRef).toContain('--dest-name');
+    expect(fliggyRef).toContain('--city-name');
+    expect(fliggyRef).not.toContain('--depDate');
+    expect(fliggyRef).not.toContain('--destName');
+
+    const didiRef = await readFile(join(refsDir, 'didi.md'), 'utf8');
+    expect(didiRef).toContain('https://mcp.didichuxing.com/claw');
+    expect(didiRef).toContain('https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}');
 
     const meituanRef = await readFile(join(refsDir, 'meituan-paotui.md'), 'utf8');
     expect(meituanRef).toContain('git clone https://github.com/meituan/MT-Paotui-For-Client.git');

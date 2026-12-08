@@ -5,7 +5,7 @@ description: |
   Use when the owner asks for Chinese domestic life / local service / travel / ride / errand tasks, including:
   (1) Amap / 高德地图 (routes, nearby POI search, weather, navigation links),
   (2) Fliggy FlyAI / 飞猪 or (3) Ctrip Wendao / 携程问道 (flights, hotels, trains, attractions, tickets, itineraries),
-  (4) Douyin official CLI / 抖音关键词搜视频与读取官方文本,
+  (4) Douyin official CLI / 抖音官方 CLI（查自己作品、查自己收藏、读取指定作品官方文本；不支持全站关键词搜索）,
   (5) Didi / 滴滴打车 (ride estimate, hailing, trip status),
   (6) Meituan Errands / 美团跑腿 (errand fee preview and official errand delivery).
   Also consult this directory to honestly decline unsupported domestic life domains (generic food delivery / 外卖 / 美团外卖, full Dianping / 大众点评, unofficial 12306, express aggregation) instead of pretending they are connected.
@@ -23,7 +23,7 @@ description: |
 | 路线规划、周边/地点检索、天气、导航链接 | 高德地图（Amap MCP） | 官方远程 MCP（经 `external_credential` + `dynamic_mcp` 热挂载） | `references/amap.md` |
 | 机票、酒店、火车票、门票、旅行推荐（支持免 Key） | 飞猪 FlyAI | 官方 CLI（原生执行 `flyai`） | `references/fliggy.md` |
 | 中文口语化复杂行程、机酒/车票/门票/一日游/演出 | 携程问道（原 `tripai-skill`） | 固定官方端点脚本 + `external_credential(run_cli)` 或复用已有本地凭证 | `references/ctrip.md` |
-| 抖音关键词检索视频、读官方文本与原链接 | 抖音官方 CLI | 官方 CLI + 个人扫码（单条公开链接仍交由独立 `nano-social-tools`） | `references/douyin.md` |
+| 查自己的抖音作品/收藏、读指定作品官方文本（不支持全站关键词搜索） | 抖音官方 CLI | 官方 CLI + 个人扫码（单条公开链接仍交由独立 `nano-social-tools`） | `references/douyin.md` |
 | 打车估价、叫车、取消等官方出行流程 | 滴滴（Didi Skill） | 官方远程 MCP（经 `external_credential` + `dynamic_mcp` 热挂载） | `references/didi.md` |
 | 跑腿费用预览与官方跑腿发单（仅限跑腿） | 美团跑腿 | 官方 CLI + 账号授权（绝不冒充通用外卖或点评） | `references/meituan-paotui.md` |
 

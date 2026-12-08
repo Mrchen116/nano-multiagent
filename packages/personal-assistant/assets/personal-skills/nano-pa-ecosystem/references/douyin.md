@@ -2,10 +2,11 @@
 
 - **官方形态**：抖音开放平台发布的官方命令行工具 `douyin-open-cli`（个人账号扫码授权）。
 - **官方安装指南**：`https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md`
-- **适用场景**：按关键词搜索抖音视频、读取官方返回的文本/摘要信息及原视频链接。
-- **与既有 `nano-social-tools` 的边界**：
-  - 若主人直接发来**单条公开抖音视频链接**并要求读视频元信息或下载视频，**请直接使用既有独立能力 `nano-social-tools`（`read_douyin_video` / `download_douyin_video`）**，无需启用本入口。
-  - 本入口仅承接抖音官方关键词检索与官方 CLI 支持的个人账号操作，不下载视频文件。
+- **适用场景（真实官方能力边界）**：仅支持**查询自己发布的抖音作品（`video list`）**、**查询自己收藏的作品（`user favorites`）**，以及**按作品 ID 读取官方返回的文本/解析结果（`video text` / `video parse`）**。
+- **明确不支持的能力（先告知、勿白装）**：
+  - **不支持全站关键词搜索抖音视频**：若主人要求「按关键词搜抖音视频」，必须**先如实告知抖音官方 CLI 当前不支持全站关键词搜索**（无需为此安装或扫码），可直接提供抖音网页搜索链接（如 `https://www.douyin.com/search/<关键词>`），或在主人明确需要个人作品/收藏/指定作品文本功能时再安装。
+  - **单条公开抖音视频链接**：若主人直接发来**单条公开抖音视频链接**并要求读视频元信息或下载视频，**请直接使用既有独立能力 `nano-social-tools`（`read_douyin_video` / `download_douyin_video`）**，无需启用本入口。
+  - **不下载视频文件**：本入口不提供视频文件下载。
 
 ## 1. 最小只读环境与架构探测（第一步）
 
@@ -69,5 +70,5 @@ douyin-open-cli auth login --complete
 
 ## 4. 原生执行与状态汇报
 
-- 安装完成后，优先查阅官方随附 Skill `~/.agents/skills/douyin-open-cli/SKILL.md`（若存在）或执行 `douyin-open-cli -h` 核对当前版本支持的检索与视频子命令，直接按官方原生命令执行关键词搜索与文本读取。
-- 写入类操作需先获主人明确确认；若上游接口提示个人资格、风控或登录过期受限，如实报告当前阶段（已安装未授权 / 授权过期 / 上游受限）与恢复步骤，不伪造视频搜索结果。
+- 安装完成后，优先查阅官方随附 Skill `~/.agents/skills/douyin-open-cli/SKILL.md`（若存在）或执行 `douyin-open-cli -h` 核对当前版本支持的真实子命令（`video list` / `video text` / `video parse` / `user favorites`），按官方原生命令执行；不要假设存在未列出的全站搜索子命令。
+- 写入类操作需先获主人明确确认；若上游接口提示个人资格、风控或登录过期受限，如实报告当前阶段（已安装未授权 / 授权过期 / 上游受限）与恢复步骤，不伪造查询结果。
