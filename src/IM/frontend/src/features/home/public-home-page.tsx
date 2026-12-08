@@ -16,22 +16,34 @@ type ActiveVideo = 'none' | 'hero' | 'walkthrough';
 
 function upsertMetaTag(attr: 'name' | 'property', key: string, content: string) {
   let el = document.head.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+  const created = !el;
+  const previous = el?.getAttribute('content') ?? null;
   if (!el) {
     el = document.createElement('meta');
     el.setAttribute(attr, key);
     document.head.appendChild(el);
   }
   el.setAttribute('content', content);
+  return () => {
+    if (created) el?.remove();
+    else if (previous !== null) el?.setAttribute('content', previous);
+  };
 }
 
 function upsertCanonicalLink(href: string) {
   let el = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+  const created = !el;
+  const previous = el?.getAttribute('href') ?? null;
   if (!el) {
     el = document.createElement('link');
     el.setAttribute('rel', 'canonical');
     document.head.appendChild(el);
   }
   el.setAttribute('href', href);
+  return () => {
+    if (created) el?.remove();
+    else if (previous !== null) el?.setAttribute('href', previous);
+  };
 }
 
 /** Present the public product story while preserving returning users' entry route. */
@@ -48,35 +60,50 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   const [activeVideo, setActiveVideo] = useState<ActiveVideo>('none');
   const desktop = isDesktopClient();
 
+  const redirectTo =
+    (restoreSession || desktop) && (hydrated || sessionMode === 'offline_cached') && user
+      ? (accountEnabled(user) ? '/chat' : '/membership')
+      : desktop && !user && (hydrated || hydrationError)
+        ? '/login'
+        : null;
+
   useEffect(() => {
     if ((restoreSession || desktop) && !hydrated) void useAuthStore.getState().hydrate();
   }, [restoreSession, desktop, hydrated]);
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || redirectTo) return;
     const isZh = i18n.language?.startsWith('zh');
     const seoTitle = t('crewdenHome.seo.title');
     const seoDescription = t('crewdenHome.seo.description');
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const canonicalUrl = origin ? `${origin}/about` : '/about';
     const ogImageUrl = origin ? `${origin}/og-image.png` : '/og-image.png';
+    const previousTitle = document.title;
 
     document.documentElement.lang = isZh ? 'zh-CN' : 'en';
     document.title = seoTitle;
-    upsertMetaTag('name', 'description', seoDescription);
-    upsertMetaTag('property', 'og:type', 'website');
-    upsertMetaTag('property', 'og:site_name', 'Crewden');
-    upsertMetaTag('property', 'og:title', seoTitle);
-    upsertMetaTag('property', 'og:description', seoDescription);
-    upsertMetaTag('property', 'og:image', ogImageUrl);
-    upsertMetaTag('property', 'og:url', canonicalUrl);
-    upsertMetaTag('property', 'og:locale', isZh ? 'zh_CN' : 'en_US');
-    upsertMetaTag('name', 'twitter:card', 'summary_large_image');
-    upsertMetaTag('name', 'twitter:title', seoTitle);
-    upsertMetaTag('name', 'twitter:description', seoDescription);
-    upsertMetaTag('name', 'twitter:image', ogImageUrl);
-    upsertCanonicalLink(canonicalUrl);
-  }, [i18n.language, t]);
+    const restoreTags = [
+      upsertMetaTag('name', 'description', seoDescription),
+      upsertMetaTag('property', 'og:type', 'website'),
+      upsertMetaTag('property', 'og:site_name', 'Crewden'),
+      upsertMetaTag('property', 'og:title', seoTitle),
+      upsertMetaTag('property', 'og:description', seoDescription),
+      upsertMetaTag('property', 'og:image', ogImageUrl),
+      upsertMetaTag('property', 'og:url', canonicalUrl),
+      upsertMetaTag('property', 'og:locale', isZh ? 'zh_CN' : 'en_US'),
+      upsertMetaTag('name', 'twitter:card', 'summary_large_image'),
+      upsertMetaTag('name', 'twitter:title', seoTitle),
+      upsertMetaTag('name', 'twitter:description', seoDescription),
+      upsertMetaTag('name', 'twitter:image', ogImageUrl),
+      upsertCanonicalLink(canonicalUrl),
+    ];
+
+    return () => {
+      document.title = previousTitle;
+      for (const restore of restoreTags) restore();
+    };
+  }, [i18n.language, redirectTo, t]);
 
   useEffect(() => {
     if (!location.hash) return;
@@ -90,11 +117,8 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
     }
   }, [location.hash]);
 
-  if ((restoreSession || desktop) && (hydrated || sessionMode === 'offline_cached') && user) {
-    return <Navigate to={accountEnabled(user) ? '/chat' : '/membership'} replace />;
-  }
-  if (desktop && !user && (hydrated || hydrationError)) {
-    return <Navigate to="/login" replace />;
+  if (redirectTo) {
+    return <Navigate to={redirectTo} replace />;
   }
 
   const hasWalkthrough = Boolean(media.walkthrough?.video_url);

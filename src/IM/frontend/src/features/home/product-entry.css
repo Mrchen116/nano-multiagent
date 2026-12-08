@@ -233,13 +233,14 @@
 
 @media (max-width: 560px) {
   .public-home .product-header--home { min-height: 58px; }
-  .public-home .product-header--home .product-header-inner { padding: 0 16px; min-height: 58px; gap: 8px; }
-  .public-home .product-header--home .product-brand .im-nano-brand { font-size: 18px; gap: 7px; }
-  .public-home .product-header--home .product-brand svg { width: 25px; height: 25px; }
-  .public-home .product-header--home .product-header-actions { gap: 6px; }
-  .public-home .product-header--home .im-language-select { height: 32px; min-height: 32px; padding: 0 7px; font-size: 11.5px; gap: 4px; }
-  .public-home .product-header--home .product-menu-trigger { width: 34px; height: 34px; }
-  .product-mobile-nav { right: 16px; }
+  .public-home .product-header--home .product-header-inner { padding: 0 14px; min-height: 58px; gap: 6px; }
+  .public-home .product-header--home .product-brand .im-nano-brand { font-size: 17px; gap: 6px; }
+  .public-home .product-header--home .product-brand svg { width: 24px; height: 24px; }
+  .public-home .product-header--home .product-header-actions { gap: 5px; }
+  .public-home .product-header--home .im-language-select { height: 32px; min-height: 32px; padding: 0 5px; font-size: 11px; gap: 3px; }
+  .public-home .product-header--home .product-header-button { min-height: 31px; padding: 5px 10px; font-size: 11.5px; }
+  .public-home .product-header--home .product-menu-trigger { width: 32px; height: 32px; }
+  .product-mobile-nav { right: 14px; }
 }
 
 @media (min-width: 768px) {

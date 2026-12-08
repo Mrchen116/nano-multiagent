@@ -111,7 +111,7 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
       walkthrough: { video_url: '/media/crewden-walkthrough-v4.mp4' },
     });
 
-    const { rerender } = render(
+    const { rerender, unmount } = render(
       <MemoryRouter initialEntries={['/about']}>
         <Routes>
           <Route path="/about" element={<PublicHomePage />} />
@@ -145,5 +145,42 @@ describe('PublicHomePage dual-video showcase and graceful degradation', () => {
     expect(document.title).toContain('从一问一答');
     expect(screen.queryByText(/数字员工/)).not.toBeInTheDocument();
     expect(screen.queryByText(/专职 Agent/)).not.toBeInTheDocument();
+
+    // Unmounting /about restores prior document title and removes dynamically added canonical/og:url tags.
+    unmount();
+    expect(document.querySelector('link[rel="canonical"]')).toBeNull();
+    expect(document.querySelector('meta[property="og:url"]')).toBeNull();
+  });
+
+  it('does not leak /about canonical or SEO tags when restoreSession immediately redirects a signed-in user', () => {
+    document.title = 'Crewden';
+    useAuthStore.setState({
+      user: {
+        id: 'u1',
+        username: 'lin',
+        display_name: 'Lin',
+        role: 'member',
+        personal_space_enabled: true,
+        membership_status: 'active',
+        is_company_admin: false,
+      } as never,
+      accessToken: 'tok',
+      hydrated: true,
+      hydrationError: false,
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<PublicHomePage restoreSession />} />
+          <Route path="/chat" element={<div>Chat Workspace</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Chat Workspace')).toBeInTheDocument();
+    expect(document.title).toBe('Crewden');
+    expect(document.querySelector('link[rel="canonical"]')).toBeNull();
+    expect(document.querySelector('meta[property="og:url"]')).toBeNull();
   });
 });

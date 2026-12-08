@@ -2891,7 +2891,6 @@
     "capabilities": {
       "title": "Built for ongoing work, not one-off prompts.",
       "subtitle": "Shared rooms, clear role boundaries, persistent memory, and real local execution—everything AI needs to work like a real teammate.",
-      "localDisclosure": "Interactive local previews · Sends nothing to any server",
       "room": {
         "eyebrow": "01 · Shared rooms",
         "title": "One message. People and AI moving in parallel.",
