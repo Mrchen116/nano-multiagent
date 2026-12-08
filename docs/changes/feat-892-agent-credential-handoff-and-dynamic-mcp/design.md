@@ -115,7 +115,7 @@ flowchart TB
 - **决策**：
   1. **挂载作用域**：所有动态 `McpClient` fiber 一律通过 `preset.ctx.plugin(McpClient, ...)` 挂载在对应 `agentId` 的 `PresetScope` 上（复用 `WorkspaceExtensions` 同款作用域，不挂在 `agent.ctx`），使 `mcp__<server>__*` 落在 `restrictableNames` 层，彻底避免 `dsh-tools.restrict({ allow })` 抛错；
   2. **跨会话与重启持久化**：在 DSH `storageDomain`（`nano_dynamic_mcp`）持久化 `(agentId, serverName)` 挂载声明（仅存不含明文的模板、`target_binding`、`consumer_id`、`slot_id`），在 `PresetScope` 初始化或重启重建时自动静默重连（若凭据槽已被清除则跳过并清理）；
-  3. **子 Agent 隔离**：`ToolSelection.refresh()` 将当前 `agentId` 已挂载的 `mcp__<server>__*` 自动并入根 Agent 有效工具集（不受静态 `toolAllowlist` 遮蔽），并对 `isOrdinaryChild(agent) || isWorkWorker` 显式剔除，且不通过 `exportedPluginTools` 暴露给外部 CLI Worker；
+  3. **子 Agent 隔离**：`ToolSelection.refresh()` 将当前 `agentId` 已挂载的 `mcp__<server>__*` 自动并入根 Agent 有效工具集（不受静态 `toolAllowlist` 遮蔽），并对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`（完整覆盖普通 subagent、DSH Worker、`worker-fork` 与嵌套子 Agent）显式剔除，且不通过 `exportedPluginTools` 暴露给外部 CLI Worker；同时在 `agent-config.ts` 的 `system-prompt/assemble` 钩子中对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))` 过滤 `section.name.startsWith('mcp:')`，防止 `dsh-mcp-client` 在 `preset.ctx` 注册的 server instructions 泄露进没有 MCP 工具的子 Agent 提示词；
   4. **无落盘探活与零全局 `refs:` 污染**：为每个挂载实例及卡片 `submit_and_verify` 探活构造按 `(agentId, targetBinding)` 隔离的局部 `credentials` 服务适配器（探活时使用仅驻内存的临时值，不写 `.credentials.yaml`；挂接时直接从 `NanoCredentialStore` 读取该 `(agentId, consumerId, slotId)`），始终以 `expandTemplates: true` 调用 `probeServer` 与 `McpClient`，彻底不往全局 `.credentials.yaml` `refs:` 双写任何凭据。
 - **拒绝备选**：挂在 `agent.ctx`（触发 `tools.restrict()` 崩溃且 `/new` 丢失连接）或写入全局 `ctx.credentials.set('NANO_CRED_*')`（污染共享分区全局命名空间且探活失败前难隔离）。
 

@@ -154,3 +154,81 @@ N/A（Round 1 首轮全量审查，无历史遗留问题）。
 - **`R1-W4` — `accepted`**：新增 `specs/gateway/tool-approval.md`；在 `specs/gateway/agent-capabilities.md` 中通过 `MODIFIED` 衔接固定工具与工具白名单既有条款并补入 PA 外部通道契约；在 `specs/im/gateway-relay.md` 补全 PA 外部通道 Scenario；并从全部 delta-spec 中移除内部钩子名（`tools/post-execute`）与内部表名（`pa_source_events` / `agent_credential_wakeups`）。修订位置：`specs/gateway/{tool-approval,agent-capabilities}.md`、`specs/im/{gateway-relay,web-chat-ux,ios-client}.md`、`design.md` §契约层增量。
 - **`R1-R1` — `accepted`**：已采纳按 `(agentId, targetBinding)` 隔离的局部 `credentials` 适配器替代全局 `.credentials.yaml` `refs:` 双写（见 `design.md` §关键决策-2）。
 - **`R1-R2` — `accepted`**：已在 `run_cli` 中补充超时上限（默认 30s/最大 120s）、stdout/stderr 64 KiB 截断与非文本摘要，以及 Windows `%LOCALAPPDATA%` 私有目录 ACL 说明（见 `design.md` §关键决策-5、§五端对齐矩阵）。
+
+
+---
+
+## Round 2
+
+### Metadata
+
+- **reviewer**: Independent Gate 2 Design Reviewer (`change-design-reviewer`, Antigravity subagent `2d932360-3ed3-491d-8d12-dfcb7fc027d3`, same reviewer as Round 1)
+- **target**: `docs/changes/feat-892-agent-credential-handoff-and-dynamic-mcp/` @ frozen commit `d2f2f2508` (delta from `ca1ff1bc0`)
+- **review_mode**: `delta`
+- **mode_reason**: 本轮修订针对 Round 1 全部 4 CRITICAL / 4 WARNING / 2 Recommendations 做了实质设计变更（`PresetScope` 挂载作用域、共享接口 `mount_spec_json` / `consumer_id` AAD / `fixedTools` 扩展、四处脱敏协同、`SingleThread` 续办、`NanoApproval` 路由、新增 `specs/gateway/tool-approval.md` 与 `specs/gateway/agent-capabilities.md` `MODIFIED` 块）；采用 `delta` 模式核实全部 Round 1 问题闭环并复审所有改动面与波及范围，未变底层事实引用 Round 1 证据。
+- **started_at**: `2026-12-08T14:26:21+09:00`
+- **completed_at**: `2026-12-08T14:27:34+09:00`
+- **duration**: `1m 13s`
+
+### Verdict
+
+**Issues Found** — `0 CRITICAL`, `2 WARNING`, `1 Recommendation`
+
+Round 1 全部 **4 项 CRITICAL**（`R1-C1`–`R1-C4`）、**3 项 WARNING**（`R1-W1`–`R1-W3`）及 **2 项 Recommendations**（`R1-R1`–`R1-R2`）均已实质性关闭；但本轮新增修订引入/残留 **2 项有界 WARNING**（`R2-W1`：`specs/gateway/agent-capabilities.md` 的两个 `MODIFIED Requirements` 未保留 canonical 中仍适用的 7 条既有 Scenario；`R2-W2`：`design.md` L118 剔除子 Agent 动态 MCP 写为 `isOrdinaryChild(agent) || isWorkWorker`，漏覆盖 `globalWorkRole` 中的 `worker-fork` 与嵌套 `subagent`）。两处均为小范围精确修订，补齐后即可放行。
+
+### Coverage & Evidence
+
+- **Retained from Round 1**（`retained_from: Round 1`）：
+  - `spec.md` 12 条需求场景、`dsh-base@0.2.2-rc.5` 预装插件组合（`credentials-local`/`subprocess-local`/`sandbox-local`/`sandbox-policy`/`spill-policy`）、Desktop 经 loopback/同源加载共享 Web 包（`apps/desktop/src/{lib.rs,host_server.rs}`）、`feat-873` `src/IM/shared/credential-handoff-vectors.json` 加密向量格式及“无需一次性部署迁移”结论——本轮均未发生变化，沿用 Round 1 实证。
+- **Delta Verification（`ca1ff1bc0..d2f2f2508`）**：
+  - 核对修订后的 `design.md`（L1-336）、全部 5 份 delta-spec（含新增 `specs/gateway/tool-approval.md`）与 `python3 scripts/docs_check.py`（通过：`259 maintained Markdown sources, 75 required routes`）。
+  - 核对 `docs/specs/gateway/agent-capabilities.md:450-476, 845-895` 与 `specs/gateway/agent-capabilities.md:5-26` 的 `MODIFIED Requirements` 对应关系（发现 `R2-W1`）。
+  - 核对 `packages/dsh-integration/src/capabilities.ts:146-162` 与 `packages/dsh-integration/src/agent-config.ts:237-238` 中 `isWorkWorker` vs `globalWorkRole(agent, state.config)` 的判定范围（发现 `R2-W2`）。
+  - 核对 `packages/product-contracts/tests/capabilities.test.ts:76-83`（确认 `fixedTools('single_thread', 'root', false)` 现有断言为 `[]`，与本次修改 `MODIFIED` 既有 `显式空名单拒绝业务工具但保留上下文内部操作` 的同步预期一致）。
+
+### Historical Issue Closure
+
+| 原 Issue ID | Author Resolution | 本轮核查证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted` | `design.md` L23, L35, L113-120, L245 已改为 per-`agentId` `PresetScope`（`preset.ctx`）挂载、`nano_dynamic_mcp` storageDomain 持久化及子 Agent 排除；核心 `tools.restrict()` 崩溃与重启复用问题已关闭（局部谓词精度 `isWorkWorker` → `globalWorkRole` 单列为 `R2-W2`） | **closed** |
+| `R1-C2` | `accepted` | `design.md` L18, L108-111, L140-148 及 `specs/gateway/tool-approval.md` 已完整收口 `SingleThread` 合成 `RelayInput` 经 `store.receive` + `reconcile` 交付、`NanoApproval` 活态续办 `interactive` 路由、`alwaysAllowTools` 排除、外部事件/无人值守独立 fail-closed 及全模式根 `fixedTools` | **closed** |
+| `R1-C3` | `accepted` | `design.md` L21, L36-39, L158-160, L162-170 已补齐 `@deepseek-ai/dsh-sandbox: "0.2.2-rc.5"` 显式声明、`ctx.sandboxPolicy.resolve` 分流及四处协同脱敏（`block` 重建 `error.message`、`accept.content` 保留 spill、`tool-presentation.ts` 脱敏 `result.value`、PTC `accept.value` + `ptc-dispatch-log`） | **closed** |
+| `R1-C4` | `accepted` | `design.md` L15, L119, L127-132, L138, L154, L182-184, L205, L230-241 已闭环 `mount_spec_json` 持久化、局部内存 `credentials` 适配器无落盘 `probeServer`、CLI 422 声明式校验 + `args_prefix`/禁裸解释器绑定，以及 PA 飞书/微信外部通道卡片落点与 `conversation_url` 回发链路 | **closed** |
+| `R1-W1` | `accepted` | `design.md` L14-15, L42, L47, L126, L139, L149, L186-188 已修正 `ownerAccount(db, agentProfile.owner_id)?.id` 主人核验、保留 AAD `consumer_id` 与 `fields[].key` 兼容既有跨语言向量、明确 `purgeCenterExecution` 清理 4 张新表 | **closed** |
+| `R1-W2` | `accepted` | `design.md` L19, L256-277 已补齐 `external_credential` / `dynamic_mcp` 模型可见入参与防索要明文返回引导、`source_message_id` 派生规则、四态 `toolReferences` 唤醒载荷（含 `revoked` 剥离与 CLI 用法）及同步修订 `skills-tools-memory.md:36,68` | **closed** |
+| `R1-W3` | `accepted` | `design.md` L190-200 及 `specs/im/{web-chat-ux,ios-client}.md` 已收口统一卡片阅读顺序、请求方+状态、`target_display` 窄屏（`<= 375pt`）完整折行不截断主机/脚本名与三档平实隐私文案及视觉分层 | **closed** |
+| `R1-W4` | `accepted` | 新增 `specs/gateway/tool-approval.md`、补齐 PA 外部通道 Scenario、清除了全部 delta-spec 中的内部钩子/表名；但 `specs/gateway/agent-capabilities.md` 新增的两个 `MODIFIED` 块遗漏了 canonical 中 7 条仍适用的既有 Scenario，需转入 `R2-W1` 补全 | **still-open**（收敛为 `R2-W1`） |
+| `R1-R1` | `accepted` | 已采纳按 `(agentId, targetBinding)` 隔离的局部 `credentials` 适配器替代全局 `.credentials.yaml` `refs:` 双写（`design.md` L119） | **closed** |
+| `R1-R2` | `accepted` | 已补充 `run_cli` 30s/120s 超时、64 KiB 截断、非文本摘要及 Windows `%LOCALAPPDATA%` 私有目录 ACL（`design.md` L159-160, L287） | **closed** |
+
+### Issues
+
+#### `R2-W1`（WARNING）：`specs/gateway/agent-capabilities.md` 中两个 `MODIFIED Requirements` 遗漏了 canonical 契约中仍适用的既有 Scenario 与规范正文
+
+- **位置**：`specs/gateway/agent-capabilities.md`（L5-26）
+- **证据**：
+  - 按 `change-design-reviewer` 规范，delta-spec 中的 `MODIFIED Requirements` 归并时覆盖原 Requirement 块，必须**完整保留仍适用的既有 Scenario**：
+    1. `### Requirement: 全局主 Agent 保留默认工具并具备固定基础能力`（canonical 见 `docs/specs/gateway/agent-capabilities.md:451-463`）原有 2 条 Scenario，delta-spec（L7-15）漏掉了仍适用的 `#### Scenario: 新建全局 Agent 时保留正常执行能力`，并将隐藏 `subagent`/`list_agents`/`interrupt_agent` 的具体条款简写为“与隐藏规则保持不变”。
+    2. `### Requirement: Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`（canonical 见 `docs/specs/gateway/agent-capabilities.md:848-888`）原有 3 段规范正文与 **6 条仍适用的 Scenario**（`用户禁用某默认工具后该工具不再提供`、`显式空名单拒绝业务工具但保留上下文内部操作`、`显式工具白名单不被默认集合自动扩宽`、`启用 Cron 能力提供允许的原生调度工具`、`Gateway 上报能力时标记 skill 默认开启`、`Auto 关闭不阻断会话内部上下文管理`），而 delta-spec（L17-25）删光了上述全部正文与 6 条 Scenario，仅保留了新增的 1 条动态 MCP Scenario。
+    3. 此外，canonical L861-865 的 `显式空名单拒绝业务工具但保留上下文内部操作` 在本次将 `external_credential`/`dynamic_mcp` 纳入 `single_thread` 根 `fixedTools` 后，需在保留的同时明确更新为“显式空名单拒绝可选业务工具，但保留已启用的上下文四工具与根基础设施工具 `external_credential` / `dynamic_mcp`”（并同步更新 `packages/product-contracts/tests/capabilities.test.ts:81`）。
+- **未修后果**：PR 归档合并 delta-spec 时会误删 canonical `docs/specs/gateway/agent-capabilities.md` 中 7 条核心工具白名单/Feature/Cron/Auto 回归契约，且 `single_thread` 空 `tool_allowlist` 行为与旧 Scenario 口径冲突。
+- **修订要求**：在 `specs/gateway/agent-capabilities.md` 的两个 `MODIFIED Requirements` 中完整保留 canonical 的规范正文与全部仍适用 Scenario（并按新规则微调 `显式空名单拒绝业务工具但保留上下文内部操作` 与 `显式工具白名单不被默认集合自动扩宽` 的措辞），再叠加本次新增的动态 MCP Scenario。
+
+#### `R2-W2`（WARNING）：`design.md` L118 动态 MCP 子 Agent 剔除谓词写为 `isWorkWorker`，窄于实际源码的 `globalWorkRole(agent, state.config)`
+
+- **位置**：`design.md` §关键决策-2（L118）
+- **证据**：
+  - 实核 `packages/dsh-integration/src/capabilities.ts:146,155-156,160`：`ToolSelection.refresh()` 用 `const workRole = globalWorkRole(agent, state.config)` 统一判定 Global/PA 下所有子执行者（含 `'worker'`、`'worker-fork'`、`'subagent'`），并以 `if (isOrdinaryChild(agent) || workRole)` 禁用主 Agent 专属工具；而 `state.isWorkWorker` 仅为工作模式 Worker 的子集（`capabilities.ts:149`），不覆盖 `worker-fork` 与嵌套 `subagent`。
+  - `design.md` L118 写的是“并对 `isOrdinaryChild(agent) || isWorkWorker` 显式剔除”，与同文档 L110/L258“所有子 Agent 与 Worker 均不可见”及 `capabilities.ts:156` 实际判定不一致。
+- **未修后果**：若实施者按 L118 字面实现，Global/PA 的 `worker-fork` 或嵌套 DSH `subagent` 会绕过剔除并继承挂载在 `preset.ctx` 上的动态 `mcp__*` 工具。
+- **修订要求**：将 `design.md` L118 修正为 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`（与 `capabilities.ts:156,160` 保持完全一致）。
+
+### Recommendations
+
+- **`R2-R1`（可选上下文纯净度优化）**：`@deepseek-ai/dsh-mcp-client@0.2.2-rc.5/lib/index.js:1165-1172` 在挂载时会向 `preset.ctx.systemPrompt` 注册 `name: "mcp:<server>"` 的 MCP Server 指令段。建议在 `packages/dsh-integration/src/agent-config.ts:207-222` 的 `system-prompt/assemble` 中，对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))` 一并过滤 `section.name.startsWith('mcp:')`，避免没有动态 MCP 工具权限的子 Agent 在系统提示词中看到无关 MCP Server 说明。
+
+### Author Resolutions (Round 2)
+
+- **`R2-W1` — `accepted`**：已在 `specs/gateway/agent-capabilities.md` 的两条 `MODIFIED Requirements`（`全局主 Agent 保留默认工具并具备固定基础能力` 与 `Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`）中完整保留 canonical L451–463 与 L848–888 的全部适用规范段落及 7 条既有 Scenario，并显式更新 `显式空名单拒绝业务工具但保留上下文内部操作与根基础设施工具` 与 `显式工具白名单不被默认集合自动扩宽` 以衔接全模式根固定项 `external_credential`/`dynamic_mcp` 与动态 MCP 准入。
+- **`R2-W2` — `accepted`**：已将 `design.md` §关键决策-2 中的动态 MCP 子 Agent 排除条件由 `isOrdinaryChild(agent) || isWorkWorker` 修正为 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, state.config))`，完整覆盖普通 subagent、DSH Worker、`worker-fork` 与嵌套子 Agent。
+- **`R2-R1` — `accepted`**：已在 `design.md` §关键决策-2 补充在 `agent-config.ts` `system-prompt/assemble` 中对 `isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))` 过滤 `section.name.startsWith('mcp:')`，防止 `dsh-mcp-client` server instructions 泄露至无 MCP 工具的子 Agent 提示词。

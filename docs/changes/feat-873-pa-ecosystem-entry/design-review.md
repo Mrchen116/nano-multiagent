@@ -161,3 +161,75 @@ N/A（Round 1 首轮审查，无历史问题）。
 - **`R1-R1` — `accepted`**：已在 `design.md` §既有约束 明确存量 PA `explicit_denylist` 升级收敛语义（旧 `tripai-skill` 禁用不迁移，新名称按现行规则默认开启、显式禁用生效）。
 - **`R1-R2` — `accepted`**：已在 `design.md` §Milestones 补全受影响测试文件，并在 §风险与回退 明确单 PR 双 Unit 归档与 `docs_check.py` / `check_platform_parity.py` / `check_change_unit_archived.py` 核对步骤。
 - **`R1-R3` — `accepted`**：已在 `design.md` §关键决策-2 与 §接口与数据流 约定 CLI 指引统一采用最小只读环境/架构探测（`command -v`、`uname -m`）。
+
+
+---
+
+## Round 2
+
+- **Reviewer Target**: Independent Gate 2 Design Reviewer (`change-design-reviewer`, integrated `agent-context-review` design mode, conversation `fe13382d-8532-4c32-801c-d7a1f7700258`)
+- **Target Artifact / Commit**: `docs/changes/feat-873-pa-ecosystem-entry/` at frozen commit `d2f2f25084b78c936b14820da6556cc625df6dc7` (branch `unit/feat-892-agent-credential-handoff-and-dynamic-mcp`)
+- **review_mode**: `delta`
+- **mode_reason**: 本轮修订针对 Round 1 的全部阻塞项引入了有界实质设计变更（`personal/` 调整为 `audience: 'root_only'`、新增 `scripts/ctrip-query.mjs` 并对接 `feat-892` `cli.args_prefix` 绑定、重写 `specs/gateway/agent-capabilities.md`、更新组 1 审查证据与 M1 范围），同时 `spec.md`、零业务转发层架构与 `nano-social-tools` 独立边界未变，适合以 `delta` 模式核验所有历史问题闭环与改动波及面。
+- **started_at**: `2026-12-08T14:26:08+09:00`
+- **completed_at**: `2026-12-08T14:27:45+09:00`
+- **duration**: `1m 37s`
+
+### Verdict
+
+**Issues Found** — `0 CRITICAL`, `1 WARNING`, `1 Recommendation`
+
+> Round 1 的 3 项 CRITICAL 与 2 项 WARNING 中，4 项（`R1-C1`、`R1-C3`、`R1-W1`、`R1-W2`）均已实质闭环，`R1-C2` 的主要锚定与 Scenario 缺口也已补齐；但重写后的 `specs/gateway/agent-capabilities.md` 在 L52-60 将 `Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离` 错挂在了 `Requirement: Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`（canonical L848）下，而非其真实所属的 `Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`（canonical L1242），且删减了原 L1272 的两条现行保证（见 `R2-W1`）。修正该处 delta-spec 锚点后即可通过 Gate 2。
+
+---
+
+### Coverage 与证据
+
+- **本轮变化与波及面核查（`ca1ff1bc0..d2f2f2508`）**：
+  - `docs/changes/feat-873-pa-ecosystem-entry/design.md`（L14-162）：核对 `personal/` `root_only` 决策、`apps/node/src/{configuration,capabilities}.ts` 必改点、`scripts/ctrip-query.mjs` 与 `feat-892` 参数对齐、frontmatter 触发边界、高德重启复连顺序、滴滴防猜测 URL 规则、组 1 实测出站请求核对与 `M1` 范围。
+  - 跨 unit 接口对齐核查：对照同期提交的 `docs/changes/feat-892-agent-credential-handoff-and-dynamic-mcp/design.md`（L110, L117, L131, L158, L180, L261-267），确认 `external_credential(status, consumer_id="amap-mcp")`、`delivery_mode="cli"`、`target_binding: { kind: "cli", command: "node", args_prefix: [...], delivery: "env", env_names: ["TRIPAI_API_KEY"] }` 与禁止裸绑定解释器的规则完全匹配。
+  - `docs/changes/feat-873-pa-ecosystem-entry/specs/gateway/agent-capabilities.md`（L1-60）逐条对照 canonical `docs/specs/gateway/agent-capabilities.md`（L35-49, L295, L361-365, L848, L1242, L1269-1273）：发现 L52-60 错锚 Requirement 标题并漏保留 L1272 部分子句（见 `R2-W1`）。
+  - 文档完整性核验：`python3 scripts/docs_check.py` 在 `d2f2f2508` 通过（`259 maintained Markdown sources, 75 required routes`）。
+- **未受影响项（`retained_from: Round 1`）**：
+  - `spec.md` 需求覆盖与零业务转发层架构边界、`packages/dsh-integration/src/assets/social-tools.ts` 独立保留、`packages/personal-assistant/src/builtin-skills.ts:192` 既有 `pruneStaleManagedEntries` 实现、`packages/dsh-integration/src/knowledge/dreaming-agent.ts:69-81` 对 `root_only` 的兼容性、五端对齐矩阵（`Web`/`Desktop`/`iOS` `platform-exempt`，`Node` `native-sync`）与无一次性部署迁移判断均未变化，沿用 Round 1 核实证据。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted`（`personal/` 改 `audience: 'root_only'` 并补入 `configuration.ts` 与测试） | `design.md` L19、L49、L65-69、L96、L98、L117、L162 已完整落位，`apps/node/src/configuration.ts` 与 `configuration.test.ts` 已纳入 `M1`；复核 `dsh-integration/src/capabilities.ts:248`、`cli-skills.ts:110-112`、`dreaming-agent.ts:69-81` 确认自动隐藏且无副作用。 | `closed` |
+| `R1-C2` | `accepted`（重写 delta-spec：`REMOVED` + `ADDED` + `MODIFIED`） | `specs/gateway/agent-capabilities.md` L5-50 已精确锚定 canonical L35（`REMOVED`）与 L295（`MODIFIED: PA 内置 skill 启动自举`），并补齐全部缺失 Scenario；**但 L52-60 为 L1269 Scenario 选错了父级 Requirement 标题（指向 L848 而非 L1242）且裁剪了 L1272 既有子句**，收窄转列 `R2-W1`。 | `still-open`（收窄降级为 `R2-W1`） |
+| `R1-C3` | `accepted`（`feat-892` 增加 `cli.args_prefix` 禁裸解释器 + `feat-873` 附固定端点 `scripts/ctrip-query.mjs` + 旧凭证禁 `cat`） | 对照 `feat-892/design.md` L131、L180、L262-264 与 `feat-873/design.md` L16、L76-78、L162：`node` 绑定固定只读脚本 `args_prefix` 防止 `-e` 绕过且硬编码官方 URL，`--use-local-file` 与只读存在性探测避免明文入上下文，接口与安全边界闭合。 | `closed` |
+| `R1-W1` | `accepted`（明确改 `capabilities.ts:8` 硬编码，修正 `builtin-skills.ts` 现状描述并补测试） | `design.md` L20-21、L38、L67、L83-85、L141、L162 已准确写明替换 `capabilities.ts:8` 硬编码、保留 `builtin-skills.ts:192` 既有清理实现，并在 `M1` 补齐 `sync-builtin-skills.test.ts` 与 `capabilities.test.ts` 更新及升级清理回归测试。 | `closed` |
+| `R1-W2` | `accepted`（组 1 增补实测出站请求核对；补齐 frontmatter 边界、重启复连顺序与滴滴防猜测规则） | `design.md` L74、L80、L99-107、L123、L162 已覆盖全部三点：组 1 绑定读取组 2 出站 LLM 请求与轨迹原件；frontmatter 触发/排除与 `list → status → mount → request` 顺序清晰；滴滴明确核实官方仓库、严禁写猜测 URL。 | `closed` |
+| `R1-R1`..`R1-R3` | `accepted` | `design.md` L32（存量 denylist 升级语义）、L75/L79/L81/L106（CLI 最小只读探测）、L136/L162（测试文件与双 Unit 归档检查）均已落地。 | `closed` |
+
+---
+
+### Issues
+
+#### `R2-W1` [WARNING] Delta-spec L52-60 将 Worker 对称性 Scenario 错锚到错误父级 Requirement，且删减了 canonical L1272 仍适用的两条保证
+
+- **具体位置**：
+  - `docs/changes/feat-873-pa-ecosystem-entry/specs/gateway/agent-capabilities.md` L52-60
+  - `docs/specs/gateway/agent-capabilities.md` L848（`Requirement: Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`）、L1242（`Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`）、L1269-1273
+- **证据**：
+  1. `feat-873/specs/gateway/agent-capabilities.md` L52 将 `#### Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离` 放在 `### Requirement: Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖`（canonical L848）下；但核查 canonical `docs/specs/gateway/agent-capabilities.md`，该 Scenario 实际位于 **L1269**，隶属于 **L1242 `### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`**。
+  2. 对比 canonical L1272 与 delta-spec L59：delta-spec 重写 `THEN` 行时意外删去了两条仍适用的既有契约保证——「（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界）」以及「并均获得对等的通用端到端闭环职责引导（自行方案、执行、核验与按需组织自身内部帮手/独立复核，不写入针对单一沙箱报错的特化补丁）」。
+- **未修后果**：
+  - 归并阶段按 delta-spec 标题定位 L848 时无法匹配 L1269 原 Scenario，易造成 L848 重复新增一条 Scenario 而 L1270 残留过时的「（PA 含 `personal/`）」断言；且直接覆盖 L1272 会静默丢失既有 Worker 端到端闭环职责与外部 CLI `explicit_denylist` 契约条款。
+- **修订方向**：
+  - 将 `specs/gateway/agent-capabilities.md` L52 标题改为精确的 `### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`，并在 L59 完整保留 canonical L1272 原有的外部 CLI `explicit_denylist` 与 Worker 通用端到端闭环职责描述，仅变更 `personal/` 归属（从 `GIVEN` 移入 `AND` 隐藏项，并同步列出 `external_credential` / `dynamic_mcp`）。
+
+---
+
+### Recommendations
+
+- **`R2-R1`**：`design.md` L78 使用 POSIX `test -s ~/.config/tripai-skill/api_key` 探测携程旧本地凭证；鉴于五端对齐矩阵声明 `Node (macOS / Windows / Linux)` 为 `native-sync` 且 `scripts/ctrip-query.mjs` 本身已是跨平台 Node 脚本，建议为 `ctrip-query.mjs` 增加 `--check-local-file` 只读探测参数（仅输出 `{"configured":true|false}`、绝不输出文件内容），在 Windows 上也能以同一条命令零差异执行。
+
+### Author Resolutions (Round 2)
+
+- **`R2-W1` — `accepted`**：已将 `specs/gateway/agent-capabilities.md` 中 `Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离` 重新精确锚定到其真实 canonical 父级 `### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent`（L1242），完整保留 canonical L1272 的全部适用子句（含外部 CLI `explicit_denylist` 边界与通用端到端闭环职责引导），并明确保留两个 `MODIFIED` Requirement 下其余全部适用既有 Scenario。
+- **`R2-R1` — `accepted`**：已在 `design.md` §关键决策-2 将携程旧本地凭证存在性探测改为跨平台只读参数 `node .../scripts/ctrip-query.mjs --check-local-file`，替代 POSIX `test -s`，实现 macOS / Windows / Linux 行为一致。
