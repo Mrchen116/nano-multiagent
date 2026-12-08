@@ -5,6 +5,8 @@ import { getDesktopBootContext } from "../../desktop/desktop-context";
 import { useTranslation } from "../../i18n";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useAuthStore } from "../auth/auth-store";
+import type { Actor } from "./chat-types";
+import { Avatar, actorAvatarId, colorForAgentSeed, foregroundForAvatar, initialsOf } from "./components/avatar";
 import { formatHM } from "./message-time";
 import { DesktopHistorySession } from "./desktop-history-session";
 
@@ -183,19 +185,96 @@ export function restoreDesktopReadingAnchor(session: DesktopHistorySession | nul
   return true;
 }
 
-type SavedRowsProps = {id:string;root?:string|null;empty?:ReactNode;onlineIds?:ReadonlySet<string>;onlyId?:string};
+type SavedRowsProps = {
+  id: string;
+  root?: string | null;
+  empty?: ReactNode;
+  onlineIds?: ReadonlySet<string>;
+  onlyId?: string;
+  participants?: Actor[];
+  selfUserId?: string | null;
+  isGroup?: boolean;
+  showSender?: boolean;
+};
+
+function resolveCachedAuthor(
+  author: string,
+  participants: Actor[] | undefined,
+  selfUserId: string | null,
+  selfDisplayName: string | null | undefined,
+  selfUsername: string | null | undefined,
+) {
+  const candidates = (participants ?? []).filter(
+    actor => (actor.display_name || actor.id) === author || actor.id === author,
+  );
+  const matched = candidates.find(actor => !actor.is_deleted) ?? candidates[0];
+  if (matched) {
+    const isUser = matched.type === "user" && Boolean(selfUserId)
+      && (matched.user_id === selfUserId || matched.id === selfUserId);
+    return { actor: matched, isUser };
+  }
+  const hasParticipants = Boolean(participants?.length);
+  const isUser = !hasParticipants && Boolean(selfUserId)
+    && (author === selfDisplayName || (Boolean(selfUsername) && author === selfUsername));
+  return { actor: undefined, isUser };
+}
+
+function CachedRowAvatar({ author, actor }: { author: string; actor?: Actor }) {
+  if (actor) {
+    return (
+      <span className="chat-bubble-avatar">
+        <Avatar id={actorAvatarId(actor)} size={30} />
+      </span>
+    );
+  }
+  const bg = colorForAgentSeed(author);
+  return (
+    <span className="chat-bubble-avatar">
+      <span className="chat-avatar" style={{ width: 30, height: 30 }}>
+        <span
+          className="chat-avatar-face"
+          style={{
+            width: 30,
+            height: 30,
+            background: bg,
+            color: foregroundForAvatar(bg),
+            fontWeight: 600,
+            fontSize: 30 * 0.35,
+            letterSpacing: "-0.02em",
+            overflow: "hidden",
+          }}
+          aria-hidden="true"
+        >
+          {initialsOf(author)}
+        </span>
+      </span>
+    </span>
+  );
+}
 
 export function DesktopHistoryRows(props: SavedRowsProps) {
   const session = useContext(Context);
   return session ? <SavedRows {...props}/> : <>{props.empty}</>;
 }
 
-function SavedRows({id,root=null,empty=null,onlineIds,onlyId}: SavedRowsProps) {
+function SavedRows({
+  id,
+  root = null,
+  empty = null,
+  onlineIds,
+  onlyId,
+  participants,
+  selfUserId: selfUserIdProp,
+  isGroup,
+  showSender,
+}: SavedRowsProps) {
   const session = useContext(Context);
   const page = useDesktopHistoryPage(id,root);
-  const {t} = useTranslation();
+  const authUser = useAuthStore(s => s.user);
+  const selfUserId = selfUserIdProp ?? authUser?.id ?? null;
   const list = useRef<HTMLDivElement>(null);
   const rows = page?.messages.filter(row => (!onlyId || row.id === onlyId) && !onlineIds?.has(row.id));
+  const effectiveShowSender = showSender ?? (isGroup ?? true);
   useLayoutEffect(() => {
     const el = list.current?.closest<HTMLElement>(".chat-pane-messages");
     if (!el || !session || onlineIds?.size || onlyId) return;
@@ -214,31 +293,36 @@ function SavedRows({id,root=null,empty=null,onlineIds,onlyId}: SavedRowsProps) {
   }, [session,id,root,Boolean(rows?.length),Boolean(onlineIds?.size),onlyId]);
   if (!rows?.length) return <>{empty}</>;
   return <div ref={list} data-testid={onlyId ? "desktop-history-root" : root ? "desktop-history-thread" : "desktop-history-main"} className="desktop-history-rows">
-    {!onlyId && <small>{t("chat.messagePane.savedText")}</small>}
-    {rows.map(row => <article className="desktop-history-row" key={row.id} data-message-id={row.id}>
-      <header><strong>{row.author}</strong> <time dateTime={row.created_at}>{formatHM(row.created_at)}</time></header>
-      <div className="chat-bubble-card" data-history-local="" data-history-chat={id} data-history-message={row.id}>{row.text}</div>
-    </article>)}
+    {rows.map(row => {
+      const { actor, isUser } = resolveCachedAuthor(row.author, participants, selfUserId, authUser?.display_name, authUser?.username);
+      const rowFlex = isUser ? "flex-row-reverse" : "flex-row";
+      const statusAlign = isUser ? "justify-end" : "justify-start";
+      return (
+        <div
+          key={row.id}
+          data-message-id={row.id}
+          className={`chat-bubble chat-bubble--${isUser ? "user" : "agent"} desktop-history-row flex ${rowFlex} gap-2 items-end`}
+        >
+          <CachedRowAvatar author={row.author} actor={actor} />
+          <div className="chat-bubble-column flex flex-col min-w-0">
+            {!isUser && effectiveShowSender && (
+              <div className="chat-bubble-meta">
+                <span className="chat-bubble-sender">{row.author}</span>
+              </div>
+            )}
+            <div className="chat-bubble-card" data-history-local="" data-history-chat={id} data-history-message={row.id}>
+              {row.text}
+            </div>
+            <div className={`chat-bubble-status mt-[2px] flex items-center gap-2 text-[11px] text-[oklch(0.55 0.01 240)] ${statusAlign}`}>
+              <span className="relative inline-flex items-center gap-1">
+                <time dateTime={row.created_at}>{formatHM(row.created_at)}</time>
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    })}
   </div>;
-}
-
-export function DesktopPendingHistory({chat,root,onOpen,onClose}: {chat:DesktopHistoryConversation;root:string|null;onOpen:(id:string)=>void;onClose:()=>void}) {
-  const {t} = useTranslation();
-  const missing = <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p>;
-  return <section className={root ? "chat-pane chat-pane--with-thread" : "chat-pane"} aria-label={chat.title}>
-    <div className="chat-pane-main">
-      <header className="chat-pane-header"><h2 className="chat-pane-title">{chat.title}</h2></header>
-      <div className="chat-pane-messages"><div className="chat-pane-message-list">
-        <DesktopHistoryRows id={chat.conversation_id} empty={missing}/>
-        <DesktopTopicLinks topics={chat.topics} onOpen={onOpen}/>
-      </div></div>
-    </div>
-    {root && <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
-      <header className="chat-pane-header"><h2 className="chat-pane-title">{t("chat.messagePane.threadTitle")}</h2>
-        <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close")}>×</button></header>
-      <div className="chat-pane-messages"><DesktopHistoryRows id={chat.conversation_id} onlyId={root}/><DesktopHistoryRows id={chat.conversation_id} root={root} empty={missing}/></div>
-    </aside>}
-  </section>;
 }
 
 export function DesktopHistorySettings() {

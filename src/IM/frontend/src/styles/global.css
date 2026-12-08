@@ -6435,9 +6435,9 @@ button.chat-message-quote {
 .im-language-option svg { display: block; width: 14px; height: 14px; }
 @media (pointer: coarse) { .im-language-select { min-height: 44px; } .im-language-option { min-height: 44px; } }
 
-.desktop-history-rows, .desktop-history-topics { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; }
-.desktop-history-rows > small, .desktop-history-row time, .desktop-history-topics time { color: var(--im-text-muted); font-size: 12px; }
-.desktop-history-row header { margin-bottom: 4px; }
+.desktop-history-rows { display: flex; flex-direction: column; min-width: 0; gap: 10px; }
+.desktop-history-topics { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; }
+.desktop-history-topics time { color: var(--im-text-muted); font-size: 12px; }
 .desktop-history-row .chat-bubble-card { white-space: pre-wrap; overflow-wrap: anywhere; }
 .desktop-history-topics .chat-thread-entry { min-width: 0; max-width: 100%; display: flex; gap: 8px; align-items: baseline; text-align: start; }
 .desktop-history-topics .chat-thread-entry time { flex: none; margin-inline-start: auto; }

@@ -855,6 +855,9 @@ export function ThreadColumn({
                   id={conversation.id}
                   root={rootId}
                   onlineIds={new Set(data.items.map((item) => item.message.id))}
+                  participants={conversation.participants}
+                  selfUserId={selfUserId}
+                  showSender
                 />
                 {data.items.map((item) => {
                   const divider = replyTimeDividers.get(item.message.id);
@@ -915,11 +918,22 @@ export function ThreadColumn({
                 })}
               </>
             )}
-            {!data && !denied && <DesktopHistoryRows id={conversation.id} onlyId={rootId} />}
+            {!data && !denied && (
+              <DesktopHistoryRows
+                id={conversation.id}
+                onlyId={rootId}
+                participants={conversation.participants}
+                selfUserId={selfUserId}
+                showSender
+              />
+            )}
             {!data && !denied && (
               <DesktopHistoryRows
                 id={conversation.id}
                 root={rootId}
+                participants={conversation.participants}
+                selfUserId={selfUserId}
+                showSender
                 empty={
                   needsConnection ? (
                     <p role="status">{t("chat.messagePane.savedMiss")}</p>

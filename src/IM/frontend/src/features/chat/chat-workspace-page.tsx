@@ -1,4 +1,4 @@
-import { DesktopHistoryRows, DesktopPendingHistory, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
+import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
@@ -2121,7 +2121,16 @@ export function ChatWorkspacePage() {
             key={`messages:${activeConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
             initialHistoryStatus={showContext || !historyReady || historyError
-              ? savedChat && !explicitLocator ? <DesktopHistoryRows id={activeConversation.id} empty={historyStatus}/> : <>{historyStatus}</>
+              ? savedChat && !explicitLocator
+                ? <DesktopHistoryRows
+                    id={activeConversation.id}
+                    participants={activeConversation.participants}
+                    selfUserId={selfUserId}
+                    isGroup={activeConversation.type === "group"}
+                    showSender={activeConversation.type === "group" || Boolean(activeConversation.is_observer)}
+                    empty={historyStatus}
+                  />
+                : <>{historyStatus}</>
               : undefined}
             savedTopicLinks={savedChat && <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
               !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
@@ -2242,14 +2251,62 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
-        ) : savedChat ? (
-          <DesktopPendingHistory chat={savedChat} root={threadLocator} onOpen={openThread} onClose={closeThread}/>
-        ) : conversationId ? (
-          <PendingConversationPane isMobile={isMobile} conversation={localConversations.find(chat => chat.id === conversationId)}
-            selfUserId={selfUserId}>
-            {historyStatus}
-          </PendingConversationPane>
-        ) : (
+        ) : conversationId ? (() => {
+          const pendingConversation = localConversations.find(chat => chat.id === conversationId);
+          const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
+          const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
+          const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
+          const pendingEmpty = historyStatus ?? offlineMissing;
+          return (
+            <PendingConversationPane
+              isMobile={isMobile}
+              conversation={pendingConversation}
+              fallbackTitle={savedChat ? savedChat.title : undefined}
+              selfUserId={selfUserId}
+              threadPane={showSavedHistory && savedChat && threadLocator ? (
+                <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
+                  <header className="chat-pane-header">
+                    <h2 className="chat-pane-title">{t("chat.messagePane.threadTitle")}</h2>
+                    <button type="button" className="chat-pane-back" onClick={closeThread} aria-label={t("common.close")}>×</button>
+                  </header>
+                  <div className="chat-pane-messages">
+                    <div className="chat-pane-message-list">
+                      <DesktopHistoryRows
+                        id={savedChat.conversation_id}
+                        onlyId={threadLocator}
+                        participants={pendingConversation?.participants}
+                        selfUserId={selfUserId}
+                        showSender
+                      />
+                      <DesktopHistoryRows
+                        id={savedChat.conversation_id}
+                        root={threadLocator}
+                        participants={pendingConversation?.participants}
+                        selfUserId={selfUserId}
+                        showSender
+                        empty={offlineMissing}
+                      />
+                    </div>
+                  </div>
+                </aside>
+              ) : undefined}
+            >
+              {showSavedHistory && savedChat ? (
+                <>
+                  <DesktopHistoryRows
+                    id={savedChat.conversation_id}
+                    participants={pendingConversation?.participants}
+                    selfUserId={selfUserId}
+                    isGroup={pendingConversation ? pendingConversation.type === "group" : undefined}
+                    showSender={pendingConversation ? pendingConversation.type === "group" || Boolean(pendingConversation.is_observer) : true}
+                    empty={pendingEmpty}
+                  />
+                  <DesktopTopicLinks topics={savedChat.topics} onOpen={openThread} />
+                </>
+              ) : historyStatus}
+            </PendingConversationPane>
+          );
+        })() : (
           !isMobile && (
             <WorkspaceWelcome assistant={personalBinding ?? null} setupPending={personalSetupPending}
               conversation={localConversations.find(c => c.id === personalBinding?.conversation_id)}
