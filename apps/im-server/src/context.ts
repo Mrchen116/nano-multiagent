@@ -27,6 +27,8 @@ export interface ImContext {
   personal?: import("./personal-agent.js").PersonalAgents;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
+  /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */
+  now?: () => number;
 }
 export function fail(statusCode: number, detail: ImHttpErrorDetail): never {
   throw Object.assign(

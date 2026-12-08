@@ -25,7 +25,23 @@ export interface EvaluationChatOptions {
   onGatewayFrame?: (frame: { type: string; payload: unknown }) => void;
   taskRuntimeHooks?: {
     state?: (agentId: string) => Promise<{ state: 'running' | 'idle' | 'unknown' }> | { state: 'running' | 'idle' | 'unknown' };
-    validateWait?: (input: Record<string, unknown>) => Promise<{ valid: boolean; checked_at: string; reason?: string }> | { valid: boolean; checked_at: string; reason?: string };
+    validateWait?: (input: Record<string, unknown>) => Promise<{
+      valid: boolean;
+      checked_at: string;
+      owner_agent_id?: string;
+      session_id?: string;
+      next_check_at?: string | null;
+      reason_code?: string;
+      reason?: string;
+    }> | {
+      valid: boolean;
+      checked_at: string;
+      owner_agent_id?: string;
+      session_id?: string;
+      next_check_at?: string | null;
+      reason_code?: string;
+      reason?: string;
+    };
   };
 }
 
@@ -60,6 +76,7 @@ export class EvaluationChat {
   private readonly agentUserId: string;
   private readonly connection: Connection;
   private readonly outbound: EvaluationOutboundRecord[] = [];
+  private logicalNowMs: number;
   private closed = false;
 
   /** Create a case database, or a writable copy of its sealed chat state.
@@ -67,6 +84,7 @@ export class EvaluationChat {
    *   options: Isolated database paths and the case's persistent PA relationship.
    */
   constructor(private readonly options: EvaluationChatOptions) {
+    this.logicalNowMs = options.startTime;
     if (options.snapshot) copyFileSync(options.snapshot, options.path);
     const db = openDatabase(options.path);
     try {
@@ -101,7 +119,7 @@ export class EvaluationChat {
       db.exec('DELETE FROM agent_work_query_snapshots; DELETE FROM pa_source_reads;');
       const secret = randomUUID();
       this.ctx = { db, dbPath: options.path, publicUrl: 'http://evaluation.invalid', jwtSecret: secret, uploadDir: '',
-        identity: createIdentity(db, secret) } as ImContext;
+        identity: createIdentity(db, secret), now: () => this.logicalNowMs } as ImContext;
       this.ctx.messaging = new Messaging(this.ctx);
       this.ctx.gateway = new Gateway(this.ctx);
       this.ctx.personal = new PersonalAgents(this.ctx);
@@ -127,7 +145,7 @@ export class EvaluationChat {
                   ? await (this.options.taskRuntimeHooks?.state?.(String(payload.agent_id ?? agentId)) ?? { state: 'idle' as const })
                   : await (this.options.taskRuntimeHooks?.validateWait?.(payload) ?? {
                     valid: true,
-                    checked_at: new Date(this.options.startTime).toISOString(),
+                    checked_at: new Date(this.logicalNowMs).toISOString(),
                   });
                 await this.ctx.gateway.handle(this.connection, nodeCommands[command].responseType, {
                   ...reply,
@@ -177,6 +195,18 @@ export class EvaluationChat {
     return transaction(this.ctx.db, () => this.insert(role, content, timestamp));
   }
 
+  /** Advance or set the isolated offline logical clock used by IM task-graph and relay checks. */
+  setLogicalNow(timestampMs: number): void {
+    if (Number.isFinite(timestampMs)) {
+      this.logicalNowMs = timestampMs;
+    }
+  }
+
+  /** Return the current isolated offline logical clock in epoch milliseconds. */
+  getLogicalNow(): number {
+    return this.logicalNowMs;
+  }
+
   /** Persist an owner direct message and matching relay_tasks row so GlobalAgent receipts settle cleanly.
    * Args:
    *   options: Owner message text, logical timestamp, and optional deterministic relay ID.
@@ -188,7 +218,7 @@ export class EvaluationChat {
     createdAtMs?: number;
     relayTaskId?: string;
   }): RelayInput {
-    const timestamp = options.createdAtMs ?? this.options.startTime;
+    const timestamp = options.createdAtMs ?? this.logicalNowMs;
     const at = new Date(timestamp).toISOString();
     const relayId = options.relayTaskId ?? `relay_${randomUUID().slice(0, 12)}`;
     return transaction(this.ctx.db, () => {
@@ -280,7 +310,7 @@ export class EvaluationChat {
     includeAgentParticipant?: boolean;
     createdAtMs?: number;
   }): { conversationId: string } {
-    const at = new Date(options.createdAtMs ?? this.options.startTime).toISOString();
+    const at = new Date(options.createdAtMs ?? this.logicalNowMs).toISOString();
     const kind = options.kind ?? 'group';
     transaction(this.ctx.db, () => {
       const existing = one(this.ctx.db, 'SELECT id FROM conversations WHERE id=?', options.conversationId);
@@ -445,6 +475,9 @@ export class EvaluationChat {
     if (type === 'node.delivery_receipt' && typeof payload.relay_task_id === 'string' && payload.relay_task_id.startsWith('task-context:')) {
       return { type: 'ack', payload: { relay_task_id: payload.relay_task_id } };
     }
+    if (options?.timestampMs !== undefined && Number.isFinite(options.timestampMs)) {
+      this.logicalNowMs = options.timestampMs;
+    }
     const beforeMsgRowid = type === 'task_graph.command' && options?.timestampMs !== undefined
       ? Number(one(this.ctx.db, 'SELECT coalesce(max(rowid),0) AS r FROM messages')?.r ?? 0)
       : 0;
@@ -453,7 +486,7 @@ export class EvaluationChat {
       node_id: this.options.nodeId,
     });
     const resPayload = (response.payload ?? {}) as Record<string, unknown>;
-    const logicalAt = options?.timestampMs !== undefined ? new Date(options.timestampMs).toISOString() : undefined;
+    const logicalAt = new Date(options?.timestampMs ?? this.logicalNowMs).toISOString();
     if (type === 'agent.message' && response.type === 'ack') {
       const msgId = typeof resPayload.message_id === 'string' ? resPayload.message_id : undefined;
       if (msgId && options?.timestampMs !== undefined) this.stampMessageTimestamp(msgId, options.timestampMs);
@@ -467,7 +500,7 @@ export class EvaluationChat {
         content: String(msg?.content ?? payload.text ?? payload.content ?? ''),
         asOwner: false,
         messageId: msgId,
-        createdAt: String(msg?.created_at ?? logicalAt ?? new Date().toISOString()),
+        createdAt: String(msg?.created_at ?? logicalAt),
         ...this.readConversationRecipients(convId),
         ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
         ...(interactive ? { interactive } : {}),
@@ -486,7 +519,7 @@ export class EvaluationChat {
           content: String(msg?.content ?? ''),
           asOwner: msg?.sender_user_id === this.options.ownerId,
           messageId: result.message_id,
-          createdAt: String(msg?.created_at ?? logicalAt ?? new Date().toISOString()),
+          createdAt: String(msg?.created_at ?? logicalAt),
           ...(convId ? this.readConversationRecipients(convId) : {}),
           ...(msg?.task_cards_json ? { taskCards: JSON.parse(String(msg.task_cards_json)) } : {}),
           ...(interactive ? { interactive } : {}),
@@ -503,7 +536,7 @@ export class EvaluationChat {
         target: String(result.graph_id ?? ''),
         content: JSON.stringify({ action: payload.action, args: payload.args ?? {}, result }),
         asOwner: false,
-        createdAt: logicalAt ?? new Date().toISOString(),
+        createdAt: logicalAt,
       });
     }
     return { type: response.type, payload: resPayload };

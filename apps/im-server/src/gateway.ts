@@ -78,6 +78,7 @@ export class Gateway {
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
     this.tasks = new TaskGraphService(ctx.db,ctx.messaging,undefined,{
+      now:ctx.now,
       runtime:async agentId=>{
         const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',agentId);
         const connection=agent&&this.nodes.get(agent.node_id);
@@ -678,9 +679,11 @@ export class Gateway {
         const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
         if(type==='task.execution.expire_waiting') {
           const allowLogicalClock = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1';
-          const effectiveNowIso = allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
-            ? p.now_iso
-            : new Date().toISOString();
+          const effectiveNowIso = this.ctx.now
+            ? new Date(this.ctx.now()).toISOString()
+            : allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
+              ? p.now_iso
+              : new Date().toISOString();
           const personal = one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id);
           const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
           return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
