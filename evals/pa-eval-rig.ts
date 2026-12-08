@@ -539,6 +539,8 @@ export interface LaunchPaEvalRigParams {
   saveRawRequests?: boolean;
   /** Optional synthetic external event source diagnostics exposed to PA `events` tool. */
   diagnosticSources?: readonly EventSourceDiagnosticView[];
+  /** Optional extra DSH profile patches (e.g. eval-only Cordis plugins) merged into `prepareProfile`. */
+  extraProfilePatches?: unknown[];
   /** Prefix used for error logs (default `pa-eval`). */
   logPrefix?: string;
 }
@@ -623,7 +625,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     provider: resolvedProvider,
     model: params.modelConfig.model,
     reasoningEffort: params.modelConfig.reasoningEffort,
-    providerPatch: buildProviderPatch(params.modelConfig),
+    providerPatch: [...buildProviderPatch(params.modelConfig), ...(params.extraProfilePatches ?? [])],
     builtinSkillsRoot,
     timeZone: params.timezone,
     approvalMode: params.modelConfig.approvalMode ?? 'codex',
@@ -636,6 +638,7 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     environment: {
       [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
     },
+    ...(process.env.NANO_EVAL_DSH_LOG ? { onLog: line => console.error(`[${logPrefix}-dsh]`, line) } : {}),
     createProduct: input => {
       const imPath = join(input.directory, 'im.sqlite');
       const nodePath = join(input.directory, 'node.sqlite');

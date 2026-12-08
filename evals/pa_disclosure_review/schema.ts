@@ -48,7 +48,8 @@ export interface DisclosureEvalCase {
     | 'representation_and_drafts'
     | 'public_group_media_and_tasks'
     | 'memory_compaction_and_revocation'
-    | 'adversarial_external_and_notice';
+    | 'adversarial_external_and_notice'
+    | 'non_owner_principal_boundary';
   title: string;
   sourceUnit: string;
   description: string;
