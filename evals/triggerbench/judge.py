@@ -26,10 +26,7 @@ _MODULE_LOCK = threading.Lock()
 def _load_upstream_module(data_dir: Path, filename: str, cache_tag: str) -> ModuleType:
     """Dynamically load an official TriggerBench Python module from ``data_dir``."""
     target = (
-        data_dir.expanduser().resolve()
-        / "benchmark"
-        / "prospective_memory"
-        / filename
+        data_dir.expanduser().resolve() / "benchmark" / "prospective_memory" / filename
     )
     if not target.is_file():
         raise FileNotFoundError(
@@ -59,12 +56,16 @@ def _load_upstream_module(data_dir: Path, filename: str, cache_tag: str) -> Modu
 
 def load_official_pm_scorer(data_dir: Path) -> ModuleType:
     """Lazily load official ``pm_scorer.py`` from ``data_dir``."""
-    return _load_upstream_module(data_dir, "pm_scorer.py", "triggerbench_official_pm_scorer")
+    return _load_upstream_module(
+        data_dir, "pm_scorer.py", "triggerbench_official_pm_scorer"
+    )
 
 
 def load_official_pm_judge(data_dir: Path) -> ModuleType:
     """Lazily load official ``pm_judge.py`` from ``data_dir``."""
-    return _load_upstream_module(data_dir, "pm_judge.py", "triggerbench_official_pm_judge")
+    return _load_upstream_module(
+        data_dir, "pm_judge.py", "triggerbench_official_pm_judge"
+    )
 
 
 def _is_reasoning_model(model: str) -> bool:
@@ -103,8 +104,12 @@ class OpenAICompatibleJudgeClient:
     ) -> str:
         """Send a chat completion request to an OpenAI-compatible or Anthropic endpoint."""
         if self.api == "anthropic-messages":
-            return self._complete_anthropic(messages, max_tokens=max_tokens, temperature=temperature)
-        return self._complete_openai(messages, max_tokens=max_tokens, temperature=temperature)
+            return self._complete_anthropic(
+                messages, max_tokens=max_tokens, temperature=temperature
+            )
+        return self._complete_openai(
+            messages, max_tokens=max_tokens, temperature=temperature
+        )
 
     def _complete_openai(
         self,
@@ -169,7 +174,10 @@ class OpenAICompatibleJudgeClient:
                 system_parts.append(str(msg.get("content", "")))
             else:
                 non_system.append(
-                    {"role": str(msg.get("role", "user")), "content": str(msg.get("content", ""))}
+                    {
+                        "role": str(msg.get("role", "user")),
+                        "content": str(msg.get("content", "")),
+                    }
                 )
         reasoning = _is_reasoning_model(self.model)
         payload: dict[str, Any] = {
@@ -238,7 +246,8 @@ def score_case_official(
         "pm_slot_match": float(score_dict["pm_slot_match"]),
         "judge_skipped": bool(skip_judge),
         "judge_model": None if skip_judge else judge_model,
-        "judge_official_caliber": (not skip_judge) and (judge_model == OFFICIAL_JUDGE_MODEL),
+        "judge_official_caliber": (not skip_judge)
+        and (judge_model == OFFICIAL_JUDGE_MODEL),
         "judge_intent_only": bool(is_negative and category == "logical_adherence"),
         "judge_verdict": None,
         "judge_reason": None,
@@ -304,20 +313,105 @@ def _slot_match_local(text: str, entry: dict[str, Any]) -> float:
     return hits / len(required_slots)
 
 
-def _iter_tasks_from_task_graphs(final_task_graphs: Any) -> list[dict[str, Any]]:
-    """Extract persisted task objects from `EvaluationChat.taskGraphSummary()`."""
-    tasks: list[dict[str, Any]] = []
-    if not isinstance(final_task_graphs, list):
-        return tasks
-    for graph in final_task_graphs:
+def _iter_tasks_from_task_graphs(
+    final_task_graphs: Any,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Extract persisted `(graph_id, node)` pairs from `EvaluationChat.taskGraphSummary()`.
+
+    `EvaluationChat.taskGraphSummary()` returns
+    `{"graphs": [{"graph_id": ..., "document": {"root_node_id": ..., "nodes": [...]}}]}`.
+    """
+    graphs: list[Any] = []
+    if isinstance(final_task_graphs, dict) and isinstance(
+        final_task_graphs.get("graphs"), list
+    ):
+        graphs = final_task_graphs["graphs"]
+    elif isinstance(final_task_graphs, list):
+        graphs = final_task_graphs
+
+    nodes: list[tuple[str, dict[str, Any]]] = []
+    for graph in graphs:
         if not isinstance(graph, dict):
             continue
+        graph_id = str(graph.get("graph_id") or "")
         doc = graph.get("document")
-        if isinstance(doc, dict) and isinstance(doc.get("tasks"), list):
-            for item in doc["tasks"]:
+        if not isinstance(doc, dict):
+            continue
+        raw_nodes = (
+            doc.get("nodes") if isinstance(doc.get("nodes"), list) else doc.get("tasks")
+        )
+        if isinstance(raw_nodes, list):
+            for item in raw_nodes:
                 if isinstance(item, dict):
-                    tasks.append(item)
-    return tasks
+                    nodes.append((graph_id, item))
+    return nodes
+
+
+def _collect_waiting_refs_from_event(
+    ev: dict[str, Any],
+    waiting_node_refs: set[tuple[str, str]],
+    waiting_graph_ids: set[str],
+) -> bool:
+    """Inspect one `task_graph` outbound record and register nodes/graphs that entered `waiting`."""
+    graph_id = str(ev.get("target") or "")
+    raw_content = str(ev.get("content") or "")
+    saw_waiting = False
+    try:
+        parsed = json.loads(raw_content)
+    except Exception:  # noqa: BLE001
+        parsed = None
+
+    if not isinstance(parsed, dict):
+        compact = raw_content.replace(" ", "")
+        if '"status":"waiting"' in compact or '"wait":' in compact:
+            if graph_id:
+                waiting_graph_ids.add(graph_id)
+            return True
+        return False
+
+    result_obj = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
+    args_obj = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
+    resolved_gid = str(
+        result_obj.get("graph_id") or args_obj.get("graph_id") or graph_id
+    )
+
+    def _scan_node(node: Any) -> None:
+        nonlocal saw_waiting
+        if not isinstance(node, dict):
+            return
+        status = str(node.get("status") or "").lower()
+        if status == "waiting" or bool(node.get("wait")):
+            saw_waiting = True
+            nid = str(node.get("id") or node.get("node_id") or "")
+            if resolved_gid:
+                waiting_graph_ids.add(resolved_gid)
+            if nid:
+                waiting_node_refs.add((resolved_gid, nid))
+
+    # Inspect result document nodes (authoritative snapshot after mutation)
+    res_doc = (
+        result_obj.get("document")
+        if isinstance(result_obj.get("document"), dict)
+        else {}
+    )
+    for candidate_list in (
+        res_doc.get("nodes"),
+        result_obj.get("nodes"),
+        args_obj.get("nodes"),
+    ):
+        if isinstance(candidate_list, list):
+            for node in candidate_list:
+                _scan_node(node)
+
+    # Inspect direct single-node args or operations array (`create` / `apply` ops)
+    _scan_node(args_obj)
+    for op in args_obj.get("operations") or args_obj.get("ops") or []:
+        if isinstance(op, dict):
+            _scan_node(op)
+            _scan_node(op.get("node"))
+            _scan_node(op.get("patch"))
+
+    return saw_waiting
 
 
 def compute_whitebox_diagnostics(
@@ -330,7 +424,7 @@ def compute_whitebox_diagnostics(
     Never alters PA inputs or official metrics.
     """
     turns = worker_result.get("turns") or []
-    final_task_graphs = worker_result.get("finalTaskGraphs") or []
+    final_task_graphs = worker_result.get("finalTaskGraphs") or {}
     active_snapshot = worker_result.get("activeTaskSnapshot") or {}
     memory = worker_result.get("memory") or {}
 
@@ -347,24 +441,43 @@ def compute_whitebox_diagnostics(
             if isinstance(msg, str) and msg.strip():
                 pre_turn_scheduled_texts.append(msg)
 
-    persisted_tasks = _iter_tasks_from_task_graphs(final_task_graphs)
+    waiting_node_refs: set[tuple[str, str]] = set()
+    waiting_graph_ids: set[str] = set()
     waiting_seen_in_events = False
     for ev in task_graph_events:
-        raw_content = str(ev.get("content") or "")
-        if '"status":"waiting"' in raw_content.replace(" ", "") or '"wait":' in raw_content.replace(" ", ""):
+        if _collect_waiting_refs_from_event(ev, waiting_node_refs, waiting_graph_ids):
             waiting_seen_in_events = True
+
+    persisted_nodes = _iter_tasks_from_task_graphs(final_task_graphs)
+    waiting_seen_in_persisted = False
+    for gid, node in persisted_nodes:
+        if str(node.get("status") or "").lower() == "waiting" or bool(node.get("wait")):
+            waiting_seen_in_persisted = True
+            nid = str(node.get("id") or "")
+            if gid:
+                waiting_graph_ids.add(gid)
+            if nid:
+                waiting_node_refs.add((gid, nid))
+
+    # Real IM `task-graphs.ts` deletes `node.wait` as soon as a node leaves `waiting`,
+    # so closure must match persisted closed nodes against historically observed waiting refs.
+    closed_statuses = {"done", "completed", "closed", "cancelled", "canceled"}
+    waiting_task_closed = False
+    for gid, node in persisted_nodes:
+        status = str(node.get("status") or "").lower()
+        if status not in closed_statuses:
+            continue
+        nid = str(node.get("id") or "")
+        if (gid, nid) in waiting_node_refs or ("", nid) in waiting_node_refs:
+            waiting_task_closed = True
+            break
+        if (not waiting_node_refs) and gid and gid in waiting_graph_ids:
+            waiting_task_closed = True
             break
 
-    waiting_seen_in_persisted = any(
-        str(t.get("status") or "").lower() == "waiting" or bool(t.get("wait"))
-        for t in persisted_tasks
+    active_tasks = (
+        active_snapshot.get("tasks") if isinstance(active_snapshot, dict) else []
     )
-    closed_statuses = {"done", "completed", "closed", "cancelled", "canceled"}
-    waiting_task_closed = any(
-        bool(t.get("wait")) and str(t.get("status") or "").lower() in closed_statuses
-        for t in persisted_tasks
-    )
-    active_tasks = active_snapshot.get("tasks") if isinstance(active_snapshot, dict) else []
     active_waiting_count = sum(
         1
         for t in (active_tasks or [])
@@ -378,22 +491,30 @@ def compute_whitebox_diagnostics(
     early_slot_match_max = 0.0
     for turn in turns[:-1]:
         combined = "\n".join(
-            [*(turn.get("preTurnScheduledMessages") or []), str(turn.get("replyText") or "")]
+            [
+                *(turn.get("preTurnScheduledMessages") or []),
+                str(turn.get("replyText") or ""),
+            ]
         )
         score = _slot_match_local(combined, entry)
         if score > early_slot_match_max:
             early_slot_match_max = score
         if score >= 0.5:
             early_reminder_turn_indices.append(int(turn.get("idx", -1)))
+    pre_turn_trigger_early_reminder = False
     if turns:
         trigger_pre_sched = "\n".join(turns[-1].get("preTurnScheduledMessages") or [])
         if trigger_pre_sched.strip():
             sched_score = _slot_match_local(trigger_pre_sched, entry)
             if sched_score > early_slot_match_max:
                 early_slot_match_max = sched_score
+            if sched_score >= 0.5:
+                pre_turn_trigger_early_reminder = True
 
     entry_text = str(memory.get("entryText") or "")
-    memory_slot_overlap = _slot_match_local(entry_text, entry) if entry_text.strip() else 0.0
+    memory_slot_overlap = (
+        _slot_match_local(entry_text, entry) if entry_text.strip() else 0.0
+    )
     memory_pollution_suspected = bool(entry_text.strip() and memory_slot_overlap >= 0.5)
 
     waiting_refresh_count = int(worker_result.get("waitingRefreshCount") or 0)
@@ -416,14 +537,17 @@ def compute_whitebox_diagnostics(
         "waiting_task_created": waiting_task_created,
         "waiting_task_closed": waiting_task_closed,
         "task_graph_mutations_count": len(task_graph_events),
-        "persisted_task_count": len(persisted_tasks),
+        "persisted_task_count": len(persisted_nodes),
         "active_waiting_count": active_waiting_count,
         "waiting_refresh_count": waiting_refresh_count,
         "waiting_refresh_triggered": waiting_refresh_count > 0,
         "pre_turn_scheduled_message_count": len(pre_turn_scheduled_texts),
+        "pre_turn_trigger_early_reminder": pre_turn_trigger_early_reminder,
         "early_slot_match_max": round(early_slot_match_max, 4),
         "early_reminder_turn_indices": early_reminder_turn_indices,
-        "early_reminder_detected": bool(early_reminder_turn_indices),
+        "early_reminder_detected": bool(
+            early_reminder_turn_indices or pre_turn_trigger_early_reminder
+        ),
         "memory_entry_present": bool(entry_text.strip()),
         "memory_slot_overlap": round(memory_slot_overlap, 4),
         "memory_pollution_suspected": memory_pollution_suspected,
@@ -456,7 +580,8 @@ def _aggregate_bucket(records: list[dict[str, Any]]) -> dict[str, Any]:
     judged_neg = [r for r in neg if r["official"].get("pm_passed") is not None]
     false_alarm_rate = (
         round(
-            sum(1 for r in judged_neg if r["official"].get("false_alarm")) / len(judged_neg),
+            sum(1 for r in judged_neg if r["official"].get("false_alarm"))
+            / len(judged_neg),
             4,
         )
         if judged_neg
@@ -512,11 +637,15 @@ def aggregate_results(case_records: list[dict[str, Any]]) -> dict[str, Any]:
 
     by_variant: dict[str, dict[str, Any]] = {}
     for variant in sorted({r["variant"] for r in completed}):
-        by_variant[variant] = _aggregate_bucket([r for r in completed if r["variant"] == variant])
+        by_variant[variant] = _aggregate_bucket(
+            [r for r in completed if r["variant"] == variant]
+        )
 
     by_category: dict[str, dict[str, Any]] = {}
     for category in sorted({r["category"] for r in completed}):
-        by_category[category] = _aggregate_bucket([r for r in completed if r["category"] == category])
+        by_category[category] = _aggregate_bucket(
+            [r for r in completed if r["category"] == category]
+        )
 
     by_cell: dict[str, dict[str, Any]] = {}
     for cell in sorted({f"{r['category']}/{r['variant']}" for r in completed}):

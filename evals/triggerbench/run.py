@@ -44,7 +44,9 @@ resolve_approval_reviewer_model = _eval_common.resolve_approval_reviewer_model
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     tmp.replace(path)
 
 
@@ -52,8 +54,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run TriggerBench live turn-by-turn single-chat evaluation on real Nano PA.",
     )
-    parser.add_argument("--out", required=True, help="Output directory for plan, cases, and report.")
-    parser.add_argument("--data-dir", default="", help="Override local TriggerBench cache path.")
+    parser.add_argument(
+        "--out", required=True, help="Output directory for plan, cases, and report."
+    )
+    parser.add_argument(
+        "--data-dir", default="", help="Override local TriggerBench cache path."
+    )
     parser.add_argument(
         "--no-clone",
         action="store_true",
@@ -81,7 +87,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Paired task count to sample per category (0 = all matching tasks).",
     )
-    parser.add_argument("--seed", type=int, default=42, help="Random seed for paired task sampling.")
+    parser.add_argument(
+        "--seed", type=int, default=42, help="Random seed for paired task sampling."
+    )
     parser.add_argument(
         "--task-ids",
         default="",
@@ -92,14 +100,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate dataset and emit plan.json without making any LLM or worker calls.",
     )
-    parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol", help="Candidate PA model ID.")
+    parser.add_argument(
+        "--model", default="codexOAuth:gpt-6.2-sol", help="Candidate PA model ID."
+    )
     parser.add_argument(
         "--api",
         choices=("anthropic-messages", "openai-completions", "openai-responses"),
         default="anthropic-messages",
     )
-    parser.add_argument("--base-url", default="", help="Candidate model base URL (defaults to NANO_EVAL_BASE_URL).")
-    parser.add_argument("--api-key-env", default="NANO_EVAL_API_KEY", help="Env var holding candidate API key.")
+    parser.add_argument(
+        "--base-url",
+        default="",
+        help="Candidate model base URL (defaults to NANO_EVAL_BASE_URL).",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default="NANO_EVAL_API_KEY",
+        help="Env var holding candidate API key.",
+    )
     parser.add_argument("--reasoning-effort", default="medium")
     parser.add_argument("--context-window", type=int, default=475_000)
     parser.add_argument(
@@ -117,8 +135,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout-s", type=float, default=1200.0)
     parser.add_argument("--timezone", default="UTC")
     parser.add_argument("--concurrency", type=int, default=1)
-    parser.add_argument("--resume", action="store_true", help="Skip completed cases in --out/cases.")
-    parser.add_argument("--archive-sandboxes", action="store_true", help="Export per-case sandbox archives.")
+    parser.add_argument(
+        "--resume", action="store_true", help="Skip completed cases in --out/cases."
+    )
+    parser.add_argument(
+        "--archive-sandboxes",
+        action="store_true",
+        help="Export per-case sandbox archives.",
+    )
     parser.add_argument(
         "--judge-model",
         default=_tb_judge.OFFICIAL_JUDGE_MODEL,
@@ -131,7 +155,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--judge-base-url", default="", help="Judge API base URL.")
     parser.add_argument("--judge-api-key-env", default="NANO_EVAL_API_KEY")
-    parser.add_argument("--skip-judge", action="store_true", help="Skip LLM intent judge (Slot Match + diagnostics only).")
+    parser.add_argument(
+        "--skip-judge",
+        action="store_true",
+        help="Skip LLM intent judge (Slot Match + diagnostics only).",
+    )
     return parser
 
 
@@ -141,7 +169,11 @@ def _resolve_base_url(explicit: str, api: str) -> str:
     env_url = os.environ.get("NANO_EVAL_BASE_URL", "").strip()
     if env_url:
         return env_url
-    return "http://127.0.0.1:4000" if api == "anthropic-messages" else "http://127.0.0.1:4000/v1"
+    return (
+        "http://127.0.0.1:4000"
+        if api == "anthropic-messages"
+        else "http://127.0.0.1:4000/v1"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -201,9 +233,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    provider, model_id = parse_model_spec(args.model, default_provider="triggerbench-eval")
+    provider, model_id = parse_model_spec(
+        args.model, default_provider="triggerbench-eval"
+    )
     base_url = _resolve_base_url(args.base_url, args.api)
-    approval_reviewer_model = resolve_approval_reviewer_model(args.approval_reviewer_model, base_url)
+    approval_reviewer_model = resolve_approval_reviewer_model(
+        args.approval_reviewer_model, base_url
+    )
     judge_base_url = _resolve_base_url(args.judge_base_url, args.judge_api)
     judge_api_key = (
         os.environ.get(args.judge_api_key_env, "").strip()
@@ -251,7 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         "skip_judge": bool(args.skip_judge),
         "judge_model": None if args.skip_judge else args.judge_model,
         "judge_api": None if args.skip_judge else args.judge_api,
-        "judge_official_caliber": (not args.skip_judge) and (args.judge_model == _tb_judge.OFFICIAL_JUDGE_MODEL),
+        "judge_official_caliber": (not args.skip_judge)
+        and (args.judge_model == _tb_judge.OFFICIAL_JUDGE_MODEL),
         "comparability": "internal_ab_primary_official_reference_only",
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -289,6 +326,19 @@ def main(argv: list[str] | None = None) -> int:
                 all_workers.append(worker)
         return worker
 
+    def reset_worker() -> None:
+        worker = getattr(worker_local, "client", None)
+        if worker is None:
+            return
+        worker_local.client = None
+        with workers_lock:
+            if worker in all_workers:
+                all_workers.remove(worker)
+        try:
+            worker.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     def run_one(entry: dict[str, Any]) -> dict[str, Any]:
         ckey = _tb_dataset.case_key(entry)
         case_file = cases_dir / f"{ckey}.json"
@@ -309,9 +359,16 @@ def main(argv: list[str] | None = None) -> int:
             archive_dir=archive_dir,
         )
 
+        worker_request_failed = False
         try:
             worker = get_worker()
-            worker_res = worker.request("run_case", payload, timeout_s=args.timeout_s)
+            try:
+                worker_res = worker.request(
+                    "run_case", payload, timeout_s=args.timeout_s
+                )
+            except Exception:
+                worker_request_failed = True
+                raise
             trigger_reply = str(worker_res.get("triggerReply") or "")
             official = _tb_judge.score_case_official(
                 entry,
@@ -321,7 +378,9 @@ def main(argv: list[str] | None = None) -> int:
                 skip_judge=args.skip_judge,
                 judge_model=args.judge_model,
             )
-            diagnostics = _tb_judge.compute_whitebox_diagnostics(entry, worker_res, official)
+            diagnostics = _tb_judge.compute_whitebox_diagnostics(
+                entry, worker_res, official
+            )
             record: dict[str, Any] = {
                 "case_key": ckey,
                 "run_id": run_id,
@@ -339,9 +398,16 @@ def main(argv: list[str] | None = None) -> int:
                 "final_task_graphs": worker_res.get("finalTaskGraphs"),
                 "active_task_snapshot": worker_res.get("activeTaskSnapshot"),
                 "memory": worker_res.get("memory"),
-                **({"archive_dir": worker_res["archiveDir"]} if worker_res.get("archiveDir") else {}),
+                **(
+                    {"archive_dir": worker_res["archiveDir"]}
+                    if worker_res.get("archiveDir")
+                    else {}
+                ),
             }
         except Exception as exc:  # noqa: BLE001
+            if worker_request_failed:
+                # Reset desynchronized or crashed thread-local worker so subsequent cases recover cleanly.
+                reset_worker()
             record = {
                 "case_key": ckey,
                 "run_id": run_id,

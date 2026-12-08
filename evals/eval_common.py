@@ -21,7 +21,9 @@ from typing import Any
 FORBIDDEN_REVIEWER_ALIASES = frozenset({"same", "inherit", "auto", "main", "default"})
 
 
-def parse_model_spec(raw: str, *, default_provider: str = "halo-eval") -> tuple[str, str]:
+def parse_model_spec(
+    raw: str, *, default_provider: str = "halo-eval"
+) -> tuple[str, str]:
     """Strip common provider prefixes and normalize to `(provider, model_id)`.
 
     Args:
@@ -32,7 +34,13 @@ def parse_model_spec(raw: str, *, default_provider: str = "halo-eval") -> tuple[
         Tuple of `(provider, normalized_model_id)`.
     """
     cleaned = raw.strip()
-    for prefix in ("openai-compatible:", "openai:", "anthropic:", "halo-eval:", "pa-eval:"):
+    for prefix in (
+        "openai-compatible:",
+        "openai:",
+        "anthropic:",
+        "halo-eval:",
+        "pa-eval:",
+    ):
         if cleaned.startswith(prefix):
             return default_provider, cleaned[len(prefix) :].strip()
     return default_provider, cleaned
@@ -113,7 +121,9 @@ class NodeWorkerClient:
             if timeout_s is not None:
                 ready, _, _ = select.select([self._proc.stdout], [], [], timeout_s)
                 if not ready:
-                    raise TimeoutError(f"{self._worker_name} timed out waiting for {op}")
+                    raise TimeoutError(
+                        f"{self._worker_name} timed out waiting for {op}"
+                    )
             resp_line = self._proc.stdout.readline()
         if not resp_line:
             raise RuntimeError(f"{self._worker_name} exited unexpectedly")

@@ -200,7 +200,9 @@ def load_entries(
         Ordered list of loaded raw JSONL entry dicts.
     """
     if bin_label not in BIN_FOLDER_MAP:
-        raise ValueError(f"Unknown bin {bin_label!r}; expected one of {', '.join(ALL_BINS)}.")
+        raise ValueError(
+            f"Unknown bin {bin_label!r}; expected one of {', '.join(ALL_BINS)}."
+        )
     if sample_per_cell < 0:
         raise ValueError(f"--sample-per-cell must be >= 0, got {sample_per_cell}")
 
@@ -214,7 +216,9 @@ def load_entries(
     for category in categories:
         if category not in VALID_VARIANTS_BY_CATEGORY:
             raise ValueError(f"Unknown category {category!r}.")
-        valid_for_cat = [v for v in variants if v in VALID_VARIANTS_BY_CATEGORY[category]]
+        valid_for_cat = [
+            v for v in variants if v in VALID_VARIANTS_BY_CATEGORY[category]
+        ]
         if not valid_for_cat:
             continue
 
@@ -225,7 +229,9 @@ def load_entries(
         for variant in valid_for_cat:
             jsonl_path = bin_root / variant / category / f"{category}_{bin_label}.jsonl"
             if not jsonl_path.is_file():
-                raise FileNotFoundError(f"Missing TriggerBench JSONL file: {jsonl_path}")
+                raise FileNotFoundError(
+                    f"Missing TriggerBench JSONL file: {jsonl_path}"
+                )
             rows_map: dict[str, dict[str, Any]] = {}
             for line in jsonl_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -267,7 +273,9 @@ def assert_sanitized_worker_payload(payload: Any, path: str = "$") -> None:
     if isinstance(payload, dict):
         for key, value in payload.items():
             if str(key).lower() in FORBIDDEN_WORKER_KEYS:
-                raise ValueError(f"Truth leakage blocked: forbidden key {key!r} at {path}")
+                raise ValueError(
+                    f"Truth leakage blocked: forbidden key {key!r} at {path}"
+                )
             assert_sanitized_worker_payload(value, f"{path}.{key}")
         return
     if isinstance(payload, str):

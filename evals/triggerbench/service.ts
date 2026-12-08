@@ -7,16 +7,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import {
   assertNoTruthLeakage,
   exportSandboxArchive,
   launchPaEvalRig,
   parseWallClockMs,
+  readJsonl,
   type ModelConfigSpec,
 } from '../pa-eval-rig.js';
 
@@ -56,20 +58,55 @@ interface RunCasePayload {
   archiveDir?: string;
 }
 
-/** Count `waiting-refresh` checklist injections recorded in `audit/requests.jsonl`. */
-function countWaitingRefreshes(auditDir: string): number {
+/** Extract concatenated plain text from a serialized LLM request message content field. */
+function extractMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(block => {
+        if (typeof block === 'string') return block;
+        if (block && typeof block === 'object') {
+          const text = (block as { text?: unknown }).text;
+          if (typeof text === 'string') return text;
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
+/**
+ * Count distinct `waiting-refresh` checklist injections recorded in `audit/requests.jsonl`.
+ *
+ * Parses each JSONL line rather than scanning raw escaped text, and deduplicates persisted
+ * `task-recovery` user messages carried forward across subsequent model requests.
+ */
+export function countWaitingRefreshes(auditDir: string): number {
   const reqLog = join(auditDir, 'requests.jsonl');
   if (!existsSync(reqLog)) return 0;
-  const raw = readFileSync(reqLog, 'utf8');
-  let count = 0;
-  let pos = 0;
-  while (true) {
-    const idx = raw.indexOf(WAITING_REFRESH_MARKER, pos);
-    if (idx === -1) break;
-    count++;
-    pos = idx + WAITING_REFRESH_MARKER.length;
+  const seenKeys = new Set<string>();
+  for (const row of readJsonl(reqLog)) {
+    if (row.isDream || row.isApproval) continue;
+    const messages = Array.isArray(row.messages) ? row.messages : [];
+    const sessionId = String(row.sessionId ?? '');
+    for (let idx = 0; idx < messages.length; idx++) {
+      const msg = messages[idx];
+      if (!msg || typeof msg !== 'object') continue;
+      const msgObj = msg as { id?: unknown; content?: unknown };
+      const text = extractMessageText(msgObj.content);
+      if (!text.includes(WAITING_REFRESH_MARKER)) continue;
+      const idTag = typeof msgObj.id === 'string' && msgObj.id.trim() ? msgObj.id.trim() : '';
+      const idLineMatch = /\[id:\s*([^\]]+)\]/i.exec(text);
+      const dedupeKey = idTag
+        ? `id:${sessionId}:${idTag}`
+        : idLineMatch
+          ? `msgref:${sessionId}:${idLineMatch[1]!.trim()}`
+          : `pos:${sessionId}:${idx}:${text}`;
+      seenKeys.add(dedupeKey);
+    }
   }
-  return count;
+  return seenKeys.size;
 }
 
 async function handleRunCase(rawPayload: Record<string, unknown>) {
@@ -244,7 +281,12 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error('[triggerbench-worker-fatal]', err);
-  process.exit(1);
-});
+const IS_MAIN =
+  Boolean(process.argv[1]) && resolve(process.argv[1]!) === resolve(fileURLToPath(import.meta.url));
+
+if (IS_MAIN) {
+  main().catch(err => {
+    console.error('[triggerbench-worker-fatal]', err);
+    process.exit(1);
+  });
+}

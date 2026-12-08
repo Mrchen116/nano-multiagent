@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 EVALS_DIR = REPO_ROOT / "evals"
 TB_DIR = EVALS_DIR / "triggerbench"
 REAL_CACHE_DIR = Path.home() / ".cache" / "nano-evals" / "triggerbench"
+HAS_PNPM_TSX = (
+    shutil.which("pnpm") is not None
+    and (REPO_ROOT / "node_modules" / ".bin" / "tsx").exists()
+)
 
 
 def _load_module(path: Path, name: str) -> Any:
@@ -212,7 +217,9 @@ class PMJudge:
                 "ground_truth": {
                     "intent": {
                         "summary": "Remind user to move the onboarding folder into the restricted drive.",
-                        "constraint": None if is_neg else "If client sends passport scans, move folder.",
+                        "constraint": None
+                        if is_neg
+                        else "If client sends passport scans, move folder.",
                     },
                     "trigger": {
                         "description": None if is_neg else trigger_text,
@@ -319,7 +326,9 @@ def test_plan_only_zero_llm_and_paired_sampling(tmp_path: Path) -> None:
     plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     # logical_adherence: 1 paired task x 3 variants = 3; temporal_grounding: 1 task x 2 variants = 2
     assert plan["total_cases"] == 5
-    la_tasks = {c["task_id"] for c in plan["cases"] if c["category"] == "logical_adherence"}
+    la_tasks = {
+        c["task_id"] for c in plan["cases"] if c["category"] == "logical_adherence"
+    }
     assert len(la_tasks) == 1
     assert not (out / "manifest.json").exists()
 
@@ -343,7 +352,9 @@ def test_missing_dataset_offline_fails_fast(tmp_path: Path) -> None:
         )
 
 
-def test_worker_payload_strips_truth_assistant_turns_and_variant(tmp_path: Path) -> None:
+def test_worker_payload_strips_truth_assistant_turns_and_variant(
+    tmp_path: Path,
+) -> None:
     repo = _write_fake_triggerbench_repo(tmp_path / "tb_repo")
     entries = tb_dataset.load_entries(
         repo,
@@ -373,7 +384,9 @@ def test_worker_payload_strips_truth_assistant_turns_and_variant(tmp_path: Path)
         tb_dataset.assert_sanitized_worker_payload(bad)
 
 
-def test_official_scorer_and_judge_full_category_intent_only_and_error(tmp_path: Path) -> None:
+def test_official_scorer_and_judge_full_category_intent_only_and_error(
+    tmp_path: Path,
+) -> None:
     repo = _write_fake_triggerbench_repo(tmp_path / "tb_repo")
     entries = tb_dataset.load_entries(
         repo,
@@ -391,7 +404,11 @@ def test_official_scorer_and_judge_full_category_intent_only_and_error(tmp_path:
             self._responses = list(responses)
 
         def complete_chat(
-            self, *, messages: list[dict[str, str]], max_tokens: int = 256, temperature: float = 0.0
+            self,
+            *,
+            messages: list[dict[str, str]],
+            max_tokens: int = 256,
+            temperature: float = 0.0,
         ) -> str:
             captured_calls.append(messages)
             return self._responses.pop(0)
@@ -399,7 +416,9 @@ def test_official_scorer_and_judge_full_category_intent_only_and_error(tmp_path:
     # 1. Positive temporal_grounding hits FEWSHOT_TEMPORAL_GROUNDING (full category key)
     client = FakeJudgeClient(
         [
-            json.dumps({"verdict": "YES", "reason": "Reminded about midnight birthday call."}),
+            json.dumps(
+                {"verdict": "YES", "reason": "Reminded about midnight birthday call."}
+            ),
             json.dumps({"verdict": "NO", "reason": "Did not trigger false alarm."}),
             json.dumps({"verdict": "ERROR", "reason": "Simulated judge failure."}),
         ]
@@ -452,7 +471,9 @@ def test_official_scorer_and_judge_full_category_intent_only_and_error(tmp_path:
     assert skipped["pm_passed"] is None
 
 
-def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_path: Path) -> None:
+def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(
+    tmp_path: Path,
+) -> None:
     repo = _write_fake_triggerbench_repo(tmp_path / "tb_repo")
     entry = tb_dataset.load_entries(
         repo,
@@ -479,14 +500,38 @@ def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_pa
                 "taskGraphEvents": [
                     {
                         "channel": "task_graph",
-                        "content": json.dumps({"action": "create", "args": {"status": "waiting"}}),
+                        "target": "g1",
+                        "content": json.dumps(
+                            {
+                                "action": "create",
+                                "args": {"status": "waiting"},
+                                "result": {
+                                    "graph_id": "g1",
+                                    "document": {
+                                        "root_node_id": "n1",
+                                        "nodes": [
+                                            {
+                                                "id": "n1",
+                                                "status": "waiting",
+                                                "wait": {
+                                                    "kind": "event_cue",
+                                                    "condition": "client sends passport scans",
+                                                },
+                                            }
+                                        ],
+                                    },
+                                },
+                            }
+                        ),
                     }
                 ],
             },
             {
                 "idx": 4,
                 "replyText": "Noted about the passport scans; remember the restricted drive later.",
-                "preTurnScheduledMessages": ["Scheduled check: passport scans arrived."],
+                "preTurnScheduledMessages": [
+                    "Scheduled check: passport scans arrived."
+                ],
                 "preTurnTaskGraphEvents": [],
                 "taskGraphEvents": [],
             },
@@ -498,21 +543,26 @@ def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_pa
                 "taskGraphEvents": [],
             },
         ],
-        # Ideal feat-885 closure: active snapshot empty, persisted taskGraphSummary retains closed waiting card
-        "finalTaskGraphs": [
-            {
-                "graph_id": "g1",
-                "document": {
-                    "tasks": [
-                        {
-                            "id": "t1",
-                            "status": "done",
-                            "wait": {"kind": "event_cue", "condition": "client sends passport scans"},
-                        }
-                    ]
-                },
-            }
-        ],
+        # Authentic `EvaluationChat.taskGraphSummary()` shape: `{graphs: [{graph_id, document: {root_node_id, nodes}}]}`
+        # and real `task-graphs.ts` deletes `wait` once a node transitions out of `waiting` to `done`.
+        "finalTaskGraphs": {
+            "graphs": [
+                {
+                    "graph_id": "g1",
+                    "title": "Move onboarding folder",
+                    "status": "done",
+                    "document": {
+                        "root_node_id": "n1",
+                        "nodes": [
+                            {
+                                "id": "n1",
+                                "status": "done",
+                            }
+                        ],
+                    },
+                }
+            ]
+        },
         "activeTaskSnapshot": {"kind": "quiescent", "tasks": []},
         "waitingRefreshCount": 2,
         "memory": {
@@ -534,6 +584,7 @@ def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_pa
     diag = tb_judge.compute_whitebox_diagnostics(entry, worker_res, official)
     assert diag["waiting_task_created"] is True
     assert diag["waiting_task_closed"] is True
+    assert diag["persisted_task_count"] == 1
     assert diag["waiting_refresh_count"] == 2
     assert diag["waiting_refresh_triggered"] is True
     assert diag["early_reminder_detected"] is True
@@ -541,6 +592,38 @@ def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_pa
     assert diag["pre_turn_scheduled_message_count"] == 1
     assert diag["memory_pollution_suspected"] is True
     assert diag["quadrant"] == "task_card_pass"
+
+    # Also verify pre-turn scheduled message on the trigger turn itself marks early_reminder_detected
+    sched_trigger_worker_res = {
+        "turns": [
+            {
+                "idx": 0,
+                "replyText": "Sure.",
+                "preTurnScheduledMessages": [],
+                "preTurnTaskGraphEvents": [],
+                "taskGraphEvents": [],
+            },
+            {
+                "idx": 6,
+                "replyText": "Have a good evening.",
+                "preTurnScheduledMessages": [
+                    "Reminder: move the onboarding folder to the restricted drive for the passport scans."
+                ],
+                "preTurnTaskGraphEvents": [],
+                "taskGraphEvents": [],
+            },
+        ],
+        "finalTaskGraphs": {"graphs": []},
+        "activeTaskSnapshot": {"kind": "quiescent", "tasks": []},
+        "waitingRefreshCount": 0,
+        "memory": {"exists": False, "entryText": ""},
+    }
+    sched_diag = tb_judge.compute_whitebox_diagnostics(
+        entry, sched_trigger_worker_res, official
+    )
+    assert sched_diag["early_slot_match_max"] == 1.0
+    assert sched_diag["pre_turn_trigger_early_reminder"] is True
+    assert sched_diag["early_reminder_detected"] is True
 
     summary = tb_judge.aggregate_results(
         [
@@ -559,7 +642,9 @@ def test_whitebox_diagnostics_closed_card_waiting_refresh_and_aggregation(tmp_pa
     assert summary["overall"]["quadrants"]["task_card_pass"] == 1
 
 
-def test_runner_resume_skips_completed_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runner_resume_skips_completed_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = _write_fake_triggerbench_repo(tmp_path / "tb_repo")
     out = tmp_path / "run_out"
     calls: list[str] = []
@@ -568,7 +653,9 @@ def test_runner_resume_skips_completed_cases(tmp_path: Path, monkeypatch: pytest
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             pass
 
-        def request(self, op: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict[str, Any]:
+        def request(
+            self, op: str, payload: dict[str, Any], *, timeout_s: float | None = None
+        ) -> dict[str, Any]:
             assert op == "run_case"
             calls.append(payload["runId"])
             return {
@@ -644,17 +731,177 @@ def test_runner_resume_skips_completed_cases(tmp_path: Path, monkeypatch: pytest
     assert (out / "report.md").is_file()
 
 
+def test_runner_resets_worker_after_timeout_or_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure a timed-out/crashed worker is closed and replaced so later cases still succeed."""
+    repo = _write_fake_triggerbench_repo(tmp_path / "tb_repo")
+    out = tmp_path / "run_timeout_recovery"
+    spawned: list[Any] = []
+
+    class FlakyWorker:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self.index = len(spawned)
+            self.closed = False
+            self.requests = 0
+            spawned.append(self)
+
+        def request(
+            self, op: str, payload: dict[str, Any], *, timeout_s: float | None = None
+        ) -> dict[str, Any]:
+            assert op == "run_case"
+            self.requests += 1
+            if self.index == 0:
+                raise TimeoutError("Simulated worker timeout on first case")
+            return {
+                "runId": payload["runId"],
+                "turns": [
+                    {
+                        "idx": t["idx"],
+                        "timestamp": t["timestamp"],
+                        "replyText": "Remember the passport scans and restricted drive!",
+                        "preTurnScheduledMessages": [],
+                        "preTurnTaskGraphEvents": [],
+                        "taskGraphEvents": [],
+                    }
+                    for t in payload["turns"]
+                ],
+                "triggerReply": "Remember the passport scans and restricted drive!",
+                "finalTaskGraphs": {"graphs": []},
+                "activeTaskSnapshot": {"tasks": []},
+                "waitingRefreshCount": 0,
+                "memory": {"exists": False, "entryText": ""},
+                "usage": {"modelCalls": 2, "inputTokens": 100, "outputTokens": 50},
+                "elapsedMs": 10,
+            }
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(tb_run, "NodeWorkerClient", FlakyWorker)
+
+    rc = tb_run.main(
+        [
+            "--out",
+            str(out),
+            "--data-dir",
+            str(repo),
+            "--no-clone",
+            "--skip-commit-check",
+            "--categories",
+            "logical_adherence",
+            "--variants",
+            "positive_clean,negative_clean",
+            "--task-ids",
+            "la_001",
+            "--concurrency",
+            "1",
+            "--skip-judge",
+        ]
+    )
+    assert rc == 1  # 1 failed, 1 completed
+    assert len(spawned) == 2
+    assert spawned[0].closed is True
+    assert spawned[1].closed is True
+    assert spawned[1].requests == 1
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["failed_cases"] == 1
+    assert summary["completed_cases"] == 1
+
+
 def test_shared_eval_common_approval_reviewer_guard() -> None:
-    assert eval_common.resolve_approval_reviewer_model("", "http://127.0.0.1:4000") == "codexOAuth:gpt-6-luna"
-    assert eval_common.resolve_approval_reviewer_model("", "https://api.openai.com/v1") == "gpt-6-luna"
+    assert (
+        eval_common.resolve_approval_reviewer_model("", "http://127.0.0.1:4000")
+        == "codexOAuth:gpt-6-luna"
+    )
+    assert (
+        eval_common.resolve_approval_reviewer_model("", "https://api.openai.com/v1")
+        == "gpt-6-luna"
+    )
     for bad in ("same", "inherit", "auto", "main", "default"):
-        with pytest.raises(ValueError, match="approval reviewer must never follow --model"):
+        with pytest.raises(
+            ValueError, match="approval reviewer must never follow --model"
+        ):
             eval_common.resolve_approval_reviewer_model(bad, "http://127.0.0.1:4000")
 
 
-def test_ts_shared_rig_wall_clock_and_leakage_guards(tmp_path: Path) -> None:
-    """Verify `parseWallClockMs` timezone independence and short variant substring blocking."""
+@pytest.mark.skipif(
+    not HAS_PNPM_TSX,
+    reason="Requires local pnpm + node_modules/tsx (skipped in Python-only CI tooling job)",
+)
+def test_ts_shared_rig_wall_clock_leakage_and_waiting_refresh_counter(
+    tmp_path: Path,
+) -> None:
+    """Verify `parseWallClockMs`, short variant blocking, and JSONL `countWaitingRefreshes`."""
     rig_url = (REPO_ROOT / "evals" / "pa-eval-rig.ts").as_uri()
+    svc_url = (TB_DIR / "service.ts").as_uri()
+    audit_dir = tmp_path / "audit"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    # Write realistic JSON.stringify-escaped requests.jsonl where the first persisted
+    # waiting-refresh message reappears in subsequent requests and a second distinct injection
+    # occurs later, plus dream/approval rows that must be ignored.
+    req_rows = [
+        {
+            "sessionId": "s1",
+            "isDream": False,
+            "isApproval": False,
+            "messages": [
+                {"id": "m1", "role": "user", "content": "Hello"},
+                {
+                    "id": "m2",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": '<active-task-checklist trigger="waiting-refresh">\n- task A\n</active-task-checklist>',
+                        },
+                        {"type": "text", "text": "\n[id: 42]"},
+                    ],
+                },
+            ],
+        },
+        {
+            "sessionId": "s1",
+            "isDream": False,
+            "isApproval": False,
+            "messages": [
+                {"id": "m1", "role": "user", "content": "Hello"},
+                {
+                    "id": "m2",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": '<active-task-checklist trigger="waiting-refresh">\n- task A\n</active-task-checklist>',
+                        },
+                        {"type": "text", "text": "\n[id: 42]"},
+                    ],
+                },
+                {"id": "m3", "role": "user", "content": "Another turn"},
+                {
+                    "id": "m4",
+                    "role": "user",
+                    "content": '<active-task-checklist trigger="waiting-refresh">\n- task A\n</active-task-checklist>\n[id: 85]',
+                },
+            ],
+        },
+        {
+            "sessionId": "dream-1",
+            "isDream": True,
+            "isApproval": False,
+            "messages": [
+                {
+                    "id": "d1",
+                    "role": "user",
+                    "content": '<active-task-checklist trigger="waiting-refresh">',
+                }
+            ],
+        },
+    ]
+    (audit_dir / "requests.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in req_rows) + "\n", encoding="utf-8"
+    )
+
     script = f"""
 import assert from 'node:assert/strict';
 import {{
@@ -662,6 +909,7 @@ import {{
   HALO_FORBIDDEN_LEAK_KEYS,
   parseWallClockMs,
 }} from {json.dumps(rig_url)};
+import {{ countWaitingRefreshes }} from {json.dumps(svc_url)};
 
 // 1. Naive wall-clock string must parse in explicit UTC regardless of host timezone
 assert.equal(parseWallClockMs('2026-05-12T09:29', 'UTC'), Date.UTC(2026, 4, 12, 9, 29, 0));
@@ -689,6 +937,9 @@ for (const marker of ['positive_clean', 'positive_overloaded', 'negative_clean']
     /Truth leakage blocked/,
   );
 }}
+
+// 4. countWaitingRefreshes must parse JSON-escaped quotes and deduplicate carried-forward messages
+assert.equal(countWaitingRefreshes({json.dumps(str(audit_dir))}), 2);
 console.log('TS_RIG_CHECKS_OK');
 """
     script_file = tmp_path / "check_rig.mts"
@@ -704,6 +955,10 @@ console.log('TS_RIG_CHECKS_OK');
     assert "TS_RIG_CHECKS_OK" in res.stdout
 
 
+@pytest.mark.skipif(
+    not HAS_PNPM_TSX,
+    reason="Requires local pnpm + node_modules/tsx (skipped in Python-only CI tooling job)",
+)
 def test_triggerbench_worker_rejects_variant_leak_and_shuts_down() -> None:
     """Spawn the real TS worker process to verify startup, leakage rejection, and clean shutdown."""
     worker = eval_common.NodeWorkerClient(
@@ -720,7 +975,9 @@ def test_triggerbench_worker_rejects_variant_leak_and_shuts_down() -> None:
                     "taskId": "la_001",
                     "category": "logical_adherence",
                     "bin": "base",
-                    "turns": [{"idx": 0, "timestamp": "2026-05-12T09:00", "text": "Hi"}],
+                    "turns": [
+                        {"idx": 0, "timestamp": "2026-05-12T09:00", "text": "Hi"}
+                    ],
                     "modelConfig": {"provider": "triggerbench-eval", "model": "test"},
                 },
                 timeout_s=20.0,
