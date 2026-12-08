@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { NanoBrand } from '../../app/shell/nano-brand';
 import { useTranslation } from '../../i18n';
@@ -8,27 +8,58 @@ import { isDesktopClient } from '../../desktop/desktop-context';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
 import './product-entry.css';
 
-/** Separate product exploration from the focused account and setup journeys. */
+type SiteNavItem = {
+  key: 'product' | 'download' | 'blog';
+  to: string;
+  hashId?: string;
+  active?: boolean;
+};
+
+/** Separate site-level product navigation from focused account and setup journeys. */
 export function ProductHeader({ page = 'home', accountName }: {
-  page?: 'home' | 'login' | 'register' | 'setup' | 'membership';
+  page?: 'home' | 'blog' | 'login' | 'register' | 'setup' | 'membership';
   accountName?: string;
 }) {
   const { t } = useTranslation();
+  const location = useLocation();
   const user = useAuthStore(s => s.user);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
-  const sections = [
-    ['walkthrough', 'walkthrough'],
-    ['capabilities', 'capabilities'],
-    ['download', 'download'],
-    ['questions', 'faq'],
-  ] as const;
+  const isSitePage = page === 'home' || page === 'blog';
+  const navItems: SiteNavItem[] = [
+    { key: 'product', to: '/about', active: page === 'home' },
+    { key: 'download', to: '/about#download', hashId: 'download' },
+    { key: 'blog', to: '/blog', active: page === 'blog' },
+  ];
   const workspacePath = user && accountEnabled(user) ? '/chat' : '/membership';
   const brandPath = isDesktopClient() ? (user ? workspacePath : '/login') : '/about';
 
+  function handleNavClick(item: SiteNavItem) {
+    setMenuOpen(false);
+    const onHomeRoute = location.pathname === '/' || location.pathname === '/about';
+    if (!onHomeRoute) return;
+    if (item.hashId) {
+      const target = document.getElementById(item.hashId);
+      if (target && typeof target.scrollIntoView === 'function') {
+        const reduced = typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
+      }
+      return;
+    }
+    if (item.key === 'product') {
+      const scroller = document.querySelector('.public-home');
+      const reduced = typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (scroller && typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: 0, behavior: reduced ? 'instant' : 'smooth' });
+      }
+    }
+  }
+
   return (
     <header
-      className={`product-header product-header--${page}`}
+      className={`product-header product-header--${isSitePage ? 'home' : page}${page === 'blog' ? ' product-header--blog' : ''}`}
       onKeyDown={event => {
         if (event.key === 'Escape' && menuOpen) {
           setMenuOpen(false);
@@ -40,10 +71,17 @@ export function ProductHeader({ page = 'home', accountName }: {
         <Link to={brandPath} className="product-brand" aria-label={t('publicHome.home')}>
           <NanoBrand />
         </Link>
-        {page === 'home' && (
+        {isSitePage && (
           <nav className="product-nav" aria-label={t('publicHome.navigation')}>
-            {sections.map(([id, key]) => (
-              <a key={id} href={`#${id}`}>{t(`crewdenStory.nav.${key}`)}</a>
+            {navItems.map(item => (
+              <Link
+                key={item.key}
+                to={item.to}
+                aria-current={item.active ? 'page' : undefined}
+                onClick={() => handleNavClick(item)}
+              >
+                {t(`crewdenStory.nav.${item.key}`)}
+              </Link>
             ))}
           </nav>
         )}
@@ -51,7 +89,7 @@ export function ProductHeader({ page = 'home', accountName }: {
           <LanguageSelect />
           {page === 'setup' ? (
             <Link className="product-account" to="/settings/account">{accountName}</Link>
-          ) : page === 'home' ? (
+          ) : isSitePage ? (
             <>
               {user ? (
                 <Link className="product-header-button" to={workspacePath}>
@@ -79,24 +117,32 @@ export function ProductHeader({ page = 'home', accountName }: {
         </div>
       </div>
 
-      {page === 'home' && menuOpen && (
+      {isSitePage && menuOpen && (
         <nav
           id="product-mobile-nav"
           className="product-mobile-nav"
           aria-label={t('publicHome.navigation')}
-          onClick={() => setMenuOpen(false)}
         >
-          {sections.map(([id, key]) => (
-            <a key={id} href={`#${id}`}>{t(`crewdenStory.nav.${key}`)}</a>
+          {navItems.map(item => (
+            <Link
+              key={item.key}
+              to={item.to}
+              aria-current={item.active ? 'page' : undefined}
+              onClick={() => handleNavClick(item)}
+            >
+              {t(`crewdenStory.nav.${item.key}`)}
+            </Link>
           ))}
           {user ? (
-            <Link className="product-mobile-register" to={workspacePath}>
+            <Link className="product-mobile-register" to={workspacePath} onClick={() => setMenuOpen(false)}>
               {t('crewdenDownload.openWorkspace')}
             </Link>
           ) : (
             <>
-              <Link to="/login">{t('auth.login.submit')}</Link>
-              <Link className="product-mobile-register" to="/register">{t('auth.register.submit')}</Link>
+              <Link to="/login" onClick={() => setMenuOpen(false)}>{t('auth.login.submit')}</Link>
+              <Link className="product-mobile-register" to="/register" onClick={() => setMenuOpen(false)}>
+                {t('auth.register.submit')}
+              </Link>
             </>
           )}
         </nav>

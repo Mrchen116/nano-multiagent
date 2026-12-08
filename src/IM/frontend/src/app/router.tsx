@@ -23,6 +23,7 @@ import { NodesPage } from "../features/settings/nodes/nodes-page";
 import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
+import { PublicBlogPage } from '../features/home/public-blog-page';
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
@@ -60,6 +61,7 @@ export const appRoutes: RouteObject[] = [
     children: [
   { path: "/", element: <PublicHomePage restoreSession /> },
   { path: "/about", element: <PublicHomePage /> },
+  { path: "/blog", element: <PublicBlogPage /> },
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
   { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
   { path: "/membership", element: <MembershipPage /> },

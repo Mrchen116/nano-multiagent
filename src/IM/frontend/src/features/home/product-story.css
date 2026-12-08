@@ -19,12 +19,12 @@
   justify-content: center;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--crew-butter);
-  border: 1px solid var(--crew-butter-border);
+  background: var(--crew-lilac-pill);
+  border: 1px solid var(--crew-lilac-border);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   font-weight: 700;
-  color: var(--crew-butter-ink);
+  color: var(--crew-lilac-ink);
   margin-bottom: 12px;
 }
 

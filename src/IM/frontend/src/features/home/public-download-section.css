@@ -1,4 +1,4 @@
-/* Hero CTA & Unified Download Hub (v4: Warm Carbon primary + Warm Butter secondary + Zero Deep-Purple) */
+/* Hero CTA & Unified Download Hub (v5: Obsidian Primary + Crisp White Hairline Secondary + Balanced Lilac/Butter Accents) */
 .crew-hero-cta-group {
   margin-top: 24px;
 }
@@ -25,7 +25,7 @@
   font-size: 14px;
   font-weight: 560;
   white-space: nowrap;
-  box-shadow: 0 10px 24px -14px rgba(24, 23, 21, 0.42);
+  box-shadow: 0 10px 24px -14px rgba(24, 23, 28, 0.42);
   transition: background 140ms ease;
 }
 
@@ -46,18 +46,20 @@
   height: 44px;
   padding: 0 22px;
   border-radius: 999px;
-  border: 1px solid var(--crew-butter-border);
-  background: var(--crew-butter);
-  color: var(--crew-butter-ink);
+  border: 1px solid var(--crew-line-strong);
+  background: #ffffff;
+  color: var(--crew-ink);
   font-size: 14px;
-  font-weight: 580;
+  font-weight: 560;
   white-space: nowrap;
-  transition: background 140ms ease, border-color 140ms ease;
+  box-shadow: 0 2px 8px -4px rgba(24, 23, 28, 0.08);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .crew-secondary-cta:hover {
-  background: var(--crew-butter-hover);
-  border-color: #e2c972;
+  background: var(--crew-lilac-soft);
+  border-color: var(--crew-lilac-border);
+  color: var(--crew-ink);
 }
 
 .crew-hero-platforms {

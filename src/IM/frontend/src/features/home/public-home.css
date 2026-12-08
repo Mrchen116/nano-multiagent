@@ -1,34 +1,37 @@
-/* Crewden Public Homepage v4: Pure Gallery White × Warm Daylight Alabaster × Warm Butter + Feather Lilac (Zero Deep-Purple Fatigue) */
+/* Crewden Public Homepage v5: Crisp Gallery White × Airy Porcelain × Balanced 50/50 Airy Lilac & Warm Butter (Zero Deep-Purple Fatigue) */
 .public-home {
   --crew-bg: #ffffff;
-  --crew-bg-warm: #faf8f3;
-  --crew-bg-track: #f3f0e8;
-  --crew-ink: #181715;
-  --crew-ink-hover: #302e2a;
-  --crew-ink-2: #3c3935;
-  --crew-muted: #6e6a63;
-  --crew-line: #eae6de;
-  --crew-line-strong: #d8d3c8;
+  --crew-bg-warm: #f8f8fc;
+  --crew-bg-track: #f1f0f6;
+  --crew-ink: #18171c;
+  --crew-ink-hover: #2f2d38;
+  --crew-ink-2: #3b3946;
+  --crew-muted: #646273;
+  --crew-line: #e8e7ef;
+  --crew-line-strong: #d6d4e2;
 
-  --crew-butter: #fff0b5;
-  --crew-butter-hover: #fce48e;
-  --crew-butter-soft: #fff9e3;
+  --crew-butter: #fff1b8;
+  --crew-butter-hover: #fce590;
+  --crew-butter-soft: #fffbeb;
   --crew-butter-border: #ead78e;
-  --crew-butter-ink: #3f300b;
+  --crew-butter-ink: #46360a;
 
-  --crew-lilac-soft: #f5f2fc;
-  --crew-lilac-pill: #ede7fa;
-  --crew-lilac-border: #dcd2f4;
+  --crew-lilac-soft: #f5f2fd;
+  --crew-lilac-pill: #ede7fb;
+  --crew-lilac-border: #dcd2f6;
   --crew-lilac-ink: #5d4a96;
 
-  --crew-role-human-bg: #f5f3ee;
-  --crew-role-human-ink: #47433c;
+  --crew-role-human-bg: #f3f3f7;
+  --crew-role-human-ink: #444252;
   --crew-pa-bubble: #fffcf0;
-  --crew-role-spec-bg: #e9f5ee;
-  --crew-spec-bubble: #f4fbf7;
-  --crew-role-spec-border: #c5e5d2;
-  --crew-role-spec-ink: #246141;
-  --crew-cinema-bg: #151412;
+  --crew-role-spec-bg: #f3effd;
+  --crew-spec-bubble: #f8f6fe;
+  --crew-role-spec-border: #dcd2f6;
+  --crew-role-spec-ink: #5d4a96;
+  --crew-status-ok-bg: #eaf6ef;
+  --crew-status-ok-border: #c5e5d2;
+  --crew-status-ok-ink: #246141;
+  --crew-cinema-bg: #151418;
 
   /* Override inherited product-entry tokens only inside .public-home */
   --home-ink: var(--crew-ink);
@@ -80,17 +83,17 @@
 
 .crew-skip:focus { top: 12px; }
 
-/* Act 1 · Centered Editorial Pure-White Hero with Sunlit Butter Halo */
+/* Act 1 · Centered Editorial Pure-White Hero with Balanced Airy Lilac × Warm Butter Halo */
 .crew-hero {
   padding: 28px 32px 64px;
   background:
-    radial-gradient(ellipse 52% 34% at 62% -4%, rgba(255, 240, 181, 0.48), transparent 72%),
-    radial-gradient(ellipse 40% 26% at 32% -6%, rgba(169, 148, 226, 0.09), transparent 70%),
+    radial-gradient(ellipse 46% 32% at 28% -4%, rgba(154, 132, 236, 0.13), transparent 72%),
+    radial-gradient(ellipse 48% 34% at 72% -2%, rgba(255, 231, 153, 0.24), transparent 72%),
     var(--crew-bg);
 }
 
 .crew-hero-copy {
-  max-width: 760px;
+  max-width: 880px;
   margin: 0 auto;
   text-align: center;
 }
@@ -207,6 +210,11 @@
 .crew-footer .im-nano-brand svg {
   width: 24px;
   height: 24px;
+  padding: 3px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #fff3c2 0%, #f4edff 100%);
+  color: var(--crew-lilac-ink);
+  border: 1px solid rgba(124, 92, 231, 0.14);
 }
 
 /* Preserved shared dialog styles used by src/IM/frontend/src/desktop/mac-install-guide.tsx (R1-R1) */

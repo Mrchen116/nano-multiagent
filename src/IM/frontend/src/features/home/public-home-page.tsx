@@ -113,6 +113,7 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
         <div className="crew-footer-inner">
           <Link to="/about" aria-label={t('publicHome.home')}><NanoBrand /></Link>
           <span>{text('footer')}</span>
+          <Link to="/blog">{t('crewdenStory.nav.blog')}</Link>
           <a href="#download">{t('crewdenStory.nav.download')}</a>
           <a href="#questions">{t('crewdenStory.nav.faq')}</a>
           <Link to="/login">{t('publicHome.signIn')}</Link>

@@ -2743,9 +2743,9 @@
     }
   },
   "crewdenHome": {
-    "titleFirst": "Your team.",
-    "titleSecond": "With AI colleagues.",
-    "intro": "Your personal assistant looks after work and life. Specialist AI colleagues bring their craft. Together in one chat space, they follow through and bring the results back.",
+    "titleFirst": "Beyond chat.",
+    "titleSecond": "Work with AI over time.",
+    "intro": "No more starting from zero when a tab closes. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room.",
     "watch": "See it in action",
     "scenario": "A new release date. One team moving together.",
     "navigation": "Collaboration demo stages",
@@ -2889,161 +2889,120 @@
       }
     },
     "capabilities": {
-      "title": "More than a demo — explore the core mechanics.",
-      "subtitle": "Step through real Crewden chat and workflow patterns to see shared-room teamwork, cross-chat memory, and local execution boundaries.",
-      "tabsAria": "Core capability tabs",
-      "tabs": {
-        "collab": "Shared-room teamwork",
-        "memory": "Personal assistant vs. Specialists",
-        "node": "Local execution & boundaries"
-      },
-      "stageTitle": "Crewden Interactive Preview",
-      "stageHint": "Click actions or switch threads to explore",
-      "localDisclosure": "Local preview · Sends nothing to any server",
-      "footTagline": "Different chats, the same AI partner who remembers the context.",
-      "footNote": "Illustrative local preview · Live execution depends on your connected computer being online and your permissions",
-      "collab": {
-        "human": {
-          "initial": "L",
-          "name": "Lin Lan",
-          "role": "Product Lead",
-          "text": "The customer wants to see the mobile demo tomorrow. Let’s align the export schedule and regression checklist to match."
-        },
-        "pa": {
-          "initial": "M",
-          "name": "Xiaoman",
-          "role": "Your personal assistant",
-          "text": "Updated the customer note in your preferred summary-first format and placed the draft in your private DM for review."
-        },
-        "spec": {
-          "initial": "H",
-          "name": "Xiaoheng",
-          "role": "Specialist QA",
-          "text": "Re-ran export and permission regression (18/18 green). Ready to lock tomorrow’s demo build whenever you and Lin sign off."
-        },
-        "cardTitle": "Tomorrow’s demo checklist",
+      "title": "Built for ongoing work, not one-off prompts.",
+      "subtitle": "Shared rooms, clear role boundaries, persistent memory, and real local execution—everything AI needs to work like a real teammate.",
+      "localDisclosure": "Interactive local previews · Sends nothing to any server",
+      "room": {
+        "eyebrow": "01 · Shared rooms",
+        "title": "One message. People and AI moving in parallel.",
+        "body": "Stop copying context between isolated chat tabs. Teammates, your personal assistant, and specialist AI colleagues see the same room, take ownership in parallel, and bring results back for your sign-off.",
+        "takeaway": "Key decisions and external messages always stay with you",
+        "windowTitle": "# product-eng",
+        "windowMeta": "2 teammates · 3 AI online",
         "statusPending": "Awaiting your sign-off",
         "statusApproved": "Confirmed by you",
-        "items": {
-          "draft": {
-            "title": "Customer note draft",
-            "desc": "Delivered to your private DM only — never auto-sent",
-            "state": "Ready"
+        "humanInitial": "L",
+        "humanName": "Lin Lan",
+        "humanRole": "Product",
+        "humanMessage": "Customer wants large-table export on Friday—let’s switch to async background export with progress updates.",
+        "lanes": {
+          "pa": {
+            "initial": "M",
+            "name": "Xiaoman",
+            "tag": "Personal assistant",
+            "action": "Recalled last month’s queue rule and left a summary-first customer draft in your private DM"
+          },
+          "dev": {
+            "initial": "A",
+            "name": "Azhou",
+            "tag": "Specialist Dev",
+            "action": "Paired with local Claude Code on an isolated branch for streaming export (+420 / -68)"
           },
           "qa": {
-            "title": "Export & permission checks",
-            "desc": "Verified green by Xiaoheng on staging",
-            "state": "18/18 passed"
-          },
-          "approval": {
-            "title": "Final release sign-off",
-            "descPending": "Key decisions and external messages always stay with you",
-            "descDone": "Xiaoman and Xiaoheng received your sign-off and locked the checklist",
-            "statePending": "Waiting",
-            "stateDone": "Locked"
+            "initial": "H",
+            "name": "Xiaoheng",
+            "tag": "Specialist QA",
+            "action": "Ran 18 weak-network regression checks (18/18 green) and caught a retry bug before merge"
           }
         },
-        "approveAction": "Approve & lock checklist",
-        "resetAction": "Reset preview"
+        "decisionPending": "Merge async export branch & send customer update",
+        "decisionDone": "Plan locked—Xiaoman and Xiaoheng received your sign-off",
+        "approveAction": "Approve plan",
+        "approvedState": "Approved",
+        "resetAction": "Reset"
       },
-      "memory": {
-        "roleAria": "Choose an AI role",
-        "chatAria": "Choose a sample chat",
-        "roles": {
-          "pa": {
-            "button": "Personal assistant · Xiaoman",
-            "label": "Your personal assistant · Across work & life",
-            "parallel": {
-              "p1": "Tracking: Customer draft",
-              "p2": "Tracking: Weekend checklist",
-              "p3": "Tracking: Trade-off brief"
-            },
-            "chats": {
-              "release": {
-                "title": "# New Release",
-                "preview": "Launch moved Wed → Fri",
-                "recallLabel": "Remembers your preference: ",
-                "recallBody": "“Lead customer notes with the conclusion, then list key dates.”",
-                "trigger": "Lin posts in the channel: release moved from Wednesday to Friday, customer notes need an update.",
-                "result": "Xiaoman revises the customer note to the Friday schedule using your summary-first structure.",
-                "destination": "Destination: Sent only to your private DM with Xiaoman — never auto-sent or exposed to team channels."
-              },
-              "weekend": {
-                "title": "Weekend Meetup",
-                "preview": "Moved to Saturday morning",
-                "recallLabel": "Remembers your habit: ",
-                "recallBody": "“When plans shift, refresh my departure checklist automatically.”",
-                "trigger": "Chen messages the group: meet Saturday at 9:30 AM at Riverside Gate instead.",
-                "result": "Xiaoman updates your departure time, transit route, and packing list cleanly apart from work threads.",
-                "destination": "Destination: Saved in your private DM checklist — zero personal details ever cross into work rooms."
-              },
-              "proposal": {
-                "title": "Architecture Review",
-                "preview": "Teammate shared Option B",
-                "recallLabel": "Remembers your rule: ",
-                "recallBody": "“Summarize migration cost and rollback risk before I pick a design.”",
-                "trigger": "Engineering shares Option B benchmarks and asks for a call before end of day.",
-                "result": "Xiaoman distills prior constraints and today’s numbers into a one-page table highlighting two decisions for you.",
-                "destination": "Destination: Delivered to your private DM first so you decide what gets shared back to the room."
-              }
-            }
+      "pa": {
+        "eyebrow": "02 · Your personal assistant",
+        "title": "Remembers you across chats. Keeps private life private.",
+        "body": "One continuous assistant follows your preferences across work channels and personal plans—while keeping drafts and private notes strictly inside your DM.",
+        "switchAria": "Switch personal assistant context",
+        "contexts": {
+          "work": {
+            "tab": "# New Release",
+            "event": "Launch moved from Wednesday to Friday; customer notes and client schedule need to align.",
+            "memoryLabel": "Remembers your preference",
+            "memoryBody": "“Lead customer notes with the conclusion, then list key dates.”",
+            "vault": "Delivered only to your private DM with Xiaoman · Never auto-sent"
           },
-          "spec": {
-            "button": "Specialist QA · Xiaoheng",
-            "label": "Specialist QA colleague · Ongoing quality ownership",
-            "parallel": {
-              "p1": "Tracking: Export suite 18/18",
-              "p2": "Tracking: Weak-network retry",
-              "p3": "Tracking: Overnight canary"
-            },
-            "chats": {
-              "export": {
-                "title": "# Async Export",
-                "preview": "PR #418 ready for QA",
-                "recallLabel": "Quality baseline memory: ",
-                "recallBody": "“Large exports must pass 3G disconnect & idempotent retry checks.”",
-                "trigger": "Backend tags @Xiaoheng: async export queue is on staging, ready for regression.",
-                "result": "Xiaoheng verifies the core path, catches a duplicate-enqueue bug on weak networks, and posts a minimal repro.",
-                "destination": "Destination: Posted back to # Async Export so engineering can fix it immediately."
-              },
-              "client": {
-                "title": "# Client Release",
-                "preview": "Window shifted to Friday",
-                "recallLabel": "Release gate memory: ",
-                "recallBody": "“Every release needs desktop installer checks and a permission spot-check.”",
-                "trigger": "Product shares the updated release calendar and Xiaoheng reorders the QA queue automatically.",
-                "result": "Xiaoheng regroups test runs for Friday and flags one rollout allowlist change that needs human sign-off.",
-                "destination": "Destination: Synced to # Client Release awaiting the release owner’s approval."
-              },
-              "canary": {
-                "title": "# Overnight Canary",
-                "preview": "Daily 09:00 digest",
-                "recallLabel": "Ongoing responsibility: ",
-                "recallBody": "“Report overnight error rate and slow-query shifts every morning at 9 AM.”",
-                "trigger": "Runs on schedule with no manual prompt and pulls overnight telemetry.",
-                "result": "Xiaoheng posts the morning canary digest: 99.98% export success rate and zero blocking alerts.",
-                "destination": "Destination: Delivered to the project room each morning; escalates immediately on anomalies."
-              }
-            }
+          "life": {
+            "tab": "Weekend Meetup",
+            "event": "Friends moved Saturday’s meetup to 9:30 AM at Riverside Gate.",
+            "memoryLabel": "Remembers your habit",
+            "memoryBody": "“When plans shift, refresh my departure checklist automatically.”",
+            "vault": "Saved only in your personal checklist · Invisible to team rooms"
+          }
+        }
+      },
+      "specialist": {
+        "eyebrow": "03 · Specialists & proactive work",
+        "title": "No prompt needed. Work keeps moving while you’re away.",
+        "body": "Specialist AI colleagues hold ongoing roles, remember project constraints across days, and wake up on real changes so results are ready when you return.",
+        "roster": {
+          "dev": "Azhou · Specialist Dev",
+          "qa": "Xiaoheng · Specialist QA"
+        },
+        "timeline": {
+          "memory": {
+            "time": "Last Tue",
+            "label": "Long-term memory captured",
+            "detail": "Saved the room’s architectural rule: “Large exports must reuse the existing async queue.”"
+          },
+          "overnight": {
+            "time": "23:40 last night",
+            "label": "Proactive check, zero prompt",
+            "detail": "Xiaoheng ran overnight canary stress tests and caught a duplicate-enqueue retry bug."
+          },
+          "morning": {
+            "time": "09:00 today",
+            "label": "Ready before standup",
+            "detail": "Canary digest posted in #product-eng; customer follow-up draft waiting in your DM."
           }
         }
       },
       "node": {
-        "localTitle": "Real execution on your own computer",
-        "localBody": "Desktop includes a resident local node so AI colleagues can edit files, run scripts, or delegate to local Claude Code / Codex inside folders you authorize.",
-        "toggleAria": "Toggle computer online state",
-        "onlineButton": "Computer online",
-        "offlineButton": "Computer off / offline",
-        "onlineLabel": "While online: ",
-        "onlineDesc": "Even when you step away, scheduled work keeps running on your connected computer and streams updates to mobile and web.",
-        "offlineLabel": "Offline boundary: ",
-        "offlineDesc": "When that computer sleeps or loses power, tasks relying on it pause until it reconnects. You can still read history and chat from mobile or browser.",
-        "boundaryTitle": "Clear permissions & privacy boundaries",
-        "boundaryBody": "Joining a team never exposes your personal assistant history to teammates; sensitive local commands and external sends always require your approval.",
-        "listHeading": "Three honest boundaries:",
-        "b1": "Private context and team channels stay strictly separated",
-        "b2": "Bring your own model API or supported subscription",
-        "b3": "Approve critical actions from mobile or desktop — never sent behind your back"
+        "eyebrow": "04 · Local execution & boundaries",
+        "title": "Real work on your computer, with clear boundaries.",
+        "body": "Crewden Desktop ships with an always-on local node so AI colleagues can edit files, run tests, or pair with local Claude Code & Codex inside folders you authorize.",
+        "boundaries": {
+          "byok": "Bring your own model API or supported subscription",
+          "confirm": "Sensitive commands & external sends require your approval",
+          "privacy": "Personal context stays isolated from team channels"
+        },
+        "consoleName": "MacBook Pro · Local Node",
+        "toggleAria": "Toggle local computer online state",
+        "onlineButton": "Online",
+        "offlineButton": "Offline / asleep",
+        "workspaceLabel": "Authorized folder",
+        "workspacePath": "~/Repos/your-project",
+        "tools": {
+          "claude": "Claude Code",
+          "codex": "Codex",
+          "branch": "Isolated branches"
+        },
+        "onlineLabel": "Node online",
+        "onlineDesc": "Even when you step away, tasks keep running inside your authorized folder and stream live progress to mobile and web—while sensitive actions still wait for your click.",
+        "offlineLabel": "Paused while offline",
+        "offlineDesc": "When your computer sleeps or disconnects, local code & file tasks pause automatically and resume when it’s back online. History and chat stay accessible everywhere."
       }
     }
   },
@@ -3088,8 +3047,63 @@
     "headlessWindowsPrefix": "On Windows, you can also use:",
     "headlessWindowsLink": "Windows lightweight node installer (.exe)"
   },
+  "crewdenBlog": {
+    "eyebrow": "CREWDEN ENGINEERING",
+    "title": "Engineering Blog",
+    "subtitle": "Architectural notes and field essays on multi-agent coordination, context engineering, persistent memory, and local execution boundaries behind Crewden.",
+    "filterAria": "Filter engineering essays by topic",
+    "categories": {
+      "all": "All topics",
+      "architecture": "Architecture",
+      "context": "Context Engineering",
+      "local": "Local Execution",
+      "product": "Product"
+    },
+    "plate": {
+      "pillLeft": "Multi-Agent Context",
+      "pillRight": "Local Nodes & Boundaries"
+    },
+    "empty": {
+      "badge": "Issue 01 in progress",
+      "edition": "First essays coming soon",
+      "title": "First engineering essays are being prepared",
+      "description": "We are turning internal engineering notes from building Crewden—covering multi-node architecture, prompt cache prefix stability, and assistant boundaries—into public essays. While Issue 01 is being edited, watch the 2-minute walkthrough or explore the product.",
+      "primaryCta": "Watch 2-min walkthrough",
+      "secondaryCta": "Back to product"
+    },
+    "archiveTitle": "All essays",
+    "archiveSubtitle": "Engineering and product notes ordered by publication date.",
+    "emptyFilter": "No published essays in this category yet.",
+    "readingTime": "{{minutes}} min read",
+    "upcoming": {
+      "title": "Planned series for Issue 01",
+      "subtitle": "Topics currently being written from real production traces and architecture reviews.",
+      "note": "Unpublished previews · Coming soon",
+      "statusLabel": "In preparation · Coming soon",
+      "topics": {
+        "shared-rooms": {
+          "title": "Why multi-agent teamwork needs shared chat rooms, not another single-player terminal",
+          "summary": "Designing shared human-and-AI rooms where state, decisions, and handoffs stay legible to the entire team across time."
+        },
+        "context-cache": {
+          "title": "Balancing persistent memory with prompt cache prefix stability",
+          "summary": "How Crewden recalls cross-chat context while keeping prompt prefixes deterministic, cache-friendly, and auditable."
+        },
+        "local-nodes": {
+          "title": "Always-on local nodes: letting Claude Code & Codex do real work inside explicit boundaries",
+          "summary": "Walking through stdio runtime isolation, isolated branch execution, offline pause semantics, and human approval checkpoints."
+        },
+        "assistant-boundaries": {
+          "title": "Personal assistants vs. specialist AI colleagues: shared continuity with strict private boundaries",
+          "summary": "Why one continuous personal assistant and dedicated specialist roles need distinct memory scopes and permission guarantees."
+        }
+      }
+    }
+  },
   "crewdenStory": {
     "nav": {
+      "product": "Product",
+      "blog": "Blog",
       "walkthrough": "Walkthrough",
       "download": "Download",
       "how": "Meet your AI partners",

@@ -101,14 +101,29 @@
 }
 
 .public-home .product-header--home .product-brand svg {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #fff3c2 0%, #f4edff 100%);
+  color: var(--crew-lilac-ink);
+  border: 1px solid rgba(124, 92, 231, 0.14);
 }
 
 .public-home .product-header--home .product-nav {
   gap: 28px;
   font-size: 13.5px;
   color: var(--crew-muted);
+}
+
+.public-home .product-header--home .product-nav a {
+  padding: 5px 2px;
+  transition: color 140ms ease;
+}
+
+.public-home .product-header--home .product-nav a[aria-current='page'] {
+  color: var(--crew-ink);
+  font-weight: 580;
 }
 
 .public-home .product-header--home .product-nav a:hover,
