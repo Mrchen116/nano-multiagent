@@ -20,11 +20,11 @@ description: "读取长期主体的 Markdown 记忆，响应记住/纠正和停�
 
 - **PA**：
   - `entities/`：人/Agent/组织/会话（原地维护，不归档迁移）；
-  - `knowledge/`：事实/偏好/决定（原地维护，被推翻决定原地标 `superseded`；含仅由 Dreaming 维护的单次观察池 `knowledge/proactivity-signals.md`）；
+  - `knowledge/`：长期事实、偏好、通用经验与跨事项决定（原地维护，被推翻决定原地标 `superseded`；含仅由 Dreaming 维护的单次观察池 `knowledge/proactivity-signals.md`）。通用规则与方法论页保持去案例化：只写可复用的抽象准则、适用条件与例外，溯源通过相对链接指向 `timeline/daily/YYYY-MM-DD.md` 或 `workstreams/completed/`，不要把一次性任务实体经过（如某次取件、临时表单、某日单次提醒）或原始工具/定时回执编号内联抄入 `knowledge/*.md` 正文（确立长期偏好或决定的显式消息引用与联系人邮箱等长期硬锚点正常保留）；
   - `workstreams/`：长期在途事项背景；活跃内容过大时就地按子主题拆页；彻底结项的事项移入 `workstreams/completed/`（单页上限 `32,000` 码元，在 `_index.md` 单列 `## Completed`）；
   - `timeline/daily/YYYY-MM-DD.md`：弹性跨渠道日摘要（上限 `32,000` 码元，包含当日全景概览、关键决策与承诺、实质进展、阻塞/待决与证据指针；**严禁承接活跃主题页溢出**）。
 - **独立专家**：
-  - `entities/`、`knowledge/`：同上，原地维护（全局独立专家含 `knowledge/proactivity-signals.md`，单会话专家不使用该文件）；
+  - `entities/`、`knowledge/`：同上，原地维护；`knowledge/*.md` 同样保持去案例化，单次任务经过与工具回执留在 `work-history/` 或 `projects/completed/` 并通过相对链接引用（全局独立专家含 `knowledge/proactivity-signals.md`，单会话专家不使用该文件）；
   - `projects/`：在途项目（过大就地按子主题拆页；彻底结项移入 `projects/completed/`，上限 `32,000` 码元）；
   - `work-history/`：某工作或里程碑的复盘（上限 `32,000` 码元，不承接主题页溢出）。
 - **`_index.md`**：宿主在每次 Dreaming 校验通过后 0-LLM 自动生成并提交的全库目录（排除 `MEMORY.md`、`_index.md`、`timeline/**`、`work-history/**` 与 `knowledge/proactivity-signals.md`），模型绝不手动写入或编辑。
