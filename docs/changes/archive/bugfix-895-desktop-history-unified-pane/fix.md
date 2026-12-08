@@ -30,8 +30,8 @@
 ## 根因
 
 1. **直接原因**：
-   - [chat-workspace-page.tsx](../../../../src/IM/frontend/src/features/chat/chat-workspace-page.tsx) 在 `activeConversation` 尚未就绪时分叉为 `savedChat ? <DesktopPendingHistory /> : <PendingConversationPane />`，丢弃了侧边栏 `localConversations` 中已有的会话元数据（头像、类型、成员列表、可写状态）以及 `PendingConversationPane` 已有的统一头尾骨架。
-   - [desktop-history-view.tsx](../../../../src/IM/frontend/src/features/chat/desktop-history-view.tsx) 的 `DesktopPendingHistory` 与 `DesktopHistoryRows` 没有复用聊天页头尾结构和正常消息气泡结构（`.chat-bubble`、头像、群聊/单聊发言人规则、自己消息右对齐、时间位置），而是单独绘制了极简标题 + 「这台电脑已读过的部分文字」 + 裸 `<article>` 卡片。
+   - [chat-workspace-page.tsx](../../../../../src/IM/frontend/src/features/chat/chat-workspace-page.tsx) 在 `activeConversation` 尚未就绪时分叉为 `savedChat ? <DesktopPendingHistory /> : <PendingConversationPane />`，丢弃了侧边栏 `localConversations` 中已有的会话元数据（头像、类型、成员列表、可写状态）以及 `PendingConversationPane` 已有的统一头尾骨架。
+   - [desktop-history-view.tsx](../../../../../src/IM/frontend/src/features/chat/desktop-history-view.tsx) 的 `DesktopPendingHistory` 与 `DesktopHistoryRows` 没有复用聊天页头尾结构和正常消息气泡结构（`.chat-bubble`、头像、群聊/单聊发言人规则、自己消息右对齐、时间位置），而是单独绘制了极简标题 + 「这台电脑已读过的部分文字」 + 裸 `<article>` 卡片。
    - 切回已有内存缓存且带 `readingPositions` 的会话时，`waitingForFreshAnchor` 会短暂把 `activeConversation` 置为 `null`；以及带 `explicitLocator` 定点跳转消息时，`savedChat` 分支未排除这两类场景，也会误闪本地缓存文本。
 2. **引入历史与原设计意图**：
    - `PendingConversationPane` 由 commit `6e20c753d`（`fix(web): keep chat switches in the selected conversation`）引入，用于在等待详情校验时保持选中会话的头尾与视觉稳定。
@@ -49,8 +49,24 @@
 
 ## 修复
 
-<!-- 待实施后回填 -->
+- **移除异构缓存页并统一聊天页壳子**：
+  - 删除 [desktop-history-view.tsx](../../../../../src/IM/frontend/src/features/chat/desktop-history-view.tsx) 中的 `DesktopPendingHistory`。
+  - 扩展 [pending-conversation-pane.tsx](../../../../../src/IM/frontend/src/features/chat/components/pending-conversation-pane.tsx) 对齐 `MessagePane` 的 `.chat-pane-main` / `.chat-pane-messages-stage` / 头像与成员数顶栏 / 底部输入框占位，并支持 `AvatarIdentities`、`fallbackTitle` 与可选 `threadPane` 话题栏。
+  - 在 [chat-workspace-page.tsx](../../../../../src/IM/frontend/src/features/chat/chat-workspace-page.tsx) 中合并未就绪分支，统一通过 `PendingConversationPane` 渲染；按 `showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor)` 控制主缓存与 pending 话题栏展示，避免定点消息跳转与内存已缓存会话的锚点复核闪出无关缓存，同时在冷启动慢网点开已读话题时保留主区缓存且仅在离线时显示 `savedMiss`。
+- **统一本机缓存消息气泡样式**：
+  - 改造 [desktop-history-view.tsx](../../../../../src/IM/frontend/src/features/chat/desktop-history-view.tsx) 中的 `DesktopHistoryRows`，移除「这台电脑已读过的部分文字」提示行与裸 `<article>` 卡片；根据 `participants` 与当前用户匹配发送人身份和头像，按标准 `.chat-bubble`（`.chat-bubble--user` / `.chat-bubble--agent`、头像、群聊发言人名、底部时间戳）渲染，并在 [message-pane.tsx](../../../../../src/IM/frontend/src/features/chat/components/message-pane.tsx)、[thread-column.tsx](../../../../../src/IM/frontend/src/features/chat/components/thread-column.tsx) 与 [global.css](../../../../../src/IM/frontend/src/styles/global.css) 同步透传参与者上下文与纵向 flex 布局。
+- **相关提交**：
+  - `0cefc749e`: `fix(im): render desktop read-history cache inside unified chat pane and bubbles (bugfix-895)`
+  - `5a37390ed`: `fix(im): gate pending cached thread pane on offline/locator state and preserve cold-start topic reads (bugfix-895)`
 
 ## 验证
 
-<!-- 待验证后回填 -->
+- **红测复现 → 绿测通过**：
+  - 修复前在 [desktop-read-history.test.tsx](../../../../../src/IM/frontend/src/features/chat/desktop-read-history.test.tsx) 新增群聊在线切换命中缓存回归用例，稳定复现 `.chat-pane-member-count` 与 `.chat-pane-pending-composer` 缺失（失败于 `DesktopPendingHistory` 异构页）。
+  - 修复后补充单聊气泡规则、带 `?message_id=...&thread=...` 定点跳转不闪现缓存与 `savedMiss`、以及冷启动慢网打开已读话题保留主区缓存等回归用例。
+- **测试与构建结果（`5a37390ed`）**：
+  - `npx vitest run src/features/chat/desktop-read-history.test.tsx src/features/chat/chat-offline-cache.test.tsx src/features/chat/chat-background-recovery.test.tsx`：3 个文件 19/19 通过（其中 `desktop-read-history.test.tsx` 9/9 通过）。
+  - `npx vitest run src/features/chat/components/message-pane.test.tsx src/features/chat/components/thread-column.test.tsx src/features/chat/chat-workspace.integration.test.tsx`（`0cefc749e` 全量前置验证）：217/217 通过；全量 `npm test` 169/170 文件通过，唯一并发超时项 `chat-workspace.integration.test.tsx` 单独复跑 87/87 通过。
+  - `npm run build`（`tsc -b && vite build`）与 `npm run check:interactive-assets` 通过。
+  - `./scripts/docs-check`、归档校验与多端门禁通过。
+- **独立审查**：详见 [review.md](review.md)。局限：未在真机 Desktop 窗口录屏验证视觉过渡，以静态 DOM/CSS 核对与 Vitest 自动化回归为据。
