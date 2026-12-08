@@ -20,6 +20,14 @@ from typing import Any
 
 FORBIDDEN_REVIEWER_ALIASES = frozenset({"same", "inherit", "auto", "main", "default"})
 
+# Canonical Nano evaluation defaults shared across PA evaluation suites.
+# Candidate PA and LLM judge both default to gpt-6.2-sol @ high so runs match
+# production PA capability and avoid silent downgrade to weaker models/efforts.
+DEFAULT_EVAL_CANDIDATE_MODEL = "codexOAuth:gpt-6.2-sol"
+DEFAULT_EVAL_REASONING_EFFORT = "high"
+DEFAULT_EVAL_JUDGE_MODEL = "codexOAuth:gpt-6.2-sol"
+DEFAULT_EVAL_JUDGE_REASONING_EFFORT = "high"
+
 
 def parse_model_spec(
     raw: str, *, default_provider: str = "halo-eval"

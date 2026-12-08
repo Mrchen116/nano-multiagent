@@ -101,7 +101,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Validate dataset and emit plan.json without making any LLM or worker calls.",
     )
     parser.add_argument(
-        "--model", default="codexOAuth:gpt-6.2-sol", help="Candidate PA model ID."
+        "--model",
+        default=_eval_common.DEFAULT_EVAL_CANDIDATE_MODEL,
+        help="Candidate PA model ID.",
     )
     parser.add_argument(
         "--api",
@@ -118,7 +120,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default="NANO_EVAL_API_KEY",
         help="Env var holding candidate API key.",
     )
-    parser.add_argument("--reasoning-effort", default="medium")
+    parser.add_argument(
+        "--reasoning-effort", default=_eval_common.DEFAULT_EVAL_REASONING_EFFORT
+    )
     parser.add_argument("--context-window", type=int, default=475_000)
     parser.add_argument(
         "--approval-mode",

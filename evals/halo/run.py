@@ -21,6 +21,9 @@ for _p in (str(THIS_DIR), str(EVALS_DIR)):
         sys.path.insert(0, _p)
 
 from eval_common import (  # noqa: E402
+    DEFAULT_EVAL_CANDIDATE_MODEL,
+    DEFAULT_EVAL_JUDGE_MODEL,
+    DEFAULT_EVAL_REASONING_EFFORT,
     FORBIDDEN_REVIEWER_ALIASES as _FORBIDDEN_REVIEWER_ALIASES,  # noqa: F401
     NodeWorkerClient as _SharedNodeWorkerClient,
     parse_model_spec as _parse_model_spec,
@@ -685,15 +688,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--skip-judge", action="store_true")
     parser.add_argument("--allow-network", action="store_true", default=False)
-    parser.add_argument("--model", default="codexOAuth:gpt-6.2-sol")
+    parser.add_argument("--model", default=DEFAULT_EVAL_CANDIDATE_MODEL)
     parser.add_argument(
         "--api",
         choices=("anthropic-messages", "openai-completions", "openai-responses"),
         default="anthropic-messages",
     )
     parser.add_argument("--context-window", type=int, default=475000)
-    parser.add_argument("--reasoning-effort", default="medium")
-    parser.add_argument("--judge-model", default="")
+    parser.add_argument("--reasoning-effort", default=DEFAULT_EVAL_REASONING_EFFORT)
+    parser.add_argument("--judge-model", default=DEFAULT_EVAL_JUDGE_MODEL)
     parser.add_argument(
         "--judge-api",
         choices=("openai-completions", "anthropic-messages"),

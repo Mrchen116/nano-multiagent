@@ -25,6 +25,11 @@
 
 除非 case 明确要测试特殊配置，评测按被测产品角色的新建默认值启用工具、Feature 和 Skill。复用产品的能力清单、固定工具、Feature 依赖和 Skill 发现规则。A/B 记录实际生效的配置，除实验变量外保持一致。特殊配置在运行前写明差异和原因，结果单独标记适用范围。
 
+- **统一默认模型与推理强度**（与生产 PA 口径一致，由 `evals/eval_common.py` 提供单一真值并由 [test_evaluation_worker_wire.py](../tests/contract/test_evaluation_worker_wire.py) 契约守卫，禁止在新旧套件中私自降档为 `medium`/`low` 或跟随上游论文弱模型）：
+  - **主被测模型（PA / Global）**：`codexOAuth:gpt-6.2-sol`，`--reasoning-effort high`（`--api anthropic-messages`）；
+  - **LLM 裁判模型**：`codexOAuth:gpt-6.2-sol`，`high`（仅在显式对标上游论文口径时手动覆盖，且不得默认跟随弱候选模型）；
+  - **独立自动审批模型**：固定 `codexOAuth:gpt-6-luna`（直连 OpenAI 时 `gpt-6-luna`，审核执行优先 `low`，永不跟随主模型）。
+
 依赖项目知识的 case，应在对应项目的独立仓库快照中运行，保留源码、AGENTS.md 和项目技能。两个候选从相同版本开始，工作区彼此独立。运行前核验工作目录和实际加载的项目指令。评分答案、回放脚本和其他评测控制资产放在候选工作区之外。
 
 ## 评测集 README 固定契约

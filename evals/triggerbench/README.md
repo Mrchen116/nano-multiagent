@@ -132,7 +132,7 @@
 - **默认切片与配置**：
   - 默认 `--bin base`、`--categories state_tracking,temporal_grounding,logical_adherence,attention_recovery`、`--variants all`；
   - 日常 A/B 推荐使用 `--sample-per-cell N --seed 42`（按维度抽取 `N` 个 `task_id` 并完整展开其有效正/过载/负变体，确保最小对严格对齐）；
-  - 默认候选模型 `--model codexOAuth:gpt-6.2-sol`（`--api anthropic-messages`），独立审批模型固定 `gpt-6-luna` / `codexOAuth:gpt-6-luna`，Nano 默认强裁判固定为 **`--judge-model codexOAuth:gpt-6.2-sol --judge-reasoning-effort high --judge-api anthropic-messages`**（也支持显式覆盖 `--judge-model gpt-4o --judge-api openai-completions` 对齐上游论文裁判口径）。
+  - 默认候选模型 `--model codexOAuth:gpt-6.2-sol`（`--reasoning-effort high`，`--api anthropic-messages`，与 [evals/README.md](../README.md#默认评测配置) 统一口径一致），独立审批模型固定 `gpt-6-luna` / `codexOAuth:gpt-6-luna`，Nano 默认强裁判固定为 **`--judge-model codexOAuth:gpt-6.2-sol --judge-reasoning-effort high --judge-api anthropic-messages`**（也支持显式覆盖 `--judge-model gpt-4o --judge-api openai-completions` 对齐上游论文裁判口径）。
 - **常用命令**：
 
 ```bash
@@ -176,4 +176,4 @@ uv run python evals/triggerbench/run.py \
   - 首次接入 `TriggerBench`（锁定 `KristenZHANG/TriggerBench-Official@9e2185c3d071f73c195196ba1859631898017c8d`），确立唯一真实逐轮 IM 单聊模式，不提供 `replay` 预写直灌；
   - 抽离顶层共享基础设施 `evals/pa-eval-rig.ts` 与 `evals/eval_common.py`，由 `evals/halo/` 与 `evals/triggerbench/` 共同复用；
   - 直接动态导入锁定上游 `pm_scorer.py` / `pm_judge.py`，透传 5 个规范完整类别名命中 `FEW_SHOT_BY_CATEGORY`，对 `logical_adherence` 负样本启用 `intent_only=True` 与 `constraint=""` 兜底，`verdict == "ERROR"` 绝不计入负样本正确静默；
-  - 对齐 Nano 评测裁判口径：默认 `--judge-model codexOAuth:gpt-6.2-sol`、`--judge-reasoning-effort high`、`--judge-api anthropic-messages`（对推理裁判透传 `output_config.effort` / `reasoning_effort` 且不传 `temperature`，同时保留 `--judge-model gpt-4o` 上游对标选项）。
+  - 对齐 Nano 评测默认模型口径（单一真值沉淀至 `evals/eval_common.py` 并由 `tests/contract/test_evaluation_worker_wire.py` 守卫）：默认候选 PA 为 `--model codexOAuth:gpt-6.2-sol --reasoning-effort high`，默认强裁判为 `--judge-model codexOAuth:gpt-6.2-sol --judge-reasoning-effort high --judge-api anthropic-messages`（对推理裁判透传 `output_config.effort` / `reasoning_effort` 且不传 `temperature`，同时保留 `--judge-model gpt-4o` 上游对标选项）。

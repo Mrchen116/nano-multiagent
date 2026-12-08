@@ -17,9 +17,15 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+_EVALS_DIR = Path(__file__).resolve().parents[1]
+if str(_EVALS_DIR) not in sys.path:
+    sys.path.insert(0, str(_EVALS_DIR))
+
+import eval_common as _eval_common  # noqa: E402
+
 OFFICIAL_JUDGE_MODEL = "gpt-4o"
-DEFAULT_NANO_JUDGE_MODEL = "codexOAuth:gpt-6.2-sol"
-DEFAULT_NANO_JUDGE_REASONING_EFFORT = "high"
+DEFAULT_NANO_JUDGE_MODEL = _eval_common.DEFAULT_EVAL_JUDGE_MODEL
+DEFAULT_NANO_JUDGE_REASONING_EFFORT = _eval_common.DEFAULT_EVAL_JUDGE_REASONING_EFFORT
 
 _MODULE_CACHE: dict[tuple[str, str], ModuleType] = {}
 _MODULE_LOCK = threading.Lock()
