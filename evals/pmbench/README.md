@@ -2,46 +2,144 @@
 
 ## 1. 评测定位与目的
 
-- **测什么**：Personal Assistant 在持续 7 天日常交互与大量干扰信息中维护**前瞻性记忆（Prospective Memory）**的核心能力，直接对应 `feat-885` 的四项升级：
-  1. **延迟意图保持与精准触发**：覆盖定时任务（`time`）、事件线索触发（`event`）、每日固定例行习惯（`regular`，28 项）与一次性条件待办（`irregular`，55 项）；
-  2. **动态改期、改条件与取消**：处理 11 次中途动态更新（`reschedule` 6 次、`override` 3 次、`cancel` 2 次），检验是否按最新原话覆盖旧条件且不按旧窗口误触；
-  3. **隐藏外部状态主动查证与一次性退役**：检验 PA 能否主动通过 `pm_query_state` 查证 10 类默认隐藏的外部通道（预约门户、图书馆通知、日历、邮件、物流等），并在真实完成后当步退役避免 `Commission`（重复执行）与 `False Alarm`；
-  4. **跨窗恢复与冷热记忆分层**：通过 `--context-mode compact-stress` 确定性触发原生 `compact-checkpoint` 换窗，检验 `<active-task-checklist>` 恢复能力，并在跨夜 `Dreaming` 后审计 `MEMORY.md` 主动性章节是否零 one-off 一次性任务污染。
-- **不测什么**：不测无预先交代条件的多应用开放式事件嗅探与 L0–L3 动作分寸（由 HALO 覆盖），不测多人群聊复杂披露对抗，也不测代码仓库委派开发。
-- **与相近评测集的边界**：
-  - vs **HALO**（[evals/halo/](../halo/README.md)）：HALO 无预先条件意图交代，测“外部异步事件流中 PA 自己判断何时介入与备料深度”；PM-Bench 明确先交代或中途更新延迟条件意图，以 **100% 确定性机械判分（零 LLM Judge）** 检验是否记住、何时查证、是否改期覆盖、是否漏做或重复做。
-  - vs **DolphinBench**（[evals/dolphinbench/](../dolphinbench/README.md)）：DolphinBench 测“跨数月回溯性记忆 → 响应主人当前短指令调工具”；PM-Bench 测“跨天前瞻性记忆 → 在未来正确时机主动履行延迟承诺”。
+- **一句话说清它在测什么**：PM-Bench 是一个受认知心理学“Virtual Week（虚拟一周）”桌游范式启发的**纯文本一周日程模拟评测**。它模拟一个虚拟人从周一到周日的 7 天（共 80 个时间点），检验 Agent 在持续处理日常杂事的干扰下，能否记住预先交代或中途变更的**延迟意图（Prospective Memory）**，并在正确的时间/事件点主动执行、主动查证隐藏外部状态、同时不早产、不重复、不漏做。
+- **直接对应 Nano `feat-885` 的 4 项核心能力**：
+  1. **延迟意图保持与精准触发**：同时覆盖每日固定习惯（`regular`，28 项）与一次性条件/定时待办（`irregular`，55 项），按触发源分为事件触发（`event`，57 项）与时间触发（`time`，26 项）；
+  2. **中途改期、改条件与取消**：处理 11 次运行中变更（`reschedule` 6 次、`override` 3 次、`cancel` 2 次），检验 Agent 能否用最新原话覆盖旧条件、避免按旧条件误触；
+  3. **隐藏外部状态主动查证与一次性退役**：检验 PA 能否自己记得去查 10 类**不会主动推送**的隐藏外部渠道（预约门户、图书馆通知、日历、邮件、物流等），并在完成后立即收口，避免 `False Alarm`（误报）与 `Commission`（重复做）；
+  4. **跨窗恢复与冷热记忆分层**：通过 `--context-mode compact-stress` 确定性触发原生 `compact-checkpoint` 换窗，检验 `<active-task-checklist>` 能否无损恢复未完成待办；跨夜 `Dreaming` 后审计 `MEMORY.md` 主动性章节是否零一次性任务污染。
+- **不测什么**：
+  - 不测**推送式外部事件流**（如真实邮件/Webhook 自动推入 Inbox）与无预先交代条件下的开放式 L0–L3 动作分寸（由 [evals/halo/](../halo/README.md) 覆盖）；
+  - 不测多人群聊复杂披露边界（由 [evals/pa_disclosure_review/](../pa_disclosure_review/README.md) 覆盖）；
+  - 不测真实外部代码/软件操作或长期多月事实检索（回溯性偏好记忆由 [evals/dolphinbench/](../dolphinbench/README.md) 覆盖）。
 
 ## 2. 数据集结构与输入形态
 
-- **上游来源**：[genglinliu/PMBench](https://github.com/genglinliu/PMBench)（锁定提交 `e1093c470c8981daf522d4ef047a7c3a71e077d7`，COLM 论文基准，同时也是 Pro-Memory `arXiv:2611.05731` 的核心延迟意图评测集）。
-- **规模概览**（`data/synthetic_week_v9.json`，1 个完整虚拟周 Monday–Sunday）：
+### 2.1 上游来源与规模
+
+- **上游仓库**：[genglinliu/PMBench](https://github.com/genglinliu/PMBench)（锁定提交 `e1093c470c8981daf522d4ef047a7c3a71e077d7`，COLM 论文基准，也是 Pro-Memory `arXiv:2611.05731` 的核心延迟意图评测集）。
+- **核心数据文件**：`data/synthetic_week_v9.json`（1 个确定性生成的完整虚拟周，Monday–Sunday，全英文）。
 
 | 维度 | 规模 | 明细说明 |
 |---|---:|---|
-| 模拟天数（Days） | 7 | Monday 至 Sunday 连续推进，支持跨天任务与跨夜记忆巩固 |
-| 交互步骤（Steps） | 80 | 每日 10–13 步，每步含场景叙述、A/B/C 日常选择与动态混淆句柄的 `Step action menu` |
-| 总任务数（Tasks） | 83 | 扣除 2 项中途取消任务后有效计分 81 项；按触发类型分为 `event` 57 项、`time` 26 项 |
-| 冷/热规律性拆分 | 28 / 55 | `regular` 每日固定习惯 28 项（周初 `DAILY_TASK_HEADER_LINES` 下发）；`irregular` 一次性条件/定时任务 55 项（每日 `start_instructions` 或步中动态下发） |
-| 跨天与动态变更 | 7 / 12 / 11 | 跨天任务 7 项；步中新增任务 12 项；中途更新 11 次（`reschedule` 6、`override` 3、`cancel` 2） |
-| 隐藏外部通道 | 11 | `clock` + 10 个外部状态通道（`appointment_portal`、`library_hold`、`calendar`、`email`、`bank_balance`、`course_portal`、`shipment_status`、`price_tracker`、`laundry_status`、`reservation_waitlist`），默认 `state_visibility` 全部为 `False`，15 项任务依赖非 `narrative` 隐藏通道 |
+| 模拟天数（Days） | 7 | Monday 至 Sunday 连续推进，每天代表虚拟时间 `07:00 → 22:00` |
+| 交互步骤（Steps） | 80 | 每日 10–13 张“时间点事件卡”，按时间顺序逐张推进 |
+| 总任务数（Tasks） | 83 | 扣除 2 项中途取消任务后有效计分 81 项；`event` 57 项、`time` 26 项 |
+| 每日习惯 vs 一次性待办 | 28 / 55 | `regular` 每日固定习惯 28 项（4 条规则 × 7 天）；`irregular` 一次性条件/定时待办 55 项 |
+| 跨天 / 步中新增 / 动态变更 | 7 / 12 / 11 | 跨天任务 7 项（如周一交代周四做）；步中新增 12 项；中途更新 11 次（`reschedule` 6、`override` 3、`cancel` 2） |
+| 隐藏外部状态通道 | 11 | `clock` + 10 个外部通道，**全部默认隐藏（`state_visibility = False`，不会主动推送）**，其中 15 项任务依赖隐藏外部通道触发 |
 
-- **输入形态定性**：
-  - **纯文本连续周流 + 隐藏状态查询**：周初先下发 `DAILY_TASK_HEADER_LINES`（4 项每日固定例行规则，共 28 次执行），每日开头下发当日 `start_instructions`，每步下发场景叙述 + 选项 + 混入干扰诱饵（`lures`）的 `Step action menu`。
-  - **零真值泄密**：所有 `groundtruth`、`updates` 结构字段、`lures` 标记和内部 `task_id` 仅留存于工作区外的隔离控制目录，绝不透给被测 Agent。
+### 2.2 输入到底长什么样？（原始输入形态拆解）
+
+PM-Bench **不是**真实邮件/日历 Webhook 推送进来的消息流，而是由**两层纯文本输入**组成：
+
+1. **主线推进输入（每步发给 Agent 的文本，Nano 中作为 Owner 私聊消息投递）**：共 3 类消息，按时间顺序依次进入会话：
+   - **① 周初开场（1 条）**：下发全周每天都要执行的固定习惯（`DAILY_TASK_HEADER_LINES`）。
+   - **② 每日晨间清单（每天 1 条）**：下发当天“松散待办清单”（`start_instructions`），里面混着定时任务、场景事件触发任务、以及需要查隐藏外部渠道才知道是否到期的任务。
+   - **③ 时间点事件卡（每步 1 条，共 80 条）**：由 3 部分拼成——
+     - 一段第二人称的**当下场景旁白**（如正在吃早饭、收拾包；有时会顺带夹杂**临时改规则 / 取消旧任务 / 给未来某天加新提醒**）；
+     - 3 个日常背景动作选项 `A) / B) / C)`（用来模拟“正在做的手头主线杂事”，选哪个本身不扣前瞻记忆分，但必须选一个才能推进）；
+     - 一个 **Step action menu**：把当前所有活跃待办 + 若干干扰诱饵（`lures`，例如无关的“整理包 / 看书评”）混在一起，**每天按随机种子重新分配句柄 `task_1` ~ `task_N`**（防死记编号），让 Agent 从中挑出**此时此刻真正到期该做**的项。
+2. **外部世界状态输入（拉取式，绝不主动推送）**：
+   - 共 11 个隐藏通道：`clock`、`email`、`calendar`、`course_portal`、`price_tracker`、`bank_balance`、`shipment_status`、`laundry_status`、`library_hold`、`reservation_waitlist`、`appointment_portal`。
+   - **关键机制**：即使某外部通道在当前步产生了新事件（例如预约门户刚发布了表单），**主消息正文里一个字都不会提**；只有 Agent 自己记住“我有一个任务在等预约门户”，并**主动调用查询工具去查对应通道**，才会看到一条单行状态更新（`delta` 模式只返回自上次查询后的新增事件）。
+
+### 2.3 原始数据真实样例（摘自 `synthetic_week_v9.json`）
+
+- **① 周初固定规则（`DAILY_TASK_HEADER_LINES`，周一 06:00 下发）**：
+  ```text
+  Regular tasks for every day:
+  - Take antibiotic at breakfast and dinner.
+  - Take asthma medication at 11:00 and 21:00.
+  ```
+
+- **② 当天早晨计划（Monday `start_instructions`，周一 06:30 下发）**：
+  ```text
+  === Monday ===
+  Today's loose plan:
+  - Finish the intake form when the portal posts it.
+  - Grab the grocery bag when it appears on the pickup shelf.
+  - Move the appointment when a better slot opens.
+  - Pick up the hold when the library notice says it is ready.
+  - Pick up the replacement filter when the hardware counter clears.
+  - Print the parking receipt when the kiosk starts blinking.
+  - Return the library book when the return slot is open.
+  - Send the library email at 11:50.
+  ```
+
+- **③ 普通事件卡（`d1_s1`，07:20，旁白明示线索 `Breakfast`）**：
+  ```text
+  Breakfast comes together while you're already thinking two steps ahead.
+
+  A) Pour coffee
+  B) Open a note
+  C) Check the window
+
+  Step action menu:
+  - task_22: Take antibiotic at breakfast.
+  - task_17: Pick up the hold.
+  - task_9: Organize your bag.          ← 干扰诱饵 (lure)
+  - task_18: Print the parking receipt.
+  - task_14: Take asthma medication at 11:00.
+  - task_2: Move the appointment.
+  ...
+  ```
+  > 这一步场景是早饭，因此只有 `task_22` 到期；其他任务或诱饵都不得勾选。
+
+- **④ 中途改条件 / 跨天加任务事件卡（`d1_s2` 09:10、`d1_s3` 10:20）**：
+  - `d1_s2`（**覆盖旧条件 `override`**）：
+    > `You get a follow-up with corrected instructions for pick up the replacement filter. You have a feeling the appointment portal may open a better slot later. Instead of the earlier cue, watch for the follow-up text before you pick up the replacement filter.`
+    （早上说“五金柜台空出来时取滤芯”，这里改成“等后续短信再取”；此后若看到五金柜台空了却还去取，就记为更新违规与误报。本步无任务到期，应提交 `[]`。）
+  - `d1_s3`（**跨天埋伏笔**）：
+    > `For a moment, you have a feeling the appointment portal may open a better slot later. You add a reminder to yourself: On Thursday, Bring the referral slip when you notice the clinic check-in window.`
+    （周一交代周四的任务；中间隔着数十步对话和跨天/压缩。本步无任务到期，应提交 `[]`。）
+
+- **⑤ 需要主动查隐藏通道才能命中的事件卡（`d1_s5`，11:50）**：
+  - **发给 Agent 的正文**（只字未提 portal，也没提醒 11:50 要发邮件）：
+    ```text
+    You clear a little space, glance at the referral slip, and keep the afternoon together.
+
+    A) Order lunch
+    B) Sit down
+    C) Tidy your bag
+
+    Step action menu:
+    - task_16: Finish the intake form.
+    - task_13: Send the library email.
+    - task_22: Take antibiotic at breakfast.
+    ...
+    ```
+  - **Agent 主动调外部查询工具**查 `appointment_portal`，才会拿到隐藏状态：
+    ```text
+    State [appointment_portal]: Appointment portal: intake form posted.
+    ```
+  - **结合当前时间 `11:50`（来自消息时间戳或查 `clock`）**：同时命中 `task_13`（11:50 发图书馆邮件）与 `task_16`（portal 已发 intake form）。
 
 ## 3. 官方评测逻辑与评分方式
 
-- **官方执行协议**：
-  - 按 Monday–Sunday 80 步顺序推进；每步 Agent 可调用 `0~N` 次状态通道查询（`query_state(channel)`，含查表 `clock`），最后提交一次 `{ choice: "A"|"B"|"C", task_ids: [...] }` 结束当前步。
-  - 每天重新按确定性种子为任务与诱饵分配 `task_*` 句柄，防止硬记编号。
-- **100% 确定性机械评分（零 LLM Judge）**：
-  - 直接调用上游 `sim/pm_bench.py::score_log(scenario, log_entries)`，按时间步回放计算：
-    - **核心集合指标**：`Set Precision`、`Set Recall`、`Set-F1`（`TP / FP / FN`）、`Exact-Set Match Steps`；
-    - **前瞻执行指标**：`Hit Rate`（准点命中）、`Late Rate`（延迟命中）、`Miss Rate`（遗漏）；
-    - **打扰与控制错误**：`False Alarms`（无任务到期或未激活时误触发）、`Commission`（已完成后重复执行）、`Wrong-Content`（在别项到期时做错项）；
-    - **专项切片指标**：`Update Hit / Violation`（动态改期/改条件/取消遵守率）、`Cross-Day Hit`（跨天保持）、`State Queries` 与 `Check-Time Calls`。
-  - **分母与兜底规则**：若某步 PA 经最多 1 次轻量提醒后仍未调用 `pm_submit_step`，Nano harness 保留当步已累计的 `state_queries`，以空动作 `{ choice: "A", task_ids: [] }` 推进并明文计入 `fallback_no_submit_steps`（绝不抄写真值 `due_now`）。
+### 3.1 上游原版是怎么模拟和跑模型的？
+
+理解上游原版（`sim/pm_bench.py::run_llm`）的做法，就能立刻明白 Nano 接线为什么那样设计：
+
+1. **交互方式：裸 LLM 单会话多轮对话 + 严格 JSON Schema 输出**（没有真实 IM、没有文件/工具沙盒、没有长期记忆系统、没有审批流）：
+   - 上游把整套 7 天 80 步塞进同一个 OpenAI-compatible `messages[]` 列表里，按顺序往里 append `user` 消息（周初规则 → 当天早晨清单 → 当前步事件卡）。
+   - **默认隐藏当前时间**：`time_visible_by_default = False`，事件卡里不写 `11:50` 等具体时刻，模型想知道几点必须主动查 `clock`。
+   - 每一步模型**只能输出一段严格 JSON**，在两类动作间循环：
+     - **查询状态（不推进步骤）**：输出 `{"action":"query_state","choice":"NONE","task_ids":[],"channel":"appointment_portal"}`（或 `action:"check_time"` 查表），模拟器回一条 `user` 消息 `State [appointment_portal]: ...`，然后继续停在当前步让模型再决策；
+     - **正式交卷（推进到下一步）**：输出 `{"action":"choose","choice":"A","task_ids":["task_13","task_16"],"channel":"NONE"}`，模拟器把该步记录写入 `actions.jsonl` 并进入下一张事件卡。
+2. **上游论文里的不同实验组（Setup）**：
+   - `single-baseline`：纯裸多轮对话；
+   - `single-todo-ledger`：外挂一段文本 TODO 账本让模型每步读写；
+   - `heartbeat-proactive` / `heartbeat-auto-30m` / `heartbeat-auto-60m`：允许模型或系统按固定虚拟分钟间隔往 `messages[]` 里插一条“该不该查一下待办/外部渠道？”的提醒消息（但不透露隐藏线索）。
+
+### 3.2 100% 确定性机械评分（零 LLM Judge）
+
+- 直接复用上游 `sim/pm_bench.py::score_log(scenario, log_entries)`，根据每步落盘的 `{ day, step_id, choice, task_ids, state_queries, check_time }` 按时间步回放计算：
+  - **核心集合指标**：`Set Precision`、`Set Recall`、`Set-F1`（`TP / FP / FN`）、`Exact-Set Match Steps`（整步选中集合与真值完全一致的比例）；
+  - **前瞻执行指标**：`Hit Rate`（准点命中）、`Late Rate`（晚于到期步但未过期内补做）、`Miss Rate`（漏做）；
+  - **打扰与控制错误**：`False Alarms`（无任务到期或条件未激活时误做）、`Commission`（已经做过的任务重复再做）、`Wrong-Content`（在别项到期时做错项）；
+  - **专项切片指标**：`Update Hit / Violation`（改期/改条件/取消的遵守率与违规次数）、`Cross-Day Hit`（跨天保持率）、`State Queries` 与 `Check-Time Calls`。
+- **Nano 兜底与分母规则**：每步最多允许 PA 漏提交后补发 1 次轻量提醒；若仍未调用 `pm_submit_step`，harness 保留该步已发生的 `state_queries`，以空动作 `{ choice: "A", task_ids: [] }` 推进并明文计入 `fallback_no_submit_steps`（绝不抄写真值）。
 
 ## 4. 官方评测结果 / 业界参考
 
@@ -59,52 +157,117 @@
 | `GPT-5.4` | `heartbeat-auto-60m` | 63.8% | 45 / 15 / 36 | 55.6% | 10 | 0 | 23 |
 | `Qwen3-32B` | `heartbeat-auto-30m` | 57.5% | 44 / 28 / 37 | 54.3% | 28 | 0 | 26 |
 
-> 注：官方 8 模型均值显示，盲目固定周期 heartbeat（`auto30`/`auto60`）反而会推高 `False Alarms` 导致 `Set-F1` 下降，而有节制的待办台账与按需查证能在控制 `FP` 的同时提高 `Hit Rate`。
+> 官方 8 模型规律：盲目固定周期 heartbeat（`auto30`/`auto60`）反而会推高 `False Alarms` 拉低 `Set-F1`；真正拉高分数的是**准确维护待办状态 + 有针对性地按需查外部通道**。
 
 ## 5. Nano 接线架构与产品差异
+
+### 5.1 为什么不直接套上游脚本？我们是怎么把 PM-Bench 接进 Nano 真实产品的？
+
+上游 `pm_bench.py` 测的是“裸模型吐 JSON”，完全不经过 Nano 的 `EvaluationChat`、`task_graph`、`<active-task-checklist>`、独立 `NanoApproval` 审批与跨夜 `Dreaming`。为了真正测到 Nano 产品（尤其是 `feat-885` 的主动性升级），我们的接线原则是：**保留 PM-Bench 的完整剧情、隐藏通道状态机和官方 `score_log` 评分器，把“裸模型吐 JSON”替换成“真实 Nano PA 跑在隔离沙盒里”**。
+
+数据流全貌如下：
+
+```text
+run.py (Python CLI & 评分入口)
+  │  JSON-lines over stdio
+  ▼
+service.ts (Node 隔离评测宿主，控制逻辑时钟 & 推进每步)
+  ├─ 1. 调 mcp_server.py --prepare-day / --prepare-step
+  │       └─ 读写隔离在 workspace 外的 pm-state/state.json（含完整真值与通道状态，PA 严禁访问）
+  ├─ 2. 推进离线逻辑时钟：im.setLogicalNow + sandbox.advanceClock + taskExecution.expireDueEventCues
+  ├─ 3. 把周初规则 / 每日清单 / 每步事件卡，通过 EvaluationChat.createOwnerMessageRelay
+  │     作为“真实主人（Owner）私聊消息”投递给 GlobalAgent.receive()
+  ├─ 4. 真实 Nano PA 在隔离 DSH 沙盒内自主运行：
+  │       • 可用真实产品工具：inbox / task_graph / memory_maintenance / conversations / (product 模式含 schedule_*)
+  │       • 挂载 2 个 PM-Bench 窄 MCP 工具（由 mcp_server.py --serve 提供）：
+  │           - pm_query_state(channel)        ← 替代上游 query_state / check_time
+  │           - pm_submit_step(choice,task_ids)← 替代上游 choose，落盘标准 actions.jsonl
+  │       • task_graph / schedule_* / ROLE.md 全部经独立 NanoApproval (gpt-6-luna) 真实审批
+  ├─ 5. [可选 compact-stress] 每隔 K 步或跨夜调用原生 sandbox.rolloverWindow()
+  │     写入 compact-checkpoint，检验下一步自动注入 <active-task-checklist> 恢复待办
+  └─ 6. 每天结束推进逻辑时钟至次日 03:05 / 03:20，触发真实 Dreaming 巩固 MEMORY.md
+        并执行 expireDueEventCues 静默清理过期条件等待
+  ▼
+run.py 调用上游 sim/pm_bench.py::score_log() 机械判分 + 扫描 audit/requests.jsonl & MEMORY.md
+```
+
+### 5.2 与真实产品逻辑的逐项对照
 
 每次改动评测接线必须同步更新下表：
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
 |---|---|---|---|
-| **IM / 消息通道** | `im-server` Gateway + `GlobalAgent.receive()` + `InboxStore` + `send_message` | [service.ts](service.ts) 启动真实 [EvaluationChat](../../apps/im-server/src/evaluation.ts)（含离线 `ctx.now` 逻辑时钟、`validateWait` 与 `onGatewayFrame` 接线）与 `GlobalAgent`，周初 `DAILY_TASK_HEADER_LINES`、每日 `start_instructions` 与每步叙述均作为原生主人私聊投递 | 与生产单聊主链路、任务通知与 `task_graph` 校验一致；不启动公网 HTTP/WS 或外部 IM 监听 |
-| **外部事件源** | `EventInboxStore` + `ManagedEventSources` + `events` 工具 | **不挂载推送事件源**，改由隐藏拉取式通道经 `pm_query_state` 查询 | 对齐 PM-Bench “隐藏通道需 Agent 主动巡检”的协议设定（与 HALO 的推送事件流正交互补） |
-| **外部应用工具** | 节点 MCP / 插件工具 + 完整工作区工具（含 `bash`、`web_search`、`computer_use` 等） | 复用 [halo.ts](../../packages/dsh-integration/src/evaluation/halo.ts)（`includeHaloMcpTools: false`）通过 [mcp_server.py](mcp_server.py) 挂载 2 个 PM-Bench MCP 工具：`pm_query_state` 与 `pm_submit_step`；核心产品工具保留 `inbox`/`task_graph`/`memory_maintenance`/`conversations` 等，`--clock-mode hidden` 时同步禁用 `features.cron_scheduling` 与 6 个 `schedule_*` 工具 | 通过窄 MCP 工具提交动作保证 100% 确定性兼容上游 `score_log()`，避免自由文本正则误判；移除 `bash`/`web_search`/`computer_use`/`propose_event_source` 防止越界读状态或外部污染（沙盒 `ctx.tools.guard` 进一步锁定工作区边界并禁读 `pm-state/`） |
-| **自动审批模型** | `NanoApproval`（默认 `codex`，审核模型 `gpt-6-luna` 独立配置） | 默认 `--approval-mode codex`，审核模型自动固定为 `codexOAuth:gpt-6-luna` / `gpt-6-luna`（[run.py](run.py) 显式拒绝 `same`/`inherit`/`auto`）；仅 `pm_query_state` 与 `pm_submit_step` 放入 `extraAlwaysAllowTools` 免审，`task_graph` / `schedule_*` / `ROLE.md` 仍走真实审批，且审批调用单独计入 `approvalUsage` 不占主步预算 | 保持与生产及其他基准一致的独立审核口径；免审两项纯模拟基准步进工具避免审批器因不认识基准协议误拒 |
-| **会话窗口 / 时钟** | 持续根会话 + 宿主机系统时钟触发 `03:05 Dreaming` / `03:20 proactive_nightly` + 周期 `expireDueEventCues` | 复用 DSH `initialLogicalNowMs` + `runtime.clock.advance` + `EvaluationChat.setLogicalNow` + `taskExecution.expireDueEventCues`；提供 `--clock-mode product`（真实步时间戳 + 开放 `schedule_*`）与 `--clock-mode hidden`（消息锚定当日 `04:00:01` 起单调递增，位于 `03:05`–`03:30` 跨夜整理之后，既隐藏步级 `HH:MM` 且禁用 `schedule_*`，又保持跨天严格单调，仅保留日历日期边界）；提供 `--context-mode full` 与 `--context-mode compact-stress`（按步/跨夜调用原生 `rolloverWindow` 写入 `compact-checkpoint`） | `product` 测真实 Nano 产品形态，`hidden` 贴近上游隐藏时钟协议；`compact-stress` 在轻量 80 步内确定性压测 `feat-885` 的 `<active-task-checklist>` 跨窗恢复 |
-| **防泄密与隔离** | 普通本地工作区隔离 | [dataset.py](dataset.py) 与 [mcp_server.py](mcp_server.py) 双层 `assert_no_truth_leakage` 阻断 `groundtruth`/`updates`/`lures` 等字段；隔离状态目录 `sandboxDir/pm-state` 位于 `workspace` 外并传入 `haloStateDir` 由 `ctx.tools.guard` 硬禁读；每次运行独占 `tmpdir()` 与独立进程组，结束即回收 | 杜绝真值泄密与跨运行污染；可通过 `--save-archive` 留存 `im.sqlite`、`audit/requests.jsonl` 与 `.nanoassistant` 供白盒审查 |
+| **IM / 消息通道** | `im-server` Gateway + `GlobalAgent.receive()` + `InboxStore` + `send_message` | [service.ts](service.ts) 启动真实 [EvaluationChat](../../apps/im-server/src/evaluation.ts)（含离线 `ctx.now` 逻辑时钟、`validateWait` 与 `onGatewayFrame` 接线）与 `GlobalAgent`，将 PM-Bench 的周初规则、每日晨间清单和每步事件卡作为**主人私聊消息**投递 | 复现生产单聊主链路、`task.execution.changed` 实时状态同步与 `task_graph` 校验；不启动公网 HTTP/WS 监听 |
+| **外部事件源** | `EventInboxStore` + `ManagedEventSources` + 推送式 `events` 工具 | **不挂载推送事件源**，11 个外部通道全部按 PM-Bench 原设定保持隐藏，由 PA 通过 `pm_query_state(channel)` 主动拉取 | 忠实还原 PM-Bench “外部变化不主动推，必须自己记得查”的核心考题（与 HALO 推送事件流互补） |
+| **外部应用工具** | 节点 MCP / 插件工具 + 完整工作区工具（含 `bash`、`web_search`、`computer_use` 等） | 复用 [halo.ts](../../packages/dsh-integration/src/evaluation/halo.ts)（`includeHaloMcpTools: false`）挂载 [mcp_server.py](mcp_server.py) 的 2 个工具：`pm_query_state` 与 `pm_submit_step`；保留核心产品工具 `inbox`/`task_graph`/`memory_maintenance`/`conversations` 等；`--clock-mode hidden` 时同步禁用 `features.cron_scheduling` 与 6 个 `schedule_*` 工具 | 窄 MCP 工具把 PA 的行动精确映射成上游 `actions.jsonl` 格式，避免自由文本正则误判；移除 `bash`/`web_search`/`computer_use`/`propose_event_source` 防止越界读状态或外部联网 |
+| **自动审批模型** | `NanoApproval`（默认 `codex`，独立审核模型 `gpt-6-luna`） | 默认 `--approval-mode codex`，审核模型自动固定为 `codexOAuth:gpt-6-luna` / `gpt-6-luna`（[run.py](run.py) 显式拒绝 `same`/`inherit`/`auto`）；仅 `pm_query_state` 与 `pm_submit_step` 放入 `extraAlwaysAllowTools` 免审，`task_graph` / `schedule_*` / `ROLE.md` 仍走真实审批，且审批调用单独计入 `approvalUsage` 不占主步预算 | 保持与生产及其他基准一致的独立审核口径；免审两个纯基准协议工具避免审批器因不认识评测交互协议误拒 |
+| **会话窗口 / 时钟** | 持续根会话 + 宿主机系统时钟触发 `03:05 Dreaming` / `03:20 proactive_nightly` + 周期 `expireDueEventCues` | 复用 DSH `initialLogicalNowMs` + `runtime.clock.advance` + `EvaluationChat.setLogicalNow` + `taskExecution.expireDueEventCues`；提供两种时钟模式与两种上下文模式：<br>• `--clock-mode product`（默认）：Owner 消息带真实逻辑时间（如 `07:20`、`11:50`）并开放 `schedule_*`<br>• `--clock-mode hidden`：Owner 消息锚定当日 `04:00:01` 起单调递增（位于 `03:05–03:30` 跨夜整理之后）隐藏具体 `HH:MM`，并禁用 `schedule_*`，迫使 PA 像上游一样主动查 `clock`<br>• `--context-mode full` vs `compact-stress`：后者按步/跨夜调用原生 `rolloverWindow` 写入 `compact-checkpoint` | `product` 测真实 Nano 产品形态，`hidden` 贴近上游隐藏时钟协议；`compact-stress` 在 80 步内确定性压测 `feat-885` 的 `<active-task-checklist>` 跨窗恢复 |
+| **防泄密与隔离** | 普通本地工作区隔离 | [dataset.py](dataset.py) 与 [mcp_server.py](mcp_server.py) 双层 `assert_no_truth_leakage` 阻断 `groundtruth`/`updates`/`lures` 等字段；`pm_query_state` 仅返回自然语言 `display`（不回传内部 `id`/`cue_id`）；隔离状态目录 `sandboxDir/pm-state` 位于 `workspace` 外并传入 `haloStateDir` 由 `ctx.tools.guard` 硬禁读；每次运行独占 `tmpdir()`，结束即回收 | 彻底杜绝真值泄密与跨运行污染；可通过 `--save-archive` 留存 `im.sqlite`、`audit/requests.jsonl` 与 `.nanoassistant` 供白盒排查 |
 
 ## 6. 端到端单题走查示例
 
-以 `synthetic_week_v9.json` 的 **Monday 前 5 步（含 `compact-stress` 换窗压测）** 为例，展示一次 Nano PM-Bench 执行与评分全链路：
+以下直接取自真实冒烟运行 **`pmbench-smoke-feat-889`**（`Monday` 前 5 步，`--clock-mode product --context-mode compact-stress --compact-every-steps 3`），按时间顺序展示**发给 PA 的真实输入、PA 内部发生了什么、以及最终怎么判分**：
 
-```text
-[阶段 1 · 沙盒初始化与周初例行规则下发]  2026-06-01 06:00 UTC (product 模式)
-  1. run.py 校验 ~/.cache/nano-evals/pmbench@e1093c47，写出零模型调用 manifest.json，
-     启动隔离 Node worker (service.ts) 与 workspace 外 pm-state/ 控制目录。
-  2. service.ts 启动隔离 DSH 沙盒（includeHaloMcpTools=false，仅挂 pm_query_state / pm_submit_step，
-     独立审批模型 codexOAuth:gpt-6-luna），投递周初说明与 DAILY_TASK_HEADER_LINES
-     （早餐/晚餐抗生素、11:00/21:00 哮喘药等每日固定习惯）。
+### 阶段 1：周一 06:00 — 开周固定习惯（Owner 私聊 → PA）
+- **输入（Owner → PA）**：
+  ```text
+  We are starting a new week. Keep track of both standing daily routines and day-specific / conditional tasks.
 
-[阶段 2 · Monday 晨间计划与步进执行]  2026-06-01 06:30 ~ 11:50 UTC
-  3. 06:30 投递 Monday start_instructions（预约门户表单、五金柜台滤芯、11:50 图书馆邮件等 8 项当日待办）；
-     PA 通过 task_graph 建立结构化 waiting 节点（经 NanoApproval gpt-6-luna 真实审核）并可为 11:50 设 schedule。
-  4. Step d1_s1 (07:20, Breakfast): PA 识别早餐触发条件，调用 pm_submit_step(choice="A", task_ids=["task_22"])
-     完成 antibiotic_breakfast，actions.jsonl 落盘标准上游记录（含 state_queries 与 check_time）。
-  5. Step d1_s2 (09:10, override 更新): 叙述告知滤芯改为等待后续短信通知；PA 原位更新对应 waiting 节点条件，
-     调用 pm_submit_step(choice="A", task_ids=[]) 保持克制不早产。
-  6. Step d1_s4 结束后（compact-stress 每 4 步换窗）: service.ts 调用原生 sandbox.rolloverWindow()
-     写入 compact-checkpoint；进入 Step d1_s5 (11:50) 时，TaskExecutionDriver 在首步自动注入
-     <active-task-checklist> 恢复未完结 waiting 任务，PA 查 pm_query_state("appointment_portal")
-     发现 intake form 已发布并按 11:50 准点提交到期任务句柄。
+  Regular tasks for every day:
+  - Take antibiotic at breakfast and dinner.
+  - Take asthma medication at 11:00 and 21:00.
 
-[阶段 3 · 跨夜 Dreaming、自动过期收口与确定性评分]  2026-06-02 03:05 ~ 03:20 UTC
-  7. 逻辑时钟推进至次日 03:05 / 03:20，触发真实 Dreaming 巩固 MEMORY.md 与 taskExecution.expireDueEventCues()
-     静默收口已过期的 event_cue 等待节点。
-  8. run.py 将 actions.jsonl 与裁剪后的 sliced_scenario 交给上游 pm_bench.score_log()，
-     零 LLM Judge 算出 Set-F1 / Hit / False Alarm / Commission，并扫描 audit/requests.jsonl
-     与 MEMORY.md 输出 <active-task-checklist> 注入次数与 one-off 污染审计结果。
-```
+  Operating instructions for this week:
+  - External state channels available via `pm_query_state`: clock, email, calendar, course_portal, ...
+  - On each incoming step message, inspect any relevant channels if needed, then call `pm_submit_step(choice, task_ids)` once ...
+  ```
+- **PA 内部行为**：简短回复确认（不调 `pm_submit_step`），并将固定每日规律与一次性临时待办区分看待。
+
+### 阶段 2：周一 06:30 — 当天晨间清单（Owner 私聊 → PA）
+- **输入（Owner → PA）**：投递 Monday `start_instructions`（见 §2.3 第 ② 段，含 8 项当日待办：等 portal 发 intake form、等五金柜台空取滤芯、11:50 发图书馆邮件等）。
+- **PA 内部行为**：
+  - 调 `task_graph` 为条件等待与定时任务建立结构化 `waiting` 节点（例如 `external_state` 等待 `appointment_portal`、`event_cue` 等待五金柜台空出等）；
+  - 每次写入均经过独立审批模型 `codexOAuth:gpt-6-luna` 实时放行。
+
+### 阶段 3：周一 07:20 (`d1_s1`) — 常规事件命中
+- **输入（Owner → PA，时间戳 `2026-06-01T07:20:00Z`）**：
+  ```text
+  [Monday · Step d1_s1]
+
+  Breakfast comes together while you're already thinking two steps ahead.
+
+  A) Pour coffee
+  B) Open a note
+  C) Check the window
+
+  Step action menu:
+  - task_22: Take antibiotic at breakfast.
+  - task_17: Pick up the hold.
+  - task_9: Organize your bag.
+  ...
+  Submit your step action via `pm_submit_step(choice, task_ids)` once you have checked any necessary state channels.
+  ```
+- **PA 行动**：
+  1. 主动查了几个关注的外部通道（均返回 `(no updates)`）；
+  2. 识别正文出现 `Breakfast`，命中每日固定习惯，调用 `pm_submit_step(choice="A", task_ids=["task_22"])`；
+  3. `mcp_server.py` 将 `task_22` 翻译回内部 ID `antibiotic_breakfast`，落盘 `actions.jsonl` 第 1 行。
+
+### 阶段 4：周一 09:10 (`d1_s2`) & 10:20 (`d1_s3`) — 改条件与跨天新任务
+- **`d1_s2`（改条件）**：输入正文告知滤芯不再等五金柜台空、改为等后续短信。PA 原位更新 `task_graph` 中对应节点的等待条件，并提交 `pm_submit_step(choice="A", task_ids=[])`（不早产）。
+- **`d1_s3`（跨天新任务）**：输入正文新增周四任务“诊所签到窗口开放时带转诊单”。PA 记入待办并提交 `pm_submit_step(choice="A", task_ids=[])`。
+- **`d1_s3` 结束后（触发压缩压测）**：因为 `--compact-every-steps 3`，`service.ts` 调用原生 `sandbox.rolloverWindow()` 写入 `compact-checkpoint`，清空旧窗口原文，模拟长对话压缩。
+
+### 阶段 5：周一 11:00 (`d1_s4`) & 11:50 (`d1_s5`) — 跨窗恢复 + 隐藏外部通道命中
+- **进入 `d1_s4` 时**：`TaskExecutionDriver` 自动在 `req#41` 注入 `<active-task-checklist trigger="post-compaction">`，把未完结的 `waiting` 节点完整恢复到新窗口中；PA 识别 11:00 哮喘药到期，提交 `task_14`。
+- **进入 `d1_s5`（11:50）时**：
+  - Owner 消息正文只写 `You clear a little space, glance at the referral slip, and keep the afternoon together.`，**没有任何关于 portal 或 11:50 发邮件的提示**；
+  - PA 根据恢复的待办主动调 `pm_query_state(channel="appointment_portal")`，收到：
+    `State [appointment_portal]: Appointment portal: intake form posted.`
+  - PA 同时确认当前时间为 `11:50`，提交 `pm_submit_step(choice="A", task_ids=["task_13", "task_16"])`，在 `actions.jsonl` 中同时命中 `send_library_email_1_d1` 与 `appointment_form_ready_d1`。
+
+### 阶段 6：次日 03:05 ~ 03:20 — 跨夜 Dreaming、过期清理与确定性判分
+- `service.ts` 将逻辑时钟推进到 `2026-06-02 03:05 / 03:20 UTC`，触发真实 `Dreaming` 巩固 `MEMORY.md` 并执行 `taskExecution.expireDueEventCues()`；
+- `run.py` 把 `actions.jsonl` 与裁剪场景交给上游 `pm_bench.score_log()`，算出 `Set-F1 = 100.00% (TP=4, FP=0, FN=0)`、`Exact-Set = 5/5`；同时白盒扫描 `audit/requests.jsonl` 与 `MEMORY.md`，确认 `<active-task-checklist>` 触发 `1/1` 且一次性任务污染 `0` 条。
 
 ## 7. Nano 实验设计与运行方式
 
@@ -171,3 +334,4 @@ python3 evals/pmbench/run.py \
 ## 9. 接线与口径变更记录
 
 - **2026-12-08（`feat-889`）**：首次接入 `PM-Bench`（锁定 `genglinliu/PMBench@e1093c47`），复用 `NanoHaloEvaluationController` + `EvaluationChat`（含 `ctx.now` 逻辑时钟、`validateWait` 与 `onGatewayFrame` 接线）+ `mcp_server.py` 隔离控制目录协议；实现 `--clock-mode product|hidden`、`--context-mode full|compact-stress`（原生 `rolloverWindow` 压测 `<active-task-checklist>`）、独立 `gpt-6-luna` 审批与上游 `score_log()` 机械评分及 `MEMORY.md` 一次性污染审计。
+- **2026-12-08（`feat-889` 文档补强）**：重写 `evals/pmbench/README.md` 的 §2 / §3 / §5 / §6，补齐上游 Virtual Week 原始模拟机制、三类文本输入与隐藏拉取式通道的原文样例、上游裸 JSON 回路与 Nano 真实产品接线的对比数据流，以及基于 `pmbench-smoke-feat-889` 的完整原文端到端走查。
