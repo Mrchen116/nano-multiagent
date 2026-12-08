@@ -471,20 +471,7 @@ flowchart LR
 
 ## 本仓对应关系
 
-本方法在 nano-multiagent 中的主要落点：
-
-- 常驻入口：[`../../AGENTS.md`](../../AGENTS.md)
-- 产品入口：[`../../README.md`](../../README.md)
-- 跨包架构：[`../../SPEC.md`](../../SPEC.md)
-- 全仓地图与实际权威：[`../README.md`](../README.md)
-- current 行为：[`../specs/README.md`](../specs/README.md)
-- 开发流程：[`change-workflow.md`](change-workflow.md)
-- 运维入口：[`../operations/README.md`](../operations/README.md)
-- change unit：[`../changes/README.md`](../changes/README.md)
-- LLM 交互日志与参考仓入口：[`../../AGENTS.md`](../../AGENTS.md#调研与联调入口)
-- 本方法论的证据记录：[`../research/studies/agent-native-repository-knowledge-system-2026-07-30/research.md`](../research/studies/agent-native-repository-knowledge-system-2026-07-30/research.md)
-
-新增、移动或退役长期文档时，应同时检查这些 live 入口，但不批量改写历史材料中的语境链接。
+落点以 [文档地图](../README.md) 为准，不在这里再列一套入口。本方法论的证据记录见 [研究包](../research/studies/agent-native-repository-knowledge-system-2026-07-30/research.md)。新增、移动或退役长期文档时更新地图和领域入口，不批量改写历史材料中的语境链接。
 
 ### 本仓的更新闭环
 

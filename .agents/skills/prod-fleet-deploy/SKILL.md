@@ -21,7 +21,7 @@ description: "用户明确要求部署、更新或重启个人生产公网 IM �
 - 切换版本或停服务前，按 [unit 部署提示词检查](references/runbook.md#unit-部署提示词) 核对各服务实际已部署 SHA 到目标 SHA 涉及的 unit，读取 active/archive 中固定命名的 `deployment-prompt.md`。适用且未完成的一次性迁移必须纳入本次部署，按提示词的时机、步骤与验证执行并留档；不能只拉代码重启，也不能因提示词已在早先设计提交中出现而漏检。
 - 合并、部署、更新或重启不包含发包授权。只有用户明确要求发布安装包时才按 [安装包发布规范](../../../docs/operations/local-stack.md#发布首次安装包) 使用确定的版本号发布；指定已发布版本做正式升级时，同时切换官网全部安装入口，按 [官网安装入口验收](references/runbook.md#官网安装入口验收) 核对同一版本及源码提交。纯服务重启沿用已选定的整组清单。
 
-- 当前拓扑与入口以 [生产舰队](../../../docs/operations/prod-fleet.md) 为准：官网经 Cloudflare Tunnel 到 Mini 的唯一 loopback IM；MacBook Air 不运行 IM。普通部署更新这套源站即更新官网，不另建公网实例。
+- 当前拓扑与入口只维护在 [生产舰队](../../../docs/operations/prod-fleet.md)。普通部署更新这套源站即更新官网，不另建公网实例。
 - Tunnel 必须使用生产舰队记录的已验证的 HTTP2/IPv6 路径（QUIC/IPv6 仅用于明确授权的回退或对照）与健康 supervisor；涉及公网 IM 或 Tunnel 运行服务时，部署前用已安装的 `~/.nanoassistant/bin/prod-tunnel.py --ready` 检查现有路径，取得目标代码后再执行 `scripts/prod_tunnel.py --ready`，失败先修出口，不继续停 IM 或切换协议/IP 家族。系统代理设置和端口连通不算出口验收。
 - 生产部署统一由 Air 手动发起，Mini 接收已确认的精确 Git SHA，Air 接收已发布的 Mac Desktop 版本及对应源码 SHA；合并或两机开发不触发部署。两机开发主仓只 fetch 并保留 dirty/untracked，Mini 从固定 detached `prod-main` 运行；Air 由 Desktop 管理唯一生产 Gateway，更新与恢复见 [Desktop 操作单](references/runbook.md#air-从源码节点迁移到-desktop)。Mini IM 数据、安装清单与 Tunnel Python 也独立于开发主仓，实际路径以生产舰队为准。切换前停止受影响服务，再在 Mini 的生产 checkout 安装锁定依赖并构建；版本不编码进目录名。
 - Mini 源码服务使用生产舰队记录的固定 Node 运行时；Air 跟随 Mac 发行包的运行时；升级时核对官方包哈希与 Brotli 补丁，更新 IM launcher、Gateway 自启及子进程 PATH，再验证 IM/Gateway/DSH 的 live executable。具体步骤见 [Node 运行时升级](references/runbook.md#node-运行时升级)。
