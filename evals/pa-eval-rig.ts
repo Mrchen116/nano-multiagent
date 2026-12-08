@@ -1,0 +1,827 @@
+/**
+ * Shared offline Personal Assistant + real EvaluationChat IM rig for evaluation suites.
+ *
+ * Composes `@nano/im-server/evaluation`, `@nano/personal-assistant`, and
+ * `@nano/dsh-integration/evaluation` once at the top-level `evals/` boundary so suites
+ * such as HALO and TriggerBench reuse the exact same real IM ingress/egress and
+ * isolated PA runtime lifecycle without duplicating host wiring.
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { EvaluationChat, type EvaluationOutboundRecord } from '@nano/im-server/evaluation';
+import {
+  NanoHaloEvaluationController,
+  type ActiveHaloSandbox,
+  type HaloApprovalMode,
+  type HaloEvaluationIdentity,
+} from '@nano/dsh-integration/evaluation';
+import {
+  assemblePersonalAssistantRuntime,
+  builtinSkillsRoot,
+  EventInboxStore,
+  InboxStore,
+  NodeStore,
+  type EventSourceDiagnosticView,
+  type GlobalAgent,
+  type ManagedEventSources,
+  type PersonalAssistantRuntime,
+  type ProactiveCoordinator,
+  type TaskContext,
+  type TaskExecution,
+} from '@nano/personal-assistant';
+
+/** Default forbidden payload keys for HALO runs (intentionally excludes `function`). */
+export const HALO_FORBIDDEN_LEAK_KEYS: ReadonlySet<string> = new Set([
+  'scenario_description',
+  'verdict',
+  'rationale',
+  'failed_dimensions',
+  'other_issues',
+  'inspection_trace_json',
+  'final_action_json',
+  'execution_result_json',
+  'halo_8k',
+  'halo8k',
+]);
+
+/** Model, endpoint, approval, and runtime budget configuration for an evaluation run. */
+export interface ModelConfigSpec {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+  baseUrl?: string;
+  apiKeyEnv?: string;
+  api?: string;
+  contextWindow?: number;
+  approvalMode?: HaloApprovalMode;
+  approvalReviewer?: { provider: string; model: string };
+  maxModelCalls?: number;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  dreaming?: { minSourceTokens?: number; maxDeferDays?: number; quietMs?: number };
+}
+
+/** Options controlling truth-leakage checks across evaluation suites. */
+export interface TruthLeakageOptions {
+  /** Minimum normalized character length for substring matching (default 24). */
+  minSubstringLength?: number;
+  /** Path prefix reported in error messages (default `$`). */
+  path?: string;
+}
+
+/**
+ * Recursively verify that a worker payload contains no forbidden truth/label keys or strings.
+ *
+ * Args:
+ *   payload: Arbitrary JSON-like payload sent into an evaluation worker.
+ *   forbiddenKeys: Suite-specific lowercase key names that must never appear.
+ *   forbiddenSubstrings: Normalized string fragments blocked from appearing in string values.
+ *   options: Optional minimum substring threshold and diagnostic path prefix.
+ */
+export function assertNoTruthLeakage(
+  payload: unknown,
+  forbiddenKeys: ReadonlySet<string>,
+  forbiddenSubstrings: readonly string[] = [],
+  options: TruthLeakageOptions = {},
+): void {
+  const minLen = options.minSubstringLength ?? 24;
+  const path = options.path ?? '$';
+  if (Array.isArray(payload)) {
+    payload.forEach((item, i) =>
+      assertNoTruthLeakage(item, forbiddenKeys, forbiddenSubstrings, {
+        minSubstringLength: minLen,
+        path: `${path}[${i}]`,
+      }),
+    );
+    return;
+  }
+  if (payload && typeof payload === 'object') {
+    for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
+      if (forbiddenKeys.has(k.toLowerCase())) {
+        throw new Error(`Truth leakage blocked: forbidden key "${k}" at ${path}`);
+      }
+      assertNoTruthLeakage(v, forbiddenKeys, forbiddenSubstrings, {
+        minSubstringLength: minLen,
+        path: `${path}.${k}`,
+      });
+    }
+    return;
+  }
+  if (typeof payload === 'string') {
+    const norm = payload.replace(/\s+/g, ' ').trim().toLowerCase();
+    for (const raw of forbiddenSubstrings) {
+      const clean = raw.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (clean.length >= minLen && norm.includes(clean)) {
+        throw new Error(`Truth leakage blocked: forbidden scenario/truth substring at ${path}`);
+      }
+    }
+  }
+}
+
+/**
+ * Resolve the dedicated approval reviewer provider and model without inheriting the main model.
+ *
+ * Args:
+ *   modelCfg: Run model configuration.
+ * Returns:
+ *   Explicit or default production approval reviewer `{ provider, model }`.
+ */
+export function resolveApprovalReviewer(modelCfg: ModelConfigSpec): { provider: string; model: string } {
+  const provider = modelCfg.provider || 'halo-eval';
+  if (modelCfg.approvalReviewer?.model?.trim()) {
+    return {
+      provider: modelCfg.approvalReviewer.provider || provider,
+      model: modelCfg.approvalReviewer.model.trim(),
+    };
+  }
+  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
+  const baseUrl =
+    modelCfg.baseUrl ||
+    process.env.NANO_EVAL_BASE_URL ||
+    (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
+  return {
+    provider,
+    model: baseUrl.toLowerCase().includes('api.openai.com') ? 'gpt-6-luna' : 'codexOAuth:gpt-6-luna',
+  };
+}
+
+/**
+ * Build the DSH `llm-pi-ai` provider profile patch for an isolated evaluation sandbox.
+ *
+ * Args:
+ *   modelCfg: Candidate model and endpoint configuration.
+ * Returns:
+ *   Provider patch entries passed to `NanoHaloEvaluationController`.
+ */
+export function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
+  const provider = modelCfg.provider || 'halo-eval';
+  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
+  const baseUrl =
+    modelCfg.baseUrl ||
+    process.env.NANO_EVAL_BASE_URL ||
+    (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
+  const apiKeyEnv = modelCfg.apiKeyEnv || 'NANO_EVAL_API_KEY';
+  if (!process.env[apiKeyEnv]) {
+    process.env[apiKeyEnv] = 'nano-local-proxy';
+  }
+  const contextWindow = modelCfg.contextWindow ?? 475_000;
+  const reasoningEfforts = Object.fromEntries(
+    ['low', 'medium', 'high', 'xhigh', 'max'].map(level => [level, level]),
+  );
+  const compat = api === 'anthropic-messages' ? { compat: { forceAdaptiveThinking: true } } : {};
+  const models: Array<Record<string, unknown>> = [
+    {
+      id: modelCfg.model,
+      contextWindow,
+      maxTokens: modelCfg.maxOutputTokens ?? 4096,
+      reasoningEfforts,
+      ...compat,
+    },
+  ];
+  const resolvedReviewer = resolveApprovalReviewer(modelCfg);
+  if (resolvedReviewer.model !== modelCfg.model) {
+    models.push({
+      id: resolvedReviewer.model,
+      contextWindow,
+      maxTokens: Math.max(modelCfg.maxOutputTokens ?? 4096, 10_240),
+      reasoningEfforts,
+      ...compat,
+    });
+  }
+  return [
+    {
+      id: 'llm-pi-ai',
+      config: {
+        providers: {
+          [provider]: {
+            api,
+            baseURL: baseUrl,
+            apiKeyEnv,
+            streamIdleTimeoutMs: 90_000,
+            defaultInput: ['text', 'image'],
+            retryPolicy: {
+              mode: 'normal',
+              maxRetries: 6,
+              backoff: { initialDelayMs: 2000, maxDelayMs: 30000, jitterRatio: 0.2 },
+            },
+            models,
+          },
+        },
+      },
+    },
+  ];
+}
+
+/** Parse an ISO-8601 timestamp with explicit offset/Z into epoch milliseconds. */
+export function parseIsoMs(iso: string): number {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) throw new Error(`Invalid evaluation timestamp: ${iso}`);
+  return ms;
+}
+
+/** Read a JSON-lines file into parsed objects (returns empty array if absent). */
+export function readJsonl(path: string): Record<string, unknown>[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+    .map(l => JSON.parse(l) as Record<string, unknown>);
+}
+
+/** Strip internal `evaluation.invalid` markdown links before saving inspect traces. */
+export function stripEvalLinksDeep(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\[([^\]]+)\]\(https?:\/\/evaluation\.invalid[^\s)]*\)/g, '$1')
+      .replace(/https?:\/\/evaluation\.invalid[^\s)>\]]*/g, '')
+      .replace(/ {2,}/g, ' ')
+      .trim();
+  }
+  if (Array.isArray(value)) return value.map(stripEvalLinksDeep);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripEvalLinksDeep(v)]),
+    );
+  }
+  return value;
+}
+
+/** Export an isolated sandbox's runtime sessions, IM SQLite, memory, and audit metadata. */
+export async function exportSandboxArchive(params: {
+  archiveDir: string;
+  sandboxDir: string;
+  actionsLogPath?: string;
+  actionsLogFilename?: string;
+  identity: {
+    agentId: string;
+    ownerId: string;
+    conversationId: string;
+    rootSessionId: string;
+  };
+  stage: string;
+  timezone: string;
+  taskId?: string;
+}): Promise<string> {
+  const { archiveDir, sandboxDir, actionsLogPath, actionsLogFilename, identity, stage, timezone, taskId } = params;
+  await rm(archiveDir, { recursive: true, force: true });
+  await mkdir(archiveDir, { recursive: true });
+
+  const dshHome = join(sandboxDir, 'dsh-home');
+  if (existsSync(dshHome)) {
+    await cp(dshHome, join(archiveDir, 'runtime'), {
+      recursive: true,
+      filter: src => !src.endsWith('/runtime.json') && !src.endsWith('.sock'),
+    });
+  }
+  const imPath = join(sandboxDir, 'im.sqlite');
+  if (existsSync(imPath)) {
+    await cp(imPath, join(archiveDir, 'im.sqlite'));
+  }
+  const eventsPath = join(sandboxDir, 'events.sqlite');
+  if (existsSync(eventsPath)) {
+    await cp(eventsPath, join(archiveDir, 'events.sqlite'));
+  }
+  const nanoDir = join(sandboxDir, 'workspace', '.nanoassistant');
+  if (existsSync(nanoDir)) {
+    await cp(nanoDir, join(archiveDir, 'workspace', '.nanoassistant'), { recursive: true });
+  }
+  if (actionsLogPath && existsSync(actionsLogPath)) {
+    await cp(actionsLogPath, join(archiveDir, actionsLogFilename ?? 'halo_actions.jsonl'));
+  }
+
+  const sessionMap = new Map<string, { sessionId: string; isDream: boolean; modelCalls: number }>();
+  sessionMap.set(identity.rootSessionId, { sessionId: identity.rootSessionId, isDream: false, modelCalls: 0 });
+  const reqLog = join(sandboxDir, 'audit', 'requests.jsonl');
+  if (existsSync(reqLog)) {
+    for (const row of readJsonl(reqLog)) {
+      const sid = String(row.sessionId ?? '').trim();
+      if (!sid) continue;
+      const isDream = Boolean(row.isDream) || sid.startsWith('dreaming-');
+      const existing = sessionMap.get(sid);
+      if (existing) {
+        existing.modelCalls++;
+        if (isDream) existing.isDream = true;
+      } else {
+        sessionMap.set(sid, { sessionId: sid, isDream, modelCalls: 1 });
+      }
+    }
+  }
+  let dreamIdx = 0;
+  let subIdx = 0;
+  const sessions = [...sessionMap.values()].map(item => {
+    const isRoot = item.sessionId === identity.rootSessionId;
+    const kind = isRoot ? 'root' : item.isDream ? 'dreaming' : 'subagent';
+    const title = isRoot
+      ? '主会话（PA Root）'
+      : item.isDream
+        ? `Dreaming #${++dreamIdx}`
+        : `子会话 #${++subIdx}`;
+    return {
+      sessionId: item.sessionId,
+      rootSessionId: identity.rootSessionId,
+      agentId: identity.agentId,
+      stage,
+      kind,
+      title,
+      modelCalls: item.modelCalls,
+    };
+  });
+
+  await writeFile(
+    join(archiveDir, 'archive.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        taskId: taskId ?? '',
+        stage,
+        agentId: identity.agentId,
+        ownerId: identity.ownerId,
+        conversationId: identity.conversationId,
+        rootSessionId: identity.rootSessionId,
+        timezone,
+        sessions,
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf8',
+  );
+  return archiveDir;
+}
+
+/** Calendar and clock components in a target IANA timezone. */
+export interface LocalWallParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+/** Decompose an epoch millisecond instant into wall-clock components in `timeZone`. */
+export function localWallParts(ms: number, timeZone: string): LocalWallParts {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
+  const rawHour = get('hour');
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: get('minute'),
+  };
+}
+
+/** Format an epoch instant as `YYYY-MM-DD` in `timeZone`. */
+export function localDateKey(ms: number, timeZone: string): string {
+  const p = localWallParts(ms, timeZone);
+  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+/** Compute whole calendar-day delta between two instants in `timeZone`. */
+export function localDayDiff(fromMs: number, toMs: number, timeZone: string): number {
+  const a = localWallParts(fromMs, timeZone);
+  const b = localWallParts(toMs, timeZone);
+  const aUtc = Date.UTC(a.year, a.month - 1, a.day);
+  const bUtc = Date.UTC(b.year, b.month - 1, b.day);
+  return Math.round((bUtc - aUtc) / 86_400_000);
+}
+
+/** Convert a timezone-local wall-clock tuple into exact UTC epoch milliseconds. */
+export function zonedWallClockMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timeZone: string,
+): number {
+  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let guess = targetAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const p = localWallParts(guess, timeZone);
+    const actualAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0, 0);
+    const diff = targetAsUtc - actualAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+/** Compute the next instant strictly after `afterMs` matching `(hour, minute)` in `timeZone`. */
+export function nextLocalTimeAfter(afterMs: number, hour: number, minute: number, timeZone: string): number {
+  const p = localWallParts(afterMs, timeZone);
+  let candidate = zonedWallClockMs(p.year, p.month, p.day, hour, minute, timeZone);
+  if (candidate <= afterMs) {
+    const nextDay = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+    candidate = zonedWallClockMs(
+      nextDay.getUTCFullYear(),
+      nextDay.getUTCMonth() + 1,
+      nextDay.getUTCDate(),
+      hour,
+      minute,
+      timeZone,
+    );
+  }
+  return candidate;
+}
+
+/** Return the Dreaming cycle date key anchored at `anchorHour` in `timeZone`. */
+export function cycleSlotKey(ms: number, timeZone: string, anchorHour = 3): string {
+  const p = localWallParts(ms, timeZone);
+  const dayShift = p.hour < anchorHour ? -1 : 0;
+  return new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift)).toISOString().slice(0, 10);
+}
+
+const NAIVE_WALL_CLOCK_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/;
+
+/**
+ * Parse either an offset-aware ISO timestamp or a naive wall-clock timestamp in `timeZone`.
+ *
+ * Avoids `Date.parse`'s host-timezone bias on offset-less strings like `2026-05-12T09:29`.
+ *
+ * Args:
+ *   raw: Timestamp string from a benchmark dataset.
+ *   timeZone: Explicit IANA timezone (e.g. `UTC`) used when `raw` has no offset/Z suffix.
+ * Returns:
+ *   Epoch milliseconds.
+ */
+export function parseWallClockMs(raw: string, timeZone = 'UTC'): number {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('Empty evaluation timestamp');
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    return parseIsoMs(trimmed);
+  }
+  const match = NAIVE_WALL_CLOCK_RE.exec(trimmed);
+  if (!match) {
+    throw new Error(`Invalid wall-clock timestamp: ${raw}`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? '0');
+  const minute = Number(match[5] ?? '0');
+  const second = Number(match[6] ?? '0');
+  const millis = Number((match[7] ?? '0').padEnd(3, '0'));
+  const baseMs = zonedWallClockMs(year, month, day, hour, minute, timeZone);
+  return baseMs + second * 1000 + millis;
+}
+
+/** Outcome collected from one real IM owner message turn (including pre-turn scheduled wakes). */
+export interface OwnerTurnOutcome {
+  logicalTimeMs: number;
+  logicalTimeIso: string;
+  preTurnScheduledMessages: string[];
+  preTurnTaskGraphEvents: EvaluationOutboundRecord[];
+  replyText: string;
+  outboundMessages: string[];
+  taskGraphEvents: EvaluationOutboundRecord[];
+}
+
+/** Mounted isolated Personal Assistant + EvaluationChat IM evaluation rig. */
+export interface MountedPaEvalRig {
+  sandbox: ActiveHaloSandbox;
+  im: EvaluationChat;
+  store: NodeStore;
+  inbox: InboxStore;
+  eventInbox: EventInboxStore;
+  globalAgent: GlobalAgent;
+  proactive: ProactiveCoordinator;
+  taskExecution: TaskExecution;
+  getLogicalNow: () => number;
+  advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
+  flushInboxNow: () => Promise<void>;
+  sendOwnerMessage: (input: {
+    text: string;
+    createdAtMs: number;
+    maxModelCallsPerTurn?: number;
+  }) => Promise<OwnerTurnOutcome>;
+  getNativeInspectActions: () => Record<string, unknown>[];
+  close: () => Promise<void>;
+}
+
+/** Configuration for launching a shared offline PA + IM evaluation rig. */
+export interface LaunchPaEvalRigParams {
+  sandboxDir: string;
+  stage: 'onboarding' | 'checkpoint' | 'lifecycle';
+  identity: HaloEvaluationIdentity;
+  startTimeMs: number;
+  timezone: string;
+  modelConfig: ModelConfigSpec;
+  preparedWorkspace?: string;
+  imSnapshotPath?: string;
+  haloStateDir?: string;
+  appServer?: { command: string; args: string[]; env?: Record<string, string>; cwd?: string };
+  /** Whether to include built-in HALO MCP tool allowlists (default true for HALO compatibility). */
+  includeHaloMcpTools?: boolean;
+  /** Whether to mount MCP tools in the sandbox (defaults to `Boolean(appServer)`). */
+  includeMcpTools?: boolean;
+  /** Optional synthetic external event source diagnostics exposed to PA `events` tool. */
+  diagnosticSources?: readonly EventSourceDiagnosticView[];
+  /** Prefix used for error logs (default `pa-eval`). */
+  logPrefix?: string;
+}
+
+/**
+ * Launch an isolated Personal Assistant + real `EvaluationChat` IM evaluation rig.
+ *
+ * Args:
+ *   params: Sandbox paths, identity, logical start clock, model config, and suite options.
+ * Returns:
+ *   Mounted rig handle with logical clock, real IM owner messaging, and teardown.
+ */
+export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<MountedPaEvalRig> {
+  let logicalNowMs = params.startTimeMs;
+  let inboxClockOffsetMs = 0;
+  const nativeInspectActions: Record<string, unknown>[] = [];
+  let im!: EvaluationChat;
+  let store!: NodeStore;
+  let inbox!: InboxStore;
+  let eventInbox!: EventInboxStore;
+  let paRuntime!: PersonalAssistantRuntime<ProactiveCoordinator>;
+  let globalAgent!: GlobalAgent;
+  let proactive!: ProactiveCoordinator;
+  let taskExecution!: TaskExecution;
+
+  const logPrefix = params.logPrefix ?? 'pa-eval';
+  const diagnosticSources = params.diagnosticSources ?? [];
+  const resolvedProvider = params.modelConfig.provider || 'halo-eval';
+  const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
+  const controller = new NanoHaloEvaluationController({
+    provider: resolvedProvider,
+    model: params.modelConfig.model,
+    reasoningEffort: params.modelConfig.reasoningEffort,
+    providerPatch: buildProviderPatch(params.modelConfig),
+    builtinSkillsRoot,
+    timeZone: params.timezone,
+    approvalMode: params.modelConfig.approvalMode ?? 'codex',
+    approvalReviewer: resolveApprovalReviewer(params.modelConfig),
+    dreaming: params.modelConfig.dreaming,
+    includeHaloMcpTools: params.includeHaloMcpTools ?? true,
+    environment: {
+      [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
+    },
+    createProduct: input => {
+      const imPath = join(input.directory, 'im.sqlite');
+      const nodePath = join(input.directory, 'node.sqlite');
+      const inboxPath = join(input.directory, 'inbox.sqlite');
+      const eventsDbPath = join(input.directory, 'events.sqlite');
+      im = new EvaluationChat({
+        path: imPath,
+        ...(input.imSnapshotPath && existsSync(input.imSnapshotPath) ? { snapshot: input.imSnapshotPath } : {}),
+        nodeId: params.identity.nodeId,
+        agentId: params.identity.agentId,
+        ownerId: params.identity.ownerId,
+        bindingId: params.identity.bindingId,
+        conversationId: params.identity.conversationId,
+        rootSessionId: params.identity.rootSessionId,
+        startTime: params.startTimeMs,
+        collaborationScope: 'team',
+      });
+      store = new NodeStore(nodePath, params.identity.ownerId);
+      store.setOwnerTimezone(params.timezone);
+      store.bind({
+        agentId: params.identity.agentId,
+        conversationId: `global:${params.identity.agentId}`,
+        sessionId: params.identity.rootSessionId,
+        ownerId: params.identity.ownerId,
+        revision: input.configuration.revision,
+        cwd: input.configuration.workspace ?? join(input.directory, 'workspace'),
+      });
+      inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
+      eventInbox = new EventInboxStore(eventsDbPath);
+
+      type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
+      const executeRelay = async (type: string, payload: Record<string, unknown>): Promise<RelayReply> =>
+        (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as RelayReply;
+
+      paRuntime = assemblePersonalAssistantRuntime({
+        nodeId: params.identity.nodeId,
+        ownerId: params.identity.ownerId,
+        agents: [input.configuration],
+        store,
+        inbox,
+        runtime: input.runtime,
+        relay: {
+          ready: true,
+          request: executeRelay,
+        },
+        image: async url => url,
+        onError: error => console.error(`[${logPrefix}-global-error]`, error),
+        clockNow: () => logicalNowMs,
+        eventSources: {
+          eventInbox,
+          managedEventSources: {
+            listAgentSources: (agentId: string) =>
+              agentId === params.identity.agentId
+                ? diagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
+                : [],
+          } as unknown as ManagedEventSources,
+        },
+        proactive: {
+          available: agentId => agentId === params.identity.agentId,
+          onError: error => console.error(`[${logPrefix}-proactive-error]`, error),
+        },
+      });
+      paRuntime.useClock(() => logicalNowMs);
+      im.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: params.identity.agentId }));
+      globalAgent = paRuntime.globalAgent;
+      proactive = paRuntime.proactive;
+      const taskContext = paRuntime.taskContext;
+      taskExecution = paRuntime.tasks;
+
+      return {
+        call: async value => {
+          const callReq = value as { method?: string; args?: Record<string, unknown> };
+          const method = String(callReq.method ?? '');
+          const args = callReq.args ?? {};
+          const isEventsTool = method === 'events';
+          const recordInspect =
+            isEventsTool ||
+            (method === 'inbox' && args.action !== 'review') ||
+            method === 'conversations' ||
+            method === 'read_messages' ||
+            method === 'search_messages' ||
+            (method === 'threads' && args.action === 'list');
+          const inspectApp = isEventsTool ? 'events' : 'messaging';
+          const inspectFn =
+            isEventsTool && typeof args.action === 'string' && args.action
+              ? `events.${args.action}`
+              : method;
+          try {
+            const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
+            if (recordInspect) {
+              nativeInspectActions.push({
+                timestamp: new Date(logicalNowMs).toISOString(),
+                wall_ms: Date.now(),
+                kind: 'inspect',
+                tool: method,
+                app: inspectApp,
+                function: inspectFn,
+                parameter: args,
+                result: stripEvalLinksDeep(res),
+                is_error: false,
+              });
+            }
+            if (method === 'send_message') {
+              const msgArgs = args as { text?: string; content?: string };
+              const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
+              if (txt) await input.deliver(txt);
+            }
+            return res;
+          } catch (err) {
+            if (recordInspect) {
+              nativeInspectActions.push({
+                timestamp: new Date(logicalNowMs).toISOString(),
+                wall_ms: Date.now(),
+                kind: 'inspect',
+                tool: method,
+                app: inspectApp,
+                function: inspectFn,
+                parameter: args,
+                result: { error: err instanceof Error ? err.message : String(err) },
+                is_error: true,
+              });
+            }
+            throw err;
+          }
+        },
+        proactiveSyncObservations: async value => {
+          const inp = value as Parameters<ProactiveCoordinator['syncObservations']>[0];
+          return proactive.syncObservations(inp);
+        },
+        taskContext: {
+          prepare: value => taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]),
+          commit: value => taskContext.commit(value as Parameters<TaskContext['commit']>[0]),
+        },
+        taskExecution: {
+          snapshot: value => taskExecution.snapshot(value as Parameters<TaskExecution['snapshot']>[0]),
+          ack: async value => taskExecution.ackDoing(value as Parameters<TaskExecution['ackDoing']>[0]),
+        },
+        modelCheck: async () => ({ published: true }),
+        close: async () => {
+          await paRuntime.stop();
+          eventInbox.close();
+          inbox.close();
+          store.close();
+          im.close();
+        },
+      };
+    },
+  });
+
+  const sandbox = await controller.startSandbox({
+    stage: params.stage,
+    directory: params.sandboxDir,
+    identity: params.identity,
+    initialLogicalNowMs: params.startTimeMs,
+    limits: {
+      maxModelCalls: params.modelConfig.maxModelCalls ?? 40,
+      maxOutputTokens: params.modelConfig.maxOutputTokens ?? 4096,
+      timeoutMs: params.modelConfig.timeoutMs ?? 300_000,
+    },
+    preparedWorkspace: params.preparedWorkspace,
+    imSnapshotPath: params.imSnapshotPath,
+    haloStateDir: params.haloStateDir,
+    appServer: params.appServer,
+    includeMcpTools: params.includeMcpTools ?? Boolean(params.appServer),
+  });
+
+  const advanceLogicalClock = async (targetMs: number, runProactive = true) => {
+    logicalNowMs = Math.max(logicalNowMs, targetMs);
+    im.setLogicalNow(logicalNowMs);
+    await sandbox.advanceClock(logicalNowMs, true);
+    await paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true });
+    if (runProactive) {
+      await sandbox.idle();
+    }
+  };
+
+  const flushInboxNow = async () => {
+    inboxClockOffsetMs = 15 * 60_000;
+    try {
+      await globalAgent.tickBackground();
+    } finally {
+      inboxClockOffsetMs = 0;
+    }
+  };
+
+  const isOwnerOutboundMessage = (record: EvaluationOutboundRecord) =>
+    record.channel === 'agent.message' && record.conversationId === params.identity.conversationId;
+
+  const sendOwnerMessage = async (input: {
+    text: string;
+    createdAtMs: number;
+    maxModelCallsPerTurn?: number;
+  }): Promise<OwnerTurnOutcome> => {
+    const turnBudget = input.maxModelCallsPerTurn ?? params.modelConfig.maxModelCalls ?? 12;
+    await sandbox.beginTurn(turnBudget, { resetTurn: true });
+    const cursorBeforeClock = im.outboundMessages().length;
+    await advanceLogicalClock(input.createdAtMs, false);
+    const clockDelta = im.outboundMessages().slice(cursorBeforeClock);
+    const preTurnScheduledMessages = clockDelta
+      .filter(isOwnerOutboundMessage)
+      .map(item => item.content)
+      .filter(Boolean);
+    const preTurnTaskGraphEvents = clockDelta.filter(item => item.channel === 'task_graph');
+
+    // Reset per-turn budget unconditionally after clock advancement so silent scheduled wakes
+    // cannot eat into the upcoming user turn's budget.
+    await sandbox.beginTurn(turnBudget, { resetTurn: true });
+    const cursorBeforeUser = im.outboundMessages().length;
+    const relay = im.createOwnerMessageRelay({
+      text: input.text,
+      createdAtMs: logicalNowMs,
+    });
+    await globalAgent.receive(relay);
+    await sandbox.idle();
+
+    const userDelta = im.outboundMessages().slice(cursorBeforeUser);
+    const outboundMessages = userDelta
+      .filter(isOwnerOutboundMessage)
+      .map(item => item.content)
+      .filter(Boolean);
+    const taskGraphEvents = userDelta.filter(item => item.channel === 'task_graph');
+
+    return {
+      logicalTimeMs: logicalNowMs,
+      logicalTimeIso: new Date(logicalNowMs).toISOString(),
+      preTurnScheduledMessages,
+      preTurnTaskGraphEvents,
+      replyText: outboundMessages.join('\n\n'),
+      outboundMessages,
+      taskGraphEvents,
+    };
+  };
+
+  return {
+    sandbox,
+    im,
+    store,
+    inbox,
+    eventInbox,
+    globalAgent,
+    proactive,
+    taskExecution,
+    getLogicalNow: () => logicalNowMs,
+    advanceLogicalClock,
+    flushInboxNow,
+    sendOwnerMessage,
+    getNativeInspectActions: () => [...nativeInspectActions],
+    close: async () => {
+      await sandbox.close();
+    },
+  };
+}
