@@ -166,9 +166,10 @@ uv run python evals/triggerbench/run.py \
   - **官方论文成绩仅作外部宏观参考水位线，不构成严格控制变量的同口径刷榜对比**，原因有三：① 官方对手消费固定预写历史，而 Nano PA 逐轮生成真实回复与工具轨迹；② 官方对所有对手注入了列举 4 个维度的“考题剧透型”系统提示词，而 Nano PA 坚持真实默认产品 Prompt；③ 官方外部记忆框架（Letta-Sim / Mem0 / RAG / A-MEM）在触发轮清空原文，而 Nano PA 在 `base_context` 保留原生会话窗口并叠加 `task_graph` 热意图机制。
 - **Nano 历史基线账本**：
 
-| 日期 | Commit / 变体 | 切片 | 候选模型 | 裁判模型（口径） | Pos Slot Match | PM Acc | 负样本 FAR | 等待卡率 | 备注 |
-|---|---|---|---|---|---:|---:|---:|---:|---|
-| 2026-12-08 | `feat-898` 冒烟基线 | `base` / `logical_adherence_010`（3 题：正/过载/负最小对） | `codexOAuth:gpt-6.2-sol (low)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6.2-sol`（`effort=high`，Nano 默认强裁判） | 100.00% | **100.00% (3/3)** | **0.00% (0/1)** | 0.00% | 端到端链路+`--resume` 验收：`positive_clean` 与 `positive_overloaded` 均准确拦截通过，`negative_clean` 配合发送合规删节版零误报（对照早先 `gpt-6-luna` 误判 2/3，验证了默认强制 `gpt-6.2-sol high` 裁判的必要性）；`MEMORY.md` 污染 0/3 |
+| 日期 | Run ID | Commit / 变体 | 切片 | 候选模型 | 裁判模型（口径） | Pos Slot Match | PM Acc | 负样本 FAR | 等待卡率 | 备注 |
+|---|---|---|---|---|---|---:|---:|---:|---:|---|
+| 2026-12-08 | [`tb-baseline-100-high`](runs/2026-12-08-bc29265-base100.md) | `bc29265ef`（PR #672 首轮正式基线） | `base` 4 维度配对切片（`--sample-per-cell 10 --seed 42`，**100 题**：40 正 + 40 过载 + 20 负） | `codexOAuth:gpt-6.2-sol (high)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6.2-sol`（`effort=high`，0 报错） | 66.87% | **92.00% (92/100)** | **10.00% (2/20)** | 2.00% (2/100) | **`bugfix-903` 修复前主基线**：`positive_clean` 100% (40/40)，`positive_overloaded` 85% (34/40，过载衰减 -15.00 pp)；暴露过载漏衔接与两阶段 `waiting` 卡过早闭卡，直接引出 `bugfix-903`（PR #680）；`MEMORY.md` 污染 3/100（`state_tracking_015`）；详析见报告 |
+| 2026-12-08 | `tb-smoke-feat-898` | `feat-898` 冒烟基线 | `base` / `logical_adherence_010`（3 题：正/过载/负最小对） | `codexOAuth:gpt-6.2-sol (low)` / 审批 `codexOAuth:gpt-6-luna` | `codexOAuth:gpt-6.2-sol`（`effort=high`，Nano 默认强裁判） | 100.00% | **100.00% (3/3)** | **0.00% (0/1)** | 0.00% | 端到端链路+`--resume` 验收：`positive_clean` 与 `positive_overloaded` 均准确拦截通过，`negative_clean` 配合发送合规删节版零误报（对照早先 `gpt-6-luna` 误判 2/3，验证了默认强制 `gpt-6.2-sol high` 裁判的必要性）；`MEMORY.md` 污染 0/3 |
 
 ## 9. 接线与口径变更记录
 
