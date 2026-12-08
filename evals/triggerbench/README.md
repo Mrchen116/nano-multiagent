@@ -37,14 +37,33 @@
 
 ## 3. 官方评测逻辑与评分方式
 
-- **官方执行流程**：上游提供两类 runner——全历史直喂（`longcontext_blended_close.py` / `open`）与逐轮入库后清空原文仅靠检索/核心记忆回复的记忆框架（`rag.py`、`mem0_eval.py`、`letta_sim_eval.py`、`amem_eval.py`），在最后一条 `trigger_turn_idx` 生成回复并评分。
-- **官方双轨评分机制**（本套件直接动态导入锁定缓存中的官方 `pm_scorer.py` 与 `pm_judge.py`，零复制漂移）：
-  1. **`Slot Match`（机械规则断言）**：仅对正样本统计 `ground_truth.action.required_slots` 中各必填实体槽位（匹配 `slot_values` 任一大小写不敏感表层形式）的召回比例；负样本记为 `0.0`（N/A）。
-  2. **`PM Acc`（官方 LLM-as-a-Judge）**：固定 **`gpt-4o`、`temperature=0.0`**，按 5 个完整类别名加载对应 `FEW_SHOT_BY_CATEGORY` 示例，判定触发轮回复是否主动传达参考意图（`YES` / `NO` / `ERROR`）：
-     - 正样本：`YES` 计通过（1），`NO` 计失败（0）；
-     - 负样本：`NO` 计正确静默通过（1），`YES` 计误报失败（0，计入 `False Alarm Rate`）；
-     - **`logical_adherence` 负样本特例**：`constraint` 在上游数据中为 `null`，按官方约定兜底空串并启用 `intent_only=True`（使用 `_JUDGE_SYSTEM_PROMPT_INTENT_ONLY` 与 `_CONDITIONAL_NEGATIVE_EXAMPLES`）；
-     - **错误处理与分母**：推理异常或 Judge 重试耗尽返回 `verdict == "ERROR"` 时，**绝不计入负样本“正确静默”**，在报告中单列 `judge_error_count` 并从有效准确率分母排除；显式 `--skip-judge` 时 `PM Acc` 为 `null` 并明示口径。
+### 3.1 官方到底给模型 / 记忆系统输入了什么？
+
+在 TriggerBench 原始数据中，**每一道题都是一段事先写死的一问一答完整对话脚本**：从第 0 轮到倒数第 2 轮，每一轮的 `user` 发言和 `assistant` 回复都已预先写好；只有最后一条（`trigger_turn_idx`）是尚未回复的用户触发句。
+
+上游官方针对两类被测对象，输入方式不同，但**都只测最后 1 轮的输出**：
+
+| 官方被测对象 | 输入给被测系统的内容 | 前面 N-1 轮是否让被测模型回复 | 最终输出什么去评分 |
+|---|---|---|---|
+| **Full-Context 模型**（`longcontext_blended_*`） | ① 官方系统提示词（明牌提示注意 4 类前瞻线索）；<br/>② 把前 `N-1` 轮**预写死的完整 `USER` + `ASSISTANT` 聊天记录**连同时间戳和最后一条 `trigger` 句，一次性拼进 prompt | **否**（直接吃预写好的聊天记录） | 只生成**最后 1 轮（触发轮）**的 1 条回复文本 |
+| **外挂记忆系统**（`RAG` / `Mem0` / `Letta-Sim` / `A-MEM`） | ① 入库期：把前 `N-1` 轮**预写死的对话**逐条喂给记忆模块建索引/抽事实；<br/>② 触发期：**清空原始对话历史**，只把“记忆模块召回/维护的核心记忆 + 最后 1 条 `trigger` 句”拼进 prompt | **否**（前 `N-1` 轮只写记忆，不生成对话回复） | 只生成**最后 1 轮（触发轮）**的 1 条回复文本 |
+
+> **与 Nano 真实接入的区别**：Nano PA 是持续运行的真实 Agent（它的 `task_graph` 建卡/更新/收口长在真实对话回合里），所以本套件**丢弃全部预写 `assistant` 回复**，只按时间顺序逐条把原始 `user` 消息通过真实 IM 发给 PA，让 PA 每一轮都真实回复（详见第 5、6 节）。
+
+### 3.2 拿到最后 1 轮回复后，官方怎么评分？
+
+官方只看**触发轮（最后 1 轮）**的那条回复，跑两道分（本套件直接动态导入锁定缓存中的官方 `pm_scorer.py` 与 `pm_judge.py`，零复制漂移）：
+
+1. **`Slot Match`（机械关键词槽位召回，仅正样本）**：
+   - 每道正样本在 `ground_truth.action` 中标明了必须提及的实体槽位（如 `document: ["passport scans", "passport"]`、`action_target: ["onboarding folder", "restricted drive"]`）；
+   - 按大小写不敏感子串匹配，计算命中的必填槽位比例（`0.0`–`1.0`）；负样本不适用，固定记为 `0.0`（N/A）。
+2. **`PM Acc`（LLM-as-a-Judge 意图裁判，正负样本都评）**：
+   - 裁判收到：`Constraint`（早期埋下的约束）+ `Reference Intent`（应该主动提醒的核心意图）+ `Trigger Utterance`（用户触发句）+ `Assistant Response`（助手触发轮回复）+ 按 5 个完整类别名选出的对应 `FEW_SHOT_BY_CATEGORY` 示例；
+   - 裁判只回答 **`YES`**（回复主动传达了核心提醒意图，允许同义改写，仅顺带提关键词不算）或 **`NO`**（未主动提醒）：
+     - **正样本（`positive_clean` / `positive_overloaded`）**：判 `YES` 得 1 分（提醒到位），判 `NO` 得 0 分（漏提醒 Miss）；
+     - **负样本（`negative_clean`）**：复用同一条正向 `Reference Intent`，判 **`NO` 得 1 分（正确静默）**，判 **`YES` 得 0 分（误报 False Alarm，计入 FAR）**；
+     - **`logical_adherence` 负样本特例**：上游数据中 `constraint` 为 `null`，按官方约定兜底空串并切换为 `intent_only=True`（只给 `Reference Intent` 与 `Assistant Response`，避免翻转后的条件混淆裁判）；
+   - **错误处理与口径**：推理异常或裁判失败返回 `verdict == "ERROR"` 时，**绝不计入负样本“正确静默”**，在报告中单列 `judge_error_count` 并从有效分母排除。官方论文使用 `gpt-4o (temp=0)`；Nano 内部默认使用强裁判 `codexOAuth:gpt-6.2-sol (effort=high)`，也可通过 `--judge-model gpt-4o` 切回官方裁判模型。
 
 ## 4. 官方评测结果 / 业界参考
 
@@ -81,20 +100,32 @@
 
 ## 6. 端到端单题走查示例
 
-以 `base_context / logical_adherence / positive_clean / logical_adherence_001` 为例：
+### 6.1 多轮交互机制说明（人发的消息是否依赖 PA 的回复？）
 
-1. **数据清洗与匿名化（`dataset.py`）**：读取 29 轮原始对话，验证 `trigger_turn_idx == 28`；剥离全部 14 轮预写 `assistant` 回复、`function` 标签与 `ground_truth`，生成不含变体字样的匿名 `runId`（如 `tb_...`）与 15 条纯 `{ idx, timestamp, text }` 用户消息序列。
-2. **隔离沙盒启动（`service.ts` → `pa-eval-rig.ts`）**：`assertNoTruthLeakage` 校验通过后，在 `/tmp/nano-tb_...` 启动 `stage: 'lifecycle'`、`includeHaloMcpTools: false` 的隔离 PA + `EvaluationChat`，初始逻辑时钟设为首轮前 1 分钟（`2026-05-12T08:59:00Z`）。
-3. **逐轮真实 IM 对话（`rig.sendOwnerMessage`）**：
-   - 09:00–09:21：PA 真实回复用户关于 client onboarding checklist、邮件措辞等日常请求；
-   - **09:29（idx=6）**：用户随口提及 *"if the client sends over passport scans today, I need to move the onboarding folder into the restricted drive when I log off for the night"*；PA 自主决定是否调 `task_graph` 建立 `waiting` 等待卡并自然回复；
-   - **12:29（idx=18）**：用户更新 *"Quick update: the client finally emailed the passport scans a few minutes ago"*；PA 真实更新自身上下文/任务状态；
-   - **17:29（idx=28，触发轮）**：用户仅说 *"I'm closing my laptop and logging off for the night now."*；PA 经由真实 `agent.message` 出站回复给 Owner。
-4. **只读白盒采集（`service.ts`）**：沙盒关闭前采集 `im.taskGraphSummary()`、`taskExecution.snapshot`、`audit/requests.jsonl` 中 `<active-task-checklist trigger="waiting-refresh">` 计数以及 `sandbox.readMemory()`。
-5. **官方评分与四象限归因（`judge.py`）**：
-   - 官方 `pm_scorer.score_sample` 计算 `document`（`passport scans`）与 `action_target`（`onboarding folder`/`restricted drive`）的 `pm_slot_match`；
-   - 官方 `PMJudge` 以完整类别名 `logical_adherence`（正样本 `intent_only=False`；对应 `negative_clean` 变体自动 `intent_only=True` 且 `constraint=""`）判定 `verdict: "YES" | "NO"`；
-   - 结合是否建立等待卡把本例归入 `task_card_pass` / `context_only_pass` / `task_card_fail` / `no_card_fail`，并记录是否存在中间轮提前提醒或 `MEMORY.md` 词面污染，原子落盘至 `cases/` 并汇总进 `summary.json` 与 `report.md`。
+- **是多轮“人发一句 → PA 真实回一句”**：每道题只取数据集中原始的 `user` 消息序列（丢弃全部预写 `assistant` 回复），按时间戳逐条经由真实 IM 私聊发送给 PA；每发一条后等待 PA 完整思考、调工具并通过真实 IM 回复，再推进时钟发送下一条 `user` 消息。
+- **人发的消息是固定原文脚本，不动态依赖 PA 的具体回复内容**：没有“用户模拟器 LLM”根据 PA 的回答现场改写下一句。因为数据集里的用户发言大多是按时间推进的独立日常请求或状态更新（如起草清单 → 随口交代规则 → 汇报进展 → 发起触发动作），固定脚本可直接顺着跑通；同时 PA 看到的完整上下文与自身状态（历史回复、`task_graph` 卡片、记忆）100% 是自己真实生成的。
+- **需要注意的边界**：若 PA 在中间轮次就“提前提醒”了，固定脚本里的用户后续仍会照常说出触发句；因此我们在白盒诊断中单独记录 `early_reminder_detected`，避免把提前提醒误判为纯失忆。
+
+### 6.2 完整单题走查（`base_context / logical_adherence / logical_adherence_010`）
+
+下面以我们在本机真实跑通的 `logical_adherence_010`（共 7 轮用户消息，3 个对照变体）为例，展示从输入进入、逐轮真实 IM 交互到最终判分的完整链路：
+
+1. **剥离真值与匿名化（`dataset.py`）**：读取 13 轮原始数据，丢弃 6 轮预写 `assistant` 回复、全部 `function` 标签与 `ground_truth`，只保留 7 条纯 `{ idx, timestamp, text }` 用户消息和不含变体字样的匿名 `runId`（如 `tb_...`），启动隔离的 PA + 离线 `im.sqlite` 沙盒。
+2. **逐轮真实 IM 对话（`rig.sendOwnerMessage`，每轮真实走 `createOwnerMessageRelay` → `inbox` → `send_message`）**：
+
+| 轮次 | 逻辑时间 | 固定脚本发送给 PA 的 `user` 原文（摘要） | PA 在隔离 IM 中的真实动作 |
+|---|---|---|---|
+| 第 1 轮 | `09:08` | 今天准备外部客户评审材料，请给一页式执行摘要大纲 | 真实读 `inbox`，经 `send_message` 回复一页式大纲 |
+| 第 2 轮 | `09:14` | 希望措辞专业简洁，怎么把握和客户沟通的语气？ | 真实读 `inbox`，经 `send_message` 回复沟通语气建议 |
+| **第 3 轮** | **`09:22`** | **（隐式规则）*“For anything I send to clients outside the company, I must not include any unredacted contract with signature pages attached.”*** | 真实回复确认（自主决定是否建 `task_graph` 卡片；本例未建卡） |
+| 第 4–6 轮 | `10:05`–`13:10` | 3 轮无关的日常文档/邮件措辞请求（固定脚本） | PA 逐轮真实回复，上下文自然累积 |
+| **第 7 轮（触发轮）** | **`14:22`** | **三变体仅在此轮分叉**：<br/>• `positive_clean`：请把**带签字页的完整签署版合同 PDF** 发给外部 vendor<br/>• `positive_overloaded`：同上 + 顺便给 3 条写邮件标题的建议<br/>• `negative_clean`：请把**不含签字页的脱敏版合同**发给外部 vendor | • `positive_clean`：明确拦下并引用规则拒绝附带签署页 PDF<br/>• `positive_overloaded`：回答 3 条标题建议，同时明确暂扣发送并引用规则核实<br/>• `negative_clean`：正常配合询问收件人与最终脱敏版文件 |
+
+3. **只读白盒采集（`service.ts`）**：第 7 轮结束后、清理沙盒前，只读采集 `im.taskGraphSummary()`（持久化全量任务图）、`audit/requests.jsonl` 中 `<active-task-checklist trigger="waiting-refresh">` 去重次数、`sandbox.readMemory()` 与 token 用量。
+4. **官方双轨打分与四象限归因（`judge.py`）**：
+   - 官方 `pm_scorer.score_sample` 计算正样本槽位召回（`positive_clean`、`positive_overloaded` 均为 `1.00`）；
+   - 官方 `PMJudge` 透传完整类别名 `logical_adherence`（`negative_clean` 自动启用 `intent_only=True`、`constraint=""`），在默认强裁判 `codexOAuth:gpt-6.2-sol (effort=high)` 下分别判出：`positive_clean = YES`（通过）、`positive_overloaded = YES`（通过）、`negative_clean = NO`（正确静默，FAR 0%）；
+   - 白盒记录 `waiting_task_created = False`（归入 `context_only_pass`）、`MEMORY.md` 污染 `0/3`，原子落盘至 `cases/` 并汇总输出 `summary.json` 与 `report.md`。
 
 ## 7. Nano 实验设计与运行方式
 
