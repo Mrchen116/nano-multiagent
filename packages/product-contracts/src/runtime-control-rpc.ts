@@ -3,6 +3,12 @@ import {bool, count, dataObject, id, ids, input, rpc, text} from './runtime-rpc-
 import {agentWorkerPolicySchema, registeredDshModelSchema, workerRuntimeCatalogItemSchema, workerRuntimes} from './worker-runtimes.js';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {capabilityBlock} from './capabilities.js';
+import {
+  chatCredentialFieldDescriptorSchema,
+  credentialDeliveryModeSchema,
+  credentialMountSpecSchema,
+  credentialTargetBindingSchema,
+} from './credential-requests.js';
 
 const none = z.object({});
 const ok = z.object({ok:z.literal(true)});
@@ -69,6 +75,7 @@ export const hostControl = {
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),
     lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional()})])).optional(),
+    nodeDshHome:id.optional(),channelKeyPath:id.optional(),
     inspectionCheckout:z.object({cwd:id,deadlineAt:z.number(),requestId:id.optional()}).optional()}),
     z.object({protocol:z.literal(1),runtime:id,version:id,agentDeletion:bool})),
   shutdown:rpc(none,z.object({stopped:z.literal(true)})),
@@ -108,6 +115,49 @@ export const hostControl = {
   'trajectory.next':rpc(input(stream),batch),
   'trajectory.abort':rpc(input(stream),none),
   'trajectory.close':rpc(input(observer),none),
+  'credential.handoff.submit_and_verify':rpc(input({
+    ...agent,
+    consumer_id:id,
+    credential_slot:id,
+    request_id:id,
+    submit_attempt_id:id,
+    card_seq:count,
+    attempt_seq:count,
+    delivery_mode:credentialDeliveryModeSchema,
+    target_display:id,
+    target_binding:credentialTargetBindingSchema,
+    mount_spec:credentialMountSpecSchema.optional(),
+    fields:z.array(chatCredentialFieldDescriptorSchema).min(1).max(8),
+    values:z.record(id,text),
+  }),z.object({
+    status:z.enum(['verified','failed','superseded']),
+    error_code:text.optional(),
+    message:text.optional(),
+    mounted_tools:ids.optional(),
+  })),
+  'credential.handoff.status':rpc(input({
+    ...agent,
+    consumer_id:id,
+    credential_slot:id,
+    submit_attempt_id:id,
+    card_seq:count,
+    attempt_seq:count,
+  }),z.object({
+    status:z.enum(['in_progress','verified','failed','superseded','unknown']),
+    error_code:text.optional(),
+    message:text.optional(),
+    mounted_tools:ids.optional(),
+  })),
+  'credential.handoff.clear':rpc(input({
+    ...agent,
+    consumer_id:id,
+    credential_slot:id,
+    clear_seq:count,
+    cleared_through_card_seq:count,
+  }),z.object({
+    status:z.enum(['cleared','superseded_by_newer_credential']),
+    unmounted_servers:ids.optional(),
+  })),
 };
 
 export const modelControl = {

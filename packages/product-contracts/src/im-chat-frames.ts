@@ -37,6 +37,7 @@ export const nodeNotices = {
   'agent.deletion.apply':agent.extend({operation_id:id,revision:z.int(),workspace:nodeCommands['agent.deletion.preview'].result.shape.workspace}) satisfies z.ZodType<AgentDeletionIntent>,
   'node.request.cancel':z.object({target_request_id:id}),
   'pa.observations.available':agent.extend({binding_id:id,epoch:z.int(),lifecycle_revision:z.int().optional()}),
+  'credential.handoff.resolved':agent.extend({lifecycle_revision:z.int().optional()}),
   'agent.conversation.externalized':agent.extend({conversation_id:id}),
   'agent.scope.revoked':agent.extend({conversation_ids:z.array(id),operation_id:id.optional()}),
   'user.timezone':z.object({timezone:id}),
@@ -98,6 +99,11 @@ const correlations: Record<string, [string, string]> = {
   'event.delivery.ack': ['event.delivery.ack.result', 'request_id'],
   'event.recent_report': ['event.recent_report.result', 'request_id'],
   'event_source.proposal.create': ['event_source.proposal.create.result', 'request_id'],
+  'credential.request.create': ['credential.request.create.result', 'request_id'],
+  'credential.request.clear_fence': ['credential.request.clear_fence.result', 'request_id'],
+  'credential.request.resume_check': ['credential.request.resume_check.result', 'request_id'],
+  'credential.wakeups.read': ['credential.wakeups.read.result', 'request_id'],
+  'credential.wakeups.ack': ['credential.wakeups.ack.result', 'request_id'],
 };
 
 export function gatewayReplyCorrelation(operation:string): readonly [type:string,key:string] | undefined {

@@ -1,6 +1,12 @@
 import {z} from 'zod';
 import {isRasterImageMime} from './chat.js';
 import {bool,count,dataObject,id,ids,rpc,text} from './runtime-rpc-schema.js';
+import {
+  chatCredentialFieldDescriptorSchema,
+  credentialDeliveryModeSchema,
+  credentialMountSpecSchema,
+  credentialTargetBindingSchema,
+} from './credential-requests.js';
 
 const page = {cursor:text.optional(),limit:count.optional()};
 const history = {target:text.optional(),before:text.optional(),after:text.optional(),
@@ -52,6 +58,34 @@ export const productCalls = {
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
+  'credential.handoff.create':rpc(z.object({
+    conversation_id:id.optional(),
+    consumer_id:id,
+    credential_slot:id,
+    delivery_mode:credentialDeliveryModeSchema,
+    target_display:id,
+    target_binding:credentialTargetBindingSchema,
+    mount_spec:credentialMountSpecSchema.optional(),
+    title:text,
+    description:text,
+    official_url:text.optional(),
+    fields:z.array(chatCredentialFieldDescriptorSchema).min(1).max(8),
+    source_message_id:id.optional(),
+    reason:text.optional(),
+  }),dataObject),
+  'credential.handoff.clear_fence':rpc(z.object({
+    consumer_id:id,
+    credential_slot:id,
+    clear_operation_id:id,
+    snapshot_card_seq:count,
+    is_retry:bool.optional(),
+  }),dataObject),
+  'credential.resume.check':rpc(z.object({
+    consumer_id:id,
+    original_message_id:id.optional(),
+    target_conversation_id:id,
+    expected_lifecycle_revision:count.optional(),
+  }),dataObject),
   'pa.authorization':rpc(none,dataObject),
 };
 

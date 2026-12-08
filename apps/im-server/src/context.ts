@@ -25,6 +25,7 @@ export interface ImContext {
   messaging: Messaging;
   updates?: NodeUpdates;
   personal?: import("./personal-agent.js").PersonalAgents;
+  credentialRequests?: import("./credential-requests.js").CredentialRequestsService;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
   /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */

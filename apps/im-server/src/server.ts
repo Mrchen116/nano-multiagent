@@ -43,6 +43,7 @@ import { ChannelService, registerChannelRoutes } from "./channels.js";
 import { EventDeliveryLoop } from "./event-delivery.js";
 import { EventSourceService, registerEventSourceRoutes } from "./event-sources.js";
 import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event-source-proposals.js";
+import { CredentialRequestsService, registerCredentialRequestRoutes } from "./credential-requests.js";
 import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
   dbPath?: string;
@@ -361,6 +362,9 @@ export async function createServer(options: ServerOptions = {}) {
   const eventDeliveries = new EventDeliveryLoop(ctx);
   const eventSources = new EventSourceService(ctx, eventDeliveries);
   const eventSourceProposals = new EventSourceProposals(ctx, eventSources);
+  const credentialRequests = new CredentialRequestsService(ctx);
+  ctx.credentialRequests = credentialRequests;
+  registerCredentialRequestRoutes(app, ctx, credentialRequests);
   registerEventSourceRoutes(app, ctx, eventSources);
   registerEventSourceProposalRoutes(app, ctx, eventSourceProposals);
   ctx.gateway.eventSourceInitialize = (nodeId) => {
@@ -550,6 +554,7 @@ export async function createServer(options: ServerOptions = {}) {
       }
       ctx.messaging.workerPermissions.expire();
       eventSourceProposals.expire();
+      credentialRequests.expire();
       channels.pruneAppliedRemovals();
     },
     Number(process.env.IM_RELAY_WATCHDOG_INTERVAL_SECONDS ?? 30) * 1000,

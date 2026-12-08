@@ -3,6 +3,13 @@ import {capabilityBlock} from './capabilities.js';
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
 import {workerRuntimes, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {
+  chatCredentialFieldDescriptorSchema,
+  credentialDeliveryModeSchema,
+  credentialHandoffEnvelopeSchema,
+  credentialMountSpecSchema,
+  credentialTargetBindingSchema,
+} from './credential-requests.js';
 
 // A valid result must carry one of the alternatives checked by its wire decoder.
 type WithField<T, K extends keyof T> = T & {[P in K]-?: Required<Pick<T, P>>}[K];
@@ -205,6 +212,54 @@ export const nodeCommands = {
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
   'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
   'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
+  'node.credential.handoff':command(
+    'node.credential.handoff.result',
+    z.discriminatedUnion('action',[
+      agent.extend({
+        action:z.literal('submit'),
+        owner_id:id,
+        node_id:id,
+        consumer_id:id,
+        credential_slot:id,
+        request_id:id,
+        submit_attempt_id:id,
+        card_seq:z.int().nonnegative(),
+        attempt_seq:z.int().nonnegative(),
+        delivery_mode:credentialDeliveryModeSchema,
+        target_display:id,
+        target_binding:credentialTargetBindingSchema,
+        mount_spec:credentialMountSpecSchema.optional(),
+        fields:z.array(chatCredentialFieldDescriptorSchema).min(1).max(8),
+        credential_key_id:id,
+        envelope:credentialHandoffEnvelopeSchema,
+      }),
+      agent.extend({
+        action:z.literal('status'),
+        owner_id:id,
+        node_id:id,
+        consumer_id:id,
+        credential_slot:id,
+        request_id:id,
+        submit_attempt_id:id,
+        card_seq:z.int().nonnegative(),
+        attempt_seq:z.int().nonnegative(),
+      }),
+      agent.extend({
+        action:z.literal('clear'),
+        consumer_id:id,
+        credential_slot:id,
+        clear_seq:z.int().nonnegative(),
+        cleared_through_card_seq:z.int().nonnegative(),
+      }),
+    ]),
+    z.object({
+      status:z.enum(['verified','failed','superseded','in_progress','unknown','cleared','superseded_by_newer_credential']),
+      error_code:text.optional(),
+      message:text.optional(),
+      mounted_tools:z.array(id).optional(),
+    }),
+    {status:'failed',error_code:'invalid_credential_handoff_request',message:'Invalid credential handoff request'},
+  ),
 } as const;
 
 export type NodeCommand = keyof typeof nodeCommands;

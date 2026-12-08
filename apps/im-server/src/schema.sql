@@ -979,6 +979,81 @@ CREATE TABLE IF NOT EXISTS event_source_proposals (
 CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
 CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
 
+CREATE TABLE IF NOT EXISTS credential_slot_sequences (
+  agent_id TEXT NOT NULL,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  last_card_seq INTEGER NOT NULL DEFAULT 0,
+  last_clear_seq INTEGER NOT NULL DEFAULT 0,
+  cleared_through_card_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(agent_id, consumer_id, credential_slot)
+);
+
+CREATE TABLE IF NOT EXISTS credential_requests (
+  request_id TEXT PRIMARY KEY,
+  binding_id TEXT,
+  owner_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  card_seq INTEGER NOT NULL,
+  last_attempt_seq INTEGER NOT NULL DEFAULT 0,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL DEFAULT 'mcp',
+  requester_display_name TEXT,
+  target_display TEXT NOT NULL DEFAULT '',
+  privacy_notice_kind TEXT NOT NULL DEFAULT 'host_only',
+  target_binding_json TEXT NOT NULL DEFAULT '{}',
+  mount_spec_json TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  official_url TEXT,
+  fields_json TEXT NOT NULL,
+  source_message_id TEXT NOT NULL DEFAULT '',
+  target_conversation_id TEXT NOT NULL,
+  thread_root_id TEXT,
+  message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT,
+  created_at TEXT NOT NULL,
+  credential_key_id TEXT NOT NULL DEFAULT '',
+  credential_public_key TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS credential_requests_message ON credential_requests(message_id);
+CREATE INDEX IF NOT EXISTS credential_requests_slot_pending ON credential_requests(agent_id, consumer_id, credential_slot, status, card_seq);
+CREATE INDEX IF NOT EXISTS credential_requests_pending_expiry ON credential_requests(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS credential_clear_operations (
+  clear_operation_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  clear_seq INTEGER NOT NULL,
+  cleared_through_card_seq INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS credential_clear_operations_created ON credential_clear_operations(created_at);
+
+CREATE TABLE IF NOT EXISTS agent_credential_wakeups (
+  wakeup_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  lifecycle_revision INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  acked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_credential_wakeups_pending ON agent_credential_wakeups(agent_id, node_id, state, lifecycle_revision);
+
 CREATE TABLE IF NOT EXISTS oauth_pending_states (
   state_token TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,

@@ -3433,5 +3433,33 @@
       "玫瑰",
       "麦穗"
     ]
+  },
+  "credentialRequest": {
+    "requesterLabel": "请求方：{{name}}",
+    "targetLabel": "凭据使用目标",
+    "statusPending": "待填写",
+    "statusVerified": "已接通",
+    "statusCancelled": "已取消",
+    "statusExpired": "已过期",
+    "officialGuideLink": "前往官方获取凭据",
+    "insecureOriginWarning": "当前连接不是 HTTPS，为保护密钥已禁止提交，请通过 HTTPS 打开后再填写。",
+    "localMaybeExpiredHint": "该卡片按本机时间可能已超过有效期，你仍可尝试提交，最终以服务端校验为准。",
+    "privacyHostOnly": "仅用于建立此服务连接，不会进入聊天记录、模型上下文或本地命令。",
+    "privacyControlledCli": "不会进入聊天记录或模型上下文，但将仅提供给本次指定命令执行使用。",
+    "privacySshLocal": "不会进入聊天记录或模型上下文，仅用于本机建立指定 SSH 连接。",
+    "submit": "验证并保存",
+    "submitSave": "保存",
+    "submitting": "正在验证...",
+    "cancel": "取消",
+    "cancelling": "正在取消...",
+    "clearAndRefill": "清空重填",
+    "showSecret": "显示密钥",
+    "hideSecret": "隐藏密钥",
+    "errorMissingFields": "请完整填写所需凭据字段。",
+    "errorOwnerMismatch": "当前登录账号与卡片归属主人不一致，无法提交。",
+    "errorNetwork": "网络或节点连接异常，你的输入已保留，请稍后重试。",
+    "terminalVerifiedNote": "凭据已验证并安全保存在节点本地，助手将继续处理你的原请求。",
+    "terminalCancelledNote": "已取消本次凭据配置，如需继续可再次向助手发起请求。",
+    "terminalExpiredNote": "该凭据卡片已失效或过期，如需配置请重新向助手发起请求。"
   }
 }

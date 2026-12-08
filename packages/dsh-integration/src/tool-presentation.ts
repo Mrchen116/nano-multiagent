@@ -18,7 +18,8 @@ interface ToolViewDomain extends DomainSpec {tables: {calls: DomainTableSpec<str
 export const toolViewsDomain: ToolViewDomain = defineDomain({name:'nano_tool_views',version:1,layout:'per-record',tables:{calls:domainTable(z.object({callId:z.string(),call:z.any().optional(),result:z.any().optional(),childSessionId:z.string().optional(),delegationKind:z.string().optional(),relatedSessionId:z.string().optional()}))}});
 
 /** Freeze public presenter output in a Nano domain; native logs accept no external event vocabulary. */
-export function recordToolPresentations(ctx: Context, home: string) {
+export function recordToolPresentations(ctx: Context, home: string, redact?: <T>(value: T) => T) {
+  const scrub = <T>(value: T): T => (redact ? redact(value) : value);
   const root = join(home, 'storages');
   const calls = join(root, toolViewsDomain.name, 'calls');
   const backend = new JsonStorageBackend(root);
@@ -50,7 +51,7 @@ export function recordToolPresentations(ctx: Context, home: string) {
       const call = ctx.tools.get(exec.name, exec.agent)?.presentCall?.(exec.arguments);
       if (call) {
         const key = keyOf(exec.agent.id, exec.callId);
-        const snapshot = JSON.parse(JSON.stringify({callId: exec.callId, call}));
+        const snapshot = scrub(JSON.parse(JSON.stringify({callId: exec.callId, call})));
         await writes.put(key, snapshot);
       }
     }
@@ -82,7 +83,7 @@ export function recordToolPresentations(ctx: Context, home: string) {
     };
     if (view.call || view.result || view.childSessionId || view.delegationKind || view.relatedSessionId) {
       const key = keyOf(exec.agent.id, exec.callId);
-      const snapshot = JSON.parse(JSON.stringify(view));
+      const snapshot = scrub(JSON.parse(JSON.stringify(view)));
       void writes.put(key, snapshot);
     }
   });

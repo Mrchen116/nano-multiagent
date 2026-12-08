@@ -21,6 +21,7 @@ export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
   'send_message', 'send_user_message',
   'memory', 'memory_maintenance',
   'agent_creation', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
+  'external_credential', 'dynamic_mcp',
   ...cordisInspectTools,
   'delegate_worker', 'read_worker', 'personal_sources',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history',
@@ -79,6 +80,7 @@ export class ToolSelection {
     private readonly ctx: Context,
     private readonly installed: (config: AgentConfiguration) => string[] = () => [],
     private readonly installedMetadata: (config: AgentConfiguration) => ReadonlyMap<string, WorkspaceToolMetadata> = () => new Map(),
+    private readonly dynamicMcpTools: (config: AgentConfiguration) => string[] = () => [],
   ) {
     ctx.on('tools/change', () => {
       if (this.changing) return;
@@ -93,17 +95,26 @@ export class ToolSelection {
   defaults(): ReadonlySet<string> { return this.nativeDefaults ?? new Set(); }
   /** Whether a Global child tool remains available independently of root selection. */
   independentTool(agent: Agent, config: AgentConfiguration, name: string): boolean {
+    if (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp') return false;
     return !!globalWorkRole(agent, config) && !!this.nativeDefaults?.has(name) && !goalTools.includes(name) && !userEntryTools.has(name);
   }
   /** Resolve the same configured and workspace-installed collection for dispatch and selection previews. */
   selection(config: AgentConfiguration, names: string[], agent?: Agent): string[] {
     const allow = config.toolAllowlist;
     const inspectAllowed = allowsCordisInspect(config, agent);
-    if (allow === undefined) return names.filter(name => cordisInspectSet.has(name) ? inspectAllowed : (agent && this.independentTool(agent, config, name) || !defaultOff.includes(name)));
+    const isChildOrWorker = Boolean(agent && (isOrdinaryChild(agent) || globalWorkRole(agent, config)));
+    const dynamicMcp = isChildOrWorker ? [] : this.dynamicMcpTools(config);
+    if (allow === undefined) return names.filter(name => {
+      if (isChildOrWorker && (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp')) return false;
+      return cordisInspectSet.has(name) ? inspectAllowed : (agent && this.independentTool(agent, config, name) || !defaultOff.includes(name));
+    });
     const effectiveAllow = effectiveSelectedTools({ features: config.features, tool_allowlist: allow, work_mode: config.mode, personal_agent: config.personal }, { tools: names });
     const installed = allow.includes('plugin_manager') ? this.installed(config) : [];
-    const selected = new Set([...effectiveAllow, ...installed, ...contextTools]);
-    return names.filter(name => cordisInspectSet.has(name) ? (inspectAllowed && selected.has(name)) : (selected.has(name) || agent && this.independentTool(agent, config, name)));
+    const selected = new Set([...effectiveAllow, ...installed, ...dynamicMcp, ...contextTools]);
+    return names.filter(name => {
+      if (isChildOrWorker && (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp')) return false;
+      return cordisInspectSet.has(name) ? (inspectAllowed && selected.has(name)) : (selected.has(name) || agent && this.independentTool(agent, config, name));
+    });
   }
   attach(agent: Agent, config: AgentConfiguration, isWorkWorker: boolean) {
     const state = { config, isWorkWorker }; this.agents.set(agent, state);
@@ -153,7 +164,15 @@ export class ToolSelection {
     if (state.config.mode === 'global' && (agent.session.header.origin !== 'subagent' ||
       agent.session.header.delegationDepth === 1 && !isOrdinaryChild(agent))) disabled.push('subagent', 'list_agents', 'interrupt_agent');
     if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete');
-    if (isOrdinaryChild(agent) || workRole) disabled.push(...(hasWorkerComputerSeat ? [] : ['computer_use']), 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker', 'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history', 'events', 'propose_event_source', 'plugin_manager', 'workflow');
+    if (isOrdinaryChild(agent) || workRole) {
+      disabled.push(
+        ...(hasWorkerComputerSeat ? [] : ['computer_use']),
+        'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker',
+        'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history', 'events', 'propose_event_source',
+        'plugin_manager', 'workflow', 'external_credential', 'dynamic_mcp',
+        ...this.dynamicMcpTools(state.config),
+      );
+    }
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
     const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
     // Global root communication is part of the work mode, not an optional selection.

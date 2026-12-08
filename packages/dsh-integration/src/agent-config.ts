@@ -23,6 +23,7 @@ import * as SkillCreation from './features/skill-creation.js';
 import * as Cron from './features/cron.js';
 import type { AgentConfiguration } from './index.js';
 import { WorkspaceExtensions, type PluginCommand } from './workspace-tools.js';
+import { registerCredentialAndMcpTools } from './credentials/tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
 interface PresetScope { agentId: string; ctx: Context; features: Map<string, Fiber> }
@@ -53,6 +54,7 @@ export class ConfigurationScopes extends Service {
       ctx,
       config => this.extensions.tools(config.agentId),
       config => this.extensions.toolMetadata(config.agentId),
+      config => this.host.get('nanoDynamicMcp')?.toolNamesForAgent(config.agentId) ?? [],
     );
   }
   /** Configure the trusted Node package invocation before any workspace is mounted.
@@ -105,7 +107,8 @@ export class ConfigurationScopes extends Service {
         selected.has(name)
         && !contextTools.has(name)
         && !defaults.has(name)
-        && !MAIN_AGENT_EXCLUSIVE_TOOLS.has(name),
+        && !MAIN_AGENT_EXCLUSIVE_TOOLS.has(name)
+        && !name.startsWith('mcp__'),
       )
       .sort();
   }
@@ -203,6 +206,12 @@ export class ConfigurationScopes extends Service {
       await new Promise<void>(ready => scheduled.inject(['schedule'], () => ready()));
     }
     await this.extensions.attach(ctx, config, freshCatalog);
+    if (this.host.get('nanoCredentials') && this.host.get('nanoDynamicMcp')) {
+      registerCredentialAndMcpTools(ctx, agent => this.forAgent(agent));
+      if (!process.env.NANO_CONFIGURATION_INSPECTION_ID) {
+        await this.host.get('nanoDynamicMcp')!.attachPreset(agentId, ctx, config.workspace ?? process.cwd());
+      }
+    }
     if (config.personal) await ctx.plugin(PersonalTools, config).await();
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembly = await next(); const agent = context.agent ?? context.scope as Agent | undefined;
@@ -211,6 +220,13 @@ export class ConfigurationScopes extends Service {
       if (globalWorkRole(agent, selected) === 'subagent') {
         // A nested native worker receives its assignment, not Nano's product identity or business duties.
         for (const section of [...assembly.sections, ...assembly.contexts]) if (section.name.startsWith('nano-')) disabled.add(section.name);
+      }
+      if (isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))) {
+        // Dynamic MCP servers mount on PresetScope; strip `mcp:*` server instructions from subagents/workers
+        // because they never receive dynamic `mcp__*` tools.
+        for (const section of [...assembly.sections, ...assembly.contexts]) {
+          if (section.name.startsWith('mcp:')) disabled.add(section.name);
+        }
       }
       for (const [feature, section] of [['intelligent_ui', 'nano-interactive-replies'], ['task_graph', 'nano-task-graphs'], ['memory_curation', 'nano-memory']] as const) if (selected.features?.[feature] === false) disabled.add(section);
       if (!selected.features?.cron_scheduling) disabled.add('nano-cron');

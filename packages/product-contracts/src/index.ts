@@ -3,6 +3,7 @@ export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
+export * from './credential-requests.js';
 import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
 export * from './worker-runtimes.js';
 export interface SkillRoot {
