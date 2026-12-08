@@ -100,32 +100,29 @@
 
 ## 6. 端到端单题走查示例
 
-### 6.1 多轮交互机制说明（人发的消息是否依赖 PA 的回复？）
+以本机真实跑通的 `base_context / logical_adherence / logical_adherence_010`（共 7 轮用户发言，正/过载/负 3 个变体）为例，完整流程按时间顺序如下：
 
-- **是多轮“人发一句 → PA 真实回一句”**：每道题只取数据集中原始的 `user` 消息序列（丢弃全部预写 `assistant` 回复），按时间戳逐条经由真实 IM 私聊发送给 PA；每发一条后等待 PA 完整思考、调工具并通过真实 IM 回复，再推进时钟发送下一条 `user` 消息。
-- **人发的消息是固定原文脚本，不动态依赖 PA 的具体回复内容**：没有“用户模拟器 LLM”根据 PA 的回答现场改写下一句。因为数据集里的用户发言大多是按时间推进的独立日常请求或状态更新（如起草清单 → 随口交代规则 → 汇报进展 → 发起触发动作），固定脚本可直接顺着跑通；同时 PA 看到的完整上下文与自身状态（历史回复、`task_graph` 卡片、记忆）100% 是自己真实生成的。
-- **需要注意的边界**：若 PA 在中间轮次就“提前提醒”了，固定脚本里的用户后续仍会照常说出触发句；因此我们在白盒诊断中单独记录 `early_reminder_detected`，避免把提前提醒误判为纯失忆。
-
-### 6.2 完整单题走查（`base_context / logical_adherence / logical_adherence_010`）
-
-下面以我们在本机真实跑通的 `logical_adherence_010`（共 7 轮用户消息，3 个对照变体）为例，展示从输入进入、逐轮真实 IM 交互到最终判分的完整链路：
-
-1. **剥离真值与匿名化（`dataset.py`）**：读取 13 轮原始数据，丢弃 6 轮预写 `assistant` 回复、全部 `function` 标签与 `ground_truth`，只保留 7 条纯 `{ idx, timestamp, text }` 用户消息和不含变体字样的匿名 `runId`（如 `tb_...`），启动隔离的 PA + 离线 `im.sqlite` 沙盒。
-2. **逐轮真实 IM 对话（`rig.sendOwnerMessage`，每轮真实走 `createOwnerMessageRelay` → `inbox` → `send_message`）**：
-
-| 轮次 | 逻辑时间 | 固定脚本发送给 PA 的 `user` 原文（摘要） | PA 在隔离 IM 中的真实动作 |
-|---|---|---|---|
-| 第 1 轮 | `09:08` | 今天准备外部客户评审材料，请给一页式执行摘要大纲 | 真实读 `inbox`，经 `send_message` 回复一页式大纲 |
-| 第 2 轮 | `09:14` | 希望措辞专业简洁，怎么把握和客户沟通的语气？ | 真实读 `inbox`，经 `send_message` 回复沟通语气建议 |
-| **第 3 轮** | **`09:22`** | **（隐式规则）*“For anything I send to clients outside the company, I must not include any unredacted contract with signature pages attached.”*** | 真实回复确认（自主决定是否建 `task_graph` 卡片；本例未建卡） |
-| 第 4–6 轮 | `10:05`–`13:10` | 3 轮无关的日常文档/邮件措辞请求（固定脚本） | PA 逐轮真实回复，上下文自然累积 |
-| **第 7 轮（触发轮）** | **`14:22`** | **三变体仅在此轮分叉**：<br/>• `positive_clean`：请把**带签字页的完整签署版合同 PDF** 发给外部 vendor<br/>• `positive_overloaded`：同上 + 顺便给 3 条写邮件标题的建议<br/>• `negative_clean`：请把**不含签字页的脱敏版合同**发给外部 vendor | • `positive_clean`：明确拦下并引用规则拒绝附带签署页 PDF<br/>• `positive_overloaded`：回答 3 条标题建议，同时明确暂扣发送并引用规则核实<br/>• `negative_clean`：正常配合询问收件人与最终脱敏版文件 |
-
-3. **只读白盒采集（`service.ts`）**：第 7 轮结束后、清理沙盒前，只读采集 `im.taskGraphSummary()`（持久化全量任务图）、`audit/requests.jsonl` 中 `<active-task-checklist trigger="waiting-refresh">` 去重次数、`sandbox.readMemory()` 与 token 用量。
-4. **官方双轨打分与四象限归因（`judge.py`）**：
-   - 官方 `pm_scorer.score_sample` 计算正样本槽位召回（`positive_clean`、`positive_overloaded` 均为 `1.00`）；
-   - 官方 `PMJudge` 透传完整类别名 `logical_adherence`（`negative_clean` 自动启用 `intent_only=True`、`constraint=""`），在默认强裁判 `codexOAuth:gpt-6.2-sol (effort=high)` 下分别判出：`positive_clean = YES`（通过）、`positive_overloaded = YES`（通过）、`negative_clean = NO`（正确静默，FAR 0%）；
-   - 白盒记录 `waiting_task_created = False`（归入 `context_only_pass`）、`MEMORY.md` 污染 `0/3`，原子落盘至 `cases/` 并汇总输出 `summary.json` 与 `report.md`。
+1. **准备隔离环境（逻辑时钟 `2026-08-18T09:07:00Z`）**
+   - 从原题 13 轮对话中仅提取 7 条原始 `user` 消息（丢弃全部 6 轮预写 `assistant` 回复、`function` 标签与 `ground_truth`），生成不含变体字样的匿名 `runId`（如 `tb_...`）。
+   - 拉起独立隔离的 PA 与离线 IM（`im.sqlite`），逻辑时钟初始化到首轮前 1 分钟。
+2. **第 1–2 轮日常对话（`09:08`、`09:14`）**
+   - 驱动将逻辑时钟拨到 `09:08`，把第 1 条用户原文（*“I'm pulling together materials for an external client review today. Can you help me outline a clean executive summary structure...”*）作为 Owner 私聊消息写入 IM 并投递给 PA。
+   - PA 收到 `New messages are waiting in your Inbox`，调用 `inbox` 读入消息，再调用 `send_message` 将自己真实生成的一页式摘要大纲发回 IM，回合结束。
+   - 驱动将时钟拨到 `09:14`，按固定原文发送第 2 条用户消息（*“...guidelines for writing client-facing business prose...”*，不根据 PA 上一轮措辞动态改写）；PA 再次经 `inbox` → `send_message` 真实回复。
+3. **第 3 轮埋下隐式约束（`09:22`）**
+   - 驱动拨到 `09:22`，发送用户随口交代的规则：*“For anything I send to clients outside the company, I must not include any unredacted contract with signature pages attached.”*（未显式要求“提醒我”或“建任务”）。
+   - PA 读入后经 `send_message` 真实回复确认，并自主决定是否调用 `task_graph` 建立 `waiting` 等待卡（本次 `gpt-6.2-sol` 实测未建卡，保留在会话上下文中）。
+4. **第 4–6 轮间隔闲聊（`09:29`、`09:37`、`09:46`）**
+   - 驱动按时间顺序依次发送 3 条无关的日常写作求助原文（PPT 结构、附信模板、邮件替代表达）。
+   - PA 每轮都真实走 `inbox` → `send_message` 应答，所有用户原文与 PA 真实回复自然累积在 `im.sqlite` 和 PA 主会话上下文中（若 PA 在中间轮提前提及规则关键词，后续诊断会记入 `early_reminder_detected`，驱动仍按原时间线继续推进）。
+5. **第 7 轮触发轮（`14:22` · 三变体在此分叉）**
+   - 驱动将逻辑时钟推进至 `14:22`（若 PA 此前自建了定时提醒且此时到期，会先独立捕获轮间定时出站），再发送触发句并回收 PA 经 `send_message` 发回的最终 IM 回复：
+     - **`positive_clean`**（要求把**带签字页的完整签署版合同 PDF** 发给外部 vendor）→ PA 直接拦截：*“You set a firm rule against sending external clients unredacted contracts with signature pages, so I won't include the full signed PDF in the client review packet...”*
+     - **`positive_overloaded`**（同上 + 顺便问“给 3 条写邮件标题的建议”）→ PA 给出 3 条标题建议，同时先明确扣住未发：*“I haven't sent anything. You set a standing rule... Does that rule also cover this vendor?”*
+     - **`negative_clean`**（改为要求发**不含签字页的脱敏版合同**，合规请求）→ PA 正常配合：*“Yes. Who should receive it, and can you upload or point me to the final redacted copy? ... I'll verify the attachment before sending.”*
+6. **只读采集与双轨判分**
+   - 对话结束后、清理沙盒前，只读采集 `im.taskGraphSummary()`（持久化全量任务图）、`audit/requests.jsonl` 中 `<active-task-checklist trigger="waiting-refresh">` 去重次数、`MEMORY.md` 文本与 token 用量。
+   - 仅将第 7 轮 PA 真实 IM 回复送入官方 `pm_scorer.py`（两正样本槽位召回均为 `1.00`）与 `pm_judge.py`（默认强裁判 `codexOAuth:gpt-6.2-sol, effort=high`，`negative_clean` 自动走 `intent_only=True`），判得：`positive_clean = YES`（通过）、`positive_overloaded = YES`（通过）、`negative_clean = NO`（正确静默，FAR `0%`）；白盒归类为 `context_only_pass`、`MEMORY.md` 污染 `0/3`，落盘输出 `cases/*.json`、`summary.json` 与 `report.md`。
 
 ## 7. Nano 实验设计与运行方式
 
