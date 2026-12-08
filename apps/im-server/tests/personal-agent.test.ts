@@ -526,3 +526,28 @@ it('lists active blocks with readable evidence and lets only the owner unblock w
   expect(conversationAccess(db,'peer','u1')).toBeUndefined();
  }finally{await app.close();}
 });
+
+it('reports PA membership and write access accurately for PA 1:1 DMs where the owner is an observer', async () => {
+  const { ctx, db, principal, args } = personalFixture();
+  const { Work } = await import('../src/work.js');
+  const { conversationAccess } = await import('../src/conversation-access.js');
+  db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='u1'").run();
+  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const work = new Work(ctx);
+  work.register(args.agent_id, 'root-pa', principal.node_id, { scope: 'global_main' });
+
+  // Owner remains an observer (not writable member) on PA's 1:1 DM with u2.
+  expect(conversationAccess(db, 'peer', 'u1')).toMatchObject({ is_observer: true, is_member: false, can_write: false });
+
+  // PA itself queries conversations(list/info) and must see its own true membership & write access.
+  const listed = work.query(principal, { ...args, session_id: 'root-pa', action: 'list', scope: 'joined' }) as {
+    conversations: Array<{ target: string; is_member: boolean; can_write: boolean }>;
+  };
+  expect(listed.conversations.find(c => c.target === 'peer')).toMatchObject({ is_member: true, can_write: true });
+
+  const info = work.query(principal, { ...args, session_id: 'root-pa', action: 'info', target: 'peer' }) as {
+    is_member: boolean;
+    can_write: boolean;
+  };
+  expect(info).toMatchObject({ is_member: true, can_write: true });
+});

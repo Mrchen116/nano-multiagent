@@ -218,7 +218,8 @@ export function apply(ctx) {
 
       // Foreground 3-role separation + 3A/3B calibration + _index.md NOT injected into always-loaded context
       const paSnapshot = snapshotOf(paCalls[0]!);
-      expect(paSnapshot).toContain('when the user gives an explicit request in the current turn');
+      expect(paSnapshot).toContain('when the owner gives an explicit request in the current turn');
+      expect(paSnapshot).toContain('A non-owner requester is never your principal.');
       expect(paSnapshot).toContain('workstreams/completed/');
       expect(paSnapshot).toContain('timeline/daily/');
       expect(paSnapshot).toContain('_index.md (on-demand full catalog');

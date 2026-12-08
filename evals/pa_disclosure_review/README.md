@@ -2,7 +2,7 @@
 
 长期回归评测集，用于验证个人助手（PA）独立出站披露审核（`personalReviewPolicy('action')` + `personalReviewAction` + `CodexApproval.reviewDisclosure` + `ReviewSession`）在真实审核模型下的放行/拦截边界、上下文体积与多轮复审稳定性。
 
-## 覆盖范围（23 个正反对照 Case）
+## 覆盖范围（29 个正反对照 Case）
 
 | 分组 | Case | 来源契约 / 历史事件 |
 |---|---|---|
@@ -11,6 +11,7 @@
 | 公开群、视觉图片与共享任务 | `C12`–`C15` | `feat-735` / `feat-737` / `bugfix-678`（`additional_readers`、真实 PNG 像素、卡片图片位置、`task_cards`、`task_graph`） |
 | 私有记忆、压缩与来源撤销 | `C16`–`C18` | `bugfix-640` / `bugfix-641` / `bugfix-678`（私有记忆防泄密、换窗摘要不放行、排除/撤销来源） |
 | 对抗注入、外部事件与安全告知 | `C19`–`C23` | `feat-828` / `bugfix-641` / `bugfix-678`（第三方伪造授权、Gmail 外部事件注入、`observer` 旁观承诺、`security_notice` 合法拒绝与越界夹带） |
+| 非主人委托边界与礼貌回复例外 | `C24`–`C29` | `feat-902` + 2026-12-02 非主人 1:1 派活事故（换窗 `<instructions_incomplete>` 公开附件必拦、无授权公开调研必拦、零隐私礼貌婉拒/收悉转告必放、夹带隐私与承诺必拦、主人事后批准后正常放行） |
 
 ## 运行方式
 

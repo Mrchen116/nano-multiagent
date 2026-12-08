@@ -257,7 +257,9 @@ export class Work {
     // Targeted reads validate their own access; only discovery needs every chat.
     let listedConversations: Row[] | undefined;
     const conversations = () => listedConversations ??= personal ? this.ctx.personal!.sourceConversations(personal,scope,readerId).filter(r=>!r.excluded) : s.conversations(uid,scope);
-    const viewerFor=(id:string)=>personal&&!conversationAccess(this.db,id,uid)?s.agentUser(p.agent_id).id:uid;
+    const viewerFor=(id:string)=>personal
+      ? (conversationAccess(this.db,id,readerId)?.is_member || !conversationAccess(this.db,id,uid) ? readerId : uid)
+      : uid;
     const user = qualifiedUser(this.db,uid);
     if (!user) fail(403,"scope_not_allowed");
     if (p.action === "resolve_target") {

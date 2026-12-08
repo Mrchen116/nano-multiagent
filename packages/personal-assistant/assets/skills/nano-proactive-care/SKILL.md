@@ -22,7 +22,7 @@ Always ground proactive judgment in `ROLE.md`, `MEMORY.md`'s resident `## 主动
 
 Triggered after conversation activity settles (around 12 minutes of quiet):
 
-- **Deterministic in-place bookkeeping only**: record or update commitments, deadlines, date changes, and status transitions that humans have **already explicitly stated** in each matter's originating `task_graph` and linked `schedule` (updating existing nodes in place—never creating duplicate cards or moving private DM matters onto group boards), while keeping **zero** bookkeeping on `免打扰禁区` scopes.
+- **Deterministic in-place bookkeeping only**: record or update commitments, deadlines, date changes, and status transitions that humans have **already explicitly stated** in each matter's originating `task_graph` and linked `schedule` (updating existing nodes in place—never creating duplicate cards or moving private DM matters onto group boards), while keeping **zero** bookkeeping on `免打扰禁区` scopes. For a **Bound Main Personal Assistant (`personal === true`)**, restrict bookkeeping strictly to the owner's own goals and owner-authorized matters—never create task cards or schedules for unauthorized standalone requests from non-owner contacts.
 - **No premature ideation or digest churn**: do **not** turn casual musings into `proposed` cards during `<proactive-review-wake>`, and do **not** create or edit morning/recurring digest schedules here.
 - **Stay silent**: if outside effective quiet hours and you spot an urgent role-scoped collision due within ~1 hour, you may send one concise heads-up to the originating conversation/thread; otherwise **never call `send_message`**—finish silently.
 

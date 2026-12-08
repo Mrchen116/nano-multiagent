@@ -260,7 +260,10 @@ export class ConfigurationScopes extends Service {
       const name = JSON.stringify(scope.config.displayName ?? scope.config.agentId);
       const id = JSON.stringify(scope.config.agentId);
       if (internal) return `You are an internal subagent of this product Agent:\nAgent name: ${name}\nAgent ID: ${id}`;
-      const identity = `Your Agent name: ${name}\nYour Agent ID: ${id}`;
+      const paAnchor = scope.config.personal
+        ? 'You are the personal assistant exclusively serving your owner (identified by sender.is_owner=true).\n'
+        : '';
+      const identity = `${paAnchor}Your Agent name: ${name}\nYour Agent ID: ${id}`;
       const node = scope.config.executionNode;
       if (!node) return identity;
       const nodeName = node.name && node.name !== node.id ? `, name=${JSON.stringify(node.name)}` : '';

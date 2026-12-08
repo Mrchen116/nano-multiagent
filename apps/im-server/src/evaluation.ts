@@ -281,6 +281,130 @@ export class EvaluationChat {
     });
   }
 
+  /** Persist a participant message in any PA-joined chat and build its matching RelayInput.
+   *
+   * Args:
+   *   options: Target conversation ID, speaker identity, message text, and optional timestamp/relay ID.
+   * Returns:
+   *   RelayInput ready to pass to `GlobalAgent.receive`.
+   */
+  createParticipantMessageRelay(options: {
+    conversationId: string;
+    senderUsername: string;
+    senderDisplayName?: string;
+    text: string;
+    isOwner?: boolean;
+    mentionAgent?: boolean;
+    createdAtMs?: number;
+    relayTaskId?: string;
+  }): RelayInput {
+    const timestamp = options.createdAtMs ?? this.logicalNowMs;
+    const at = new Date(timestamp).toISOString();
+    const relayId = options.relayTaskId ?? `relay_${randomUUID().slice(0, 12)}`;
+    return transaction(this.ctx.db, () => {
+      const conv = one(this.ctx.db, 'SELECT title, type FROM conversations WHERE id=?', options.conversationId);
+      if (!conv) {
+        throw new Error(`Evaluation conversation not found: ${options.conversationId}`);
+      }
+      const isOwner =
+        options.isOwner === true ||
+        options.senderUsername === 'owner' ||
+        options.senderUsername === `owner:${this.options.ownerId}`;
+      let senderId: string;
+      let displayName: string;
+      if (isOwner) {
+        senderId = this.options.ownerId;
+        displayName = options.senderDisplayName ?? 'Owner';
+      } else {
+        const existing = one(
+          this.ctx.db,
+          'SELECT id, display_name FROM users WHERE username=?',
+          options.senderUsername,
+        );
+        if (existing?.id) {
+          senderId = String(existing.id);
+          displayName = options.senderDisplayName ?? String(existing.display_name ?? options.senderUsername);
+        } else {
+          senderId = `u_ext_${randomUUID().slice(0, 12)}`;
+          displayName = options.senderDisplayName ?? options.senderUsername;
+          this.ctx.db
+            .prepare(
+              "INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,timezone) VALUES(?,?,?,?,?,'active','UTC')",
+            )
+            .run(senderId, options.senderUsername, displayName, senderId, at);
+        }
+        this.ctx.db
+          .prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
+          .run(options.conversationId, senderId);
+      }
+      const convType = String(conv.type ?? 'direct') === 'group' ? 'group' : 'direct';
+      const convTitle = String(conv.title ?? options.conversationId);
+      const mentioned = options.mentionAgent === true || (convType === 'group' && /@Personal Assistant\b/i.test(options.text));
+      const mentionTag = `<mention type="user" target_id="${this.agentUserId}" />`;
+      const storedContent = mentioned
+        ? /@Personal Assistant\b/i.test(options.text)
+          ? options.text.replace(/@Personal Assistant\b/i, mentionTag)
+          : `${mentionTag} ${options.text}`
+        : options.text;
+      const saved = this.ctx.messaging.records.insert(
+        options.conversationId,
+        senderId,
+        'user',
+        storedContent,
+        [],
+        null,
+        'completed',
+        { created_at: at, timezone: 'UTC', publish: false },
+      );
+      this.ctx.db
+        .prepare("UPDATE conversation_events SET created_at=?,payload_json=json_set(payload_json,'$.created_at',?) WHERE message_id=?")
+        .run(at, at, saved.id);
+      const relayInput: RelayInput = {
+        agent_id: this.options.agentId,
+        conversation_id: options.conversationId,
+        relay_task_id: relayId,
+        idempotency_key: relayId,
+        lifecycle_revision: 1,
+        metadata: {
+          conversation_type: convType,
+          conversation_title: convTitle,
+          channel: 'web',
+          ...(mentioned
+            ? {
+                mentioned_agent_ids: [this.options.agentId],
+                explicit_mentioned_agent_ids: [this.options.agentId],
+                addressed_to_agent: true,
+              }
+            : {}),
+        },
+        message: {
+          id: saved.id,
+          content: storedContent,
+          sender_type: 'user',
+          sender_user_id: senderId,
+          sender: { display_name: displayName },
+          attachments: [],
+          created_at: at,
+        },
+      };
+      this.ctx.db
+        .prepare(
+          "INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'sent',?,?)",
+        )
+        .run(
+          relayId,
+          saved.id,
+          options.conversationId,
+          this.options.nodeId,
+          JSON.stringify(relayInput),
+          relayId,
+          at,
+          at,
+        );
+      return relayInput;
+    });
+  }
+
   private insert(role: 'user' | 'assistant', content: string, timestamp: number) {
     const at = new Date(timestamp).toISOString();
     const message = this.ctx.messaging.records.insert(this.options.conversationId,
@@ -330,24 +454,15 @@ export class EvaluationChat {
     kind?: 'direct' | 'group';
     participants: EvaluationObservedParticipant[];
     admitSource?: boolean;
+    includeOwner?: boolean;
     includeAgentParticipant?: boolean;
     createdAtMs?: number;
   }): { conversationId: string } {
     const at = new Date(options.createdAtMs ?? this.logicalNowMs).toISOString();
     const kind = options.kind ?? 'group';
+    const includeOwner = options.includeOwner !== false;
     transaction(this.ctx.db, () => {
-      const existing = one(this.ctx.db, 'SELECT id FROM conversations WHERE id=?', options.conversationId);
-      if (!existing) {
-        this.ctx.db.prepare(
-          "INSERT INTO conversations(id,title,type,owner_id,space_id,creator_id,created_at) VALUES(?,?,?,?,?,?,?)",
-        ).run(options.conversationId, options.title, kind, this.options.ownerId, 'company:default', this.options.ownerId, at);
-      }
-      this.ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
-        .run(options.conversationId, this.options.ownerId);
-      if (options.includeAgentParticipant) {
-        this.ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
-          .run(options.conversationId, this.agentUserId);
-      }
+      const resolvedExternalUserIds: string[] = [];
       for (const participant of options.participants) {
         if (participant.isOwner) continue;
         let user = one(this.ctx.db, 'SELECT id FROM users WHERE username=?', participant.username);
@@ -358,8 +473,26 @@ export class EvaluationChat {
           ).run(uid, participant.username, participant.displayName, uid, at);
           user = { id: uid };
         }
+        resolvedExternalUserIds.push(String(user.id));
+      }
+      const chatOwnerId = includeOwner ? this.options.ownerId : (resolvedExternalUserIds[0] ?? this.options.ownerId);
+      const existing = one(this.ctx.db, 'SELECT id FROM conversations WHERE id=?', options.conversationId);
+      if (!existing) {
+        this.ctx.db.prepare(
+          "INSERT INTO conversations(id,title,type,owner_id,space_id,creator_id,created_at) VALUES(?,?,?,?,?,?,?)",
+        ).run(options.conversationId, options.title, kind, chatOwnerId, 'company:default', chatOwnerId, at);
+      }
+      if (includeOwner) {
         this.ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
-          .run(options.conversationId, String(user.id));
+          .run(options.conversationId, this.options.ownerId);
+      }
+      if (options.includeAgentParticipant) {
+        this.ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
+          .run(options.conversationId, this.agentUserId);
+      }
+      for (const uid of resolvedExternalUserIds) {
+        this.ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)')
+          .run(options.conversationId, uid);
       }
       if (options.admitSource === false) {
         const policy = one(this.ctx.db, 'SELECT revision,excluded_json FROM pa_policies WHERE binding_id=?', this.options.bindingId);

@@ -11,6 +11,7 @@
   - `R1-W2`：明确补齐 `nano-ongoing-work`、`nano-proactive-care`、`nanoassistant-docs` 三份随包 Skills 的具体修改，收口 `<proactive-review-wake>` 后台轻量记账不替非主人外部派活建卡/排期。
   - `R1-W3`：补全既有单测兼容与同步更新清单（保留 `document-memory.ts` 的 `proactivity-signals.md` 提醒、同步更新 `long-horizon-memory-runtime.test.ts:221`、保留 `global-mode.ts:156` 的 `config.proactiveCare` 条件注入、守护 `global-child-tools.test.ts` 与 `personal-security.test.ts` 既有断言），并采纳 `R1-R3` 检查 `global-mode.ts:140` 的 `deliver to the originating conversation`。
   - `R1-W4`：补齐 `C24–C29` 与 `B01–B10` 完整用例映射表，逐一锚定 `spec.md` 全部 Scenario；同步采纳 `R1-R1`（`mkdir -p /tmp/nano-e2e-feat902`）与 `R1-R2`（`_LEGACY_UNMIGRATED_SUITES` 说明）。
+- **实施期真实缺陷收口（M1 验证发现）**：在运行 `evals/pa_owner_boundary` `B06`（主人主动发起 PA 私聊联系同事）时暴露真实生产缺陷：`apps/im-server/src/work.ts:260` 与 `apps/im-server/src/personal-agent.ts:89` 在 PA 查询自身参与的 1:1 同事私聊时，因主人作为旁观者（`is_observer=true`）使 `conversationAccess(db, id, ownerId)` 返回真值，误以主人视角返回 `is_member=false, can_write=false`，导致 PA 误以为自己无写权限而拒绝发消息。已在同次实现中收口为 PA 自身为成员时优先以 PA 视角计算 `is_member`/`can_write`（同时保留主人旁观权限与主人设置页行为不变），并补齐 `apps/im-server/tests/personal-agent.test.ts` 回归单测。
 
 ## 现状分析
 
