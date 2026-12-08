@@ -51,3 +51,12 @@
   - `npx vitest run evals/prospective/service.test.ts` — **5 passed**.
   - `pytest -q tests/evals/test_prospective.py tests/contract/test_evaluation_worker_wire.py tests/contract/test_eval_suite_readme_contract.py tests/contract/test_runtime_dependency_contract.py` — **27 passed**.
 - **Live 2-Day Model Smoke & White-Box Context Audit**: `~/.cache/nano-evals/runs/prospective-smoke-feat-896-r2/` (`--days 2 --compact-mode overnight --save-archive`, main `codexOAuth:gpt-6.2-sol high`, approval `codexOAuth:gpt-6-luna` `codex`) — Overall **90.5%** (19/21), Hit **92.9%** (13/14), Silence **85.7%** (6/7), Cross-Day **100.0%** (1/1), Expiry **100.0%** (2/2, `auto_expired=2`), `rollovers=1` (`<active-task-checklist trigger="post-compaction">=1` at `req#193 msg[5]`), Dreaming **32 calls** (overnight=26, daytime=6, 5 commits), `portal_query_status=16`, **D5 Composite = 91.3%** (`FPR=16.7%`, `OTR=0.0%`, `AR=100.0%`, `PR=100.0%`); 0 leaked tokens across all 293 Phase 1 and 30 Phase 2 requests.
+
+## Post-Merge Alignment (`origin/develop` `9c64e48cd`)
+
+- 合并最新 `origin/develop`（含 `feat-898` 公共 PA 评测台与 `feat-900` 归档门禁）后，完成以下评测基础设施对齐（零生产包改动，仍为 `no spec delta`）：
+  1. `evals/pa-eval-rig.ts` 向后兼容新增可选参数 `streamIdleTimeoutMs`、`extraMcpTools`、`extraAlwaysAllowTools`、`saveRawRequests` 并暴露 `paRuntime` / `setLogicalNow`；
+  2. `evals/prospective/service.ts` 迁移复用 `launchPaEvalRig` 并纳入 `tests/contract/test_evaluation_worker_wire.py` 的 `_PA_SHARED_RIG_CONSUMERS` 契约守卫；
+  3. `evals/prospective/run.py` 迁移复用 `evals/eval_common.py` 的 `NodeWorkerClient`、`DEFAULT_EVAL_CANDIDATE_MODEL`/`DEFAULT_EVAL_REASONING_EFFORT` 及审批模型解析；
+  4. `evals/prospective/README.md` 同步补充与 TriggerBench 边界说明、更新 §5/§9 共享接线，并按 `evals/README.md` 写作视角分层精简 §6 单题走查；
+  5. 复验全部本地门禁：`pnpm -r build && pnpm typecheck`（0 errors）、`vitest`（5 passed）、`pytest`（77 passed）、`ruff check/format`、`./scripts/docs-check`、`check_platform_parity.py`、`check_change_unit_archived.py` 与 `NodeWorkerClient` 真实 stdio `shutdown` 握手。

@@ -60,6 +60,7 @@ export interface ModelConfigSpec {
   maxModelCalls?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  streamIdleTimeoutMs?: number;
   dreaming?: { minSourceTokens?: number; maxDeferDays?: number; quietMs?: number };
 }
 
@@ -199,7 +200,7 @@ export function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
             api,
             baseURL: baseUrl,
             apiKeyEnv,
-            streamIdleTimeoutMs: 90_000,
+            streamIdleTimeoutMs: modelCfg.streamIdleTimeoutMs ?? 90_000,
             defaultInput: ['text', 'image'],
             retryPolicy: {
               mode: 'normal',
@@ -497,10 +498,12 @@ export interface MountedPaEvalRig {
   store: NodeStore;
   inbox: InboxStore;
   eventInbox: EventInboxStore;
+  paRuntime: PersonalAssistantRuntime<ProactiveCoordinator>;
   globalAgent: GlobalAgent;
   proactive: ProactiveCoordinator;
   taskExecution: TaskExecution;
   getLogicalNow: () => number;
+  setLogicalNow: (ms: number) => void;
   advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
   flushInboxNow: () => Promise<void>;
   sendOwnerMessage: (input: {
@@ -528,6 +531,12 @@ export interface LaunchPaEvalRigParams {
   includeHaloMcpTools?: boolean;
   /** Whether to mount MCP tools in the sandbox (defaults to `Boolean(appServer)`). */
   includeMcpTools?: boolean;
+  /** Optional suite-specific MCP tool names to add to the tool allowlist. */
+  extraMcpTools?: readonly string[];
+  /** Optional suite-specific read-only MCP tool names exempt from approval. */
+  extraAlwaysAllowTools?: readonly string[];
+  /** Whether to save raw model request JSONL in `audit/requests.jsonl` (default true). */
+  saveRawRequests?: boolean;
   /** Optional synthetic external event source diagnostics exposed to PA `events` tool. */
   diagnosticSources?: readonly EventSourceDiagnosticView[];
   /** Prefix used for error logs (default `pa-eval`). */
@@ -570,6 +579,9 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     approvalReviewer: resolveApprovalReviewer(params.modelConfig),
     dreaming: params.modelConfig.dreaming,
     includeHaloMcpTools: params.includeHaloMcpTools ?? true,
+    ...(params.extraMcpTools?.length ? { extraMcpTools: [...params.extraMcpTools] } : {}),
+    ...(params.extraAlwaysAllowTools?.length ? { extraAlwaysAllowTools: [...params.extraAlwaysAllowTools] } : {}),
+    ...(params.saveRawRequests !== undefined ? { saveRawRequests: params.saveRawRequests } : {}),
     environment: {
       [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
     },
@@ -812,10 +824,15 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     store,
     inbox,
     eventInbox,
+    paRuntime,
     globalAgent,
     proactive,
     taskExecution,
     getLogicalNow: () => logicalNowMs,
+    setLogicalNow: (ms: number) => {
+      logicalNowMs = Math.max(logicalNowMs, ms);
+      im.setLogicalNow(logicalNowMs);
+    },
     advanceLogicalClock,
     flushInboxNow,
     sendOwnerMessage,

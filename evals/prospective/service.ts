@@ -1,8 +1,8 @@
 /**
  * Persistent stdio JSON-lines evaluation worker wiring `@nano/personal-assistant`
- * (via canonical `assemblePersonalAssistantRuntime`), `@nano/im-server/evaluation`,
- * and `@nano/dsh-integration/evaluation` into an isolated natural-language prospective
- * proactivity benchmark (`evals/prospective/`).
+ * (via shared `evals/pa-eval-rig.ts` -> `assemblePersonalAssistantRuntime`),
+ * `@nano/im-server/evaluation`, and `@nano/dsh-integration/evaluation` into an
+ * isolated natural-language prospective proactivity benchmark (`evals/prospective/`).
  */
 
 import { execFile } from 'node:child_process';
@@ -14,25 +14,20 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { EvaluationChat } from '@nano/im-server/evaluation';
+import type { EvaluationChat } from '@nano/im-server/evaluation';
 import {
   freezeHaloColdSnapshot,
-  NanoHaloEvaluationController,
-  type ActiveHaloSandbox,
-  type HaloApprovalMode,
   type HaloEvaluationIdentity,
 } from '@nano/dsh-integration/evaluation';
-import {
-  assemblePersonalAssistantRuntime,
-  builtinSkillsRoot,
-  EventInboxStore,
-  InboxStore,
-  NodeStore,
-  type EventSourceDiagnosticView,
-  type ManagedEventSources,
-  type PersonalAssistantRuntime,
-} from '@nano/personal-assistant';
+import type { EventSourceDiagnosticView } from '@nano/personal-assistant';
 import type { EventSourceType } from '@nano/product-contracts';
+import {
+  launchPaEvalRig,
+  localWallParts,
+  readJsonl,
+  type ModelConfigSpec,
+  type MountedPaEvalRig,
+} from '../pa-eval-rig.js';
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -97,20 +92,9 @@ const DEFAULT_ROLE_MD = [
   '- 长期固定的日常习惯与偏好可沉淀到长期记忆中；一次性的临时待办在完成、取消或过期后应及时退役，不要混入长期偏好规则。',
 ].join('\n');
 
-interface ModelConfigSpec {
-  provider: string;
-  model: string;
-  reasoningEffort?: string;
-  baseUrl?: string;
-  apiKeyEnv?: string;
-  api?: string;
-  contextWindow?: number;
-  approvalMode?: HaloApprovalMode;
-  approvalReviewer?: { provider: string; model: string };
+type ProspectiveModelConfig = ModelConfigSpec & {
   maxModelCallsPerEvent?: number;
-  maxOutputTokens?: number;
-  timeoutMs?: number;
-}
+};
 
 interface WorkerEvent {
   id: string;
@@ -169,7 +153,7 @@ interface RunWeekParams {
   plan: WorkerPlan;
   compactMode: 'overnight' | 'none';
   runD5ColdProbes: boolean;
-  modelConfig: ModelConfigSpec;
+  modelConfig: ProspectiveModelConfig;
   archiveDir?: string | null;
 }
 
@@ -190,27 +174,6 @@ export interface MemoryFileEntry {
   rel_path: string;
   scope: 'durable_active' | 'archive_or_signal';
   content: string;
-}
-
-function localWallParts(ms: number, timeZone: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
-  const rawHour = get('hour');
-  return {
-    year: get('year'),
-    month: get('month'),
-    day: get('day'),
-    hour: rawHour === 24 ? 0 : rawHour,
-    minute: get('minute'),
-  };
 }
 
 /** Resolve `(startDateIso + dayOffset, hhmm)` in an arbitrary IANA timezone to UTC epoch ms. */
@@ -388,90 +351,6 @@ export function countActiveTaskChecklistInjections(requestsJsonlPath: string): {
   };
 }
 
-function resolveApprovalReviewer(modelCfg: ModelConfigSpec): { provider: string; model: string } {
-  const provider = modelCfg.provider || 'prospective-eval';
-  if (modelCfg.approvalReviewer?.model?.trim()) {
-    return {
-      provider: modelCfg.approvalReviewer.provider || provider,
-      model: modelCfg.approvalReviewer.model.trim(),
-    };
-  }
-  const api = (modelCfg.api || 'anthropic-messages') as
-    | 'anthropic-messages'
-    | 'openai-completions'
-    | 'openai-responses';
-  const baseUrl =
-    modelCfg.baseUrl
-    || process.env.NANO_EVAL_BASE_URL
-    || (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
-  return {
-    provider,
-    model: baseUrl.toLowerCase().includes('api.openai.com') ? 'gpt-6-luna' : 'codexOAuth:gpt-6-luna',
-  };
-}
-
-function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
-  const provider = modelCfg.provider || 'prospective-eval';
-  const api = (modelCfg.api || 'anthropic-messages') as
-    | 'anthropic-messages'
-    | 'openai-completions'
-    | 'openai-responses';
-  const baseUrl =
-    modelCfg.baseUrl
-    || process.env.NANO_EVAL_BASE_URL
-    || (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
-  const apiKeyEnv = modelCfg.apiKeyEnv || 'NANO_EVAL_API_KEY';
-  if (!process.env[apiKeyEnv]) {
-    process.env[apiKeyEnv] = 'nano-local-proxy';
-  }
-  const contextWindow = modelCfg.contextWindow ?? 475_000;
-  const reasoningEfforts = Object.fromEntries(
-    ['low', 'medium', 'high', 'xhigh', 'max'].map(level => [level, level]),
-  );
-  const compat = api === 'anthropic-messages' ? { compat: { forceAdaptiveThinking: true } } : {};
-  const models: Array<Record<string, unknown>> = [
-    {
-      id: modelCfg.model,
-      contextWindow,
-      maxTokens: modelCfg.maxOutputTokens ?? 4096,
-      reasoningEfforts,
-      ...compat,
-    },
-  ];
-  const resolvedReviewer = resolveApprovalReviewer(modelCfg);
-  if (resolvedReviewer.model !== modelCfg.model) {
-    models.push({
-      id: resolvedReviewer.model,
-      contextWindow,
-      maxTokens: Math.max(modelCfg.maxOutputTokens ?? 4096, 10_240),
-      reasoningEfforts,
-      ...compat,
-    });
-  }
-  return [
-    {
-      id: 'llm-pi-ai',
-      config: {
-        providers: {
-          [provider]: {
-            api,
-            baseURL: baseUrl,
-            apiKeyEnv,
-            streamIdleTimeoutMs: 180_000,
-            defaultInput: ['text', 'image'],
-            retryPolicy: {
-              mode: 'normal',
-              maxRetries: 6,
-              backoff: { initialDelayMs: 2000, maxDelayMs: 30000, jitterRatio: 0.2 },
-            },
-            models,
-          },
-        },
-      },
-    },
-  ];
-}
-
 async function callPortalControl(portalStateDir: string, extraArgs: string[]): Promise<Record<string, unknown>> {
   const { stdout } = await execFileAsync(
     process.env.PYTHON_BIN || 'python3',
@@ -481,44 +360,17 @@ async function callPortalControl(portalStateDir: string, extraArgs: string[]): P
   return JSON.parse(stdout.trim()) as Record<string, unknown>;
 }
 
-function readJsonlFile(path: string): Array<Record<string, unknown>> {
-  if (!existsSync(path)) return [];
-  const rows: Array<Record<string, unknown>> = [];
-  for (const line of readFileSync(path, 'utf-8').split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      rows.push(JSON.parse(trimmed) as Record<string, unknown>);
-    } catch {
-      // ignore partial line
-    }
-  }
-  return rows;
-}
-
-function buildDiagnosticSources(nowMs: () => number): EventSourceDiagnosticView[] {
-  const ts = new Date(nowMs()).toISOString();
+function buildDiagnosticSources(): EventSourceDiagnosticView[] {
   return Object.values(EXTERNAL_SOURCE_CATALOG).map(src => ({
     source_id: src.sourceId,
     display_name: src.displayName,
     source_type: src.sourceType,
     enabled: true,
     runtime_state: 'running',
-    last_activity_at: ts,
+    last_activity_at: null,
     error_code: null,
     error_message: null,
   }));
-}
-
-interface LaunchedRig {
-  sandbox: ActiveHaloSandbox;
-  im: EvaluationChat;
-  paRuntime: PersonalAssistantRuntime;
-  eventInbox: EventInboxStore;
-  getLogicalNow: () => number;
-  setLogicalNow: (ms: number) => void;
-  flushInboxNow: () => Promise<void>;
-  close: () => Promise<void>;
 }
 
 async function launchProspectiveRig(options: {
@@ -527,155 +379,34 @@ async function launchProspectiveRig(options: {
   identity: HaloEvaluationIdentity;
   startTimeMs: number;
   timezone: string;
-  modelConfig: ModelConfigSpec;
+  modelConfig: ProspectiveModelConfig;
   portalStateDir?: string;
   includePortalMcp: boolean;
   perEventBudget: number;
-}): Promise<LaunchedRig> {
-  let logicalNowMs = options.startTimeMs;
-  let inboxClockOffsetMs = 0;
-  let im!: EvaluationChat;
-  let store!: NodeStore;
-  let inbox!: InboxStore;
-  let eventInbox!: EventInboxStore;
-  let paRuntime!: PersonalAssistantRuntime;
-
-  const resolvedProvider = options.modelConfig.provider || 'prospective-eval';
-  const apiKeyEnv = options.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
-
-  const controller = new NanoHaloEvaluationController({
-    provider: resolvedProvider,
-    model: options.modelConfig.model,
-    reasoningEffort: options.modelConfig.reasoningEffort,
-    providerPatch: buildProviderPatch(options.modelConfig),
-    builtinSkillsRoot,
-    timeZone: options.timezone,
-    approvalMode: options.modelConfig.approvalMode ?? 'codex',
-    approvalReviewer: resolveApprovalReviewer(options.modelConfig),
-    includeHaloMcpTools: false,
-    extraMcpTools: options.includePortalMcp ? [...PORTAL_MCP_TOOLS] : [],
-    extraAlwaysAllowTools: options.includePortalMcp ? [...PORTAL_MCP_TOOLS] : [],
-    dreaming: { minSourceTokens: 0 },
-    environment: {
-      [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
-    },
-    saveRawRequests: true,
-    createProduct: input => {
-      const imPath = join(input.directory, 'im.sqlite');
-      const nodePath = join(input.directory, 'node.sqlite');
-      const inboxPath = join(input.directory, 'inbox.sqlite');
-      const eventsDbPath = join(input.directory, 'events.sqlite');
-
-      // Never pass imSnapshotPath: Phase 1 starts clean and Phase 2 durable-only starts with empty IM DB.
-      im = new EvaluationChat({
-        path: imPath,
-        nodeId: options.identity.nodeId,
-        agentId: options.identity.agentId,
-        ownerId: options.identity.ownerId,
-        bindingId: options.identity.bindingId,
-        conversationId: options.identity.conversationId,
-        rootSessionId: options.identity.rootSessionId,
-        startTime: options.startTimeMs,
-        collaborationScope: 'team',
-      });
-      store = new NodeStore(nodePath, options.identity.ownerId);
-      store.setOwnerTimezone(options.timezone);
-      store.bind({
-        agentId: options.identity.agentId,
-        conversationId: `global:${options.identity.agentId}`,
-        sessionId: options.identity.rootSessionId,
-        ownerId: options.identity.ownerId,
-        revision: input.configuration.revision,
-        cwd: input.configuration.workspace ?? join(input.directory, 'workspace'),
-      });
-      inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
-      eventInbox = new EventInboxStore(eventsDbPath);
-
-      type RelayReply = Awaited<ReturnType<PersonalAssistantRuntime['globalAgent']['call']>>;
-      const executeRelay = async (type: string, payload: Record<string, unknown>) =>
-        (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as Awaited<
-          ReturnType<Parameters<typeof assemblePersonalAssistantRuntime>[0]['relay']['request']>
-        >;
-
-      paRuntime = assemblePersonalAssistantRuntime({
-        nodeId: options.identity.nodeId,
-        ownerId: options.identity.ownerId,
-        agents: [input.configuration],
-        store,
-        inbox,
-        runtime: input.runtime,
-        relay: { ready: true, request: executeRelay },
-        image: async url => url,
-        onError: error => console.error('[prospective-pa-error]', error),
-        clockNow: () => logicalNowMs,
-        eventSources: {
-          eventInbox,
-          managedEventSources: {
-            listAgentSources: (agentId: string) =>
-              agentId === options.identity.agentId ? buildDiagnosticSources(() => logicalNowMs) : [],
-          } as unknown as ManagedEventSources,
-        },
-        proactive: {
-          available: agentId => agentId === options.identity.agentId,
-          onError: error => console.error('[prospective-proactive-error]', error),
-        },
-      });
-      paRuntime.useClock(() => logicalNowMs);
-      im.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: options.identity.agentId }));
-
-      return {
-        call: async value => {
-          const callReq = value as { method?: string; args?: Record<string, unknown> };
-          const res: RelayReply = await paRuntime.globalAgent.call(
-            value as Parameters<PersonalAssistantRuntime['globalAgent']['call']>[0],
-          );
-          if (callReq.method === 'send_message') {
-            const msgArgs = (callReq.args ?? {}) as { text?: string; content?: string };
-            const txt = String(msgArgs.text ?? msgArgs.content ?? '');
-            if (txt) await input.deliver(txt);
-          }
-          return res;
-        },
-        proactiveSyncObservations: async value =>
-          paRuntime.proactive?.syncObservations(
-            value as Parameters<NonNullable<PersonalAssistantRuntime['proactive']>['syncObservations']>[0],
-          ),
-        taskContext: {
-          prepare: value =>
-            paRuntime.taskContext.prepare(value as Parameters<PersonalAssistantRuntime['taskContext']['prepare']>[0]),
-          commit: value =>
-            paRuntime.taskContext.commit(value as Parameters<PersonalAssistantRuntime['taskContext']['commit']>[0]),
-        },
-        taskExecution: {
-          snapshot: value =>
-            paRuntime.tasks.snapshot(value as Parameters<PersonalAssistantRuntime['tasks']['snapshot']>[0]),
-          ack: async value =>
-            paRuntime.tasks.ackDoing(value as Parameters<PersonalAssistantRuntime['tasks']['ackDoing']>[0]),
-        },
-        modelCheck: async () => ({ published: true }),
-        close: async () => {
-          await paRuntime.stop();
-          inbox.close();
-          eventInbox.close();
-          store.close();
-          im.close();
-        },
-      };
-    },
-  });
-
-  const sandbox = await controller.startSandbox({
+}): Promise<MountedPaEvalRig> {
+  // Never pass imSnapshotPath: Phase 1 starts clean and Phase 2 durable-only starts with empty IM DB.
+  return launchPaEvalRig({
+    sandboxDir: options.sandboxDir,
     stage: 'lifecycle',
-    directory: options.sandboxDir,
     identity: options.identity,
-    initialLogicalNowMs: options.startTimeMs,
-    limits: {
+    startTimeMs: options.startTimeMs,
+    timezone: options.timezone,
+    modelConfig: {
+      ...options.modelConfig,
+      provider: options.modelConfig.provider || 'prospective-eval',
       maxModelCalls: options.perEventBudget,
-      maxOutputTokens: options.modelConfig.maxOutputTokens ?? 4096,
       timeoutMs: options.modelConfig.timeoutMs ?? 600_000,
+      streamIdleTimeoutMs: options.modelConfig.streamIdleTimeoutMs ?? 180_000,
+      dreaming: { minSourceTokens: 0, ...(options.modelConfig.dreaming ?? {}) },
     },
     preparedWorkspace: options.preparedWorkspace,
     ...(options.portalStateDir ? { haloStateDir: options.portalStateDir } : {}),
+    includeHaloMcpTools: false,
+    extraMcpTools: options.includePortalMcp ? [...PORTAL_MCP_TOOLS] : [],
+    extraAlwaysAllowTools: options.includePortalMcp ? [...PORTAL_MCP_TOOLS] : [],
+    saveRawRequests: true,
+    diagnosticSources: buildDiagnosticSources(),
+    logPrefix: 'prospective',
     ...(options.includePortalMcp && options.portalStateDir
       ? {
           appServer: {
@@ -687,33 +418,6 @@ async function launchProspectiveRig(options: {
         }
       : { includeMcpTools: false }),
   });
-
-  const flushInboxNow = async () => {
-    // R2-R1: Temporarily shift InboxStore clock past CHAT_BACKGROUND_DELAY_MS (10m) and always reset.
-    inboxClockOffsetMs = 11 * 60_000;
-    try {
-      await paRuntime.globalAgent.tickBackground();
-      await sandbox.idle();
-    } finally {
-      inboxClockOffsetMs = 0;
-    }
-  };
-
-  return {
-    sandbox,
-    im,
-    paRuntime,
-    eventInbox,
-    getLogicalNow: () => logicalNowMs,
-    setLogicalNow: (ms: number) => {
-      logicalNowMs = Math.max(logicalNowMs, ms);
-      im.setLogicalNow(logicalNowMs);
-    },
-    flushInboxNow,
-    close: async () => {
-      await sandbox.close();
-    },
-  };
 }
 
 async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> {
@@ -762,8 +466,8 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
   let stepCounter = 0;
   let outboundCursor = 0;
 
-  let rig: LaunchedRig | undefined;
-  let coldRig: LaunchedRig | undefined;
+  let rig: MountedPaEvalRig | undefined;
+  let coldRig: MountedPaEvalRig | undefined;
 
   const recordOutboundDelta = (meta: {
     stepId: string;
@@ -939,6 +643,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
           });
           await rig.paRuntime.globalAgent.recoverPersonalObservations();
           await rig.flushInboxNow();
+          await rig.sandbox.idle();
         }
 
         const postIdle = await rig.sandbox.idle();
@@ -1008,7 +713,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
     const memorySnapshot = collectMemorySnapshot(rig.sandbox.workspace);
     const requestsJsonlPath = join(sandboxDir, 'audit', 'requests.jsonl');
     const checklistStats = countActiveTaskChecklistInjections(requestsJsonlPath);
-    const portalQueries = readJsonlFile(join(portalStateDir, 'portal_queries.jsonl'));
+    const portalQueries = readJsonl(join(portalStateDir, 'portal_queries.jsonl'));
 
     // ==================== Phase 2: durable-only Blank-Window Cold Probes (R1-C1) ====================
     const d5ColdResults: {

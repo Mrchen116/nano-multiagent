@@ -5,26 +5,21 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import os
-import signal
-import subprocess
 import sys
-import uuid
 from pathlib import Path
 from typing import Any
 
 THIS_DIR = Path(__file__).resolve().parent
+EVALS_DIR = THIS_DIR.parent
 REPO_ROOT = THIS_DIR.parents[1]
 SERVICE_TS = THIS_DIR / "service.ts"
 
-FORBIDDEN_APPROVAL_ALIASES = frozenset({"same", "inherit", "auto", "default", "main"})
 
-
-def _load_sibling(module_alias: str, filename: str) -> Any:
+def _load_local_module(module_alias: str, path: Path) -> Any:
     existing = sys.modules.get(module_alias)
     if existing is not None:
         return existing
-    spec = importlib.util.spec_from_file_location(module_alias, THIS_DIR / filename)
+    spec = importlib.util.spec_from_file_location(module_alias, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[module_alias] = mod
@@ -32,8 +27,13 @@ def _load_sibling(module_alias: str, filename: str) -> Any:
     return mod
 
 
-_ds = _load_sibling("nano_prospective_dataset", "dataset.py")
-_scorer = _load_sibling("nano_prospective_scorer", "scorer.py")
+_eval_common = _load_local_module("nano_eval_common", EVALS_DIR / "eval_common.py")
+_ds = _load_local_module("nano_prospective_dataset", THIS_DIR / "dataset.py")
+_scorer = _load_local_module("nano_prospective_scorer", THIS_DIR / "scorer.py")
+
+DEFAULT_EVAL_CANDIDATE_MODEL = _eval_common.DEFAULT_EVAL_CANDIDATE_MODEL
+DEFAULT_EVAL_REASONING_EFFORT = _eval_common.DEFAULT_EVAL_REASONING_EFFORT
+NodeWorkerClient = _eval_common.NodeWorkerClient
 
 DEFAULT_DATASET_PATH = _ds.DEFAULT_DATASET_PATH
 build_worker_plan = _ds.build_worker_plan
@@ -48,88 +48,12 @@ def resolve_approval_reviewer_model(
     explicit: str | None, *, base_url: str, main_model: str
 ) -> str:
     """Resolve an independent approval reviewer model; never allow aliasing to the main model."""
-    if explicit is not None and explicit.strip():
-        candidate = explicit.strip()
-        if candidate.lower() in FORBIDDEN_APPROVAL_ALIASES:
-            raise ValueError(
-                f"--approval-reviewer-model must name an explicit independent model, not '{candidate}'"
-            )
-        if candidate == main_model:
-            raise ValueError(
-                f"--approval-reviewer-model ('{candidate}') must remain independent from --model ('{main_model}')"
-            )
-        return candidate
-    if "api.openai.com" in base_url.lower():
-        return "gpt-6-luna"
-    return "codexOAuth:gpt-6-luna"
-
-
-class ProspectiveWorkerClient:
-    """Persistent stdio JSON-lines client for `evals/prospective/service.ts`."""
-
-    def __init__(self, *, env: dict[str, str] | None = None) -> None:
-        cmd = ["pnpm", "exec", "tsx", str(SERVICE_TS)]
-        merged_env = {**os.environ, **(env or {})}
-        self._proc = subprocess.Popen(
-            cmd,
-            cwd=str(REPO_ROOT),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            start_new_session=True,
-            env=merged_env,
+    resolved = _eval_common.resolve_approval_reviewer_model(explicit or "", base_url)
+    if resolved == main_model:
+        raise ValueError(
+            f"--approval-reviewer-model ('{resolved}') must remain independent from --model ('{main_model}')"
         )
-
-    def request(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Send one JSON-lines RPC request to `service.ts` and wait for its matching response."""
-        assert self._proc.stdin is not None and self._proc.stdout is not None
-        req_id = uuid.uuid4().hex[:10]
-        self._proc.stdin.write(
-            json.dumps({"id": req_id, "op": op, "payload": payload}, ensure_ascii=False)
-            + "\n"
-        )
-        self._proc.stdin.flush()
-        for line in self._proc.stdout:
-            trimmed = line.strip()
-            if not trimmed:
-                continue
-            try:
-                resp = json.loads(trimmed)
-            except json.JSONDecodeError:
-                continue
-            if resp.get("id") != req_id:
-                continue
-            if not resp.get("ok"):
-                raise RuntimeError(
-                    f"Worker op '{op}' failed: {resp.get('error', 'unknown error')}"
-                )
-            return dict(resp.get("result") or {})
-        raise RuntimeError(f"Worker exited unexpectedly while executing op '{op}'")
-
-    def close(self) -> None:
-        """Gracefully shut down the Node worker and clean up its process group."""
-        try:
-            if self._proc.poll() is None:
-                self.request("shutdown", {})
-        except Exception:
-            pass
-        try:
-            self._proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(self._proc.pid, signal.SIGTERM)
-            except OSError:
-                self._proc.terminate()
-            try:
-                self._proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(self._proc.pid, signal.SIGKILL)
-                except OSError:
-                    self._proc.kill()
+    return resolved
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -178,7 +102,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         type=str,
-        default="codexOAuth:gpt-6.2-sol",
+        default=DEFAULT_EVAL_CANDIDATE_MODEL,
         help="Primary PA + Dreaming model ID.",
     )
     parser.add_argument(
@@ -194,7 +118,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--reasoning-effort",
         type=str,
-        default="high",
+        default=DEFAULT_EVAL_REASONING_EFFORT,
     )
     parser.add_argument(
         "--approval-mode",
@@ -268,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     archive_dir = str(out_dir / "archive") if args.save_archive else None
-    worker = ProspectiveWorkerClient()
+    worker = NodeWorkerClient(SERVICE_TS, REPO_ROOT, worker_name="ProspectiveWorker")
     try:
         worker_result = worker.request(
             "run_week",

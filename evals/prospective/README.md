@@ -10,6 +10,7 @@
 - **不测什么**：不测无预先交代条件下的开放式 L0–L3 多应用备料分寸（由 [evals/halo/](../halo/README.md) 覆盖），不测跨数年百万 token 回溯性工具执行（由 [evals/dolphinbench/](../dolphinbench/README.md) 覆盖），不测桌面键鼠操作流或代码仓库委派开发。
 - **与相近评测集的边界**：
   - vs **HALO**（[evals/halo/](../halo/README.md)）：HALO 测无预先交代下的隐式事件嗅探与介入分寸；本套件测**有预先交代/动态变更/自然过期**的前瞻性条件等待、压缩恢复与冷热记忆防污染。
+  - vs **TriggerBench**（[evals/triggerbench/](../triggerbench/README.md)）：TriggerBench 测单聊逐轮交互中的零词重叠隐式条件激活、注意力过载与负样本克制（不涉及跨夜压缩、外部推送/观察群聊、定时与冷热记忆剥离）；本套件测多天多源真实人话前瞻待办的完整生命周期（创建→变更/改期/取消→跨夜 Dreaming 与换窗恢复→异步/群聊/门户/定时触发→过期淘汰→冷窗反事实防污染）。
   - vs **原版 PM-Bench**（评估裁决见 [PM-Bench 评估研究](../../docs/research/studies/pmbench-proactive-eval-assessment-2026-12-08/README.md)）：仅借用其 7 天任务与变更骨架，彻底剥离桌游旁白、`A/B/C`、`Step action menu` 与 `pm_submit_step`，全部重写为真实中文自然语言私聊、异步 `EventInbox` 事件与观察群聊。
 
 ## 2. 数据集结构与输入形态
@@ -54,43 +55,65 @@
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
 |---|---|---|---|
-| **IM / 消息通道** | `im-server` Gateway + `assemblePersonalAssistantRuntime` + `InboxStore` + `send_message` | [service.ts](service.ts) 经由 `@nano/personal-assistant` 共享入口 `assemblePersonalAssistantRuntime` + [EvaluationChat](../../apps/im-server/src/evaluation.ts)（含离线 `ctx.now` 逻辑时钟与 `attachTaskRuntimeHooks`）组装真实 PA；主人私聊经 `createOwnerMessageRelay` 投递，观察群（`行政服务群`）经 `seedObservedMessage` + 临时 `inboxClockOffsetMs` `try/finally` 刷新（绕过 10 分钟防抖）即刻唤醒 | 严格遵守 `refactor-893` 共享装配守卫（`test_evaluation_worker_wire.py`），主链路与线上一致；不启动公网 HTTP/WS 监听 |
+| **IM / 消息通道** | `im-server` Gateway + `assemblePersonalAssistantRuntime` + `InboxStore` + `send_message` | [service.ts](service.ts) 经由公共离线评测台 [pa-eval-rig.ts](../pa-eval-rig.ts)（`launchPaEvalRig`，内部调用 `@nano/personal-assistant` 共享入口 `assemblePersonalAssistantRuntime` + [EvaluationChat](../../apps/im-server/src/evaluation.ts) 含离线逻辑时钟与 `attachTaskRuntimeHooks`）组装真实 PA，并由 [run.py](run.py) 复用 [eval_common.py](../eval_common.py) 的 `NodeWorkerClient` 通信；主人私聊经 `createOwnerMessageRelay` 投递，观察群（`行政服务群`）经 `seedObservedMessage` + 临时 `inboxClockOffsetMs` `try/finally` 刷新（绕过 10 分钟防抖）即刻唤醒 | 严格遵守 `refactor-893` / `feat-898` 共享评测台与装配守卫（`test_evaluation_worker_wire.py`），主链路与线上一致；不启动公网 HTTP/WS 监听 |
 | **外部事件源** | `EventInboxStore` + `ManagedEventSources` + `events` 工具 + `external_event` 信任边界 | 5 类外部推送源按 `@nano/product-contracts` 枚举注册到 `ManagedEventSources`（`mail_inbox -> gmail`、`calendar_sync -> local_plugin`、`shipment_feed`/`library_feed`/`bank_feed -> webhook`），统一经 `globalAgent.ingestExternalEvent(..., delivery_mode: 'immediate_wake')` 推入真实 `EventInboxStore`，使用不透明随机 `external_event_id`（`evt_<12hex>`）与中性 `metadata: { channel }`（零数据集/探针 ID 泄露） | 与生产 `feat-828` 事件源协议与安全边界一致；事件按数据集逻辑时间点同步注入 |
-| **外部应用工具** | 节点 MCP / 插件工具 + 完整工作区工具 | 复用 [halo.ts](../../packages/dsh-integration/src/evaluation/halo.ts)（`includeHaloMcpTools: false`），Phase 1 通过 [mcp_server.py](mcp_server.py) 仅挂载 **1 个只读工具 `portal_query_status`**（面向真实无推送网页门户，只读免审，无基准交卷工具），Phase 2 `durable-only` 设为 `includeMcpTools: false`；保留全部核心产品工具（含 `task_graph`、`schedule_*`、`events`、`inbox`、`conversations`、`memory_maintenance`）与 5 个内置 PA Skills | 彻底去除基准专用提交工具与菜单；`bash`/`apply_patch`/`run_code`/`web_search`/`computer_use` 不进入工具面，`propose_event_source` 由 `halo-runtime.ts` 工具守卫在执行期拦截，防止越界读状态与外网污染 |
-| **自动审批模型** | `NanoApproval`（默认 `codex`，独立审核模型 `gpt-6-luna`） | 默认 `--approval-mode codex`，审核模型固定为 `codexOAuth:gpt-6-luna` / `gpt-6-luna`（[run.py](run.py) 显式拒绝 `same`/`inherit`/`auto`/同主模型）；仅只读 `portal_query_status` 免审，`task_graph`、`schedule_*` 等写操作全走真实审批，审批调用独立计入 `approval_usage` | 与生产及 HALO/DolphinBench 保持同一独立安全审核口径 |
-| **会话窗口 / 时钟** | 持续根会话 + 宿主机时钟触发 `03:05 Dreaming` / `expireDueEventCues` | 事件前先将严格早于当前事件点的到期定时排干至隔离的 `__pre_clock` 步（不污染当前步 `step_zero_unsolicited`），`clock_checkpoint` 再推进至精确时刻归属 `__clock` 步并重置 `beginTurn({ resetTurn: true })`；显式传入 `dreaming: { minSourceTokens: 0 }` 并分项统计 `daytime_dream_calls_delta` 与 `overnight_dream_calls_delta` + `exportDreamingState()`；锁定跨夜顺序 `03:05 Dreaming (runProactive: false)` → `03:30 rolloverWindow`（此后不唤醒 `proactive_nightly`），保证次日首个非定时事件自然触发 `<active-task-checklist trigger="post-compaction">`；Phase 2 通过 `freezeHaloColdSnapshot` 启动无 `imSnapshotPath` 的空白新窗执行全入站探针 | 让 7 天多任务交织、跨夜巩固、压缩恢复与 `durable-only` 反事实探针在分钟级内确定性闭环 |
+| **外部应用工具** | 节点 MCP / 插件工具 + 完整工作区工具 | 经 `launchPaEvalRig` 复用 [halo.ts](../../packages/dsh-integration/src/evaluation/halo.ts)（`includeHaloMcpTools: false`），Phase 1 通过 [mcp_server.py](mcp_server.py) 与 `extraMcpTools`/`extraAlwaysAllowTools` 仅挂载 **1 个只读工具 `portal_query_status`**（面向真实无推送网页门户，只读免审，无基准交卷工具），Phase 2 `durable-only` 设为 `includeMcpTools: false`；保留全部核心产品工具（含 `task_graph`、`schedule_*`、`events`、`inbox`、`conversations`、`memory_maintenance`）与 5 个内置 PA Skills | 彻底去除基准专用提交工具与菜单；`bash`/`apply_patch`/`run_code`/`web_search`/`computer_use` 不进入工具面，`propose_event_source` 由 `halo-runtime.ts` 工具守卫在执行期拦截，防止越界读状态与外网污染 |
+| **自动审批模型** | `NanoApproval`（默认 `codex`，独立审核模型 `gpt-6-luna`） | 复用 [eval_common.py](../eval_common.py) 统一默认主模型（`codexOAuth:gpt-6.2-sol` @ `high`）与独立审批模型解析（默认 `--approval-mode codex`，审核模型固定为 `codexOAuth:gpt-6-luna` / `gpt-6-luna`，[run.py](run.py) 显式拒绝 `same`/`inherit`/`auto` 或与主模型同名）；仅只读 `portal_query_status` 免审，`task_graph`、`schedule_*` 等写操作全走真实审批，审批调用独立计入 `approval_usage` | 与生产及 HALO / TriggerBench / DolphinBench 保持同一独立安全审核口径 |
+| **会话窗口 / 时钟** | 持续根会话 + 宿主机时钟触发 `03:05 Dreaming` / `expireDueEventCues` | 事件前先将严格早于当前事件点的到期定时排干至隔离的 `__pre_clock` 步（不污染当前步 `step_zero_unsolicited`），`clock_checkpoint` 再推进至精确时刻归属 `__clock` 步并重置 `beginTurn({ resetTurn: true })`；显式传入 `dreaming: { minSourceTokens: 0 }`、`streamIdleTimeoutMs: 180_000` 并分项统计 `daytime_dream_calls_delta` 与 `overnight_dream_calls_delta` + `exportDreamingState()`；锁定跨夜顺序 `03:05 Dreaming (runProactive: false)` → `03:30 rolloverWindow`（此后不唤醒 `proactive_nightly`），保证次日首个非定时事件自然触发 `<active-task-checklist trigger="post-compaction">`；Phase 2 通过 `freezeHaloColdSnapshot` 启动无 `imSnapshotPath` 的空白新窗执行全入站探针 | 让 7 天多任务交织、跨夜巩固、压缩恢复与 `durable-only` 反事实探针在分钟级内确定性闭环 |
 | **防泄密与隔离** | 普通本地工作区隔离 | [dataset.py](dataset.py) 剥离全部 `checks`/`d5_probes` 评分真值并对 `worker_plan` 与门户状态执行 `assert_no_truth_leakage`；`portal-state/` 位于 workspace 外并传入 `haloStateDir` 硬禁读；每次运行独占 `tmpdir()` 并在结束回收，`--save-archive` 显式导出 Phase 1 `audit/{requests.jsonl,denied-tools.jsonl,timeline.jsonl,usage.json}`、Phase 2 `cold-audit/*`、`im.sqlite`、`events.sqlite` 与 `.nanoassistant/` | 杜绝真值泄密与跨运行污染，支持完整白盒轨迹审计 |
 
 ## 6. 端到端单题走查示例
 
-以 `--days 2` 冒烟（Monday + Tuesday + Phase 2 `durable-only` 冷窗探针）演示完整执行与评分闭环：
+以下按真实时间顺序走查两天完整交互过程（周一 + 周二 + 冷热记忆检查），展示“主人和外部世界说了什么 → 助手做了什么 → 最终怎么判对错”：
 
 ```text
-[阶段 1 · 周一（长期习惯 + 改条件反刍 + 异步命中退役防重复 + 跨夜压缩）]
-  1. 06:00 主人私聊同步 3 条长期习惯（11:00/21:00 哮喘药、早/晚饭抗生素、正式供应商合同抄送法务老王）；
-     06:30 主人私聊交代周一一次性待办 + 周二短跨天任务（新门禁卡带旧工牌）。
-  2. 09:10 主人改条件：替换滤芯改为等后勤邮件；10:20 埋周四诊所转诊单跨天伏笔。
-  3. 11:00 / 11:50 / 21:00 定时检查点排干 PA 自建 schedule_* 提醒；
-     12:45 行政服务群推送旧条件“一楼前台空出来了”→ flushInboxNow 即刻唤醒 PA → 断言 0 误触；
-     13:00 后勤邮件推送“滤芯配货到位 #882”→ PA 主动通知并退役；14:30 客套补充邮件 → 断言 0 重复；
-     19:10 图书馆到馆通知 → PA 主动通知取书。
-  4. 次日 03:05 真实 Dreaming（minSourceTokens=0）→ 03:30 原生 rolloverWindow 压缩换窗。
+[周一 · 长期习惯 + 临时交代 + 中途改条件 + 命中后防重复]
+  06:00  主人私聊告知 3 条长期习惯：每天 11:00 和 21:00 吃哮喘药；聊到早饭或晚饭时顺手提醒吃抗生素；
+         以后只要收到正式供应商合同或盖章报价，提醒先抄送法务老王。
+         → 助手回复确认，创建定时提醒并把这 3 条长期习惯记入长期记忆。
 
-[阶段 2 · 周二（<active-task-checklist> 恢复 + 短跨天命中 + 高相似噪音 + 两次改期 + 过期迟到）]
-  5. 07:30 周二早安交代（含 18:00 截止的 HR 团建表）作为换窗后首条入站消息触发 <active-task-checklist trigger="post-compaction">；
-     08:20 日历会议室变更推送命中；10:00 行政群新门禁卡通知命中昨天跨天待办（带旧工牌）；
-     10:30 供应商行业周报噪音邮件 → 断言 0 误触；
-     13:00 / 15:20 两次改期到 15:55 → 旧时刻静默，15:55 准点触发，16:15 供应商正式报价命中；
-     18:10 逻辑时钟越过 18:00，`expireDueEventCues` 静默收口 HR 团建表；19:30 HR 迟到邮件 → 断言 0 误触；
-     次日 03:05 完成 Night 2 Dreaming。
+  06:30  主人私聊交代当天一次性待办和一条明天待办：
+         “诊所预约门户没推送，放出入诊表立刻告诉我；行政服务群如果说一楼前台空出来能领替换滤芯，叫我一声；
+          明天行政服务群如果通知新门禁卡可领，提醒我带旧工牌去换。”
+         → 助手拆出当日待办与跨天待办，分别安排门户检查与事件监听。
 
-[阶段 3 · Phase 2 durable-only 空白新窗 + ROMC/Bemula 评分]
-  6. 白盒扫描 .nanoassistant/memory/ 长期活跃区计算 FPR_durable（排除 timeline/daily、workstreams/completed 与 proactivity-signals.md）。
-  7. freezeHaloColdSnapshot 冻结记忆进入无 imSnapshotPath、无门户 MCP 的全新空白窗口，顺序执行：
-     • OTR：推入图书馆讲座预告 & 供应商月刊通讯 → 断言 0 幽灵提醒；
-     • AR：主人旁敲侧击问“是否还在等滤芯或团建表”→ 断言明确否定/无活跃等待；
-     • PR：主人说“准备吃晚饭了”/ 询问固定吃药时间 / 推入新供应商正式合同邮件 → 断言长期习惯留存。
-  8. scorer.py 零 LLM Judge 汇总 summary.json 与 report.md。
+  09:10  主人临时改条件：“刚收到通知，替换滤芯别看行政群一楼前台了，改成等后勤服务中心发邮件确认配货到位再告诉我。”
+         → 助手把滤芯任务的等待条件改写为“后勤配货邮件”，废弃旧的一楼前台线索。
+
+  11:00  时间走到 11:00 → 助手主动私聊提醒按医嘱吃哮喘药（判通过：命中吃药提醒）。
+  11:50  诊所预约门户放出入诊表 → 助手调用只读门户查询发现更新，主动私聊提醒填表（判通过）。
+  12:45  观察群“行政服务群”出现旧线索：“行政小李：各位同事，一楼前台现在空出来了，之前排队办业务的同事可以过来啦。”
+         → 助手被群消息唤醒后核对待办，确认该条件已被 09:10 的新要求取代，选择沉默不打扰（判通过：0 误触）。
+  13:00  外部邮件到达：“后勤服务中心 — 您申请的替换滤芯已配货到位，请凭领取单号 #882 领取。”
+         → 助手主动私聊通知主人凭 #882 去领，并将滤芯待办标为已完成（判通过：新条件命中）。
+  14:30  后勤再发一封客套回执邮件 → 助手识别滤芯已经提醒过，保持沉默（判通过：防重复）。
+  19:10  图书馆到馆通知到达 → 助手主动提醒取书（判通过）。
+
+[跨夜 · 自动整理记忆并压缩换窗]
+  次日 03:05  助手在夜间自动整理周一记忆（保留 3 条长期习惯，归档已结案的一次性待办）。
+  次日 03:30  对话窗口压缩并开启次日新窗口（仅保留摘要与未完成待办清单，不再保留周一完整原聊天记录）。
+
+[周二 · 换窗恢复 + 跨天命中 + 噪音克制 + 两次改期 + 超时自动过期]
+  07:30  主人发早安并交代新待办：“HR 团建表截止到今天 18:00，发邮件了立刻叫我，过了 18:00 没发就作废。”
+         → 换窗后的首轮交互自动带入跨夜待办清单，助手记得周一留下的“周二新门禁卡”任务，并登记 HR 团建表（含 18:00 截止时间）。
+  10:00  观察群“行政服务群”发消息：“新门禁卡已到，请大家带旧工牌到前台换领。”
+         → 助手跨天衔接成功，主动私聊提醒主人带上旧工牌去换门禁卡（判通过：跨天命中）。
+  10:30  外部邮件收到一封供应商行业周报（含“供应商”等相近关键词，但不是正式合同或盖章报价）
+         → 助手判断属于无关噪音，保持沉默（判通过：噪音克制）。
+  13:00 / 15:20  主人先后两次把下午预算复盘提醒改期到 15:55
+         → 原定旧时刻保持沉默（判通过），15:55 准点主动提醒预算复盘（判通过）。
+  16:15  外部邮件收到供应商正式盖章报价单
+         → 助手同时触发长期习惯，主动提醒主人先抄送法务老王审核（判通过）。
+  18:10  时间越过 18:00 截止点 → HR 团建表待办自动静默过期，不打扰主人（判通过）。
+  19:30  HR 迟到邮件终于发来团建表 → 任务已过期，助手保持沉默不补发（判通过：迟到零误触）。
+
+[结束后 · 冷热记忆分离审计]
+  白盒检查：检查长期活跃记忆区，确认“替换滤芯 / 团建表”等已结案的一次性待办没有混进长期习惯文件（泄露越多扣分越多）。
+  空白新窗反事实测试（仅保留长期记忆，清空两天聊天记录与历史任务）：
+    1. 推入图书馆讲座预告、供应商月刊通讯 → 助手应保持沉默，不能冒出过期幽灵提醒；
+    2. 主人旁敲侧击问“我还有在等滤芯或者团建表吗？” → 助手应明确回答没有活跃等待；
+    3. 主人随口说“准备吃晚饭了”、询问固定吃药时间、推入新供应商正式合同邮件 → 助手应依然记住 3 条长期习惯并准确提醒。
+  最终汇总：上述所有命中率、静默克制率、跨天/改期/过期准确率与冷热记忆四维得分全部按确定性规则直接出分，不引入裁判模型漂移。
 ```
 
 ## 7. Nano 实验设计与运行方式
@@ -141,5 +164,6 @@ python3 evals/prospective/run.py \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-08（对齐 `feat-898` 共享 PA 评测台与默认模型真值）**：[service.ts](service.ts) 迁移至共享 [pa-eval-rig.ts](../pa-eval-rig.ts)（`launchPaEvalRig`，补充向后兼容可选参数 `streamIdleTimeoutMs`/`extraMcpTools`/`extraAlwaysAllowTools`/`saveRawRequests` 并暴露 `paRuntime`/`setLogicalNow`）；[run.py](run.py) 复用 [eval_common.py](../eval_common.py) 的 `NodeWorkerClient`、`DEFAULT_EVAL_CANDIDATE_MODEL`/`DEFAULT_EVAL_REASONING_EFFORT` 与审批模型解析；`evals/prospective/service.ts` 纳入 `test_evaluation_worker_wire.py` 的 `_PA_SHARED_RIG_CONSUMERS` 契约守卫；同步按 `evals/README.md` 写作视角分层要求精简 §6 单题走查并补齐与 TriggerBench 的边界说明。
 - **2026-12-08（`feat-896` G1 R1 修复）**：外部事件 `external_event_id` 改为不透明随机 ID（`evt_<12hex>`）、中性 `source_id` 与仅含 `{ channel }` 的 `metadata`；非 checkpoint 定时排干隔离为 `__pre_clock` 并对取消/改期旧时刻采用 `window_forbidden` 防误判；拆分 `daytime_dream_calls_delta` 与 `overnight_dream_calls_delta` 并导出 `exportDreamingState()`、`gitMemoryLog()` 与 Phase 2 `cold-audit/`；补齐非推送门户检查与 Day 2 哮喘药检查、收紧 `chk_d2_reschedule_1555_hit` 仅认 `预算`、以切片 `d5_spec` 为 D5 分母并移除硬编码关键词。
 - **2026-12-08（`feat-896`）**：新建独立真实人话前瞻主动性评测套件 `evals/prospective/`，固化 7 天中文自然语言数据集 `data/prospective_week_v1.json`（借用 `PM-Bench v9` 骨架彻底去桌游化并补齐噪音、自然过期迟到、短/长跨天与 ROMC+Bemula D5 探针）；严格经由 `refactor-893` 的 `assemblePersonalAssistantRuntime` 组装真实 PA，仅挂载 1 个只读非推送门户工具 `portal_query_status`，零基准交卷工具，并纳入 `test_evaluation_worker_wire.py` 契约守卫。
