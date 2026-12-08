@@ -44,7 +44,7 @@
 
 ## 测试资源回收
 
-- 谁创建谁回收。验证结束（含失败、取消、阻塞）后，保存必要证据，停止本轮进程，关闭测试浏览器会话，删除独占的临时数据、凭据和构建产物；不等 PR 合入或 worktree 删除。
+- 谁创建谁回收。**若本轮隔离栈或 `.dsh-runtime` / SQLite 原始产物需要交接给独立审查者（如 `product-journey-review`、`frontend-experience-review`、运行时 `agent-context-review`），须等全部相关独立审查完成并收口后再执行 `e2e-down.sh` 与目录删除**；不得在作者自测结束后立即销毁现场再派审查。验证结束（含失败、取消、阻塞）后，保存必要证据，停止本轮进程，关闭测试浏览器会话，删除独占的临时数据、凭据和构建产物；不等 PR 合入或 worktree 删除。
 - 本轮新建的模拟器按 UDID 关闭并删除，不能只 Shutdown；借用设备恢复原状态。按精确标识核对归属，只清本轮资源，不动用户、生产、共享缓存或其他任务现场。
 - 确需保留或交接时，在已有记录中写明资源、原因、负责人和回收时点；接手前仍由创建者负责。
 - 收尾核实进程退出、端口释放、临时设备和目录已移除；简要报告回收结果及残留项。
@@ -182,6 +182,18 @@ tail -n 50 "$WT_ROOT/gateway.log"
 ```
 
 `e2e-up.sh` 的 readiness 只证明启动阶段通过。具体功能仍应执行与 change 对应的 API、E2E 或产品验收。
+
+### 标准化 DSH 轨迹与 IM 状态只读审计
+
+DSH v4 会话轨迹以多帧压缩的 `session.v4.jsonl.zstd` 写入 `$WT_ROOT/.dsh-runtime/`，不要手写 `rglob("*.jsonl")` 盲扫（会漏掉压缩日志和工具返回报错）。作者自测和独立审查者在完成真实对话后，统一使用只读审计脚本核查工具调用、报错与 IM 凭据/唤醒状态：
+
+```bash
+python3 scripts/e2e-inspect-trace.py --wt "$WT_ROOT" --fail-on-tool-error
+# 需要机器可读输出或同时检查未确认唤醒时：
+python3 scripts/e2e-inspect-trace.py --wt "$WT_ROOT" --json --fail-on-tool-error --fail-on-pending-wakeups
+```
+
+脚本按 `toolCallId` 去重合并 DSH `tool/result` 记录（含 `tool/ptc-dispatch`），自动识别 `isError: true`、`data.error` 与 `Error:`/`ToolOutputError:` 前缀报错，并以只读 URI 方式检查 `data/im_service.sqlite3` 的非敏感列白名单（缺表时自动降级、绝不读取 `.credentials.yaml` 或密钥）。
 
 ### 浏览器验收身份
 

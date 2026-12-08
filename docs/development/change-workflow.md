@@ -20,6 +20,11 @@
      - **Full（事前设计）**：首文档（`spec.md` / `incident.md` / `motivation.md`）+ `design.md` + `design-review.md`（末轮 `## Round` 的 `### Verdict` 明确为 `Approved`）+ `review.md`。
      - **Bugfix lite**：`fix.md` + `review.md`。
      - **Fast-close（事后补 unit）**：首文档 + 首部标明 `As-built Design` / `事后形成` 的 `design.md` + `review.md`。
+   - `review.md` 除须非空外，还由 `scripts/check_change_unit_archived.py` 执行结构化闭环校验：
+     1. 声明非占位受审版本（`validated_at` / `effective_through` / `Reviewed HEAD` / `受审版本`）；
+     2. 顶层导语、范围与版本、结论段及 `## 流程收口` 中的总评取值不含阻塞裁决（`Changes Requested` / `Issues Found` / `Rejected` / `Blocked (Inconclusive)` / `Not Approved`）；
+     3. 包含带判断列（`判断` / `Verdict` / `结果` / `Status`）的结构化审查结果表，每行须为正向闭环值（`pass` / `retained` / `aligned` / `no spec delta`），不得残留未豁免的 `fail` / `pending` / `inconclusive` / `partial` / `delta-mismatch` / `implementation-mismatch` 或空白格；`## 流程收口` 的开放问题行须整值闭环（如 `无`）；例外豁免须在同行或收口对应行显式标注非占位 `User-Waived: <具体理由>`；
+     4. Full unit 若在 `design.md` 的 `## 本次审查安排` 表格能力列选择了 `product-journey-review`、`frontend-experience-review` 或 `agent-context-review`，`review.md` 审查结果表须显式覆盖对应专项。
 2. **极窄机械豁免（仅限非 `unit/` 分支的极小代码改动）**：
    - 须**同时满足**以下 5 项条件，任一项超限均须改建 change unit：
      1. PR 正文或提交说明中（非 HTML 注释内）显式声明 `No-Unit-Reason: <非空具体理由>`；
@@ -73,7 +78,7 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 ## 阶段 4：selected validation gates
 
-按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、`.e2e-daily.json` 和本次场景增量。
+按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
 
 ## 收尾
 
