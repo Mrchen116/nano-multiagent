@@ -510,7 +510,7 @@ flowchart LR
 pytest -q tests/contract/test_change_skill_archive_contract.py
 ```
 
-本仓把 `AGENTS.md` 的 120 行 / 12 KiB 设为 CI 审计闸。超限时应重新判断哪些内容值得常驻、哪些应通过链接按需加载；不能通过机械删字让语义缺失。
+常驻预算由 [`scripts/docs_check.py`](../../scripts/docs_check.py) 的 `AGENTS_MAX_LINES` 与 `AGENTS_MAX_BYTES` 执行。超限时应重新判断哪些内容值得常驻、哪些应通过链接按需加载；不能通过机械删字让语义缺失。
 
 ## Review Checklist
 

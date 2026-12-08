@@ -28,7 +28,7 @@ Air 与 Mini 共用仓库、Skill 和开发流程；机器路径、模型入口�
 | `protected_paths` | 生产 checkout、持久数据等禁止作为 E2E 源或运行目录的绝对路径数组 |
 | `feishu_e2e` | 可选布尔；Air 为 `true`，Mini 为 `false`，显式 `false` 会在读取飞书凭据和取得锁之前拒绝飞书起栈 |
 | `llm_logs` | 可选的本机 LLM 日志根目录；不存在或未配置时如实报告不可用，不能据此假定模型不可用或已有请求证据 |
-| `reference_root` | 可选参考仓根目录；[AGENTS 调研入口](../../AGENTS.md#调研参考项目)中的相对路径从这里解析；未配置时可查 `~/Repos/opensource-hub`，仍需确认仓库实际存在 |
+| `reference_root` | 可选参考仓根目录；[参考仓列表](../research/upstreams.md)中的相对路径从这里解析；未配置时可查 `~/Repos/opensource-hub`，仍需确认仓库实际存在 |
 
 `e2e_config` 用于 default、daily 和专用飞书配置转换。未配置时使用仓库 [`config/e2e/gateway.yaml`](../../config/e2e/gateway.yaml)；default 的显式 `--main-config` 优先于本机设置。daily 不接受 `--main-config`，也不与飞书混用。仓库模型目录升级后，本机副本需要同步相应模型声明，保留本机 endpoint。Air 使用现有测试 Bot；Mini 不复制其凭据，需要飞书验收时交接明确代码 SHA 和场景到 Air，普通隔离 E2E 仍可在 Mini 执行。
 
