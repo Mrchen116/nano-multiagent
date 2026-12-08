@@ -2,10 +2,12 @@ import { registerNoopTaskContext } from './helpers/noop-task-context.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 
 interface RecordedRequest {
+  system: string;
   messages: Array<{ role: string; text: string }>;
 }
 
@@ -17,7 +19,14 @@ export const name = 'prospective-recovery-probe';
 export const inject = ['llm'];
 export function apply(ctx) {
   ctx.on('llm/stream', async function* (req) {
+    const system = typeof req.system === 'string' && req.system
+      ? req.system
+      : (req.messages ?? [])
+          .filter(m => m.role === 'system')
+          .map(m => typeof m.content === 'string' ? m.content : (m.content ?? []).map(b => b.text ?? '').join('\\n'))
+          .join('\\n');
     const summary = {
+      system,
       messages: (req.messages ?? []).map(m => ({
         role: m.role,
         text: (m.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\\n'),
@@ -191,6 +200,46 @@ it('uses SingleThread wording without mentioning Inbox in recovery prompt', asyn
     expect(checklist).toContain('trigger="waiting-refresh"');
     expect(checklist).toContain('latest messages in this conversation');
     expect(checklist).not.toContain('Inbox');
+  } finally {
+    await h.client.shutdown();
+    await rm(h.home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it('delivers general prospective follow-through and non-premature waiting retirement guidance with stable system prompt and aligned skills', async () => {
+  const h = await setupHarness('global', '2026-12-08T10:00:00+08:00');
+  try {
+    await h.submitAndWait('g1', 'First turn', { kind: 'system', actorId: 'a', channel: 'inbox', messageId: 'g1' });
+    await h.submitAndWait('g2', 'Second turn', { kind: 'system', actorId: 'a', channel: 'inbox', messageId: 'g2' });
+    const reqs = await h.readRequests();
+    expect(reqs).toHaveLength(2);
+    const sys1 = reqs[0]!.system;
+    const sys2 = reqs[1]!.system;
+    // System prompt must stay byte-identical across ordinary turns (prefix cache invariant).
+    expect(sys2).toBe(sys1);
+    // Point 1: general-purpose follow-through + restraint guidance in nano-global-mode.
+    expect(sys1).toContain('satisfies an active pending condition, resumes a paused matter, or reaches the agreed moment');
+    expect(sys1).toContain('stay restrained and do not add redundant reminders');
+    // Point 2: waiting (event_cue) creation boundary and non-premature retirement in nano-task-graphs.
+    expect(sys1).toContain('cross-session or cross-day conditional follow-ups');
+    expect(sys1).toContain('do not clutter the task board with brief in-progress pauses');
+    expect(sys1).toContain('ONLY AFTER the full activation condition—including any agreed action window or timing—is met');
+    expect(sys1).toContain('if only an intermediate prerequisite is confirmed while the agreed action moment has not arrived yet');
+    expect(sys1).toContain('keeping status="waiting"');
+
+    // Built-in skills must stay aligned with the same non-premature retirement semantics.
+    const proactiveCareSkill = await readFile(
+      fileURLToPath(new URL('../../personal-assistant/assets/skills/nano-proactive-care/SKILL.md', import.meta.url)),
+      'utf8',
+    );
+    const ongoingWorkSkill = await readFile(
+      fileURLToPath(new URL('../../personal-assistant/assets/skills/nano-ongoing-work/SKILL.md', import.meta.url)),
+      'utf8',
+    );
+    expect(proactiveCareSkill).toContain('intermediate prerequisite was just confirmed or briefly acknowledged in chat');
+    expect(proactiveCareSkill).toContain('Never retire a card solely because you acknowledged a prerequisite early in conversation');
+    expect(ongoingWorkSkill).toContain('cross-session or cross-day conditional follow-ups');
+    expect(ongoingWorkSkill).toContain('confirms an intermediate prerequisite before the agreed action window arrives');
   } finally {
     await h.client.shutdown();
     await rm(h.home, { recursive: true, force: true });
