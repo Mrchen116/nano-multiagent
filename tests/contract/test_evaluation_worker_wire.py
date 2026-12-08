@@ -18,6 +18,7 @@ _PA_HOST_ENTRYPOINTS = (
 _PA_SHARED_RIG_CONSUMERS = (
     ROOT / "evals/halo/service.ts",
     ROOT / "evals/triggerbench/service.ts",
+    ROOT / "evals/prospective/service.ts",
 )
 _BARE_PA_CONSTRUCTOR_RE = re.compile(
     r"\bnew\s+(?:GlobalAgent|TaskContext|TaskExecution|ProactiveCoordinator)\s*\("
@@ -68,6 +69,7 @@ def _iter_non_test_eval_scripts() -> list[Path]:
     [
         ("halo", "request", "req.op"),
         ("triggerbench", "request", "req.op"),
+        ("prospective", "request", "req.op"),
         ("dolphinbench", "call", "method"),
     ],
 )
@@ -184,6 +186,13 @@ def test_pa_eval_runners_enforce_nano_default_models_and_high_effort() -> None:
     assert tb_args.reasoning_effort == "high"
     assert tb_args.judge_model == "codexOAuth:gpt-6.2-sol"
     assert tb_args.judge_reasoning_effort == "high"
+
+    prosp_run = _load_python_module(
+        ROOT / "evals/prospective/run.py", "_contract_prospective_run"
+    )
+    prosp_args = prosp_run.parse_args(["--output-dir", "/tmp/prosp"])
+    assert prosp_args.model == "codexOAuth:gpt-6.2-sol"
+    assert prosp_args.reasoning_effort == "high"
 
     for rel_path in ("evals/dolphinbench/run.py", "evals/dolphinbench/run_suite.py"):
         src = (ROOT / rel_path).read_text(encoding="utf-8")

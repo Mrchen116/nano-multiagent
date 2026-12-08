@@ -60,6 +60,7 @@ export interface ModelConfigSpec {
   maxModelCalls?: number;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  streamIdleTimeoutMs?: number;
   dreaming?: { minSourceTokens?: number; maxDeferDays?: number; quietMs?: number };
 }
 
@@ -199,7 +200,7 @@ export function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
             api,
             baseURL: baseUrl,
             apiKeyEnv,
-            streamIdleTimeoutMs: 90_000,
+            streamIdleTimeoutMs: modelCfg.streamIdleTimeoutMs ?? 90_000,
             defaultInput: ['text', 'image'],
             retryPolicy: {
               mode: 'normal',
@@ -497,10 +498,12 @@ export interface MountedPaEvalRig {
   store: NodeStore;
   inbox: InboxStore;
   eventInbox: EventInboxStore;
+  paRuntime: PersonalAssistantRuntime<ProactiveCoordinator>;
   globalAgent: GlobalAgent;
   proactive: ProactiveCoordinator;
   taskExecution: TaskExecution;
   getLogicalNow: () => number;
+  setLogicalNow: (ms: number) => void;
   advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
   flushInboxNow: () => Promise<void>;
   sendOwnerMessage: (input: {
@@ -528,10 +531,67 @@ export interface LaunchPaEvalRigParams {
   includeHaloMcpTools?: boolean;
   /** Whether to mount MCP tools in the sandbox (defaults to `Boolean(appServer)`). */
   includeMcpTools?: boolean;
+  /** Optional suite-specific MCP tool names to add to the tool allowlist. */
+  extraMcpTools?: readonly string[];
+  /** Optional suite-specific read-only MCP tool names exempt from approval. */
+  extraAlwaysAllowTools?: readonly string[];
+  /** Whether to save raw model request JSONL in `audit/requests.jsonl` (default true). */
+  saveRawRequests?: boolean;
   /** Optional synthetic external event source diagnostics exposed to PA `events` tool. */
   diagnosticSources?: readonly EventSourceDiagnosticView[];
   /** Prefix used for error logs (default `pa-eval`). */
   logPrefix?: string;
+}
+
+/**
+ * Handle host-owned `schedule.delete` product calls in offline PA evaluation rigs.
+ *
+ * Mirrors `apps/node/src/main.ts`'s `product.call` interception for `schedule.delete`
+ * (which `GlobalAgent.call` intentionally does not handle) by validating root-session
+ * identity and forwarding to `runtime.request('schedule.command', { action: 'delete' })`.
+ */
+export async function executeScheduleDeleteProductCall(params: {
+  call: {
+    agentId?: string;
+    ownerId?: string;
+    sessionId?: string;
+    rootSessionId?: string;
+    args?: Record<string, unknown>;
+  };
+  identity: Pick<HaloEvaluationIdentity, 'agentId' | 'ownerId' | 'rootSessionId'>;
+  toolAllowlist?: readonly string[];
+  requestScheduleCommand: (payload: {
+    agentId: string;
+    sessionId: string;
+    action: 'delete';
+    args: { id: string };
+  }) => Promise<unknown>;
+}): Promise<unknown> {
+  const { call, identity, toolAllowlist, requestScheduleCommand } = params;
+  const sessionId = call.sessionId;
+  const rootSessionId = call.rootSessionId ?? sessionId;
+  if (
+    !sessionId
+    || sessionId !== rootSessionId
+    || rootSessionId !== identity.rootSessionId
+    || call.agentId !== identity.agentId
+    || call.ownerId !== identity.ownerId
+  ) {
+    throw new Error('Invalid Schedule tool identity');
+  }
+  if (toolAllowlist && !toolAllowlist.includes('schedule_delete')) {
+    throw new Error('Schedule tool is not enabled');
+  }
+  const scheduleId = call.args?.id;
+  if (typeof scheduleId !== 'string' || !scheduleId) {
+    throw new Error('Invalid Schedule identity');
+  }
+  return requestScheduleCommand({
+    agentId: identity.agentId,
+    sessionId: identity.rootSessionId,
+    action: 'delete',
+    args: { id: scheduleId },
+  });
 }
 
 /**
@@ -570,6 +630,9 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     approvalReviewer: resolveApprovalReviewer(params.modelConfig),
     dreaming: params.modelConfig.dreaming,
     includeHaloMcpTools: params.includeHaloMcpTools ?? true,
+    ...(params.extraMcpTools?.length ? { extraMcpTools: [...params.extraMcpTools] } : {}),
+    ...(params.extraAlwaysAllowTools?.length ? { extraAlwaysAllowTools: [...params.extraAlwaysAllowTools] } : {}),
+    ...(params.saveRawRequests !== undefined ? { saveRawRequests: params.saveRawRequests } : {}),
     environment: {
       [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
     },
@@ -644,7 +707,14 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
 
       return {
         call: async value => {
-          const callReq = value as { method?: string; args?: Record<string, unknown> };
+          const callReq = value as {
+            method?: string;
+            args?: Record<string, unknown>;
+            agentId?: string;
+            ownerId?: string;
+            sessionId?: string;
+            rootSessionId?: string;
+          };
           const method = String(callReq.method ?? '');
           const args = callReq.args ?? {};
           const isEventsTool = method === 'events';
@@ -661,7 +731,14 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
               ? `events.${args.action}`
               : method;
           try {
-            const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
+            const res = method === 'schedule.delete'
+              ? await executeScheduleDeleteProductCall({
+                  call: callReq,
+                  identity: params.identity,
+                  toolAllowlist: input.configuration.toolAllowlist,
+                  requestScheduleCommand: payload => input.runtime.request('schedule.command', payload),
+                })
+              : await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
             if (recordInspect) {
               nativeInspectActions.push({
                 timestamp: new Date(logicalNowMs).toISOString(),
@@ -812,10 +889,15 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     store,
     inbox,
     eventInbox,
+    paRuntime,
     globalAgent,
     proactive,
     taskExecution,
     getLogicalNow: () => logicalNowMs,
+    setLogicalNow: (ms: number) => {
+      logicalNowMs = Math.max(logicalNowMs, ms);
+      im.setLogicalNow(logicalNowMs);
+    },
     advanceLogicalClock,
     flushInboxNow,
     sendOwnerMessage,
