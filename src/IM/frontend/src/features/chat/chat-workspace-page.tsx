@@ -2253,15 +2253,17 @@ export function ChatWorkspacePage() {
           />
         ) : conversationId ? (() => {
           const pendingConversation = localConversations.find(chat => chat.id === conversationId);
-          const showSavedMain = Boolean(savedChat && !explicitLocator && !waitingForFreshAnchor);
-          const pendingEmpty = historyStatus ?? (isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null);
+          const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
+          const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
+          const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
+          const pendingEmpty = historyStatus ?? offlineMissing;
           return (
             <PendingConversationPane
               isMobile={isMobile}
               conversation={pendingConversation}
               fallbackTitle={savedChat ? savedChat.title : undefined}
               selfUserId={selfUserId}
-              threadPane={savedChat && threadLocator ? (
+              threadPane={showSavedHistory && savedChat && threadLocator ? (
                 <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
                   <header className="chat-pane-header">
                     <h2 className="chat-pane-title">{t("chat.messagePane.threadTitle")}</h2>
@@ -2282,14 +2284,14 @@ export function ChatWorkspacePage() {
                         participants={pendingConversation?.participants}
                         selfUserId={selfUserId}
                         showSender
-                        empty={<p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p>}
+                        empty={offlineMissing}
                       />
                     </div>
                   </div>
                 </aside>
               ) : undefined}
             >
-              {showSavedMain && savedChat ? (
+              {showSavedHistory && savedChat ? (
                 <>
                   <DesktopHistoryRows
                     id={savedChat.conversation_id}

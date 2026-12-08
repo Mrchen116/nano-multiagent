@@ -1,8 +1,10 @@
 import { type ReactNode } from "react";
 
 import { useTranslation } from "../../../i18n";
-import type { Conversation } from "../chat-types";
+import type { Actor, Conversation } from "../chat-types";
 import { Avatar, AvatarIdentities, GroupAvatar, directAvatarId } from "./avatar";
+
+const EMPTY_ACTORS: Actor[] = [];
 
 /** Keep the selected conversation identifiable while its access check completes. */
 export function PendingConversationPane({
@@ -23,7 +25,7 @@ export function PendingConversationPane({
   const { t } = useTranslation();
   const title = conversation?.title ?? fallbackTitle;
   return (
-    <AvatarIdentities actors={conversation?.participants ?? []}>
+    <AvatarIdentities actors={conversation?.participants ?? EMPTY_ACTORS}>
       <section className={threadPane ? "chat-pane chat-pane--with-thread" : "chat-pane"} aria-label={title}>
         <div className="chat-pane-main">
           <header className="chat-pane-header chat-pane-pending-header">

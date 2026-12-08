@@ -206,7 +206,7 @@ it("does not flash cached tail messages while locating an explicit message link 
 
   const {container} = render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/chat/c?message_id=target-99"]}>
+      <MemoryRouter initialEntries={["/chat/c?message_id=target-99&thread=root-1"]}>
         <DesktopHistoryProvider>
           <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
         </DesktopHistoryProvider>
@@ -218,7 +218,70 @@ it("does not flash cached tail messages while locating an explicit message link 
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(container.querySelector(".chat-pane-member-count")).not.toBeNull();
   expect(screen.queryByText("Unrelated cached tail")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Connect to load more history|联网后可读取更多历史/)).not.toBeInTheDocument();
   expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/read"))).toBe(false);
+});
+
+it("keeps cached main messages visible and avoids offline copy when opening a saved topic during slow online cold start", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:8, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const topic = {root_id:"root-1", preview:"Saved topic preview", created_at:"2026-12-02T10:00:00Z"};
+  queryClient.setQueryData(["chat", "conversations"], [{
+    id:"c",
+    title:"一个群",
+    type:"group",
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"},
+      {id:"agent-jj", user_id:"u-jj", type:"agent", display_name:"jj"},
+    ],
+    created_at:"2026-12-01T00:00:00Z",
+    unread_count:0,
+    can_write:true,
+    is_member:true,
+  }]);
+  let resolveThreadRead!: (res: Response) => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:2048, conversations:[
+        {conversation_id:"c", title:"一个群", role:"member", revision:0, suspended:false, message_ids:["m1", "r1"], topics:[topic]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      const {root_id} = JSON.parse(String(init?.body));
+      if (!root_id) {
+        return Response.json({generation:"g", topics:[topic], messages:[
+          {id:"m1", root_id:null, author:"jj", text:"Cached main text", created_at:"2026-12-02T10:00:00Z", position:1},
+        ]});
+      }
+      return new Promise<Response>(resolve => { resolveThreadRead = resolve; });
+    }
+    return new Promise(() => {});
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/c"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Cached main text")).toBeVisible();
+  fireEvent.click(screen.getByText("Saved topic preview"));
+  // Main cached text must stay visible and online pending thread must not flash offline savedMiss copy.
+  expect(screen.getByText("Cached main text")).toBeVisible();
+  expect(screen.queryByText(/Connect to load more history|联网后可读取更多历史/)).not.toBeInTheDocument();
+
+  await vi.waitFor(() => expect(resolveThreadRead).toBeTypeOf("function"));
+  resolveThreadRead(Response.json({generation:"g", topics:[topic], messages:[
+    {id:"r1", root_id:"root-1", author:"jj", text:"Cached topic reply", created_at:"2026-12-02T10:02:00Z", position:2},
+  ]}));
+  expect(await screen.findByText("Cached topic reply")).toBeVisible();
+  expect(screen.getByText("Cached main text")).toBeVisible();
 });
 
 it("matches direct-chat bubble conventions (no repeated peer sender label, self right-aligned) for cached rows", async () => {
