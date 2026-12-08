@@ -54,3 +54,27 @@
   - **§1、§2、§3、§6 面向第一次接触该评测集的读者**：用直白人话写清“到底给 Agent 输入了什么 → 每一轮如何交互（人怎么说、Agent 怎么回应与行动）→ 拿什么结果怎么判分”；§6 按真实时间顺序展开一条具体案例的完整交互过程，禁止按源码文件名或内部函数名分步、禁止用高度抽象的概括替代具体对话/动作、不要生造抽象概念小标题；
   - **§5、§7、§9 面向维护者**：再集中记录源码路径、内部类名、CLI 参数、接线实现与口径变更细节；
 - 结构完整性由 [test_eval_suite_readme_contract.py](../tests/contract/test_eval_suite_readme_contract.py) 自动验收（存量未迁移套件记录在收缩式白名单中，随改造逐个迁出；新增套件默认强制校验）。
+
+## 正式评测运行报告（`runs/`）
+
+为让每次正式评测形成**可追溯、可对比、可直接驱动 Change Unit** 的完整证据链，各评测集采用“**账本索引 + 单次运行报告**”两层结构：
+
+- **存放路径与命名**：`evals/<suite>/runs/<YYYY-MM-DD>-<short-sha>-<tag>.md`（例如 `evals/prospective/runs/2026-12-08-8b1ed3e-d2.md`），其中 `<short-sha>` 为本次实际运行的被测代码提交短哈希，`<tag>` 标识切片或实验口径（如 `full`、`d2`、`ab-prompt`）。
+- **单源分工**：
+  - `evals/<suite>/README.md` §8 仅维护精简的 1 行历史基线总表，并将 `Run ID` 链接到对应的 `runs/*.md`；
+  - 单次完整指标、与上一份基线的 Delta、上轮衍生问题核销、bad case 现场原文摘录、根因归类与衍生 Change Unit 列表集中维护在 `runs/*.md`。
+- **准入门槛（防止文档膨胀）**：
+  - 仅在满足以下任一条件时提交 `runs/*.md`：① 完成全量评测或正式标准切片基线；② 实际引出新 `change unit` 或用于验证某次修复/消融收益；
+  - 临时调参、半路中断或排障试跑只保留在本机 `~/.cache/nano-evals/runs/`，不提交进 Git。
+- **内容与安全边界**：
+  - 评测集内的对话、上下文、记忆文件与工具回执原文**直接保留，无需脱敏**，方便复核与排障；
+  - 仍遵守仓内通用边界：不提交真实 API Key/凭据/个人私密数据，也不提交大体积 `requests.jsonl`、sqlite 数据库或日志原件，只记录本机归档路径（locator）。
+- **固定模板与四层根因归类**：统一按 [RUN_REPORT_TEMPLATE.md](RUN_REPORT_TEMPLATE.md) 撰写（6 节：元信息、核心指标与 Delta、上轮问题核销、Bad Cases 与四层根因归类、衍生 Change Units、下轮关注点）。根因统一归类为：
+  1. `产品运行时 / 工具缺陷`
+  2. `上下文 / Prompt / Skill 缺陷`
+  3. `评测接线 / 评分口径缺陷`
+  4. `模型能力上限 / 偶发波动`
+- **与 Change Unit 的双向证据链**：
+  - 由某次评测引出的 `docs/changes/<unit>/{spec,fix,incident}.md` 在 `## Relations` 或 `## 现象 / 复现` 中直接用相对链接指向对应 `runs/*.md`（可带小节锚点）；
+  - 该 `runs/*.md` 的 `## 5. 衍生 Change Units` 回填对应 unit ID 与链接；下一份 `runs/*.md` 的 `## 3. 上轮问题核销` 逐条核验是否真正收口（`Closed` / `Partial` / `Regressed`）。
+- **提交流程**：仅新增或更新 `evals/<suite>/runs/*.md` 与 `evals/<suite>/README.md` §8 属于纯文档变更，按 [change-workflow.md](../docs/development/change-workflow.md#什么时候不建-unit) 免建 change unit，可直接提交文档 PR。
