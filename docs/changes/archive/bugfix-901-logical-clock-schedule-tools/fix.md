@@ -2,8 +2,8 @@
 
 ## Relations
 
-- Related: [feat-785-pa-proactivity](../archive/feat-785-pa-proactivity/design.md)
-- Related: [bugfix-660-shared-agent-lifecycle](../archive/bugfix-660-shared-agent-lifecycle/design.md)
+- Related: [feat-785-pa-proactivity](../feat-785-pa-proactivity/design.md)
+- Related: [bugfix-660-shared-agent-lifecycle](../bugfix-660-shared-agent-lifecycle/design.md)
 - Related: [PR #675](https://github.com/Mrchen116/nano-multiagent/pull/675)（`feat-896-prospective-proactivity-bench` 实跑冒烟定位到该缺陷）
 
 ## 原始报告
@@ -68,8 +68,26 @@
 
 ## 修复
 
-（实施完成后回填）
+- **引入独立的 `nanoScheduleOwner` 隔离服务与 `scheduleOwnerRealm(agentId)`**（`packages/dsh-integration/src/features/cron.ts`、`packages/dsh-integration/src/cron-owners.ts`、`packages/dsh-integration/src/agent-config.ts`）：
+  - 区分 `scheduleRealm(agentId)`（承载 DSH 原生 `schedule` 服务）与 `scheduleOwnerRealm(agentId)`（承载 `ScheduleOwnerHandle`：`{ mode: 'native', schedule }` 或 `{ mode: 'logical' }`），避免同 Symbol 槽位冲突。
+  - `features/cron.ts` 改为注入 `nanoScheduleOwner`；`agent-config.ts` 的 `freshCatalog` 同步改为等待 `nanoScheduleOwner`。
+- **逻辑时钟模式下彻底不挂载墙上时钟 `ScheduleService`**（`packages/dsh-integration/src/cron-owners.ts`、`packages/dsh-integration/src/index.ts`）：
+  - `CronOwners.mountService` 在 `this.logicalClock` 下仅挂载轻量 `availabilityFiber` 提供 `{ mode: 'logical' }`，不再启动 DSH 墙上时钟 `ScheduleService`（消除历史逻辑时间任务被墙上时钟定时器抢跑，以及每次读写 `scheduleDomain` 前卸载/重挂导致的工具丢失）。
+  - 移除 `createAtLogicalClock` 与 `advanceClock` 中的 `unmountService` / `mountService` 切换与 `alignToLogicalClock` 补丁路径。
+  - 补全逻辑时钟原生 domain 路径的 `updateAtLogicalClock`（含乐观并发 `expected`、`schedule_ended`、传入 `change` 激活已结束任务、传入相同规则保留原 `scheduledAt`、以及 `rrule` 返回结构化 `invalid_rule`）与 `deleteAtLogicalClock`，并在 `index.ts` `schedule.command` 与 `LogicalCronClock` 完整接入。
+  - 修复 `history` 离线分支缺省记录时抛错的问题，统一按契约返回 `{ id, code: 'schedule_not_found' }`。
+  - 保持与墙上时钟 `withSchedule` 严格对称：逻辑时钟 `create`/`list`/`update`/`delete` 均校验 `owner.availabilityFiber`，`advanceClock` 校验 `!owner.availabilityFiber`，`pause()` / `resume()` / `disposeAgent()` 统一覆盖 `availabilityFiber`。
+- **提交记录**：
+  - `dc2258b2d` — `fix(dsh-integration): keep schedule_* tools mounted in logical clock mode (bugfix-901)`
+  - `00f74bac3` — `fix(dsh-integration): guard logical-clock schedule RPCs on availabilityFiber and preserve unchanged rule timing`
 
 ## 验证
 
-（实施与验证完成后回填）
+1. **修前红测复现**（`packages/dsh-integration/tests/logical-clock-schedule-tools.test.ts`）：
+   - 历史逻辑时钟（`2026-06-01T08:00:00+08:00`）用例失败：同轮并行调用两次 `schedule_create` 仅写入 1 条（预期 2 条，实际 1 条），6 个 `schedule_*` 工具被永久移除。
+   - 未来逻辑时钟（`2027-06-01T08:00:00+08:00`）用例失败：同轮第二次 `schedule_create` 直接返回 `Error: unknown tool "schedule_create"`。
+2. **修后全绿验证（`00f74bac3`）**：
+   - `pnpm build`（8/8 workspace projects）与 `pnpm typecheck`（含 `evals/tsconfig.json`、`scripts/contract-inventory`）：**0 errors**。
+   - 新增回归测试 `pnpm vitest run packages/dsh-integration/tests/logical-clock-schedule-tools.test.ts`：**2/2 passed**（验证历史/未来逻辑时钟并行与连续 `schedule_create`/`list`/`update`/`delete`/`history`/`runtime.clock.advance` 全程 0 `tool-removal` / 0 `tool-addition` / 0 `unknown tool`、6 个工具与 `tool:schedule` 稳定可见、历史逻辑任务无墙上时钟抢跑、`rrule`/`schedule_not_found`/`schedule_conflict`/`schedule_ended`/重新激活/同规则保留 `scheduledAt`、禁用卸载后 RPC 拒绝 `Schedule service is unavailable` 及重新启用恢复）。
+   - 既有回归套件：`cron.test.ts`（2/2）、`capabilities.test.ts`（7/7）、`proactive-dreaming-clock.test.ts`（1/1）、`subagent-recovery-and-model-cascade.test.ts`（3/3）、`halo-runtime-e2e.test.ts`（1/1）、`global-proactivity-dreaming-approval.test.ts`（2/2）、`prospective-waiting-recovery.test.ts`（2/2）、`update-barrier-native.test.ts`（2/2）、`fresh-workspace-catalog.test.ts`、`schedule-deletion-native.test.ts`、`agent-disable-native.test.ts` 全部通过。
+   - 契约与文档检查：`GITHUB_BASE_REF=develop python3 -m pytest tests/contract/` **133/133 passed**（含 `test_runtime_dependency_contract.py` 15/15 与 `test_new_test_files_under_400_lines`，新增测试 329 行）；`./scripts/docs-check` 通过。
