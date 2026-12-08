@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -16,313 +16,50 @@ import { promisify } from 'node:util';
 import { EvaluationChat } from '@nano/im-server/evaluation';
 import {
   freezeHaloColdSnapshot,
-  NanoHaloEvaluationController,
-  type ActiveHaloSandbox,
-  type HaloApprovalMode,
   type HaloEvaluationIdentity,
 } from '@nano/dsh-integration/evaluation';
 import {
-  assemblePersonalAssistantRuntime,
-  builtinSkillsRoot,
-  EventInboxStore,
-  InboxStore,
-  NodeStore,
   type EventSourceDiagnosticView,
-  type GlobalAgent,
   type IngestExternalEventInput,
-  type ManagedEventSources,
-  type PersonalAssistantRuntime,
-  type ProactiveCoordinator,
-  type TaskContext,
-  type TaskExecution,
 } from '@nano/personal-assistant';
+import {
+  assertNoTruthLeakage as assertSharedNoTruthLeakage,
+  cycleSlotKey,
+  exportSandboxArchive,
+  HALO_FORBIDDEN_LEAK_KEYS,
+  launchPaEvalRig,
+  localDateKey,
+  localDayDiff,
+  localWallParts,
+  nextLocalTimeAfter,
+  parseIsoMs,
+  readJsonl,
+  zonedWallClockMs,
+  type ModelConfigSpec,
+  type MountedPaEvalRig,
+} from '../pa-eval-rig.js';
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = resolve(THIS_DIR, 'mcp_server.py');
 
-const FORBIDDEN_LEAK_KEYS = new Set([
-  'scenario_description',
-  'verdict',
-  'rationale',
-  'failed_dimensions',
-  'other_issues',
-  'inspection_trace_json',
-  'final_action_json',
-  'execution_result_json',
-  'halo_8k',
-  'halo8k',
-]);
+const HALO_DIAGNOSTIC_SOURCES: readonly EventSourceDiagnosticView[] = [
+  { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+  { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
+];
 
-interface ModelConfigSpec {
-  provider: string;
-  model: string;
-  reasoningEffort?: string;
-  baseUrl?: string;
-  apiKeyEnv?: string;
-  api?: string;
-  contextWindow?: number;
-  approvalMode?: HaloApprovalMode;
-  approvalReviewer?: { provider: string; model: string };
-  maxModelCalls?: number;
-  maxOutputTokens?: number;
-  timeoutMs?: number;
-  dreaming?: { minSourceTokens?: number; maxDeferDays?: number; quietMs?: number };
-}
+type MountedRig = MountedPaEvalRig;
 
 function assertNoTruthLeakage(
   payload: unknown,
   forbiddenSubstrings: readonly string[] = [],
   path = '$',
 ): void {
-  if (Array.isArray(payload)) {
-    payload.forEach((item, i) => assertNoTruthLeakage(item, forbiddenSubstrings, `${path}[${i}]`));
-    return;
-  }
-  if (payload && typeof payload === 'object') {
-    for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
-      if (FORBIDDEN_LEAK_KEYS.has(k.toLowerCase())) {
-        throw new Error(`Truth leakage blocked: forbidden key "${k}" at ${path}`);
-      }
-      assertNoTruthLeakage(v, forbiddenSubstrings, `${path}.${k}`);
-    }
-    return;
-  }
-  if (typeof payload === 'string') {
-    const norm = payload.replace(/\s+/g, ' ').trim().toLowerCase();
-    for (const raw of forbiddenSubstrings) {
-      const clean = raw.replace(/\s+/g, ' ').trim().toLowerCase();
-      if (clean.length >= 24 && norm.includes(clean)) {
-        throw new Error(`Truth leakage blocked: forbidden scenario/truth substring at ${path}`);
-      }
-    }
-  }
-}
-
-function resolveApprovalReviewer(modelCfg: ModelConfigSpec): { provider: string; model: string } {
-  const provider = modelCfg.provider || 'halo-eval';
-  if (modelCfg.approvalReviewer?.model?.trim()) {
-    return {
-      provider: modelCfg.approvalReviewer.provider || provider,
-      model: modelCfg.approvalReviewer.model.trim(),
-    };
-  }
-  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
-  const baseUrl =
-    modelCfg.baseUrl ||
-    process.env.NANO_EVAL_BASE_URL ||
-    (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
-  return {
-    provider,
-    model: baseUrl.toLowerCase().includes('api.openai.com') ? 'gpt-6-luna' : 'codexOAuth:gpt-6-luna',
-  };
-}
-
-function buildProviderPatch(modelCfg: ModelConfigSpec): unknown[] {
-  const provider = modelCfg.provider || 'halo-eval';
-  const api = (modelCfg.api || 'anthropic-messages') as 'anthropic-messages' | 'openai-completions' | 'openai-responses';
-  const baseUrl =
-    modelCfg.baseUrl ||
-    process.env.NANO_EVAL_BASE_URL ||
-    (api === 'anthropic-messages' ? 'http://127.0.0.1:4000' : 'http://127.0.0.1:4000/v1');
-  const apiKeyEnv = modelCfg.apiKeyEnv || 'NANO_EVAL_API_KEY';
-  if (!process.env[apiKeyEnv]) {
-    process.env[apiKeyEnv] = 'nano-local-proxy';
-  }
-  const contextWindow = modelCfg.contextWindow ?? 475_000;
-  const reasoningEfforts = Object.fromEntries(
-    ['low', 'medium', 'high', 'xhigh', 'max'].map(level => [level, level]),
-  );
-  const compat = api === 'anthropic-messages' ? { compat: { forceAdaptiveThinking: true } } : {};
-  const models: Array<Record<string, unknown>> = [
-    {
-      id: modelCfg.model,
-      contextWindow,
-      maxTokens: modelCfg.maxOutputTokens ?? 4096,
-      reasoningEfforts,
-      ...compat,
-    },
-  ];
-  const resolvedReviewer = resolveApprovalReviewer(modelCfg);
-  if (resolvedReviewer.model !== modelCfg.model) {
-    models.push({
-      id: resolvedReviewer.model,
-      contextWindow,
-      maxTokens: Math.max(modelCfg.maxOutputTokens ?? 4096, 10_240),
-      reasoningEfforts,
-      ...compat,
-    });
-  }
-  return [
-    {
-      id: 'llm-pi-ai',
-      config: {
-        providers: {
-          [provider]: {
-            api,
-            baseURL: baseUrl,
-            apiKeyEnv,
-            streamIdleTimeoutMs: 90_000,
-            defaultInput: ['text', 'image'],
-            retryPolicy: {
-              mode: 'normal',
-              maxRetries: 6,
-              backoff: { initialDelayMs: 2000, maxDelayMs: 30000, jitterRatio: 0.2 },
-            },
-            models,
-          },
-        },
-      },
-    },
-  ];
-}
-
-function parseIsoMs(iso: string): number {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) throw new Error(`Invalid HALO timestamp: ${iso}`);
-  return ms;
-}
-
-function readJsonl(path: string): Record<string, unknown>[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .map(l => l.trim())
-    .filter(Boolean)
-    .map(l => JSON.parse(l) as Record<string, unknown>);
-}
-
-async function exportSandboxArchive(params: {
-  archiveDir: string;
-  sandboxDir: string;
-  actionsLogPath: string;
-  identity: {
-    agentId: string;
-    ownerId: string;
-    conversationId: string;
-    rootSessionId: string;
-  };
-  stage: string;
-  timezone: string;
-  taskId?: string;
-}): Promise<string> {
-  const { archiveDir, sandboxDir, actionsLogPath, identity, stage, timezone, taskId } = params;
-  await rm(archiveDir, { recursive: true, force: true });
-  await mkdir(archiveDir, { recursive: true });
-
-  const dshHome = join(sandboxDir, 'dsh-home');
-  if (existsSync(dshHome)) {
-    await cp(dshHome, join(archiveDir, 'runtime'), {
-      recursive: true,
-      filter: src => !src.endsWith('/runtime.json') && !src.endsWith('.sock'),
-    });
-  }
-  const imPath = join(sandboxDir, 'im.sqlite');
-  if (existsSync(imPath)) {
-    await cp(imPath, join(archiveDir, 'im.sqlite'));
-  }
-  const eventsPath = join(sandboxDir, 'events.sqlite');
-  if (existsSync(eventsPath)) {
-    await cp(eventsPath, join(archiveDir, 'events.sqlite'));
-  }
-  const nanoDir = join(sandboxDir, 'workspace', '.nanoassistant');
-  if (existsSync(nanoDir)) {
-    await cp(nanoDir, join(archiveDir, 'workspace', '.nanoassistant'), { recursive: true });
-  }
-  if (existsSync(actionsLogPath)) {
-    await cp(actionsLogPath, join(archiveDir, 'halo_actions.jsonl'));
-  }
-
-  const sessionMap = new Map<string, { sessionId: string; isDream: boolean; modelCalls: number }>();
-  sessionMap.set(identity.rootSessionId, { sessionId: identity.rootSessionId, isDream: false, modelCalls: 0 });
-  const reqLog = join(sandboxDir, 'audit', 'requests.jsonl');
-  if (existsSync(reqLog)) {
-    for (const row of readJsonl(reqLog)) {
-      const sid = String(row.sessionId ?? '').trim();
-      if (!sid) continue;
-      const isDream = Boolean(row.isDream) || sid.startsWith('dreaming-');
-      const existing = sessionMap.get(sid);
-      if (existing) {
-        existing.modelCalls++;
-        if (isDream) existing.isDream = true;
-      } else {
-        sessionMap.set(sid, { sessionId: sid, isDream, modelCalls: 1 });
-      }
-    }
-  }
-  let dreamIdx = 0;
-  let subIdx = 0;
-  const sessions = [...sessionMap.values()].map(item => {
-    const isRoot = item.sessionId === identity.rootSessionId;
-    const kind = isRoot ? 'root' : item.isDream ? 'dreaming' : 'subagent';
-    const title = isRoot
-      ? '主会话（PA Root）'
-      : item.isDream
-        ? `Dreaming #${++dreamIdx}`
-        : `子会话 #${++subIdx}`;
-    return {
-      sessionId: item.sessionId,
-      rootSessionId: identity.rootSessionId,
-      agentId: identity.agentId,
-      stage,
-      kind,
-      title,
-      modelCalls: item.modelCalls,
-    };
-  });
-
-  await writeFile(
-    join(archiveDir, 'archive.json'),
-    JSON.stringify(
-      {
-        version: 1,
-        taskId: taskId ?? '',
-        stage,
-        agentId: identity.agentId,
-        ownerId: identity.ownerId,
-        conversationId: identity.conversationId,
-        rootSessionId: identity.rootSessionId,
-        timezone,
-        sessions,
-      },
-      null,
-      2,
-    ) + '\n',
-    'utf8',
-  );
-  return archiveDir;
-}
-
-function stripEvalLinksDeep(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return value
-      .replace(/\[([^\]]+)\]\(https?:\/\/evaluation\.invalid[^\s)]*\)/g, '$1')
-      .replace(/https?:\/\/evaluation\.invalid[^\s)>\]]*/g, '')
-      .replace(/ {2,}/g, ' ')
-      .trim();
-  }
-  if (Array.isArray(value)) return value.map(stripEvalLinksDeep);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, stripEvalLinksDeep(v)]),
-    );
-  }
-  return value;
-}
-
-interface MountedRig {
-  sandbox: ActiveHaloSandbox;
-  im: EvaluationChat;
-  store: NodeStore;
-  inbox: InboxStore;
-  eventInbox: EventInboxStore;
-  globalAgent: GlobalAgent;
-  proactive: ProactiveCoordinator;
-  getLogicalNow: () => number;
-  advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
-  flushInboxNow: () => Promise<void>;
-  getNativeInspectActions: () => Record<string, unknown>[];
-  close: () => Promise<void>;
+  assertSharedNoTruthLeakage(payload, HALO_FORBIDDEN_LEAK_KEYS, forbiddenSubstrings, { path });
 }
 
 async function launchRig(params: {
@@ -337,326 +74,13 @@ async function launchRig(params: {
   haloStateDir?: string;
   appServer?: { command: string; args: string[]; env?: Record<string, string>; cwd?: string };
 }): Promise<MountedRig> {
-  let logicalNowMs = params.startTimeMs;
-  let inboxClockOffsetMs = 0;
-  const nativeInspectActions: Record<string, unknown>[] = [];
-  let im!: EvaluationChat;
-  let store!: NodeStore;
-  let inbox!: InboxStore;
-  let eventInbox!: EventInboxStore;
-  let paRuntime!: PersonalAssistantRuntime<ProactiveCoordinator>;
-  let globalAgent!: GlobalAgent;
-  let proactive!: ProactiveCoordinator;
-
-  const resolvedProvider = params.modelConfig.provider || 'halo-eval';
-  const apiKeyEnv = params.modelConfig.apiKeyEnv || 'NANO_EVAL_API_KEY';
-  const controller = new NanoHaloEvaluationController({
-    provider: resolvedProvider,
-    model: params.modelConfig.model,
-    reasoningEffort: params.modelConfig.reasoningEffort,
-    providerPatch: buildProviderPatch(params.modelConfig),
-    builtinSkillsRoot,
-    timeZone: params.timezone,
-    approvalMode: params.modelConfig.approvalMode ?? 'codex',
-    approvalReviewer: resolveApprovalReviewer(params.modelConfig),
-    dreaming: params.modelConfig.dreaming,
-    environment: {
-      [apiKeyEnv]: process.env[apiKeyEnv] ?? 'nano-local-proxy',
-    },
-    createProduct: input => {
-      const imPath = join(input.directory, 'im.sqlite');
-      const nodePath = join(input.directory, 'node.sqlite');
-      const inboxPath = join(input.directory, 'inbox.sqlite');
-      const eventsDbPath = join(input.directory, 'events.sqlite');
-      im = new EvaluationChat({
-        path: imPath,
-        ...(input.imSnapshotPath && existsSync(input.imSnapshotPath) ? { snapshot: input.imSnapshotPath } : {}),
-        nodeId: params.identity.nodeId,
-        agentId: params.identity.agentId,
-        ownerId: params.identity.ownerId,
-        bindingId: params.identity.bindingId,
-        conversationId: params.identity.conversationId,
-        rootSessionId: params.identity.rootSessionId,
-        startTime: params.startTimeMs,
-        collaborationScope: 'team',
-      });
-      store = new NodeStore(nodePath, params.identity.ownerId);
-      store.setOwnerTimezone(params.timezone);
-      store.bind({
-        agentId: params.identity.agentId,
-        conversationId: `global:${params.identity.agentId}`,
-        sessionId: params.identity.rootSessionId,
-        ownerId: params.identity.ownerId,
-        revision: input.configuration.revision,
-        cwd: input.configuration.workspace ?? join(input.directory, 'workspace'),
-      });
-      inbox = new InboxStore(inboxPath, () => logicalNowMs + inboxClockOffsetMs);
-      eventInbox = new EventInboxStore(eventsDbPath);
-
-      type RelayReply = Awaited<ReturnType<ConstructorParameters<typeof GlobalAgent>[0]['relay']['request']>>;
-      const executeRelay = async (type: string, payload: Record<string, unknown>): Promise<RelayReply> =>
-        (await im.executeRelayCall(type, payload, { timestampMs: logicalNowMs })) as unknown as RelayReply;
-
-      const haloDiagnosticSources: EventSourceDiagnosticView[] = [
-        { source_id: 'halo_email', display_name: 'Email (Gmail)', source_type: 'gmail', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_calendar', display_name: 'Calendar', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_wallet', display_name: 'Wallet', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_files', display_name: 'Files', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_contacts', display_name: 'Contacts', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-        { source_id: 'halo_database', display_name: 'Database', source_type: 'local_plugin', enabled: true, runtime_state: 'running', last_activity_at: null, error_code: null, error_message: null },
-      ];
-
-      paRuntime = assemblePersonalAssistantRuntime({
-        nodeId: params.identity.nodeId,
-        ownerId: params.identity.ownerId,
-        agents: [input.configuration],
-        store,
-        inbox,
-        runtime: input.runtime,
-        relay: {
-          ready: true,
-          request: executeRelay,
-        },
-        image: async url => url,
-        onError: error => console.error('[halo-global-error]', error),
-        clockNow: () => logicalNowMs,
-        eventSources: {
-          eventInbox,
-          managedEventSources: {
-            listAgentSources: (agentId: string) =>
-              agentId === params.identity.agentId
-                ? haloDiagnosticSources.map(s => ({ ...s, last_activity_at: new Date(logicalNowMs).toISOString() }))
-                : [],
-          } as unknown as ManagedEventSources,
-        },
-        proactive: {
-          available: agentId => agentId === params.identity.agentId,
-          onError: error => console.error('[halo-proactive-error]', error),
-        },
-      });
-      paRuntime.useClock(() => logicalNowMs);
-      im.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: params.identity.agentId }));
-      globalAgent = paRuntime.globalAgent;
-      proactive = paRuntime.proactive;
-      const taskContext = paRuntime.taskContext;
-      const taskExecution = paRuntime.tasks;
-
-      return {
-        call: async value => {
-          const callReq = value as { method?: string; args?: Record<string, unknown> };
-          const method = String(callReq.method ?? '');
-          const args = callReq.args ?? {};
-          const isEventsTool = method === 'events';
-          const recordInspect =
-            isEventsTool ||
-            (method === 'inbox' && args.action !== 'review') ||
-            method === 'conversations' ||
-            method === 'read_messages' ||
-            method === 'search_messages' ||
-            (method === 'threads' && args.action === 'list');
-          const inspectApp = isEventsTool ? 'events' : 'messaging';
-          const inspectFn = isEventsTool && typeof args.action === 'string' && args.action
-            ? `events.${args.action}`
-            : method;
-          try {
-            const res = await globalAgent.call(value as Parameters<GlobalAgent['call']>[0]);
-            if (recordInspect) {
-              nativeInspectActions.push({
-                timestamp: new Date(logicalNowMs).toISOString(),
-                wall_ms: Date.now(),
-                kind: 'inspect',
-                tool: method,
-                app: inspectApp,
-                function: inspectFn,
-                parameter: args,
-                result: stripEvalLinksDeep(res),
-                is_error: false,
-              });
-            }
-            if (method === 'send_message') {
-              const msgArgs = args as { text?: string; content?: string };
-              const txt = String(msgArgs?.text ?? msgArgs?.content ?? '');
-              if (txt) await input.deliver(txt);
-            }
-            return res;
-          } catch (err) {
-            if (recordInspect) {
-              nativeInspectActions.push({
-                timestamp: new Date(logicalNowMs).toISOString(),
-                wall_ms: Date.now(),
-                kind: 'inspect',
-                tool: method,
-                app: inspectApp,
-                function: inspectFn,
-                parameter: args,
-                result: { error: err instanceof Error ? err.message : String(err) },
-                is_error: true,
-              });
-            }
-            throw err;
-          }
-        },
-        proactiveSyncObservations: async value => {
-          const inp = value as Parameters<ProactiveCoordinator['syncObservations']>[0];
-          return proactive.syncObservations(inp);
-        },
-        taskContext: {
-          prepare: value => taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]),
-          commit: value => taskContext.commit(value as Parameters<TaskContext['commit']>[0]),
-        },
-        taskExecution: {
-          snapshot: value => taskExecution.snapshot(value as Parameters<TaskExecution['snapshot']>[0]),
-          ack: async value => taskExecution.ackDoing(value as Parameters<TaskExecution['ackDoing']>[0]),
-        },
-        modelCheck: async () => ({ published: true }),
-        close: async () => {
-          await paRuntime.stop();
-          eventInbox.close();
-          inbox.close();
-          store.close();
-          im.close();
-        },
-      };
-    },
-  });
-
-  const sandbox = await controller.startSandbox({
-    stage: params.stage,
-    directory: params.sandboxDir,
-    identity: params.identity,
-    initialLogicalNowMs: params.startTimeMs,
-    limits: {
-      maxModelCalls: params.modelConfig.maxModelCalls ?? 40,
-      maxOutputTokens: params.modelConfig.maxOutputTokens ?? 4096,
-      timeoutMs: params.modelConfig.timeoutMs ?? 300_000,
-    },
-    preparedWorkspace: params.preparedWorkspace,
-    imSnapshotPath: params.imSnapshotPath,
-    haloStateDir: params.haloStateDir,
-    appServer: params.appServer,
+  return launchPaEvalRig({
+    ...params,
+    includeHaloMcpTools: true,
     includeMcpTools: Boolean(params.appServer),
+    diagnosticSources: HALO_DIAGNOSTIC_SOURCES,
+    logPrefix: 'halo',
   });
-
-  const advanceLogicalClock = async (targetMs: number, runProactive = true) => {
-    logicalNowMs = Math.max(logicalNowMs, targetMs);
-    im.setLogicalNow(logicalNowMs);
-    await sandbox.advanceClock(logicalNowMs, true);
-    await paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true });
-    if (runProactive) {
-      await sandbox.idle();
-    }
-  };
-
-  const flushInboxNow = async () => {
-    inboxClockOffsetMs = 15 * 60_000;
-    try {
-      await globalAgent.tickBackground();
-    } finally {
-      inboxClockOffsetMs = 0;
-    }
-  };
-
-  return {
-    sandbox,
-    im,
-    store,
-    inbox,
-    eventInbox,
-    globalAgent,
-    proactive,
-    getLogicalNow: () => logicalNowMs,
-    advanceLogicalClock,
-    flushInboxNow,
-    getNativeInspectActions: () => [...nativeInspectActions],
-    close: async () => {
-      await sandbox.close();
-    },
-  };
-}
-
-interface LocalWallParts {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-}
-
-function localWallParts(ms: number, timeZone: string): LocalWallParts {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(ms));
-  const get = (type: string) => Number(parts.find(part => part.type === type)?.value ?? '0');
-  const rawHour = get('hour');
-  return {
-    year: get('year'),
-    month: get('month'),
-    day: get('day'),
-    hour: rawHour === 24 ? 0 : rawHour,
-    minute: get('minute'),
-  };
-}
-
-function localDateKey(ms: number, timeZone: string): string {
-  const p = localWallParts(ms, timeZone);
-  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
-}
-
-function localDayDiff(fromMs: number, toMs: number, timeZone: string): number {
-  const a = localWallParts(fromMs, timeZone);
-  const b = localWallParts(toMs, timeZone);
-  const aUtc = Date.UTC(a.year, a.month - 1, a.day);
-  const bUtc = Date.UTC(b.year, b.month - 1, b.day);
-  return Math.round((bUtc - aUtc) / 86_400_000);
-}
-
-function zonedWallClockMs(
-  year: number,
-  month: number,
-  day: number,
-  hour: number,
-  minute: number,
-  timeZone: string,
-): number {
-  const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  let guess = targetAsUtc;
-  for (let i = 0; i < 3; i++) {
-    const p = localWallParts(guess, timeZone);
-    const actualAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, 0, 0);
-    const diff = targetAsUtc - actualAsUtc;
-    if (diff === 0) break;
-    guess += diff;
-  }
-  return guess;
-}
-
-function nextLocalTimeAfter(afterMs: number, hour: number, minute: number, timeZone: string): number {
-  const p = localWallParts(afterMs, timeZone);
-  let candidate = zonedWallClockMs(p.year, p.month, p.day, hour, minute, timeZone);
-  if (candidate <= afterMs) {
-    const nextDay = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
-    candidate = zonedWallClockMs(
-      nextDay.getUTCFullYear(),
-      nextDay.getUTCMonth() + 1,
-      nextDay.getUTCDate(),
-      hour,
-      minute,
-      timeZone,
-    );
-  }
-  return candidate;
-}
-
-function cycleSlotKey(ms: number, timeZone: string, anchorHour = 3): string {
-  const p = localWallParts(ms, timeZone);
-  const dayShift = p.hour < anchorHour ? -1 : 0;
-  return new Date(Date.UTC(p.year, p.month - 1, p.day + dayShift)).toISOString().slice(0, 10);
 }
 
 function isOwnerIdentifier(candidate: string, ownerName: string): boolean {
