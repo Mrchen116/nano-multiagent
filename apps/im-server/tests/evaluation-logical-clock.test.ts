@@ -213,4 +213,106 @@ describe('EvaluationChat logical clock for prospective waiting and expiry', () =
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('supports attachTaskRuntimeHooks field-level merge without clobbering constructor state hook', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nano-im-eval-hooks-'));
+    const startTime = Date.UTC(2026, 6, 10, 12, 0, 0);
+    const id = makeIdentity(startTime);
+    const observedFrames: Array<{ type: string; payload: unknown }> = [];
+    const validateWaitInputs: Array<Record<string, unknown>> = [];
+    const stateAgents: string[] = [];
+
+    const chat = new EvaluationChat({
+      ...id,
+      path: join(root, 'im.sqlite'),
+      taskRuntimeHooks: {
+        state: agentId => {
+          stateAgents.push(agentId);
+          return { state: 'running' as const };
+        },
+      },
+    });
+    chat.attachTaskRuntimeHooks({
+      onGatewayFrame: frame => {
+        observedFrames.push(frame);
+      },
+      taskRuntimeHooks: {
+        validateWait: input => {
+          validateWaitInputs.push(input);
+          return {
+            valid: true,
+            owner_agent_id: id.agentId,
+            session_id: id.rootSessionId,
+            checked_at: new Date(startTime).toISOString(),
+            next_check_at: new Date(startTime + 3_600_000).toISOString(),
+          };
+        },
+      },
+    });
+
+    try {
+      const createRes = await chat.executeRelayCall(
+        'task_graph.command',
+        {
+          agent_id: id.agentId,
+          action: 'create',
+          request_id: randomUUID(),
+          args: {
+            conversation_id: id.conversationId,
+            request_key: 'req-hooks-create',
+            title: 'Schedule wait hook test',
+            mode: 'none',
+            status: 'doing',
+            assignee: { type: 'agent', id: id.agentId },
+          },
+        },
+        { timestampMs: startTime },
+      );
+      expect(createRes.payload.ok).toBe(true);
+      const graphId = (createRes.payload.result as { graph_id: string }).graph_id;
+
+      const waitRes = await chat.executeRelayCall(
+        'task_graph.command',
+        {
+          agent_id: id.agentId,
+          action: 'apply',
+          request_id: randomUUID(),
+          args: {
+            graph_id: graphId,
+            base_revision: 1,
+            request_key: 'req-hooks-wait',
+            change_note: 'Enter schedule wait',
+            operations: [
+              {
+                op: 'update_task',
+                node_id: 'n1',
+                patch: {
+                  status: 'waiting',
+                  wait: {
+                    kind: 'scheduled',
+                    reason: 'Check back in 1 hour',
+                    schedule_id: 'sched_hook_1',
+                  },
+                },
+              },
+            ],
+          },
+        },
+        { timestampMs: startTime },
+      );
+      expect(waitRes.payload.ok).toBe(true);
+      expect(validateWaitInputs.some(input => input.schedule_id === 'sched_hook_1')).toBe(true);
+      expect(observedFrames.some(frame => frame.type === 'task.execution.changed')).toBe(true);
+
+      // Verify constructor-supplied state hook survived attachTaskRuntimeHooks.
+      const internal = chat as unknown as {
+        taskRuntimeHooks?: { state?: (agentId: string) => { state: string } };
+      };
+      expect(internal.taskRuntimeHooks?.state?.(id.agentId)).toEqual({ state: 'running' });
+      expect(stateAgents).toEqual([id.agentId]);
+    } finally {
+      chat.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

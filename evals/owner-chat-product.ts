@@ -3,7 +3,14 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NanoEvaluationOptions, NanoEvaluationProduct } from '@nano/dsh-integration/evaluation';
 import { EvaluationChat } from '@nano/im-server/evaluation';
-import { GlobalAgent, InboxStore, NodeStore, TaskContext, type ProductCall } from '@nano/personal-assistant';
+import {
+  assemblePersonalAssistantRuntime,
+  InboxStore,
+  NodeStore,
+  type GlobalAgent,
+  type ProductCall,
+  type TaskContext,
+} from '@nano/personal-assistant';
 
 type ProductOptions = Parameters<NanoEvaluationOptions['createProduct']>[0];
 
@@ -19,10 +26,10 @@ export function createOwnerChatProduct(
     path: join(directory, 'chat.sqlite'), snapshot: options.chatSnapshot, nodeId,
     agentId: config.agentId, ownerId, bindingId, conversationId, rootSessionId: binding.sessionId, startTime: options.startTime,
   });
-  const store = new NodeStore(join(directory, 'node.sqlite'), ownerId);
-  const inbox = new InboxStore(join(directory, 'inbox.sqlite'));
-  store.bind({ ...binding, conversationId: `global:${config.agentId}` });
   let currentTurnTime = options.startTime;
+  const store = new NodeStore(join(directory, 'node.sqlite'), ownerId);
+  const inbox = new InboxStore(join(directory, 'inbox.sqlite'), () => currentTurnTime);
+  store.bind({ ...binding, conversationId: `global:${config.agentId}` });
 
   const relay: ConstructorParameters<typeof GlobalAgent>[0]['relay'] = {
     ready: true,
@@ -50,17 +57,23 @@ export function createOwnerChatProduct(
     },
   };
 
-  const services = { nodeId, ownerId, agents: [config], store, inbox, runtime, relay };
-  const product = new GlobalAgent({
-    ...services,
+  const paRuntime = assemblePersonalAssistantRuntime({
+    nodeId,
+    ownerId,
+    agents: [config],
+    store,
+    inbox,
+    runtime,
+    relay,
     image: async () => { throw new Error('This chat has no image attachments'); },
     onError: error => appendFileSync(join(directory, 'product-errors.log'), String(error) + '\n'),
+    clockNow: () => currentTurnTime,
+    proactive: false,
   });
-  const taskContext = new TaskContext({
-    ...services, refreshSources: agentId => product.prepareSystemContext(agentId),
-    settlePersonalInputs: (agentId, sessionId) => product.settleSyncedTaskContext(agentId, sessionId),
-  });
-  product.attachTaskContext(taskContext);
+  paRuntime.useClock(() => currentTurnTime);
+  chat.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: config.agentId }));
+  const product = paRuntime.globalAgent;
+  const taskContext = paRuntime.taskContext;
 
   return {
     importSession: session => chat.importSession(session),
@@ -68,6 +81,7 @@ export function createOwnerChatProduct(
     async submit(question) {
       const { timestamp, createdAt } = questionDate(question.date);
       currentTurnTime = timestamp;
+      chat.setLogicalNow(timestamp);
       const saved = chat.append('user', question.text, timestamp);
       const relayId = randomUUID();
       await product.receive({
@@ -83,6 +97,6 @@ export function createOwnerChatProduct(
       prepare: value => taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]),
       commit: value => taskContext.commit(value as Parameters<TaskContext['commit']>[0]),
     },
-    async close() { try { await product.stop(); } finally { inbox.close(); store.close(); chat.close(); } },
+    async close() { try { await paRuntime.stop(); } finally { inbox.close(); store.close(); chat.close(); } },
   };
 }

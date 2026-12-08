@@ -2,7 +2,15 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { EvaluationChat } from '@nano/im-server/evaluation';
-import { builtinSkillsRoot, GlobalAgent, InboxStore, NodeStore, TaskContext, type ProductCall } from '@nano/personal-assistant';
+import {
+  assemblePersonalAssistantRuntime,
+  builtinSkillsRoot,
+  InboxStore,
+  NodeStore,
+  type GlobalAgent,
+  type ProductCall,
+  type TaskContext,
+} from '@nano/personal-assistant';
 import {
   NanoDolphinBenchController,
   type DolphinBenchApprovalMode,
@@ -86,7 +94,7 @@ function createDolphinImProduct(
   const executeRelay = async (type: string, args: Record<string, unknown>): Promise<RelayReply> =>
     (await chat.executeRelayCall(type, args, { timestampMs: currentTurnTime })) as unknown as RelayReply;
 
-  const services = {
+  const paRuntime = assemblePersonalAssistantRuntime({
     nodeId,
     ownerId,
     agents: [config],
@@ -94,19 +102,15 @@ function createDolphinImProduct(
     inbox,
     runtime,
     relay: { ready: true, request: executeRelay },
-  };
-  const product = new GlobalAgent({
-    ...services,
     image: async () => { throw new Error('This chat has no image attachments'); },
     onError: error => appendFileSync(join(directory, 'product-errors.log'), String(error) + '\n'),
     clockNow: () => currentTurnTime,
+    proactive: false,
   });
-  const taskContext = new TaskContext({
-    ...services,
-    refreshSources: agentId => product.prepareSystemContext(agentId),
-    settlePersonalInputs: (agentId, sessionId) => product.settleSyncedTaskContext(agentId, sessionId),
-  });
-  product.attachTaskContext(taskContext);
+  paRuntime.useClock(() => currentTurnTime);
+  chat.attachTaskRuntimeHooks(paRuntime.evaluationGatewayHooks({ defaultAgentId: config.agentId }));
+  const product = paRuntime.globalAgent;
+  const taskContext = paRuntime.taskContext;
 
   return {
     importSession: session => chat.importSession(session),
@@ -114,6 +118,7 @@ function createDolphinImProduct(
     async submit(question) {
       const timestamp = parseIsoMs(question.date, timeZone);
       currentTurnTime = timestamp;
+      chat.setLogicalNow(timestamp);
       await product.receive(chat.createOwnerMessageRelay({ text: question.text, createdAtMs: timestamp }));
       return `inbox-wake:${config.agentId}:${inbox.admittedWake(config.agentId)}`;
     },
@@ -134,7 +139,7 @@ function createDolphinImProduct(
     },
     async close() {
       try {
-        await product.stop();
+        await paRuntime.stop();
       } finally {
         inbox.close();
         store.close();

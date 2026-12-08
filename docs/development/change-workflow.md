@@ -63,6 +63,14 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
   - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成（由前端 `pretest` 的 `check:interactive-assets` 自动防漂移，不手改生成产物）。
 - **审查归属**：涉及随包内置 Skill 内容修改时，按 [Nano Agent Context Engineering](agent-context-engineering.md) 在本次审查安排中纳入 `agent-context-review`（可与代码审查合并）。
 
+### 离线评测底座同步
+
+为避免生产接线演进后离线评测宿主静默漂移，仅在变更触及核心 PA 运行时装配（[`runtime-assembly.ts`](../../packages/personal-assistant/src/runtime-assembly.ts)、[`apps/node/src/main.ts`](../../apps/node/src/main.ts) 的 PA/任务/主动/时钟宿主钩子）、离线 IM 底座（[`apps/im-server/src/evaluation.ts`](../../apps/im-server/src/evaluation.ts)）或 `packages/dsh-integration/src/evaluation/` 时核对：
+
+- **共享优先**：新增跨宿主 PA 生命周期、时钟或任务钩子时，优先落入 `assemblePersonalAssistantRuntime`，让生产节点与离线评测底座默认继承，不各自手抄核心组装；
+- **宿主与文档核对**：若改动涉及宿主侧适配差异或离线评测桥接，同步核对受影响的 `evals/` 宿主（如 `evals/halo/service.ts`、`evals/dolphinbench/service.ts`、`evals/owner-chat-product.ts`），并更新对应评测 `README.md` 的接线说明（已采用 9 节契约的套件同步 §5/§9，legacy 套件同步既有接线章节）；
+- **自动防旁路**：[`test_evaluation_worker_wire.py`](../../tests/contract/test_evaluation_worker_wire.py) 自动校验生产节点与 `evals/` 非测试宿主均经共享装配入口组装 PA，不增加额外人工矩阵或豁免样板。
+
 ## 阶段 4：selected validation gates
 
 按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、`.e2e-daily.json` 和本次场景增量。

@@ -64,7 +64,7 @@
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
 |---|---|---|---|
-| **IM / 消息通道** | `im-server` Gateway + `GlobalAgent.receive()` + `InboxStore` + `send_message` | [service.ts](service.ts) 直接走完整 [EvaluationChat.executeRelayCall()](../../apps/im-server/src/evaluation.ts) + `createOwnerMessageRelay()` + `GlobalAgent` + `TaskContext`；回放时将助手回复时间戳对齐至历史逻辑时间；每道冷测分配独立 `rootSessionId` 防发布 ID 冲突 | 主人 ↔ PA 链路与真实 IM Gateway 一致；仅保留单聊（数据集无多人群聊），不启动网络监听与外部渠道轮询 |
+| **IM / 消息通道** | `im-server` Gateway + `GlobalAgent.receive()` + `InboxStore` + `send_message` | [service.ts](service.ts) 通过共享 [assemblePersonalAssistantRuntime()](../../packages/personal-assistant/src/runtime-assembly.ts)（显式 `proactive: false`）装配 `GlobalAgent` / `TaskContext` / `TaskExecution`，走完整 [EvaluationChat.executeRelayCall()](../../apps/im-server/src/evaluation.ts) + `createOwnerMessageRelay()` + `setLogicalNow()` + `attachTaskRuntimeHooks()`；回放时将助手回复时间戳对齐至历史逻辑时间；每道冷测分配独立 `rootSessionId` 防发布 ID 冲突 | 主人 ↔ PA 链路与生产共享同一 PA 装配入口；仅保留单聊（数据集无多人群聊），不启动网络监听与外部渠道轮询 |
 | **外部事件源** | `EventInboxStore` + `events` 工具（`feat-828`） | **不挂载** | DolphinBench 无外部推送事件流，强行空挂无实际事件 |
 | **外部应用工具** | 节点 MCP / 插件工具 | 每轮通过 [mcp-apps.ts](../../packages/dsh-integration/src/evaluation/mcp-apps.ts) 挂载 DolphinBench 官方 `mock_mcp/server.py`（测试含 `runtime` 时用 `repair_server.py`），涵盖日历/邮件/短信/Slack/Discord/PR/部署等工具 | 官方 `grade_tool_trace` 机械检查 `calls.jsonl` 中的原 MCP 工具名与参数，因此外部 App 工具必须保留 MCP 形态 |
 | **自动审批模型** | `NanoApproval` 生产默认 **`codex`（`CodexApproval` + `ReviewSession`）**，带完整工具结果证据与只读检查工具；`alwaysAllowTools: []` 除非用户放行，独立 `llm.tool_approval_model` | **摄入与测试全程开启**（默认 `--approval-mode codex`、`--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`、`unattendedFallback: 'deny'`；亦支持显式切 `--approval-mode cc` 对比 CC 分类器，或 `--approval-mode none` 对比无审批基线），严格按 [approval.ts](../../packages/dsh-integration/src/policy/approval.ts) 原生 `safeTools` 规则执行；审批调用不占主轮 `maxModelCalls` 预算并单独统计 `approvalUsage` | 与生产默认审批策略一致；`CodexApproval` 的独立 `ReviewSession` 可看到 PA 读取记忆和历史工具返回，避免 CC 分类器盲区；`mode: 'global'` 拒审直接返回 `return_to_agent`，无人值守无死锁 |
@@ -184,6 +184,7 @@ python3 evals/dolphinbench/run_suite.py \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-08（`refactor-893`）**：[service.ts](service.ts) 迁移至与生产 `apps/node` 共用的 [`assemblePersonalAssistantRuntime`](../../packages/personal-assistant/src/runtime-assembly.ts)（显式 `proactive: false`），并同步接入 `EvaluationChat.setLogicalNow` 与 `attachTaskRuntimeHooks`；评分口径与既有实验语义不变。
 - **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval` 并默认对齐生产 `CodexApproval`（默认 `--approval-mode codex`，支持 `codex | cc | none`；默认独立审批模型 `--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），独立统计 `approvalUsage` / `approval-denied.jsonl` 且隔离 Codex `ReviewSession` 的系统提示词与读工具边界；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 9 节契约重构本文档并补齐 Test `001` 端到端走查示例。
 - **2026-11-29（`940e4a56f`）**：持久化 `dreamMinIntervalDays` 水位、同步 crash-safe SQLite checkpoint 与并行测试 worker。
 - **2026-11-28（`2a9e1f086`）**：初始接入 DolphinBench 评测套件（无审批模式、简版 `owner-chat-product.ts` 桩）。
