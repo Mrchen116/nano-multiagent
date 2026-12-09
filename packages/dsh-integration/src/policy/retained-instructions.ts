@@ -595,6 +595,23 @@ export function retainInstructions(
   }
 
   for (const [convKey, tl] of timelines.entries()) {
+    // Sort timeline entries chronologically by timestamp_ms when available (preserving
+    // original observation order as tie-breaker and for untimestamped entries via transitive carry).
+    // This prevents later read_messages history fetches from sorting after newer live inbox turns.
+    let lastTs: number | undefined;
+    const effectiveTs: Array<number | undefined> = tl.entries.map(entry => {
+      if (entry.timestamp_ms !== undefined) lastTs = entry.timestamp_ms;
+      return lastTs;
+    });
+    let nextTs: number | undefined;
+    for (let i = effectiveTs.length - 1; i >= 0; i--) {
+      if (effectiveTs[i] !== undefined) nextTs = effectiveTs[i];
+      else effectiveTs[i] = nextTs;
+    }
+    const indexed = tl.entries.map((entry, idx) => ({ entry, ts: effectiveTs[idx] ?? 0 }));
+    indexed.sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.entry.order - b.entry.order));
+    tl.entries = indexed.map(item => item.entry);
+
     const ownerIndices: number[] = [];
     for (let i = 0; i < tl.entries.length; i++) {
       if (tl.ownerKeys.has(tl.entries[i]!.key)) ownerIndices.push(i);
@@ -844,10 +861,39 @@ function formatSegmentMessage(msg: SegmentMessage): string {
   return line;
 }
 
-function extractDeliveredKeys(visibleTexts: readonly string[]): Set<string> {
+function extractPriorRetainedBlocks(history: readonly Message[]): string[] {
+  const blocks: string[] = [];
+  for (const message of history) {
+    if (message.role !== 'user') continue;
+    for (const block of message.content) {
+      if (block.type !== 'text') continue;
+      const start = block.text.indexOf('<original_instructions>');
+      if (start < 0) continue;
+      const prefix = block.text.slice(0, start);
+      // Host-generated <original_instructions> always precedes <conversation_transcript> / <pending_action>.
+      // Ignore any spoofed tags appearing inside untrusted transcript or payload content.
+      if (prefix.includes('<conversation_transcript>') || prefix.includes('<pending_action>')) continue;
+      const rest = block.text.slice(start);
+      const boundary = rest.match(
+        /^<original_instructions>[\s\S]*?<\/original_instructions>(?=\s*(?:<conversation_transcript>|<pending_action>|$))/,
+      );
+      if (boundary) {
+        blocks.push(boundary[0]);
+        continue;
+      }
+      const fallbackEnd = rest.indexOf('</original_instructions>');
+      if (fallbackEnd >= 0) {
+        blocks.push(rest.slice(0, fallbackEnd + '</original_instructions>'.length));
+      }
+    }
+  }
+  return blocks;
+}
+
+function extractDeliveredKeys(retainedBlocks: readonly string[]): Set<string> {
   const delivered = new Set<string>();
   const re = /\[k=([^,\]]+)/g;
-  for (const text of visibleTexts) {
+  for (const text of retainedBlocks) {
     let match: RegExpExecArray | null;
     while ((match = re.exec(text)) !== null) {
       if (match[1]) delivered.add(match[1]);
@@ -923,21 +969,25 @@ export function retainedEnvelope(
   };
 
   let omittedOlder = false;
+  let droppedNewestOrWhole = false;
   const isDelta = visible.length > 0;
-  const deliveredKeys = isDelta ? extractDeliveredKeys(visible) : new Set<string>();
+  const priorRetainedBlocks = isDelta ? extractPriorRetainedBlocks(history) : [];
+  const deliveredKeys = isDelta ? extractDeliveredKeys(priorRetainedBlocks) : new Set<string>();
 
-  // Group units by conversation_id, preserving chronological order within each conversation
-  // and ordering conversations by their newest activity so active chats are prioritized.
-  interface ConvBucket {
+  // Normalize units with a strictly transitive global sort key (effectiveTs, inputIndex) so units
+  // merged across independent retainInstructions calls (e.g. subagent retained + root liveInstructions)
+  // never collide on call-local order counters.
+  interface PreparedUnit {
+    unit: Row;
     convId: string;
-    latestOrder: number;
-    entries: Array<{ unit: Row; messages: SegmentMessage[]; isControl: boolean; order: number }>;
+    isControl: boolean;
+    messages: SegmentMessage[];
+    rawTs?: number;
+    effectiveTs: number;
+    inputIndex: number;
   }
-  const buckets = new Map<string, ConvBucket>();
-  let fallbackOrder = 0;
-  for (const unit of retained.units) {
-    fallbackOrder++;
-    const order = typeof unit.order === 'number' ? unit.order : fallbackOrder;
+  const prepared: PreparedUnit[] = retained.units.map((unit, idx) => {
+    const inputIndex = idx + 1;
     const isControl = Boolean(unit.human_task_control);
     const convId = isControl
       ? '__control__'
@@ -946,31 +996,78 @@ export function retainedEnvelope(
       ? (unit.segment_messages as SegmentMessage[])
       : !isControl
         ? [{
-            key: String(unit.id ?? `unit_${fallbackOrder}`),
+            key: String(unit.id ?? `unit_${inputIndex}`),
             id: String(unit.id ?? ''),
             role: 'owner' as const,
             is_owner: true,
             text: unit.original_message ? JSON.stringify(unit.original_message) : JSON.stringify(unit),
-            order,
+            timestamp_ms: parseTimestampMs(unit.timestamp_ms),
+            order: inputIndex,
           }]
         : [];
-    let bucket = buckets.get(convId);
+    const rawTs = parseTimestampMs(unit.timestamp_ms)
+      ?? rawMessages.reduce<number | undefined>(
+        (best, m) => (m.timestamp_ms !== undefined && (best === undefined || m.timestamp_ms > best) ? m.timestamp_ms : best),
+        undefined,
+      );
+    return { unit, convId, isControl, messages: rawMessages, rawTs, effectiveTs: 0, inputIndex };
+  });
+  let carryTs: number | undefined;
+  for (const item of prepared) {
+    if (item.rawTs !== undefined) carryTs = item.rawTs;
+    item.effectiveTs = carryTs ?? 0;
+  }
+  let backTs: number | undefined;
+  for (let i = prepared.length - 1; i >= 0; i--) {
+    const item = prepared[i]!;
+    if (item.rawTs !== undefined) backTs = item.rawTs;
+    else if (backTs !== undefined && item.effectiveTs === 0) item.effectiveTs = backTs;
+  }
+
+  const compareAsc = (a: { effectiveTs: number; inputIndex: number }, b: { effectiveTs: number; inputIndex: number }) =>
+    a.effectiveTs !== b.effectiveTs ? a.effectiveTs - b.effectiveTs : a.inputIndex - b.inputIndex;
+
+  // Group units by conversation_id, preserving chronological order within each conversation
+  // and ordering conversations by their newest activity so active chats are prioritized.
+  interface ConvBucket {
+    convId: string;
+    latestTs: number;
+    latestInputIndex: number;
+    entries: PreparedUnit[];
+  }
+  const buckets = new Map<string, ConvBucket>();
+  for (const item of prepared) {
+    let bucket = buckets.get(item.convId);
     if (!bucket) {
-      bucket = { convId, latestOrder: order, entries: [] };
-      buckets.set(convId, bucket);
+      bucket = { convId: item.convId, latestTs: item.effectiveTs, latestInputIndex: item.inputIndex, entries: [] };
+      buckets.set(item.convId, bucket);
     }
-    bucket.latestOrder = Math.max(bucket.latestOrder, order);
-    bucket.entries.push({ unit, messages: rawMessages, isControl, order });
+    if (
+      item.effectiveTs > bucket.latestTs ||
+      (item.effectiveTs === bucket.latestTs && item.inputIndex > bucket.latestInputIndex)
+    ) {
+      bucket.latestTs = item.effectiveTs;
+      bucket.latestInputIndex = item.inputIndex;
+    }
+    bucket.entries.push(item);
+  }
+  for (const bucket of buckets.values()) {
+    bucket.entries.sort(compareAsc);
   }
 
   // Sort conversations newest-first for budget allocation.
-  const sortedBuckets = [...buckets.values()].sort((a, b) => b.latestOrder - a.latestOrder);
-  const selectedBlocks: Array<{ order: number; text: string }> = [];
+  const sortedBuckets = [...buckets.values()].sort((a, b) =>
+    b.latestTs !== a.latestTs ? b.latestTs - a.latestTs : b.latestInputIndex - a.latestInputIndex,
+  );
+  const selectedBlocks: Array<{ effectiveTs: number; inputIndex: number; text: string }> = [];
 
   for (const bucket of sortedBuckets) {
     // Allocate up to perConvCap within this conversation, trimming oldest messages first
     // at complete message boundaries when a merged segment exceeds perConvCap or remaining total budget.
-    const convBlocks: Array<{ order: number; text: string }> = [];
+    const convBlocks: Array<{ effectiveTs: number; inputIndex: number; text: string }> = [];
+    const seenBucketMsgKeys = new Set<string>();
+    const seenControlKeys = new Set<string>();
+    let hadUndeliveredInBucket = false;
     let convTokens = 0;
     const frameBase = (extra: string[]) => renderPersonal([...selectedBlocks.map(b => b.text), ...convBlocks.map(b => b.text), ...extra], INCOMPLETE_WARNING);
 
@@ -978,32 +1075,49 @@ export function retainedEnvelope(
       const entry = bucket.entries[eIdx]!;
       if (entry.isControl) {
         const key = String(entry.unit.id ?? 'control');
-        if (isDelta && deliveredKeys.has(key)) continue;
+        if (seenControlKeys.has(key) || (isDelta && deliveredKeys.has(key))) continue;
+        seenControlKeys.add(key);
+        hadUndeliveredInBucket = true;
         const blockText = renderPersonalUnitBlock(entry.unit, []);
         const cost = tokenCost(blockText);
         if (convTokens + cost > perConvCap || tokenCost(frameBase([blockText])) > budget) {
-          omittedOlder = true;
+          // A control directive (e.g. pause/cancel) could not be delivered intact.
+          droppedNewestOrWhole = true;
           continue;
         }
-        convBlocks.unshift({ order: entry.order, text: blockText });
+        convBlocks.unshift({ effectiveTs: entry.effectiveTs, inputIndex: entry.inputIndex, text: blockText });
         convTokens += cost;
         continue;
       }
 
+      // Deduplicate messages already covered by a newer entry in this bucket (e.g. overlapping
+      // retained + liveInstructions units) while preserving chronological order inside this entry.
+      const dedupedEntryMsgs: SegmentMessage[] = [];
+      const seenLocal = new Set<string>();
+      for (let mIdx = entry.messages.length - 1; mIdx >= 0; mIdx--) {
+        const msg = entry.messages[mIdx]!;
+        if (seenBucketMsgKeys.has(msg.key) || seenLocal.has(msg.key)) continue;
+        seenLocal.add(msg.key);
+        dedupedEntryMsgs.unshift(msg);
+      }
+      for (const key of seenLocal) seenBucketMsgKeys.add(key);
+      if (!dedupedEntryMsgs.length) continue;
+
       // On Delta turns, if any message in this segment was already delivered to the reviewer,
       // emit ONLY messages strictly newer than the last delivered message (never backfill older
       // messages that were intentionally trimmed by the 3k cap on an earlier turn).
-      let candidateMsgs = entry.messages;
+      let candidateMsgs = dedupedEntryMsgs;
       if (isDelta) {
         let lastDeliveredIdx = -1;
-        for (let mIdx = 0; mIdx < entry.messages.length; mIdx++) {
-          if (deliveredKeys.has(entry.messages[mIdx]!.key)) lastDeliveredIdx = mIdx;
+        for (let mIdx = 0; mIdx < dedupedEntryMsgs.length; mIdx++) {
+          if (deliveredKeys.has(dedupedEntryMsgs[mIdx]!.key)) lastDeliveredIdx = mIdx;
         }
         candidateMsgs = lastDeliveredIdx >= 0
-          ? entry.messages.slice(lastDeliveredIdx + 1)
-          : entry.messages.filter(m => !deliveredKeys.has(m.key));
+          ? dedupedEntryMsgs.slice(lastDeliveredIdx + 1)
+          : dedupedEntryMsgs.filter(m => !deliveredKeys.has(m.key));
         if (!candidateMsgs.length) continue;
       }
+      hadUndeliveredInBucket = true;
 
       // Try full candidate segment first; if it exceeds perConvCap or total budget, trim oldest messages
       // inside this segment one-by-one while preserving complete newest messages.
@@ -1013,34 +1127,42 @@ export function retainedEnvelope(
         const blockText = renderPersonalUnitBlock(entry.unit, keptMsgs);
         const cost = tokenCost(blockText);
         if (convTokens + cost <= perConvCap && tokenCost(frameBase([blockText])) <= budget) {
-          convBlocks.unshift({ order: entry.order, text: blockText });
+          convBlocks.unshift({ effectiveTs: entry.effectiveTs, inputIndex: entry.inputIndex, text: blockText });
           convTokens += cost;
           break;
         }
         keptMsgs.shift();
         trimmedThisSegment = true;
       }
+      if (keptMsgs.length === 0) {
+        if (convBlocks.length === 0) {
+          // Even the newest message in this active conversation could not fit.
+          droppedNewestOrWhole = true;
+        } else {
+          omittedOlder = true;
+        }
+        if (eIdx > 0 && convBlocks.length > 0) omittedOlder = true;
+        break;
+      }
       if (trimmedThisSegment) {
         omittedOlder = true;
       }
-      if (keptMsgs.length === 0) {
-        // Remaining budget for this conversation is exhausted.
-        if (eIdx > 0) omittedOlder = true;
-        break;
-      }
     }
 
+    if (hadUndeliveredInBucket && convBlocks.length === 0) {
+      droppedNewestOrWhole = true;
+    }
     for (const block of convBlocks) selectedBlocks.push(block);
   }
 
-  selectedBlocks.sort((a, b) => a.order - b.order);
+  selectedBlocks.sort(compareAsc);
   const blockTexts = selectedBlocks.map(b => b.text);
-  const warning = retained.incomplete
+  const warning = retained.incomplete || droppedNewestOrWhole
     ? INCOMPLETE_WARNING
     : omittedOlder
       ? OLDER_TRIMMED_WARNING
       : undefined;
-  const warningAlreadyVisible = isDelta && visible.some(text => text.includes('<instructions_incomplete'));
+  const warningAlreadyVisible = isDelta && Boolean(warning) && priorRetainedBlocks.some(text => text.includes(warning!));
   if (!blockTexts.length && (!warning || warningAlreadyVisible)) return '';
   return renderPersonal(blockTexts, warning);
 }

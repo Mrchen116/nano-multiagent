@@ -21,26 +21,26 @@
 
 ### 涉及的现有文档
 
-- [docs/specs/gateway/personal-agent.md](../../../specs/gateway/personal-agent.md)：定义 PA 独立披露审核边界（`Requirement: 独立披露检查限定于对外行为`）与待发图片/附件消费契约（`Requirement: 披露审核实际消费待发图片与可审阅文本附件`）。
-- [docs/specs/gateway/tool-approval.md](../../../specs/gateway/tool-approval.md)：定义 Codex 独立审查的有界复用与预算恢复（`Requirement: Codex Auto 按风险与授权进行独立、有界的审查`）及原始指令保留层（`Requirement: Codex 审核保留原始指令及完整性边界`）。
-- [docs/specs/gateway/routing-delivery.md](../../../specs/gateway/routing-delivery.md)：在 `Requirement: 当前会话的 Agent 图片与文件回复具有统一交付语义` 的 `PA 显式发送图片` 场景中写明了原“待审核图片合计最多 20 MiB”上限。
-- [docs/development/agent-context-engineering.md](../../../development/agent-context-engineering.md)：规定涉及模型可见信息与选择/注入/恢复链路的变更须完整说明消费方、生命周期、前后对照、联动边界与验证计划，并纳入 `agent-context-review`。
-- [evals/pa_disclosure_review/README.md](../../../../evals/pa_disclosure_review/README.md)：长期 PA 披露审核真实模型回归评测集（当前 29 例正反对照用例，默认运行模型 `codexOAuth:gpt-6-luna`）。
+- [docs/specs/gateway/personal-agent.md](../../specs/gateway/personal-agent.md)：定义 PA 独立披露审核边界（`Requirement: 独立披露检查限定于对外行为`）与待发图片/附件消费契约（`Requirement: 披露审核实际消费待发图片与可审阅文本附件`）。
+- [docs/specs/gateway/tool-approval.md](../../specs/gateway/tool-approval.md)：定义 Codex 独立审查的有界复用与预算恢复（`Requirement: Codex Auto 按风险与授权进行独立、有界的审查`）及原始指令保留层（`Requirement: Codex 审核保留原始指令及完整性边界`）。
+- [docs/specs/gateway/routing-delivery.md](../../specs/gateway/routing-delivery.md)：在 `Requirement: 当前会话的 Agent 图片与文件回复具有统一交付语义` 的 `PA 显式发送图片` 场景中写明了原“待审核图片合计最多 20 MiB”上限。
+- [docs/development/agent-context-engineering.md](../../development/agent-context-engineering.md)：规定涉及模型可见信息与选择/注入/恢复链路的变更须完整说明消费方、生命周期、前后对照、联动边界与验证计划，并纳入 `agent-context-review`。
+- [evals/pa_disclosure_review/README.md](../../../evals/pa_disclosure_review/README.md)：长期 PA 披露审核真实模型回归评测集（当前 29 例正反对照用例，默认运行模型 `codexOAuth:gpt-6-luna`）。
 
 ### 涉及的现有代码
 
 | 文件 | 当前职责与缺陷 |
 |---|---|
-| [apps/im-server/src/personal-images.ts](../../../../apps/im-server/src/personal-images.ts) | `decodePersonalImages` 校验 PA 待发图片，硬编码 `images.length > 5` 与 `20 * 1024 * 1024`（`422 attachment_image_limit`）；同时由 `media.ts:287`（单图截屏）与 `personal-actions.ts:516` 调用。 |
-| [apps/im-server/src/personal-actions.ts](../../../../apps/im-server/src/personal-actions.ts) | `attachments()` 为 `unreadable` 附件计算 `matched_sources` 与 `local_path`，但对光栅图片仅写 `{ image: true, width, height }`，缺少 `matched_sources`、`local_path` 与 `content_review` 标记。 |
-| [packages/dsh-integration/src/personal-security.ts](../../../../packages/dsh-integration/src/personal-security.ts) | `personalReviewImages` 硬编码 `> 5` / `> 20 MiB` 并调用 `ctx.attachments.admitPromptContent` 强制内联全部图片；`buildDisclosureEvidence` 未剥离 `rows` 中已有的多份历史 `runtime-context`；`personalReviewPolicy('action')`（L227/L246/L253 三处）与 `parsePersonalDecision` 允许模型自吐 `unavailable`，L210 仍描述内联审图；PA 主系统提示词 L486 仍描述图片内联审阅。 |
-| [packages/dsh-integration/src/policy/sources.ts](../../../../packages/dsh-integration/src/policy/sources.ts) | `history()` 将 `skill-invocation` 放入 `privateContext`、保留全部 `skill` 工具大段正文、`skill-catalog` 以及数百条普通 `nano-system` 唤醒（均投影为 `{ user: ... }`），且 L221 `humanTaskControl` 推入后未 `continue` 会穿透 L241 再发原系统文本；对 `download_attachment` 无结构化保底。 |
-| [packages/dsh-integration/src/policy/codex-context.ts](../../../../packages/dsh-integration/src/policy/codex-context.ts) | `tokenCost()` 复用 DSH `CHARS_PER_TOKEN=4`，对中文严重低估（约 1.8 倍）；`historical()` 仅凭 `'user' in row` 判定受保护历史，把 `nano-system`/`schedule` 误当真人原话；`fullEvidence=true` 在预估未超窗时跳过全部裁剪直通全量 1,285 条。 |
-| [packages/dsh-integration/src/policy/retained-instructions.ts](../../../../packages/dsh-integration/src/policy/retained-instructions.ts) | 仅保留单条主人原话 + 同页最多 1 条直接前文，未按会话跨分页拼连续时间线；不排除 `observer` 会话；无 3 天回溯窗口与 3k 单会话上限；长期常亮 `<instructions_incomplete>`；与 `<conversation_transcript>` 互扣去重后留下碎片化纯附件条目。 |
-| [packages/dsh-integration/src/policy/review-session.ts](../../../../packages/dsh-integration/src/policy/review-session.ts) | 直接以 `model.contextWindow`（如 258k）作单次预算上限，未设外层 128k 封顶；未用上轮真实 `TokenUsage` 校准复用历史占用；Delta `needs_rebuild` 与真实溢出共用 `ContextRebuild`/`run.rebuilds`；`CONTEXT_WINDOW_EXCEEDED` 触发 rebuild 时未收缩预算；`agent/request` 钩子未计入 `ImageBlock` 估算。 |
-| [packages/dsh-integration/src/policy/codex.ts](../../../../packages/dsh-integration/src/policy/codex.ts) | `reviewDisclosure()` 透传内联 `images` 并将模型返回的 `unavailable` 转抛 `ReviewFailure`。 |
-| [packages/dsh-integration/src/index.ts](../../../../packages/dsh-integration/src/index.ts) | `pa.review` 路由组装 `personalReviewAction`、`personalReviewImages`、`buildDisclosureEvidence` 并调用 `codex.reviewDisclosure`。 |
-| [evals/pa_disclosure_review/run.ts](../../../../evals/pa_disclosure_review/run.ts) & [cases.ts](../../../../evals/pa_disclosure_review/cases.ts) | 评测驱动当前直接向 `/v1/messages` 塞内联图片、未接入 `read_image(file_path)` 工具往返；`C17` / `C24` 仍接受 `unavailable` 为期望值。 |
+| [apps/im-server/src/personal-images.ts](../../../apps/im-server/src/personal-images.ts) | `decodePersonalImages` 校验 PA 待发图片，硬编码 `images.length > 5` 与 `20 * 1024 * 1024`（`422 attachment_image_limit`）；同时由 `media.ts:287`（单图截屏）与 `personal-actions.ts:516` 调用。 |
+| [apps/im-server/src/personal-actions.ts](../../../apps/im-server/src/personal-actions.ts) | `attachments()` 为 `unreadable` 附件计算 `matched_sources` 与 `local_path`，但对光栅图片仅写 `{ image: true, width, height }`，缺少 `matched_sources`、`local_path` 与 `content_review` 标记。 |
+| [packages/dsh-integration/src/personal-security.ts](../../../packages/dsh-integration/src/personal-security.ts) | `personalReviewImages` 硬编码 `> 5` / `> 20 MiB` 并调用 `ctx.attachments.admitPromptContent` 强制内联全部图片；`buildDisclosureEvidence` 未剥离 `rows` 中已有的多份历史 `runtime-context`；`personalReviewPolicy('action')`（L227/L246/L253 三处）与 `parsePersonalDecision` 允许模型自吐 `unavailable`，L210 仍描述内联审图；PA 主系统提示词 L486 仍描述图片内联审阅。 |
+| [packages/dsh-integration/src/policy/sources.ts](../../../packages/dsh-integration/src/policy/sources.ts) | `history()` 将 `skill-invocation` 放入 `privateContext`、保留全部 `skill` 工具大段正文、`skill-catalog` 以及数百条普通 `nano-system` 唤醒（均投影为 `{ user: ... }`），且 L221 `humanTaskControl` 推入后未 `continue` 会穿透 L241 再发原系统文本；对 `download_attachment` 无结构化保底。 |
+| [packages/dsh-integration/src/policy/codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts) | `tokenCost()` 复用 DSH `CHARS_PER_TOKEN=4`，对中文严重低估（约 1.8 倍）；`historical()` 仅凭 `'user' in row` 判定受保护历史，把 `nano-system`/`schedule` 误当真人原话；`fullEvidence=true` 在预估未超窗时跳过全部裁剪直通全量 1,285 条。 |
+| [packages/dsh-integration/src/policy/retained-instructions.ts](../../../packages/dsh-integration/src/policy/retained-instructions.ts) | 仅保留单条主人原话 + 同页最多 1 条直接前文，未按会话跨分页拼连续时间线；不排除 `observer` 会话；无 3 天回溯窗口与 3k 单会话上限；长期常亮 `<instructions_incomplete>`；与 `<conversation_transcript>` 互扣去重后留下碎片化纯附件条目。 |
+| [packages/dsh-integration/src/policy/review-session.ts](../../../packages/dsh-integration/src/policy/review-session.ts) | 直接以 `model.contextWindow`（如 258k）作单次预算上限，未设外层 128k 封顶；未用上轮真实 `TokenUsage` 校准复用历史占用；Delta `needs_rebuild` 与真实溢出共用 `ContextRebuild`/`run.rebuilds`；`CONTEXT_WINDOW_EXCEEDED` 触发 rebuild 时未收缩预算；`agent/request` 钩子未计入 `ImageBlock` 估算。 |
+| [packages/dsh-integration/src/policy/codex.ts](../../../packages/dsh-integration/src/policy/codex.ts) | `reviewDisclosure()` 透传内联 `images` 并将模型返回的 `unavailable` 转抛 `ReviewFailure`。 |
+| [packages/dsh-integration/src/index.ts](../../../packages/dsh-integration/src/index.ts) | `pa.review` 路由组装 `personalReviewAction`、`personalReviewImages`、`buildDisclosureEvidence` 并调用 `codex.reviewDisclosure`。 |
+| [evals/pa_disclosure_review/run.ts](../../../evals/pa_disclosure_review/run.ts) & [cases.ts](../../../evals/pa_disclosure_review/cases.ts) | 评测驱动当前直接向 `/v1/messages` 塞内联图片、未接入 `read_image(file_path)` 工具往返；`C17` / `C24` 仍接受 `unavailable` 为期望值。 |
 
 ### 现状关键约束
 
@@ -63,13 +63,13 @@
 
 ## 五端对齐矩阵
 
-| 平台 | 适用范围与行为 | 本次变更 |
+| 平台 | 处置 | 原因与本次变更 |
 |---|---|---|
-| Web | 用户通过 Web IM 与 PA 对话、向健康助手/共享群转发多图并查看送达结果或确认回复；无前端交互或协议变更 | 不涉及前端改动；后端 IM 与 Node 生效后透明支持单条转发最多 9 张 / 36 MiB 静态图 |
-| Desktop (macOS) | 桌面端承载 Web IM 视图与本地 Node 运行时；客户端外壳无 UI 变更 | 随本地 Node 运行时更新获得新 PA 披露审核上下文治理与按需读图能力 |
-| Desktop (Windows) | 与 Desktop (macOS) 一致；临时审图目录使用 Node 标准 `os.tmpdir()` 与 `node:path` | 随本地 Node 运行时更新生效；Windows 下不置 `FILE_ATTRIBUTE_READONLY`（跳过 `0o400`），避免 `finally` 中 `rm` 触发 `EPERM` |
-| iOS | 原生 iOS 客户端查看 PA 转发的多图消息与状态；无原生端协议或 UI 改动 | 不涉及 iOS 改动；服务端放宽 9 张 / 36 MiB 后接收与展示沿用既有消息图片渲染 |
-| Node (macOS / Windows / Linux) | 承载 `packages/dsh-integration` 的 PA 独立披露审核、普通 Codex 工具审核与临时审图文件生命周期 | 核心改动面：上下文去噪、CJK 估算、两层预算、保留层重构、按需 `read_image` 落盘与跨平台清理、3 态裁决契约 |
+| Web | platform-exempt | 不涉及前端交互或协议变更；后端 IM 与 Node 生效后透明支持单条转发最多 9 张 / 36 MiB 静态图 |
+| Desktop (macOS) | platform-exempt | 桌面端外壳无 UI 变更；随本地 Node 运行时更新获得新 PA 披露审核上下文治理与按需读图能力 |
+| Desktop (Windows) | platform-exempt | 桌面端外壳无 UI 变更；随本地 Node 运行时更新生效，且临时审图目录使用 Node 标准 `os.tmpdir()` 与 `node:path`，Windows 下不置 `FILE_ATTRIBUTE_READONLY`（跳过 `0o400`）避免 `finally` 中 `rm` 触发 `EPERM` |
+| iOS | platform-exempt | 无原生 iOS 协议或 UI 改动；服务端放宽 9 张 / 36 MiB 后接收与展示沿用既有消息图片渲染 |
+| Node (macOS / Windows / Linux) | shared | 核心改动面：承载 `packages/dsh-integration` 的上下文去噪、CJK 估算、两层预算、保留层重构、按需 `read_image` 落盘与跨平台清理、3 态裁决契约 |
 
 ## 架构总览
 

@@ -151,7 +151,7 @@ export class ReviewSession {
           // A fork is rehydrated before budgeting, so visibility uses its actual surface too.
           if(!reviewer&&checkpoint){reviewer=await this.create(plan,system,checkpoint,effectiveCeiling,systemAndToolsTokens,effort);continue;}
           const instructions:RetainedInstructions=live
-            ?{units:[...retained.units,...live.units],incomplete:retained.incomplete||live.incomplete,isPersonal:retained.isPersonal}
+            ?{units:[...retained.units,...live.units],incomplete:retained.incomplete||live.incomplete,isPersonal:retained.isPersonal??live.isPersonal}
             :retained;
           const reminder=checkpoint?FOLLOWUP_REVIEW_REMINDER:'';
           // lastActualContextTokens already includes system + tools + history; avoid double-counting systemAndToolsTokens.
@@ -166,7 +166,7 @@ export class ReviewSession {
           const startSeq=checkpoint?checkpoint.rows.length+1:1;
           const envelopeOpts={mode:plan.purpose==='disclosure'?'disclosure' as const:'codex' as const,scale:run.shrinkFactor,startSeq};
           const retainedBudget=Math.min(Math.floor(8192*run.shrinkFactor),Math.max(0,Math.floor(baseAvailable/4)));
-          const original=retainedEnvelope(instructions,history,retainedBudget,{isPersonal:Boolean(plan.config.personal)});
+          const original=retainedEnvelope(instructions,history,retainedBudget);
           const available=baseAvailable-(original?tokenCost(original):0);
           const envelope=reviewEnvelope(slice,plan.action,available,!!checkpoint,envelopeOpts);
           if(envelope.kind==='needs_rebuild'){
