@@ -40,6 +40,7 @@ RUN pnpm --filter @nano/product-contracts build \
 # Build the Web frontend after @nano/product-contracts is compiled.
 COPY src/IM/frontend/package.json src/IM/frontend/package-lock.json src/IM/frontend/
 RUN npm --prefix src/IM/frontend ci
+COPY src/IM/shared/ src/IM/shared/
 COPY src/IM/frontend/ src/IM/frontend/
 RUN npm --prefix src/IM/frontend run build
 
