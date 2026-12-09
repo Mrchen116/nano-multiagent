@@ -114,22 +114,28 @@ export function identifyHostedAcpTool(
       const proxyTarget = input.ServerName === server && input.ToolName === tool;
       if (!names.includes(direct) && !titles.includes(directTitle) && !proxyTarget) continue;
 
+      const isInvokeMcpProxy =
+        proxyTarget &&
+        names.every((name) => name === 'invoke_mcp_tool') &&
+        titles.every(
+          (title) => title === `MCP Tool ${tool}` || (names.length > 0 && title === 'Run invoke_mcp_tool'),
+        );
+      // Antigravity CLI 1.5+ proxies MCP calls through `call_mcp_tool` with kind="execute" and explicit ServerName/ToolName.
+      const isCallMcpProxy =
+        proxyTarget &&
+        names.every((name) => name === 'call_mcp_tool') &&
+        titles.every(
+          (title) => title === `MCP Tool ${tool}` || title === 'Run call_mcp_tool' || title === 'call_mcp_tool',
+        );
       const incompatible =
-        (kind && kind !== 'other') ||
+        (kind && kind !== 'other' && !(isCallMcpProxy && kind === 'execute')) ||
         ['command', 'commandLine', 'command_line', 'CommandLine'].some((key) => key in input) ||
         (input.ServerName != null && input.ServerName !== server) ||
         (input.ToolName != null && input.ToolName !== tool);
       if (incompatible || (!names.length && !titles.length)) return 'conflict';
       if (names.every((name) => name === direct) && titles.every((title) => title === directTitle))
         return 'bound';
-      if (
-        proxyTarget &&
-        names.every((name) => name === 'invoke_mcp_tool') &&
-        titles.every(
-          (title) => title === `MCP Tool ${tool}` || (names.length > 0 && title === 'Run invoke_mcp_tool'),
-        )
-      )
-        return 'bound';
+      if (isInvokeMcpProxy || isCallMcpProxy) return 'bound';
       return 'conflict';
     }
   }
