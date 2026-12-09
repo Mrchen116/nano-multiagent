@@ -7,18 +7,18 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFileSync, existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
   assertNoTruthLeakage,
   exportSandboxArchive,
+  forEachJsonlRow,
   launchPaEvalRig,
   parseWallClockMs,
-  readJsonl,
   type ModelConfigSpec,
 } from '../pa-eval-rig.js';
 
@@ -56,6 +56,7 @@ interface RunCasePayload {
   turns: TriggerBenchTurnInput[];
   modelConfig: ModelConfigSpec & { maxModelCallsPerTurn?: number };
   archiveDir?: string;
+  progressPath?: string;
 }
 
 /** Extract concatenated plain text from a serialized LLM request message content field. */
@@ -79,15 +80,16 @@ function extractMessageText(content: unknown): string {
 /**
  * Count distinct `waiting-refresh` checklist injections recorded in `audit/requests.jsonl`.
  *
- * Parses each JSONL line rather than scanning raw escaped text, and deduplicates persisted
+ * Streams each JSONL line rather than loading the entire file into memory so >512 MiB
+ * 40K-context audit logs never hit V8's string length limit, and deduplicates persisted
  * `task-recovery` user messages carried forward across subsequent model requests.
  */
-export function countWaitingRefreshes(auditDir: string): number {
+export async function countWaitingRefreshes(auditDir: string): Promise<number> {
   const reqLog = join(auditDir, 'requests.jsonl');
   if (!existsSync(reqLog)) return 0;
   const seenKeys = new Set<string>();
-  for (const row of readJsonl(reqLog)) {
-    if (row.isDream || row.isApproval) continue;
+  await forEachJsonlRow(reqLog, row => {
+    if (row.isDream || row.isApproval) return;
     const messages = Array.isArray(row.messages) ? row.messages : [];
     const sessionId = String(row.sessionId ?? '');
     for (let idx = 0; idx < messages.length; idx++) {
@@ -105,7 +107,7 @@ export function countWaitingRefreshes(auditDir: string): number {
           : `pos:${sessionId}:${idx}:${text}`;
       seenKeys.add(dedupeKey);
     }
-  }
+  });
   return seenKeys.size;
 }
 
@@ -169,8 +171,39 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
       logPrefix: 'triggerbench',
     });
 
+    const turnRecords: Array<Record<string, unknown>> = [];
+    let archivePath: string | undefined;
+    let rigClosed = false;
+    const progressPath = payload.progressPath?.trim() || undefined;
+    if (progressPath) {
+      await mkdir(dirname(progressPath), { recursive: true });
+      // Truncate any stale partial progress from an earlier aborted attempt of the same runId.
+      await writeFile(progressPath, '', 'utf8');
+    }
+
+    const closeRigOnce = async (): Promise<void> => {
+      if (rigClosed) return;
+      rigClosed = true;
+      await rig.close();
+    };
+
+    const tryExportArchive = async (): Promise<void> => {
+      if (!payload.archiveDir || archivePath) return;
+      try {
+        archivePath = await exportSandboxArchive({
+          archiveDir: payload.archiveDir,
+          sandboxDir,
+          identity,
+          stage: 'lifecycle',
+          timezone,
+          taskId: runId,
+        });
+      } catch (archiveErr) {
+        console.error(`[triggerbench] exportSandboxArchive failed for ${runId}:`, archiveErr);
+      }
+    };
+
     try {
-      const turnRecords: Array<Record<string, unknown>> = [];
       let prevMs = startTimeMs;
 
       for (const turn of turns) {
@@ -186,7 +219,7 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
           maxModelCallsPerTurn,
         });
 
-        turnRecords.push({
+        const record: Record<string, unknown> = {
           idx: turn.idx,
           timestamp: turn.timestamp,
           logicalTimeMs: outcome.logicalTimeMs,
@@ -198,7 +231,12 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
           outboundMessages: outcome.outboundMessages,
           outboundCount: outcome.outboundMessages.length,
           taskGraphEvents: outcome.taskGraphEvents,
-        });
+        };
+        turnRecords.push(record);
+        if (progressPath) {
+          // Persist every completed turn immediately so long 40K runs remain observable and salvageable.
+          appendFileSync(progressPath, JSON.stringify(record) + '\n', 'utf8');
+        }
       }
 
       const finalTaskGraphs = rig.im.taskGraphSummary();
@@ -208,19 +246,18 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
         ownerId: identity.ownerId,
       });
       const memory = await rig.sandbox.readMemory();
-      const waitingRefreshCount = countWaitingRefreshes(rig.sandbox.audit);
       const idleStats = await rig.sandbox.idle();
 
-      let archivePath: string | undefined;
-      if (payload.archiveDir) {
-        archivePath = await exportSandboxArchive({
-          archiveDir: payload.archiveDir,
-          sandboxDir,
-          identity,
-          stage: 'lifecycle',
-          timezone,
-          taskId: runId,
-        });
+      // Flush and stop runtime handles before copying sandbox files, and always archive BEFORE
+      // running white-box audit diagnostics so a diagnostic error can never lose a finished case.
+      await closeRigOnce();
+      await tryExportArchive();
+
+      let waitingRefreshCount = 0;
+      try {
+        waitingRefreshCount = await countWaitingRefreshes(rig.sandbox.audit);
+      } catch (diagErr) {
+        console.error(`[triggerbench] countWaitingRefreshes failed for ${runId}:`, diagErr);
       }
 
       const triggerReply = String(turnRecords[turnRecords.length - 1]?.replyText ?? '');
@@ -246,9 +283,17 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
         },
         elapsedMs: Date.now() - started,
         ...(archivePath ? { archiveDir: archivePath } : {}),
+        ...(progressPath ? { progressPath } : {}),
       };
+    } catch (err) {
+      await closeRigOnce().catch(() => {});
+      if (turnRecords.length > 0 && payload.archiveDir && !archivePath) {
+        // Best-effort salvage of completed turns/sessions before `finally` deletes `sandboxDir`.
+        await tryExportArchive();
+      }
+      throw err;
     } finally {
-      await rig.close();
+      await closeRigOnce().catch(() => {});
     }
   } finally {
     await rm(sandboxDir, { recursive: true, force: true }).catch(() => {});

@@ -79,7 +79,7 @@ describe('evals/prospective/service helpers', () => {
     }
   });
 
-  it('counts only real user-role <active-task-checklist> injections and ignores prose mentions', () => {
+  it('counts only real user-role <active-task-checklist> injections and ignores prose mentions', async () => {
     const root = mkdtempSync(join(tmpdir(), 'prosp-req-test-'));
     try {
       const reqPath = join(root, 'requests.jsonl');
@@ -95,6 +95,7 @@ describe('evals/prospective/service helpers', () => {
               { role: 'user', content: 'ordinary user text mentioning <active-task-checklist>' },
             ],
           }),
+          '{"truncated_json_line',
           JSON.stringify({
             isDream: false,
             isApproval: false,
@@ -112,7 +113,7 @@ describe('evals/prospective/service helpers', () => {
         ].join('\n'),
         'utf-8',
       );
-      const stats = countActiveTaskChecklistInjections(reqPath);
+      const stats = await countActiveTaskChecklistInjections(reqPath);
       expect(stats.distinctInjections).toBe(1);
       expect(stats.postCompactionInjections).toBe(1);
     } finally {

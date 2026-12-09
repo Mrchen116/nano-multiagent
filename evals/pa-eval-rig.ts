@@ -7,9 +7,10 @@
  * isolated PA runtime lifecycle without duplicating host wiring.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { EvaluationChat, type EvaluationOutboundRecord } from '@nano/im-server/evaluation';
 import {
   NanoHaloEvaluationController,
@@ -222,7 +223,7 @@ export function parseIsoMs(iso: string): number {
   return ms;
 }
 
-/** Read a JSON-lines file into parsed objects (returns empty array if absent). */
+/** Read a small JSON-lines file into parsed objects (returns empty array if absent). */
 export function readJsonl(path: string): Record<string, unknown>[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8')
@@ -230,6 +231,46 @@ export function readJsonl(path: string): Record<string, unknown>[] {
     .map(l => l.trim())
     .filter(Boolean)
     .map(l => JSON.parse(l) as Record<string, unknown>);
+}
+
+/**
+ * Stream a JSON-lines file one line at a time without loading the whole file into a V8 string.
+ *
+ * Designed for large `audit/requests.jsonl` files (>512 MiB on 40K-context runs) where
+ * `readFileSync` throws `ERR_STRING_TOO_LONG`.
+ *
+ * @param path Path to the JSONL file (no-op if absent).
+ * @param onRow Callback invoked with each parsed JSON object row.
+ * @param options Optional behavior flags (`ignoreMalformed` defaults to `true` so partial trailing lines never abort diagnostics).
+ */
+export async function forEachJsonlRow(
+  path: string,
+  onRow: (row: Record<string, unknown>) => void | Promise<void>,
+  options?: { ignoreMalformed?: boolean },
+): Promise<void> {
+  if (!existsSync(path)) return;
+  const ignoreMalformed = options?.ignoreMalformed ?? true;
+  const stream = createReadStream(path, { encoding: 'utf8' });
+  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const rawLine of rl) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        if (ignoreMalformed) continue;
+        throw err;
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        await onRow(parsed as Record<string, unknown>);
+      }
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
 }
 
 /** Strip internal `evaluation.invalid` markdown links before saving inspect traces. */
@@ -297,9 +338,9 @@ export async function exportSandboxArchive(params: {
   sessionMap.set(identity.rootSessionId, { sessionId: identity.rootSessionId, isDream: false, modelCalls: 0 });
   const reqLog = join(sandboxDir, 'audit', 'requests.jsonl');
   if (existsSync(reqLog)) {
-    for (const row of readJsonl(reqLog)) {
+    await forEachJsonlRow(reqLog, row => {
       const sid = String(row.sessionId ?? '').trim();
-      if (!sid) continue;
+      if (!sid) return;
       const isDream = Boolean(row.isDream) || sid.startsWith('dreaming-');
       const existing = sessionMap.get(sid);
       if (existing) {
@@ -308,7 +349,7 @@ export async function exportSandboxArchive(params: {
       } else {
         sessionMap.set(sid, { sessionId: sid, isDream, modelCalls: 1 });
       }
-    }
+    });
   }
   let dreamIdx = 0;
   let subIdx = 0;

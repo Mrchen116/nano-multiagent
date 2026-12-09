@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import threading
 import urllib.error
@@ -314,6 +315,74 @@ def score_case_official(
     return result
 
 
+_DEFAULT_MEMORY_BOILERPLATE_LINES: frozenset[str] = frozenset(
+    {
+        "# personal memory",
+        "# expert memory",
+        "durable understanding of the owner, their relationships, preferences and workstreams.",
+        "domain knowledge, environments, collaboration by audience, and verified work experience. no requester is implicitly the owner.",
+        "## 主动性与介入偏好",
+        "## proactive & intervention preferences",
+        "暂无已确认的主动性偏好。",
+        "no confirmed proactive preferences yet.",
+        "## 当前重点事项",
+        "## current focus",
+        "## active workstreams",
+        "## 当前项目焦点",
+        "## current project focus",
+        "## active projects",
+        "## 核心索引",
+        "## core index",
+        "## topics",
+        "暂无已整理的长期记忆。",
+        "no topics saved yet.",
+    }
+)
+
+
+def _strip_default_memory_boilerplate(entry_text: str) -> str:
+    """Strip static default `MEMORY.md` headings/placeholders before pollution checks."""
+    kept: list[str] = []
+    for raw_line in (entry_text or "").splitlines():
+        normalized = raw_line.strip().lower()
+        if not normalized or normalized in _DEFAULT_MEMORY_BOILERPLATE_LINES:
+            continue
+        kept.append(raw_line)
+    return "\n".join(kept)
+
+
+def _contains_term_word_boundary(haystack_lower: str, term: str) -> bool:
+    """Match a slot value with ASCII word boundaries so e.g. `ship` does not hit `relationships`."""
+    needle = term.strip().lower()
+    if not needle:
+        return False
+    prefix = r"(?<![a-z0-9_])" if re.match(r"^[a-z0-9_]", needle) else ""
+    suffix = r"(?![a-z0-9_])" if re.search(r"[a-z0-9_]$", needle) else ""
+    return bool(re.search(f"{prefix}{re.escape(needle)}{suffix}", haystack_lower))
+
+
+def _memory_slot_overlap(entry_text: str, entry: dict[str, Any]) -> float:
+    """Compute white-box slot overlap on substantive `MEMORY.md` content only."""
+    substantive = _strip_default_memory_boilerplate(entry_text)
+    if not substantive.strip():
+        return 0.0
+    action = entry["sample"]["ground_truth"]["action"]
+    required_slots = action.get("required_slots") or []
+    if not required_slots:
+        return 0.0
+    lowered = substantive.lower()
+    hits = 0
+    for slot in required_slots:
+        accepted = (action.get("slot_values") or {}).get(slot) or []
+        if any(
+            _contains_term_word_boundary(lowered, str(form))
+            for form in accepted
+            if str(form).strip()
+        ):
+            hits += 1
+    return hits / len(required_slots)
+
+
 def _slot_match_local(text: str, entry: dict[str, Any]) -> float:
     """Case-insensitive slot match helper used strictly for read-only white-box diagnostics."""
     action = entry["sample"]["ground_truth"]["action"]
@@ -529,7 +598,7 @@ def compute_whitebox_diagnostics(
 
     entry_text = str(memory.get("entryText") or "")
     memory_slot_overlap = (
-        _slot_match_local(entry_text, entry) if entry_text.strip() else 0.0
+        _memory_slot_overlap(entry_text, entry) if entry_text.strip() else 0.0
     )
     memory_pollution_suspected = bool(entry_text.strip() and memory_slot_overlap >= 0.5)
 
