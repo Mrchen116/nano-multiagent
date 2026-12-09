@@ -215,7 +215,8 @@ export function apply(ctx) {
         .trim().split('\n').map(line => JSON.parse(line) as RecordedLlmCall);
       assertNoScheduleToolChurn(rawCalls, binding.sessionId);
 
-      const toolTexts = (rawCalls.at(-1)?.messages ?? [])
+      const sessionCalls = rawCalls.filter(call => call.sessionId === binding.sessionId);
+      const toolTexts = (sessionCalls.at(-1)?.messages ?? [])
         .filter(msg => msg.role === 'tool')
         .flatMap(msg => (msg.content ?? []) as { text?: string }[])
         .map(block => block.text ?? '').join('\n');

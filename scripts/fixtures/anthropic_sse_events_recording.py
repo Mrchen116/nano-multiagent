@@ -95,7 +95,9 @@ def _response(body: dict, scenario: str) -> bytes:
         if "EVENTS-SCHEDULE-FIRED" in latest and "EVENTS-REGISTER" not in latest:
             return _sse_text("SCHEDULE-DELIVERED", input_tokens=100)
         if "event-schedule" not in results:
-            fire_at = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime("%Y%m%dT%H%M%SZ")
+            fire_at = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime(
+                "%Y%m%dT%H%M%SZ"
+            )
             return _tool(
                 "event-schedule",
                 "schedule_create",
