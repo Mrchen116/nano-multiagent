@@ -10,7 +10,6 @@
 import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { EvaluationChat, type EvaluationOutboundRecord } from '@nano/im-server/evaluation';
 import {
   NanoHaloEvaluationController,
@@ -251,24 +250,37 @@ export async function forEachJsonlRow(
   if (!existsSync(path)) return;
   const ignoreMalformed = options?.ignoreMalformed ?? true;
   const stream = createReadStream(path, { encoding: 'utf8' });
-  const rl = createInterface({ input: stream, crlfDelay: Infinity });
+  const processLine = async (rawLine: string): Promise<void> => {
+    const line = rawLine.trim();
+    if (!line) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (err) {
+      if (ignoreMalformed) return;
+      throw err;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      await onRow(parsed as Record<string, unknown>);
+    }
+  };
+  let carry = '';
   try {
-    for await (const rawLine of rl) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch (err) {
-        if (ignoreMalformed) continue;
-        throw err;
+    for await (const chunk of stream) {
+      const text = carry + String(chunk);
+      let start = 0;
+      for (;;) {
+        const nl = text.indexOf('\n', start);
+        if (nl === -1) break;
+        await processLine(text.slice(start, nl));
+        start = nl + 1;
       }
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        await onRow(parsed as Record<string, unknown>);
-      }
+      carry = text.slice(start);
+    }
+    if (carry.trim()) {
+      await processLine(carry);
     }
   } finally {
-    rl.close();
     stream.destroy();
   }
 }

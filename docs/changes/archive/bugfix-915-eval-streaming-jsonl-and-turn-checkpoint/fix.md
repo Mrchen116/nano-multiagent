@@ -57,7 +57,7 @@ Error: Cannot create a string longer than 0x1fffffe8 characters
 冻结实现提交 `6b067ca5d` 及审查硬化补充提交（`unit/bugfix-915-eval-streaming-jsonl-and-turn-checkpoint`，基于 `origin/develop` `b03533c65`）：
 
 1. **共享流式 JSONL 读取（[evals/pa-eval-rig.ts](../../../../evals/pa-eval-rig.ts)）**：
-   - 新增 `forEachJsonlRow(path, onRow, { ignoreMalformed = true })`，基于 `createReadStream` + `readline.createInterface({ crlfDelay: Infinity })` 逐行流式解析，跳过空行、非对象行与截断脏行，并在 `finally` 中稳定释放 `rl` 与文件流；
+   - 新增 `forEachJsonlRow(path, onRow, { ignoreMalformed = true })`，基于 `createReadStream` 逐块换行流式切分解析（不使用 `node:readline` 以满足跨边界 `line-stream` 契约），跳过空行、非对象行与截断脏行，并在 `finally` 中稳定释放文件流；
    - 将 `exportSandboxArchive()`、`evals/triggerbench/service.ts` 的 `countWaitingRefreshes()` 与 `evals/prospective/service.ts` 的 `countActiveTaskChecklistInjections()` 全部迁移为 `async` 流式读取。
 2. **逐轮实时落盘与失败保档（[evals/triggerbench/service.ts](../../../../evals/triggerbench/service.ts)、[evals/triggerbench/dataset.py](../../../../evals/triggerbench/dataset.py)、[evals/triggerbench/run.py](../../../../evals/triggerbench/run.py)）**：
    - `build_worker_payload` 与 `RunCasePayload` 新增可选 `progressPath`（`<out>/progress/<run_id>.turns.jsonl`，沿用匿名 `runId` 通过双重零真相泄露校验）；`handleRunCase` 在启动运行时前即截断同名旧进度文件，每跑完 1 轮立即 `appendFileSync` 落盘；
