@@ -1,0 +1,134 @@
+{
+  "singleRootTurn1ScheduleTools": [
+    {
+      "name": "schedule_create",
+      "description": "Create a scheduled task delivered to this main Session. At each occurrence of rrule, prompt is delivered to this main Session as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC and scheduledAtLocal in the zone of rrule. After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Instruction delivered at each occurrence."
+          },
+          "rrule": {
+            "type": "string",
+            "description": "Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. DTSTART ends in Z for UTC or carries TZID with an IANA time zone; a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. DTSTART may be in the past; delivery starts with the first occurrence after creation. A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, which accepts at most 31 values. UNTIL is a UTC instant ending in Z. Example: \"DTSTART;TZID=Asia/Singapore:20260901T080000\\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\""
+          }
+        },
+        "required": [
+          "title",
+          "prompt",
+          "rrule"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_edit",
+      "description": "Update, pause, resume, or delete one scheduled task bound to this main Session by id. Deleting does not retract queued messages.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Task id."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "update",
+              "delete"
+            ],
+            "description": "update applies the provided fields, at least one; delete removes the task."
+          },
+          "title": {
+            "type": "string",
+            "description": "Task name of at most 120 characters in the user's language: action plus object. Omit timing, status, ids, and bracketed suffixes."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "New instruction delivered at each occurrence."
+          },
+          "rrule": {
+            "type": "string",
+            "description": "New recurrence in the schedule_create rrule format."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule."
+          },
+          "expectedUpdatedAt": {
+            "type": "string",
+            "description": "updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes."
+          }
+        },
+        "required": [
+          "id",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_list",
+      "description": "List scheduled tasks bound to this main Session. Active tasks come first, ordered by scheduledAt.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "true for active tasks only; false for paused and ended tasks only; omitted for all tasks in this main Session."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size from 1 to 100; defaults to 20."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of tasks to skip; defaults to 0."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "schedule_view",
+      "description": "View one scheduled task bound to this main Session by id.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Task id."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "singleRootTurn1AndTurn2ToolsIdentical": true,
+  "singleRootHasToolSchedulePrompt": true,
+  "singleRootSchedulePromptExcerpt": "kkeeping. Do not mention them in user-facing messages.\\n\\n\\nOnly create or modify scheduled tasks at the user's explicit request or within a confirmed ROLE.md / proactive check-in rule; prior explicit user authorization for the running scheduled task remains valid.\\n\\nStart independent delegations with `subagent` toget",
+  "globalRootScheduleToolNames": [
+    "schedule_create",
+    "schedule_edit",
+    "schedule_list",
+    "schedule_view"
+  ],
+  "globalRootHasToolSchedulePrompt": true,
+  "listOnlyScheduleToolNames": [
+    "schedule_list",
+    "schedule_view"
+  ],
+  "listOnlyHasToolSchedulePrompt": false,
+  "ordinaryChildSessionId": "c77c59f9-f4e1-43de-a90f-4c7380167f55",
+  "ordinaryChildScheduleToolNames": [],
+  "ordinaryChildHasToolSchedulePrompt": false
+}

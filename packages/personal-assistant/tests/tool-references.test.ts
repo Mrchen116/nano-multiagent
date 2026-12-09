@@ -179,8 +179,8 @@ it.each(['conversations', 'read_messages', 'search_messages', 'threads', 'task_g
     await expect(call(product, otherMethod, { action: 'list', cursor: first.next_cursor })).rejects.toThrow('scope');
     await expect(call(product, method, { ...baseArgs, cursor: 'p_unknown' })).rejects.toThrow('reference');
     const native = { id: 'schedule-00000000-0000-4000-8000-000000000000' };
-    expect(store.toolReferences.arguments('alice', 'schedule.run', native)).toEqual(native);
-    expect(store.toolReferences.result('alice', 'schedule.history', native)).toEqual(native);
+    expect(store.toolReferences.arguments('alice', 'schedule.delete', native)).toEqual(native);
+    expect(store.toolReferences.result('alice', 'schedule.delete', native)).toEqual(native);
   } finally { await product.stop(); inbox.close(); store.close(); }
 });
 

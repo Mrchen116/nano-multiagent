@@ -12,7 +12,7 @@ import {
 
 const fullCatalog: CapabilityCatalog = {
   features: featureDependencies,
-  tools: ['read', 'send_message', 'skill', 'computer_use', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'],
+  tools: ['read', 'send_message', 'skill', 'computer_use', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'],
   skills: ['nano-interactive-ui', 'nano-plugin-development', 'nano-computer-use', 'custom-skill'],
 };
 

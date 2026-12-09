@@ -21,7 +21,7 @@ describe('capability selections', () => {
     const opened = changeCapability(draft(), {kind: 'feature', name: 'task_graph', enabled: true}, {});
     expect(opened.blocks).toEqual([]);
     expect(opened.draft.features).toMatchObject({task_graph: true, cron_scheduling: true});
-    expect(opened.draft.tool_allowlist).toEqual(expect.arrayContaining(['task_graph', 'schedule_create', 'schedule_history']));
+    expect(opened.draft.tool_allowlist).toEqual(expect.arrayContaining(['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']));
     const blocked = changeCapability(opened.draft, {kind: 'feature', name: 'cron_scheduling', enabled: false}, {});
     expect(blocked.blocks[0]).toMatchObject({code: 'required_by_feature', required_by: ['task_graph']});
     expect(blocked.draft).toBe(opened.draft);
@@ -193,7 +193,7 @@ describe('capability selections', () => {
     });
 
     // Single-thread can disable task_graph without proactive_planning blocking it.
-    const singleThreadWithTask = { ...draft(), work_mode: 'single_thread', features: { ...off, task_graph: true, cron_scheduling: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'] };
+    const singleThreadWithTask = { ...draft(), work_mode: 'single_thread', features: { ...off, task_graph: true, cron_scheduling: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] };
     const singleThreadTaskClosed = changeCapability(singleThreadWithTask, { kind: 'feature', name: 'task_graph', enabled: false }, {});
     expect(singleThreadTaskClosed.blocks).toEqual([]);
     expect(singleThreadTaskClosed.draft.features.task_graph).toBe(false);
@@ -208,8 +208,8 @@ describe('capability selections', () => {
 
     // Active Global Agent and PA require turning off proactive_planning before disabling task_graph.
     for (const activeGlobal of [
-      { ...draft(), work_mode: 'global', personal_agent: legacyTaskOff.personal_agent, features: { ...off, task_graph: true, cron_scheduling: true, proactive_planning: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'] },
-      { ...draft(), work_mode: 'global', features: { ...off, task_graph: true, cron_scheduling: true, proactive_planning: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'] },
+      { ...draft(), work_mode: 'global', personal_agent: legacyTaskOff.personal_agent, features: { ...off, task_graph: true, cron_scheduling: true, proactive_planning: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
+      { ...draft(), work_mode: 'global', features: { ...off, task_graph: true, cron_scheduling: true, proactive_planning: true }, tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
     ]) {
       expect(changeCapability(activeGlobal, { kind: 'feature', name: 'task_graph', enabled: false }, {}).blocks[0]).toMatchObject({ code: 'required_by_feature', required_by: ['proactive_planning'] });
       const afterProactiveOff = changeCapability(activeGlobal, { kind: 'feature', name: 'proactive_planning', enabled: false }, {}).draft;

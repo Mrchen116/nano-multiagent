@@ -1022,7 +1022,7 @@
         "title": "Current plans",
         "sub": "Scheduled tasks that return to their original conversation and retain its context.",
         "enabledLabel": "Enable cron",
-        "enabledHelp": "Agent can register and manage scheduled tasks (add/list/remove via conversation).",
+        "enabledHelp": "Agent can register and manage scheduled tasks (create/list/view/edit/pause/resume/delete via conversation).",
         "loadError": "Could not load scheduled tasks.",
         "noJobs": "No scheduled tasks pending",
         "jobsListLabel": "Current plans",
@@ -1038,6 +1038,9 @@
         "subtitle": "Let your agent take care of what comes next.",
         "emptyHelp": "Tell your agent what to do and when to arrange a reminder.",
         "recurring": "Repeating",
+        "statusActive": "Active",
+        "statusPaused": "Paused",
+        "pausedNote": "Paused (resumes when reactivated)",
         "nextLabel": "Next run",
         "instructionLabel": "Instructions"
       },

@@ -44,7 +44,7 @@ it.each([{mode:'global',personal:false},{mode:'global',personal:true},{mode:'sin
   const binding={sessionId:'root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
   const config={agentId:'a',displayName:'Prefix Agent',revision:'1',workspace:home,mode,provider:'wire',model:'fixture',
     executionNode:{id:'node-air',name:'Air'},
-    toolAllowlist:['subagent_fork','plugin_manager','memory_maintenance','send_message','inbox','conversations','task_graph','personal_sources','schedule_run','schedule_history'],
+    toolAllowlist:['subagent_fork','plugin_manager','memory_maintenance','send_message','inbox','conversations','task_graph','personal_sources','schedule_create','schedule_list','schedule_view','schedule_edit'],
     features:{task_graph:true,intelligent_ui:true,dreaming:true,cron_scheduling:true},approval:{dangerouslySkipPermissions:true},
     ...(personal?{personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}}:{}),
   };

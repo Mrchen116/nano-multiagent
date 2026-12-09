@@ -1021,7 +1021,7 @@
         "title": "当前计划",
         "sub": "到期回到原对话、沿用对话上下文执行的定时任务。",
         "enabledLabel": "启用 cron",
-        "enabledHelp": "Agent 可通过对话注册和管理定时任务（增/查/删）。",
+        "enabledHelp": "Agent 可通过对话注册和管理定时任务（增/查/改/暂停/恢复/删）。",
         "loadError": "加载定时任务失败。",
         "noJobs": "暂无待执行的定时任务",
         "jobsListLabel": "当前计划列表",
@@ -1037,6 +1037,9 @@
         "subtitle": "把接下来的事，交给 Agent。",
         "emptyHelp": "告诉 Agent 要做什么、什么时候做，就可以安排提醒。",
         "recurring": "重复计划",
+        "statusActive": "运行中",
+        "statusPaused": "已暂停",
+        "pausedNote": "已暂停（恢复后继续）",
         "nextLabel": "下次执行",
         "instructionLabel": "执行内容"
       },

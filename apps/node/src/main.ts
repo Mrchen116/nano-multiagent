@@ -1127,9 +1127,11 @@ runtime.handle('product.call', value=>{
   const promise=call.method==='schedule.delete'?(async()=>{
     const binding=store.bindings().find(binding=>binding.sessionId===(call.rootSessionId??call.sessionId));
     if(!binding||binding.agentId!==call.agentId||binding.ownerId!==call.ownerId||call.ownerId!==config.node.user_id)throw new Error('Invalid Schedule tool identity');
-    const args=call.args as {id?:unknown};if(typeof args.id!=='string')throw new Error('Invalid Schedule identity');
+    const args=call.args as {id?:unknown;expectedUpdatedAt?:unknown};
+    if(typeof args.id!=='string')throw new Error('Invalid Schedule identity');
+    if(args.expectedUpdatedAt!==undefined&&args.expectedUpdatedAt!==null&&typeof args.expectedUpdatedAt!=='string')throw new Error('Invalid Schedule expectedUpdatedAt');
     store.lifecycle.assert(call.agentId);
-    return scheduleDeletions.delete({operationId:call.operationId,agentId:call.agentId,sessionId:call.sessionId,scheduleId:args.id,actor:{kind:'agent',id:call.agentId}});
+    return scheduleDeletions.delete({operationId:call.operationId,agentId:call.agentId,sessionId:call.sessionId,scheduleId:args.id,actor:{kind:'agent',id:call.agentId},...(args.expectedUpdatedAt!==undefined?{expectedUpdatedAt:args.expectedUpdatedAt}:{})});
   })():globalProduct.call(call);productCalls.set(call.operationId,{sessionId:call.rootSessionId,promise});
   void promise.finally(()=>productCalls.delete(call.operationId)).catch(()=>{});return promise;
 });

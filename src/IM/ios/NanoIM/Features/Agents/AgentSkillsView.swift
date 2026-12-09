@@ -223,7 +223,7 @@ struct AgentUsageChart: View {
 struct AgentCronView: View {
     let client: IMClient; let agentID: String
     @State private var read: AgentSettingsRead<[AgentCronJob]>?
-    private var jobs: [AgentCronJob] { read?.data ?? [] }
+    private var jobs: [AgentCronJob] { (read?.data ?? []).filter { ScheduleDisplay.isVisible(status: $0.status) } }
     @State private var error: String?
     @State private var loaded = false
     @State private var deleting: AgentCronJob?
@@ -244,6 +244,8 @@ struct AgentCronView: View {
             if !jobs.isEmpty {
                 CrewdenSection(L("定时任务", "Scheduled jobs"), trailing: "\(jobs.count)") {
                     ForEach(Array(jobs.enumerated()), id: \.element.id) { index, job in
+                        let formatted = ScheduleDisplay.format(schedule: job.schedule)
+                        let paused = !ScheduleDisplay.showsNextRun(status: job.status)
                         if index > 0 { CrewdenDivider() }
                         DisclosureGroup {
                             VStack(alignment: .leading, spacing: 8) {
@@ -254,18 +256,19 @@ struct AgentCronView: View {
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                CrewdenKeyValueRow(label: "ID", value: job.id, monospaced: true, selectable: true)
+                                CrewdenKeyValueRow(label: L("周期", "Recurrence"), value: formatted.rule)
                                 CrewdenDivider()
-                                CrewdenKeyValueRow(label: L("启用", "Enabled"), value: job.enabled ? L("是", "Yes") : L("否", "No"))
-                                CrewdenDivider()
-                                CrewdenKeyValueRow(label: L("执行后删除", "Delete after run"), value: job.delete_after_run ? L("是", "Yes") : L("否", "No"))
-                                ForEach(job.schedule.keys.sorted(), id: \.self) { key in
-                                    CrewdenDivider()
-                                    CrewdenKeyValueRow(
-                                        label: key,
-                                        value: job.schedule[key]?.agentString.isEmpty == false ? job.schedule[key]!.agentString : job.schedule[key]?.prettyPrinted ?? "—"
-                                    )
+                                if paused {
+                                    CrewdenKeyValueRow(label: L("状态", "Status"), value: L("已暂停（恢复后继续）", "Paused (resumes when reactivated)"))
+                                } else {
+                                    CrewdenKeyValueRow(label: L("下次执行", "Next run"), value: formatted.next)
                                 }
+                                if let rawRule = formatted.rawRule {
+                                    CrewdenDivider()
+                                    CrewdenKeyValueRow(label: L("原始规则", "Raw rule"), value: rawRule, monospaced: true, selectable: true)
+                                }
+                                CrewdenDivider()
+                                CrewdenKeyValueRow(label: "ID", value: job.id, monospaced: true, selectable: true)
                                 Button(L("删除此任务", "Delete this job"), role: .destructive) { deleting = job }
                                     .buttonStyle(.crewdenDestructiveFull)
                                     .disabled(busy || error != nil || read?.source != "current")
@@ -273,10 +276,19 @@ struct AgentCronView: View {
                             }
                             .padding(.top, 8)
                         } label: {
-                            HStack(spacing: 8) {
-                                Text(job.name).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.ink)
-                                Spacer()
-                                CrewdenStatusPill(text: job.enabled ? L("启用", "On") : L("停用", "Off"), tone: job.enabled ? .success : .neutral)
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(job.name).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.ink)
+                                    Text(ScheduleDisplay.rowSubtitle(schedule: job.schedule, status: job.status))
+                                        .font(.caption)
+                                        .foregroundStyle(NanoTheme.muted)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 8)
+                                CrewdenStatusPill(
+                                    text: paused ? L("已暂停", "Paused") : L("运行中", "Active"),
+                                    tone: paused ? .warm : .success
+                                )
                             }
                         }
                         .padding(.horizontal, 14)

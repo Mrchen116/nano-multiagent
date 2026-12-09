@@ -14,10 +14,8 @@ import { AgentDetailPage } from "./agent-detail-page";
 const SCHEDULE_TOOLS = [
   "schedule_create",
   "schedule_list",
-  "schedule_update",
-  "schedule_delete",
-  "schedule_run",
-  "schedule_history",
+  "schedule_view",
+  "schedule_edit",
 ];
 
 let mockNodeStatus: "online" | "offline" = "online";

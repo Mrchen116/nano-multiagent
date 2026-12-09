@@ -161,7 +161,7 @@ describe('evals/prospective/service helpers', () => {
         args: { id: 'schedule-abc' },
       },
       identity,
-      toolAllowlist: ['schedule_create', 'schedule_delete'],
+      toolAllowlist: ['schedule_create', 'schedule_edit'],
       requestScheduleCommand: async payload => {
         forwarded.push(payload);
         return { id: payload.args.id, deleted: true };
@@ -242,7 +242,7 @@ describe('evals/prospective/service helpers', () => {
         args: {
           title: 'Temporary reminder',
           prompt: 'Check status',
-          at: { date: '2026-06-01', time: '12:00:00', time_zone: 'Asia/Shanghai' },
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20260601T120000\nRRULE:FREQ=DAILY;COUNT=1',
         },
       })) as { id: string; created?: boolean };
       expect(created.id).toBeTruthy();
@@ -263,8 +263,9 @@ describe('evals/prospective/service helpers', () => {
         sessionId: identity.rootSessionId,
         action: 'list',
         args: {},
-      })) as Array<{ id: string }>;
-      expect(listed).toEqual([]);
+      })) as { items: Array<{ id: string }>; total: number };
+      expect(listed.items).toEqual([]);
+      expect(listed.total).toBe(0);
     } finally {
       await rig.close();
       rmSync(sandboxDir, { recursive: true, force: true });

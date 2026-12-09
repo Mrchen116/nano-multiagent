@@ -74,7 +74,6 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS conversation_aliases(agent_id TEXT NOT NULL,alias TEXT NOT NULL,canonical TEXT NOT NULL,PRIMARY KEY(agent_id,alias));
       CREATE TABLE IF NOT EXISTS input_lifecycles(agent_id TEXT,message_id TEXT,revision INTEGER NOT NULL,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS group_background (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS schedule_runs (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, schedule_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id), requested_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS canonical_sessions (agent_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id));
       CREATE TABLE IF NOT EXISTS inputs (
         input_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id),
@@ -270,8 +269,10 @@ export class NodeStore {
   /** Drop target-owned execution rows after native purge and Work receipt. */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
     writeTransaction(this.db, () => {
-      for (const table of ['conversation_aliases','input_lifecycles','group_background','schedule_runs','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
+      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get())
+        this.db.prepare('DELETE FROM schedule_runs WHERE agent_id=?').run(agentId);
       this.db.prepare("DELETE FROM control_intents WHERE json_extract(intent,'$.binding.agentId')=?").run(agentId);
       this.db.prepare("DELETE FROM schedule_deletions WHERE json_extract(intent,'$.agentId')=?").run(agentId);
       this.db.prepare('DELETE FROM input_receipts WHERE input_id IN (SELECT input_id FROM inputs WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?))').run(agentId);
@@ -431,6 +432,8 @@ export class NodeStore {
   }
   /** Persist an intent or independent notification receipt before proceeding. */
   saveScheduleDeletion(intent:ScheduleDeletionIntent):void{this.db.prepare('INSERT INTO schedule_deletions VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET intent=excluded.intent').run(intent.operationId,JSON.stringify(intent));}
+  /** Remove an uncommitted deletion intent after an optimistic-concurrency conflict. */
+  deleteScheduleDeletion(operationId:string):void{this.db.prepare('DELETE FROM schedule_deletions WHERE operation_id=?').run(operationId);}
   control(id: string): ControlIntent | undefined {
     const row = this.db.prepare('SELECT intent FROM control_intents WHERE id=?').get(id) as { intent: string } | undefined; return row ? JSON.parse(row.intent) : undefined;
   }
@@ -660,13 +663,6 @@ export class NodeStore {
     return rows.map(decodeInput);
   }
   inputForTurn(sessionId: string, turn: number) { return this.inputs(sessionId, turn)[0]; }
-
-  prepareScheduleRun(inputId: string, agentId: string, scheduleId: string, sessionId: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO schedule_runs VALUES(?,?,?,?,?)').run(inputId, agentId, scheduleId, sessionId, new Date().toISOString());
-  }
-  scheduleRuns(agentId: string, scheduleId: string, sessionId: string) {
-    return this.db.prepare('SELECT input_id AS messageId,requested_at AS deliveredAt FROM schedule_runs WHERE agent_id=? AND schedule_id=? AND session_id=? ORDER BY requested_at DESC LIMIT 20').all(agentId, scheduleId, sessionId) as { messageId: string; deliveredAt: string }[];
-  }
 
   /** Checkpoint only events returned by the runtime's persistence-barrier read. */
   recordEvents(sessionId: string, events: RuntimeEvent[]): void {

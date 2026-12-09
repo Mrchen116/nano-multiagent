@@ -7,7 +7,7 @@ type ScopeNodeGateway = { request(...args: Parameters<Gateway['request']>): Prom
 
 /** The two project cases run the same configured task-capable node and create the same Agent through HTTP. */
 export function setupProjectAgentNode(gateway: ScopeNodeGateway) {
-  const taskTools = ['send_message', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'];
+  const taskTools = ['send_message', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
   const taskFeatures = { task_graph: true, cron_scheduling: true, dreaming: false, plugin_management: false, intelligent_ui: false };
 
   vi.spyOn(gateway, 'request').mockImplementation(async (_node, method, payload: any) => {

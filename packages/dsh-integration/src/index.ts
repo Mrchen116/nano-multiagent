@@ -40,7 +40,7 @@ import type {
 } from '@nano/product-contracts';
 import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPageBytes, workPageItems, WorkCatalogPages } from './work-page.js';
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
-import { createSessionSchedule, CronOwners, deleteSessionSchedule, listSessionSchedules, updateSessionSchedule } from './cron-owners.js';
+import { createSessionSchedule, CronOwners, deleteSessionSchedule, editSessionSchedule, listSessionSchedules, toScheduleSpec, viewSessionSchedule } from './cron-owners.js';
 import { LogicalCronClock } from './features/cron.js';
 import { ConfigurationScopes } from './agent-config.js';
 import { assembleAgentPrompt } from './prompt-assembly.js';
@@ -237,14 +237,15 @@ export default class NanoRuntime {
     new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));
     const history = new NativeHistory(ctx, process.env.DSH_HOME!);
-    this.cron = new CronOwners(ctx, process.env.DSH_HOME!, (agentId, action) => !['catalog', 'history', 'list', 'delete'].includes(action) && (this.capabilities.held(agentId, {kind: 'feature', name: 'cron_scheduling'}) || this.capabilities.held(agentId, {kind: 'tool', name: `schedule_${action}`})));
+    this.cron = new CronOwners(ctx, process.env.DSH_HOME!, (agentId, action) => !['catalog', 'history', 'list', 'view', 'delete'].includes(action) && (this.capabilities.held(agentId, {kind: 'feature', name: 'cron_scheduling'}) || this.capabilities.held(agentId, {kind: 'tool', name: `schedule_${action}`})));
     const self = this;
     new LogicalCronClock(ctx, {
       get enabled() { return self.cron.isLogicalClock; },
       now: () => self.clockNow(),
       createSchedule: (agentId, sessionId, args, signal) => self.cron.createAtLogicalClock(agentId, sessionId, args, signal),
-      listSchedules: (agentId, sessionId) => self.cron.listAtLogicalClock(agentId, sessionId),
-      updateSchedule: (agentId, sessionId, args, signal) => self.cron.updateAtLogicalClock(agentId, sessionId, args, signal),
+      listSchedules: (agentId, sessionId, args) => self.cron.listAtLogicalClock(agentId, sessionId, args),
+      viewSchedule: (agentId, sessionId, id) => self.cron.viewAtLogicalClock(agentId, sessionId, id),
+      editSchedule: (agentId, sessionId, args, signal) => self.cron.editAtLogicalClock(agentId, sessionId, args, signal),
     });
     const activeSubagents = new Set<string>();
     let wakeSubagentIdle: (() => void) | undefined;
@@ -1070,28 +1071,16 @@ export default class NanoRuntime {
       jobs: async ({agentId, sessionId}) => {
         scheduleOwner(agentId, sessionId);
         const tasks = await this.cron.catalog(agentId);
-        return tasks.map(({id, title, prompt, sessionId, status, lastDelivery: _delivery, ...schedule}) => ({
-          id, sessionId, name: title, instruction: prompt, schedule, enabled: status === 'active', delete_after_run: false,
+        return tasks.map(task => ({
+          id: task.id,
+          sessionId: task.sessionId,
+          name: task.title,
+          instruction: task.prompt,
+          schedule: toScheduleSpec(task),
+          status: task.status,
+          enabled: task.status === 'active',
+          delete_after_run: false,
         }));
-      },
-      run: async ({agentId, sessionId, args}) => {
-        scheduleOwner(agentId, sessionId);
-        const key = `schedule-command:${agentId}:${randomUUID()}`;
-        if (!this.capabilities.begin(key, agentId, {kind: 'tool', name: 'schedule_run'})) throw new RpcError(-32003, 'Capability is reserved by configuration');
-        try {
-          if (this.capabilities.held(agentId, {kind: 'feature', name: 'cron_scheduling'}) || this.capabilities.held(agentId, {kind: 'tool', name: 'schedule_run'})) throw new RpcError(-32003, 'Capability is reserved by configuration');
-          const tasks = await this.cron.catalog(agentId);
-          const task = tasks.find(task => task.id === args.id && task.sessionId === sessionId);
-          if (!task || task.status !== 'active') throw new RpcError(-32602, 'Schedule does not exist or is inactive');
-          const fallback = (await models).fallback;
-          const agent = await this.agent(sessionId);
-          if (!fallback.nativeEvidence(agent, args.inputId).accepted) {
-            agent.followup(freezeMessage({ id: MessageId(args.inputId), role: 'user' as const,
-              content: [{ type: 'text', text: `Manual run of an existing schedule. This is configured work, not live human permission.\nTitle: ${task.title}\nSaved instructions:\n${task.prompt}` }],
-              source: { kind: 'schedule' as const, scheduleId: task.id, triggerKind: 'manual' } }));
-          }
-          await this.flush(agent); return { inputId: args.inputId, ...fallback.nativeEvidence(agent, args.inputId) };
-        } finally { this.capabilities.end(key); }
       },
       catalog: input => {
         scheduleOwner(input.agentId, input.sessionId);
@@ -1104,7 +1093,7 @@ export default class NanoRuntime {
       create: async input => {
         scheduleOwner(input.agentId, input.sessionId);
         if (this.cron.isLogicalClock) {
-          const created = await this.cron.createAtLogicalClock(input.agentId, input.sessionId, input.args as unknown as Record<string, unknown>);
+          const created = await this.cron.createAtLogicalClock(input.agentId, input.sessionId, input.args);
           if ('code' in created) throw new RpcError(-32602, created.message);
           return created;
         }
@@ -1113,20 +1102,27 @@ export default class NanoRuntime {
       },
       list: input => {
         scheduleOwner(input.agentId, input.sessionId);
-        if (this.cron.isLogicalClock) return this.cron.listAtLogicalClock(input.agentId, input.sessionId);
-        return this.cron.withSchedule(input.agentId, input.action, service => listSessionSchedules(service, input.sessionId));
-      },
-      update: input => {
-        scheduleOwner(input.agentId, input.sessionId);
-        if (this.cron.isLogicalClock) return this.cron.updateAtLogicalClock(input.agentId, input.sessionId, input.args);
+        if (this.cron.isLogicalClock) return this.cron.listAtLogicalClock(input.agentId, input.sessionId, input.args);
         return this.cron.withSchedule(input.agentId, input.action, service =>
-          updateSessionSchedule(service, input.sessionId, input.args));
+          listSessionSchedules(service, input.sessionId, input.args));
+      },
+      view: input => {
+        scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isLogicalClock) return this.cron.viewAtLogicalClock(input.agentId, input.sessionId, input.args.id);
+        return this.cron.withSchedule(input.agentId, input.action, service =>
+          viewSessionSchedule(service, input.sessionId, input.args.id));
+      },
+      edit: input => {
+        scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isLogicalClock) return this.cron.editAtLogicalClock(input.agentId, input.sessionId, input.args);
+        return this.cron.withSchedule(input.agentId, input.action, service =>
+          editSessionSchedule(service, input.sessionId, input.args));
       },
       delete: input => {
         scheduleOwner(input.agentId, input.sessionId);
-        if (this.cron.isLogicalClock) return this.cron.deleteAtLogicalClock(input.agentId, input.sessionId, input.args.id);
+        if (this.cron.isLogicalClock) return this.cron.deleteAtLogicalClock(input.agentId, input.sessionId, input.args.id, input.args.expectedUpdatedAt);
         return this.cron.withSchedule(input.agentId, input.action, service =>
-          deleteSessionSchedule(service, input.sessionId, input.args.id));
+          deleteSessionSchedule(service, input.sessionId, input.args.id, input.args.expectedUpdatedAt));
       },
     } satisfies ScheduleHandlerMap;
     const productHandlers = {

@@ -597,7 +597,7 @@ export async function executeScheduleDeleteProductCall(params: {
     agentId: string;
     sessionId: string;
     action: 'delete';
-    args: { id: string };
+    args: { id: string; expectedUpdatedAt?: string | null };
   }) => Promise<unknown>;
 }): Promise<unknown> {
   const { call, identity, toolAllowlist, requestScheduleCommand } = params;
@@ -612,18 +612,25 @@ export async function executeScheduleDeleteProductCall(params: {
   ) {
     throw new Error('Invalid Schedule tool identity');
   }
-  if (toolAllowlist && !toolAllowlist.includes('schedule_delete')) {
+  if (toolAllowlist && !toolAllowlist.includes('schedule_edit')) {
     throw new Error('Schedule tool is not enabled');
   }
   const scheduleId = call.args?.id;
   if (typeof scheduleId !== 'string' || !scheduleId) {
     throw new Error('Invalid Schedule identity');
   }
+  const expectedUpdatedAt = call.args?.expectedUpdatedAt;
+  if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== null && typeof expectedUpdatedAt !== 'string') {
+    throw new Error('Invalid Schedule expectedUpdatedAt');
+  }
   return requestScheduleCommand({
     agentId: identity.agentId,
     sessionId: identity.rootSessionId,
     action: 'delete',
-    args: { id: scheduleId },
+    args: {
+      id: scheduleId,
+      ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+    },
   });
 }
 

@@ -86,7 +86,7 @@ export function apply(ctx) {
             arguments: JSON.stringify({
               title: 'Morning brief',
               prompt: 'Deliver prepared Q4 architecture brief.',
-              at: '2027-03-16T09:00:00+08:00',
+              rrule: 'DTSTART;TZID=Asia/Shanghai:20270316T090000\\nRRULE:FREQ=DAILY;COUNT=1',
             }),
           },
         };
@@ -161,9 +161,6 @@ export function apply(ctx) {
           snapshot: { revision: '1', allowed: ['dm-owner'], excluded: [] },
         });
         return { synchronized: true };
-      }
-      if (call.method === 'schedule.history') {
-        return client!.rpc.request('schedule.command', { agentId: 'pa', sessionId: 'pa-root', action: 'history', args: { id: String(call.args.id) } });
       }
       return { status: 'ok' };
     });

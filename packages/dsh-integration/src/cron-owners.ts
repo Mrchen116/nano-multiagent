@@ -9,33 +9,23 @@ import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import {
   ScheduleService,
   scheduleDomain,
+  formatScheduleLocalTime,
   isRecurringScheduleRecord,
   resolveRecurringOccurrence,
   renderReminderFraming,
   renderRecurringReminderBatchFraming,
   ScheduleId,
   ScheduleInputError,
-  MIN_EVERY_INTERVAL_SECONDS,
   MAX_TITLE_LENGTH,
   REQUIRED_TITLE_MESSAGE,
   scheduleTitle,
-  createAfterScheduleRecord,
-  createAtScheduleRecord,
-  createEveryScheduleRecord,
-  createDailyScheduleRecord,
-  createWeeklyScheduleRecord,
-  createCronScheduleRecord,
-  type AtInput,
-  type CronInput,
-  type DailyInput,
   type ScheduleCatalogEntry,
   type SchedulePatch,
   type ScheduleRecord,
   type ScheduleTarget,
   type ScheduleTask,
-  type ScheduleTiming,
-  type WeeklyInput,
 } from '@deepseek-ai/dsh-schedule';
+import { RRule, isFourDigitYearInstant, type RecurrenceResult } from '@deepseek-ai/dsh-util-time';
 import type { ScheduleInput, ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { scheduleOwnerRealm, scheduleRealm, type ScheduleOwnerHandle } from './features/cron.js';
@@ -54,6 +44,9 @@ interface Owner {
 const provideScheduleOwner = (ctx: Context, handle: ScheduleOwnerHandle) => {
   ctx.provide('nanoScheduleOwner', handle);
 };
+
+export const NANO_DEFAULT_LIST_LIMIT = 20;
+export const NANO_MAX_LIST_LIMIT = 100;
 
 const RETENTION_DAYS = 30;
 const RETENTION_RECORDS = 200;
@@ -85,7 +78,7 @@ export function targetSessionId(target: ScheduleTarget): string | undefined {
   return target.kind === 'session' || target.kind === 'new_once' ? target.sessionId : undefined;
 }
 
-export function toScheduleRecord(entry: ScheduleCatalogEntry | ScheduleRecord): ScheduleOutput<'list'>[number] {
+export function toScheduleRecord(entry: ScheduleCatalogEntry | ScheduleRecord) {
   const { id, kind, title, prompt, scheduledAt } = entry;
   switch (kind) {
     case 'after': return { id, kind, title, prompt, afterSeconds: entry.afterSeconds, scheduledAt };
@@ -98,168 +91,192 @@ export function toScheduleRecord(entry: ScheduleCatalogEntry | ScheduleRecord): 
   }
 }
 
-export interface ScheduleSelectorInput {
-  after_seconds?: number;
-  every_seconds?: number;
-  at?: AtInput;
-  daily?: DailyInput;
-  weekly?: WeeklyInput;
-  cron?: CronInput;
-  rrule?: string;
-}
-
-export function toScheduleTiming(args: ScheduleSelectorInput): ScheduleTiming {
-  const selectors = [args.after_seconds, args.every_seconds, args.at, args.daily, args.weekly, args.cron, args.rrule]
-    .filter(value => value !== undefined);
-  if (selectors.length !== 1) throw new ScheduleInputError('invalid_selector', 'Provide exactly one scheduling rule.');
-  if (args.after_seconds !== undefined) return { kind: 'after', after_seconds: args.after_seconds };
-  if (args.at !== undefined) return { kind: 'at', at: args.at };
-  if (args.every_seconds !== undefined) return { kind: 'every', every_seconds: args.every_seconds };
-  if (args.daily !== undefined) return { kind: 'daily', daily: args.daily };
-  if (args.weekly !== undefined) return { kind: 'weekly', weekly: args.weekly };
-  if (args.cron !== undefined) return { kind: 'cron', cron: args.cron };
-  return { kind: 'rrule', rrule: args.rrule! };
-}
-
-function sameScheduleRecord(left: ScheduleOutput<'list'>[number], right: unknown): boolean {
-  if (!right || typeof right !== 'object') return false;
-  try {
-    const normalized = toScheduleRecord(right as ScheduleRecord);
-    return normalized !== undefined && JSON.stringify(left) === JSON.stringify(normalized);
-  } catch {
-    return false;
+export function toScheduleSpec(
+  entry: ScheduleOutput<'catalog'>[number] | ScheduleCatalogEntry | ScheduleRecord,
+): ScheduleOutput<'jobs'>[number]['schedule'] {
+  const { kind, scheduledAt } = entry;
+  switch (kind) {
+    case 'after': return { kind, afterSeconds: entry.afterSeconds, scheduledAt };
+    case 'at': return { kind, scheduledAt };
+    case 'every': return { kind, everySeconds: entry.everySeconds, scheduledAt };
+    case 'daily': return { kind, time: entry.time, timeZone: entry.timeZone, scheduledAt };
+    case 'weekly': return { kind, time: entry.time, timeZone: entry.timeZone, weekdays: [...entry.weekdays], scheduledAt };
+    case 'cron': return { kind, expression: entry.expression, timeZone: entry.timeZone, scheduledAt };
+    case 'rrule': return { kind, rrule: entry.rrule, scheduledAt };
   }
 }
 
-function buildLogicalScheduleRecord(
+export function toModelTask(entry: ScheduleCatalogEntry): ScheduleOutput<'create'> {
+  return {
+    ...toScheduleRecord(entry),
+    scheduledAtLocal: formatScheduleLocalTime(entry, entry.scheduledAt),
+    status: entry.status,
+    ...(entry.updatedAt !== undefined ? { updatedAt: entry.updatedAt } : {}),
+    ...(entry.lastDelivery !== undefined ? {
+      lastDelivery: {
+        scheduledAt: entry.lastDelivery.scheduledAt,
+        deliveredAt: entry.lastDelivery.deliveredAt,
+        targetSessionId: entry.lastDelivery.targetSessionId,
+      },
+    } : {}),
+  };
+}
+
+function taskToModelTask(task: ScheduleTask): ScheduleOutput<'create'> {
+  return {
+    ...toScheduleRecord(task.record),
+    scheduledAtLocal: formatScheduleLocalTime(task.record, task.record.scheduledAt),
+    status: task.status,
+    ...(task.updatedAt !== undefined ? { updatedAt: task.updatedAt } : {}),
+    ...(task.lastDelivery !== undefined ? {
+      lastDelivery: {
+        scheduledAt: task.lastDelivery.scheduledAt,
+        deliveredAt: task.lastDelivery.deliveredAt,
+        targetSessionId: task.lastDelivery.targetSessionId,
+      },
+    } : {}),
+  };
+}
+
+function readRecurrence<T>(result: RecurrenceResult<T>): T {
+  if (result.kind === 'accepted') return result.rule;
+  const codes = { syntax: 'invalid_rule', time_zone: 'invalid_time_zone', density: 'frequency_too_high' } as const;
+  throw new ScheduleInputError(codes[result.reason], result.detail, { cause: result.cause });
+}
+
+function buildRRuleRecord(
   id: ReturnType<typeof ScheduleId>,
   title: string,
   prompt: string,
-  timing: ScheduleTiming,
+  rrule: string,
   nowMs: number,
-): ScheduleRecord {
+  rejectIneffectiveSetPositions: boolean,
+): Extract<ScheduleRecord, { kind: 'rrule' }> {
   const normalizedTitle = scheduleTitle(title);
-  switch (timing.kind) {
-    case 'after':
-      return createAfterScheduleRecord(id, prompt, timing.after_seconds, nowMs, normalizedTitle);
-    case 'at':
-      return createAtScheduleRecord(id, prompt, timing.at, nowMs, normalizedTitle);
-    case 'every':
-      if (typeof timing.every_seconds !== 'number' || !Number.isSafeInteger(timing.every_seconds)) {
-        throw new ScheduleInputError('invalid_rule', 'every_seconds must be a safe integer.');
-      }
-      if (timing.every_seconds < MIN_EVERY_INTERVAL_SECONDS) {
-        throw new ScheduleInputError('frequency_too_high', `every_seconds must be at least ${MIN_EVERY_INTERVAL_SECONDS}.`);
-      }
-      return createEveryScheduleRecord(id, prompt, timing.every_seconds, nowMs, normalizedTitle);
-    case 'daily':
-      return createDailyScheduleRecord(id, prompt, timing.daily, nowMs, normalizedTitle);
-    case 'weekly':
-      return createWeeklyScheduleRecord(id, prompt, timing.weekly, nowMs, normalizedTitle);
-    case 'cron':
-      return createCronScheduleRecord(id, prompt, timing.cron, nowMs, normalizedTitle);
-    case 'rrule':
-      throw new ScheduleInputError('invalid_rule', 'rrule schedules are not supported in logical clock mode.');
+  const normalizedPrompt = prompt.trim();
+  if (normalizedPrompt.length === 0) {
+    throw new ScheduleInputError('invalid_prompt', 'prompt must be non-empty after trimming.');
   }
+  const prepared = readRecurrence(RRule.parse(rrule, { rejectIneffectiveSetPositions }));
+  if (!isFourDigitYearInstant(nowMs)) {
+    throw new ScheduleInputError('time_out_of_range', 'The recurrence reference time is outside the supported range.');
+  }
+  const scheduledAt = prepared.next(nowMs);
+  if (scheduledAt === undefined) {
+    throw new ScheduleInputError('not_future', 'rrule must contain an occurrence strictly in the future.');
+  }
+  return Object.freeze({ id, kind: 'rrule', title: normalizedTitle, prompt: normalizedPrompt, rrule: prepared.expression, scheduledAt });
 }
 
-function parseLogicalUpdateTiming(raw: unknown): ScheduleTiming {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new ScheduleInputError('invalid_rule', 'timing must contain exactly kind and its matching selector.');
+function parseListPageArgs(args?: { active?: boolean; limit?: number; offset?: number }): {
+  active?: boolean;
+  limit: number;
+  offset: number;
+} {
+  const limit = args?.limit ?? NANO_DEFAULT_LIST_LIMIT;
+  const offset = args?.offset ?? 0;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > NANO_MAX_LIST_LIMIT || !Number.isSafeInteger(offset) || offset < 0) {
+    throw new ScheduleInputError('invalid_rule', `limit must be 1-${NANO_MAX_LIST_LIMIT} and offset must be a non-negative integer.`);
   }
-  const value = raw as Record<string, unknown>;
-  const selectors: Record<string, string> = {
-    after: 'after_seconds',
-    at: 'at',
-    every: 'every_seconds',
-    daily: 'daily',
-    weekly: 'weekly',
-    cron: 'cron',
-    rrule: 'rrule',
-  };
-  const kind = typeof value.kind === 'string' ? value.kind : '';
-  const selectorKey = selectors[kind];
-  const keys = Object.keys(value);
-  if (!selectorKey || keys.length !== 2 || !Object.hasOwn(value, selectorKey)) {
-    throw new ScheduleInputError('invalid_rule', 'timing must contain exactly kind and its matching selector.');
+  if (args?.active !== undefined && typeof args.active !== 'boolean') {
+    throw new ScheduleInputError('invalid_rule', 'active must be a boolean when provided.');
   }
-  return value as unknown as ScheduleTiming;
+  return { ...(args?.active !== undefined ? { active: args.active } : {}), limit, offset };
 }
 
-function sameScheduleRule(left: ScheduleRecord, right: ScheduleRecord): boolean {
-  if (left.kind === 'after' && right.kind === 'at') return left.scheduledAt === right.scheduledAt;
-  if (left.kind !== right.kind) return false;
-  switch (left.kind) {
-    case 'after': return right.kind === 'after' && left.afterSeconds === right.afterSeconds;
-    case 'at': return right.kind === 'at' && left.scheduledAt === right.scheduledAt;
-    case 'every': return right.kind === 'every' && left.everySeconds === right.everySeconds;
-    case 'daily': return right.kind === 'daily' && left.time === right.time && left.timeZone === right.timeZone;
-    case 'weekly': return right.kind === 'weekly' && left.time === right.time && left.timeZone === right.timeZone && JSON.stringify(left.weekdays) === JSON.stringify(right.weekdays);
-    case 'cron': return right.kind === 'cron' && left.expression === right.expression && left.timeZone === right.timeZone;
-    case 'rrule': return right.kind === 'rrule' && left.rrule === right.rrule;
-  }
+function compareTasksForList(
+  left: { status: string; scheduledAt: string; id: string },
+  right: { status: string; scheduledAt: string; id: string },
+): number {
+  const leftActive = left.status === 'active' ? 0 : 1;
+  const rightActive = right.status === 'active' ? 0 : 1;
+  if (leftActive !== rightActive) return leftActive - rightActive;
+  return left.scheduledAt.localeCompare(right.scheduledAt) || left.id.localeCompare(right.id);
 }
 
 export async function createSessionSchedule(
   service: ScheduleService,
   sessionId: string,
-  args: { title: string; prompt: string } & ScheduleSelectorInput,
+  args: { title: string; prompt: string; rrule: string },
   signal?: AbortSignal,
 ): Promise<ScheduleOutput<'create'>> {
   const created = await service.create({
     title: args.title,
     prompt: args.prompt,
-    timing: toScheduleTiming(args),
+    timing: { kind: 'rrule', rrule: args.rrule },
     target: { kind: 'session', sessionId: SessionId(sessionId) },
   }, SessionId(sessionId), signal);
-  return toScheduleRecord(created);
+  return toModelTask(created);
 }
 
-export async function listSessionSchedules(service: ScheduleService, sessionId: string): Promise<ScheduleOutput<'list'>> {
-  const entries = await service.catalog();
-  return entries
-    .filter(entry => entry.status === 'active' && targetSessionId(entry.target) === sessionId)
-    .map(toScheduleRecord);
-}
-
-export async function updateSessionSchedule(
+export async function listSessionSchedules(
   service: ScheduleService,
   sessionId: string,
-  args: ScheduleInput<'update'>['args'],
+  args?: { active?: boolean; limit?: number; offset?: number },
+): Promise<ScheduleOutput<'list'>> {
+  const page = parseListPageArgs(args);
+  const entries = await service.catalog();
+  const filtered = entries
+    .filter(entry => targetSessionId(entry.target) === sessionId
+      && (page.active === undefined || (page.active ? entry.status === 'active' : entry.status !== 'active')))
+    .sort((a, b) => compareTasksForList(a, b));
+  const slice = filtered.slice(page.offset, page.offset + page.limit).map(toModelTask);
+  return {
+    items: slice,
+    shown: slice.length,
+    total: filtered.length,
+    limit: page.limit,
+    offset: page.offset,
+  };
+}
+
+export async function viewSessionSchedule(
+  service: ScheduleService,
+  sessionId: string,
+  rawId: string,
+): Promise<ScheduleOutput<'view'>> {
+  const current = await service.view({ id: ScheduleId(rawId) });
+  if ('code' in current || targetSessionId(current.target) !== sessionId) {
+    return { id: rawId, code: 'schedule_not_found' };
+  }
+  return toModelTask(current);
+}
+
+export async function editSessionSchedule(
+  service: ScheduleService,
+  sessionId: string,
+  args: ScheduleInput<'edit'>['args'],
   signal?: AbortSignal,
-): Promise<ScheduleOutput<'update'>> {
+): Promise<ScheduleOutput<'edit'>> {
   const id = ScheduleId(args.id);
   const current = await service.view({ id });
   if ('code' in current || targetSessionId(current.target) !== sessionId) {
-    return { id: args.id, updated: false, code: 'schedule_not_found' };
+    return { id: args.id, code: 'schedule_not_found' };
   }
-  if (current.status !== 'active' && args.change === undefined) {
-    return { id: args.id, updated: false, code: 'schedule_ended' };
-  }
-  const currentRecord = toScheduleRecord(current);
-  if (!sameScheduleRecord(currentRecord, args.expected)) {
-    return { id: args.id, updated: false, code: 'schedule_conflict' };
+  const expected = args.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: args.expectedUpdatedAt };
+  if (args.action === 'delete') {
+    if (args.title !== undefined || args.prompt !== undefined || args.rrule !== undefined || args.active !== undefined) {
+      return { code: 'invalid_selector', message: 'delete accepts only id, action, and expectedUpdatedAt.' };
+    }
+    const edited = await service.edit({ id, action: 'delete', ...expected }, SessionId(sessionId), signal);
+    if ('deleted' in edited && edited.deleted) return { id: args.id, deleted: true };
+    if ('code' in edited) return { id: args.id, code: edited.code };
+    return { id: args.id, code: 'schedule_not_found' };
   }
   const patch: SchedulePatch = {
     ...(args.title !== undefined ? { title: args.title } : {}),
     ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
-    ...(args.change !== undefined ? { timing: args.change, ...(current.status !== 'active' ? { active: true } : {}) } : {}),
+    ...(args.rrule !== undefined ? { timing: { kind: 'rrule', rrule: args.rrule } } : {}),
+    ...(args.active !== undefined ? { active: args.active } : {}),
   };
   if (Object.keys(patch).length === 0) {
-    return { id: args.id, updated: false, record: currentRecord };
+    return { code: 'invalid_selector', message: 'update requires at least one of title, prompt, rrule, or active.' };
   }
   try {
-    const edited = await service.edit({
-      id,
-      action: 'update',
-      patch,
-      ...(current.updatedAt !== undefined ? { expectedUpdatedAt: current.updatedAt } : {}),
-    }, SessionId(sessionId), signal);
-    if ('code' in edited) return { id: args.id, updated: false, code: edited.code };
-    if ('deleted' in edited) return { id: args.id, updated: false, code: 'schedule_not_found' };
-    const nextRecord = toScheduleRecord(edited);
-    const changed = !sameScheduleRecord(currentRecord, nextRecord) || current.status !== edited.status;
-    return { id: args.id, updated: changed, record: nextRecord };
+    const edited = await service.edit({ id, action: 'update', patch, ...expected }, SessionId(sessionId), signal);
+    if ('code' in edited) return { id: args.id, code: edited.code };
+    if ('deleted' in edited) return { id: args.id, code: 'schedule_not_found' };
+    return toModelTask(edited);
   } catch (error) {
     if (error instanceof ScheduleInputError) return { code: error.code, message: error.message };
     return { code: 'internal_error', message: 'The schedule operation failed.' };
@@ -270,6 +287,7 @@ export async function deleteSessionSchedule(
   service: ScheduleService,
   sessionId: string,
   rawId: string,
+  expectedUpdatedAt?: string | null,
   signal?: AbortSignal,
 ): Promise<ScheduleOutput<'delete'>> {
   const id = ScheduleId(rawId);
@@ -277,8 +295,15 @@ export async function deleteSessionSchedule(
   if ('code' in current || targetSessionId(current.target) !== sessionId) {
     return { id: rawId, deleted: false, code: 'schedule_not_found' };
   }
-  const edited = await service.edit({ id, action: 'delete' }, SessionId(sessionId), signal);
+  const edited = await service.edit({
+    id,
+    action: 'delete',
+    ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+  }, SessionId(sessionId), signal);
   if ('deleted' in edited && edited.deleted) return { id: rawId, deleted: true };
+  if ('code' in edited && edited.code === 'schedule_conflict') {
+    return { id: rawId, deleted: false, code: 'schedule_conflict' };
+  }
   return { id: rawId, deleted: false, code: 'schedule_not_found' };
 }
 
@@ -389,19 +414,13 @@ export class CronOwners {
     return result;
   }
 
-  /** Create a schedule anchored to the isolated E2E logical clock without unmounting schedule tools. */
+  /** Create an RRULE schedule anchored to the isolated E2E logical clock without unmounting schedule tools. */
   async createAtLogicalClock(
     agentId: string,
     sessionId: string,
-    args: Record<string, unknown>,
+    args: { title?: unknown; prompt?: unknown; rrule?: unknown },
     signal?: AbortSignal,
   ): Promise<ScheduleOutput<'create'> | { code: string; message: string }> {
-    const allowedKeys = new Set(['prompt', 'title', 'after_seconds', 'at', 'every_seconds', 'daily', 'weekly', 'cron', 'rrule']);
-    const selectors = [args.after_seconds, args.at, args.every_seconds, args.daily, args.weekly, args.cron, args.rrule]
-      .filter(v => v !== undefined).length;
-    if (Object.keys(args).some(k => !allowedKeys.has(k)) || selectors !== 1) {
-      return { code: 'invalid_selector', message: 'schedule_create accepts exactly one of after_seconds, at, every_seconds, daily, weekly, or cron.' };
-    }
     if (typeof args.prompt !== 'string' || args.prompt.trim().length === 0) {
       return { code: 'invalid_prompt', message: 'prompt must be non-empty after trimming.' };
     }
@@ -411,13 +430,15 @@ export class CronOwners {
     if (args.title.trim().length > MAX_TITLE_LENGTH) {
       return { code: 'invalid_prompt', message: `title must be at most ${MAX_TITLE_LENGTH} characters.` };
     }
+    if (typeof args.rrule !== 'string') {
+      return { code: 'invalid_rule', message: 'rrule must be a string.' };
+    }
     if (signal?.aborted) return { code: 'internal_error', message: 'The schedule operation failed.' };
     const nowMs = this.now();
-    let record: ScheduleRecord;
     const id = ScheduleId(`schedule-${randomUUID()}`);
+    let record: ScheduleRecord;
     try {
-      const timing = toScheduleTiming(args as ScheduleSelectorInput);
-      record = buildLogicalScheduleRecord(id, args.title, args.prompt, timing, nowMs);
+      record = buildRRuleRecord(id, args.title, args.prompt, args.rrule, nowMs, true);
     } catch (error) {
       return error instanceof ScheduleInputError
         ? { code: error.code, message: error.message }
@@ -425,54 +446,101 @@ export class CronOwners {
     }
     const sid = SessionId(sessionId);
     const nowIso = new Date(nowMs).toISOString();
+    const task: ScheduleTask = {
+      target: { kind: 'session', sessionId: sid },
+      involvedSessionIds: [sid],
+      record,
+      status: 'active',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
+    };
     return this.command(agentId, 'create', async owner => {
       if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
         signal?.throwIfAborted();
-        await domain.table('tasks').put(id, {
-          target: { kind: 'session', sessionId: sid },
-          involvedSessionIds: [sid],
-          record,
-          status: 'active',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
-        });
+        await domain.table('tasks').put(id, task);
       } finally {
         await domain.close();
       }
-      return toScheduleRecord(record);
+      return taskToModelTask(task);
     });
   }
 
-  /** List active session schedules projected under the isolated E2E logical clock. */
-  async listAtLogicalClock(agentId: string, sessionId: string): Promise<ScheduleOutput<'list'>> {
+  /** List session schedules projected under the isolated E2E logical clock. */
+  async listAtLogicalClock(
+    agentId: string,
+    sessionId: string,
+    args?: { active?: boolean; limit?: number; offset?: number },
+  ): Promise<ScheduleOutput<'list'>> {
+    const page = parseListPageArgs(args);
     return this.command(agentId, 'list', async owner => {
       if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
-        return [...domain.table('tasks').entries()]
-          .filter(([, task]) => targetSessionId(task.target) === sessionId && task.status === 'active')
-          .sort(([, a], [, b]) => a.record.scheduledAt.localeCompare(b.record.scheduledAt) || a.record.id.localeCompare(b.record.id))
-          .map(([, task]) => toScheduleRecord(task.record));
+        const filtered = [...domain.table('tasks').entries()]
+          .map(([, task]) => task)
+          .filter(task => targetSessionId(task.target) === sessionId
+            && (page.active === undefined || (page.active ? task.status === 'active' : task.status !== 'active')))
+          .sort((a, b) => compareTasksForList(
+            { status: a.status, scheduledAt: a.record.scheduledAt, id: a.record.id },
+            { status: b.status, scheduledAt: b.record.scheduledAt, id: b.record.id },
+          ));
+        const slice = filtered.slice(page.offset, page.offset + page.limit).map(taskToModelTask);
+        return {
+          items: slice,
+          shown: slice.length,
+          total: filtered.length,
+          limit: page.limit,
+          offset: page.offset,
+        };
       } finally {
         await domain.close();
       }
     });
   }
 
-  /** Atomically update a session schedule anchored to the isolated E2E logical clock. */
-  async updateAtLogicalClock(
+  /** View one session schedule projected under the isolated E2E logical clock. */
+  async viewAtLogicalClock(agentId: string, sessionId: string, rawId: string): Promise<ScheduleOutput<'view'>> {
+    const id = ScheduleId(rawId);
+    return this.command(agentId, 'view', async owner => {
+      if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
+      const domain = await owner.domain.open(scheduleDomain);
+      try {
+        const task = domain.table('tasks').get(id);
+        if (!task || targetSessionId(task.target) !== sessionId) {
+          return { id: rawId, code: 'schedule_not_found' };
+        }
+        return taskToModelTask(task);
+      } finally {
+        await domain.close();
+      }
+    });
+  }
+
+  /** Atomically edit (update/pause/resume/delete) a session schedule under the isolated E2E logical clock. */
+  async editAtLogicalClock(
     agentId: string,
     sessionId: string,
-    args: ScheduleInput<'update'>['args'],
+    args: ScheduleInput<'edit'>['args'],
     signal?: AbortSignal,
-  ): Promise<ScheduleOutput<'update'>> {
+  ): Promise<ScheduleOutput<'edit'>> {
     if (signal?.aborted) return { code: 'internal_error', message: 'The schedule operation failed.' };
+    if (args.action === 'delete') {
+      if (args.title !== undefined || args.prompt !== undefined || args.rrule !== undefined || args.active !== undefined) {
+        return { code: 'invalid_selector', message: 'delete accepts only id, action, and expectedUpdatedAt.' };
+      }
+      const removed = await this.deleteAtLogicalClock(agentId, sessionId, args.id, args.expectedUpdatedAt);
+      if (removed.deleted) return { id: args.id, deleted: true };
+      return { id: args.id, code: removed.code };
+    }
+    if (args.title === undefined && args.prompt === undefined && args.rrule === undefined && args.active === undefined) {
+      return { code: 'invalid_selector', message: 'update requires at least one of title, prompt, rrule, or active.' };
+    }
     const id = ScheduleId(args.id);
     const sid = SessionId(sessionId);
-    return this.command(agentId, 'update', async owner => {
+    return this.command(agentId, 'edit', async owner => {
       if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
       const domain = await owner.domain.open(scheduleDomain);
       try {
@@ -480,17 +548,10 @@ export class CronOwners {
         const tasks = domain.table('tasks');
         const current = tasks.get(id);
         if (!current || targetSessionId(current.target) !== sessionId) {
-          return { id: args.id, updated: false, code: 'schedule_not_found' };
+          return { id: args.id, code: 'schedule_not_found' };
         }
-        if (current.status !== 'active' && args.change === undefined) {
-          return { id: args.id, updated: false, code: 'schedule_ended' };
-        }
-        const currentRecord = toScheduleRecord(current.record);
-        if (!sameScheduleRecord(currentRecord, args.expected)) {
-          return { id: args.id, updated: false, code: 'schedule_conflict' };
-        }
-        if (args.title === undefined && args.prompt === undefined && args.change === undefined) {
-          return { id: args.id, updated: false, record: currentRecord };
+        if (args.expectedUpdatedAt !== undefined && args.expectedUpdatedAt !== (current.updatedAt ?? null)) {
+          return { id: args.id, code: 'schedule_conflict' };
         }
         const rawPrompt = args.prompt === undefined ? current.record.prompt : args.prompt;
         if (typeof rawPrompt !== 'string' || rawPrompt.trim().length === 0) {
@@ -502,14 +563,34 @@ export class CronOwners {
         try {
           const nextTitle = scheduleTitle(args.title === undefined ? current.record.title : args.title);
           const nextPrompt = rawPrompt.trim();
-          if (args.change !== undefined) {
-            const timing = parseLogicalUpdateTiming(args.change);
-            const candidate = buildLogicalScheduleRecord(id, nextTitle, nextPrompt, timing, nowMs);
-            if (current.status === 'active' && sameScheduleRule(current.record, candidate)) {
+          const resuming = args.active === true;
+          if (args.rrule !== undefined) {
+            const prepared = readRecurrence(RRule.parse(args.rrule, { rejectIneffectiveSetPositions: true }));
+            const sameExistingRule = current.record.kind === 'rrule' && current.record.rrule === prepared.expression;
+            if (current.status === 'active' && sameExistingRule && !resuming) {
               nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
             } else {
-              nextRecord = candidate;
-              changedRule = true;
+              nextRecord = buildRRuleRecord(id, nextTitle, nextPrompt, args.rrule, nowMs, true);
+              changedRule = !sameExistingRule || nextRecord.scheduledAt !== current.record.scheduledAt;
+            }
+          } else if (resuming) {
+            if (current.record.kind === 'rrule') {
+              nextRecord = buildRRuleRecord(id, nextTitle, nextPrompt, current.record.rrule, nowMs, false);
+              changedRule = nextRecord.scheduledAt !== current.record.scheduledAt;
+            } else if (isRecurringScheduleRecord(current.record)) {
+              const nextScheduledAt = Date.parse(current.record.scheduledAt) > nowMs
+                ? current.record.scheduledAt
+                : resolveRecurringOccurrence(current.record, nowMs).nextScheduledAt;
+              if (nextScheduledAt === undefined) {
+                throw new ScheduleInputError('not_future', 'The scheduled time must be strictly in the future.');
+              }
+              nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt, scheduledAt: nextScheduledAt };
+              changedRule = nextScheduledAt !== current.record.scheduledAt;
+            } else {
+              if (Date.parse(current.record.scheduledAt) <= nowMs) {
+                throw new ScheduleInputError('not_future', 'The scheduled time must be strictly in the future.');
+              }
+              nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
             }
           } else {
             nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
@@ -519,23 +600,24 @@ export class CronOwners {
             ? { code: error.code, message: error.message }
             : { code: 'internal_error', message: 'The schedule operation failed.' };
         }
-        const nextStatus = args.change !== undefined && current.status !== 'active' ? 'active' : current.status;
+        let nextStatus = current.status;
+        if (args.active === false) nextStatus = 'paused';
+        else if (args.active === true || (changedRule && current.status === 'ended')) nextStatus = 'active';
         const updatedAt = new Date(Math.max(nowMs, current.updatedAt ? Date.parse(current.updatedAt) + 1 : nowMs)).toISOString();
         const involvedSessionIds = current.involvedSessionIds.includes(sid)
           ? current.involvedSessionIds
           : [...current.involvedSessionIds, sid];
         const { pendingDelivery, ...kept } = current;
-        await tasks.put(id, {
+        const nextTask: ScheduleTask = {
           ...kept,
           record: nextRecord,
           status: nextStatus,
           updatedAt,
           involvedSessionIds,
           ...(pendingDelivery === undefined || changedRule ? {} : { pendingDelivery }),
-        });
-        const nextOutput = toScheduleRecord(nextRecord);
-        const changed = !sameScheduleRecord(currentRecord, nextOutput) || current.status !== nextStatus;
-        return { id: args.id, updated: changed, record: nextOutput };
+        };
+        await tasks.put(id, nextTask);
+        return taskToModelTask(nextTask);
       } finally {
         await domain.close();
       }
@@ -543,7 +625,12 @@ export class CronOwners {
   }
 
   /** Delete a session schedule directly in scheduleDomain under the isolated E2E logical clock. */
-  async deleteAtLogicalClock(agentId: string, sessionId: string, rawId: string): Promise<ScheduleOutput<'delete'>> {
+  async deleteAtLogicalClock(
+    agentId: string,
+    sessionId: string,
+    rawId: string,
+    expectedUpdatedAt?: string | null,
+  ): Promise<ScheduleOutput<'delete'>> {
     const id = ScheduleId(rawId);
     return this.command(agentId, 'delete', async owner => {
       if (!owner.availabilityFiber) throw new Error('Schedule service is unavailable');
@@ -553,6 +640,9 @@ export class CronOwners {
         const current = tasks.get(id);
         if (!current || targetSessionId(current.target) !== sessionId) {
           return { id: rawId, deleted: false, code: 'schedule_not_found' };
+        }
+        if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== (current.updatedAt ?? null)) {
+          return { id: rawId, deleted: false, code: 'schedule_conflict' };
         }
         await tasks.delete(id);
         return { id: rawId, deleted: true };
@@ -672,7 +762,7 @@ export class CronOwners {
           return [{
             ...toScheduleRecord(entry),
             sessionId,
-            status: entry.status === 'active' ? 'active' as const : 'inactive' as const,
+            status: entry.status,
             ...(entry.lastDelivery ? { lastDelivery: {
               scheduledAt: entry.lastDelivery.scheduledAt,
               deliveredAt: entry.lastDelivery.deliveredAt,
@@ -689,7 +779,7 @@ export class CronOwners {
           return [{
             ...toScheduleRecord(task.record),
             sessionId,
-            status: task.status === 'active' ? 'active' as const : 'inactive' as const,
+            status: task.status,
             ...(task.lastDelivery ? { lastDelivery: {
               scheduledAt: task.lastDelivery.scheduledAt,
               deliveredAt: task.lastDelivery.deliveredAt,

@@ -15,7 +15,7 @@ const message = z.object({target:id,text:text.optional(),reply_to_message_id:id.
   local_images:ids.optional(),local_files:ids.optional(),attachments:z.array(z.object({url:text})).max(5).optional(),receipt_of:id.optional(),
   interactive:dataObject.optional(),task_cards:z.array(dataObject).optional()});
 const content = z.array(z.object({type:id,text:text.optional()}));
-const schedule = z.object({id});
+const scheduleDelete = z.object({id, expectedUpdatedAt: text.nullable().optional()});
 const none = z.object({});
 
 const inboxPart = z.object({type:id, text:text.optional(), content_type:text.optional(), url:text.optional(), file_name:text.optional()})
@@ -52,9 +52,7 @@ export const productCalls = {
   'memory.sources.refresh':rpc(z.object({includePendingTaskContext:bool.optional()}),z.object({synchronized:bool,pendingTaskContext:z.array(dataObject).optional()})),
   'memory.conversations':rpc(z.object({action:z.enum(['info','read','search']),target:id,message_id:text.optional(),cutoff:z.number(),afterTime:z.number()})
     .refine(v=>v.afterTime<=v.cutoff),dataObject),
-  'schedule.run':rpc(schedule,dataObject),
-  'schedule.history':rpc(schedule,dataObject),
-  'schedule.delete':rpc(schedule,dataObject),
+  'schedule.delete':rpc(scheduleDelete,dataObject),
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),

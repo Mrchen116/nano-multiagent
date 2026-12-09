@@ -23,7 +23,7 @@ Agent 的高级运行特性通过 `features` 控制，并与必备工具、Skill
 | `task_graph` | 默认开启 | 全部 | Feature `cron_scheduling`；工具 `task_graph` |
 | `proactive_planning` | 默认开启 | 仅 `global`（含 PA） | Feature `task_graph`；工具 `task_graph` |
 | `dreaming` | 默认开启 | 文档记忆模式 | 无额外静态工具依赖 |
-| `cron_scheduling` | 单独默认关闭（随 `task_graph` 联动开启） | 全部 | 全部 6 个定时工具：`schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete`、`schedule_run`、`schedule_history` |
+| `cron_scheduling` | 单独默认关闭（随 `task_graph` 联动开启） | 全部 | 全部 4 个定时工具：`schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit` |
 | `heartbeat` | 默认关闭 | 全部 | 工具 `read` |
 
 - 存在开启的 `task_graph` 或未完成 active 定时安排时，无法直接关闭 `cron_scheduling`。

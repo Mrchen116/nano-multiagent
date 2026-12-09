@@ -286,10 +286,8 @@ it('expands mode-aware defaults in createAgent and avoids proactive_planning dea
             { name: 'task_graph', default_on: true },
             { name: 'schedule_create', default_on: true },
             { name: 'schedule_list', default_on: true },
-            { name: 'schedule_update', default_on: true },
-            { name: 'schedule_delete', default_on: true },
-            { name: 'schedule_run', default_on: true },
-            { name: 'schedule_history', default_on: true },
+            { name: 'schedule_view', default_on: true },
+            { name: 'schedule_edit', default_on: true },
           ],
           features: rawFeatures,
           fixed_tools: [],
@@ -315,7 +313,7 @@ it('expands mode-aware defaults in createAgent and avoids proactive_planning dea
     return null;
   });
 
-  const scheduleTools = ['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'];
+  const scheduleTools = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
   const createdSingle = await createAgent(ctx, 'o1', 'n', {
     agent_id: 'helper-single',
     display_name: 'Single Helper',

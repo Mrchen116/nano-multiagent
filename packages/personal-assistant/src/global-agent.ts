@@ -1457,30 +1457,6 @@ export class GlobalAgent {
           signal: controller.signal,
         });
       }
-      if (call.method === 'schedule.run' || call.method === 'schedule.history') {
-        if (call.sessionId !== call.rootSessionId) throw new Error('Schedules belong to a main Session');
-        const config = this.options.agents.find(agent => agent.agentId === binding.agentId);
-        if (!config || config.toolAllowlist && !config.toolAllowlist.includes(call.method.replace('.', '_'))) throw new Error('Schedule tool is not enabled');
-        const id = String(call.args.id);
-        if (call.method === 'schedule.run') {
-          const inputId = `manual-schedule:${call.operationId}`;
-          this.options.store.prepareScheduleRun(inputId, binding.agentId, id, binding.sessionId);
-          return await this.options.runtime.request('schedule.command', { agentId: binding.agentId, sessionId: binding.sessionId, action: 'run', args: { id, inputId } });
-        }
-        const history = await this.options.runtime.request('schedule.command', { agentId: binding.agentId, sessionId: binding.sessionId, action: 'history', args: { id, limit: 20 } });
-        if ('code' in history) return history;
-        const admissions = await this.options.runtime.request('schedule.evidence', { sessionId: binding.sessionId });
-        const merged = new Map<string, {messageId:string; [key:string]:unknown}>();
-        for (const record of history.records) merged.set(record.messageId, { ...record, trigger: 'timed', scheduleReceipt: 'confirmed' });
-        for (const record of this.options.store.scheduleRuns(binding.agentId, id, binding.sessionId)) merged.set(record.messageId, { ...record, trigger: 'manual', scheduleReceipt: 'not_applicable' });
-        for (const record of admissions.filter(record => record.scheduleId === id)) merged.set(record.messageId, { scheduleReceipt: record.trigger === 'manual' ? 'not_applicable' : 'missing', ...merged.get(record.messageId), ...record });
-        const records = [...merged.values()];
-        return { id, earlierRecordsUnavailable: history.earlierRecordsUnavailable, records: await Promise.all(records.map(async record => {
-          const evidence = await this.options.runtime.request('session.lookup', { sessionId: binding.sessionId, inputId: record.messageId });
-          const delivery = evidence.turn === undefined ? undefined : this.options.store.delivery(binding.sessionId, evidence.turn);
-          return { ...record, ...evidence, delivery: delivery?.state ?? (config.mode === 'global' ? 'explicit_delivery_in_work_view' : 'not_yet_delivered') };
-        })) };
-      }
       if (call.method === 'task_graph') {
         const config = this.options.agents.find(agent => agent.agentId === binding.agentId);
         if(config?.mode==='single_thread'&&this.options.store.bindingFor(binding.agentId,binding.conversationId)?.sessionId!==binding.sessionId)throw new Error('Task execution session was superseded');

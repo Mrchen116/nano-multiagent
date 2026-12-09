@@ -106,7 +106,7 @@ it('hides retired memory controls without changing stored legacy tool choices an
 it('exposes proactive_planning and default_on nano-proactive-care for node and global catalogs while hiding both on single_thread', () => {
   const node = {llm: {default_model: 'test', providers: []}} as unknown as NodeConfigurationFile;
   const catalog = {
-    tools: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'].map(name => ({name, description: name})),
+    tools: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'].map(name => ({name, description: name})),
     skills: [{name: 'nano-proactive-care', description: 'Proactive care', source: 'builtin'}],
   };
 

@@ -297,7 +297,7 @@ export class NanoApproval extends Service {
       }
       if (policy.rules !== 'dsh' && (safeTools.has(exec.name)
         || exec.name === 'conversations' && ['list', 'info', 'read', 'search'].includes(String((exec.arguments as { action?: unknown }).action))
-        || policy.enabled && (['schedule_list', 'schedule_history', 'get_goal', 'todo_write'].includes(exec.name)
+        || policy.enabled && (['schedule_list', 'schedule_view', 'get_goal', 'todo_write'].includes(exec.name)
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))

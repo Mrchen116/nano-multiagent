@@ -76,7 +76,7 @@ export function apply(ctx) {
     if (lastMsg?.role === 'user' && lastText.includes('CANCEL_TARGET_ID:')) {
       const m = lastText.match(/CANCEL_TARGET_ID:([a-z0-9-]+)/i);
       if (m) {
-        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'del-sched-' + Date.now(), name: 'schedule_delete', arguments: JSON.stringify({ id: m[1] }) } };
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'del-sched-' + Date.now(), name: 'schedule_edit', arguments: JSON.stringify({ id: m[1], action: 'delete' }) } };
         yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 10 } };
         yield { type: 'finish', reason: { kind: 'tool-calls' } };
         return;
@@ -151,7 +151,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Asthma reminder',
           prompt: 'Asthma reminder: send 21:00 medication alert.',
-          daily: { time: '21:00:00', time_zone: 'Asia/Shanghai' },
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20260603T210000\nRRULE:FREQ=DAILY',
         },
       })) as { id: string };
 
@@ -223,7 +223,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Two-hour check',
           prompt: 'Periodic status check',
-          every_seconds: 7200, // 11:00, 13:00
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20260603T110000\nRRULE:FREQ=HOURLY;INTERVAL=2',
         },
       })) as { id: string };
 
@@ -234,7 +234,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Doomed 12:00 reminder',
           prompt: 'Should be cancelled before 12:00',
-          at: { date: '2026-06-03', time: '12:00:00', time_zone: 'Asia/Shanghai' },
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20260603T120000\nRRULE:FREQ=DAILY;COUNT=1',
         },
       })) as { id: string };
 
@@ -245,7 +245,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Canceller at 10:00',
           prompt: `CANCEL_TARGET_ID:${doomed.id}`,
-          at: { date: '2026-06-03', time: '10:00:00', time_zone: 'Asia/Shanghai' },
+          rrule: 'DTSTART;TZID=Asia/Shanghai:20260603T100000\nRRULE:FREQ=DAILY;COUNT=1',
         },
       });
 
@@ -321,7 +321,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Midday check',
           prompt: 'Check status at 11:00 UTC',
-          at: { date: '2026-04-01', time: '11:00:00', time_zone: 'UTC' },
+          rrule: 'DTSTART:20260401T110000Z\nRRULE:FREQ=DAILY;COUNT=1',
         },
       })) as { id: string };
 
@@ -347,7 +347,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Exact target check',
           prompt: 'Exact boundary check',
-          at: { date: '2026-04-01', time: '14:00:00', time_zone: 'UTC' },
+          rrule: 'DTSTART:20260401T140000Z\nRRULE:FREQ=DAILY;COUNT=1',
         },
       });
       const exactSteps: Array<{ isFinal: boolean; kind: string }> = [];
@@ -366,7 +366,7 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
         args: {
           title: 'Frequent check',
           prompt: 'Every 30m check',
-          every_seconds: 1800,
+          rrule: 'DTSTART:20260401T143000Z\nRRULE:FREQ=MINUTELY;INTERVAL=30',
         },
       });
       const cappedRes = await rig.advanceLogicalClock(Date.parse('2026-04-01T17:00:00Z'), {

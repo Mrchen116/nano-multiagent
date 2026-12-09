@@ -24,7 +24,7 @@ export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
   'external_credential', 'dynamic_mcp',
   ...cordisInspectTools,
   'delegate_worker', 'read_worker', 'personal_sources',
-  'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history',
+  'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
   'task_graph', 'computer_use', 'run_code',
 ]);
 const cordisInspectSet = new Set<string>(cordisInspectTools);
@@ -163,12 +163,12 @@ export class ToolSelection {
     // Explicit root forks inherit the root declarations, including its delegation boundary.
     if (state.config.mode === 'global' && (agent.session.header.origin !== 'subagent' ||
       agent.session.header.delegationDepth === 1 && !isOrdinaryChild(agent))) disabled.push('subagent', 'list_agents', 'interrupt_agent');
-    if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete');
+    if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph');
     if (isOrdinaryChild(agent) || workRole) {
       disabled.push(
         ...(hasWorkerComputerSeat ? [] : ['computer_use']),
         'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker',
-        'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history', 'events', 'propose_event_source',
+        'personal_sources', 'agent_creation', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
         'plugin_manager', 'workflow', 'external_credential', 'dynamic_mcp',
         ...this.dynamicMcpTools(state.config),
       );

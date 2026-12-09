@@ -30,7 +30,7 @@ export class CapabilityState {
   /** Track every call, exempting independent worker tools only from root selection holds. */
   begin(key: string, agentId: string, target: CapabilityTarget, independentTool = false): boolean {
     const selectionHeld = !(independentTool && target.kind === 'tool') && this.held(agentId, target);
-    if (selectionHeld || target.kind === 'tool' && ['schedule_create', 'schedule_update', 'schedule_run'].includes(target.name) && this.held(agentId, {kind: 'feature', name: 'cron_scheduling'})) return false;
+    if (selectionHeld || target.kind === 'tool' && ['schedule_create', 'schedule_edit'].includes(target.name) && this.held(agentId, {kind: 'feature', name: 'cron_scheduling'})) return false;
     this.calls.set(key, {agentId, target, independentTool}); return true;
   }
   end(key: string): void { this.calls.delete(key); }

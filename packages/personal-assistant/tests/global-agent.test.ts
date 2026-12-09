@@ -621,23 +621,24 @@ it('refreshes the PA reader-relative name in its wake, Inbox check and Inbox rea
 });
 
 
-it('returns the native schedule history rejection without querying admission or delivery evidence', async () => {
+it('rejects retired schedule.run and schedule.history product calls', async () => {
   const { store, inbox, binding } = agentSessionStores({agentId:'a', ownerId:'owner', sessionId:'root', conversationId:'global:a', cwd:'/tmp', revision:'1'});
   const methods: string[] = [];
   const product = createGlobalAgent({ store, inbox,
     agents:[{agentId:'a', workspace:'/tmp', mode:'global', provider:'p', model:'m', revision:'1'}],
-    runtime:{ request:typedRuntimeRequest(async (method, args) => {
+    runtime:{ request:typedRuntimeRequest(async (method) => {
       methods.push(method);
-      expect(args).toMatchObject({agentId:'a', sessionId:'root', action:'history', args:{id:'missing'}});
-      return {id:'missing', code:'schedule_not_found'};
+      return {};
     })},
     relay:{request:async()=>{throw Error('Unexpected relay request');}},
   });
   try {
-    const result = await product.call({method:'schedule.history', args:{id:'missing'}, agentId:'a', ownerId:'owner',
-      sessionId:binding.sessionId, rootSessionId:binding.sessionId, operationId:'history', callId:'read'});
-    expect(result).toEqual({id:'missing', code:'schedule_not_found'});
-    expect(methods).toEqual(['schedule.command']);
+    for (const retired of ['schedule.run', 'schedule.history'] as const) {
+      await expect(product.call({method:retired as never, args:{id:'missing'}, agentId:'a', ownerId:'owner',
+        sessionId:binding.sessionId, rootSessionId:binding.sessionId, operationId:retired, callId:'read'}))
+        .rejects.toThrow(`Unknown product method: ${retired}`);
+    }
+    expect(methods).toEqual([]);
   } finally {
     await product.stop(); inbox.close(); store.close();
   }
