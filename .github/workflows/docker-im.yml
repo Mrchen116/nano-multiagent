@@ -17,6 +17,7 @@ on:
       - 'packages/dsh-trajectory-viewer/**'
       - 'apps/im-server/**'
       - 'src/IM/frontend/**'
+      - 'src/IM/shared/**'
       - '.github/workflows/docker-im.yml'
   workflow_dispatch:
     inputs:
@@ -96,6 +97,7 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          load: ${{ github.event_name == 'pull_request' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha
@@ -105,3 +107,129 @@ jobs:
             org.opencontainers.image.description=Self-hostable Agent-Native IM server for Crewden
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=MIT
+
+      - name: Smoke-test built Crewden IM container
+        if: github.event_name == 'pull_request'
+        env:
+          IMAGE: ${{ steps.tags.outputs.tags }}
+        run: |
+          set -euo pipefail
+
+          OVERRIDE="$(mktemp /tmp/crewden-compose-override.XXXXXX.yml)"
+          COOKIES="$(mktemp /tmp/crewden-cookies.XXXXXX.txt)"
+          CLI_CONTAINER="crewden-smoke-cli"
+          CLI_VOLUME="crewden-smoke-cli-data"
+
+          cleanup() {
+            local status=$?
+            if [[ $status -ne 0 ]]; then
+              echo "=== crewden-im logs ==="
+              docker logs crewden-im 2>&1 || true
+              echo "=== $CLI_CONTAINER logs ==="
+              docker logs "$CLI_CONTAINER" 2>&1 || true
+            fi
+            IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" down -v --remove-orphans >/dev/null 2>&1 || true
+            docker rm -f "$CLI_CONTAINER" >/dev/null 2>&1 || true
+            docker volume rm -f "$CLI_VOLUME" >/dev/null 2>&1 || true
+            rm -f "$OVERRIDE" "$COOKIES"
+          }
+          trap cleanup EXIT
+
+          echo "1) Validating docker-compose.yml interpolation (default and custom IM_PORT)"
+          docker compose -f docker-compose.yml config | grep -q 'IM_PUBLIC_URL: http://localhost:8011'
+          IM_PORT=18012 docker compose -f docker-compose.yml config | grep -q 'IM_PUBLIC_URL: http://localhost:18012'
+
+          cat > "$OVERRIDE" <<EOF
+          services:
+            crewden-im:
+              image: ${IMAGE}
+          EOF
+
+          echo "2) Starting real container via docker compose up -d on IM_PORT=18012"
+          IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" up -d
+
+          wait_health() {
+            local url="$1"
+            for _ in $(seq 1 30); do
+              if curl -fsS "$url" | grep -q '"status":"ok"'; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for $url"
+            return 1
+          }
+
+          wait_health "http://127.0.0.1:18012/health"
+
+          echo "3) Verifying non-root user, prod-deps isolation, sharp native addon, and 0600 persisted secret"
+          test "$(docker exec crewden-im id -u)" = "1000"
+          docker exec crewden-im sh -c 'test ! -d /app/node_modules/@deepseek-ai && test -z "$(find /app/node_modules/.pnpm -maxdepth 1 -name "@deepseek-ai+*")"'
+          docker exec -w /app/apps/im-server crewden-im node -e "import('sharp').then(async ({default: s}) => { const b = await s({create:{width:4,height:4,channels:4,background:{r:1,g:2,b:3,alpha:1}}}).png().toBuffer(); if (b.length < 20) process.exit(1); console.log('sharp ok:', b.length); })"
+          test "$(docker exec crewden-im stat -c '%a' /data/.im_jwt_secret)" = "600"
+
+          echo "4) Verifying blank-DB / -> 302 /setup, frontend/trajectory bundles, and /im/v1/auth/config"
+          ROOT_HDRS="$(curl -sS -D - -o /dev/null http://localhost:18012/)"
+          echo "$ROOT_HDRS" | grep -iq '^HTTP/.* 302'
+          echo "$ROOT_HDRS" | grep -iq '^location: /setup'
+          echo "$ROOT_HDRS" | grep -iq '^cache-control:.*no-store'
+          curl -fsS http://localhost:18012/setup | grep -q '<div id="root">'
+          curl -fsS http://localhost:18012/trajectory/ | grep -qi '<!doctype html>\|<html'
+          curl -fsS http://localhost:18012/im/v1/auth/config | grep -q '"setup_required":true'
+
+          echo "5) Completing one-time browser /setup, verifying 409 lock and homepage unlock"
+          SETUP_RES="$(curl -sS -w '\n%{http_code}' -c "$COOKIES" -X POST http://localhost:18012/im/v1/auth/setup \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://localhost:18012' \
+            -H 'X-IM-Session: browser' \
+            -d '{"username":"admin","display_name":"Admin","password":"StrongPassword123!"}')"
+          SETUP_CODE="$(echo "$SETUP_RES" | tail -n1)"
+          SETUP_BODY="$(echo "$SETUP_RES" | sed '$d')"
+          test "$SETUP_CODE" = "201"
+          echo "$SETUP_BODY" | grep -q '"is_company_admin":true'
+
+          CONFLICT_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://localhost:18012/im/v1/auth/setup \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://localhost:18012' \
+            -H 'X-IM-Session: browser' \
+            -d '{"username":"admin2","password":"StrongPassword123!"}')"
+          test "$CONFLICT_CODE" = "409"
+
+          curl -fsS http://localhost:18012/im/v1/auth/config | grep -q '"setup_required":false'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:18012/)" = "200"
+          INSTALL_JSON="$(curl -fsS http://localhost:18012/im/v1/public/install)"
+          echo "Official install manifest response: $INSTALL_JSON"
+          echo "$INSTALL_JSON" | grep -q '"origin":"http://localhost:18012"'
+
+          echo "6) Restarting container and verifying persisted secret/session + 127.0.0.1 loopback login"
+          docker restart crewden-im
+          wait_health "http://127.0.0.1:18012/health"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:18012/)" = "200"
+
+          REFRESH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -b "$COOKIES" -X POST http://localhost:18012/im/v1/auth/refresh \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://localhost:18012' \
+            -H 'X-IM-Session: browser' \
+            -d '{}')"
+          test "$REFRESH_CODE" = "200"
+
+          TWIN_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18012/im/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:18012' \
+            -H 'X-IM-Session: browser' \
+            -d '{"identifier":"admin","password":"StrongPassword123!"}')"
+          test "$TWIN_CODE" = "200"
+
+          echo "7) Testing README docker exec init-admin flow on a fresh blank volume"
+          docker run -d --name "$CLI_CONTAINER" \
+            -p 18013:8011 \
+            -v "${CLI_VOLUME}:/data" \
+            -e IM_PUBLIC_URL=http://localhost:18013 \
+            "$IMAGE"
+          wait_health "http://127.0.0.1:18013/health"
+          docker exec "$CLI_CONTAINER" node /app/apps/im-server/lib/main.js init-admin \
+            --username root --password 'StrongPassword123!' --display-name Root
+          curl -fsS http://localhost:18013/im/v1/auth/config | grep -q '"setup_required":false'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:18013/)" = "200"
+
+          echo "ALL DOCKER RUNTIME SMOKE TESTS PASSED!"
