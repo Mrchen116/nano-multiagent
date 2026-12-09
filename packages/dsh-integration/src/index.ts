@@ -52,7 +52,7 @@ import * as SelectedSkills from './capabilities.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { KnowledgeRuntime } from './knowledge/runtime.js';
 import { initializeRoleDocument, roleDocument } from './knowledge/role-document.js';
-import { NativeModelSetup } from './model-setup.js';
+import { NativeModelSetup, resolveModelReasoningInfo } from './model-setup.js';
 import { ModelPolicy } from './model-policy.js';
 import { NativeHistory } from './history.js';
 import { NanoApproval } from './policy/approval.js';
@@ -745,8 +745,22 @@ export default class NanoRuntime {
           setup:async agentCtx => {await ctx.agentPresets.mount(agentCtx,preset);}});
         inspectionAbort.signal.throwIfAborted();
         const scopes = await configuration; await scopes.ready(previewId); const scoped = scopes.forAgent(handle.agent)!;
+        const modelReasoning: Record<string, { default?: string; levels: string[] }> = {};
+        const configuredProviders = modelSetup.inspectionProviders;
+        if (configuredProviders) {
+          for (const [providerName, profile] of Object.entries(configuredProviders)) {
+            const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
+            if (!Array.isArray(declaredModels)) continue;
+            for (const item of declaredModels) {
+              if (typeof item?.id !== 'string' || !item.id) continue;
+              const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
+              if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+            }
+          }
+        }
         const catalog = {tools:scopes.catalog(handle.agent),skills:await skillCatalog(scoped,cwd),
-          workflows:(await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description}))};
+          workflows:(await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description})),
+          ...(Object.keys(modelReasoning).length > 0 ? { model_reasoning: modelReasoning } : {})};
         observe('catalog.built', {tool_count:catalog.tools.length,skill_count:catalog.skills.length,workflow_count:catalog.workflows.length});
         if (catalogOnly) return catalog;
         const invalid = configurationBlocks(requested, {tools:catalog.tools.map(tool=>tool.name),skills:catalog.skills.map(skill=>skill.name)});
@@ -944,7 +958,13 @@ export default class NanoRuntime {
       assertPersonalConfiguration(next);
       const host = [...this.configurations.values()][0];
       if (host && (Boolean(host.personal) !== Boolean(next.personal) || host.personal && (host.agentId !== next.agentId || JSON.stringify(host.personal) !== JSON.stringify(next.personal)))) throw new RpcError(-32002, 'Configuration cannot change runtime partition');
-      await ctx.llm.resolveModelInfo(next.provider, next.model);
+      const resolvedModelInfo = await ctx.llm.resolveModelInfo(next.provider, next.model);
+      if (next.reasoningEffort) {
+        const supported = resolvedModelInfo.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
+        if (!supported.includes(next.reasoningEffort)) {
+          throw new RpcError(-32602, `Unsupported reasoning effort "${next.reasoningEffort}" for ${next.provider}/${next.model}`);
+        }
+      }
       const previous = [...this.configurations.values()].find(config => config.agentId === next.agentId);
       if (previous && previous.mode !== next.mode) throw new RpcError(-32602, 'Work mode is immutable');
       // A display-name revision does not change execution and must not wait for a long-running goal.

@@ -120,6 +120,88 @@ struct ModelServiceContractsTests {
         #expect(state.draft?.display_name == "保留的草稿")
     }
 
+    @Test func encodesCustomReasoningEffortsValidatesGeminiAndMergesDiscoveredModelsSafely() throws {
+        var draft = ModelServiceDraft(revision: "r1")
+        draft.display_name = "Anthropic Relay"
+        draft.protocolName = "anthropic-messages"
+        draft.base_url = "https://claude.nanoim.win/v1"
+        #expect(draft.hasAnthropicTrailingV1)
+        #expect(draft.baseURLPrompt == "https://api.example.com")
+
+        draft.protocolName = "google-generative-ai"
+        draft.base_url = "https://generativelanguage.googleapis.com/v1beta"
+        #expect(!draft.hasAnthropicTrailingV1)
+        #expect(draft.baseURLPrompt == "https://api.example.com/v1beta")
+        var geminiModel = ModelServiceModel(id: "gemini-2.5-pro", input: ["text"])
+        geminiModel.reasoningRows = [
+            ReasoningEffortRow(level: "off", value: ""),
+            ReasoningEffortRow(level: "low", value: "low"),
+        ]
+        geminiModel.reasoningTouched = true
+        draft.models = [geminiModel]
+        #expect(draft.validationError != nil)
+
+        draft.api_key = "gm-secret"
+        draft.models[0].reasoningRows = ModelServiceModel.defaultRows(for: "google-generative-ai")
+        #expect(draft.validationError == nil)
+
+        let encoded = try JSONEncoder().encode(draft.payload)
+        let json = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let models = try #require(json["models"] as? [[String: Any]])
+        let efforts = try #require(models.first?["reasoning_efforts"] as? [String: String])
+        #expect(efforts == ["minimal": "minimal", "low": "low", "medium": "medium", "high": "high"])
+
+        // Disabling reasoning explicitly encodes null on save.
+        draft.models[0].reasoningRows = nil
+        draft.models[0].reasoningTouched = true
+        let disabledData = try JSONEncoder().encode(draft.payload)
+        let disabledJson = try #require(JSONSerialization.jsonObject(with: disabledData) as? [String: Any])
+        let disabledModels = try #require(disabledJson["models"] as? [[String: Any]])
+        #expect(disabledModels.first?["reasoning_efforts"] is NSNull)
+
+        // Merging discovered models preserves unlisted manual models and keeps edited fields of retained models.
+        draft.models = [
+            ModelServiceModel(id: "manual-only", display_name: "Keep Me", input: ["text"]),
+            ModelServiceModel(id: "upstream-1", display_name: "Custom Name", context_window: 99_000, input: ["text", "image"]),
+        ]
+        let candidates = [
+            DiscoveredModel(id: "upstream-1", name: "Upstream 1", context_window: 128_000, max_tokens: nil, input: ["text"]),
+            DiscoveredModel(id: "upstream-2", name: "Upstream 2", context_window: 64_000, max_tokens: 4_000, input: ["text"]),
+        ]
+        draft.mergeDiscoveredModels(candidates, selectedIDs: ["upstream-1", "upstream-2"])
+        #expect(draft.models.map(\.id) == ["manual-only", "upstream-1", "upstream-2"])
+        #expect(draft.models[1].display_name == "Custom Name")
+        #expect(draft.models[1].context_window == 99_000)
+        #expect(draft.models[2].context_window == 64_000)
+
+        // Shared reasoning level labels cover off and minimal.
+        #expect(reasoningLevelLabel("off") != "off")
+        #expect(reasoningLevelLabel("minimal") != "minimal")
+        #expect(reasoningLevelLabel("custom-tier") == "custom-tier")
+    }
+
+    @MainActor @Test func discoverRunsIndependentlyOfWriteTrackingAndFormatsRedactedDiagnostics() async throws {
+        let discoverPayload = #"{"revision":"r1","default_model":"team/research-model","workspace_base":"/workspace","models":[],"services":[],"catalog":[],"discovered_models":[{"id":"claude-opus","name":"Claude Opus","context_window":200000}]}"#
+        let transport = ModelServiceTestTransport(responses: [Data(discoverPayload.utf8)])
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
+        state.status = try snapshot(revision: "r1")
+        state.open(try #require(state.status?.services.first))
+        await state.discover()
+        #expect(state.trackedID == nil)
+        #expect(state.discoverError == nil)
+        #expect(state.discoveredModels?.map(\.id) == ["claude-opus"])
+        let actions = await transport.actions
+        #expect(actions == ["discover"])
+
+        let v1Err = ModelServiceSetupError(code: "anthropic_base_url_v1", message: "raw", http_status: 401)
+        #expect(formatModelServiceError(v1Err).contains("/v1"))
+        let missingErr = ModelServiceSetupError(code: "model_not_found", message: "raw", http_status: 404, failed_model: "ghost-m")
+        #expect(formatModelServiceError(missingErr).contains("ghost-m"))
+    }
+
     private func snapshot(revision: String) throws -> ModelServiceSetupStatus {
         try JSONDecoder().decode(ModelServiceSetupStatus.self, from: snapshotData(revision: revision))
     }

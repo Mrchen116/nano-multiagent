@@ -4,11 +4,12 @@ import { imJsonOperation } from './im-json-operation.js';
 import { nodeCommands } from './node-rpc.js';
 
 const text = z.string();
-const modelProtocol = z.enum(['openai-completions', 'anthropic-messages', 'openai-responses']);
+const modelProtocol = z.enum(['openai-completions', 'anthropic-messages', 'openai-responses', 'google-generative-ai']);
 const input = z.array(z.enum(['text','image']));
 const setup = nodeCommands['node.setup.request'];
 const statusFields = setup.result.shape;
 const model = statusFields.services.unwrap().element.shape.models.element;
+const discoveredModel = statusFields.discovered_models.unwrap().element;
 const service = statusFields.services.unwrap().element.extend({
   native: z.boolean(), source: text, display_name: text, credential_stored: z.boolean(), protocol: modelProtocol.optional(),
 });
@@ -18,6 +19,7 @@ const catalog = statusFields.catalog.unwrap().element.extend({
 });
 const status = z.object({
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
+  discovered_models: z.array(discoveredModel).optional(),
   default_model: text, workspace_base: text, catalog_error: statusFields.catalog_error,
   operation: statusFields.operation, error: statusFields.error,
 });
@@ -37,6 +39,7 @@ export const onboardingHttp = {
 };
 export type ModelProtocol = z.output<typeof modelProtocol>;
 export type ServiceModel = z.output<typeof model>;
+export type DiscoveredModel = z.output<typeof discoveredModel>;
 export type ModelService = z.output<typeof service>;
 export type CatalogProvider = z.output<typeof catalog>;
 export type SetupError = z.output<typeof statusFields.error> & {};

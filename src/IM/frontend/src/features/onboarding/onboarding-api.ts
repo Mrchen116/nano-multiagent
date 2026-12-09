@@ -3,7 +3,7 @@ import { sendImJson } from '../auth/auth-fetch';
 
 export type { DesktopInstall, IosInstall, PublicInstallMaterials, WindowsInstall } from '@nano/product-contracts/im-bootstrap';
 export type {
-  CatalogProvider, ModelProtocol, ModelService, OnboardingAgent, OnboardingNode, OnboardingState,
+  CatalogProvider, DiscoveredModel, ModelProtocol, ModelService, OnboardingAgent, OnboardingNode, OnboardingState,
   ServiceModel, SetupError, SetupInput, SetupStatus,
 } from '@nano/product-contracts/im-onboarding-http';
 

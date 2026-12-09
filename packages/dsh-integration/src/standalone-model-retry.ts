@@ -104,7 +104,24 @@ export function installStandaloneModelRetry(ctx: Context): void {
         code: failure?.code ?? (invalid ? 'INVALID_VERDICT' : assembly.finish.kind), usage: assembly.usage,
       });
       let waitMs: number | undefined;
-      if (failure) waitMs = planRetry(failure, policy, retries, control?.reviewBudget);
+      if (failure) {
+        const effectivePolicy: ResolvedRetryPolicy = control?.purpose === 'model-verification'
+          ? policy.mode === 'normal'
+            ? {
+                ...policy,
+                maxRetries: Math.min(policy.maxRetries, 1),
+                initialDelayMs: Math.min(policy.initialDelayMs, 500),
+                maxDelayMs: Math.min(policy.maxDelayMs, 1_000),
+              }
+            : {
+                ...policy,
+                mode: 'normal',
+                maxRetries: 0,
+                retryableCodes: [],
+              }
+          : policy;
+        waitMs = planRetry(failure, effectivePolicy, retries, control?.reviewBudget);
+      }
       else if (invalid && control?.reviewBudget && control.reviewBudget.remaining > 0 && control.reviewBudget.formatRemaining > 0) {
         control.reviewBudget.formatRemaining--;
         waitMs = 0;

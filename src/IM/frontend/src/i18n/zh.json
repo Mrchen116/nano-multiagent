@@ -986,7 +986,9 @@
           "saveConflict": "保存前配置已发生变化。请刷新配置后重新选择，再重试。详情：{{detail}}",
           "applyPending": "正在确认保存 · 草稿已保留",
           "levels": {
+            "off": "关闭思考",
             "none": "无",
+            "minimal": "极低",
             "low": "低",
             "medium": "中",
             "high": "高",

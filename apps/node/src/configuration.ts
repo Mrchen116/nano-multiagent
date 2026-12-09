@@ -6,7 +6,7 @@ import { atomicPrivate } from './lifecycle.js';
 import { ModelSetupError, type ModelConfiguration } from './model-types.js';
 import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
-import { defaultReasoning, supportedReasoningLevels } from './providers.js';
+import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
 import type { AgentConfiguration, AgentWorkerPolicy, CanonicalAgentConfiguration, AgentWorkspaceWitness, WorkerRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts';
 import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
@@ -136,7 +136,15 @@ export class NodeConfiguration {
     if (!provider) throw new Error(`No configured provider for ${model}`);
     const selected = provider.models.find(candidate => candidate.name === model)!;
     const effort = agent.reasoning_effort || defaultReasoning(selected);
-    if (effort && typeof selected.reasoning === 'object' && selected.reasoning.levels && !selected.reasoning.levels.includes(effort)) throw new Error(`Unsupported reasoning effort for ${model}`);
+    const resolvedReasoning = resolveModelReasoning(selected);
+    if (agent.reasoning_effort && resolvedReasoning?.kind === 'fixed') {
+      throw new Error(`Model ${model} uses fixed reasoning and does not accept reasoning_effort`);
+    }
+    if (effort && resolvedReasoning?.kind === 'selectable') {
+      const normalized = effort === 'none' ? 'off' : effort;
+      const accepts = resolvedReasoning.levels.includes(effort) || resolvedReasoning.levels.includes(normalized);
+      if (!accepts) throw new Error(`Unsupported reasoning effort for ${model}`);
+    }
     const canonical = canonicalAgentConfiguration(agent);
     const workspace = agent.workspace_root!;
     const agentHome = this.agentHome(agent.agent_id);

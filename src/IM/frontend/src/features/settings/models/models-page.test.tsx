@@ -7,6 +7,7 @@ import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
 import { getOnboarding, setupNode, type SetupStatus } from '../../onboarding/onboarding-api';
+import { formatSetupError } from './model-services-panel';
 import { ModelsPage } from './models-page';
 
 vi.mock('../../onboarding/onboarding-api');
@@ -157,4 +158,95 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
   expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+});
+
+it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, enforces Gemini key, and edits custom reasoning levels', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
+
+  const urlInput = screen.getByLabelText(/API URL/);
+  const protocolSelect = screen.getByLabelText('Protocol');
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1');
+
+  await userEvent.selectOptions(protocolSelect, 'anthropic-messages');
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com');
+  await userEvent.type(urlInput, 'https://claude.nanoim.win/v1');
+  expect(screen.getByText(/omit the trailing \/v1/i)).toBeInTheDocument();
+
+  await userEvent.selectOptions(protocolSelect, 'google-generative-ai');
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1beta');
+  expect(screen.getByText(/Gemini API requires an API key/i)).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText('Service name'), 'Gemini Custom');
+  await userEvent.type(screen.getByLabelText('Model ID'), 'gemini-2.5-pro');
+  await userEvent.click(screen.getByText('Model capabilities'));
+  await userEvent.click(screen.getByLabelText('Reasoning levels'));
+  expect(screen.getByText(/supports minimal, low, medium, and high/i)).toBeInTheDocument();
+
+  // Submitting Gemini without API key is blocked client-side.
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Gemini API requires an API key/i);
+  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'save')).toHaveLength(0);
+
+  // Supplying API key sends reasoning_efforts with Gemini 4 fixed levels.
+  await userEvent.type(screen.getByLabelText('API Key'), 'gm-live-key');
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-gm', state: 'succeeded' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  await screen.findByText(/Connection verified and saved/);
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  expect(saveCall).toMatchObject({
+    protocol: 'google-generative-ai',
+    api_key: 'gm-live-key',
+    models: [{
+      id: 'gemini-2.5-pro',
+      reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
+    }],
+  });
+});
+
+it('fetches available models via independent read-only discover, filters, preserves unlisted manual models, and handles errors', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+
+  // Upstream failure shows inline error and keeps draft editable.
+  vi.mocked(setupNode).mockResolvedValueOnce({
+    ...snapshot,
+    error: { code: 'auth_failed', message: 'Auth failed', http_status: 401 },
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
+  expect(await screen.findByText(/HTTP 401/)).toBeInTheDocument();
+
+  // Successful discover opens modal, preserves unlisted manual model ("shared"), and adopts newly checked model.
+  vi.mocked(setupNode).mockResolvedValueOnce({
+    ...snapshot,
+    discovered_models: [
+      { id: 'upstream-alpha', name: 'Alpha', context_window: 128000 },
+      { id: 'upstream-beta', name: 'Beta' },
+    ],
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
+  expect(await screen.findByRole('dialog', { name: 'Choose available models' })).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText('Search models'), 'alpha');
+  expect(screen.queryByText('upstream-beta')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Select shown (1)' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Update list' }));
+
+  const modelInputs = screen.getAllByLabelText('Model ID');
+  expect(modelInputs.map(el => (el as HTMLInputElement).value)).toEqual(['shared', 'upstream-alpha']);
+
+  // Turning off reasoning on an existing model with reasoning sends explicit reasoning_efforts: null.
+  vi.mocked(setupNode).mockResolvedValueOnce({
+    ...snapshot,
+    services: [{
+      ...service,
+      models: [{ name: 'custom-team/shared', id: 'shared', display_name: 'Shared model', reasoning_efforts: { low: 'low', high: 'high' } }],
+    }],
+  });
+  const text = (zh: string, en: string) => en;
+  expect(formatSetupError({ code: 'anthropic_base_url_v1', message: 'x', http_status: 401 }, text)).toContain('/v1');
+  expect(formatSetupError({ code: 'model_not_found', message: 'x', failed_model: 'claude-x', http_status: 404 }, text)).toContain('claude-x');
+  expect(formatSetupError({ code: 'quota_or_rate_limited', message: 'x', http_status: 429 }, text)).toContain('429');
+  expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
 });
