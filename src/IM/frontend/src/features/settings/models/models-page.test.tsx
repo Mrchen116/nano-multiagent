@@ -50,9 +50,11 @@ it('edits multiple model capabilities with a stable service ID and preserves a b
 it('takes built-in API choices from the catalog and keeps subscription login separate', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', {name: '+ Add service'}));
-  const provider = screen.getByLabelText('Provider');
-  expect(provider).toHaveValue('deepseek');
-  expect(provider.querySelector('option[value="openai-codex"]')).toBeNull();
+  const provider = screen.getByRole('combobox', {name: 'Provider'});
+  expect(provider).toHaveTextContent('DeepSeek');
+  await userEvent.click(provider);
+  expect(screen.queryByRole('option', {name: 'Codex subscription'})).toBeNull();
+  await userEvent.keyboard('{Escape}');
   expect(screen.getByLabelText('Model ID')).toHaveValue('deepseek-chat');
   await userEvent.click(screen.getByText('Model capabilities'));
   expect(screen.getByLabelText('Context window')).toHaveValue(128000);
@@ -166,15 +168,17 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
 
   const urlInput = screen.getByLabelText(/API URL/);
-  const protocolSelect = screen.getByLabelText('Protocol');
+  const protocolSelect = screen.getByRole('combobox', { name: 'Protocol' });
   expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1');
 
-  await userEvent.selectOptions(protocolSelect, 'anthropic-messages');
+  await userEvent.click(protocolSelect);
+  await userEvent.click(await screen.findByRole('option', { name: 'Anthropic Messages' }));
   expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com');
   await userEvent.type(urlInput, 'https://claude.nanoim.win/v1');
   expect(screen.getByText(/omit the trailing \/v1/i)).toBeInTheDocument();
 
-  await userEvent.selectOptions(protocolSelect, 'google-generative-ai');
+  await userEvent.click(protocolSelect);
+  await userEvent.click(await screen.findByRole('option', { name: 'Gemini API' }));
   expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1beta');
   expect(screen.getByText(/Gemini API requires an API key/i)).toBeInTheDocument();
 

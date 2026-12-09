@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CatalogProvider, DiscoveredModel, ModelProtocol, ModelService, ServiceModel } from '../../onboarding/onboarding-api';
+import { ModelIdCombobox, ModelSelect } from './model-select';
 
 type Text = (zh: string, en: string) => string;
 
@@ -326,15 +327,43 @@ export function ModelServiceEditor({
   };
 
   return <fieldset disabled={disabled} className="model-fields">
-    {firstRun && <label>{text('服务商', 'Provider')}<select value={draft.source} onChange={e => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === e.target.value)))}>{catalog.map(p => <option key={p.provider} value={p.provider}>{p.display_name}</option>)}<option value="custom">{text('自定义 API', 'Custom API')}</option></select></label>}
+    {firstRun && (
+      <div className="model-field">
+        <label htmlFor={`${prefix}-first-source`}>{text('服务商', 'Provider')}</label>
+        <ModelSelect
+          id={`${prefix}-first-source`}
+          ariaLabel={text('服务商', 'Provider')}
+          value={draft.source}
+          disabled={disabled}
+          options={[
+            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+            { value: 'custom', label: text('自定义 API', 'Custom API') },
+          ]}
+          onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
+        />
+      </div>
+    )}
     {!firstRun && !draft.provider && <div className="model-tabs" role="group" aria-label={text('连接方式', 'Connection type')}>
       <button type="button" aria-pressed={!custom} disabled={!catalog.length} onClick={() => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === 'openai') ?? catalog[0]))}>{text('内置服务商', 'Built-in provider')}</button>
       <button type="button" aria-pressed={custom} onClick={() => onChange(newServiceDraft(draft.revision))}>{text('自定义 API', 'Custom API')}</button>
     </div>}
-    {!firstRun && !custom && <label>{text('服务商', 'Provider')}<select aria-label={text('服务商', 'Provider')} value={draft.source} disabled={!!draft.provider} onChange={e => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === e.target.value)))}>
-      {!provider && <option value={draft.source}>{draft.source}</option>}
-      {catalog.map(p => <option key={p.provider} value={p.provider}>{p.display_name}</option>)}
-    </select>{!firstRun && <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>}</label>}
+    {!firstRun && !custom && (
+      <div className="model-field">
+        <label htmlFor={`${prefix}-provider`}>{text('服务商', 'Provider')}</label>
+        <ModelSelect
+          id={`${prefix}-provider`}
+          ariaLabel={text('服务商', 'Provider')}
+          value={draft.source}
+          disabled={disabled || !!draft.provider}
+          options={[
+            ...(!provider ? [{ value: draft.source, label: draft.source }] : []),
+            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+          ]}
+          onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
+        />
+        {!firstRun && <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>}
+      </div>
+    )}
     {(!firstRun || custom) && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
     {custom && <div className="model-grid">
       <label>{text('API 地址', 'API URL')}
@@ -354,14 +383,22 @@ export function ModelServiceEditor({
           </small>
         )}
       </label>
-      <label>{text('协议', 'Protocol')}
-        <select value={draft.protocol ?? 'openai-completions'} onChange={e => change({ protocol: e.target.value as ModelProtocol })}>
-          <option value="openai-completions">OpenAI Chat Completions</option>
-          <option value="openai-responses">OpenAI Responses</option>
-          <option value="anthropic-messages">Anthropic Messages</option>
-          <option value="google-generative-ai">Gemini API</option>
-        </select>
-      </label>
+      <div className="model-field">
+        <label htmlFor={`${prefix}-protocol`}>{text('协议', 'Protocol')}</label>
+        <ModelSelect
+          id={`${prefix}-protocol`}
+          ariaLabel={text('协议', 'Protocol')}
+          value={draft.protocol ?? 'openai-completions'}
+          disabled={disabled}
+          options={[
+            { value: 'openai-completions', label: 'OpenAI Chat Completions' },
+            { value: 'openai-responses', label: 'OpenAI Responses' },
+            { value: 'anthropic-messages', label: 'Anthropic Messages' },
+            { value: 'google-generative-ai', label: 'Gemini API' },
+          ]}
+          onValueChange={val => change({ protocol: val as ModelProtocol })}
+        />
+      </div>
     </div>}
     <label>{text('API Key', 'API Key')}
       <input
@@ -397,20 +434,49 @@ export function ModelServiceEditor({
       <p className="model-hint">{text('填写服务提供的模型 ID；显示名称只影响界面。', 'Use the upstream model ID. Display names only change its label.')}</p>
       {discoverError && <div className="model-notice model-error" role="alert"><p>{discoverError}</p></div>}
     </>}
-    <datalist id={`${prefix}-catalog`}>{provider?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</datalist>
     {draft.models.map((model, index) => {
       const reasoningRows = model.reasoning_rows;
       const usedLevels = new Set((reasoningRows ?? []).map(row => row.level));
       const reasoningErr = custom ? reasoningRowsError(reasoningRows, draft.protocol, text) : null;
       return <div className="model-entry" key={index}>
         <div className={`model-entry-fields${firstRun ? ' model-entry-fields-simple' : ''}`}>
-          {firstRun && !custom && provider?.models.length ? <label>{text('模型', 'Model')}<select value={model.id} onChange={e => {
-            const selected = provider.models.find(item => item.id === e.target.value)!;
-            changeModel(index, { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities });
-          }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : <label>{text('模型 ID', 'Model ID')}<input list={`${prefix}-catalog`} required value={model.id} onChange={e => {
-            const selected = provider?.models.find(item => item.id === e.target.value);
-            changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: e.target.value });
-          }} /></label>}
+          {firstRun && !custom && provider?.models.length ? (
+            <div className="model-field">
+              <label htmlFor={`${prefix}-first-model-${index}`}>{text('模型', 'Model')}</label>
+              <ModelSelect
+                id={`${prefix}-first-model-${index}`}
+                ariaLabel={text('模型', 'Model')}
+                value={model.id}
+                disabled={disabled}
+                options={provider.models.map(item => ({ value: item.id, label: item.name || item.id }))}
+                onValueChange={val => {
+                  const selected = provider.models.find(item => item.id === val)!;
+                  changeModel(index, { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities });
+                }}
+              />
+            </div>
+          ) : (
+            <div className="model-field">
+              <label htmlFor={`${prefix}-model-id-${index}`}>{text('模型 ID', 'Model ID')}</label>
+              <ModelIdCombobox
+                id={`${prefix}-model-id-${index}`}
+                required
+                disabled={disabled}
+                value={model.id}
+                options={!custom && provider ? provider.models : []}
+                emptyText={text('没有匹配的内置模型，可直接输入模型 ID。', 'No matching catalog model. Type any model ID directly.')}
+                toggleAriaLabel={text('展开内置模型列表', 'Toggle catalog models')}
+                onChange={nextId => {
+                  const selected = provider?.models.find(item => item.id === nextId);
+                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
+                }}
+                onSelectOption={nextId => {
+                  const selected = provider?.models.find(item => item.id === nextId);
+                  changeModel(index, selected ? { id: selected.id, display_name: selected.name, context_window: selected.contextWindow, max_tokens: selected.maxTokens, input: selected.inputModalities } : { id: nextId });
+                }}
+              />
+            </div>
+          )}
           {!firstRun && <><label>{text('模型显示名称', 'Model display name')}<input value={model.display_name ?? ''} onChange={e => changeModel(index, { display_name: e.target.value })} placeholder={text('可选', 'Optional')} /></label>
           <button type="button" className="model-remove" aria-label={`${text('移除模型', 'Remove model')} ${index + 1}`} onClick={() => change({ models: draft.models.filter((_, i) => i !== index) })}>×</button></>}
         </div>
@@ -454,18 +520,19 @@ export function ModelServiceEditor({
                     ];
                     return (
                       <div className="model-reasoning-row" key={rowIndex}>
-                        <select
-                          aria-label={`${text('档位', 'Level')} ${rowIndex + 1}`}
+                        <ModelSelect
+                          ariaLabel={`${text('档位', 'Level')} ${rowIndex + 1}`}
                           value={row.level}
-                          onChange={e => {
-                            const nextLevel = e.target.value as ReasoningEffortLevel;
+                          disabled={disabled}
+                          triggerClassName="model-reasoning-select"
+                          options={choices.map(choice => ({ value: choice, label: choice }))}
+                          onValueChange={val => {
+                            const nextLevel = val as ReasoningEffortLevel;
                             const carried = !isGemini && row.value.trim() && row.value.trim() !== row.level && row.level !== 'off' && nextLevel !== 'off';
                             const nextValue = nextLevel === 'off' ? '' : (carried ? row.value : nextLevel);
                             updateReasoningRows(index, reasoningRows.map((r, ri) => ri === rowIndex ? { level: nextLevel, value: nextValue } : r));
                           }}
-                        >
-                          {choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
-                        </select>
+                        />
                         <input
                           type="text"
                           aria-label={`${row.level} ${text('API 参数值', 'API value')}`}

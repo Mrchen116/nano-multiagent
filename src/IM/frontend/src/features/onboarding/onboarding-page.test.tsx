@@ -39,7 +39,7 @@ it('keeps failed model validation on the model step and never stores the entered
  await screen.findByRole('heading', { name: 'Connect a model' });
  await screen.findByLabelText('API Key');
  await userEvent.type(screen.getByLabelText('API Key'), 'private-key-example');
- expect(screen.getByLabelText('Model')).toHaveValue('deepseek-chat');
+ expect(screen.getByRole('combobox', { name: 'Model' })).toHaveTextContent(/deepseek-chat/i);
  vi.mocked(setupNode).mockResolvedValue({ ...modelStatus, operation: { id: 'op', state: 'failed' } });
  await userEvent.click(screen.getByRole('button', { name: 'Verify and continue' }));
  await screen.findByRole('alert');

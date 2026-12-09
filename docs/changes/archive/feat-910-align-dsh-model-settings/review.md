@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md) 及 3 份 delta-spec（[gateway/agent-capabilities](specs/gateway/agent-capabilities.md)、[im/agents-nodes](specs/im/agents-nodes.md)、[im/ios-client](specs/im/ios-client.md)）。
 - 实际 `executed_base` / `validated_at`：`266c2f1e45938c9aa249788d5e20529f2659127a` / `b11d3f4922925300baec403d983f33e3adbfe2e4`（Round 1 受审提交 `cbf7886cf503501508bdd5d7a0b3891b55603935`，Round 2 修复提交 `b11d3f4922925300baec403d983f33e3adbfe2e4`）。
-- 最终 `effective_base` / `effective_through` 与保留依据：`266c2f1e45938c9aa249788d5e20529f2659127a` / `b11d3f4922925300baec403d983f33e3adbfe2e4`；Round 2 仅修改 3 个前端文件（`model-service-editor.tsx`、`model-services-panel.tsx`、`models-page.test.tsx`，`+82/-14`），未改动任何后端、契约、iOS 或 delta-spec 文件，因此 Round 1 后端、iOS、架构与 delta-spec 结论沿用有效，前端与 Web 实时交互已完成独立关闭复验。
+- 最终 `effective_base` / `effective_through` 与保留依据：`266c2f1e45938c9aa249788d5e20529f2659127a` / `HEAD`（含用户实测验收后追加的 Web 下拉框样式修复：`ModelSelect` 与 `ModelIdCombobox`，经 45 个前端单测与用户实时浏览器确认通过）；后端、契约、iOS 与 delta-spec 未改动，Round 1/2 审查结论沿用有效。
 - 整体结论：`Approved`
 
 ## 审查结果

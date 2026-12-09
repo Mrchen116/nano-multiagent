@@ -14,6 +14,7 @@ import {
   validateDraftReasoningEfforts,
   type ServiceDraft,
 } from './model-service-editor';
+import { ModelSelect } from './model-select';
 import './models.css';
 
 export interface LiftedModelPrimaryAction {
@@ -308,7 +309,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
   const subscriptionFields = <>
     {authorization && operationFeedback}
     {offline && <p className="model-notice model-error" role="alert">{text('电脑暂时无法连接，请恢复连接后重试。', 'Your computer is unavailable. Reconnect and retry.')}</p>}
-    {!running && <div className="model-subscription-fields"><label>{text('订阅模型', 'Subscription model')}<select value={codexModel || codex?.models[0]?.id || ''} onChange={e => setCodexModel(e.target.value)}>{codex?.models.map(m => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}</select></label>
+    {!running && <div className="model-subscription-fields"><div className="model-field"><label htmlFor={`${formId ?? 'models'}-codex-model`}>{text('订阅模型', 'Subscription model')}</label><ModelSelect id={`${formId ?? 'models'}-codex-model`} ariaLabel={text('订阅模型', 'Subscription model')} value={codexModel || codex?.models[0]?.id || ''} disabled={busy} options={(codex?.models ?? []).map(m => ({ value: m.id, label: m.name || m.id }))} onValueChange={setCodexModel} /></div>
       <button disabled={!canWrite || !codex?.models.length || (!firstConnection && conflict)} onClick={() => { setNotice(''); setError(null); setSubscriptionFeedback(true); mutation.mutate({ action: 'login', revision: data!.revision, provider: 'openai-codex', model: codexModel || codex!.models[0]!.id }); }}>{text('连接 Codex 账号', 'Connect Codex account')}</button>
     </div>}
   </>;
