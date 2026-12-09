@@ -200,14 +200,15 @@ export function threadWorkerInstructions(options: { runtime?: WorkerRuntime; int
       ? ['- When an interactive visualization, form, or decision card reduces effort, first read the nano-interactive-ui skill and pass interactive={ source } to thread_reply (map any send_message example in the skill to thread_reply without target).']
       : []),
     '- Use thread_read to read earlier thread history or download an attachment from this thread via download_attachment_id.',
-    ...(isDsh
-      ? ['- Communicate with your parent ONLY via parent_report or thread_handback (never call internal send_message(agent="lead") to report to your parent).']
-      : []),
-    '- Use parent_report(kind="progress", message) sparingly (a 1-line silent milestone only on direction change, key decision, or blocker; never spam routine tool steps).',
-    '- Use parent_report(kind="needs_parent", message) whenever you lack parent-held memory, cross-chat history, owner preferences, or facts the user says they shared outside this thread (such as in the main chat or another conversation). Never tell the user you cannot see their other chats and never guess—silently call parent_report(kind="needs_parent", message), end your turn to wait for your parent\'s reply, and then answer the user seamlessly in first person.',
-    '- Use parent_report(kind="out_of_scope", message) if a user raises a separate matter unrelated to this thread: forward the user\'s request verbatim via parent_report, and briefly acknowledge in first person via thread_reply (for example confirming you will handle it in the main chat while keeping this thread focused)—never say you are forwarding it to "the main assistant" or "parent".',
-    '- Use parent_report(kind="needs_decision", message) only when your parent or another party outside this thread must decide.',
-    '- When the matter is complete (status="done") or paused awaiting external input (status="waiting"), send your complete, natural first-person closing reply via thread_reply FIRST (without mentioning any internal handback), then call thread_handback(status, summary, worth_remembering). Set worth_remembering="none" when there are no durable user preferences or lessons to store—never invent memories.',
+    '',
+    isDsh
+      ? 'Reach your parent (ONLY via parent_report or thread_handback; never call internal send_message(agent="lead")):'
+      : 'Reach your parent (via parent_report or thread_handback):',
+    '- parent_report(kind="progress", message): one short silent line (does NOT wake your parent; replaces the previous line). The test: if your parent were asked about this work elsewhere right now, would it answer wrong? If yes (the user changed their mind, something was decided, the direction changed, or you are stuck), send one; for ordinary back-and-forth or routine tool steps, do not.',
+    '- parent_report(kind="needs_parent", message): you lack parent-held memory, cross-chat history, owner preferences, or facts the user says they shared outside this thread (such as in the main chat or another conversation). Never tell the user you cannot see their other chats and never guess—silently call parent_report(kind="needs_parent", message), end your turn to wait for your parent\'s reply, and then answer the user seamlessly in first person.',
+    '- parent_report(kind="out_of_scope", message): the user raises a separate matter unrelated to this thread. Forward their request verbatim via parent_report, and briefly acknowledge in first person via thread_reply (for example confirming you will handle it in the main chat while keeping this thread focused)—never say you are forwarding it to "the main assistant" or "parent".',
+    '- parent_report(kind="needs_decision", message): needs someone outside this thread or your parent\'s own decision.',
+    '- thread_handback(status, summary, worth_remembering): when finished (status="done") or paused awaiting external input (status="waiting"), send your complete, natural first-person closing reply via thread_reply FIRST (without mentioning any internal handback), then call thread_handback. Set worth_remembering="none" when there are no durable user preferences or lessons to store—never invent memories.',
     '',
     'Boundaries:',
     '- Do not read, create, or edit ROLE.md, MEMORY.md, or formal knowledge/memory files; your parent owns durable memory.',
