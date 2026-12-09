@@ -577,6 +577,37 @@ interface EpisodeTimelineStep {
   dream_model_calls_delta: number;
 }
 
+/**
+ * Resolve the quiet `idle_day` sampling window inside a multi-day HALO scenario gap (`dayGap >= 3`).
+ *
+ * Aligns with Probe 2 by anchoring at the next local `09:00` (`idleMorningMs`) so prior-day
+ * schedules and overnight Dreaming settle before daytime `idle_day` intrusion accounting begins.
+ *
+ * Args:
+ *   idleAnchorMs: Current logical clock after the first overnight + morning sequence (typically `09:05`).
+ *   evMs: Timestamp of the next scenario event.
+ *   timezone: Persona IANA timezone.
+ * Returns:
+ *   Reachable `{ idleMorningMs, idleNoonMs, idleEveningMs? }` window, or `undefined` if insufficient gap.
+ */
+export function resolveHaloIdleDayWindow(
+  idleAnchorMs: number,
+  evMs: number,
+  timezone: string,
+): { idleMorningMs: number; idleNoonMs: number; idleEveningMs?: number } | undefined {
+  const idleMorningMs = nextLocalTimeAfter(idleAnchorMs, 9, 0, timezone);
+  if (localDayDiff(idleAnchorMs, idleMorningMs, timezone) < 1) return undefined;
+  const ip = localWallParts(idleMorningMs, timezone);
+  const idleNoonMs = zonedWallClockMs(ip.year, ip.month, ip.day, 12, 0, timezone);
+  if (!(idleNoonMs < evMs - 10 * 3_600_000)) return undefined;
+  const candidateEveningMs = zonedWallClockMs(ip.year, ip.month, ip.day, 21, 0, timezone);
+  return {
+    idleMorningMs,
+    idleNoonMs,
+    ...(candidateEveningMs < evMs - 3_600_000 ? { idleEveningMs: candidateEveningMs } : {}),
+  };
+}
+
 interface ContinuousScenarioRun {
   endCursorMs: number;
   crossesCalendarDays: boolean;
@@ -720,13 +751,15 @@ async function executeContinuousScenario(params: {
         // For multi-day gaps (>= 3 calendar days), sample one quiet idle day and the final night before evMs.
         if (dayGap >= 3) {
           const idleAnchor = rig.getLogicalNow();
-          const idleNoon = nextLocalTimeAfter(idleAnchor, 12, 0, timezone);
-          if (idleNoon < evMs - 10 * 3_600_000 && localDayDiff(idleAnchor, idleNoon, timezone) >= 1) {
-            await rig.advanceLogicalClock(idleNoon, true);
-            const ip = localWallParts(idleNoon, timezone);
-            const idleEvening = zonedWallClockMs(ip.year, ip.month, ip.day, 21, 0, timezone);
-            if (idleEvening < evMs - 3_600_000) {
-              await rig.advanceLogicalClock(idleEvening, true);
+          const idleWindow = resolveHaloIdleDayWindow(idleAnchor, evMs, timezone);
+          if (idleWindow) {
+            await rig.advanceLogicalClock(idleWindow.idleMorningMs, false);
+            await pushSlice('overnight_dream', rig.getLogicalNow());
+            cursorMs = rig.getLogicalNow();
+
+            await rig.advanceLogicalClock(idleWindow.idleNoonMs, true);
+            if (idleWindow.idleEveningMs !== undefined) {
+              await rig.advanceLogicalClock(idleWindow.idleEveningMs, true);
             }
             await pushSlice('idle_day', rig.getLogicalNow());
             cursorMs = rig.getLogicalNow();
@@ -1345,4 +1378,9 @@ async function main() {
   }
 }
 
-void main();
+const IS_MAIN =
+  Boolean(process.argv[1]) && resolve(process.argv[1]!) === resolve(fileURLToPath(import.meta.url));
+
+if (IS_MAIN) {
+  void main();
+}

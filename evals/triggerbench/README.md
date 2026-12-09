@@ -173,6 +173,7 @@ uv run python evals/triggerbench/run.py \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-09（`bugfix-906` 评测底座时钟与沙盒可见面修复）**：通过共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 的 `sendOwnerMessage` 与 `advanceLogicalClock` 自动获得轮间离散事件逐点时钟步进（每个中间定时停靠独立重置 `turnBudget` 并在真实到期时刻结算，跨午夜不拖延定时或误伤 `quietMs`）与无条件 `idle()` 结算；同时经 `halo-runtime.ts` 隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`，消除模型无效探测造成的 `deniedTools` 噪音。
 - **2026-12-08（`feat-898`）**：
   - 首次接入 `TriggerBench`（锁定 `KristenZHANG/TriggerBench-Official@9e2185c3d071f73c195196ba1859631898017c8d`），确立唯一真实逐轮 IM 单聊模式，不提供 `replay` 预写直灌；
   - 抽离顶层共享基础设施 `evals/pa-eval-rig.ts` 与 `evals/eval_common.py`，由 `evals/halo/` 与 `evals/triggerbench/` 共同复用；

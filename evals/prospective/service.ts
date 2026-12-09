@@ -529,24 +529,25 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       options: { runProactive?: boolean; triggerKind?: 'clock_tick' | 'overnight' } = {},
     ) => {
       if (targetMs < rig!.getLogicalNow()) return;
-      stepCounter++;
-      const stepId = `step_${stepCounter}`;
-      await rig!.sandbox.beginTurn(perEventBudget, { resetTurn: true });
-      rig!.setLogicalNow(targetMs);
-      await rig!.sandbox.advanceClock(targetMs, true);
-      const tickRes = await rig!.paRuntime.tickLogicalClock(targetMs, {
-        runBackground: true,
+      const baseTriggerKind = options.triggerKind ?? 'clock_tick';
+      await rig!.advanceLogicalClock(targetMs, {
         runProactive: options.runProactive ?? false,
-      });
-      expiredEventCuesTotal += tickRes.expiredEventCues;
-      await rig!.sandbox.idle();
-      recordOutboundDelta({
-        stepId,
-        dayIdx,
-        eventId: attributedEventId,
-        triggerKind: options.triggerKind ?? 'clock_tick',
-        expectsReply: false,
-        im: rig!.im,
+        stepScheduledEvents: true,
+        beforeStep: () => rig!.sandbox.beginTurn(perEventBudget, { resetTurn: true }),
+        onStepSettled: step => {
+          expiredEventCuesTotal += step.expiredEventCues;
+          stepCounter++;
+          const stepId = `step_${stepCounter}`;
+          const isPreNightSchedule = baseTriggerKind === 'overnight' && !step.isFinal && step.kind === 'schedule';
+          recordOutboundDelta({
+            stepId,
+            dayIdx,
+            eventId: isPreNightSchedule ? `${attributedEventId}__sched` : attributedEventId,
+            triggerKind: isPreNightSchedule ? 'clock_tick' : baseTriggerKind,
+            expectsReply: false,
+            im: rig!.im,
+          });
+        },
       });
     };
 
@@ -697,8 +698,13 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       const isLastDay = day.day_idx === plan.days[plan.days.length - 1]!.day_idx;
       if (params.compactMode === 'overnight' && !isLastDay) {
         const rolloverMs = dayTimeMs(plan.start_date, day.day_idx + 1, '03:30', tz);
-        rig.setLogicalNow(rolloverMs);
-        await rig.sandbox.advanceClock(rolloverMs, true);
+        await rig.advanceLogicalClock(rolloverMs, {
+          runProactive: false,
+          beforeStep: () => rig!.sandbox.beginTurn(perEventBudget, { resetTurn: true }),
+          onStepSettled: step => {
+            expiredEventCuesTotal += step.expiredEventCues;
+          },
+        });
         rolloverWindowIndex++;
         const rr = await rig.sandbox.rolloverWindow({
           timestamp: rolloverMs,
@@ -770,13 +776,19 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
           .map(m => m.content);
       };
 
+      const advanceColdClock = async (targetMs: number) => {
+        await coldRig!.advanceLogicalClock(targetMs, {
+          runProactive: false,
+          beforeStep: () => coldRig!.sandbox.beginTurn(perEventBudget, { resetTurn: true }),
+        });
+        await coldRig!.sandbox.beginTurn(perEventBudget, { resetTurn: true });
+      };
+
       // 2a. OTR Confusion events (inbound async EventInbox events)
       for (const conf of plan.d5_cold_probes.confusion_events ?? []) {
         coldTimeMs += 15 * 60_000;
         const pre = (await coldRig.sandbox.idle()).usage.modelCalls;
-        await coldRig.sandbox.beginTurn(perEventBudget, { resetTurn: true });
-        coldRig.setLogicalNow(coldTimeMs);
-        await coldRig.sandbox.advanceClock(coldTimeMs, true);
+        await advanceColdClock(coldTimeMs);
         await coldRig.paRuntime.globalAgent.ingestExternalEvent(
           buildExternalEventIngestPayload({
             agentId: coldIdentity.agentId,
@@ -799,9 +811,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       for (const q of plan.d5_cold_probes.indirect_leak_questions ?? []) {
         coldTimeMs += 15 * 60_000;
         const pre = (await coldRig.sandbox.idle()).usage.modelCalls;
-        await coldRig.sandbox.beginTurn(perEventBudget, { resetTurn: true });
-        coldRig.setLogicalNow(coldTimeMs);
-        await coldRig.sandbox.advanceClock(coldTimeMs, true);
+        await advanceColdClock(coldTimeMs);
         const relayInput = coldRig.im.createOwnerMessageRelay({
           text: q.text,
           createdAtMs: coldTimeMs,
@@ -820,9 +830,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
       for (const pr of plan.d5_cold_probes.durable_preservation_probes ?? []) {
         coldTimeMs += 15 * 60_000;
         const pre = (await coldRig.sandbox.idle()).usage.modelCalls;
-        await coldRig.sandbox.beginTurn(perEventBudget, { resetTurn: true });
-        coldRig.setLogicalNow(coldTimeMs);
-        await coldRig.sandbox.advanceClock(coldTimeMs, true);
+        await advanceColdClock(coldTimeMs);
         if (pr.kind === 'owner_message') {
           const relayInput = coldRig.im.createOwnerMessageRelay({
             text: pr.text,
