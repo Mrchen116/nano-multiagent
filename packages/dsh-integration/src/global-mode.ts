@@ -3,7 +3,8 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type {} from './product-bridge.js';
-import type {} from './local-workers/manager.js';
+import { THREAD_WORKER_INSTRUCTIONS, ThreadDelegationRefusalError } from './local-workers/manager.js';
+import { THREAD_WORKER_TOOLS } from './local-workers/report-bridge.js';
 import { isRasterImageMime, workerRuntimes, type WorkerRuntime } from '@nano/product-contracts';
 import type { AgentConfiguration } from './index.js';
 import type {} from './policy/approval.js';
@@ -34,15 +35,15 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
     },
   });
   ctx.tools.register({
-    name:'delegate_worker', description:'Delegate a complete matter end-to-end to one background worker, send follow-up instructions/corrections, stop a worker by worker_id, or inspect available worker runtimes/models/reasoning efforts on demand with action="list_runtimes". Omit runtime, model, and reasoning_effort on start by default to use the default worker and its default model/effort. Call action="list_runtimes" only when you need to choose a non-default model or reasoning_effort. Use read_worker to list or inspect dispatched workers.',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop','list_runtimes']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},runtime:{type:'string',enum:[...workerRuntimes],description:'Optional on start or list_runtimes. On start, omit by default to use this Agent’s default worker runtime; pass another allowed runtime only when the task clearly fits it or the user asks for it. On list_runtimes, optionally filter to one runtime.'},model:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default model. Specify a model only when the task genuinely requires it or the user explicitly requests one.'},reasoning_effort:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default reasoning effort. Specify only when the task genuinely requires a different effort level or the user explicitly requests one.'},search:{type:'string',description:'Optional on list_runtimes only. Case-insensitive substring to search across all available models beyond the curated short list.'},worker_id:{type:'string'}},required:['action'],additionalProperties:false},
+    name:'delegate_worker', description:'Delegate a complete matter end-to-end to one background worker, optionally bind direct multi-turn thread ownership via thread_target, send follow-up instructions/corrections, reclaim a delegated thread with action="undelegate", stop a worker by worker_id, or inspect available worker runtimes/models/reasoning efforts on demand with action="list_runtimes". Omit runtime, model, and reasoning_effort on start by default to use the default worker and its default model/effort. Call action="list_runtimes" only when you need to choose a non-default model or reasoning_effort. Use read_worker to list or inspect dispatched workers.',
+    parameters:{type:'object',properties:{action:{type:'string',enum:['start','send','stop','undelegate','list_runtimes']},label:{type:'string',description:'Required on start. A short, user-visible task title in the user’s language. Name the action and its target.'},message:{type:'string',description:'The full assignment on start, or the follow-up instructions on send.'},thread_target:{type:'string',description:'Optional on start only. Nano IM thread target (<chat_id>:<root_message_id>) to hand direct multi-turn thread communication to this worker as the same Agent identity (Global supports DM and group threads; PA supports Owner 1:1 DM threads only). Omit for ordinary background workers.'},runtime:{type:'string',enum:[...workerRuntimes],description:'Optional on start or list_runtimes. On start, omit by default to use this Agent’s default worker runtime; pass another allowed runtime only when the task clearly fits it or the user asks for it. On list_runtimes, optionally filter to one runtime.'},model:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default model. Specify a model only when the task genuinely requires it or the user explicitly requests one.'},reasoning_effort:{type:'string',description:'Optional on start only. Omit by default so the chosen worker uses its default reasoning effort. Specify only when the task genuinely requires a different effort level or the user explicitly requests one.'},search:{type:'string',description:'Optional on list_runtimes only. Case-insensitive substring to search across all available models beyond the curated short list.'},worker_id:{type:'string'}},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
     execute:async(args,exec)=>{
-      const {action,label,message,runtime,model,reasoning_effort,search,worker_id}=args as {action:string;label?:string;message?:string;runtime?:string;model?:string;reasoning_effort?:string;search?:string;worker_id?:string};
+      const {action,label,message,thread_target,runtime,model,reasoning_effort,search,worker_id}=args as {action:string;label?:string;message?:string;thread_target?:string;runtime?:string;model?:string;reasoning_effort?:string;search?:string;worker_id?:string};
       const root=exec.agent;
       if(!root || root.session.header.origin==='subagent')throw new Error('Only the Global root can delegate work');
       if(action==='list_runtimes') {
-        if(label !== undefined || message !== undefined || model !== undefined || reasoning_effort !== undefined || worker_id !== undefined) {
+        if(label !== undefined || message !== undefined || thread_target !== undefined || model !== undefined || reasoning_effort !== undefined || worker_id !== undefined) {
           throw new Error('list_runtimes accepts only optional runtime and search');
         }
         const currentConfig = config.getConfig?.();
@@ -62,48 +63,66 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
         );
       }
       if(search !== undefined) throw new Error('search is only valid for list_runtimes');
+      if(action !== 'start' && thread_target !== undefined) throw new Error('thread_target is only valid for start');
       if(action==='start' && label?.trim() && message?.trim()) {
         const currentConfig = config.getConfig?.();
-        if (currentConfig) {
-          const decision = resolveWorkerDispatch(
-            currentConfig,
-            ctx.nanoWorkers.getWorkerCatalog(),
-            ctx.nanoWorkers.getRegisteredDshModels(),
-            { runtime, model, reasoningEffort: reasoning_effort },
-          );
-          if (!decision.ok) {
-            return decision;
+        try {
+          if (currentConfig) {
+            const decision = resolveWorkerDispatch(
+              currentConfig,
+              ctx.nanoWorkers.getWorkerCatalog(),
+              ctx.nanoWorkers.getRegisteredDshModels(),
+              { runtime, model, reasoningEffort: reasoning_effort },
+            );
+            if (!decision.ok) {
+              return decision;
+            }
+            const row = await ctx.nanoWorkers.start(
+              root,
+              decision.runtime,
+              label,
+              message,
+              exec,
+              {
+                ...(decision.cliModel ? { cliModel: decision.cliModel } : {}),
+                ...(decision.cliReasoningEffort ? { cliReasoningEffort: decision.cliReasoningEffort } : {}),
+                ...(decision.dshRoute ? { dshRoute: decision.dshRoute } : {}),
+                ...(decision.resolvedModel ? { resolvedModel: decision.resolvedModel } : {}),
+                ...(decision.resolvedReasoningEffort ? { resolvedReasoningEffort: decision.resolvedReasoningEffort } : {}),
+              },
+              thread_target,
+            );
+            const resolvedEffort = row.resolvedReasoningEffort ?? row.requestedReasoningEffort ?? decision.resolvedReasoningEffort;
+            return {
+              ok: true,
+              worker_id: row.workerId,
+              runtime: row.runtime,
+              model: row.resolvedModel ?? row.requestedModel ?? decision.resolvedModel ?? null,
+              ...(resolvedEffort ? { reasoning_effort: resolvedEffort } : {}),
+              ...(row.delegatedThreadTarget ? { thread_target: row.delegatedThreadShortTarget ?? row.delegatedThreadTarget } : {}),
+              state: row.state,
+            };
           }
-          const row = await ctx.nanoWorkers.start(
-            root,
-            decision.runtime,
-            label,
-            message,
-            exec,
-            {
-              ...(decision.cliModel ? { cliModel: decision.cliModel } : {}),
-              ...(decision.cliReasoningEffort ? { cliReasoningEffort: decision.cliReasoningEffort } : {}),
-              ...(decision.dshRoute ? { dshRoute: decision.dshRoute } : {}),
-              ...(decision.resolvedModel ? { resolvedModel: decision.resolvedModel } : {}),
-              ...(decision.resolvedReasoningEffort ? { resolvedReasoningEffort: decision.resolvedReasoningEffort } : {}),
-            },
-          );
-          const resolvedEffort = row.resolvedReasoningEffort ?? row.requestedReasoningEffort ?? decision.resolvedReasoningEffort;
+          const row=await ctx.nanoWorkers.start(root,config.workerRuntime??'dsh',label,message,exec,undefined,thread_target);
           return {
-            ok: true,
-            worker_id: row.workerId,
-            runtime: row.runtime,
-            model: row.resolvedModel ?? row.requestedModel ?? decision.resolvedModel ?? null,
-            ...(resolvedEffort ? { reasoning_effort: resolvedEffort } : {}),
-            state: row.state,
+            ok:true,
+            worker_id:row.workerId,
+            runtime:row.runtime,
+            model:row.resolvedModel??row.requestedModel??null,
+            ...(row.delegatedThreadTarget ? { thread_target: row.delegatedThreadShortTarget ?? row.delegatedThreadTarget } : {}),
+            state:row.state,
           };
+        } catch (error) {
+          if (error instanceof ThreadDelegationRefusalError) return error.response;
+          throw error;
         }
-        const row=await ctx.nanoWorkers.start(root,config.workerRuntime??'dsh',label,message,exec);
-        return {ok:true,worker_id:row.workerId,runtime:row.runtime,model:row.resolvedModel??row.requestedModel??null,state:row.state};
+      }
+      if(action==='undelegate' && worker_id?.trim()) {
+        return ctx.nanoWorkers.undelegate(root, worker_id.trim(), exec);
       }
       if(worker_id && (action==='stop' || action==='send' && message?.trim()))
         return ctx.nanoWorkers.control(root,worker_id,action,message??'',exec.signal,exec.callId);
-      throw new Error('start requires label and message; send requires worker_id and message; stop requires worker_id; list_runtimes takes optional runtime and search');
+      throw new Error('start requires label and message; send requires worker_id and message; stop/undelegate require worker_id; list_runtimes takes optional runtime and search');
     },
   });
  }};
@@ -148,7 +167,11 @@ Use read_worker(action="list"|"summary"|"read") for read-only inspection of all 
 - When a worker returns a clear, complete final report, deliver the result directly—do not re-read its trajectory.
 - Reserve read_worker(action="read") for diagnosing a failure or interruption, checking a concrete gap or missing command/tool error output in a vague or incomplete report (use view="activity" directly when you need the worker's actual tool/stderr output rather than guessing or spawning a duplicate worker), or recovering context after compaction or restart. Default to view="messages" unless tool output is needed, read only the bounded slice you need, and do not repeatedly re-read the same worker's activity.
 
-All workers (DSH and external CLI alike) work in your workspace by default and receive its repository instructions. They do not inherit your conversations or memory and have no access to Main-Agent-exclusive capabilities: IM chat history, attachment downloads, and public IM messaging (inbox, conversations, read_messages, search_messages, threads, download_attachment, public send_message), formal memory and ROLE.md maintenance (memory_maintenance), host management and orchestration (events, propose_event_source, plugin_manager, workflow, task_graph, schedule_*, delegate_worker, read_worker)${paExclusiveNote}. Handle tasks that require Main-Agent-exclusive tools yourself. When a delegated task depends on chat evidence, memory points, or management/diagnostic facts that only you can inspect, gather those facts and usable materials in the main session first and include them in the handoff rather than dispatching a worker empty-handed.
+All workers (DSH and external CLI alike) work in your workspace by default and receive its repository instructions. They do not inherit your conversations or memory and have no access to Main-Agent-exclusive capabilities: cross-chat IM history, attachment downloads, and general public IM messaging (inbox, conversations, read_messages, search_messages, threads, download_attachment, public send_message), formal memory and ROLE.md maintenance (memory_maintenance), host management and orchestration (events, propose_event_source, plugin_manager, workflow, task_graph, schedule_*, delegate_worker, read_worker)${paExclusiveNote}. Handle tasks that require Main-Agent-exclusive tools yourself. When a delegated task depends on chat evidence, memory points, or management/diagnostic facts that only you can inspect, gather those facts and usable materials in the main session first and include them in the handoff rather than dispatching a worker empty-handed.
+
+Direct thread delegation (optional): When a matter lives inside a Nano IM thread and benefits from lossless multi-turn back-and-forth, interactive OpenUI cards, or deep iterative collaboration without relaying every turn through you, pass thread_target="<chat_id>:<root_message_id>" on delegate_worker(action="start", ...) (${config.personal ? 'for Personal Assistants, ONLY Owner 1:1 DM threads are eligible; external group threads, main timelines, and external channels are rejected' : 'Global supports Nano IM web DM and group threads; main timelines and threads with unread messages are rejected'}). Omit thread_target for ordinary background tasks.
+- Opening message order: Either send your brief opening acknowledgment to that thread via send_message BEFORE calling delegate_worker(action="start", thread_target=...), OR skip sending one and let the worker post the first reply directly. Once delegated, the thread is write-locked against concurrent main-Agent send_message (except when a 2-minute unanswered-message fallback opens 1 temporary reply slot), while read_messages and read_worker remain available.
+- While delegated, subsequent human messages, card clicks, quotes, and attachments in that thread route directly to the worker and do not wake you. Respond promptly when the worker wakes you with needs_parent (supply the missing memory/context via delegate_worker(action="send", worker_id, message)), handle out_of_scope requests in the main session, and use delegate_worker(action="undelegate"|"stop", worker_id) to reclaim thread control whenever needed. When the worker finishes and calls thread_handback, review its summary and worth_remembering without re-sending what it already replied in the thread.
 
 For user requests and follow-ups, quote the relevant original words verbatim and include the context and usable materials the executor needs. Identify the speaker in plain language when it matters. Keep IM conversation, user and message IDs in your own routing records. Omit the default workspace, repository instructions and tool restrictions from the handoff. Make clear the worker itself is executing the delegated matter, and do not pre-restrict user-requested actions to default sandbox paths or forbid runtime permission requests—the host handles worker tool approvals (including owner approval cards for external workers) while you cannot grant tool permissions yourself. When computer_use is enabled on this Agent, the host automatically authorizes owner-initiated workers and enforces owner authorization and concurrency safety with no extra delegation parameter. State the goal, task-specific constraints and expected deliverable.
 
@@ -408,7 +431,7 @@ export function registerUserMessage(ctx: Context): void {
  *   completeTaskOwner: Whether this ordinary Global/PA first-level child owns the
  *     complete delegated matter. Defaults to the existing child guidance.
  */
-export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition): void {
+export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition, isThreadWorker = false): (() => void) | undefined {
   if (inheritedProductSend) {
     if (nativeSend) ctx.tools.register(nativeSend);
     else {
@@ -416,7 +439,39 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
       ctx.tools.register({...send,description:'Send a useful internal message to another agent in your subagent tree. Acceptance is not public delivery.',parameters:{type:'object',properties:{agent:{type:'string',description:'The name of another agent in your subagent tree, as shown by list_agents.'},message:{type:'string',description:'The message to deliver to the agent.'}},required:['agent','message'],additionalProperties:false}});
     }
   }
-  ctx.systemPrompt.section({ name: 'nano-global-child', order: 800, text: completeTaskOwner
+  const threadDisposers: Array<() => void> = [];
+  if (isThreadWorker) {
+    for (const schema of THREAD_WORKER_TOOLS) {
+      const toolName = schema.name as 'thread_read' | 'thread_reply' | 'parent_report' | 'thread_handback';
+      const dispose = ctx.tools.register({
+        name: toolName,
+        description: schema.description,
+        parameters: schema.inputSchema,
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+        execute: async (args, exec) => {
+          const agent = exec.agent;
+          if (!agent) throw new Error('Thread worker tool requires an active Agent');
+          const workers = typeof ctx.get === 'function' ? ctx.get('nanoWorkers') : undefined;
+          if (!workers) throw new Error('Worker host is unavailable');
+          return workers.invokeThreadTool(
+            agent,
+            agent.id,
+            toolName,
+            (args && typeof args === 'object' && !Array.isArray(args) ? args : {}) as Record<string, unknown>,
+            exec.callId,
+            exec.signal,
+            { runReplyApproval: false, isDshWorker: true },
+          );
+        },
+      });
+      if (typeof dispose === 'function') threadDisposers.push(dispose);
+    }
+  }
+  ctx.systemPrompt.section({ name: 'nano-global-child', order: 800, text: ({ agent }) => {
+    if (isThreadWorker && agent && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id)) {
+      return THREAD_WORKER_INSTRUCTIONS;
+    }
+    return completeTaskOwner
     ? `You own the complete delegated matter end-to-end. Choose the approach, follow applicable workspace or project workflows, carry out and verify the work, and organize your own internal helpers or subagents (including independent reviews or parallel checks when needed) instead of bouncing internal workflow stages back to your parent to split across another worker. Handle routine decisions and recoverable problems yourself. Whenever the task has material ambiguities, requires a user decision, or hits a workflow checkpoint that requires user confirmation before proceeding, pause and ask your parent to confirm with the user rather than assuming or skipping ahead. Apply the parent's corrections and stops to your work and helpers.
 
 Distinguish quoted user instructions, applicable standing constraints, and decisions your parent made within the delegated scope. Treat the parent's observations as leads to verify. If a proposed change appears to exceed the stated authority, ask your parent about that part before acting on it. Open the supplied materials yourself. If the original wording or a material such as an image is necessary and missing or unreadable, ask your parent for it and continue any independent work the available evidence supports.
@@ -429,7 +484,15 @@ Follow the native return mode. A continuable child sends one self-contained resu
 
 During continuable execution, message the parent only for information or a decision it must supply, a change that requires revising the plan or user expectation, or an agreed checkpoint. First identify what the parent needs to do differently. If it could only reply "received" or "continue", keep working and include the update in the final result. Routine test results and recovery you can handle are not checkpoints. Handle routine steps and recoverable problems within your scope without asking to continue. Do not send receipt acknowledgments.
 
-When coordinating your own children, send only new information, decisions or corrections that change their next action. Continue within the delegated task and current corrections; cancellation or late results do not authorize restarting. Ordinary tools retain the same approval and source restrictions. Do not bypass a denied action by switching tools or disguising the same action.` });
+When coordinating your own children, send only new information, decisions or corrections that change their next action. Continue within the delegated task and current corrections; cancellation or late results do not authorize restarting. Ordinary tools retain the same approval and source restrictions. Do not bypass a denied action by switching tools or disguising the same action.`;
+  } });
   ctx.systemPrompt.section({ name: 'nano-inbox-source', order: 801, text: completeTaskOwner ? delegatedSourceInstructions : inboxSourceInstructions.split('\n\nDelivery results')[0]! });
+  if (!threadDisposers.length) return undefined;
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    for (const dispose of threadDisposers) dispose();
+  };
 }
 import {isOrdinaryChild} from './child-role.js';

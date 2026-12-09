@@ -1226,6 +1226,7 @@ logicalClock = LogicalClockController.fromEnvironment({
   tickNode: async nowMs => {
     await paRuntime.tickLogicalClock(nowMs, {
       runProactive: true,
+      runBackground: true,
       beforeProactive: () => heartbeat.tick(undefined, false, nowMs),
     });
   },

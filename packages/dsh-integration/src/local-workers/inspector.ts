@@ -546,6 +546,17 @@ export class WorkerInspector {
       ...(row.tokensPartial ? { tokens_partial: true } : {}),
       ...(isoTime(row.createdAt) ? { created_at: isoTime(row.createdAt) } : {}),
       ...(isoTime(row.updatedAt) ? { updated_at: isoTime(row.updatedAt) } : {}),
+      ...(row.delegatedThreadTarget
+        ? {
+            delegated_thread: {
+              target: row.delegatedThreadShortTarget ?? row.delegatedThreadTarget,
+              ...(row.delegatedProgressSummary ? { progress_summary: row.delegatedProgressSummary } : {}),
+              ...(isoTime(row.delegatedProgressUpdatedAt)
+                ? { progress_updated_at: isoTime(row.delegatedProgressUpdatedAt) }
+                : {}),
+            },
+          }
+        : {}),
     }));
 
     return {
@@ -622,6 +633,17 @@ export class WorkerInspector {
       ...(tokensPartial ? { tokens_partial: true } : {}),
       ...(isoTime(row.createdAt) ? { created_at: isoTime(row.createdAt) } : {}),
       ...(isoTime(updatedAt) ? { updated_at: isoTime(updatedAt) } : {}),
+      ...(row.delegatedThreadTarget
+        ? {
+            delegated_thread: {
+              target: row.delegatedThreadShortTarget ?? row.delegatedThreadTarget,
+              ...(row.delegatedProgressSummary ? { progress_summary: row.delegatedProgressSummary } : {}),
+              ...(isoTime(row.delegatedProgressUpdatedAt)
+                ? { progress_updated_at: isoTime(row.delegatedProgressUpdatedAt) }
+                : {}),
+            },
+          }
+        : {}),
       recent_activity: recentActivity,
       ...(reportPreview
         ? {

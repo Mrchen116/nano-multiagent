@@ -87,8 +87,11 @@ export function hostedWorkerMcp(
   parent: WorkerMcpLaunch,
   computer?: WorkerMcpLaunch,
   plugins?: { launch: WorkerMcpLaunch; tools: string[] },
+  thread?: WorkerMcpLaunch,
 ) {
-  const servers = [{ server: 'nano-parent', launch: parent, tools: ['send_message'] }];
+  const servers = thread
+    ? [{ server: 'nano-thread', launch: thread, tools: ['thread_read', 'thread_reply', 'parent_report', 'thread_handback'] }]
+    : [{ server: 'nano-parent', launch: parent, tools: ['send_message'] }];
   if (computer) servers.push({ server: 'nano-computer', launch: computer, tools: ['computer_use'] });
   if (plugins && plugins.tools.length > 0) {
     servers.push({ server: 'nano-tools', launch: plugins.launch, tools: [...plugins.tools] });

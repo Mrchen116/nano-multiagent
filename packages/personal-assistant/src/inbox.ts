@@ -383,6 +383,21 @@ export class InboxStore {
       if (control) this.db.prepare('INSERT OR IGNORE INTO relay_controls(agent_id,message_id,input) VALUES(?,?,?)').run(input.agent_id,input.message.id,JSON.stringify(input));
     });
   }
+  /** Record only the relay receipt (status='accepted') for a message routed straight to a delegated Worker without creating an unread Inbox row. */
+  acceptDelegatedRelay(input: RelayInput): void {
+    if (this.deletedAgent(input.agent_id) || this.skipped(input)) return;
+    writeTransaction(this.db, () => {
+      this.db.prepare(`INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,read_pending) VALUES(?,?,?,?,
+        coalesce((SELECT status FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),'accepted'),
+        coalesce((SELECT min(read_pending,1) FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),0))`)
+        .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), input.agent_id, input.message.id, input.agent_id, input.message.id);
+      this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
+    });
+  }
+  /** Check whether an Agent currently has any unconsumed Inbox messages for one exact canonical target. */
+  hasUnreadTarget(agentId: string, target: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM inbox WHERE agent_id=? AND target=? AND consumed=0 LIMIT 1').get(agentId, target);
+  }
   /** Return bounded receipt obligations without depending on runtime availability. */
   pendingRelays(channel?: 'im' | 'feishu', deferred: readonly string[] = []): {input:RelayInput;status:string}[] {
     return (this.db.prepare(`
