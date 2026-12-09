@@ -31,8 +31,8 @@ struct ConversationView: View {
         store.messageLocation.flatMap { $0.conversationID == conversationID ? $0 : nil }
     }
     private var directContact: Contact? {
-        guard conversation?.type == "direct", let actor = conversation?.participants.first(where: { $0.type == "agent" }) else { return nil }
-        return workContacts[actor.id]
+        guard let agentID = conversation?.directActivityAgentID else { return nil }
+        return workContacts[agentID]
     }
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var editing = false

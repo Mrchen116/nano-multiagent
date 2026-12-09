@@ -1243,6 +1243,7 @@ body {
 .chat-search-more { border: 0; background: transparent; color: var(--im-accent); font: inherit; font-size: 0.78rem; padding: 10px 8px; cursor: pointer; }
 
 .chat-sidebar-row {
+  --im-pair-cutout: var(--im-surface);
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -1260,11 +1261,13 @@ body {
 }
 
 .chat-sidebar-row:hover {
+  --im-pair-cutout: var(--im-hover);
   background: var(--im-hover);
 }
 
 .chat-sidebar-row--active,
 .chat-sidebar-row--active:hover {
+  --im-pair-cutout: #f1f1f1;
   background: #f1f1f1;
 }
 
@@ -1718,6 +1721,7 @@ body {
 }
 
 .chat-pane-header {
+  --im-pair-cutout: var(--im-surface);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2931,6 +2935,50 @@ a.im-md-link--in-app:hover {
 
 .chat-avatar-status--running {
   background: oklch(0.70 0.18 60);
+}
+
+/* Diagonal pair avatar for 1v1 AI collaborations and read-only observer chats */
+.chat-pair-avatar {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.chat-pair-avatar-item {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-pair-avatar-item--back.chat-pair-avatar-item--agent {
+  top: -1px;
+  left: -1px;
+  z-index: 1;
+}
+
+.chat-pair-avatar-item--front.chat-pair-avatar-item--agent {
+  bottom: -1px;
+  right: -1px;
+  z-index: 2;
+}
+
+.chat-pair-avatar-item--back.chat-pair-avatar-item--person {
+  top: 1px;
+  left: 1px;
+  z-index: 1;
+}
+
+.chat-pair-avatar-item--front.chat-pair-avatar-item--person {
+  bottom: 1px;
+  right: 1px;
+  z-index: 2;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--im-pair-cutout, var(--im-surface, #ffffff));
+}
+
+.assistant-portrait--cutout {
+  overflow: visible;
 }
 
 /* Composer suggestion lists */
