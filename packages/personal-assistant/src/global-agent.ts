@@ -2631,7 +2631,7 @@ export class GlobalAgent {
       ...(interactive ? { interactive } : {}),
       ...(replyTo ? { reply_to_message_id: replyTo } : {}),
       in_thread_of: active.threadRootMessageId,
-      from_session_id: `${binding.agentId}|worker_thread:${workerId}:${call.operationId}`,
+      from_session_id: `${binding.agentId}|tool_call:worker_thread:${workerId}:${call.operationId}`,
     });
     const messageId = typeof response.payload.message_id === 'string' ? response.payload.message_id : '';
     const replyAt = this.clockNow();

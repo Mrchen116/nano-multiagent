@@ -165,9 +165,10 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
       const secondBlocked = await product.call(callOf('send_message', { target: 'conv-dm:root-1', text: 'Another' }));
       expect(secondBlocked).toMatchObject({ status: 'thread_delegated', worker_id: 'w-1' });
 
-      // Worker reply settles pending messages and publishes to IM.
+      // Worker reply settles pending messages and publishes to IM using the IM gateway `|tool_call:` from_session_id format.
       const replyRes = await product.call(callOf('worker.thread.reply', { worker_id: 'w-1', text: 'Here is the plan' }, 'w-1'));
       expect(replyRes).toMatchObject({ status: 'sent' });
+      expect(String(published.at(-1)?.from_session_id)).toMatch(/^a\|tool_call:worker_thread:w-1:/);
 
       // DSH subagent identity spoof rejected.
       await expect(product.call(callOf('worker.thread.reply', { worker_id: 'w-other', text: 'spoof' }, 'w-1')))
