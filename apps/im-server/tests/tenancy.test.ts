@@ -1,24 +1,12 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createServer } from '../src/server.js';
+import { createServerFixture, temporaryDirectory } from './server-fixture.js';
 import { openDatabase } from '../src/db.js';
 import { TaskGraphService } from '../src/task-graphs.js';
 import { EventEmitter } from 'node:events';
 
-const cleanups: Array<() => unknown | Promise<unknown>> = [];
-afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
-async function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'im-tenancy-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const app = await createServer({ dbPath: join(dir, 'im.db'), publicUrl: 'http://localhost', jwtSecret: 'tenancy-test-secret' });
-  cleanups.push(() => app.close());
-  const register = async (name: string) => app.im.identity.register(name, 'password-123', name);
-  const request = (token: string, method: any, url: string, payload?: any) => app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
-  return { app, db: app.im.db, register, request };
-}
 function agent(db: DatabaseSync, id: string, owner: string, space: string) {
   db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,?,'online')").run(id, owner, id);
   db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,work_mode,tool_allowlist_json,created_at,updated_at) VALUES(?,?,?,?,?,'global','[\"task_graph\"]','2026-01-01','2026-01-01')").run(id, owner, id, id, space);
@@ -26,7 +14,7 @@ function agent(db: DatabaseSync, id: string, owner: string, space: string) {
 }
 
 it('registers a usable private account, keeps join explicit and never publishes private resources after approval', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const a = await register('alice'), b = await register('bob'), admin = await register('admin');
   expect(a.user).toMatchObject({ membership_status: 'none', personal_space_enabled: true, account_status: 'active', is_company_admin: false });
   db.prepare("UPDATE users SET personal_space_enabled=0,membership_status='active',is_company_admin=1 WHERE id=?").run(admin.user.id);
@@ -62,7 +50,7 @@ it('registers a usable private account, keeps join explicit and never publishes 
 });
 
 it('keeps the registered personal assistant and private history through company application and approval', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const admin = await register('pa-admin');
   app.im.identity.initializeCompany(admin.user.id);
   const registration = await app.inject({ method: 'POST', url: '/im/v1/auth/register', payload: { username: 'pa-new-owner', password: 'password-123', display_name: 'New owner' } });
@@ -107,8 +95,7 @@ it('keeps the registered personal assistant and private history through company 
 });
 
 it('upgrades old rows once without activating pending or suspended accounts or changing resource identifiers', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'im-migration-')), path = join(dir, 'old.db');
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(temporaryDirectory('im-migration-'), 'old.db');
   const old = new DatabaseSync(path);
   const schema = readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8')
     .replace(/personal_space_enabled INTEGER NOT NULL DEFAULT 0,\s*/g, '')
@@ -126,7 +113,7 @@ it('upgrades old rows once without activating pending or suspended accounts or c
 });
 
 it('filters live events, replay and native trajectory by current space after company revocation', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const a = await register('stream-owner'), b = await register('stream-outsider'), admin = await register('stream-admin');
   db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(a.user.id, admin.user.id);
   db.prepare("UPDATE users SET is_company_admin=1 WHERE id=?").run(admin.user.id);
@@ -138,8 +125,8 @@ it('filters live events, replay and native trajectory by current space after com
   expect(company.id).toBeTruthy();
   const p = app.im.messaging.insertMessage(personal.id, a.user.id, 'user', 'private content', [], null);
   const c = app.im.messaging.insertMessage(company.id, a.user.id, 'user', 'company content', [], null);
-  app.im.messaging.event(personal.id, p.id, 'message.completed', {content: p.content});
-  app.im.messaging.event(company.id, c.id, 'message.completed', {content: c.content});
+  app.im.messaging.event(personal.id, p.id, 'message.completed', {content: p.content,token_usage:null});
+  app.im.messaging.event(company.id, c.id, 'message.completed', {content: c.content,token_usage:null});
   app.im.identity.transition(admin.user.id, a.user.id, 'suspend');
   const fresh = await app.im.identity.login('stream-owner', 'password-123');
   const streams = [fresh, b].map(pair => {
@@ -166,8 +153,47 @@ it('filters live events, replay and native trajectory by current space after com
   expect(rejected[0]).toMatchObject({type: 'failed'});
 });
 
+it('applies the replay count and age limits only to the signed-in user’s visible events', async () => {
+  const {app, db, register, request} = await createServerFixture();
+  const [reader, other] = await Promise.all([register('replay-reader'), register('replay-other')]);
+  async function privateChat(account: typeof reader, suffix: string) {
+    agent(db, suffix, account.user.id, `personal:${account.user.id}`);
+    const response = await request(account.access_token, 'POST', '/im/v1/conversations',
+      {title: suffix, type: 'direct', participants: [{type: 'agent', id: suffix}]});
+    expect(response.statusCode).toBe(201);
+    return response.json().id as string;
+  }
+  const first = await privateChat(reader, 'replay-first');
+  const second = await privateChat(reader, 'replay-second');
+  const hidden = await privateChat(other, 'replay-hidden');
+  const record = db.prepare(`INSERT INTO conversation_events(conversation_id,event_type,delivery_status,payload_json,created_at)
+    VALUES(?,'message.completed','completed',?,?)`);
+  const add = (chat: string, content: string, at = new Date().toISOString()) => Number(record.run(chat, JSON.stringify({content,message_id:'test-message',token_usage:null}), at).lastInsertRowid);
+  const start = add(first, 'already seen');
+  const frames: {op: string; reason?: string; event_id?: number; conversation_id?: string}[] = [];
+  const browser = {socket: {readyState:1, bufferedAmount:0, send: (raw: string) => frames.push(JSON.parse(raw))} as any,
+    userId:reader.user.id, sessionId:app.im.identity.accessSession(reader.access_token).sid, ready:false, cursor:start};
+  const relevantFirst = add(second, 'first missed');
+  db.exec('BEGIN');
+  for (let i = 0; i < 2001; i++) add(hidden, 'unrelated', '2000-01-01T00:00:00.000Z');
+  db.exec('COMMIT');
+  const relevantSecond = add(first, 'second missed');
+  const replay = (cursor: number) => { frames.length = 0; app.im.gateway.replay(browser, cursor); return frames.filter(frame => frame.op === 'resync_required' || frame.conversation_id); };
+  expect(replay(start).map(frame => frame.event_id)).toEqual([relevantFirst, relevantSecond]);
+  expect(browser.cursor).toBe(relevantSecond);
+  const irrelevantOnly = add(hidden, 'only unrelated');
+  expect(replay(relevantSecond)).toEqual([]);
+  const expired = add(second, 'missed and old', '2000-01-01T00:00:00.000Z');
+  expect(replay(irrelevantOnly)).toEqual([{op:'resync_required', reason:'replay_window_expired'}]);
+  expect(replay(0).map(frame => frame.event_id)).toContain(expired);
+  db.exec('BEGIN');
+  for (let i = 0; i < 2001; i++) add(i % 2 ? first : second, 'visible');
+  db.exec('COMMIT');
+  expect(replay(expired)).toEqual([{op:'resync_required', reason:'gap_too_large'}]);
+});
+
 it('does not replay old private task mutation receipts after the Agent changes private owner', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const before = await register('before-transfer'), after = await register('after-transfer');
   agent(db, 'transferred', before.user.id, `personal:${before.user.id}`);
   const chat = (await request(before.access_token, 'POST', '/im/v1/conversations', {title:'Transfer task chat',type:'direct',participants:[{type:'agent',id:'transferred'}]})).json();
@@ -184,7 +210,7 @@ it('does not replay old private task mutation receipts after the Agent changes p
 });
 
 it('acknowledges revoked company work without blocking the shared private journal or replaying dropped content', async () => {
-  const { app, db, register } = await fixture();
+  const { app, db, register } = await createServerFixture();
   const owner = await register('mixed-owner');
   agent(db, 'mixed-private', owner.user.id, `personal:${owner.user.id}`);
   agent(db, 'mixed-company', owner.user.id, 'company:default');
@@ -202,7 +228,7 @@ it('acknowledges revoked company work without blocking the shared private journa
 });
 
 it('closes revoked company trajectory reads while the same node remains usable for personal work', async () => {
-  const { app, db, register } = await fixture();
+  const { app, db, register } = await createServerFixture();
   const owner = await register('native-owner'), reader = await register('native-reader');
   db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(owner.user.id, reader.user.id);
   db.prepare('UPDATE users SET is_company_admin=1 WHERE id=?').run(reader.user.id);
@@ -250,7 +276,7 @@ it('closes revoked company trajectory reads while the same node remains usable f
 });
 
 it('resumes both spaces after a revoked mixed node is handed to an approved owner', async () => {
-  const {app, db, register} = await fixture();
+  const {app, db, register} = await createServerFixture();
   const before = await register('handoff-old'), after = await register('handoff-new');
   agent(db, 'handoff-private', before.user.id, `personal:${before.user.id}`);
   agent(db, 'handoff-company', before.user.id, 'company:default');
@@ -269,7 +295,7 @@ it('resumes both spaces after a revoked mixed node is handed to an approved owne
 });
 
 it('lets both real Agent owners observe existing direct history and events without acquiring membership or write rights', async () => {
-  const { app, db, register, request } = await fixture();
+  const { app, db, register, request } = await createServerFixture();
   const alice = await register('observer-alice'), bob = await register('observer-bob'), outsider = await register('observer-admin');
   db.prepare("UPDATE users SET membership_status='active',is_company_admin=1").run();
   agent(db, 'left', alice.user.id, 'company:default');
@@ -285,7 +311,8 @@ it('lets both real Agent owners observe existing direct history and events witho
   db.prepare("UPDATE conversations SET owner_id='legacy-orphan' WHERE id=?").run(cross);
   const interactive = {format:'openui',catalog_version:'nano-iui-1',source:'$body = "Read only"\nroot = Col([Form([TextArea($body, "Draft"), Button("Continue", @SendToChat("Continue"))])])'};
   const histories = [cross, same, personal].map(id => messaging.insertMessage(id, id === personal ? 'agent-private-left' : 'agent-left', 'agent', 'existing history', [], null, 'completed', id === cross ? {interactive} : {}));
-  const interactionPath = `/im/v1/conversations/${cross}/messages/${histories[0].id}/interaction-state`;
+  const messagePath = `/im/v1/conversations/${cross}/messages/${histories[0].id}`;
+  const interactionPath = `${messagePath}/interaction-state`;
   db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(cross,alice.user.id);
   const upload = await app.inject({method:'POST',url:`/im/v1/uploads?conversation_id=${cross}&file_name=history.txt`,payload:'historical attachment',headers:{authorization:`Bearer ${alice.access_token}`,'content-type':'text/plain'}});
   expect(upload.statusCode).toBe(201);
@@ -297,6 +324,7 @@ it('lets both real Agent owners observe existing direct history and events witho
     expect(detail.statusCode).toBe(200);
     expect(detail.json()).toMatchObject({is_observer: true, is_member: false, can_write: false, can_join: false, title: 'left ↔ right', participant_ids: ['agent-left', 'agent-right']});
     expect((await request(pair.access_token, 'GET', `/im/v1/conversations/${cross}/messages`)).json().items[0].message.content).toBe('existing history');
+    expect((await request(pair.access_token, 'GET', messagePath)).json().message.content).toBe('existing history');
     const ids = (await request(pair.access_token, 'GET', '/im/v1/conversations')).json().items.map((c: any) => c.id);
     expect(ids.filter((id: string) => id === cross)).toHaveLength(1);
     expect((await request(pair.access_token, 'GET', '/im/v1/sync')).json().items.map((c: any) => c.id)).toContain(cross);
@@ -314,6 +342,7 @@ it('lets both real Agent owners observe existing direct history and events witho
     expect((await app.inject({method:'POST', url:`/im/v1/uploads?conversation_id=${cross}&file_name=note.txt`, payload:'blocked',headers:{authorization:`Bearer ${pair.access_token}`,'content-type':'text/plain'}})).statusCode).toBe(404);
   }
   expect((await request(outsider.access_token, 'GET', media)).statusCode).toBe(404);
+  expect((await request(outsider.access_token, 'GET', messagePath)).statusCode).toBe(404);
   expect((await request(outsider.access_token, 'GET', interactionPath)).statusCode).toBe(404);
   expect(db.prepare('SELECT COUNT(*) n FROM interaction_drafts').get()).toEqual({n:0});
   expect((await request(outsider.access_token, 'GET', `/im/v1/conversations/${cross}`)).statusCode).toBe(404);
@@ -329,17 +358,26 @@ it('lets both real Agent owners observe existing direct history and events witho
     app.im.gateway.browsers.add(browser);
     return {frames, browser};
   });
-  const first = messaging.event(cross, null, 'message.created', {content:'live collaboration'});
+  // A second login for the same observer has an independent delivery session.
+  const secondLogin = await app.im.identity.login('observer-bob', 'password-123');
+  const secondSocket = {readyState:1, bufferedAmount:0, send:vi.fn(), close:vi.fn()};
+  const secondSession = app.im.identity.accessSession(secondLogin.access_token).sid;
+  app.im.gateway.browsers.add({socket:secondSocket as any, userId:bob.user.id, sessionId:secondSession, ready:true, cursor:0});
+  const first = messaging.event(cross, histories[0]!.id, 'message.completed', {content:'live collaboration',token_usage:null});
   expect(streams.map(s => s.frames.some(f => f.event_id === first.event_id))).toEqual([true,true,false]);
   for (const s of streams) { s.frames.length = 0; app.im.gateway.replay(s.browser, 0); }
   expect(streams.map(s => s.frames.some(f => f.event_id === first.event_id))).toEqual([true,true,false]);
+  expect(secondSocket.send).toHaveBeenCalledTimes(1);
+  db.prepare('UPDATE auth_sessions SET revoked=1 WHERE session_id=?').run(secondSession);
   // Runtime availability is not ownership: preserve offline/stale known history.
   db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='right'").run();
   expect((await request(alice.access_token, 'GET', `/im/v1/conversations/${cross}`)).statusCode).toBe(200);
   db.prepare("UPDATE agent_profiles SET owner_id=? WHERE agent_id='left'").run(bob.user.id);
-  const next = messaging.event(cross, null, 'message.created', {content:'after ownership change'});
+  const next = messaging.event(cross, histories[0]!.id, 'message.completed', {content:'after ownership change',token_usage:null});
   expect(streams[0].frames.some(f => f.event_id === next.event_id)).toBe(false);
   expect(streams[1].frames.some(f => f.event_id === next.event_id)).toBe(true);
+  expect(secondSocket.send).toHaveBeenCalledTimes(1);
+  expect(secondSocket.close).toHaveBeenCalledWith(1008);
   streams[0].frames.length = 0; app.im.gateway.replay(streams[0].browser, 0);
   expect(streams[0].frames.some(f => f.conversation_id === cross)).toBe(false);
   expect((await request(alice.access_token, 'GET', media)).statusCode).toBe(404);

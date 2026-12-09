@@ -22,13 +22,15 @@ struct AgentContractsTests {
         #expect(!isAgentStateConflict(APIError(status: 503, detail: "Pending", code: "config_apply_pending")))
     }
 
-    @Test func configPatchPreservesEmptyExplicitSelectionsAndModelOrder() throws {
-        let response = #"{"agent_id":"a","owner_id":"u","node_id":"n","display_name":"Agent","description":"","skills":[],"skills_selection_mode":"explicit_allowlist","tool_allowlist":[],"group_reply_policy":"NO_REPLY","default_model":null,"model_fallbacks":["second","third"],"reasoning_effort":null,"work_mode":"single_thread","workspace_root":"/workspace/a","workspace_is_default":false,"profile_version":8,"features":{"heartbeat":true},"custom_prompt":"Keep this","heartbeat_json":"{\"every\":\"45m\",\"active_hours\":{\"start\":\"09:00\",\"end\":\"18:00\",\"timezone\":\"Asia/Shanghai\"}}"}"#
+    @Test func configPatchPreservesEmptyDenylistSelectionsAndModelOrder() throws {
+        let response = #"{"agent_id":"a","owner_id":"u","node_id":"n","display_name":"Agent","description":"","skills":[],"skills_selection_mode":"explicit_denylist","tool_allowlist":[],"collaboration_scope":"owner_only","default_model":null,"model_fallbacks":["second","third"],"reasoning_effort":null,"work_mode":"single_thread","workspace_root":"/workspace/a","workspace_is_default":false,"profile_version":8,"features":{"heartbeat":true},"heartbeat_json":"{\"every\":\"45m\",\"active_hours\":{\"start\":\"09:00\",\"end\":\"18:00\",\"timezone\":\"Asia/Shanghai\"}}"}"#
         let config = try JSONDecoder().decode(AgentConfig.self, from: Data(response.utf8))
         let encoded = try JSONEncoder().encode(config.draft.payload(version: config.profile_version))
         let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(body["profile_version"] as? Int == 8)
-        #expect(body["skills_selection_mode"] as? String == "explicit_allowlist")
+        #expect(body["collaboration_scope"] as? String == "owner_only")
+        #expect(AgentDraft().collaboration_scope == "team")
+        #expect(body["skills_selection_mode"] as? String == "explicit_denylist")
         #expect(body["skills"] as? [String] == [])
         #expect(body["tool_allowlist"] as? [String] == [])
         #expect(body["model_fallbacks"] as? [String] == ["second", "third"])
@@ -41,26 +43,43 @@ struct AgentContractsTests {
         #expect((heartbeat["active_hours"] as? [String: String])?["timezone"] == "Asia/Shanghai")
     }
 
-    @Test func creationAndPreviewKeepGlobalToolsAndDiscoveryIntent() throws {
+    @Test func creationAndPreviewKeepGlobalToolsAndDenylistIntent() throws {
         let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(#"{"node_id":"n","models":[{"name":"m","provider":"p","display_name":"研究模型","provider_display_name":"团队服务","reasoning":{"kind":"selectable","default":"high","levels":["low","high"]}}],"skills":[{"name":"guide","description":"Guide","default_on":true,"source_group":"global","location":"/skills/guide/SKILL.md"}],"tools":[{"name":"bash","description":"Shell","default_on":true}],"features":[],"platform_default_model":"m","default_workspace_template":"/agents/{agent_id}"}"#.utf8))
         #expect(caps.models.first?.displayLabel == "研究模型 · 团队服务")
         #expect(caps.models.first?.name == "m")
         var draft = AgentDraft()
+        draft.initial_role = "Help compare evidence"
         draft.agent_id = "worker"; draft.display_name = "Worker"; draft.work_mode = "global"
-        draft.skills_selection_mode = "default_discovery"; draft.workspace_root = "/repo"
+        draft.skills_selection_mode = "explicit_denylist"; draft.workspace_root = "/repo"
         let create = draft.payload(creating: true, customWorkspace: true, confirmed: true)
+        #expect(create["initial_role"] == .string("Help compare evidence"))
+        #expect(create["custom_prompt"] == nil)
+        #expect(draft.payload(version: 1)["initial_role"] == nil)
+        #expect(draft.payload(version: 1)["custom_prompt"] == nil)
         #expect(create["confirm_existing_workspace"] == .bool(true))
         #expect(create["workspace_root"] == .string("/repo"))
         #expect(create["work_mode"] == .string("global"))
-        #expect(create["skills_selection_mode"] == .string("default_discovery"))
-        #expect(create["tool_allowlist"] == .array(["conversations", "inbox", "send_message", "subagent"].map(JSONValue.string)))
+        #expect(create["skills_selection_mode"] == .string("explicit_denylist"))
+        #expect(create["tool_allowlist"] == .array([]))
         let preview = draft.previewPayload(capabilities: caps, creating: true, customWorkspace: true)
-        #expect(preview["skill_ids"] == .array([.string("guide")]))
-        #expect(preview["tool_ids"] == create["tool_allowlist"])
+        #expect(preview["initial_role"] == nil)
+        #expect(preview["custom_prompt"] == nil)
+        #expect(preview["skill_ids"] == .array([]))
+        #expect(preview["skills_selection_mode"] == .string("explicit_denylist"))
+        #expect(preview["tool_ids"] == .array(["conversations", "delegate_worker", "download_attachment", "inbox", "read_messages", "read_worker", "search_messages", "send_message", "threads"].map(JSONValue.string)))
         #expect(preview["scenario"] == .string("direct"))
         #expect(preview["workspace_mode"] == .string("custom"))
-        draft.skills_selection_mode = "explicit_allowlist"
-        #expect(draft.previewPayload(capabilities: caps, creating: false, customWorkspace: false)["skill_ids"] == .array([]))
+        draft.skills = ["guide"]
+        #expect(draft.previewPayload(capabilities: caps, creating: false, customWorkspace: false)["skill_ids"] == .array([.string("guide")]))
+    }
+
+    @Test func initialRoleUsesUTF16LimitAndEmptyCreationOmitsIt() {
+        var draft = AgentDraft()
+        #expect(draft.payload(creating: true)["initial_role"] == nil)
+        draft.initial_role = String(repeating: "😀", count: 1000)
+        #expect(draft.initialRoleIsValid)
+        draft.initial_role += "x"
+        #expect(!draft.initialRoleIsValid)
     }
 
     @Test func skillDenylistKeepsNewSkillsEnabledAndHiddenDisables() {
@@ -87,6 +106,30 @@ struct AgentContractsTests {
         #expect(receipt.observed == nil)
     }
 
+    @Test func wechatChannelAvoidsFeishuResidueAndReflectsDualProviderState() throws {
+        let feishu = try JSONDecoder().decode(AgentChannel.self, from: Data(#"{"channel_id":"ch_fs","provider":"feishu","enabled":true,"config":{"app_id":"cli_abcdef1234"},"secret_configured":true,"channel_revision":1,"sync_state":"applied"}"#.utf8))
+        let wechatConnected = try JSONDecoder().decode(AgentChannel.self, from: Data(#"{"channel_id":"ch_wx","provider":"wechat","enabled":true,"config":{"bot_id":"bot_99","owner_user_id":"wxid_owner_3k92","base_url":"https://ilinkai.weixin.qq.com"},"secret_configured":true,"channel_revision":2,"sync_state":"applied","observed":{"observed_revision":2,"connection_state":"connected","status_updated_at":"2026-10-05T00:00:00Z"}}"#.utf8))
+        let wechatRevoked = try JSONDecoder().decode(AgentChannel.self, from: Data(#"{"channel_id":"ch_wx","provider":"wechat","enabled":true,"config":{"bot_id":"bot_99","owner_user_id":"wxid_owner_3k92","base_url":"https://ilinkai.weixin.qq.com"},"secret_configured":true,"channel_revision":2,"sync_state":"applied","observed":{"observed_revision":2,"connection_state":"failed","status_code":"wechat_token_revoked","status_message":"Session revoked","status_updated_at":"2026-10-05T00:01:00Z"}}"#.utf8))
+        let wechatRemoval = try JSONDecoder().decode(AgentChannel.self, from: Data(#"{"resource_type":"removal","channel_id":"ch_wx","provider":"wechat","display_config":{"bot_id_suffix":"bot_99","owner_user_id_suffix":"3k92"},"deletion_manifest_revision":3,"apply_state":"pending","created_at":"2026-10-05T00:02:00Z"}"#.utf8))
+
+        #expect(AgentChannel.canAddAnyChannel(in: []))
+        #expect(AgentChannel.canAddAnyChannel(in: [feishu]))
+        #expect(AgentChannel.canAddAnyChannel(in: [wechatConnected]))
+        #expect(!AgentChannel.canAddAnyChannel(in: [feishu, wechatConnected]))
+
+        #expect(feishu.canEditInApp)
+        #expect(feishu.feishuPermissionsURL != nil)
+        #expect(wechatConnected.isWeChat)
+        #expect(!wechatConnected.canEditInApp)
+        #expect(wechatConnected.canReconnect)
+        #expect(wechatConnected.feishuPermissionsURL == nil)
+        #expect(wechatConnected.maskedIdentitySummary == "wxid_o••••3k92")
+
+        #expect(wechatRevoked.isTokenRevoked)
+        #expect(!wechatRevoked.canReconnect)
+        #expect(wechatRemoval.removalIdentitySummary == "••••3k92")
+    }
+
     @Test func workRecordCompletenessIsOptionalAndSeparateFromExecution() throws {
         for state in ["current", "catching_up", "unknown"] {
             let response = "{\"record_sync_state\":\"\(state)\",\"node_connection_state\":\"online\",\"main_execution\":\"running\",\"turns\":[],\"next_cursor\":null}"
@@ -108,6 +151,29 @@ struct AgentContractsTests {
         #expect(page.turns.first?.next_items_cursor == "2")
         #expect(page.next_cursor == "older")
     }
+    @Test func workHistoryPreservesDisplacedPagesUntilTheirGapIsFilled() throws {
+        func page(_ ids: [Int], next: String?) throws -> AgentWorkPage {
+            let turns: [[String: Any]] = ids.map { [
+                "session_id": "main", "turn_id": String($0), "seq": $0 * 5, "status": "completed",
+                "items": [], "items_deferred": true,
+            ] }
+            var response: [String: Any] = ["catalog": "separate", "turns": turns]
+            response["next_turn_id"] = next
+            return try JSONDecoder().decode(AgentWorkPage.self, from: JSONSerialization.data(withJSONObject: response))
+        }
+        var history = AgentWorkHistory()
+        history.merge(try page([6, 5], next: "4"))
+        history.merge(try page([4, 3], next: "2"))
+        history.merge(try page([10, 9], next: "8"))
+        #expect(history.turns.map(\.turn_id) == ["10", "9", "6", "5", "4", "3"])
+        #expect(history.hasGap(after: history.turns[1], before: history.turns[2]))
+        history.merge(try page([8, 7], next: "6"))
+        #expect(!history.hasGap(after: history.turns[3], before: history.turns[4]))
+        let last = try #require(history.turns.last)
+        #expect(history.hasEarlier(after: last))
+        #expect(history.turns.first?.items_deferred == true)
+    }
+
     @Test func workReplayShowsOnlyNewReasoningAndOneBackgroundResult() {
         let background: JSONValue = .object(["task_id": .string("task"), "task_type": .string("agent"), "result": .string("Done")])
         let first = AgentWorkItem(item_id: "one", seq: 1, kind: "message", payload: ["run_id": .string("run"), "group_id": .string("g"), "reasoning_content": .string("First"), "background_returns": .array([background])])
@@ -121,6 +187,123 @@ struct AgentContractsTests {
         #expect(result[2].payload["reasoning_content"] == .string("First"))
     }
 
+    @Test func contactAndConversationDecodePrivacyFieldsAndCreationScopes() throws {
+        let contactJSON = #"{"user_id":"u-a","kind":"agent","display_name":"Private Helper","agent_id":"helper","owner_id":"o1","collaboration_scope":"owner_only","status":"online"}"#
+        let contact = try JSONDecoder().decode(Contact.self, from: Data(contactJSON.utf8))
+        #expect(contact.collaboration_scope == "owner_only")
+
+        let convJSON = #"{"id":"c1","title":"Frozen DM","participants":[],"participant_ids":["u2","u-a"],"type":"direct","direct_kind":"user-agent","owner_id":"o1","creator_id":"u2","is_pinned":true,"is_muted":false,"unread_count":0,"created_at":"2026-11-26T00:00:00Z","can_write":false,"write_blocked_reason":"agent_private"}"#
+        let conv = try JSONDecoder().decode(Conversation.self, from: Data(convJSON.utf8))
+        #expect(conv.can_write == false)
+        #expect(conv.write_blocked_reason == "agent_private")
+
+        var draft = AgentDraft()
+        draft.agent_id = "helper"; draft.display_name = "Helper"
+        #expect(draft.payload(creating: true)["collaboration_scope"] == .string("team"))
+        draft.collaboration_scope = "project"
+        #expect(draft.payload(creating: true)["collaboration_scope"] == .string("project"))
+        #expect(draft.payload(version: 2, confirmScopeWiden: true)["confirm_scope_widen"] == .bool(true))
+        draft.collaboration_scope = "owner_only"
+        #expect(draft.payload(creating: true)["collaboration_scope"] == .string("owner_only"))
+
+        let projConvJSON = #"{"id":"c2","title":"Project Frozen DM","participants":[],"participant_ids":["u2","u-a"],"type":"direct","direct_kind":"user-agent","owner_id":"o1","creator_id":"u2","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"2026-11-27T00:00:00Z","can_write":false,"write_blocked_reason":"agent_project_restricted"}"#
+        let projConv = try JSONDecoder().decode(Conversation.self, from: Data(projConvJSON.utf8))
+        #expect(projConv.can_write == false)
+        #expect(projConv.write_blocked_reason == "agent_project_restricted")
+    }
+
+    @Test func workerPolicyDecodesSerializesAndValidatesNodeSubsetsAndWhitelistCoupling() throws {
+        let capsJSON = #"{"node_id":"n","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[{"id":"deepseek:chat","is_default":true}]},{"runtime":"codex","enabled":true,"available":true,"resolved_path":"/bin/codex","detail":"Found","model_probe_status":"ready","default_model":"gpt-5.4","models":[{"id":"gpt-5.4","is_default":true,"reasoning_efforts":["low","high","xhigh"],"default_reasoning_effort":"low"},{"id":"o4-mini","reasoning_efforts":["low","medium"]}]},{"runtime":"claude","enabled":false,"available":true,"resolved_path":"/bin/claude","detail":"Found","model_probe_status":"ready","default_model":"claude-sonnet-4-6","models":[]}]}"#
+        let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
+        #expect(caps.worker_runtimes?.count == 3)
+
+        // Inherited global agent serializes worker_policy: null
+        var draft = AgentDraft()
+        draft.display_name = "Dev"
+        draft.work_mode = "global"
+        #expect(draft.payload(version: 1)["worker_policy"] == .null)
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+
+        // Single-thread omits worker_policy
+        draft.work_mode = "single_thread"
+        #expect(draft.payload(version: 1)["worker_policy"] == nil)
+
+        // Customized global policy with revoked claude blocks validation
+        draft.work_mode = "global"
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh", "claude"], default_runtime: "claude", runtime_models: nil)
+        #expect(draft.revokedWorkerRuntimes(capabilities: caps) == ["claude"])
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Whitelist excluding runtime default without explicit default_model blocks validation
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Adding matching default_model passes validation and encodes properly
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: ["o4-mini"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        let encoded = try JSONEncoder().encode(draft.payload(version: 2))
+        let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let wp = try #require(body["worker_policy"] as? [String: Any])
+        #expect(wp["default_runtime"] as? String == "codex")
+        #expect(wp["allowed_runtimes"] as? [String] == ["dsh", "codex"])
+
+        // DSH allowlist validation honors Agent's own default_model when it differs from platform default (F3)
+        draft.default_model = "deepseek:reasoner"
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh"],
+            default_runtime: "dsh",
+            runtime_models: ["dsh": WorkerRuntimeModelPolicy(default_model: nil, allowed_models: ["deepseek:reasoner"])]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+        draft.default_model = "deepseek:chat"
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+
+        // Reasoning effort validation rejects unsupported level and accepts supported level
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "o4-mini", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) != nil)
+        draft.worker_policy = AgentWorkerPolicy(
+            allowed_runtimes: ["dsh", "codex"],
+            default_runtime: "codex",
+            runtime_models: ["codex": WorkerRuntimeModelPolicy(default_model: "gpt-5.4", allowed_models: nil, reasoning_effort: "xhigh")]
+        )
+        #expect(draft.workerPolicyValidationError(capabilities: caps) == nil)
+    }
+
+    @Test func nodeRuntimeSettingsDecodesToolApprovalModelAndEncodesCanonicalPayload() throws {
+        let capsJSON = #"{"node_id":"n1","models":[{"name":"deepseek:chat","provider":"deepseek"}],"skills":[],"tools":[],"features":[],"platform_default_model":"deepseek:chat","tool_approval_model":"deepseek:chat","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}]}"#
+        let caps = try JSONDecoder().decode(AgentCapabilities.self, from: Data(capsJSON.utf8))
+        #expect(caps.tool_approval_model == "deepseek:chat")
+
+        let respJSON = #"{"node_id":"n1","worker_runtimes":[{"runtime":"dsh","enabled":true,"available":true,"resolved_path":null,"detail":"Ready","model_probe_status":"ready","default_model":"deepseek:chat","models":[]}],"tool_approval_model":null}"#
+        let resp = try JSONDecoder().decode(NodeRuntimeSettingsResponse.self, from: Data(respJSON.utf8))
+        #expect(resp.node_id == "n1")
+        #expect(resp.tool_approval_model == nil)
+        #expect(resp.worker_runtimes.count == 1)
+
+        var draft = NodeRuntimeSettingsDraft(worker_runtimes: [], tool_approval_model: "")
+        #expect(draft.validationError != nil)
+
+        draft.worker_runtimes = ["codex", "dsh"]
+        #expect(draft.validationError == nil)
+        let clearedPayload = draft.payload()
+        #expect(clearedPayload["worker_runtimes"] == .array([.string("dsh"), .string("codex")]))
+        #expect(clearedPayload["tool_approval_model"] == .null)
+
+        draft.tool_approval_model = "deepseek:chat"
+        #expect(draft.payload()["tool_approval_model"] == .string("deepseek:chat"))
+    }
 }
 
 @Test func previewUsesUnsavedHeartbeatAndCronSwitches() {

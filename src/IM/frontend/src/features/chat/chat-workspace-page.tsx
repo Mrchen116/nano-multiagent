@@ -1,11 +1,23 @@
+import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
+import { randomUuid } from "../../random-uuid";
+import { ArrowLeft } from "lucide-react";
+import { WorkspaceWelcome } from './components/workspace-welcome';
 import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
 import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
+import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
 import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
-import { GroupTaskPanel } from "../tasks/group-task-panel";
-import type { NodeUpdateView } from '../settings/im-settings-api';
+import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
+import {
+  isConversationTasksEligible,
+  readConversationTaskPrefs,
+  resolveConversationTasksVisible,
+  writeConversationTaskPrefs,
+  type ConversationTaskFilter,
+} from "../tasks/conversation-tasks-prefs";
+import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
 
@@ -13,9 +25,11 @@ import { InAppToast } from "./components/in-app-toast";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
-import { colorForAgent } from "./components/avatar";
+import { AvatarIdentities } from "./components/avatar";
 import {
   getConversation,
+  getMessageDetail,
+  getMessageContext,
   joinConversation,
   listPublicConversations,
   addParticipants,
@@ -26,6 +40,7 @@ import {
   forkConversation,
   listConversations,
   listMessages,
+  listUnreadThreads,
   searchMessages,
   markConversationRead,
   getConversationCommands,
@@ -40,10 +55,13 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
-import { authFetch } from "../auth/auth-fetch";
+import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
+import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
+import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
   type Attachment,
@@ -53,6 +71,7 @@ import {
   type Message,
   type PermissionRequest,
   type TimelineItem,
+  type UnreadThreadSummary,
   type WsEvent
 } from "./chat-types";
 import {
@@ -67,22 +86,44 @@ import {
 
 } from "./components/slash-candidates";
 import { ConversationSidebar } from "./components/conversation-sidebar";
+import { PersonalAgentEntry } from "./components/personal-agent-entry";
+import {
+  hydrateOptimisticSends,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  useFailedSendConversationIds,
+} from "./optimistic-send-store";
 import { isDistillConversationEligible } from "./components/distill-selection";
 import {
   GroupSettings,
   type GroupSettingsAgentOption,
   type GroupSettingsMember
 } from "./components/group-settings";
-import { MessagePane } from "./components/message-pane";
+import { PersonPopover, type PersonPopoverAnchor } from "./components/person-popover";
+import { PendingConversationPane } from "./components/pending-conversation-pane";
+import { clearMessageTargetHighlight, flashMessageTarget, MessagePane } from "./components/message-pane";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { composerStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
+import { composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
+import { retryOfflineSessionNow } from "../auth/auth-session";
+import {
+  getChatCacheGeneration,
+  loadChatListCache,
+  saveConversationsCache,
+  savePersonalAgentCache,
+} from "./chat-list-cache";
 
 const HISTORY_PAGE_SIZE = 50;
+
+function isAccessDenied(error: unknown): boolean {
+  // Only conversation-scoped revocation/deletion (403/404) closes a chat.
+  // Session-level 401 is handled by authFetch + RequireAuth so transient refresh failures never evict chats.
+  return [403, 404].includes((error as { status?: number } | null)?.status ?? 0);
+}
 
 type ChatWorkspaceError = {
   conversationId: string;
@@ -110,6 +151,9 @@ function mergeBackgroundReturns(
 
 export function mergeMessageWithExisting(message: Message, existing?: Message): Message {
   let out = message;
+  if (message.process_summary && existing) {
+    out = { ...out, tool_calls: existing.tool_calls, thinking: existing.thinking };
+  }
   if (!message.token_usage && existing?.token_usage) {
     out = {
       ...out,
@@ -134,7 +178,7 @@ export function mergeMessageWithExisting(message: Message, existing?: Message): 
     if (!stored || stored.status === "running" || item.status !== "running") processById.set(item.item_id, item);
   }
   if (processById.size) {
-    out = {...out, reply_process: [...processById.values()].sort((a, b) => a.seq - b.seq)};
+    out = {...out, reply_process: [...processById.values()].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER))};
     // Process-only terminal replies may have no token usage to preserve their state.
     if (out.delivery_status === "running" && existing && existing.delivery_status !== "running") {
       out = {...out, delivery_status: existing.delivery_status};
@@ -157,11 +201,65 @@ export function mergeMessageWithExisting(message: Message, existing?: Message): 
 function streamReducer(
   state: ConversationState,
   action:
-    | { type: "reset"; conversationId: string; timeline: TimelineItem[]; preserveMessageIds?: ReadonlySet<string>; discardedMessageIds?: ReadonlySet<string> }
+    | { type: "reset"; conversationId: string; timeline: TimelineItem[]; readThroughMessageId?: string; preserveMessageIds?: ReadonlySet<string>; discardedMessageIds?: ReadonlySet<string> }
     | { type: "prepend_history"; timeline: TimelineItem[] }
+    | { type: "retire_history"; conversationId: string }
     | { type: "event"; event: WsEvent; sendersById?: Record<string, string | undefined> }
     | { type: "append_optimistic"; message: Message }
+    | { type: "patch_thread_unread"; rootMessageId: string; unreadCount: number }
+    | { type: "patch_thread_root"; message: Message }
+    | { type: "converge_credential_request"; conversationId: string; messageId: string; credentialRequest: import("@nano/product-contracts").ChatCredentialRequest }
 ): ConversationState {
+  if (action.type === "converge_credential_request") {
+    if (state.conversation_id !== action.conversationId) return state;
+    let changed = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.messageId || !item.message.credential_requests?.length) {
+        return item;
+      }
+      const nextCreds = item.message.credential_requests.map((c) => {
+        if (c.request_id !== action.credentialRequest.request_id) return c;
+        if (c.status !== "pending" && action.credentialRequest.status === "pending") return c;
+        changed = true;
+        return action.credentialRequest;
+      });
+      return { ...item, message: { ...item.message, credential_requests: nextCreds } };
+    });
+    if (!changed) return state;
+    return {
+      ...state,
+      timeline,
+      messages: timeline.flatMap((item) => (item.type === "message" ? [item.message] : [])),
+    };
+  }
+  if (action.type === "retire_history") return { ...emptyConversationState, conversation_id: action.conversationId };
+  if (action.type === "patch_thread_unread") {
+    let changed = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.rootMessageId || !item.message.thread) return item;
+      if ((item.message.thread.unread_count ?? 0) === action.unreadCount) return item;
+      changed = true;
+      return {
+        type: "message" as const,
+        message: { ...item.message, thread: { ...item.message.thread, unread_count: action.unreadCount } },
+      };
+    });
+    return changed
+      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
+      : state;
+  }
+  if (action.type === "patch_thread_root") {
+    if (action.message.conversation_id !== state.conversation_id) return state;
+    let found = false;
+    const timeline = (state.timeline ?? []).map((item) => {
+      if (item.type !== "message" || item.message.id !== action.message.id) return item;
+      found = true;
+      return { type: "message" as const, message: mergeMessageWithExisting(action.message, item.message) };
+    });
+    return found
+      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
+      : state;
+  }
   if (action.type === "reset" || action.type === "prepend_history") {
     const targetConversationId = action.type === "reset" ? action.conversationId : state.conversation_id;
     if (targetConversationId === null) return state;
@@ -196,7 +294,10 @@ function streamReducer(
       : state.timeline ?? state.messages.map((message) => ({ type: "message" as const, message }));
     const merged = mergeTimelineItems(retained, incoming);
     const messages = merged.flatMap((item) => item.type === "message" ? [item.message] : []);
-    return { conversation_id: targetConversationId, timeline: merged, messages };
+    const preserveBoundary = state.readThroughMessageId && action.type === "reset" && action.preserveMessageIds?.has(state.readThroughMessageId);
+    const readThroughMessageId = action.type === "prepend_history" || preserveBoundary
+      ? state.readThroughMessageId : action.readThroughMessageId;
+    return { conversation_id: targetConversationId, timeline: merged, messages, readThroughMessageId };
   }
   if (action.type === "append_optimistic") {
     // feat-340-M18 R9-3: insert the user-authored bubble the moment the POST
@@ -209,15 +310,21 @@ function streamReducer(
     // bugfix-419: sort the new list so a WS echo with a different created_at
     // (e.g. server clock vs. client optimistic timestamp) lands in order.
     const timeline = mergeTimelineItems(state.timeline ?? [], [{ type: "message", message: action.message }]);
-    return { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) };
+    return {
+      ...state,
+      ...(action.message.thread_root_message_id ? {} : { readThroughMessageId: action.message.id }),
+      timeline,
+      messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []),
+    };
   }
-  return applyWsEvent(state, action.event, { sendersById: action.sendersById });
+  const next = applyWsEvent(state, action.event, { sendersById: action.sendersById });
+  return next !== state && action.event.type === "message.created" && !action.event.thread_root_message_id
+    ? {...next, readThroughMessageId: action.event.message_id} : next;
 }
 
-async function fetchAgents(): Promise<AgentRow[]> {
-  const res = await authFetch("/im/v1/agents");
-  if (!res.ok) throw new Error(`listAgents failed: ${res.status}`);
-  return (await res.json()) as AgentRow[];
+async function fetchAgents(signal: AbortSignal): Promise<AgentRow[]> {
+  const agents = await listAgentSummaries(signal);
+  return agents.map(agent => ({...agent, node_id:agent.node_id ?? undefined}));
 }
 
 interface NodeRow {
@@ -230,12 +337,6 @@ interface NodeRow {
 type DistillTargetScope = "agent" | "global";
 
 const DISTILL_SKILL_NAME = "conversation-skill-distiller";
-
-async function fetchNodes(): Promise<NodeRow[]> {
-  const res = await authFetch("/im/v1/nodes");
-  if (!res.ok) throw new Error(`listNodes failed: ${res.status}`);
-  return (await res.json()) as NodeRow[];
-}
 
 function resolveEnabledTools(
   allowlist: string[],
@@ -269,7 +370,7 @@ function mergePermissionRequests(
       byId.set(req.request_id, req);
       continue;
     }
-    const rank = { pending: 0, submitted: 1, resolved: 2 };
+    const rank = { pending: 0, submitted: 1, resolved: 2, invalidated: 2 };
     if (rank[req.status] >= rank[prev.status]) byId.set(req.request_id, req);
   }
   const order: string[] = [];
@@ -301,16 +402,27 @@ export function ChatWorkspacePage() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const locatorMessageId = new URLSearchParams(location.search).get("message_id");
+  const routeParams = new URLSearchParams(location.search);
+  const explicitLocator = routeParams.get("message_id");
+  const threadLocator = routeParams.get("thread");
+  const fromWorkSource = routeParams.get("work_source") === "1";
+  const stateReturnAnchor = typeof location.state?.returnAnchorMessageId === "string" ? location.state.returnAnchorMessageId : null;
+  const [cleanupAnchor, setCleanupAnchor] = useState<{conversationId: string; messageId: string} | null>(null);
   const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
   const [locatorNotice, setLocatorNotice] = useState("");
   const locatedRef = useRef("");
+  const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
+  const jumpAbortRef = useRef<AbortController | null>(null);
+  const threadRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
   useEffect(() => { queryClient.setQueryDefaults(['chat', 'sidebar-search'], {gcTime:Infinity}); }, [queryClient]);
   const { t, i18n } = useTranslation();
-  const [membershipReady, setMembershipReady] = useState(true);
+  const [checkingMembership, setCheckingMembership] = useState<string | null>(null);
+  const membershipReady = checkingMembership !== conversationId;
+  const deniedConversation = useRef<string | undefined>(undefined);
+  const membershipCheck = useRef(0);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showPersonalAgentSetup, setShowPersonalAgentSetup] = useState(false);
   const [showPublicGroups, setShowPublicGroups] = useState(false);
@@ -327,11 +439,45 @@ export function ChatWorkspacePage() {
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillSubmitting, setDistillSubmitting] = useState(false);
   const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; replace?: boolean; focusOnly?: boolean } | null>(null);
+  const [mentionSeed, setMentionSeed] = useState<{ id: string; conversationId: string; userId: string; displayName: string } | null>(null);
+  const [groupPersonAnchor, setGroupPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
   const selfUserId = useAuthStore((s) => s.user?.id ?? null);
-  const personalAgent = useQuery({queryKey:['personal-agent',selfUserId],queryFn:getPersonalAgent,enabled:!!selfUserId,retry:false,refetchInterval:()=>document.visibilityState==='visible'?5000:false});
-  const personalBinding = personalAgent.data?.binding;
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const sessionMode = useAuthStore((s) => s.sessionMode);
+  const isOnlineAuth = Boolean(selfUserId && accessToken);
+  const isOfflineCached = sessionMode === "offline_cached" && !accessToken;
+  const [browserOffline, setBrowserOffline] = useState(
+    () => typeof navigator !== "undefined" && navigator.onLine === false
+  );
+  const mountedVisitKeyRef = useRef<string | null>(null);
+  const membershipStatus = useAuthStore((s) => s.user?.membership_status);
+  const readingPositions = readingPositionStoreFor(selfUserId);
+  const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
+  const personalAgent = useQuery({
+    queryKey: ['personal-agent', selfUserId],
+    queryFn: async () => {
+      try {
+        const result = await getPersonalAgent();
+        setPaConsecutiveFailures(0);
+        return result;
+      } catch (error) {
+        setPaConsecutiveFailures((count) => count + 1);
+        throw error;
+      }
+    },
+    enabled: isOnlineAuth,
+    retry: false,
+    refetchInterval: () => (isOnlineAuth && document.visibilityState === 'visible' ? 5000 : false),
+  });
+  useEffect(() => {
+    setPaConsecutiveFailures(0);
+  }, [isOnlineAuth, selfUserId]);
+  const showPersonalAgentError = isOnlineAuth && personalAgent.isError && (personalAgent.data === undefined || paConsecutiveFailures >= 2);
+  const rawPersonalBinding = personalAgent.data?.binding ?? null;
+  const personalSetupPending = Boolean(personalAgent.data?.creation || rawPersonalBinding?.status === 'pending');
+  const personalBinding = personalSetupPending ? null : rawPersonalBinding;
   const isPersonalConversation = Boolean(personalBinding && conversationId===personalBinding.conversation_id);
   const personalSpace = useAuthStore((s) => s.user?.personal_space_enabled);
   useEffect(() => {
@@ -342,36 +488,179 @@ export function ChatWorkspacePage() {
     navigate(location.pathname + location.search, { replace: true, state: rest });
   }, [conversationId, location.state, location.pathname, location.search, navigate]);
 
+  const [listCacheCheckedFor,setListCacheCheckedFor] = useState<string | null>(null);
   const conversationsQuery = useQuery({
     queryKey: ["chat", "conversations"],
-    queryFn: listConversations
+    queryFn: listConversations,
+    enabled: isOnlineAuth,
   });
+
+  useEffect(() => {
+    if (!selfUserId) return;
+    const convKey = ["chat", "conversations"] as const;
+    const paKey = ["personal-agent", selfUserId] as const;
+    if (queryClient.getQueryData(convKey) !== undefined && queryClient.getQueryData(paKey) !== undefined) {
+      return;
+    }
+    let disposed = false;
+    void loadChatListCache(selfUserId).then((snapshot) => {
+      // Re-check account ownership and query emptiness after the async IndexedDB read so cached data
+      // never overwrites fresher server responses or leaks across an account switch.
+      if (disposed || useAuthStore.getState().user?.id !== selfUserId) return;
+      setListCacheCheckedFor(selfUserId);
+      if (snapshot.conversations !== null && queryClient.getQueryData(convKey) === undefined) {
+        queryClient.setQueryData(convKey, snapshot.conversations, { updatedAt: 0 });
+      }
+      if (snapshot.personalAgent !== null && queryClient.getQueryData(paKey) === undefined) {
+        queryClient.setQueryData(paKey, snapshot.personalAgent, { updatedAt: 0 });
+      }
+    });
+    return () => { disposed = true; };
+  }, [selfUserId, queryClient]);
+
+  useEffect(() => {
+    if (!selfUserId || !isOnlineAuth || !conversationsQuery.data || conversationsQuery.dataUpdatedAt === 0) return;
+    const gen = getChatCacheGeneration(selfUserId);
+    void saveConversationsCache(selfUserId, conversationsQuery.data, gen);
+  }, [selfUserId, isOnlineAuth, conversationsQuery.data, conversationsQuery.dataUpdatedAt]);
+
+  useEffect(() => {
+    if (!selfUserId || !isOnlineAuth || !personalAgent.data || personalAgent.dataUpdatedAt === 0) return;
+    const gen = getChatCacheGeneration(selfUserId);
+    void savePersonalAgentCache(selfUserId, personalAgent.data, gen);
+  }, [selfUserId, isOnlineAuth, personalAgent.data, personalAgent.dataUpdatedAt]);
+
   const localConversations = useLocalUnreadFeedback(conversationsQuery.data ?? []);
 
-  const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups });
-  const conversationDetailQuery = useQuery({ queryKey: ["chat", "conversation-detail", conversationId], queryFn: () => getConversation(conversationId!), enabled: Boolean(conversationId && membershipReady && conversationsQuery.isSuccess && !conversationsQuery.data?.some(chat => chat.id === conversationId)), refetchInterval: () => document.visibilityState === "visible" ? 3000 : false, retry: false });
-  const activeConversation: Conversation | null = useMemo(() => {
-    if (!conversationId || !membershipReady) return null;
-    return conversationsQuery.data?.find((c) => c.id === conversationId) ?? (conversationDetailQuery.isError ? null : conversationDetailQuery.data ?? null);
-  }, [conversationId, conversationsQuery.data, conversationDetailQuery.data, conversationDetailQuery.isError, membershipReady]);
-
-  const messagesQuery = useQuery({
-    enabled: Boolean(conversationId && activeConversation),
-    queryKey: ["chat", "messages", conversationId],
-    queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, signal }),
-    refetchInterval: () => activeConversation?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
+  const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
+  const conversationDetailQuery = useQuery({
+    queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
+    queryFn: ({signal}) => getConversation(conversationId!, signal, "high"),
+    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId),
+    staleTime: 0,
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
-    retry: (count, error) => ![403,404].includes((error as Error & {status?: number}).status ?? 0) && count < 3
+    refetchInterval: query => isOnlineAuth && query.state.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
+    retry: false
   });
+
+  const cleanupRevisions = useRef(new Map<string, number>());
+  const [observedCleanup, setObservedCleanup] = useState<Record<string, number>>({});
+  const cleanupRevision = conversationId ? observedCleanup[conversationId] ?? 0 : 0;
+  const messagesQuery = useQuery({
+    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId && !isAccessDenied(conversationDetailQuery.error)),
+    queryKey: cleanupRevision ? ["chat", "messages", conversationId, cleanupRevision] : ["chat", "messages", conversationId],
+    queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, view: "summary", signal }),
+    refetchInterval: () => isOnlineAuth && conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    retry: (count, error) => !isAccessDenied(error) && count < 3
+  });
+  const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
+  // Historical anchors need the current tail to decide whether to restore or jump to new messages,
+  // but once a conversation is already cached/mounted in this account session, transient refetch or
+  // offline->online transitions must never unmount the pane—only explicit 403/404 revocation or
+  // membership invalidation does.
+  const visitKey = conversationId ? `${selfUserId ?? ""}:${conversationId}` : null;
+  if (mountedVisitKeyRef.current !== null && mountedVisitKeyRef.current !== visitKey) {
+    mountedVisitKeyRef.current = null;
+  }
+  const cachedConversation = conversationDetailQuery.data ?? null;
+  const needsFreshAnchor = Boolean(
+    conversationId && (readingPositions.has(conversationId) || explicitLocator || threadLocator || stateReturnAnchor)
+  );
+  const waitingForFreshAnchor = needsFreshAnchor
+    && mountedVisitKeyRef.current !== visitKey
+    && conversationDetailQuery.isFetching
+    && !conversationDetailQuery.isFetchedAfterMount;
+  const activeConversation = membershipReady
+    && deniedConversation.current !== conversationId
+    && !accessDenied
+    && !waitingForFreshAnchor
+    && cachedConversation
+    ? cachedConversation
+    : null;
+  if (activeConversation && visitKey) {
+    mountedVisitKeyRef.current = visitKey;
+  }
+  const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
+  const canPreviewConversation = Boolean(
+    conversationId
+    && membershipReady
+    && !accessDenied
+    && deniedConversation.current !== conversationId
+  );
+  const savedChat = canPreviewConversation
+    ? desktopHistory?.visible(conversationId!) : null;
+  const pendingConversation = useMemo(
+    () => (canPreviewConversation ? localConversations.find(chat => chat.id === conversationId) ?? null : null),
+    [canPreviewConversation, localConversations, conversationId],
+  );
+  const provisionalSavedConversation = useMemo<Conversation | null>(() => {
+    if (activeConversation || pendingConversation || !canPreviewConversation || !savedChat) return null;
+    return {
+      id: savedChat.conversation_id,
+      title: savedChat.title,
+      type: "direct",
+      direct_kind: null,
+      owner_id: "",
+      creator_id: "",
+      participants: [],
+      participant_ids: [],
+      is_pinned: false,
+      is_muted: false,
+      unread_count: 0,
+      last_message_preview: null,
+      last_message_at: null,
+      created_at: "",
+      is_member: savedChat.role === "member",
+      is_observer: savedChat.role === "observer",
+      can_write: savedChat.role === "member",
+    };
+  }, [activeConversation, pendingConversation, canPreviewConversation, savedChat]);
+  const displayConversation = activeConversation ?? pendingConversation ?? provisionalSavedConversation;
+  useWarmRecentDesktopChat(conversationId);
+  useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const olderMessageIdsRef = useRef<Set<string> | null>(null);
   const conversationIdRef = useRef(conversationId);
+  // Leaving a conversation clears the private background this browser had confirmed, and
+  // only that: a device without a watermark sends nothing, so another device's unsent edit
+  // survives. Watermarks are reloaded per account because they are per-account state.
+  const previousConversationRef = useRef<string | null>(conversationId ?? null);
+  useEffect(() => {
+    if (!selfUserId) return;
+    void loadWatermarks(selfUserId).then(retryPendingDiscards);
+    const foreground = () => {
+      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      void retryPendingDiscards();
+      const active = conversationIdRef.current;
+      if (active) void retryPrivateDrafts(active);
+    };
+    document.addEventListener('visibilitychange', foreground);
+    window.addEventListener('online', foreground);
+    return () => {
+      document.removeEventListener('visibilitychange', foreground);
+      window.removeEventListener('online', foreground);
+    };
+  }, [selfUserId]);
+  useEffect(() => {
+    const previous = previousConversationRef.current;
+    // Coming back must cancel the earlier leave, otherwise this device's next edit would be
+    // cleared by the late-save rule instead of being carried by the next message.
+    if (conversationId) resumeConversation(conversationId);
+    if (previous && previous !== conversationId) void discardOnLeave(previous);
+    previousConversationRef.current = conversationId ?? null;
+  }, [conversationId]);
   const historyRequestRef = useRef<{ conversationId: string; cursor: string; controller: AbortController } | null>(null);
   const messagesQueryFetchingRef = useRef(false);
   // M5: reset should converge to REST history, except for live rows accepted
   // while that same history request is still in flight.
   const pendingLiveMessageIdsRef = useRef(new Set<string>());
+  // Keep tombstones from the visible visit until its reducer has relinquished the page.
+  const visitDiscards = useRef(new Set<string>());
   const pendingDiscardedMessageIdsRef = useRef(new Set<string>());
 
   // bugfix-442: 实时消息流驱动侧边栏会话列表刷新时去抖，避免群聊多 agent 同回合
@@ -385,19 +674,35 @@ export function ChatWorkspacePage() {
 
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
-    queryFn: fetchAgents
+    queryFn: ({signal}) => fetchAgents(signal),
+    enabled: isOnlineAuth,
   });
 
   const nodesQuery = useQuery({
     queryKey: ["chat", "nodes"],
-    queryFn: fetchNodes,
-    refetchInterval: query => query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000
+    queryFn: ({signal}) => fetchNodes(signal),
+    enabled: isOnlineAuth,
+    refetchInterval: query => isOnlineAuth ? (query.state.data?.some(n=>nodeUpdateActive(n.update)) ? 2000 : 60000) : false
   });
 
-  const contactsQuery = useQuery({ queryKey: ["contacts", selfUserId], queryFn: () => listContacts(), refetchInterval: 3000 });
-  const publicAgents = (contactsQuery.data ?? []).filter(c => c.kind === "agent");
-  const distillAgentIds = new Set(publicAgents.filter(a => a.owner_id === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id));
-  const sidebarConversations = localConversations.map(c => distillAgentIds.has(c.source_agent_id ?? "") ? c : { ...c, source_agent_id: null, source_node_id: null });
+  const contactsQuery = useQuery({
+    queryKey: ["contacts", selfUserId],
+    queryFn: ({signal}) => listContacts("", undefined, signal),
+    enabled: isOnlineAuth,
+  });
+  const publicAgents = useMemo(() => (contactsQuery.data ?? []).filter(c => c.kind === "agent"),[contactsQuery.data]);
+  const visibleHumansById = useMemo(
+    () => new Map((contactsQuery.data ?? []).filter(c => c.kind === "human").map(c => [c.user_id, c])),
+    [contactsQuery.data]
+  );
+  const distillAgentIds = useMemo(() => new Set(publicAgents.filter(a => (a.owner_user_id ?? a.owner_id) === selfUserId && a.work_mode === "single_thread").map(a => a.agent_id)), [publicAgents,selfUserId]);
+  const workspaceActors = useMemo(() => (conversationsQuery.data ?? []).flatMap(chat => chat.participants),
+    [conversationsQuery.data]);
+  const sidebarConversations = useMemo(() => localConversations.map(c =>
+    (!c.source_agent_id && !c.source_node_id) || distillAgentIds.has(c.source_agent_id ?? "")
+      ? c : {...c,source_agent_id:null,source_node_id:null}),[localConversations,distillAgentIds]);
+  const ordinaryConversations = useMemo(() => sidebarConversations.filter(c => c.id !== personalBinding?.conversation_id),
+    [sidebarConversations,personalBinding?.conversation_id]);
   function canDistillConversation(c: Conversation) { return isDistillConversationEligible(c) && distillAgentIds.has(c.source_agent_id ?? ""); }
 
 
@@ -409,21 +714,22 @@ export function ChatWorkspacePage() {
   }, [contactsQuery.data, activeConversation]);
 
   const mentionCandidates = useMemo(() => {
-    if (!activeConversation) return [];
-    return activeConversation.participants.filter((p) => p.type !== "system" && (p.user_id || p.type === "user")).map((p) => ({
+    if (!displayConversation) return [];
+    return displayConversation.participants.filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user")).map((p) => ({
       user_id: p.user_id || p.id,
       agent_id: p.type === "agent" ? p.id : undefined,
+      role:p.role, avatar_variant:p.avatar_variant,
       display_name: p.display_name || p.user_id || p.id,
       initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
       status: p.type === "agent" ? publicAgents.find(a => a.agent_id === p.id)?.status ?? "offline" : "online" as const
     }));
-  }, [activeConversation, contactsQuery.data]);
+  }, [displayConversation, contactsQuery.data]);
 
   const slashCandidatesQuery = useQuery({
-    enabled: !!activeConversation,
-    queryKey: ["chat", "slash-candidates", selfUserId, conversationId],
-    queryFn: async () => {
-      const agents = await getConversationCommands(conversationId!);
+    enabled: Boolean(isOnlineAuth && activeConversation),
+    queryKey: cleanupRevision ? ["chat", "slash-candidates", selfUserId, conversationId, cleanupRevision] : ["chat", "slash-candidates", selfUserId, conversationId],
+    queryFn: async ({signal}) => {
+      const agents = await getConversationCommands(conversationId!, signal);
       return {
         skills: buildSlashSkills(agents.map(a => ({ agentDisplayName: a.display_name, skills: a.skills }))),
         commands: buildSlashCommands(agents.map(a => ({ agentId: a.agent_id, agentDisplayName: a.display_name, commands: a.commands })))
@@ -457,15 +763,13 @@ export function ChatWorkspacePage() {
     nodeStatus: "online" | "offline";
     nodeId?: string | null;
     nodeUpdate?: NodeUpdateView;
-    agentColor: string | null;
-    agentInitials: string | null;
   }>(() => {
-    if (!activeConversation) {
-      return { agentId: null, nodeName: null, nodeStatus: "offline", agentColor: null, agentInitials: null };
+    if (!displayConversation) {
+      return { agentId: null, nodeName: null, nodeStatus: "offline" };
     }
-    const agentParticipant = activeConversation.participants.find((p) => p.type === "agent");
+    const agentParticipant = displayConversation.participants.find((p) => p.type === "agent");
     if (!agentParticipant) {
-      return { agentId: null, nodeName: null, nodeStatus: "offline", agentColor: null, agentInitials: null };
+      return { agentId: null, nodeName: null, nodeStatus: "offline" };
     }
     const agent = publicAgents.find(a => a.agent_id === agentParticipant.id);
     const owned=agentsQuery.data?.find(a=>a.agent_id===agentParticipant.id);
@@ -476,19 +780,71 @@ export function ChatWorkspacePage() {
       nodeStatus: agent?.status ?? "offline",
       nodeId: node?.node_id,
       nodeUpdate: node?.update,
-      agentColor: colorForAgent({ display_name: agent?.display_name ?? agentParticipant.display_name ?? agentParticipant.id }),
-      agentInitials: (agent?.display_name ?? agentParticipant.display_name ?? agentParticipant.id).slice(0, 2)
     };
-  }, [activeConversation, contactsQuery.data, agentsQuery.data, nodesQuery.data]);
+  }, [displayConversation, contactsQuery.data, agentsQuery.data, nodesQuery.data]);
+
+  const ownedDirectAgent = displayConversation?.type === "direct"
+    && publicAgents.find(agent => agent.agent_id === headerAgentContext.agentId && (agent.owner_user_id ?? agent.owner_id) === selfUserId && agent.work_mode === "global");
+  const cooperationAgent = isPersonalConversation && personalBinding ? {
+    id: personalBinding.agent_id, name: personalBinding.display_name, personal: true,
+    online: headerAgentContext.nodeStatus === "online",
+  } : ownedDirectAgent ? {
+    id: ownedDirectAgent.agent_id!, name: ownedDirectAgent.display_name, personal: false,
+    online: headerAgentContext.nodeStatus === "online",
+  } : undefined;
 
   // feat-438 决策 2: the ⚙ entry dispatches by conversation kind. Group /
   // agent-network open the in-place GroupSettings surface; direct-agent keeps
   // navigating to the single agent's config page.
-  const conversationKind = activeConversation
-    ? classifyConversationKind(activeConversation)
+  const conversationKind = displayConversation
+    ? classifyConversationKind(displayConversation)
     : null;
-  const [showTasks, setShowTasks] = useState(false);
-  const isGroupKind = activeConversation?.type === "group";
+  const [desktopTasksOpen, setDesktopTasksOpen] = useState(() => readConversationTaskPrefs(selfUserId).desktopOpen);
+  const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
+  const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
+  const isGroupKind = displayConversation?.type === "group";
+  const supportsConversationTasks = isConversationTasksEligible(activeConversation);
+  const isTasksRailVisible = resolveConversationTasksVisible({
+    eligible: supportsConversationTasks,
+    isMobile,
+    mobileOpen: mobileTasksOpen,
+    desktopOpen: desktopTasksOpen,
+    hasActiveThread: Boolean(threadLocator),
+  });
+
+  useEffect(() => {
+    const prefs = readConversationTaskPrefs(selfUserId);
+    setDesktopTasksOpen(prefs.desktopOpen);
+    setTasksFilter(prefs.filter);
+    setMobileTasksOpen(false);
+  }, [selfUserId]);
+
+  useEffect(() => {
+    setMobileTasksOpen(false);
+  }, [conversationId]);
+
+  function updateDesktopTasksOpen(next: boolean) {
+    setDesktopTasksOpen(next);
+    writeConversationTaskPrefs(selfUserId, { desktopOpen: next, filter: tasksFilter });
+  }
+
+  function updateTasksFilter(next: ConversationTaskFilter) {
+    setTasksFilter(next);
+    writeConversationTaskPrefs(selfUserId, { desktopOpen: desktopTasksOpen, filter: next });
+  }
+
+  function toggleConversationTasks() {
+    if (isMobile) {
+      setMobileTasksOpen(prev => !prev);
+      return;
+    }
+    if (threadLocator) {
+      closeThread();
+      updateDesktopTasksOpen(true);
+      return;
+    }
+    updateDesktopTasksOpen(!desktopTasksOpen);
+  }
 
   // Pre-resolve members + addable agents for GroupSettings so the component stays
   // presentational. Status comes from the nodes cache (same derivation the header
@@ -506,28 +862,115 @@ export function ChatWorkspacePage() {
         userId,
         type: p.type,
         displayName: p.display_name ?? p.id,
+        username: p.type === "user" && userId ? visibleHumansById.get(userId)?.username ?? null : null,
         isSelf: p.type === "user" && userId === selfUserId,
         isCreator: userId != null && userId === activeConversation.creator_id,
         status,
-        isStale: p.is_stale ?? null
+        isStale: p.is_deleted || p.is_stale || null
       };
     });
+  }, [activeConversation, contactsQuery.data, visibleHumansById, selfUserId]);
+
+  const groupHasOwnedPrivateAgent = useMemo(() => {
+    if (!activeConversation || activeConversation.type !== "group") return false;
+    return activeConversation.participants.some(p =>
+      p.type === "agent" && (contactsQuery.data ?? []).some(c => c.agent_id === p.id && c.collaboration_scope === "owner_only")
+    );
+  }, [activeConversation, contactsQuery.data]);
+
+  const groupHasProjectAgent = useMemo(() => {
+    if (!activeConversation || activeConversation.type !== "group") return false;
+    return activeConversation.participants.some(p =>
+      p.type === "agent" && (contactsQuery.data ?? []).some(c => c.agent_id === p.id && c.collaboration_scope === "project")
+    );
+  }, [activeConversation, contactsQuery.data]);
+
+  const groupHasForeignProjectAgent = useMemo(() => {
+    if (!activeConversation || activeConversation.type !== "group") return false;
+    return activeConversation.participants.some(p =>
+      p.type === "agent" && (contactsQuery.data ?? []).some(
+        c => c.agent_id === p.id && c.collaboration_scope === "project" && (c.owner_user_id ?? c.owner_id) !== selfUserId
+      )
+    );
   }, [activeConversation, contactsQuery.data, selfUserId]);
 
   const addableAgents = useMemo<GroupSettingsAgentOption[]>(() => {
     if (!activeConversation) return [];
     const members = new Set(activeConversation.participants.map(p => p.user_id ?? p.id));
-    return (contactsQuery.data ?? []).filter(c => !members.has(c.user_id) && (c.kind === "human" || c.owner_id === selfUserId)).map(c => ({
-      agentId: c.agent_id ?? c.user_id, type: c.kind === "human" ? "user" : "agent", displayName: c.display_name, status: c.status
+    const groupHasExternalOrPublic = activeConversation.visibility === "public" || activeConversation.participants.some(p => {
+      if (p.type === "system") return false;
+      if (p.type === "user") return (p.user_id ?? p.id) !== selfUserId;
+      return !(contactsQuery.data ?? []).some(c => c.agent_id === p.id && (c.owner_user_id ?? c.owner_id) === selfUserId);
+    });
+    return (contactsQuery.data ?? []).filter(c => {
+      if (members.has(c.user_id)) return false;
+      if (c.kind === "human") return !groupHasOwnedPrivateAgent && !groupHasForeignProjectAgent;
+      if ((c.owner_user_id ?? c.owner_id) !== selfUserId) return false;
+      if (c.collaboration_scope === "owner_only" && groupHasExternalOrPublic) return false;
+      if (c.collaboration_scope === "project" && activeConversation.visibility === "public") return false;
+      return true;
+    }).map(c => ({
+      agentId: c.agent_id ?? c.user_id, type: c.kind === "human" ? "user" : "agent", displayName: c.display_name, username: c.username ?? null, status: c.status
     }));
-  }, [activeConversation, contactsQuery.data, selfUserId]);
+  }, [activeConversation, contactsQuery.data, selfUserId, groupHasOwnedPrivateAgent, groupHasForeignProjectAgent]);
 
   // Switching conversations closes any open settings surface.
   useEffect(() => {
     setShowGroupSettings(false);
+    setGroupPersonAnchor(null);
   }, [conversationId]);
 
   const [streamState, dispatch] = useReducer(streamReducer, emptyConversationState);
+  const savedReadingPos = conversationId ? readingPositions.get(conversationId) : undefined;
+  const canUseSavedReadingPos = Boolean(
+    savedReadingPos &&
+      (streamState.messages.length === 0 || streamState.messages.at(-1)?.id === savedReadingPos.latestId),
+  );
+  // Work records can predate thread-aware links. A reply is never in main history,
+  // so resolve its location by identity before starting main-timeline pagination.
+  const needsWorkSource = Boolean((fromWorkSource || workReturnUrl) && explicitLocator && !threadLocator &&
+    !(streamState.conversation_id === conversationId && streamState.messages.some(message => message.id === explicitLocator && !message.thread_root_message_id)));
+  const workSource = useQuery({
+    queryKey: ["chat", "work-source", selfUserId, conversationId, explicitLocator, location.key, cleanupRevision],
+    enabled: needsWorkSource && Boolean(isOnlineAuth && activeConversation),
+    queryFn: async ({signal}) => (await getMessageDetail(conversationId!, explicitLocator!, signal)).message.thread_root_message_id ?? null,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  });
+  const workSourceRoot = needsWorkSource && activeConversation && workSource.data;
+  useEffect(() => {
+    if (!workSourceRoot || useAuthStore.getState().user?.id !== selfUserId) return;
+    const params = new URLSearchParams(location.search);
+    params.set("thread", workSourceRoot);
+    navigate({pathname: location.pathname, search: params.toString(), hash: location.hash}, {replace: true, state: location.state});
+  }, [workSourceRoot, selfUserId, location, navigate]);
+  let workSourceNotice = "";
+  let retryWorkSource = false;
+  if (needsWorkSource && activeConversation) {
+    if (workSource.isFetching || workSource.isPending || workSourceRoot) {
+      workSourceNotice = "正在定位原消息…";
+    } else if (workSource.isError) {
+      if ((workSource.error as {status?: number}).status === 404) {
+        // The message lookup can return 404 even when the chat is still readable.
+        workSourceNotice = "聊天已打开，但原消息已不可定位";
+      } else if (isAccessDenied(workSource.error)) {
+        workSourceNotice = "无法读取此聊天";
+      } else {
+        workSourceNotice = "无法定位原消息，请重试";
+        retryWorkSource = true;
+      }
+    }
+  }
+  const locatorMessageId = threadLocator || (needsWorkSource && !(workSource.isSuccess && workSource.data === null))
+    ? null
+    : explicitLocator ??
+      (cleanupAnchor?.conversationId === conversationId
+        ? cleanupAnchor?.messageId ?? null
+        : !canUseSavedReadingPos
+          ? stateReturnAnchor
+          : null);
 
   messagesQueryFetchingRef.current = messagesQuery.isFetching;
 
@@ -535,42 +978,157 @@ export function ChatWorkspacePage() {
   // browser tabs — which triggers React Query refetchOnWindowFocus — does not
   // wipe token chips.  REST history never carries token_usage; only WS
   // message.completed provides it.  The cache survives across resets.
-  const tokenUsageCache = useRef(new Map<string, { token_usage: NonNullable<Message["token_usage"]>; delivery_status: Message["delivery_status"] }>());
+  const tokenUsageCache = useRef(new Map<string, { conversationId: string; token_usage: NonNullable<Message["token_usage"]>; delivery_status: Message["delivery_status"] }>());
+
+  function visibleReadingAnchor() {
+    const viewport = chatRootRef.current?.querySelector(".chat-pane-messages");
+    if (!viewport || viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 80) return null;
+    const top = viewport.getBoundingClientRect().top;
+    return Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]"))
+      .find(row => row.getBoundingClientRect().bottom > top)?.dataset.messageId ?? null;
+  }
+
+  function observeExecutionCleanup(id: string, revision = 0, priorAnchor?: string | null) {
+    if (!Number.isSafeInteger(revision) || revision <= (cleanupRevisions.current.get(id) ?? 0)) return false;
+    cleanupRevisions.current.set(id, revision);
+    setObservedCleanup(current => ({ ...current, [id]: revision }));
+    if (historyRequestRef.current?.conversationId === id) {
+      historyRequestRef.current.controller.abort();
+      historyRequestRef.current = null;
+    }
+    for (const [messageId, usage] of tokenUsageCache.current) {
+      if (usage.conversationId === id) tokenUsageCache.current.delete(messageId);
+    }
+    // Old query generations can never seed the active stream again.
+    retireChatReadCache(queryClient, id, revision);
+    if (conversationIdRef.current === id) {
+      const messageId = priorAnchor ?? visibleReadingAnchor();
+      setCleanupAnchor(messageId ? { conversationId: id, messageId } : null);
+      pendingLiveMessageIdsRef.current.clear();
+      pendingDiscardedMessageIdsRef.current.clear();
+      olderMessageIdsRef.current = null;
+      setHistoryCursor(null);
+      setHasMoreHistory(null);
+      setIsLoadingHistory(false);
+      dispatch({ type: "retire_history", conversationId: id });
+    }
+    return true;
+  }
 
   // Whenever the stream receives a completed message with token_usage, write
   // it into the persistent cache.
   useEffect(() => {
     for (const m of streamState.messages) {
       if (m.token_usage && m.delivery_status === "completed") {
-        tokenUsageCache.current.set(m.id, { token_usage: m.token_usage, delivery_status: m.delivery_status });
+        tokenUsageCache.current.set(m.id, { conversationId: m.conversation_id, token_usage: m.token_usage, delivery_status: m.delivery_status });
       }
     }
   }, [streamState.messages]);
 
-  const visibleTimeline = streamState.conversation_id === conversationId
+  useEffect(() => {
+    for (const chat of conversationsQuery.data ?? []) observeExecutionCleanup(chat.id, chat.execution_cleanup_revision);
+    if (activeConversation) observeExecutionCleanup(activeConversation.id, activeConversation.execution_cleanup_revision);
+  }, [conversationsQuery.data, activeConversation]);
+
+  const visibleTimeline = streamState.conversation_id === conversationId &&
+    (activeConversation?.execution_cleanup_revision ?? 0) <= cleanupRevision &&
+    (messagesQuery.data?.execution_cleanup_revision ?? 0) <= cleanupRevision
     ? streamState.timeline ?? []
     : [];
 
+  // The latest page continues receiving stream events while an older, disjoint
+  // interval is displayed. Never splice these intervals across an unread gap.
+  const contextTarget = explicitLocator && locatorMessageId === explicitLocator ? explicitLocator : null;
+  const contextKey = ["chat", "message-context", conversationId, cleanupRevision, selfUserId, contextTarget, location.key];
+  const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
+  const targetInLiveTimeline = !!contextTarget && visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget);
+  const showContext = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
+    streamState.conversation_id === conversationId && (!messagesQuery.isError || visibleTimeline.length > 0) &&
+    (queryClient.getQueryData(contextKey) || !targetInLiveTimeline));
+  type ContextCursor = {id: string; direction: "around" | "before" | "after"};
+  const canTrackLiveReading = !contextTarget || (targetInLiveTimeline && !showContext);
+  const context = useInfiniteQuery({
+    queryKey: contextKey,
+    enabled: Boolean(isOnlineAuth && showContext),
+    initialPageParam: {id: contextTarget ?? "", direction: "around"} as ContextCursor,
+    queryFn: async ({pageParam, signal}) => {
+      try {
+        const page = await getMessageContext(conversationId!, pageParam.id, pageParam.direction, signal);
+        signal.throwIfAborted();
+        observeExecutionCleanup(conversationId!, page.execution_cleanup_revision);
+        return page;
+      } catch (error) {
+        if (!signal.aborted && isAccessDenied(error)) {
+          void queryClient.invalidateQueries({queryKey: ["chat", "conversation-detail", conversationId, selfUserId]});
+        }
+        throw error;
+      }
+    },
+    getPreviousPageParam: (page): ContextCursor | undefined => page.previous_cursor ? {id:page.previous_cursor, direction:"before"} : undefined,
+    getNextPageParam: (page): ContextCursor | undefined => page.next_cursor ? {id:page.next_cursor, direction:"after"} : undefined,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const contextTimeline = useMemo(() => {
+    if (!showContext || !context.data || isAccessDenied(context.error) || context.data.pages.some(page => page.execution_cleanup_revision !== cleanupRevision)) return [];
+    const live = new Map(visibleTimeline.flatMap(item => item.type === "message" ? [[item.message.id, item] as const] : []));
+    return context.data.pages.flatMap(page => page.items)
+      .filter(item => !visitDiscards.current.has(item.type === "message" ? item.message.id : item.before_message_id))
+      .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
+  }, [showContext, context.data, context.error, cleanupRevision, visibleTimeline]);
+  const displayedTimeline = showContext ? contextTimeline : visibleTimeline;
+  const contextMissing = contextDiscarded || (showContext && (context.error as {status?:number} | null)?.status === 404 && !context.data);
+  const visibleLocatorNotice = workSourceNotice || (contextMissing ? "聊天已打开，但原消息已不可定位"
+    : showContext && context.isError ? "无法定位原消息，请重试"
+    : showContext && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
+
   useEffect(() => {
+    historyRequestRef.current?.controller.abort();
+    jumpAbortRef.current?.abort();
+    jumpAbortRef.current = null;
+    clearMessageTargetHighlight(chatRootRef.current);
+    for (const timer of threadRefreshTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    threadRefreshTimersRef.current.clear();
+    if (deniedConversation.current !== conversationId) deniedConversation.current = undefined;
     conversationIdRef.current = conversationId;
+    olderMessageIdsRef.current = null;
     setHistoryCursor(null);
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
+    setUnreadThreads([]);
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
     if (conversationId) {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
-  }, [conversationId]);
+    return () => {
+      jumpAbortRef.current?.abort();
+      jumpAbortRef.current = null;
+      clearMessageTargetHighlight(chatRootRef.current);
+      for (const timer of threadRefreshTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      threadRefreshTimersRef.current.clear();
+      if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
+      visitDiscards.current.clear();
+    };
+  }, [conversationId, queryClient]);
 
   // Seed the reducer with REST history whenever the active conversation or its
   // historical fetch changes.  Prefer the persistent cache, then fallback to
   // the current reducer state.
   useEffect(() => {
-    if (!conversationId || !messagesQuery.data) return;
-    setHistoryCursor(messagesQuery.data.next_before_message_id);
-    setHasMoreHistory(messagesQuery.data.next_before_message_id !== null);
+    if (!conversationId || !activeConversation || !messagesQuery.data) return;
+    const pageRevision = messagesQuery.data.execution_cleanup_revision ?? 0;
+    if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
+    if (olderMessageIdsRef.current === null) {
+      setHistoryCursor(messagesQuery.data.next_before_message_id);
+      setHasMoreHistory(messagesQuery.data.next_before_message_id !== null);
+    }
     const restored = messagesQuery.data.items.map((item): TimelineItem => {
       if (item.type !== "message") return item;
       const m = item.message;
@@ -589,13 +1147,93 @@ export function ChatWorkspacePage() {
     });
     const preserveMessageIds = new Set(pendingLiveMessageIdsRef.current);
     const discardedMessageIds = new Set(pendingDiscardedMessageIdsRef.current);
-    dispatch({ type: "reset", conversationId, timeline: restored, preserveMessageIds, discardedMessageIds });
+    if (olderMessageIdsRef.current) {
+      // A latest-page refresh must leave already paginated history in place.
+      const latestIds = new Set(restored.flatMap(item => item.type === "message" ? [item.message.id] : []));
+      for (const id of olderMessageIdsRef.current) {
+        if (!latestIds.has(id) && !discardedMessageIds.has(id)) preserveMessageIds.add(id);
+      }
+    }
+    dispatch({ type: "reset", conversationId, timeline: restored, readThroughMessageId: messagesQuery.data.direct_read_through_message_id, preserveMessageIds, discardedMessageIds });
+    if (messagesQuery.data.unread_threads !== undefined) {
+      setUnreadThreads(messagesQuery.data.unread_threads);
+    }
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
-  }, [conversationId, messagesQuery.data]);
+  }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
+
+  const historyCursorRef = useRef<string | null>(null);
+  historyCursorRef.current = historyCursor;
+  const hasMoreHistoryRef = useRef<boolean | null>(null);
+  hasMoreHistoryRef.current = hasMoreHistory;
+  const streamMessagesRef = useRef<Message[]>([]);
+  streamMessagesRef.current = streamState.messages;
+
+  const flashLocatedRoot = useCallback((rootId: string): boolean => {
+    const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []).find(
+      (node) => node.dataset.messageId === rootId
+    );
+    if (!element) return false;
+    element.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    flashMessageTarget(element, chatRootRef.current);
+    return true;
+  }, []);
+
+  const handleJumpToUnreadThread = useCallback(async (rootId: string): Promise<UnreadThreadJumpOutcome> => {
+    if (!conversationId || !activeConversation) return "failed";
+    if (streamMessagesRef.current.some((m) => m.id === rootId)) {
+      if (flashLocatedRoot(rootId)) return "located";
+    }
+    jumpAbortRef.current?.abort();
+    const controller = new AbortController();
+    jumpAbortRef.current = controller;
+    let cursor = historyCursorRef.current;
+    let hasMore = hasMoreHistoryRef.current === true;
+    const maxPages = 20;
+    try {
+      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
+        if (!hasMore || !cursor) return "limit_exceeded";
+        const page = await listMessages(conversationId, {
+          limit: HISTORY_PAGE_SIZE,
+          beforeMessageId: cursor,
+          view: "summary",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
+        const olderIds = olderMessageIdsRef.current ?? new Set<string>();
+        olderMessageIdsRef.current = olderIds;
+        let foundInPage = false;
+        for (const item of page.items) {
+          const messageId = item.type === "message" ? item.message.id : !("type" in item) ? (item as Message).id : null;
+          if (!messageId) continue;
+          olderIds.add(messageId);
+          if (messageId === rootId) foundInPage = true;
+        }
+        dispatch({ type: "prepend_history", timeline: page.items });
+        cursor = page.next_before_message_id;
+        hasMore = page.next_before_message_id !== null;
+        setHistoryCursor(cursor);
+        setHasMoreHistory(hasMore);
+        if (foundInPage) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          if (!controller.signal.aborted && conversationIdRef.current === conversationId) {
+            flashLocatedRoot(rootId);
+          }
+          return "located";
+        }
+      }
+      return "limit_exceeded";
+    } catch {
+      if (controller.signal.aborted) return "located";
+      return "failed";
+    } finally {
+      if (jumpAbortRef.current === controller) jumpAbortRef.current = null;
+    }
+  }, [conversationId, Boolean(activeConversation), flashLocatedRoot]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (!conversationId || !historyCursor || hasMoreHistory !== true || isLoadingHistory) return;
+    if (!conversationId || !activeConversation || !historyCursor || hasMoreHistory !== true || isLoadingHistory) return;
     const request = historyRequestRef.current;
     if (request?.conversationId === conversationId && request.cursor === historyCursor) return;
     const controller = new AbortController();
@@ -605,9 +1243,17 @@ export function ChatWorkspacePage() {
       const page = await listMessages(conversationId, {
         limit: HISTORY_PAGE_SIZE,
         beforeMessageId: historyCursor,
+        view: "summary",
         signal: controller.signal
       });
       if (conversationIdRef.current !== conversationId || controller.signal.aborted) return;
+      const pageRevision = page.execution_cleanup_revision ?? 0;
+      if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
+      const olderIds = olderMessageIdsRef.current ??= new Set();
+      for (const item of page.items) {
+        if (item.type === "message") olderIds.add(item.message.id);
+        else if (!("type" in item)) olderIds.add((item as Message).id);
+      }
       dispatch({ type: "prepend_history", timeline: page.items });
       setHistoryCursor(page.next_before_message_id);
       setHasMoreHistory(page.next_before_message_id !== null);
@@ -624,24 +1270,23 @@ export function ChatWorkspacePage() {
         setIsLoadingHistory(false);
       }
     }
-  }, [conversationId, hasMoreHistory, historyCursor, isLoadingHistory]);
+  }, [conversationId, Boolean(activeConversation), hasMoreHistory, historyCursor, isLoadingHistory, queryClient]);
 
   useEffect(() => {
     locatedRef.current = "";
     setLocatorNotice("");
-    chatRootRef.current?.querySelectorAll(".im-work-message-target").forEach(element => {
-      element.classList.remove("im-work-message-target");
-    });
-  }, [conversationId, locatorMessageId]);
+    clearMessageTargetHighlight(chatRootRef.current);
+  }, [conversationId, locatorMessageId, cleanupRevision, membershipReady, location.key]);
 
   useEffect(() => {
     if (!locatorMessageId || !conversationId || locatedRef.current === `${conversationId}:${locatorMessageId}`) return;
-    if (messagesQuery.isError || (conversationsQuery.isSuccess && !activeConversation)) {
+    if ((messagesQuery.isError && !visibleTimeline.length) || (conversationDetailQuery.isError && !activeConversation)) {
       setLocatorNotice("无法读取此聊天"); return;
     }
-    if (messagesQuery.isLoading || hasMoreHistory === null || isLoadingHistory) return;
-    const messageExists = streamState.messages.some(message => message.id === locatorMessageId);
+    if (!activeConversation || messagesQuery.isLoading || hasMoreHistory === null || isLoadingHistory) return;
+    const messageExists = displayedTimeline.some(item => item.type === "message" && item.message.id === locatorMessageId);
     if (!messageExists) {
+      if (contextTarget) return;
       if (hasMoreHistory) {
         setLocatorNotice("正在加载原消息所在历史…");
         void loadOlderMessages().catch(() => { setLocatorNotice("历史读取失败，请重新打开链接重试"); locatedRef.current = `${conversationId}:${locatorMessageId}`; });
@@ -654,62 +1299,131 @@ export function ChatWorkspacePage() {
       const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []).find(node => node.dataset.messageId === locatorMessageId);
       if (!element) return;
       element.scrollIntoView?.({ block: "center", behavior: "instant" });
-      element.classList.add("im-work-message-target");
-      element.tabIndex = -1;
-      element.focus({ preventScroll: true });
       locatedRef.current = `${conversationId}:${locatorMessageId}`;
-      setLocatorNotice("已定位原消息");
+      if (explicitLocator) {
+        flashMessageTarget(element, chatRootRef.current);
+        setLocatorNotice("已定位原消息");
+      } else {
+        setLocatorNotice("");
+        setCleanupAnchor(null);
+        if (stateReturnAnchor && location.state) {
+          const { returnAnchorMessageId: _, ...rest } = location.state as Record<string, unknown>;
+          navigate(location.pathname + location.search, {
+            replace: true,
+            state: Object.keys(rest).length ? rest : undefined,
+          });
+        }
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [locatorMessageId, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationsQuery.isSuccess, activeConversation, hasMoreHistory, isLoadingHistory, streamState.messages, loadOlderMessages]);
+  }, [locatorMessageId, explicitLocator, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationDetailQuery.isError, activeConversation, hasMoreHistory, isLoadingHistory, displayedTimeline, contextTarget, loadOlderMessages, location.key]);
 
   // Captures the latest sendersById via a ref so a fresh agents fetch becomes
   // visible to in-flight reducer dispatches without recreating the user stream.
   const sendersByIdRef = useRef(sendersById);
   sendersByIdRef.current = sendersById;
 
-  async function reconcileMembership(conversations: Conversation[]) {
+  function retireConversationReads(id: string) {
+    if (conversationIdRef.current === id) mountedVisitKeyRef.current = null;
+    queryClient.removeQueries({queryKey: ["chat", "thread", id]});
+    readingPositions.delete(id);
+    retireChatReadCache(queryClient, id);
+    if (historyRequestRef.current?.conversationId === id) {
+      historyRequestRef.current.controller.abort();
+      historyRequestRef.current = null;
+    }
+    for (const [messageId, usage] of tokenUsageCache.current) {
+      if (usage.conversationId === id) tokenUsageCache.current.delete(messageId);
+    }
+    if (conversationIdRef.current !== id) return;
+    pendingLiveMessageIdsRef.current.clear();
+    pendingDiscardedMessageIdsRef.current.clear();
+    olderMessageIdsRef.current = null;
+    setHistoryCursor(null);
+    setHasMoreHistory(null);
+    setIsLoadingHistory(false);
+    dispatch({ type: "retire_history", conversationId: id });
+  }
+
+  function closeDeniedConversation(id: string) {
+    deniedConversation.current = id;
+    void desktopHistory?.invalidate({action:"forget",conversation_id:id}).catch(() => {});
+    retireConversationReads(id);
+    queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
+    const account = useAuthStore.getState().user?.id;
+    forgetComposerConversation(composerStoreFor(account ?? null), id);
+    if (account) void forgetInteractionBackground(account, id).catch(() => {});
+    setShowGroupSettings(false);
+    setWorkspaceError({ conversationId: "", kind: "access", message: i18n.language.startsWith("zh") ? "此聊天已不可访问。" : "This conversation is no longer accessible." });
+    navigate("/chat", { replace: true });
+  }
+
+  async function refreshSidebarMembership(priorAnchor?: string | null) {
+    const key = ["chat", "conversations"];
+    const cached = queryClient.getQueryData<Conversation[]>(key) ?? [];
+    const account = useAuthStore.getState().user?.id;
+    const conversations = await queryClient.fetchQuery({ queryKey: key, queryFn: listConversations, retry: false });
+    if (useAuthStore.getState().user?.id !== account) return;
+    for (const chat of conversations) observeExecutionCleanup(chat.id, chat.execution_cleanup_revision, priorAnchor);
     const allowed = new Set(conversations.map(c => c.id));
-    const cached = queryClient.getQueryData<Conversation[]>(["chat", "conversations"]) ?? [];
     for (const previous of cached) {
-      if (allowed.has(previous.id)) continue;
-      if (historyRequestRef.current?.conversationId === previous.id) { historyRequestRef.current.controller.abort(); historyRequestRef.current = null; }
-      await queryClient.cancelQueries({ queryKey: ["chat", "messages", previous.id] });
-      queryClient.removeQueries({ queryKey: ["chat", "messages", previous.id] });
-      forgetComposerConversation(composerStoreFor(useAuthStore.getState().user?.id ?? null), previous.id);
+      if (allowed.has(previous.id) || conversationIdRef.current === previous.id) continue;
+      retireConversationReads(previous.id);
+      forgetComposerConversation(composerStoreFor(account ?? null), previous.id);
+      if (account) void forgetInteractionBackground(account, previous.id).catch(() => {});
     }
-    restoreComposerMembership(composerStoreFor(useAuthStore.getState().user?.id ?? null), allowed);
-    queryClient.setQueryData(["chat", "conversations"], conversations);
+    restoreComposerMembership(composerStoreFor(account ?? null), allowed);
+  }
+
+  async function recheckActiveMembership(options?: { gate?: boolean }) {
     const active = conversationIdRef.current;
-    if (active && !allowed.has(active)) {
-      try {
-        const readable = await getConversation(active);
-        queryClient.setQueryData(["chat", "conversation-detail", active], readable);
-        await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
-        return;
-      } catch {
-        queryClient.removeQueries({ queryKey: ["chat", "conversation-detail", active] });
-      }
-      tokenUsageCache.current.clear();
-      pendingLiveMessageIdsRef.current.clear();
-      pendingDiscardedMessageIdsRef.current.clear();
-      dispatch({ type: "reset", conversationId: active, timeline: [] });
-      setShowGroupSettings(false);
-      navigate("/chat", { replace: true });
-    } else if (active) {
-      await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
+    const account = useAuthStore.getState().user?.id;
+    const check = ++membershipCheck.current;
+    if (!active || !account) {
+      setCheckingMembership(null);
+      return;
     }
+    const current = () => membershipCheck.current === check &&
+      conversationIdRef.current === active && useAuthStore.getState().user?.id === account;
+    const gate = Boolean(options?.gate);
+    // Only explicit membership_changed / deleted events gate the active pane before rechecking.
+    // Routine stream recovery and retry recheck in the background so loaded messages never flash away.
+    if (gate) setCheckingMembership(active);
+    const key = ["chat", "conversation-detail", active, account];
+    await queryClient.cancelQueries({ queryKey: key });
+    if (!current()) {
+      if (membershipCheck.current === check) setCheckingMembership(null);
+      return;
+    }
+    let detailOk = false;
+    const priority = gate || !queryClient.getQueryData(key) ? "high" : undefined;
+    try {
+      await queryClient.fetchQuery({
+        queryKey: key,
+        queryFn: ({signal}) => getConversation(active, signal, priority),
+        staleTime: 0,
+        retry: false
+      });
+      if (current()) {
+        detailOk = true;
+      }
+    } catch (error) {
+      if (current() && isAccessDenied(error)) {
+        closeDeniedConversation(active);
+        return;
+      }
+      // Transient network/5xx error: keep any already-loaded conversation mounted and avoid
+      // wedging membershipReady=false so later online/recovery events can self-heal.
+      return;
+    } finally {
+      if (membershipCheck.current === check) setCheckingMembership(null);
+    }
+    if (detailOk && current()) await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
   }
 
   useEffect(() => {
-    if (!activeConversation?.is_observer || ![403,404].includes((messagesQuery.error as (Error & {status?: number}) | null)?.status ?? 0)) return;
-    // Owner changes keep the login valid, so a denied read must retire cached content too.
-    void listConversations().catch(() => (queryClient.getQueryData<Conversation[]>(["chat", "conversations"]) ?? []).filter(c => c.id !== activeConversation.id)).then(async chats => {
-      if (conversationIdRef.current !== activeConversation.id) return;
-      await reconcileMembership(chats);
-      setWorkspaceError({ conversationId: "", kind: "access", message: i18n.language.startsWith("zh") ? "此聊天已不可访问。" : "This conversation is no longer accessible." });
-    }).catch(() => undefined);
-  }, [messagesQuery.error, activeConversation?.id, activeConversation?.is_observer]);
+    if (conversationId && membershipReady && accessDenied) closeDeniedConversation(conversationId);
+  }, [accessDenied, conversationId, membershipReady]);
 
   // Subscribe to owner-scoped status events so all node/agent status indicators
   // in the Chat workspace (Node chip, sidebar status dot, mention candidate
@@ -717,37 +1431,134 @@ export function ChatWorkspacePage() {
   // Mirrors the pattern used by nodes-page.tsx and agent-status-ws-consumer.ts.
   useEffect(() => {
     const dispose = subscribeUserStream({
-      onRecovery: async () => {
-        setMembershipReady(false);
-        const conversations = await listConversations();
-        await reconcileMembership(conversations);
-        setMembershipReady(true);
+      onRecovery: async snapshot => {
+        const priorAnchor = visibleReadingAnchor();
+        // Recovery can skip discards, so only an ordinary refresh retains older pages.
+        olderMessageIdsRef.current = null;
+        for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) {
+          observeExecutionCleanup(id, revision, priorAnchor);
+        }
+        // The selected chat is reauthorized independently before stream replay.
+        void refreshSidebarMembership(priorAnchor).catch(() => {});
+        queryClient.removeQueries({queryKey: ["chat", "message-context", conversationIdRef.current]});
+        await recheckActiveMembership();
+        void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
         await queryClient.invalidateQueries({ queryKey: ["contacts"] });
-        await queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
-        const id = conversationIdRef.current;
-        if (id && conversations.some(c => c.id === id)) await queryClient.invalidateQueries({ queryKey: ["chat", "messages", id] });
+        // A cold node command catalog can take minutes. It is independent of
+        // the membership check that must finish before live messages resume.
+        void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
       },
       onEvent: (event) => {
+        if (event.eventType === "conversation.execution_cleanup") {
+          const { conversation_id: id, execution_cleanup_revision: revision } = event.payload;
+          if (typeof id === "string" && typeof revision === "number" && observeExecutionCleanup(id, revision)) {
+            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", id] });
+          }
+          return;
+        }
         if (event.eventType === "conversation.membership_changed" || event.eventType === "conversation.deleted") {
           const id = event.payload.conversation_id;
           if (typeof id === "string") {
-            if (id === conversationIdRef.current) setMembershipReady(false);
+            if (id === conversationIdRef.current) setCheckingMembership(id);
             // Drop visible private content before the membership refresh, including
             // mounted blob previews. Remaining members reload from the server.
-            if (id === conversationIdRef.current) dispatch({ type: "reset", conversationId: id, timeline: [] });
-            void queryClient.cancelQueries({ queryKey: ["chat", "messages", id] });
-            queryClient.removeQueries({ queryKey: ["chat", "messages", id] });
+            retireConversationReads(id);
             queryClient.removeQueries({ queryKey: ["chat", "slash-candidates"] });
-            void listConversations().then(async rows => { await reconcileMembership(rows); setMembershipReady(true); }).catch(() => undefined);
+            if (id === conversationIdRef.current) void recheckActiveMembership({ gate: true }).catch(() => {});
+            void refreshSidebarMembership().catch(() => {});
           }
           return;
         }
         if (event.eventType === "agent.config.changed") void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
+        if (
+          event.eventType === "task_graph.changed"
+          || (event.eventType === "message.created"
+            && typeof event.payload.system_notice === "object"
+            && event.payload.system_notice !== null
+            && (event.payload.system_notice as { kind?: unknown }).kind === "task_graph")
+        ) {
+          void queryClient.invalidateQueries({ queryKey: ["task-graphs"] });
+        }
         if (event.eventType === 'node.update_changed') void queryClient.invalidateQueries({queryKey:['chat','nodes']});
-        if ((event.eventType === 'node.update_wait_changed' || event.eventType === 'relay.delivery_receipt') && event.payload.conversation_id === conversationIdRef.current) {
+        if ((['node.update_wait_changed', 'relay.delivery_receipt', 'message.receipts_changed'].includes(event.eventType)) && event.payload.conversation_id === conversationIdRef.current) {
           void queryClient.invalidateQueries({queryKey:['chat','messages',conversationIdRef.current]});
+          void queryClient.invalidateQueries({queryKey:['chat','thread',conversationIdRef.current]});
+        }
+        if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
+          const readRoot = event.payload.thread_root_message_id;
+          if (typeof readRoot === "string" && readRoot) {
+            const remaining = typeof event.payload.thread_unread_count === "number"
+              ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
+              : 0;
+            dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
+            setUnreadThreads((prev) =>
+              remaining === 0
+                ? prev.filter((item) => item.root_message_id !== readRoot)
+                : prev.map((item) =>
+                    item.root_message_id === readRoot ? { ...item, unread_count: remaining } : item
+                  )
+            );
+          }
+        }
+        const threadRoot = event.payload.thread_root_message_id;
+        if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
+            ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
+          const changedId = event.payload.message_id;
+          void queryClient.invalidateQueries({
+            queryKey:["chat","thread",conversationIdRef.current,threadRoot],
+            predicate:query => query.queryKey.length === 5 || (query.state.data as {items?: {message:Message}[]}|undefined)?.items?.some(item => item.message.id === changedId) === true,
+          });
+          const activeCid = conversationIdRef.current;
+          if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
+            const refreshKey = `${activeCid}:${threadRoot}`;
+            const existingTimer = threadRefreshTimersRef.current.get(refreshKey);
+            if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+            const timerId = window.setTimeout(() => {
+              threadRefreshTimersRef.current.delete(refreshKey);
+              if (conversationIdRef.current !== activeCid) return;
+              const controller = new AbortController();
+              void listUnreadThreads(activeCid, controller.signal)
+                .then((res) => {
+                  if (conversationIdRef.current === activeCid) setUnreadThreads(res.unread_threads);
+                })
+                .catch(() => undefined);
+              void getMessageDetail(activeCid, threadRoot, controller.signal)
+                .then((detail) => {
+                  if (conversationIdRef.current === activeCid) {
+                    dispatch({ type: "patch_thread_root", message: detail.message });
+                  }
+                })
+                .catch(() => undefined);
+              void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            }, 120);
+            threadRefreshTimersRef.current.set(refreshKey, timerId);
+          }
         }
         const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
+        if (chatEvent?.type === "message.created" && chatEvent.client_idempotency_key) {
+          const wsMessage: Message = {
+            id: chatEvent.message_id,
+            conversation_id: chatEvent.conversation_id,
+            sender: chatEvent.sender ?? { type: chatEvent.sender_type === "agent" ? "agent" : chatEvent.sender_type === "system" ? "system" : "user", id: chatEvent.sender_user_id, display_name: chatEvent.sender_display_name ?? null },
+            sender_user_id: chatEvent.sender_user_id,
+            sender_type: chatEvent.sender_type,
+            content: chatEvent.content,
+            attachments: chatEvent.attachments ?? [],
+            delivery_status: chatEvent.delivery_status,
+            created_at: chatEvent.created_at,
+            permission_requests: [],
+            ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
+            ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
+            client_idempotency_key: chatEvent.client_idempotency_key,
+          };
+          reconcileConfirmedMessages(useAuthStore.getState().user?.id, [wsMessage]);
+        }
+        if (chatEvent?.type === "message.discarded") {
+          if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
+          else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
+          pruneContextMessage(queryClient, chatEvent.conversation_id, chatEvent.message_id);
+        }
         if (chatEvent && chatEvent.conversation_id === conversationIdRef.current) {
           if (messagesQueryFetchingRef.current && chatEvent.type !== "agent.config.changed") {
             if (chatEvent.type === "message.discarded") {
@@ -831,7 +1642,24 @@ export function ChatWorkspacePage() {
         }
       }
     });
-    return dispose;
+    // Track offline state reactively and auto-recheck the active chat on return to online
+    // so cold-open failures self-heal without forcing a manual Retry click.
+    const handleOffline = () => {
+      setBrowserOffline(true);
+    };
+    const handleOnline = () => {
+      setBrowserOffline(false);
+      if (useAuthStore.getState().accessToken && conversationIdRef.current) {
+        void recheckActiveMembership().catch(() => {});
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+      dispose();
+    };
   }, [queryClient]);
 
   function clearSendError(sourceConversationId: string) {
@@ -844,6 +1672,9 @@ export function ChatWorkspacePage() {
 
   function acceptCreatedMessage(created: Message) {
     clearSendError(created.conversation_id);
+    if (created.thread_root_message_id) {
+      void queryClient.invalidateQueries({ queryKey: ["chat", "messages", created.conversation_id] });
+    }
     // HTTP success and attempt recovery share the message-id merge so either may
     // arrive before or after the WS echo and an in-flight history response.
     if (messagesQueryFetchingRef.current) {
@@ -854,15 +1685,55 @@ export function ChatWorkspacePage() {
     void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
   }
 
+  const acceptCreatedMessageRef = useRef(acceptCreatedMessage);
+  acceptCreatedMessageRef.current = acceptCreatedMessage;
+  const closeDeniedConversationRef = useRef(closeDeniedConversation);
+  closeDeniedConversationRef.current = closeDeniedConversation;
+  const localConversationsRef = useRef(localConversations);
+  localConversationsRef.current = localConversations;
+  const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
+
+  useEffect(() => {
+    if (!selfUserId) return;
+    void hydrateOptimisticSends(selfUserId, {
+      isDirectChat: cid => localConversationsRef.current.find(c => c.id === cid)?.type === "direct",
+    });
+    return registerOptimisticCallbacks(selfUserId, {
+      onConfirmed: message => acceptCreatedMessageRef.current(message),
+      onRevoked: cid => {
+        if (conversationIdRef.current === cid) {
+          closeDeniedConversationRef.current(cid);
+        } else {
+          retireConversationReads(cid);
+          queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== cid));
+          forgetComposerConversation(composerStoreFor(selfUserId), cid);
+          void forgetInteractionBackground(selfUserId, cid).catch(() => {});
+        }
+      },
+      onReadOnlyOrDissolved: cid => {
+        void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", cid, selfUserId] });
+        void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+      },
+    });
+  }, [selfUserId, queryClient]);
+
+  useEffect(() => {
+    if (!selfUserId || !messagesQuery.data?.items.length) return;
+    reconcileConfirmedMessages(
+      selfUserId,
+      messagesQuery.data.items.flatMap(item => item.type === "message" ? [item.message] : []),
+    );
+  }, [selfUserId, messagesQuery.data]);
+
   const sendMutation = useMutation({
-    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string; interactionContexts?: import("./interactive/types").InteractionContextInput[] }) =>
+    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
       createMessage({
         conversationId: payload.conversationId,
         content: payload.text,
         attachments: payload.attachments,
         interactionReply: payload.interactionReply,
         idempotencyKey: payload.idempotencyKey,
-        interactionContexts: payload.interactionContexts
+        replyToMessageId: payload.replyToMessageId
       }),
     onSuccess: acceptCreatedMessage,
     onError: (err, payload) => {
@@ -878,13 +1749,35 @@ export function ChatWorkspacePage() {
 
   // Auto-scroll is handled inside MessagePane via a ref on the messages container.
 
+  const [pendingProjectContextShare, setPendingProjectContextShare] = useState<
+    | { kind: "create"; payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private" } }
+    | { kind: "add"; conversationId: string; actors: Actor[] }
+    | null
+  >(null);
+
   const createGroupMutation = useMutation({
-    mutationFn: (payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private" }) =>
-      createConversation({ title: payload.name, type: "group", visibility: payload.visibility, participants: [...payload.agentIds.map(id => ({ type: "agent" as const, id })), ...payload.userIds.map(id => ({ type: "user" as const, id }))] }),
+    mutationFn: (payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private"; confirmProjectContextShare?: boolean }) =>
+      createConversation({
+        title: payload.name,
+        type: "group",
+        visibility: payload.visibility,
+        confirm_project_context_share: payload.confirmProjectContextShare,
+        participants: [
+          ...payload.agentIds.map(id => ({ type: "agent" as const, id })),
+          ...payload.userIds.map(id => ({ type: "user" as const, id })),
+        ],
+      }),
     onSuccess: (conv) => {
+      setPendingProjectContextShare(null);
       setShowNewGroup(false);
       void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
       navigate(`/chat/${conv.id}`);
+    },
+    onError: (err, payload) => {
+      if ((err as { code?: string })?.code === "project_agent_cross_group_confirmation_required") {
+        const { confirmProjectContextShare: _, ...basePayload } = payload;
+        setPendingProjectContextShare({ kind: "create", payload: basePayload });
+      }
     }
   });
 
@@ -935,8 +1828,12 @@ export function ChatWorkspacePage() {
   });
 
   const addParticipantsMutation = useMutation({
-    mutationFn: (agentIds: string[]) => addParticipants(conversationId!, agentIds.map(id => ({ type: addableAgents.find(a => a.agentId === id)?.type ?? "agent", id } as Actor))),
-    onSuccess: invalidateConversations
+    mutationFn: ({ actors, confirmProjectContextShare }: { actors: Actor[]; confirmProjectContextShare?: boolean }) =>
+      addParticipants(conversationId!, actors, { confirmProjectContextShare }),
+    onSuccess: () => {
+      setPendingProjectContextShare(null);
+      invalidateConversations();
+    }
   });
 
   const removeParticipantMutation = useMutation({
@@ -1094,11 +1991,58 @@ export function ChatWorkspacePage() {
     }
   }
 
+  const isOffline = isOfflineCached || browserOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
+  const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
+  const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
+  const historyReady = streamState.conversation_id === conversationId && hasMoreHistory !== null;
+  const waiting = Boolean(conversationId && (!activeConversation || !historyReady) && !detailError && !historyError && !isOffline);
+  const [slowConversation, setSlowConversation] = useState<string | null>(null);
+  useEffect(() => {
+    setSlowConversation(null);
+    if (!waiting || !conversationId) return;
+    const timer = setTimeout(() => setSlowConversation(conversationId), 300);
+    return () => clearTimeout(timer);
+  }, [waiting, conversationId]);
+  const historyStatus = isOffline && conversationId && (!activeConversation || !historyReady) ? (
+    <div className="chat-history-status" role="status" data-testid="offline-history-status">
+      {t("chat.messagePane.offlineHistory")}
+      <button type="button" className="im-btn" onClick={() => isOfflineCached
+        ? retryOfflineSessionNow()
+        : void recheckActiveMembership().catch(() => {})}>
+        {t("realtime.retryNow")}
+      </button>
+    </div>
+  ) : detailError || historyError ? (
+    <div className="chat-history-status" role="alert">
+      {t(detailError ? "chat.messagePane.detailLoadError" : "chat.messagePane.historyError")}
+      <button type="button" className="im-btn" onClick={() => detailError
+        ? void recheckActiveMembership().catch(() => {})
+        : void messagesQuery.refetch()}>{t("common.retry")}</button>
+    </div>
+  ) : waiting && slowConversation === conversationId ? (
+    <div className="chat-history-status" role="status">{t("chat.messagePane.loading")}</div>
+  ) : null;
+
   const showList = !isMobile || !conversationId;
   const showDetail = !isMobile || Boolean(conversationId);
+  const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
+    && conversationsQuery.data !== undefined && localConversations.length === 0;
   const visibleWorkspaceError = workspaceError?.conversationId === (conversationId ?? "")
     ? workspaceError
     : null;
+
+  const openDirectChatWithContact = useCallback(async (contact: Contact) => {
+    const chat = await createConversation({
+      title: contact.display_name,
+      type: "direct",
+      participants: [contactActor(contact)]
+    });
+    await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+    setShowNewChat(false);
+    setShowGroupSettings(false);
+    setGroupPersonAnchor(null);
+    navigate(`/chat/${chat.id}`);
+  }, [navigate, queryClient]);
 
   async function handleComposeMessage(target: string, text: string) {
     const account = selfUserId;
@@ -1109,14 +2053,42 @@ export function ChatWorkspacePage() {
     const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
     if (hasConflict && !window.confirm(t('pa.replaceDraft'))) return;
     const focusOnly = existing?.draft === text && !hasConflict;
-    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:crypto.randomUUID()});
-    setDraftSeed({id:crypto.randomUUID(),conversationId:target,text,replace:true,focusOnly});
+    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:randomUuid()});
+    setDraftSeed({id:randomUuid(),conversationId:target,text,replace:true,focusOnly});
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
+  function openThread(id: string) {
+    if (id === threadLocator) return;
+    navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+      replace: Boolean(threadLocator), state:threadLocator ? location.state : {...location.state,fromThreadTimeline:true},
+    });
+  }
+  function closeThread() {
+    if (location.state?.fromThreadTimeline) navigate(-1);
+    else navigate(location.pathname,{replace:true,state:location.state});
+  }
+  const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
+    && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
+    && !localConversations.some(row => row.id === c.conversation_id));
   return (
+    <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
-      {(workReturnUrl || locatorNotice) && <div className="im-work-chat-navigation" role="status">{workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}{locatorNotice && <span>{t(`agents.work.${locatorNotice}`, {defaultValue:locatorNotice})}</span>}</div>}
+      {(workReturnUrl || visibleLocatorNotice || showContext) && <div className="im-work-chat-navigation" role="status">
+        {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
+        {visibleLocatorNotice && <span>{t(`agents.work.${visibleLocatorNotice}`, {defaultValue:visibleLocatorNotice})}</span>}
+        {showContext && <>
+          {context.hasPreviousPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchPreviousPage()}>{t("chat.messagePane.earlierContext")}</button>}
+          {context.hasNextPage && <button type="button" disabled={context.isFetching} onClick={() => void context.fetchNextPage()}>{t("chat.messagePane.laterContext")}</button>}
+          {context.isError && !contextMissing && <button type="button" onClick={() => {
+            if (context.isFetchPreviousPageError) void context.fetchPreviousPage();
+            else if (context.isFetchNextPageError) void context.fetchNextPage();
+            else void context.refetch();
+          }}>{t("common.retry")}</button>}
+          <button type="button" onClick={() => navigate(location.pathname, {replace: true, state: location.state})}>{t("chat.messagePane.latestContext")}</button>
+        </>}
+        {retryWorkSource && <button type="button" onClick={() => void workSource.refetch()}>{t("common.retry")}</button>}
+      </div>}
       {forkToast && (
         <div className="fork-toast show" role="status" aria-live="polite">
           <div className="min-w-0 flex-1">
@@ -1151,22 +2123,40 @@ export function ChatWorkspacePage() {
           </button>
         </div>
       )}
-      {showList && (
+      {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
-          conversations={sidebarConversations.filter(c=>c.id!==personalBinding?.conversation_id)}
+          conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
-          emptyLabel={personalBinding?t('pa.noOtherChats'):undefined}
-          personalAgentEntry={personalAgent.isError ? <div className="pa-entry pa-notice"><button type="button" onClick={()=>void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div> : personalAgent.isSuccess && <div className="pa-entry"><button type="button" className={`chat-sidebar-row${isPersonalConversation?' chat-sidebar-row--active':''}`} aria-current={isPersonalConversation?'true':undefined} onClick={()=>personalBinding?navigate(`/chat/${personalBinding.conversation_id}`):setShowPersonalAgentSetup(true)}><span className="pa-entry-icon" aria-hidden="true">✦</span><span className="chat-sidebar-row-body"><span className="chat-sidebar-row-title">{personalBinding?.display_name??t('pa.create','我的个人助手')}</span><span className="chat-sidebar-row-preview">{personalBinding?t('pa.role','个人助手 · 持续替你跟进'):t('pa.start','给它一个名字，开始合作')}</span></span>{(localConversations.find(c=>c.id===personalBinding?.conversation_id)?.unread_count??0)>0&&<span className="chat-sidebar-row-unread">{localConversations.find(c=>c.id===personalBinding?.conversation_id)?.unread_count}</span>}</button></div>}
+          savedChats={savedOnlyChats}
+          emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
+          personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
+            {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
+            {personalAgent.data !== undefined && <PersonalAgentEntry
+              name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
+              pending={personalSetupPending}
+              conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
+              active={isPersonalConversation}
+              hasFailedSend={Boolean(personalBinding && failedSendConversationIds.has(personalBinding.conversation_id))}
+              onSelect={() => personalBinding
+                ? navigate(`/chat/${personalBinding.conversation_id}`)
+                : personalSetupPending
+                  ? setShowPersonalAgentSetup(true)
+                  : navigate('/onboarding')}
+            />}
+          </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
-          onSelect={(id) => navigate(`/chat/${id}`)}
+          onSelect={(id) => navigate(`/chat/${id}`, {flushSync:Boolean(desktopHistory?.visible(id))})}
           searchMessages={searchMessages}
           initialSearch={queryClient.getQueryData(["chat", "sidebar-search", selfUserId])}
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
-          onSelectMessage={(id, messageId) => navigate(`/chat/${encodeURIComponent(id)}?message_id=${encodeURIComponent(messageId)}`)}
+          onSelectMessage={(id, messageId, threadRoot) => navigate(`/chat/${encodeURIComponent(id)}?message_id=${encodeURIComponent(messageId)}${threadRoot ? `&thread=${encodeURIComponent(threadRoot)}` : ""}`)}
           onNewChat={() => setShowNewChat(true)}
           onDiscover={() => setShowPublicGroups(true)}
           onNewGroup={() => setShowNewGroup(true)}
+          contacts={contactsQuery.data}
+          onStartDirectChat={openDirectChatWithContact}
+          onOpenPeopleDirectory={() => navigate("/people")}
           distillMode={distillMode}
           selectedDistillConversationIds={selectedDistillConversationIds}
           selectedDistillSourceNodeId={selectedDistillSourceNodeId}
@@ -1179,50 +2169,123 @@ export function ChatWorkspacePage() {
           agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: a.status ?? "offline" }))}
         />
       )}
-      {showDetail && (
-        activeConversation ? (
+      {isMobile && conversationId && !threadLocator && <button className="chat-pane-back chat-workspace-back" type="button"
+        aria-label={t("common.back")} onClick={() => navigate("/chat")}><ArrowLeft size={20} /></button>}
+      {!showFirstUseWelcome && showDetail && (() => {
+        const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
+        const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
+        const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
+        const pendingEmpty = historyStatus ?? offlineMissing;
+        const hasConversationMetadata = Boolean(activeConversation || pendingConversation);
+        if (displayConversation) {
+          return (
           <MessagePane
-            lifecycleNotice={activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} />)}
-            onJoin={async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); }}
-            onOpenTasks={isGroupKind ? () => setShowTasks(true) : undefined}
-            conversation={activeConversation}
-            timeline={visibleTimeline}
+            key={`messages:${displayConversation.id}`}
+            readingPositions={canTrackLiveReading ? readingPositions : undefined}
+            remoteEnabled={Boolean(isOnlineAuth && activeConversation)}
+            allowSavedHistory={showSavedHistory}
+            isOffline={isOffline}
+            initialHistoryStatus={!activeConversation || showContext || !historyReady || historyError
+              ? showSavedHistory && savedChat
+                ? <DesktopHistoryRows
+                    id={savedChat.conversation_id}
+                    participants={displayConversation.participants}
+                    selfUserId={selfUserId}
+                    isGroup={hasConversationMetadata ? displayConversation.type === "group" : undefined}
+                    showSender={hasConversationMetadata ? displayConversation.type === "group" || Boolean(displayConversation.is_observer) : true}
+                    empty={pendingEmpty}
+                  />
+                : <>{historyStatus}</>
+              : undefined}
+            savedTopicLinks={showSavedHistory && savedChat ? <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
+              !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
+              onOpen={openThread}/> : undefined}
+            lifecycleNotice={activeConversation && isOnlineAuth
+              ? activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
+                ? undefined
+                : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)
+              : undefined}
+            onJoin={activeConversation && isOnlineAuth ? async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); } : undefined}
+            onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
+            tasksOpen={isTasksRailVisible}
+            conversation={displayConversation}
+            historyProcess={activeConversation && selfUserId ? {
+              accountId: selfUserId,
+              revision: cleanupRevision,
+              load: async (messageId, signal) => {
+                const id = activeConversation.id;
+                try {
+                  const detail = await getMessageDetail(id, messageId, signal);
+                  signal.throwIfAborted();
+                  observeExecutionCleanup(id, detail.execution_cleanup_revision);
+                  if (detail.execution_cleanup_revision !== cleanupRevision ||
+                      conversationIdRef.current !== id || useAuthStore.getState().user?.id !== selfUserId) {
+                    throw new Error("Message detail belongs to an obsolete conversation view");
+                  }
+                  return detail.message;
+                } catch (error) {
+                  if (isAccessDenied(error) && !signal.aborted) {
+                    void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", id] });
+                  }
+                  throw error;
+                }
+              }
+            } : undefined}
+            timeline={displayedTimeline}
+            directReadThroughId={displayConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
             focusMessageId={locatorMessageId}
-            personalAgent={isPersonalConversation || publicAgents.some(a=>a.agent_id===headerAgentContext.agentId&&a.role==='personal')}
-            personalStarterExamples={isPersonalConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0}
+            initialThreadId={activeConversation || showSavedHistory ? threadLocator : null}
+            threadMessageId={explicitLocator}
+            unreadThreads={showContext ? undefined : unreadThreads}
+            onJumpToUnreadThread={handleJumpToUnreadThread}
+            onOpenThread={openThread}
+            onCloseLocatedThread={closeThread}
+            cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
-            collaborationContent={isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
-            onReadMessage={(messageId) => {
+            collaborationContent={activeConversation && isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
+            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
             }}
-            onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }))}
+            onPreferenceChange={activeConversation && isOnlineAuth ? patch => updateConversation(activeConversation.id, patch).then(updated => {
+              queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);
+              return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+            }) : undefined}
+            onCredentialConverged={(messageId, credentialRequest) => {
+              const cid = displayConversation.id;
+              dispatch({ type: "converge_credential_request", conversationId: cid, messageId, credentialRequest });
+            }}
             agentNodeNames={Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!]))}
-            globalAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.role!=='personal'||a.owner_id===selfUserId)).map(a => a.agent_id!)}
+            globalAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.role!=='personal'||(a.owner_user_id ?? a.owner_id)===selfUserId)).map(a => a.agent_id!)}
+            manageableWorkAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId).map(a => a.agent_id!)}
             mentionCandidates={mentionCandidates}
+            composerStore={composerStoreFor(selfUserId)}
             draftSeed={draftSeed}
+            mentionSeed={mentionSeed}
+            onMentionSeedConsumed={() => setMentionSeed(null)}
+            contacts={contactsQuery.data}
+            onStartDirectChat={openDirectChatWithContact}
             onComposeMessage={handleComposeMessage}
             slashSkills={slashSkills}
             slashCommands={slashCommands}
-            configLabel={isPersonalConversation ? undefined : headerAgentContext.agentId && !publicAgents.some(a => a.agent_id === headerAgentContext.agentId && a.owner_id === selfUserId) ? t("agents.publicProfile") : undefined}
+            configLabel={isPersonalConversation ? undefined : headerAgentContext.agentId && !publicAgents.some(a => a.agent_id === headerAgentContext.agentId && (a.owner_user_id ?? a.owner_id) === selfUserId) ? t("agents.publicProfile") : undefined}
             nodeName={headerAgentContext.nodeName}
             nodeStatus={headerAgentContext.nodeStatus}
             nodeId={headerAgentContext.nodeId}
             nodeUpdate={headerAgentContext.nodeUpdate}
-            agentColor={headerAgentContext.agentColor}
-            agentInitials={headerAgentContext.agentInitials}
-            onSend={(text, attachments, interactionReply, idempotencyKey, interactionContexts) => sendMutation.mutateAsync({
-              conversationId: activeConversation.id,
+            onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId) => sendMutation.mutateAsync({
+              conversationId: displayConversation.id,
               text,
-              attachments, interactionReply, idempotencyKey, interactionContexts
+              attachments, interactionReply, idempotencyKey, replyToMessageId
             })}
+            useDirectOutbox
             onRecovered={acceptCreatedMessage}
             onSendFailure={() => setWorkspaceError({
-              conversationId: activeConversation.id,
+              conversationId: displayConversation.id,
               kind: "send",
               message: t("chat.messagePane.sendError")
             })}
@@ -1230,61 +2293,78 @@ export function ChatWorkspacePage() {
             selfUserId={selfUserId}
             isSending={
               sendMutation.isPending
-              && sendMutation.variables?.conversationId === activeConversation.id
+              && sendMutation.variables?.conversationId === displayConversation.id
             }
             onDraftSeedConsumed={() => setDraftSeed(null)}
             isDirectChat={conversationKind === "direct-agent"}
             agentOnline={headerAgentContext.nodeStatus === "online"}
-            onFork={(messageId) => forkMutation.mutate({
+            onFork={activeConversation && isOnlineAuth ? (messageId) => forkMutation.mutate({
               conversationId: activeConversation.id,
               messageId
-            })}
+            }) : undefined}
             forkPending={forkMutation.isPending}
-            hasMoreHistory={hasMoreHistory}
-            isLoadingHistory={isLoadingHistory}
+            hasMoreHistory={showContext ? (context.data ? context.hasPreviousPage : null) : hasMoreHistory}
+            isLoadingHistory={showContext ? context.isFetchingPreviousPage : isLoadingHistory}
             onLoadOlder={() => {
-              void loadOlderMessages();
+              if (showContext) {
+                if (context.hasPreviousPage && !context.isFetching) void context.fetchPreviousPage();
+              } else void loadOlderMessages();
             }}
-            onBack={isMobile ? () => navigate("/chat") : undefined}
             isMobile={isMobile}
-            onRename={activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
+            onRename={!activeConversation || !isOnlineAuth || activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
             onOpenConfig={
-              activeConversation.is_observer ? undefined : isPersonalConversation
+              !activeConversation || activeConversation.is_observer ? undefined : isPersonalConversation
                 ? () => personalBinding && !personalAgent.data?.creation ? navigate(`/settings/agents/${personalBinding.agent_id}`) : setShowPersonalAgentSetup(true)
                 : isGroupKind
                 ? () => setShowGroupSettings(true)
-                : headerAgentContext.agentId
+                : headerAgentContext.agentId && (publicAgents.some(a => a.agent_id === headerAgentContext.agentId) || agentsQuery.data?.some(a => a.agent_id === headerAgentContext.agentId))
                   ? () => navigate(`/settings/agents/${headerAgentContext.agentId}`)
                   : undefined
             }
           />
-        ) : (
-          !isMobile && (
-            <div className="chat-empty-pane">
-              <div className="chat-empty-pane-icon" aria-hidden="true">💬</div>
-              <p className="chat-empty-pane-title">{t("chat.messagePane.selectConversationTitle")}</p>
-              <p className="chat-empty-pane-sub">{t("chat.messagePane.selectConversationSubtitle")}</p>
-              {personalSpace && <Link className="im-btn im-btn-primary mt-4" to="/onboarding">{t("onboarding.continue")}</Link>}
-            </div>
-          )
-        )
-      )}
+          );
+        }
+        if (conversationId) {
+          return (
+            <PendingConversationPane>
+              {historyStatus}
+            </PendingConversationPane>
+          );
+        }
+        return !isMobile ? (
+          <WorkspaceWelcome assistant={personalBinding ?? null} setupPending={personalSetupPending}
+            conversation={localConversations.find(c => c.id === personalBinding?.conversation_id)}
+            onStart={text => personalBinding ? handleComposeMessage(personalBinding.conversation_id, text) : Promise.resolve()}
+            onNewChat={() => setShowNewChat(true)} />
+        ) : null;
+      })()}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
-      {showTasks && activeConversation && isGroupKind && <GroupTaskPanel key={activeConversation.id} conversationId={activeConversation.id} canCreate={activeConversation.can_write} onClose={() => setShowTasks(false)} />}
+      {isTasksRailVisible && activeConversation && (
+        <ConversationTasksPanel
+          key={`tasks:${selfUserId ?? ""}:${activeConversation.id}`}
+          conversationId={activeConversation.id}
+          canCreate={Boolean(activeConversation.can_write && !activeConversation.dissolved_at)}
+          mobile={isMobile}
+          filter={tasksFilter}
+          onFilterChange={updateTasksFilter}
+          onClose={() => (isMobile ? setMobileTasksOpen(false) : updateDesktopTasksOpen(false))}
+          onOpenThread={openThread}
+          onRevoked={() => {
+            if (isMobile) setMobileTasksOpen(false);
+            void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", activeConversation.id] });
+          }}
+        />
+      )}
       {showPublicGroups && <PublicGroupsModal groups={publicGroupsQuery.data} pending={publicGroupsQuery.isPending} error={publicGroupsQuery.isError} onRetry={() => void publicGroupsQuery.refetch()} onClose={closePublicGroups} onSelect={chat => { setShowPublicGroups(false); navigate(`/chat/${chat.id}`); }} />}
-      {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} onSelect={async contact => {
-        const chat = await createConversation({ title: contact.display_name, type: "direct", participants: [contactActor(contact)] });
-        await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-        setShowNewChat(false); navigate(`/chat/${chat.id}`);
-      }} />}
+      {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} onSelect={openDirectChatWithContact} />}
       {showNewGroup && (
         <NewGroupModal
           isBusy={createGroupMutation.isPending}
-          error={createGroupMutation.isError}
-          agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || c.owner_id === selfUserId)).map(c => ({
-            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, kind: c.kind, node_name: c.node_name, status: c.status, space_id: c.space_id
+          error={createGroupMutation.isError && !pendingProjectContextShare}
+          agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || (c.owner_user_id ?? c.owner_id) === selfUserId)).map(c => ({
+            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.status, space_id: c.space_id, collaboration_scope: c.collaboration_scope
           }))}
-          onClose={() => setShowNewGroup(false)}
+          onClose={() => { setPendingProjectContextShare(null); setShowNewGroup(false); }}
           onCreate={(payload) => createGroupMutation.mutate(payload)}
         />
       )}
@@ -1374,6 +2454,9 @@ export function ChatWorkspacePage() {
         <GroupSettings
           title={activeConversation.title}
           readOnly={activeConversation.can_write === false || Boolean(activeConversation.dissolved_at)}
+          privateAgentLocked={groupHasOwnedPrivateAgent}
+          projectAgentLocked={groupHasProjectAgent && !groupHasOwnedPrivateAgent}
+          foreignProjectAgentMemberLocked={groupHasForeignProjectAgent}
           visibility={activeConversation.visibility}
           canChangeVisibility={activeConversation.can_change_visibility}
           onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
@@ -1384,15 +2467,103 @@ export function ChatWorkspacePage() {
           addableAgents={addableAgents}
           isMobile={isMobile}
           isBusy={groupSettingsBusy}
-          onClose={() => setShowGroupSettings(false)}
+          onClose={() => { setGroupPersonAnchor(null); setShowGroupSettings(false); }}
           onRename={isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
-          onAddParticipants={(agentIds) => addParticipantsMutation.mutateAsync(agentIds)}
+          onAddParticipants={async (agentIds) => {
+            const actors = agentIds.map(id => ({ type: addableAgents.find(a => a.agentId === id)?.type ?? "agent", id } as Actor));
+            try {
+              await addParticipantsMutation.mutateAsync({ actors });
+            } catch (err) {
+              if ((err as { code?: string })?.code === "project_agent_cross_group_confirmation_required") {
+                setPendingProjectContextShare({ kind: "add", conversationId: activeConversation.id, actors });
+                return;
+              }
+              throw err;
+            }
+          }}
           onRemoveParticipant={(userId) => removeParticipantMutation.mutateAsync(userId)}
           onLeave={async () => { await removeParticipant(activeConversation.id, selfUserId!); await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); navigate("/chat"); }}
           onDissolve={() => dissolveMutation.mutateAsync()}
           onOpenAgentConfig={(agentId) => navigate(`/settings/agents/${agentId}`)}
+          onSelectHumanMember={(uid, element) => {
+            if (uid !== selfUserId && visibleHumansById.has(uid)) {
+              setGroupPersonAnchor(cur => cur?.element === element ? null : { userId: uid, element });
+            }
+          }}
+        />
+      )}
+      {pendingProjectContextShare && (
+        <div className="chat-modal-backdrop" style={{ zIndex: 1200 }} role="dialog" aria-modal="true" aria-labelledby="project-context-share-title">
+          <div className="chat-modal">
+            <header className="chat-modal-header">
+              <h2 id="project-context-share-title">{t("chat.newGroup.crossGroupShareTitle")}</h2>
+            </header>
+            <div className="chat-modal-body">
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--im-text)" }}>
+                {t("chat.newGroup.crossGroupShareBody")}
+              </p>
+            </div>
+            <footer className="chat-modal-footer">
+              <button
+                type="button"
+                className="chat-modal-btn-ghost"
+                disabled={createGroupMutation.isPending || addParticipantsMutation.isPending}
+                onClick={() => setPendingProjectContextShare(null)}
+              >
+                {t("chat.newGroup.cancel")}
+              </button>
+              <button
+                type="button"
+                className="chat-modal-btn-primary"
+                disabled={createGroupMutation.isPending || addParticipantsMutation.isPending}
+                onClick={() => {
+                  if (pendingProjectContextShare.kind === "create") {
+                    createGroupMutation.mutate({ ...pendingProjectContextShare.payload, confirmProjectContextShare: true });
+                  } else {
+                    void addParticipantsMutation.mutateAsync({ actors: pendingProjectContextShare.actors, confirmProjectContextShare: true }).then(() => {
+                      void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", pendingProjectContextShare.conversationId] });
+                    });
+                  }
+                }}
+              >
+                {t("chat.newGroup.crossGroupShareConfirm")}
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+      {showGroupSettings && activeConversation && groupPersonAnchor && visibleHumansById.get(groupPersonAnchor.userId) && (
+        <PersonPopover
+          key={`group:${groupPersonAnchor.userId}`}
+          anchor={groupPersonAnchor}
+          contact={visibleHumansById.get(groupPersonAnchor.userId)!}
+          contacts={contactsQuery.data ?? []}
+          canMention={
+            !activeConversation.external_source
+            && activeConversation.can_write !== false
+            && !activeConversation.dissolved_at
+            && activeConversation.participants.some(p => !p.is_deleted && p.type === "user" && (p.user_id ?? p.id) === groupPersonAnchor.userId)
+          }
+          onMessage={openDirectChatWithContact}
+          onMention={contact => {
+            setGroupPersonAnchor(null);
+            setShowGroupSettings(false);
+            setMentionSeed({
+              id: randomUuid(),
+              conversationId: activeConversation.id,
+              userId: contact.user_id,
+              displayName: contact.display_name
+            });
+          }}
+          onClose={() => {
+            setGroupPersonAnchor(cur => {
+              if (cur?.element.isConnected) cur.element.focus({ preventScroll: true });
+              return null;
+            });
+          }}
         />
       )}
     </div>
+    </AvatarIdentities>
   );
 }

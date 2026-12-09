@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-705
+> 对齐: feat-907
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -22,10 +22,13 @@
 - **GIVEN** 全局主 Agent 正在处理工作
 - **WHEN** 其他聊天发来符合接收条件的新请求
 - **THEN** 新请求保留供其读取，不因收到请求就强制中断当前工作
-- **AND** 符合触发配置的新输入在主 Agent 下一次模型请求前提供 Inbox 系统提醒，不必等当前任务结束；已开始的模型请求和工具执行不被硬中断
-- **AND** 下一次模型请求前积累的多条符合触发配置的新输入合并为至多一条新的 Inbox 系统提醒；各条消息正文仍完整保留供 Inbox 读取
+- **AND** 范围内直接找 Agent 的新输入或已到期的普通消息在主 Agent 下一次模型请求前提供 Inbox 系统提醒，不必等当前任务结束；已开始的模型请求和工具执行不被硬中断
+- **AND** 下一次模型请求前积累的多条应提醒的新输入合并为至多一条新的 Inbox 系统提醒；各条消息正文仍完整保留供 Inbox 读取
+- **AND** 合并提醒直接提供各未读会话的名称、私聊/群聊类型、可读取引用、未读消息数和实际 @ 本 Agent 的消息数；计数来自未读消息元数据，不把私聊、回复或找主人的消息等同于 @ 本 Agent
+- **AND** 提醒与主动 check 逐会话展示本次可见未读消息中最晚的原始发送时间，时间明确时按新到旧排列，未知时间不冒充新消息。
 - **AND** 提醒进入模型上下文后，再到达的新输入可以在后续模型请求中触发新提醒
 - **AND** 提醒不包含新消息正文或代表真人授权，正文与来源仍通过 Inbox 主动读取；原发送前复核继续生效
+- **AND** Agent 可直接使用提醒中的会话引用按需 read，或继续当前工作；check 仅在需要刷新摘要时主动调用，不是读取正文的前置要求
 - **AND** 用户能在工作视图中查看其后续读取和处理过程
 
 #### Scenario: 空闲时收到符合触发条件的输入
@@ -35,12 +38,12 @@
 
 #### Scenario: 普通群聊更新遵循各 Agent 配置
 - **WHEN** 群内有未提及某个全局 Agent 的普通更新
-- **THEN** 其处理和唤醒行为符合该 Agent 的配置，而不是由全局模式统一改成固定规则
-- **AND** PA 自己参与的群聊同样遵守该规则。
+- **THEN** 「团队公开」（`team`）下在所参与群内立即可读，「项目级」（`project`）下在所参与的未解散私密群内立即可读，遇到下一条高优消息或自首条积压起十分钟，先到者触发一次合并提醒；无新增不唤醒，持续来信不延后期限。「私有」（`owner_only`）下仅接收同主人私密专属群（仅含主人本人及同主人名下 Agent）的更新，不接收含外部成员群聊的消息
+- **AND** PA 自己作为成员参与的群聊同样遵守其所选两档规则。
 
 #### Scenario: PA 通过主人观察未参与聊天
-- **WHEN** PA 通过主人权限接收自己未参与聊天的更新
-- **THEN** 它们按 [personal-agent](personal-agent.md) 的背景批次规则保存和通知，不被当作需要及时打断式提醒的直接请求；主人直接请求仍及时通知且可读取相关背景。
+- **WHEN** PA（无论处于「团队公开」还是「私有」）通过主人权限接收自己未参与且未被排除聊天的更新
+- **THEN** 它们按 [personal-agent](personal-agent.md) 的主人目标和背景规则保存和通知，保留旁观身份；主人直接请求仍及时通知且可读取相关背景。
 
 ### Requirement: 全局模式向目标群或私聊发言前复核应处理的新消息
 
@@ -103,9 +106,15 @@
 
 #### Scenario: 从一个聊天停止跨聊天工作的 Agent
 - **GIVEN** 全局 Agent 正在处理来自其他聊天的工作
-- **WHEN** 用户的 `/stop` 按现有命令寻址规则触达该 Agent
+- **WHEN** 用户的 `/stop` 按现有命令寻址规则触达该 Agent（且来源并非已被移交给 Worker 的话题）
 - **THEN** 该 Agent 的当前主执行被强制停止，不等待它主动读取收件箱或自行决定是否停止
-- **AND** 保留已有全局上下文与未读消息，停止结果沿命令来源反馈
+- **AND** 保留已有全局上下文与未读消息，停止结果沿命令来源反馈；其他已被移交给独立直交 Worker 的话题不受该主时间线 `/stop` 误杀
+
+#### Scenario: 在被移交话题内发送 `/stop` 仅中止该话题 Worker 并归还话题
+- **GIVEN** 全局 Agent 或 PA 已将某条话题移交给直交 Worker，同时主 Agent 可能正在处理其他聊天的独立工作
+- **WHEN** 人类用户在该被移交话题内发送被识别为控制命令的 `/stop`
+- **THEN** 宿主仅立即中止该话题对应的直交 Worker、解除该话题移交并向该话题发送简短停止确认，将此前尚未回复的人类业务消息（不含 `/stop` 命令本身）按原始顺序回流主 Agent 并附中止交接通知唤醒主 Agent，不强行取消主 Agent 正在处理的其他无关工作
+- **AND** 发在被移交话题内的其他根控制命令（`/new`、`/compact`、`/effort`、`/workflows`、`/config`）继续按既有根控制命令路径处理，不直投该 Worker
 
 #### Scenario: 停止范围由既有路由决定
 - **WHEN** 一个群中的 `/stop` 按既有规则触达一组 Agent
@@ -113,9 +122,9 @@
 - **AND** 无活动执行时保留现有的空闲反馈规则
 
 #### Scenario: subagent 停止规则不因全局模式改变
-- **GIVEN** 被停止的全局 Agent 已委派 subagent
-- **WHEN** `/stop` 强制停止该 Agent
-- **THEN** subagent 是否停止以及其后续通知，继续遵循既有停止机制，不新增统一级联停止规则
+- **GIVEN** 被停止的全局 Agent 已委派普通后台 subagent
+- **WHEN** `/stop` 在非移交目标强制停止该 Agent
+- **THEN** 普通 subagent 是否停止以及其后续通知，继续遵循既有停止机制，不新增统一级联停止规则
 
 ### Requirement: 全局模式的压缩命令作用于主工作上下文
 
@@ -127,7 +136,7 @@
 
 ### Requirement: Inbox 读取与聊天历史读取具有不同的消费语义
 
-全局 Agent 可以先查看待读来源摘要，再选择摄取消息；只有完整内容进入可恢复的主上下文才清除对应待读。聊天发现／历史查询不修改 Agent Inbox 或人的聊天已读状态。
+全局 Agent 可以依据提醒中已交付的待读来源快照直接选择摄取消息，也可主动 check 刷新；只有完整内容进入可恢复的主上下文才清除对应待读。聊天发现／历史查询不修改 Agent Inbox 或人的聊天已读状态。
 
 #### Scenario: 只查看摘要或历史
 - **WHEN** 全局 Agent 查看 Inbox 摘要或回查某聊天历史
@@ -146,11 +155,13 @@
 
 #### Scenario: 模型读取简洁且可操作的 Inbox 结果
 - **WHEN** 全局 Agent 查看或读取 Inbox
-- **THEN** 来源摘要提供真实可读名称、待读数量和必要的提及线索；普通 check 在输出预算内列全，超过预算时可继续读取且不遗漏来源
+- **THEN** 来源摘要为所有 Global（包括 PA）提供真实可读名称、私聊/群聊类型、待读数量和实际 @ 本 Agent 的未读消息数；普通 check 在输出预算内列全，超过预算时可继续读取且不遗漏来源
 - **AND** read 保留消息与发送者稳定身份、真实名字、秒级 UTC 时间和有序正文／多模态内容；内部回执、分片及重复路由字段不进入模型上下文
 - **AND** 只有存在后续页、不完整内容或读取错误时才附相应信息；精简展示不影响持久摄取确认、用户请求的权限识别或人的聊天已读状态
 
-### Requirement: Inbox 与聊天使用同一会话标题
+### Requirement: Inbox 与会话查询使用同一查看者视角的名称
+
+来源命名遵循 [IM 私聊名称投影](../im/conversations-messages.md#requirement-私聊名称按实际查看者投影)，以实际 Agent 为查看者；PA 的主人读取权限不替代 PA 的展示视角。
 
 #### Scenario: 私聊被用户改名后读取
 - **WHEN** 用户修改私聊会话名后 Agent 再查询或读取该会话
@@ -303,6 +314,14 @@
 - **THEN** 保留原消息与通知身份并自动继续未读交办；部分来源已消费时仍按实际通知边界恢复
 - **AND** 已消费内容不重新交办，用户主动停止不会被当成进程中断自动继续。
 
+#### Scenario: 主及各级子会话在进程恢复后自动继续
+- **WHEN** 原执行进程退出或失去文件系统进展，主会话或各级 continuable 子会话的最近执行被原生恢复标记为 interrupted
+- **THEN** 按原会话身份、原生子会话组合、当前权限与持久历史自动续原任务；原消息已被 Inbox Read 消费也不需要真人重新发消息。
+- **AND** 恢复系统通知明确原授权不扩大、保留已完成工具结果，并列出已恢复的直接子会话，避免重新派工；结果未知的外部动作须先核实实际状态，不能盲目重放。
+- **AND** 已完成、明确失败、用户取消或停止范围内的旧任务不因进程恢复重开；停止后的新任务按其自己的执行时间判断，不被旧停止记录永久阻断。
+- **AND** 一次性 fork 缺少原生可恢复组合时，保留异常结束事实并通知父会话，自动唤醒负责的主会话继续原任务、核实后处理，不伪造同一 fork 已恢复执行。
+- **AND** 其他 Agent 的接单不等待该会话检查历史。
+
 ### Requirement: 查询回复与必要控制不受无关轨迹积压阻塞
 
 #### Scenario: 查询聊天并向原目标回复
@@ -314,43 +333,81 @@
 - **WHEN** 用户按现有规则停止 Agent 或响应权限请求，且实时通路可用
 - **THEN** 控制作用于真实执行，不等待历史过程全部上传，不因重试绕过撤销或审批边界。
 
+### Requirement: Global / PA 主 Agent 可统一只读观测名下全部一级 Worker 且克制读取
+
+Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己派发出的全部一级 Worker（覆盖 DSH、Codex CLI、Claude Code 与 Antigravity CLI），按“列表（`list`）→ 轻量摘要（`summary`）→ 对话/活动深读（`read`）”分层按需获取状态与历史；外部 CLI Worker 的过程历史独立于 Work 同步确认本地持久化，DSH Worker 直接只读其原生会话日志，均不唤醒或打扰目标 Worker、不触发人工审批、也不将 Worker 输出升级为真人授权。
+
+#### Scenario: 统一列出与轻量摘要查看跨运行时一级 Worker
+- **GIVEN** 某个 Global / PA 主 Agent 先后派发了 DSH 与外部 CLI 运行时的多个一级 Worker（含进行中与已结束状态）
+- **WHEN** 主 Agent 调用 `read_worker(action="list")`（可选按活跃/终态筛选与分页）或对指定 Worker 调用 `read_worker(action="summary", worker_id=...)`
+- **THEN** 列表按最近更新优先返回跨全部运行时的稳定 `worker_id`、任务标题、运行时、当前状态、已执行轮次、已结算累计 Token 用量（可用时）与时间信息，无匹配时返回明确空列表而非报错
+- **AND** 轻量摘要返回状态、运行时、已执行轮次、已结算累计 Token 用量（可用时，部分轮次缺失时显式标记）、时间、最近若干条单行关键活动摘要及有界最近汇报或错误摘要，不向目标 Worker 发消息、不打断运行中任务、也不唤醒已空闲 Worker
+- **AND** 一级 Worker（DSH 与外部 CLI）每轮结束向主 Agent 发送终局唤醒通知时，顺带附带该 Worker 的已执行轮次与已结算累计 Token 摘要（可用时），不改变原有消息来源语义且无需主 Agent 额外查询 `read_worker`
+
+#### Scenario: 按需深读对话或活动记录并支持分页、单条续读与脱敏
+- **GIVEN** 某个 Worker 存在多轮对话、较长回复或多步工具执行记录
+- **WHEN** 主 Agent 调用 `read_worker(action="read", worker_id=...)` 查看对话（默认 `view="messages"`）或执行活动（`view="activity"`）
+- **THEN** `messages` 仅呈现父级交办/追问、Worker 回复/汇报及系统状态或拦截通知，过滤常规工具调用噪声；`activity` 额外呈现紧凑的工具调用步骤摘要、状态与受预算约束的结果
+- **AND** 单次返回遵守总字符与单条长度预算，页内按时间正序排列，仅在仍有更早历史时返回 `next_cursor`；被截断条目附 `item_id` 与 `next_text_offset` 支持定向单条续读
+- **AND** 返回内容对常见凭据/密钥做脱敏处理并标记，不返回内联图片原始二进制数据
+
+#### Scenario: 正常派发、进度答复与正常交付时克制读取
+- **GIVEN** 主 Agent 派发了一个或多个后台 Worker
+- **WHEN** Worker 正在后台正常执行、用户仅询问整体进度、或 Worker 已交回清晰完整的终局结果
+- **THEN** 主 Agent 派发后遵循既有异步唤醒规则结束轮次或处理其他事项，不反复调用 `read_worker` 轮询进展
+- **AND** 回答常规进度询问优先使用 `summary`，不直接展开完整 `activity` 轨迹；收到清晰完整终局回报后不习惯性重读详细轨迹，仅在失败排查、缺口核实或重启/压缩恢复时按需定向读取
+
+#### Scenario: 经历 Work 同步确认、服务重启或主上下文压缩后仍可读取
+- **GIVEN** 主 Agent 曾派发 DSH 或外部 CLI Worker，且其 Work 记录已完成向 IM 同步确认、节点服务已重启或主 Agent 上下文已执行压缩
+- **WHEN** 主 Agent 再次通过 `read_worker` 列出或读取该 Worker
+- **THEN** 原 Worker 的元信息、最近汇报/报错与持久化历史记录仍可稳定读出，不因 Work 同步确认、服务重启或主上下文压缩丢失
+
+#### Scenario: 严格遵守归属、角色隔离与免审批非授权边界
+- **WHEN** 主 Agent 尝试读取其他 Agent 名下或不存在的 `worker_id`，或任何子 Agent 尝试调用 `read_worker`
+- **THEN** 请求被明确拒绝且不泄露其他 Agent 的任务标题、状态或内容；子 Agent 工具面不暴露 `read_worker`
+- **AND** 主 Agent 读取自己名下 Worker 直接免人工审批执行；读出的工具输出、外部内容或 Worker 自述不自动升级为新的真人授权
+
 ### Requirement: Global 主 Agent 专属产品聊天工具
 
 #### Scenario: 内部执行者需要资料或交付
 - **GIVEN** 普通 Global Agent 或 PA 使用内部一级或二级执行者
-- **WHEN** 执行者需要产品聊天资料、公开汇报或交付成果
+- **WHEN** 普通后台执行者（未移交话题）需要产品聊天资料、公开汇报或交付成果
 - **THEN** 通过原生内部通信向父级请求或回传，由主 Agent 使用现有权限查询并决定发送。
-- **AND** 子 Agent 的工具列表没有 inbox、conversations、send_user_message 或 send_message 的 target/text 公开分支；保留 agent_id/message 的原生内部通信，直接调用受限产品入口也不能越过主 Agent 身份限制。
+- **AND** Global / PA 根主 Agent 的 `send_message` 仅用于对外公开 IM 消息（不再提供或接受 `agent`/`agent_id` 内部转发分支，且不再享有内部转发免审旁路），对已派发 Worker 的补充、纠偏、收回话题与停止统一通过 `delegate_worker` 完成，只读查看统一通过 `read_worker` 完成；Global / PA 根主 Agent（及显式 root fork）隐藏仅覆盖 DSH 子会话的原生 `list_agents` 与 `interrupt_agent`。
+- **AND** 普通子 Agent 的工具列表没有 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment`、`read_worker`、`delegate_worker`、`send_user_message` 或 `send_message` 的 `target`/`text` 公开分支；DSH 子代理保留原生 `agent`/`message` 内部通信及 `subagent`/`list_agents`/`interrupt_agent`，外部 CLI Worker 保留绑定的父级回报通道与既有审批桥，直接调用受限产品入口（含 `download_attachment` 与 `read_worker`）也不能越过主 Agent 身份限制。仅被宿主显式绑定单条受支持话题的一级直交 Worker（不含其派生的二级子代理或 fork）在持有期间获得宿主锁死该话题的最小作用域线程协作工具（`thread_read`、`thread_reply`、`parent_report`、`thread_handback`），仍不获得任意会话查询/发送、全局 Inbox、`ROLE.md`/`MEMORY.md` 写入、主机管理或任何 PA 专属高危工具，话题交还或收回后立即失效。Global/PA 根主 Agent 将 `download_attachment` 与 `read_worker` 纳入固定产品工具面，并免审批直接执行受控下载与只读观测（产物与读出内容均不视作人类授权来源）。
 
 #### Scenario: 新建、fork 和恢复角色一致
 - **WHEN** Global 子 Agent 被创建、fork 或恢复到原会话
-- **THEN** 使用同一主/子工具边界，不因旧历史或配置继承恢复产品聊天权限；当前提示不要求子 Agent 消费主 Inbox 或向用户公开回复。
-- **AND** 主 Agent 的产品读取/发送、来源权限与真实投递检查保持，主 PA 的代表发送仍为主 PA 专属。
+- **THEN** 使用同一主/子工具边界，不因旧历史或配置继承恢复主 Agent 专属产品聊天或 `read_worker` 权限，也不因旧历史保留已失效的话题直交写权限；当前提示不要求普通子 Agent 消费主 Inbox 或向用户公开回复。
+- **AND** 主 Agent 的产品读取/发送、来源权限与真实投递检查保持，主 PA 的代表发送仍为主 PA 专属；`single_thread` 模式保持既有聊天、发送与原生子代理行为不变。
 
 ### Requirement: Agent 可搜索并回查允许访问的聊天历史
 
-主 Agent 能在当前可访问的 IM 已同步消息历史中，按精确文本或多个字面线索搜索，并组合聊天、发送人和时间范围；可按相关性或最新时间排序，未指定时间不默认排除旧历史。结果保留实际发送者、来源、时间和可继续读取的定位，权限与 Inbox 消费语义沿用现有规则。
+主 Agent 能在当前可访问的 IM 已同步消息历史中，按零向量双语词法查询（SQLite FTS5 `porter unicode61` 配合中英双语预分词及精确子串兜底）、可选同义/跨语种补充表达（`alternates`，至多 6 条，经 RRF 融合）或多个线索（`keywords`）搜索，并组合聊天、发送人和时间范围；可按相关性（温和兼顾近因，团队真人与数字员工发言平权，仅 `system` 系统通知降权）或最新时间排序，未指定时间不默认排除旧历史。搜索默认返回围绕命中位置截取的轻量预览片段，完整正文与前后文继续通过 `read_messages` 获取；结果保留实际发送者、来源、时间和可继续读取的定位，权限与 Inbox 消费语义沿用现有规则。
 
-#### Scenario: 多线索和准确文本
-- **WHEN** Agent 根据用户的中文关键词或准确编号回溯历史
-- **THEN** 它可以查到含多个分散线索的消息，也可以按完整准确文本查找；结果按相关性优先展示，较新弱匹配不会仅凭时间压过较早的明确匹配
+#### Scenario: 多线索、双语词法、可选 alternates 融合与准确文本
+- **WHEN** Agent 根据用户的中文双字词、英文词形/连字符变体、准确编号/邮箱/URL，或在 `query` 外附带可选 `alternates`（至多 6 条非空同义或跨语种表达）回溯历史
+- **THEN** 单条查询表达按词元与精确子串兜底命中中英文及词形变体消息，多线索或 `alternates` 各自独立召回并经 RRF 融合排序；高区分度核心词命中排在仅命中高频常见词的长回复之前，默认相关性排序在不新增复杂时间参数的前提下温和兼顾较新消息，且较新弱匹配不会仅凭时间压过较早的明确匹配
+- **AND** 默认相关性排序中，真人与其他数字员工及 Agent 自身的发言处于同一平权档位（长回复依靠相关性长度归一化自然抑噪），仅 `system` 系统提示类消息排在同等相关度的正常成员消息之后
+- **AND** 卡片初始视图中的公开文字参与匹配。命中后返回完整卡片及其来源；传入不合法 `alternates`（非字符串数组、超 6 条、含空白串、与 `keywords` 同时提供、缺少 `query` 或用于非 `search` 动作）时拒绝并报参数错误
 
 #### Scenario: 最近和筛选
-- **WHEN** Agent 按聊天、发送人和时间组合条件搜索并选择最新优先
-- **THEN** 返回符合全部条件的消息，较新结果在前；不指定时间时较旧匹配仍可查到
+- **WHEN** Agent 按聊天、发送人和时间组合条件搜索并选择最新优先，或仅按参与者/时间范围无查询词筛选
+- **THEN** 返回符合全部条件的消息，较新结果在前（`system` 系统通知仍排在同等相关条件正常成员消息之后）；不指定时间时较旧匹配仍可查到；Dreaming 附带 `memory_after`/`memory_cutoff` 时仍在排序和分页前严格执行截止时间版本过滤
 
 #### Scenario: 来源和前后文
 - **WHEN** Agent 找到相关消息并按结果定位回查
-- **THEN** 它能辨认真正的发送者和来源、取得原消息及同一聊天的前后文，并保留个人助手的可读来源和主人可读性事实
+- **THEN** 它能辨认真正的发送者和来源、通过 `read_messages(message_id / around_message_id)` 取得原消息完整正文及同一聊天的前后文，并保留个人助手的可读来源和主人可读性事实
 
 #### Scenario: 分页与当前权限
-- **WHEN** 结果需要继续读取，或结果来源的权限在续页前被撤销
-- **THEN** Agent 可继续查看允许访问的快照结果；不可再访问的内容不再返回，权限变化不使其他仍可访问结果被误认为已查完
+- **WHEN** 结果需要继续读取（含带 `alternates` 的续页或升级前已发出的旧版分页游标），或结果来源的权限在续页前被撤销
+- **THEN** Agent 可继续查看允许访问的快照结果（新分页快照完整保留 `alternates` 条件，既有旧版游标向后兼容）；不可再访问的内容不再返回，权限变化不使其他仍可访问结果被误认为已查完
 
-#### Scenario: 完整与分段消息
-- **WHEN** 搜索或回查返回完整消息，或因结果预算只返回消息的一部分
-- **THEN** 完整内容无需重复的完整状态标记；部分内容能被辨认，并能判断是否需要继续读取以及前面是否还有未获得的部分
-- **AND** 同一页收到的同一消息正文和附件描述保持顺序，完整取得附件描述不等同已读取附件内容
+#### Scenario: 完整与分段消息及搜索片段预览
+- **WHEN** 搜索或回查返回完整消息、因结果预算按分片返回消息的一部分，或 `search_messages` 命中超过 `1,200` 字符的长消息
+- **THEN** 完整内容无需重复的完整状态标记（模型可见输出继续省略冗余 `complete_message` 字段）；分页分片内容能通过分片标记辨认是否需要继续读取及前后缺失范围
+- **AND** `search_messages` 命中超过 `1,200` 字符的长消息时，默认围绕命中位置截取不超过 `1,200` 字符的轻量预览片段（裁剪处加省略号并标记 `snippet_truncated: true`），使单页 `24,000` 字符预算能稳定呈现多条不同命中，且该预览不被指令留存层误判为完整人类指令或畸形分页分片；需要全文时通过 `read_messages(message_id=...)` 完整读取
+- **AND** 同一页收到的同一消息正文和附件描述保持顺序，完整取得附件描述不等同已读取附件内容；纯 UI 消息作为一条完整消息返回卡片内容与来源，正文和附件可为空
 
 #### Scenario: 结果为空或历史不可用
 - **WHEN** 已同步 IM 范围内没有匹配，或查询/所需来源不可用
@@ -366,21 +423,55 @@
 - **WHEN** Agent 读取外部来源的本地缓存，而某条消息的完整性无法确认
 - **THEN** 结果明确标示缓存范围及完整性未知，不将其冒充完整消息或编造分段；能够定位已同步原文时可继续回查，不能定位时可如实说明限制
 
+### Requirement: Global / PA 可选将受支持的话题直交一级 Worker 协作并维持确定性护栏
+
+Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话题）可在派发一级 Worker（`delegate_worker(action="start", ..., thread_target=...)`）时，可选将单条受支持的话题（`<chat_id>:<root_message_id>`）直接移交给该 Worker 负责多轮对齐与交付；未指定 `thread_target` 的普通后台 Worker 行为保持不变。每名直交 Worker 至多持有一条活跃话题且不注入主 Agent 的 `ROLE.md` 或 `MEMORY.md`、不直接写长期记忆；移交期间宿主实施入站直投、双向写互斥、群聊自动跟进、最小作用域单话题工具与确定性停词/超时/回流护栏。
+
+#### Scenario: 移交受支持话题后的双向无损直连、并发写锁与多参与方保留
+- **GIVEN** Global Agent 拥有一条 Nano IM 私聊或群聊话题，或 PA 拥有主人 1:1 私聊内的一条话题，且主 Inbox 中该话题当前无未读消息
+- **WHEN** 主 Agent 调用 `delegate_worker(action="start", label, message, thread_target="<chat_id>:<root_id>")` 将该话题移交给一级 Worker（覆盖 DSH 与外部 CLI 运行时）
+- **THEN** 宿主通过服务端校验根消息与写权限（群聊话题同步自动跟进）并持久化记录移交，后续发往该话题的新消息、OpenUI 卡片交互载荷（`interaction_reply`/`interaction_contexts`）、引用与附件直接投递给该 Worker（保留真实发送者身份与短发送者 ID，不进入主 Agent 普通未读队列，也不因 Worker 常规对话回合结束唤醒主 Agent），主 Agent 继续在主时间线与其他话题正常工作
+- **AND** 该 Worker 获得宿主锁死当前话题的最小作用域工具（读本话题历史与受限附件、直接回复文字/规范化 OpenUI 交互卡片/本地图片与文件、向主 Agent 结构化上报、交还话题），直接以同一 Agent 第一人称身份无损交付（除非用户明确追问内部机制，否则不暴露 Worker / 主助手 / 移交拆层）；非绑定本人私聊的 Global 群聊直交回复仍遵守既有宿主出站审核（自动审核开启时按保留真实发送者身份的有界话题证据分类审核，关闭时 fail-closed 拒绝），绑定本人私聊免 LLM 审核
+- **AND** 移交期间主 Agent（含普通 Global 与 PA）尝试向该话题直接调用 `send_message` 会被统一前置写锁确定性拒绝（2 分钟超时回弹开放的一次性补答名额除外，且该名额仅在真实 `sent` 后扣减），但主 Agent 仍可只读查看该话题历史，或随时调用 `delegate_worker(action="undelegate"|"stop")` 收回或停止
+
+#### Scenario: 拒绝越界移交并保持普通后台 Worker 边界不变
+- **WHEN** 主 Agent 尝试将私聊主时间线、群聊主时间线、外部渠道（飞书/微信）、已被其他 Worker 持有的话题、主 Inbox 中仍有未读消息的话题，或 PA 参与的含外部成员群聊/非主人私聊话题移交给 Worker
+- **THEN** 宿主明确拒绝该移交请求并说明原因，不产生话题控制权转移，原会话仍由主 Agent 正常收发
+- **AND** 未指定 `thread_target` 启动的普通后台 Worker 仍不获得任何对外聊天读/发工具
+
+#### Scenario: 轻量化 Worker 通过静默进展、求助、越界上抛与交还反哺维持上下文一致
+- **GIVEN** 一条话题正由直交 Worker 持有，且该 Worker 上下文不包含主 Agent 的 `ROLE.md`、`MEMORY.md` 或其他聊天记录
+- **WHEN** Worker 遇到关键方案拐点或阻塞、缺少主 Agent 掌握的全局记忆/他处约定、用户在话题内提出超出本专项范围的新需求，或任务完成/阶段挂起准备收尾
+- **THEN** Worker 提交 `progress` 仅静默覆盖 1 行最新进展（不唤醒主 Agent，体现在主 Agent `inbox(check)` 的已移交摘要与 `read_worker(summary)` 中）
+- **AND** Worker 提交 `needs_parent`、`out_of_scope` 或 `needs_decision` 时立即唤醒主 Agent，由主 Agent 经 `delegate_worker(action="send")` 喂回所需背景或另行承接越界需求
+- **AND** Worker 调用交还时必须提供结果摘要与 `worth_remembering` 长期记忆建议（无新长期信息时显式填 `"none"`）；宿主原子归还话题控制权给主 Agent 并将单条交还报告与轮次/Token 用量送达主 Agent，由主 Agent 决定是否沉淀长期记忆
+
+#### Scenario: 显式停词硬打断、2 分钟未回复回弹补答与异常/重启/失权闭环
+- **GIVEN** 一条话题正由直交 Worker 持有
+- **WHEN** 人类用户在话题内发送自然语言显式停词（如 `stop`、`cancel`、`never mind`、`停`、`停下`、`先停`、`别做了`、`不用了`、`算了`、`取消`，独立成句或紧跟断句标点开头；普通含词问句或否定句不触发）
+- **THEN** 宿主立即解除话题移交、中止该 Worker 当前回合，并将尚未回复的历史人类消息与本条停词消息按原顺序回流给主 Agent 接管，不中断主 Agent 正在处理的其他事项
+- **WHEN** 人类用户在被移交话题发出的非停词消息超过 2 分钟仍未获 Worker 回复
+- **THEN** 宿主每条消息至多触发一次兜底：将该消息回弹至主 Agent Inbox 并为该话题开放一次临时补答名额，同时向 Worker 下发勿重复回答该条消息的通知
+- **WHEN** 直交 Worker 进程异常退出、直投不可达、节点重启恢复或主 Agent 主动收回/停止该 Worker
+- **THEN** 宿主自动解除话题移交，并将 Worker 尚未回复且尚未回弹的人类消息按原始到达顺序回流主 Agent 处理，不静默丢失消息
+- **WHEN** Agent 被停用、协作范围缩紧导致话题越权、或会话权限被撤销
+- **THEN** 宿主立即中止对应直交 Worker、解除移交并清退待答消息，不遗留僵尸路由，也不把失权或停用消息回流主 Inbox
+
 ### Requirement: 主 Agent 将完整独立事项交给单一内部执行者负责
 
-主 Agent 与其 subagent 共同构成 IM 中一个独立、负责的角色，内部委派不转移对外的工作和交付责任。它与人和其他 IM Agent 平等协作，持续承担配置中的职责与目标，结合相关聊天、记忆与执行结果，在职责和权限内主动开展有价值的工作并接续已有事项；主会话是这个角色的对外表达与内部委派入口。普通 Global 与 PA 使用同一分工，具体服务对象和职责由各自角色配置确定，不因使用 Global 执行模式统一变成组织专家。
+主 Agent 与其 subagent 共同构成 IM 中一个独立、负责的角色，内部委派不转移对外的工作和交付责任。它与人和其他 IM Agent 平等协作，持续承担配置中的职责与目标，结合相关聊天、记忆与执行结果，在职责和权限内主动开展有价值的工作并接续已有事项；主会话是这个角色的对外表达与内部委派入口（在显式启用受支持话题直交时，由宿主持久化将单条受支持话题的直连沟通临时移交给单一一级直交 Worker，见上文 `Global / PA 可选将受支持的话题直交一级 Worker 协作并维持确定性护栏`）。普通 Global 与 PA 使用同一分工，具体服务对象和职责由各自角色配置确定，不因使用 Global 执行模式统一变成组织专家。
 
 #### Scenario: 完整交办与内部再分工
 - **WHEN** 用户向 Global 交办需要独立调查、制作成果或持续执行的完整事项，或 Global 根据既有职责和权限开展这类事项
-- **THEN** 主 Agent 将整项目标及有效约束交给一个内部执行者负责到底，该执行者自行组织必要下级并整合成果。
-- **AND** 主 Agent 不同时重复调查或替执行者预设实施方案；返回有缺口时交回原执行者补齐，不将派发当作完成。
+- **THEN** 主 Agent 将整项目标及有效约束交给**单一**可续聊的一级执行者（内置 DSH 或外部 CLI Worker）端到端负责到底，该执行者自行遵循适用规范、完成执行与核验，并按需组织自身内部子执行者完成并行调研或独立审查闭环。
+- **AND** 主 Agent 不在主会话为已派发事项加载执行或审查类的工作流 Skill，不禁止执行者组织内部独立复核，不把同一事项的产出与独立审查拆分为两个平行的一级 Worker 自己来回传话，也不同时重复调查、逐行通读设计稿/源码做技术微管理或替执行者预设实施方案；主 Agent 从用户目标与约束角度做业务级验收，有缺口时交回**同一个原执行者**补齐，不将派发当作完成。
 
 #### Scenario: 派工与续派保留原话和可读材料
 - **WHEN** 主 Agent 委派用户事项或向原执行者转发后续补充
 - **THEN** 指引要求照引相关用户原话，补齐必要背景，并提供执行者实际可读的附件路径；缺少必要材料时说明缺口，由执行者向父级索取，不以文字描述代替看图。
-- **AND** 普通子 Agent 默认使用当前工作区及其仓库指令，不继承主 Agent 的聊天和记忆；主 Agent 明确其不能查产品聊天、读主 Inbox、公开发产品消息或直接联系同级，只向父级汇报。
+- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent；仅显式直交某条受支持话题的 Worker 在持有期间获得该单话题的最小作用域线程工具）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
 - **AND** 交接省略 IM 会话、用户、消息编号以及重复的默认工作区、仓库规则和工具限制；必要说话人用自然语言区分，路由编号仍由主 Agent 内部保存。
-- **AND** 本轮由 Prompt 与 Skill 指导上述行为，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制。
+- **AND** 对未移交话题的普通后台 Worker，本轮协作纪律由 Prompt 与随包 Skill 指导，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制（显式直交受支持话题的宿主路由与附件直通遵循本规范的话题直交条款；电脑操作的宿主自动授权遵循 `agent-capabilities.md` 与 `tool-approval.md`）。
 
 #### Scenario: 主 Agent 的判断与用户要求分开
 - **WHEN** 主 Agent 对用户反馈形成自己的解读，或子 Agent 需要其作决定
@@ -394,21 +485,109 @@
 
 #### Scenario: 多项独立工作与原事项更正
 - **GIVEN** A 已由一个内部执行者承担
-- **WHEN** 用户补充 A 或提出独立事项 B
-- **THEN** A 的有效补充交回原执行者，B 可直接处理或由自己的执行者推进；主 Agent 继续接新输入，不为 A 重开重复工作。
+- **WHEN** 用户补充 A、提出 A 的下一流程阶段（如独立审查或修订）或提出真正独立的新事项 B
+- **THEN** A 的有效补充、复核与修订均交回原执行者，仅真正独立的新事项 B 直接处理或由其自己的执行者推进；同级一级 Worker 之间不直接通信，但每个一级 Worker 各自拥有内部子执行者协作能力；主 Agent 继续接新输入，不为 A 重开重复或平行审查 Worker。
 - **AND** 用户可在现有工作视图辨认各事项的委派、结果和执行范围；普通内部进展不需要主 Agent 逐步批准或逐条转发。
 
 #### Scenario: 必要问题与交付
-- **WHEN** 执行者需要用户决定或交回完整成果
+- **WHEN** 普通后台执行者（未移交话题）需要用户决定或交回完整成果
 - **THEN** 由主 Agent 在正确原聊天提出问题或交付可用结果，有效答复回到原执行者；内部受理和完成通知不能替代实际交付，也不导致重复发言。
-- **AND** subagent 始终通过主 Agent 与用户沟通，不另开用户对话或通过其他工具绕过该入口。
+- **AND** 未移交话题的普通 subagent 始终通过主 Agent 与用户沟通，不另开用户对话或通过其他工具绕过该入口（显式直交话题的一级 Worker 仅允许通过宿主锁定的单话题工具在该受支持话题内直连沟通）。
 
 #### Scenario: 原执行者更正、停止与明确接续
 - **WHEN** 用户在聊天内更正、停止或明确接续一个委派事项
-- **THEN** 主 Agent 沿已有原生机制处理原执行者和对应范围，保持其他独立工作；不把中断受理描述为已经停止，不把晚到成果当恢复授权。
+- **THEN** 主 Agent 按创建时的框架处理原执行者和对应范围，保持其他独立工作；不把中断受理描述为已经停止，不把晚到成果当恢复授权。
 - **AND** 原执行者不可接续或当前能力不足时说明真实原因与保留成果，不冒充已执行、不静默复制工作；已发生副作用按真实结果保留。
+
+#### Scenario: 机器级派工与中断恢复
+- **WHEN** 本机普通 Global 或 PA 派出新事项
+- **THEN** 使用节点配置的 DSH、Codex CLI、Claude Code 或 Antigravity CLI，默认 DSH。框架及会话随该事项固定，追加与结果归原委派。
+- **AND** 宿主恢复时将丢失的外部执行标为中断，携原 worker ID 向所属父 Agent 投递可重放、去重的中断通知；已保存的终局回报优先交付。用户明确续做时恢复原 CLI 会话。正常轮次结束时保留 worker 原文，由父级根据内容判断成果或待补问题。
 
 #### Scenario: 外部通信能力不等于派工权限
 - **GIVEN** 用户未授予对其他 IM Agent 的任务分配权限
 - **WHEN** 用户要求该数字人完成一项工作
 - **THEN** 它可处理日常小事或内部委派，不因能够向其他 IM Agent 发消息就默认将工作分派给对方。
+
+### Requirement: Global 的话题按一等 target 独立收发，未关注的话题不进 Inbox
+
+Global/PA 不按话题新建主 session，但 Agent 工具侧将话题作为一等 `target`（`<chat_id>:<8位短消息id>`），Inbox 按 `target` 拆行且不带正文 preview；原聊天发现、只读查/搜、话题关注与受保护附件下载分别由 `conversations`、`read_messages`、`search_messages`、`threads`、`download_attachment` 承担，所有需由 Agent 填写的原子编号长度不超过 8 位（其中原生附件在保留原 `url` 以兼容内联图片、PA 转发与前端展示的同时，附加 `<= 8` 字符 `attachment_id` 如 `a_xxxxxx`）。
+
+#### Scenario: 未关注的群话题没有 Inbox 行
+- **GIVEN** Global Agent 没有关注该群话题，消息也没有 @ 或引用它
+- **WHEN** 话题里出现新回复
+- **THEN** Inbox 不增加这条消息，十分钟背景里也没有它
+
+#### Scenario: 话题在 Inbox 中按独立 target 呈现与消费
+- **GIVEN** 同一群的主时间线和已关注话题各自有未读消息
+- **WHEN** Global Agent 收到唤醒通知或调用 `inbox(check)`
+- **THEN** 主时间线 `c_xxx` 与该话题 `c_xxx:yyyyyyyy` 各占一行，均不带消息正文 preview，可分别独立调用 `inbox(read, target=...)`
+- **AND** `inbox(read)` 按三维预算分页（单页最多 20 条、文本 8000 字符、图片 4 张，始终至少返回第 1 条），避免高频纯文本群聊被迫逐页空翻
+- **AND** 仅首次进入陌生话题（或压缩后首次回来）时附带一次根消息、有限条最近回复与显式截断标志；持续跟进时只交付新消息本身
+
+#### Scenario: 显式 target 落点与话题级复核
+- **WHEN** Global 接下一件需要确认和结果的请求，并以 `send_message(target="c_xxx:yyyyyyyy")` 发出确认和结果
+- **THEN** 这些消息只出现在该话题；传入主时间线 `target="c_xxx"` 则发往主时间线，宿主不静默改写目标
+- **AND** 向话题发送前的 `held_for_revalidation` 复核仅检查该话题自身是否存在未读高优消息，不被主时间线或兄弟话题的新消息误拦
+- **AND** Global Agent 通过 `read_messages` 持久读到且已完整返回的纯文本、已核准、无风控提示的未读消息，同步核销对应 `inbox` 未读条目，不再触发重复 `held_for_revalidation`（含图片附件、多片拆段、私密交互背景或 PA 风控警示的消息仍须走 `inbox(read)`）
+
+#### Scenario: 历史读取与搜索透出话题地址，Agent 可管理关注
+- **WHEN** Agent 调用 `read_messages(target="c_xxx")` 读主时间线、调用 `read_messages(target="c_xxx:yyyyyyyy")` 读话题、或调用 `search_messages` 命中话题回复
+- **THEN** 主时间线有回复的根消息带 `thread: { target, reply_count, latest_at }`；读话题返回根消息与回复；搜索命中话题直接返回话题 `target` 与围绕命中位置截取的轻量预览片段（超长消息标注 `snippet_truncated: true` 并可继续用 `read_messages(message_id=...)` 拉取完整正文）
+- **AND** Agent 可通过 `threads(list/follow/unfollow)` 查看或管理关注；取消关注时话题内留一行人类可见提示，后续再被 @ 或引用自动恢复关注并附带提醒
+
+### Requirement: 全局数字员工围绕岗位职责执行两阶段静默运转、原会话归属与低噪触达
+
+对工作模式为 `global`、非个人助手（`!personal`）且启用 `proactive_planning` 的数字员工，宿主复用同一主会话执行平时对话安静后的轻量记账与凌晨标准 `Dreaming` 之后的每日一次岗位深度筹划，不拆脱离主会话上下文的孤立短期小会话，也不授予个人助手专属的跨人私密会话旁观或代表用户发言权限；新建全局模式数字员工（含配置页、REST 接口省略技能列表及 PA 聊天创建）默认启用内置 `nano-proactive-care` 供根主会话按需加载，当关闭 `proactive_planning` 或用户显式禁用该 Skill 时同步隐藏该 Skill 及其加载提示。日常协作与主动唤醒全程遵守常驻 `MEMORY.md` 中受配额保护的「主动性与介入偏好」四档校准（含岗位通用准则与带协作者/会话范围限定的局部触发边界，复杂岗位主动细则可下沉至 `knowledge/proactivity-policy.md`，具体人物与项目详情按需读取 `entities/` 或 `projects/`），且不读取后台观察池 `knowledge/proactivity-signals.md`。
+
+#### Scenario: 平时对话安静后按来源会话原位轻量记账，零自激循环
+- **GIVEN** 全局数字员工启用了主动筹划且未处于停用状态
+- **WHEN** 其在参与的群聊、话题或 1 对 1 私聊中收到范围内的新增真人消息或需关注的同级 Agent 协作消息，随后进入安静空闲期
+- **THEN** 宿主在安静满静默窗口时向其主会话提交轻量记账隐藏唤醒 `proactive_review`（主会话忙碌时保留水位待空闲重试；主动唤醒自身回合、被动 `task_graph` 系统通知、定时与记忆维护轮次不推进活动水位，全天无新增协作动态时保持零唤醒；尾部唤醒消息仅在当前上下文窗口尚未包含最新内容时按需附带更新后的 `MEMORY.md` 与合规 `knowledge/proactivity-policy.md` 正文，同窗未变时不重复追加）
+- **AND** 主会话仅将已明确达成的事项进展或具体检查时间原位更新至各自事项所属会话（`conversation_id`）的 `task_graph` 与原生 `schedule` 中，对常驻免打扰禁区（含特定协作者或会话禁区）保持零记账，不做发散立项；除有效非安静时段内发现约一小时内紧急阻塞/冲突可向原会话简短提示一句外，保持静默结束
+
+#### Scenario: 凌晨紧随标准夜间 Dreaming 之后围绕岗位职责与原会话建立待拍板提议
+- **GIVEN** 全局数字员工启用了主动筹划且未处于停用状态
+- **WHEN** 进入有效时区凌晨休息窗口（默认 `03:00–06:00`），自上次夜间筹划以来存在新增协作活动且距最近活动已满夜间安静门禁
+- **THEN** 若该数字员工启用了自动 `dreaming` 且当夜自然日槽位的标准 `Dreaming` 尚未完成检查（含实际完成整合，或因未满最小增量门槛静默延后并标记当夜检查完成），在连续失败未达上限且重试时间未越过凌晨窗口截止前，宿主非阻塞等待当夜 `Dreaming` 先完成当夜周期评估（关闭 `dreaming` 或重试越界时直接降级放行），随后提交每日最多一次的 `proactive_nightly` 唤醒并在尾部仅当相对当前上下文窗口已有快照/内联版本发生变化时按需附带最新 `MEMORY.md` 正文与合规 `knowledge/proactivity-policy.md` 策略细则
+- **AND** 主会话结合已确认 `ROLE.md`、最新 `MEMORY.md`（及附带的 `proactivity-policy.md`）与活跃目标图做无外部副作用的只读核查与工作区备料，先收起已解决或过时的旧 `proposed` 卡（不伪造人类未采纳反馈），再按事项来源原路建立有界数量的 `proposed` 待拍板提议卡：源自项目群目标或群讨论的候选卡绑定回该群及对应目标图并指向相关业务负责人（`proposed_for_user_id`）；源自与某成员 1 对 1 私聊的独立事项严格绑定在该私聊而不外溢至群聊；无前序对话、纯依据 `ROLE.md` 长期职责识别的新事项绑定至该职责服务的目标业务群，仅当该职责或该数字员工未关联任何协作群聊时归属与绑定管理者的私聊；当日仅有日常寒暄而无职责缺口时建立零张提议卡，夜间全程不调用 `send_message`
+
+#### Scenario: 团队低噪次日触达与已有周期汇报顺路合并
+- **GIVEN** 全局数字员工完成了夜间深度筹划
+- **WHEN** 目标会话已存在固定周期汇报定时任务，或目标会话未设置固定周期汇报定时任务
+- **THEN** 若目标会话已有固定周期汇报 `schedule`，主会话不另建提醒闹钟，而是将夜间准备好的要点摘要、工作区文件路径与 `task_cards` 引用按目标会话记入持久 `notes` 交接项，在该周期汇报触发时顺路合入同一条消息发出并清理交接项
+- **AND** 若目标会话无固定周期汇报安排，常规 `proposed` 待拍板提议卡仅静默挂在对应会话的任务面板等待相关负责人翻牌（不发送个人式早安问候或例行早报消息刷屏）；仅当产出了近期活跃任务急需的实质准备成果或发现职责内明确时效风险与阻塞时，才创建工作时段一次性 `schedule` 发往原会话（群聊优先回到原讨论话题 `<chat_id>:<root_id>`）
+
+#### Scenario: 定时触达前核实未读收件箱与任务最新状态，避免马后炮提醒
+- **GIVEN** 全局数字员工的主会话由原生 `schedule` 定时唤醒准备发送跟进或风险提醒
+- **WHEN** 团队成员此前已在原群聊、话题、私聊（含尚未到达十分钟普通群合并提醒窗口的新消息）或任务面板中先行修复、回复或完结了该事项
+- **THEN** 宿主在进入模型首步前刷新本地未读收件箱摘要，并在存在未读会话或话题时提示主会话先读取相关未读内容；配合目标会话/话题自身的发送前复核（`held_for_revalidation`），主会话核实最新进展后原位收口对应任务并静默结束，不发送滞后的马后炮提醒
+
+### Requirement: Global / PA 主 Agent 可按需选择允许的 Worker 运行时、模型与推理强度，默认省略且越权/不可用明确拒绝
+
+Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="start")`）时，支持在所属节点已开放且本 Agent 允许的运行时、模型与推理强度范围内按任务显式指定 `runtime`、`model` 与 `reasoning_effort`；`delegate_worker` 不提供任何能力或权限开关参数（如电脑操作引用参数或任务级权限档位），工具定义与静态系统提示词保持跨轮稳定以维持主会话 Prompt Cache Prefix，动态运行上下文仅列出极简引擎摘要（每引擎一行名称、状态、默认模型及定制标记，不平铺模型数组或数量），需要挑选非默认模型或推理强度时按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 获取精选短列表与支持强度（支持 `search` 检索完整目录）；常规任务引导默认不填 `runtime`、`model` 与 `reasoning_effort`（沿用默认首选运行时与该引擎的有效默认模型/强度）；任何越权、已被节点关闭、本机不可用、超白名单模型或不被该模型支持的 `reasoning_effort` 请求均返回固定结构化 JSON 拒绝对象（附当前允许且可用的 `available_workers` 清单），绝不静默降级；配置缩减不中断已在运行中的既有 Worker。
+
+> 既有条款承接说明：本 Requirement 细化并承接 `docs/specs/gateway/global-agent.md` 中 `Scenario: 机器级派工与中断恢复` 的多引擎运行语义——执行引擎由“节点开放集合 × Agent 允许策略 × 本次派发选择”共同确定（未定制时默认沿用节点开放引擎，首选优先 DSH）。
+
+#### Scenario: 日常派工默认省略引擎、模型与推理强度并沿用 Agent 首选配置
+- **GIVEN** 某个 Global / PA 主 Agent 配置了默认首选 Worker 引擎与允许集合（如默认 `dsh`，另允许 `codex`、`claude` 或 `antigravity`），且节点已就绪
+- **WHEN** 主 Agent 调用 `delegate_worker(action="start", label, message)` 且省略 `runtime`、`model`、`reasoning_effort`
+- **THEN** 后台 Worker 自动运行在该 Agent 的默认首选引擎及其有效默认模型与推理强度上（若该引擎配置了收紧模型白名单，始终使用已校验属于白名单的默认模型并透传，绝不击穿白名单）
+- **AND** 工具返回、工作视图与 `read_worker` 摘要如实展示该 Worker 的 `runtime`、解析后的 `model`（可用时）以及显式指定/覆盖的 `reasoning_effort`
+
+#### Scenario: 任务契合或用户点名时显式选用已允许引擎且默认不填模型与推理强度
+- **GIVEN** 某个 Global / PA 主 Agent 同时允许使用内置 DSH 与至少一个本机可用的外部 CLI 引擎（Codex / Claude Code / Antigravity）
+- **WHEN** 用户明确点名目标引擎或任务明显更契合该引擎，主 Agent 传入 `runtime=<target>` 且未传 `model` 与 `reasoning_effort`
+- **THEN** 后台 Worker 在目标引擎上启动，并自动使用该目标引擎的有效默认模型与默认推理强度，不擅自切换高价模型或高档推理强度
+- **AND** 同一 Global / PA 主 Agent 并行或先后派发到不同引擎的多个 Worker 互不干扰，均可在既有统一工作视图与 `read_worker` 中按各自引擎、模型与状态追踪
+
+#### Scenario: 确有需要或用户指定时按需查询可用目录并在允许范围内显式指定模型与推理强度
+- **GIVEN** 某个 Global / PA 主 Agent 允许目标引擎，且请求模型满足以下校验口径：内置 DSH 必须属于节点已注册模型；有非空模型白名单时必须属于白名单；外部 CLI 无白名单且模型探测 `ready` 时必须属于已探测集合；外部 CLI 无白名单且 `model_probe_status` 为 `unavailable` / `unprobed`（无可用列表可核验）时允许透传由目标 CLI 自身校验执行（若为 `cached` 则优先核验缓存或显式覆盖模型）；若同时指定或覆盖 `reasoning_effort`，当目标模型已声明支持的强度列表时须属于该列表
+- **WHEN** 主 Agent 按需调用 `delegate_worker(action="list_runtimes", runtime?, search?)` 查看候选模型与各模型支持的 `reasoning_efforts`，随后调用 `delegate_worker(action="start", label, message, runtime?, model?, reasoning_effort?)`
+- **THEN** 内置 DSH Worker 以独立于父级配置 revision 的冻结模型路由（不继承父级 `modelFallbacks`，不受根切换模型 `syncTree` 改写）绑定该模型与推理强度并在节点重启恢复后保持一致（若原模型随后从节点移除则在恢复时明确报错）；外部 CLI Worker 将模型与推理强度透传给对应 CLI 会话执行（Codex `thread/start` + `turn/start` `effort`、Claude `--model` + `--effort`、Antigravity `session/set_config_option` `model` + `thought_level`）
+
+#### Scenario: 越权、节点关闭、超白名单、非法推理强度或本机不可用时返回结构化拒绝清单且不强杀既有 Worker
+- **GIVEN** 某个 Global / PA 主 Agent 仅被允许使用指定引擎子集、某引擎收紧了模型白名单，或某已勾选引擎随后被节点关闭/在本机卸载不可用
+- **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、或目标模型不支持的 `reasoning_effort`
+- **THEN** 工具返回固定结构化拒绝 JSON（`{ ok: false, code, message, available_workers }`），不静默改用其他引擎、模型或推理强度执行
+- **AND** 若节点或 Agent 配置随后缩减并移除了某引擎，该 Agent 此前已启动并运行中的对应引擎 Worker 不被强行中止，`delegate_worker(send / stop)` 与 `read_worker` 继续正常工作

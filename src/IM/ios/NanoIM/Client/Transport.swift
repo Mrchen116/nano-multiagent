@@ -15,20 +15,88 @@ final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked
     }
 }
 
+enum ChatMediaRoute {
+    case image, attachment
+
+    static func isRaster(_ contentType: String) -> Bool {
+        let mime = contentType.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["image/jpeg", "image/png", "image/gif", "image/webp"].contains(mime)
+    }
+
+    init?(_ url: URL) {
+        let parts = url.pathComponents
+        guard parts.count == 7, parts.prefix(4).elementsEqual(["/", "im", "v1", "conversations"]) else { return nil }
+        switch parts[5] {
+        case "images": self = .image
+        case "attachments": self = .attachment
+        default: return nil
+        }
+    }
+}
+
 final class LiveTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
+    private let previews: URLSession
+    private let foreground: URLSession
+    enum Lane { case standard, foreground, preview }
+
+    static func lane(for request: URLRequest) -> Lane {
+        guard request.httpMethod == "GET", let url = request.url else { return .standard }
+        let parts = url.pathComponents
+        if parts.count == 6, parts.prefix(4).elementsEqual(["/", "im", "v1", "users"]), parts.last == "avatar" { return .preview }
+        guard parts.count >= 5, parts.prefix(4).elementsEqual(["/", "im", "v1", "conversations"]) else { return .standard }
+        if ChatMediaRoute(url) != nil {
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return query.contains(URLQueryItem(name: "view", value: "thumbnail")) ? .preview : .foreground
+        }
+        if parts.count == 5 { return .foreground }
+        switch parts[5] {
+        case "threads" where parts.count == 7: return .foreground
+        case "messages" where parts.count == 6 || parts.count == 7: return .foreground
+        case "messages" where parts.count == 8 && parts.last == "context": return .foreground
+        default: return .standard
+        }
+    }
+
     init() {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
         session = URLSession(configuration: config, delegate: OriginRedirectDelegate(), delegateQueue: nil)
+        // Separate connection pools keep long media transfers and background HTTP from queuing ahead of reading.
+        foreground = URLSession(configuration: config, delegate: OriginRedirectDelegate(), delegateQueue: nil)
+        config.httpMaximumConnectionsPerHost = 2
+        config.networkServiceType = .background
+        previews = URLSession(configuration: config, delegate: OriginRedirectDelegate(), delegateQueue: nil)
+    }
+    deinit {
+        session.invalidateAndCancel()
+        previews.invalidateAndCancel()
+        foreground.invalidateAndCancel()
     }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let transport: URLSession
+        switch Self.lane(for: request) {
+        case .standard: transport = session
+        case .foreground: transport = foreground
+        case .preview: transport = previews
+        }
+        let (data, response) = try await transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, http)
     }
+}
+
+/// Public card URLs can use system image loading only after excluding the configured IM origin.
+struct ExternalImageURL {
+    let url: URL
+    init?(_ url: URL, imOrigin: URL) {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              !ServerOrigin.same(url, imOrigin) else { return nil }
+        self.url = url
+    }
+    func data() async throws -> Data { try await URLSession.shared.data(from: url).0 }
 }
 
 enum ServerOrigin {

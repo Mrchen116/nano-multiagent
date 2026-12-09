@@ -1,3 +1,5 @@
+import { chatRelayHttp } from '@nano/product-contracts/im-chat-http';
+import { workHttp } from '@nano/product-contracts/im-work-http';
 /**
  * PermissionCard: inline permission request card rendered inside agent message bubbles.
  *
@@ -23,7 +25,7 @@ export interface PermissionCardProps {
   request: PermissionRequest;
   conversationId?: string;
   messageId?: string;
-  endpoint?: string;
+  workAgentId?: string;
   disabled?: boolean;
   readOnly?: boolean;
   /** Called with the chosen decision string after a successful POST. */
@@ -48,6 +50,12 @@ const OPTION_LABEL_KEYS: Record<string, string> = {
   allow_always: "chat.permission.optionAllowAlways",
   deny: "chat.permission.optionDeny",
 };
+
+function invalidatedLabelKey(reason: string | null | undefined): string {
+  if (reason === "agent_disabled") return "chat.permission.invalidatedAgentDisabled";
+  if (reason === "collaboration_scope_restricted") return "chat.permission.invalidatedScopeRestricted";
+  return "chat.permission.invalidated";
+}
 
 function readDescription(input: Record<string, unknown> | null | undefined): string | null {
   // bugfix-367: bash / task / agent 工具的 input_schema 给 LLM 留了 `description`
@@ -84,7 +92,7 @@ export function PermissionCard({
   request,
   conversationId,
   messageId,
-  endpoint,
+  workAgentId,
   disabled = false,
   readOnly = false,
   onResolved,
@@ -108,19 +116,11 @@ export function PermissionCard({
     // option would need adding here.
     const carriesReason = option.id === "deny" && trimmedReason.length > 0;
     try {
-      const resp = await fetchFn(
-        endpoint ?? `/im/v1/conversations/${conversationId}/permissions/${request.request_id}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message_id: messageId,
-            decision: option.id,
-            // Omit the key entirely unless this is a Deny with a non-empty reason.
-            ...(carriesReason ? { reason: trimmedReason } : {}),
-          }),
-        }
-      );
+      const body = {decision:option.id,...(carriesReason ? {reason:trimmedReason} : {})};
+      const work = workAgentId ? workHttp.permission.request({params:{agent_id:workAgentId,request_id:request.request_id},body}) : undefined;
+      const chat = work ? undefined : chatRelayHttp.permission.request({params:{conversation_id:conversationId!,request_id:request.request_id},body:{message_id:messageId!,...body}});
+      const op = work ?? chat!;
+      const resp = await fetchFn(op.path,op.init);
       if (!resp.ok) {
         const text = await resp.text().catch(() => "Unknown error");
         throw new Error(text.includes("decision_unconfirmed")
@@ -131,9 +131,16 @@ export function PermissionCard({
       }
       // 不再写本地 resolved state —— 服务端的 permission.resolved WS 事件会通过
       // reducer 把 request.status 更新为 "resolved", 组件自然重渲染。
-      const result = await resp.json() as { status: string; decision: string };
-      setTransient({ kind: result.status === "resolved" ? "resolved" : "submitted", chosenId: result.decision });
-      onResolved(result.decision);
+      const value = await resp.json();
+      if (work) {
+        work.decode(value);
+        setTransient({kind:'submitted',chosenId:option.id});
+        onResolved(option.id);
+      } else {
+        const result = chat!.decode(value);
+        setTransient({kind:result.status === 'resolved' ? 'resolved' : 'submitted',chosenId:result.decision});
+        onResolved(result.decision);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : t("chat.permission.submitError");
       setTransient({ kind: "error", chosenId: option.id, message });
@@ -145,6 +152,25 @@ export function PermissionCard({
   // PermissionCard 自此只负责「待决」职责（pending）。
   if (request.status === "resolved" || transient.kind === "resolved") {
     return null;
+  }
+
+  if (request.status === "invalidated") {
+    const invalidatedSummary = readDescription(request.tool_input) ?? request.question;
+    return (
+      <div className="chat-permission-card chat-permission-card--invalidated" role="status">
+        <div className="chat-permission-header">
+          {request.tool_name && <span className="chat-permission-tool-name">{request.tool_name}</span>}
+          <span className="chat-permission-hint chat-permission-hint--invalidated">
+            {t(invalidatedLabelKey(request.reason))}
+          </span>
+        </div>
+        {invalidatedSummary && (
+          <p data-testid="permission-description" className="chat-permission-desc">
+            {invalidatedSummary}
+          </p>
+        )}
+      </div>
+    );
   }
 
   if (request.status === "submitted" || transient.kind === "submitted") {
@@ -162,7 +188,7 @@ export function PermissionCard({
     <div
       className="chat-permission-card"
       role="region"
-      aria-label={t("chat.permission.ariaCard", { toolName: request.tool_name })}
+      aria-label={t("chat.permission.ariaCard", { toolName: request.tool_name ?? '' })}
     >
       {/* feat-434 决策 Q3 / 原型: 待决卡无锁图标；醒目提示用脉冲圆点 + 「需要确认」。 */}
       <div className="chat-permission-header">
@@ -200,7 +226,7 @@ export function PermissionCard({
         aria-label={t("chat.permission.reasonLabel")}
       />
       <div className="chat-permission-options" role="group" aria-label={t("chat.permission.ariaOptions")}>
-        {request.options.map((opt) => {
+        {(request.options ?? []).map((opt) => {
           const isChosen = isSubmitting && (transient as { chosenId: string }).chosenId === opt.id;
           const variant =
             opt.id === "allow_once" ? " chat-permission-btn--primary"
@@ -216,7 +242,7 @@ export function PermissionCard({
               aria-busy={isChosen}
               title={opt.description}
             >
-              {OPTION_LABEL_KEYS[opt.id] ? t(OPTION_LABEL_KEYS[opt.id]) : opt.label}
+              {OPTION_LABEL_KEYS[opt.id] ? t(OPTION_LABEL_KEYS[opt.id]) : opt.label ?? opt.id}
             </button>
           );
         })}

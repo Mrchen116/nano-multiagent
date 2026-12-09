@@ -26,6 +26,7 @@ export function toChatWsEvent(
 
 export interface ConversationState {
   conversation_id: string | null;
+  readThroughMessageId?: string;
   /** Compatibility projection for message-specific consumers. */
   messages: Message[];
   /** Canonical union used to preserve non-message entries across every load path. */
@@ -157,7 +158,7 @@ function isEmptyValue(v: unknown): boolean {
   return false;
 }
 
-function mergeToolCall(prev: ToolCall, next: ToolCall): ToolCall {
+export function mergeToolCall(prev: ToolCall, next: ToolCall): ToolCall {
   // bugfix-416 #111: a later event (e.g. a timed-out tool's reconcile) may carry
   // fewer fields than the upsert. A naive {...prev, ...next} lets an empty
   // input/output clobber the real command/description shown at tool_start. Keep the
@@ -175,10 +176,71 @@ function upsertToolCall(message: Message, next: ToolCall): Message {
   return { ...message, tool_calls: merged };
 }
 
+type LiveMessageEvent = Extract<WsEvent, { type: "message.created" | "message.reconciled" }>;
+type SenderNames = Record<string, string | undefined>;
+
+function liveMessageSender(ev: LiveMessageEvent, names?: SenderNames): Message["sender"] {
+  const type = ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user";
+  if (ev.type === "message.reconciled" && ev.sender != null) return ev.sender;
+  const id = ev.sender?.id ?? ev.sender_user_id.replace(/^(agent|user):/, "");
+  if (ev.type === "message.reconciled") return { type, id, display_name: ev.sender_display_name ?? null };
+  // The live bubble can resolve its display name before history is refetched.
+  return {
+    type,
+    id,
+    display_name: ev.sender?.display_name ?? ev.sender_display_name ?? names?.[ev.sender_user_id] ?? null,
+    role: ev.sender?.role,
+    avatar_id: ev.sender?.avatar_id,
+    avatar_variant: ev.sender?.avatar_variant,
+  };
+}
+
+function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderNames): Message {
+  const cards = ev.task_cards === undefined ? current?.task_cards : ev.task_cards;
+  const proposals = ev.event_source_proposals === undefined ? current?.event_source_proposals : ev.event_source_proposals;
+  const credentialRequests = ev.credential_requests === undefined ? current?.credential_requests : ev.credential_requests;
+  const common = {
+    id: ev.message_id,
+    conversation_id: ev.conversation_id,
+    sender: liveMessageSender(ev, names),
+    sender_user_id: ev.sender_user_id,
+    sender_type: ev.sender_type,
+    content: ev.content,
+    interactive: ev.interactive,
+    interaction_reply: ev.interaction_reply,
+    reply_to: ev.reply_to,
+    thread_root_message_id: ev.type === "message.created" ? ev.thread_root_message_id : ev.thread_root_message_id ?? current?.thread_root_message_id,
+    pa_agent_id: ev.pa_agent_id,
+    ...(ev.client_idempotency_key ? { client_idempotency_key: ev.client_idempotency_key } : current?.client_idempotency_key ? { client_idempotency_key: current.client_idempotency_key } : {}),
+    attachments: ev.type === "message.created" ? ev.attachments ?? [] : ev.attachments,
+    ...(cards || (ev.type === "message.reconciled" && ev.task_cards !== undefined) ? { task_cards: cards } : {}),
+    ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
+    ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
+    delivery_status: ev.delivery_status,
+    created_at: ev.created_at,
+    tool_calls: ev.tool_calls,
+    thinking: ev.thinking,
+    background_returns: ev.background_returns,
+    reply_process: ev.reply_process,
+    token_usage: ev.token_usage,
+  };
+  if (ev.type === "message.created") {
+    return { ...common, permission_requests: [], system_notice: ev.system_notice, delegation: ev.delegation };
+  }
+  return {
+    ...common,
+    elapsed_ms: ev.elapsed_ms,
+    kernel_message_id: ev.kernel_message_id,
+    system_notice: ev.system_notice,
+    delegation: ev.delegation,
+    permission_requests: ev.permission_requests ?? current?.permission_requests ?? [],
+  };
+}
+
 export function applyWsEvent(
   state: ConversationState,
   ev: WsEvent,
-  opts?: { sendersById?: Record<string, string | undefined> }
+  opts?: { sendersById?: SenderNames }
 ): ConversationState {
   // Reducer is scoped to one conversation at a time; events for a different
   // conversation_id bypass entirely so the active view never gets contaminated.
@@ -187,97 +249,15 @@ export function applyWsEvent(
   }
 
   switch (ev.type) {
+    case "message.created":
     case "message.reconciled": {
+      // A relay mirror and an optimistic echo must not become extra bubbles.
+      if (ev.type === "message.created" && ev.message_id.includes(":relay:")) return state;
       const current = state.messages.find((message) => message.id === ev.message_id);
-      const reconciled: Message = {
-        id: ev.message_id,
-        conversation_id: ev.conversation_id,
-        sender: ev.sender ?? {
-          type: ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user",
-          id: ev.sender_user_id.replace(/^(agent|user):/, ""),
-          display_name: ev.sender_display_name ?? null
-        },
-        sender_user_id: ev.sender_user_id,
-        sender_type: ev.sender_type,
-        content: ev.content,
-        interactive: ev.interactive,
-        interaction_reply: ev.interaction_reply,
-        pa_agent_id: ev.pa_agent_id,
-        attachments: ev.attachments,
-        delivery_status: ev.delivery_status,
-        created_at: ev.created_at,
-        tool_calls: ev.tool_calls,
-        thinking: ev.thinking,
-        background_returns: ev.background_returns,
-        reply_process: ev.reply_process,
-        token_usage: ev.token_usage,
-        elapsed_ms: ev.elapsed_ms,
-        kernel_message_id: ev.kernel_message_id,
-        system_notice: ev.system_notice,
-        delegation: ev.delegation,
-        permission_requests: ev.permission_requests ?? current?.permission_requests ?? []
-      };
-      if (current) {
-        return patchMessage(state, ev.message_id, () => reconciled);
-      }
-      return withTimeline(
-        state,
-        mergeTimelineItems(stateTimeline(state), [{ type: "message", message: reconciled }])
-      );
-    }
-    case "message.created": {
-      // M17/R8-1 defensive: synthetic relay-mirror ids must never enter the
-      // workspace cache as standalone bubbles (backend dedup is the primary
-      // defence, this is the belt-and-braces frontend filter).
-      if (ev.message_id.includes(":relay:")) return state;
-      // Backend echoes the user's own POST through the WS feed; dedupe so the
-      // optimistic insert (from createMessage) doesn't get doubled.
-      if (state.messages.some((m) => m.id === ev.message_id)) return state;
-      // M17/R8-2: WS payload only carries sender_user_id (UUID). The workspace
-      // passes the agents-by-user-id map so the bubble can show the right
-      // display_name immediately, instead of rendering the raw UUID until the
-      // next history refetch.
-      const resolvedDisplayName =
-        ev.sender?.display_name ??
-        ev.sender_display_name ??
-        opts?.sendersById?.[ev.sender_user_id] ??
-        null;
-      const senderId = ev.sender?.id ?? ev.sender_user_id.replace(/^(agent|user):/, "");
-      const created: Message = {
-        id: ev.message_id,
-        conversation_id: ev.conversation_id,
-        sender: {
-          type: ev.sender_type === "agent" ? "agent" : ev.sender_type === "system" ? "system" : "user",
-          id: senderId,
-          display_name: resolvedDisplayName,
-          role: ev.sender?.role
-        },
-        sender_user_id: ev.sender_user_id,
-        sender_type: ev.sender_type,
-        content: ev.content,
-        interactive: ev.interactive,
-        interaction_reply: ev.interaction_reply,
-        pa_agent_id: ev.pa_agent_id,
-        attachments: ev.attachments ?? [],
-        delivery_status: ev.delivery_status,
-        created_at: ev.created_at,
-        tool_calls: ev.tool_calls,
-        // feat-439-M2: 历史回放 / 建泡时还原已持久化的思考过程项。
-        thinking: ev.thinking,
-        background_returns: ev.background_returns,
-        reply_process: ev.reply_process,
-        token_usage: ev.token_usage,
-        permission_requests: [],
-        system_notice: ev.system_notice,
-        delegation: ev.delegation,
-      };
-      // bugfix-419: sort by created_at so WS arrival order does not dictate
-      // render order. The tie-break on id makes ordering deterministic when two
-      // messages share the same timestamp (e.g. optimistic insert + WS echo).
-      return withTimeline(
-        state,
-        mergeTimelineItems(stateTimeline(state), [{ type: "message", message: created }])
-      );
+      if (ev.type === "message.created" && current) return state;
+      const message = liveMessage(ev, current, opts?.sendersById);
+      if (current) return patchMessage(state, ev.message_id, () => message);
+      return withTimeline(state, mergeTimelineItems(stateTimeline(state), [{ type: "message", message }]));
     }
     case "agent.config.changed": {
       return withTimeline(
@@ -299,6 +279,10 @@ export function applyWsEvent(
       return patchMessage(state, ev.message_id, (m) => ({
         ...m,
         content: ev.content,
+        ...(ev.task_cards ? { task_cards: ev.task_cards } : {}),
+        ...(ev.permission_requests !== undefined ? { permission_requests: ev.permission_requests } : {}),
+        ...(ev.event_source_proposals !== undefined ? { event_source_proposals: ev.event_source_proposals } : {}),
+        ...(ev.credential_requests !== undefined ? { credential_requests: ev.credential_requests } : {}),
         reply_process: m.reply_process?.map(item => item.kind === "revalidation" && item.status === "running" ? {...item, status: ev.delivery_status === "failed" ? "failed" : "completed"} : item),
         delivery_status: ev.delivery_status === "failed" ? "failed" : "completed",
         token_usage: ev.token_usage,
@@ -320,14 +304,20 @@ export function applyWsEvent(
     // feat-439-M2: 追加一段思考过程项。seq 是后端赋予的 per-message 单调唯一序号；
     // 按 seq 去重(幂等)——reducer 契约会重放/双投递事件，正如 tool_calls 按 id 幂等。
     // 渲染端按 seq 把思考与工具 merge 成一条过程时间线。
+    case "reply_process.upserted":
+      return patchMessage(state, ev.message_id, m => {
+        const prior=m.reply_process ?? [];
+        const index=prior.findIndex(item=>item.item_id===ev.item.item_id);
+        return {...m,reply_process:index<0?[...prior,ev.item]:prior.map((item,i)=>i===index?ev.item:item)};
+      });
     case "reply_process.updated": {
       return patchMessage(state, ev.message_id, (m) => ({...m, reply_process: ev.reply_process}));
     }
     case "thinking.segment": {
       return patchMessage(state, ev.message_id, (m) => {
         const current = m.thinking ?? [];
-        if (current.some((s) => s.seq === ev.thinking_segment.seq)) return m;
-        return { ...m, thinking: [...current, ev.thinking_segment] };
+        if (current.some((s) => s.seq === ev.segment.seq)) return m;
+        return { ...m, thinking: [...current, ev.segment] };
       });
     }
     // bugfix-367: 同一 message 上多次 ask 现按 list 累积。同 request_id 二次
@@ -350,14 +340,23 @@ export function applyWsEvent(
         const current = m.permission_requests ?? [];
         const idx = current.findIndex((r) => r.request_id === ev.request_id);
         if (idx < 0) return m;
-        const updated = {
-          ...current[idx]!,
-          status: ev.type === "permission.resolved" ? "resolved" as const : "submitted" as const,
-          decision: ev.decision,
-          ...(ev.type === "permission.submitted" ? { decided_by: ev.decided_by } : {})
-        };
+        const prior = current[idx]!;
+        // A stale submission cannot reopen a resolved or invalidated terminal card.
+        const updated = ev.type === "permission.resolved"
+          ? {...prior,status:"resolved" as const,decision:ev.decision}
+          : prior.status === "resolved" || prior.status === "invalidated" ? prior : {...prior,status:"submitted" as const,decision:ev.decision,decided_by:ev.decided_by};
         const next = current.map((r, i) => (i === idx ? updated : r));
         return { ...m, permission_requests: next };
+      });
+    }
+    case "event_source.proposal.resolved": {
+      return patchMessage(state, ev.message_id, (m) => {
+        const current = m.event_source_proposals ?? [];
+        const idx = current.findIndex((p) => p.proposal_id === ev.proposal.proposal_id);
+        const next = idx >= 0
+          ? current.map((p, i) => (i === idx ? ev.proposal : p))
+          : [...current, ev.proposal];
+        return { ...m, event_source_proposals: next };
       });
     }
     default:

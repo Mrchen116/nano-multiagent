@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Nano IM</string>
+	<string>Crewden</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -16,10 +16,25 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.nano.im.auth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>crewden</string>
+			</array>
+		</dict>
+	</array>
 	<key>NanoIMBuildRevision</key>
 	<string>$(NANO_IM_BUILD_REVISION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>按住录音，松手后由当前 IM 服务将这段录音交给 OpenAI 转成可编辑的文字。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images you choose to your photo library.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -1,19 +1,33 @@
+import { isCollaborationScope } from './collaboration.js';
 import { sortedJsonAscii } from './serialization.js';
 import { createHash } from 'node:crypto';
 import type { PersonalAgentIdentity } from './index.js';
+import { normalizeAgentWorkerPolicy } from './worker-runtimes.js';
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
 /** One non-secret configuration representation shared by node and IM. */
 export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
   const agentId = text(payload.agent_id) ?? '';
+  const scope = payload.collaboration_scope === undefined ? 'team' : payload.collaboration_scope;
+  if (!isCollaborationScope(scope)) throw new Error('Invalid collaboration_scope');
   const approvalMode = payload.approval_mode ?? null;
   if (approvalMode !== null && approvalMode !== 'cc' && approvalMode !== 'codex') throw new Error('Invalid approval_mode');
   const originalSkills = Array.isArray(payload.skills) ? strings(payload.skills) : null;
   const skills = originalSkills?.filter(name => name !== 'skill-creator') ?? null;
-  let mode = text(payload.skills_selection_mode);
-  if (mode && !['default_discovery', 'explicit_allowlist', 'explicit_denylist'].includes(mode)) throw new Error('Invalid skills_selection_mode');
-  if (skills !== null) mode ??= originalSkills!.length ? 'explicit_allowlist' : 'default_discovery';
+  const rawModeValue = payload.skills_selection_mode;
+  let mode: 'explicit_denylist' | null;
+  if (rawModeValue === undefined || rawModeValue === null) {
+    mode = null;
+  } else if (typeof rawModeValue === 'string' && rawModeValue.trim() === 'explicit_denylist') {
+    mode = 'explicit_denylist';
+  } else {
+    throw new Error('Invalid skills_selection_mode');
+  }
+  if (skills !== null) {
+    if (!mode && originalSkills!.length > 0) throw new Error('Invalid skills_selection_mode');
+    mode ??= 'explicit_denylist';
+  }
   let personal: PersonalAgentIdentity | undefined;
   if (payload.personal_agent != null) {
     const value = payload.personal_agent as Partial<PersonalAgentIdentity>;
@@ -30,16 +44,22 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('heartbeat_json must encode an object');
     heartbeatJson = sortedJsonAscii(decoded);
   }
+  const workMode = text(payload.work_mode) ?? 'single_thread';
+  const workerPolicy = normalizeAgentWorkerPolicy(payload.worker_policy);
+  if (workMode === 'single_thread' && workerPolicy !== null) {
+    throw new Error('Invalid worker_policy: single_thread agents do not support worker_policy');
+  }
   return {
     ...(personal ? { personal_agent: personal } : {}),
     // A record without a mode is a pre-existing one: keep normalizing it to
     // single_thread so stored fingerprints and legacy receipts stay stable.
     // New Agent creation resolves its own default to global before this point.
-    agent_id: agentId, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: text(payload.work_mode) ?? 'single_thread',
+    agent_id: agentId, approval_mode: approvalMode as 'cc' | 'codex' | null, work_mode: workMode,
+    worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
-    tool_allowlist: strings(payload.tool_allowlist), group_reply_policy: text(payload.group_reply_policy) ?? 'manual',
+    tool_allowlist: strings(payload.tool_allowlist), collaboration_scope: scope,
     default_model: text(payload.default_model), model_fallbacks: strings(payload.model_fallbacks), reasoning_effort: text(payload.reasoning_effort),
-    workspace_root: text(payload.workspace_root), custom_prompt: text(payload.custom_prompt), heartbeat_json: heartbeatJson,
+    workspace_root: text(payload.workspace_root), heartbeat_json: heartbeatJson,
     features: payload.features && typeof payload.features === 'object' && !Array.isArray(payload.features)
       ? Object.fromEntries(Object.entries(payload.features).filter((pair): pair is [string, boolean] => typeof pair[1] === 'boolean' && !['memory_curation', 'skill_creation'].includes(pair[0]))) : {} as Record<string, boolean>,
   };
@@ -49,7 +69,21 @@ export type CanonicalAgentConfiguration = ReturnType<typeof canonicalAgentConfig
 export function agentConfigurationFingerprint(payload: Record<string, unknown>): string {
   const canonical = canonicalAgentConfiguration(payload);
   if (canonical.heartbeat_json === '{}') canonical.heartbeat_json = null;
-  // Inherited mode preserves fingerprints stored in pre-strategy operation receipts.
-  const { approval_mode, ...legacy } = canonical;
-  return createHash('sha256').update(sortedJsonAscii(approval_mode === null ? legacy : canonical)).digest('hex');
+  // Inherited mode and inherited worker_policy preserve fingerprints stored in legacy operation receipts.
+  const hashObject: Record<string, unknown> = { ...canonical };
+  if (canonical.approval_mode === null) delete hashObject.approval_mode;
+  if (canonical.worker_policy === null) delete hashObject.worker_policy;
+  return createHash('sha256').update(sortedJsonAscii(hashObject)).digest('hex');
+}
+
+/** Fields shared by the IM Agent list and the individual configuration response. */
+export interface AgentProfileSummary {
+  agent_id: string;
+  owner_id: string;
+  display_name: string;
+  description: string;
+  profile_version: number;
+  default_model: string | null;
+  workspace_root: string | null;
+  workspace_is_default: boolean | null;
 }

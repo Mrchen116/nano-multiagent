@@ -4,140 +4,354 @@ struct ChatListView: View {
     @Bindable var store: ChatStore
     let open: (String) -> Void
     @State private var search = ""
+    @FocusState private var searching: Bool
+    @State private var personal: NativePersonalAgentState?
+    @State private var setupAssistant = false
+    private var personalID: String? {
+        if let personal { return personal.creation == nil ? personal.binding?.conversation_id : nil }
+        return store.conversations.first {
+            $0.type == "direct" && $0.peerAgent?.role == "personal" && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
+        }?.id
+    }
     @State private var category = "all"
     @State private var newChat = false
     @State private var distill = false
+    private func preview(_ chat: Conversation) -> String? {
+        if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview) { return notice }
+        let content: String?
+        if let card = chat.last_message_card {
+            let label = L("互动卡片", "Interactive card")
+            content = card.title.map { "\(label) · \($0)" } ?? label
+        } else if let raw = chat.last_message_preview {
+            let cleaned = ChatText.plainPreview(raw, participants: chat.participants)
+            content = cleaned.isEmpty ? nil : cleaned
+        } else {
+            content = nil
+        }
+        guard chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
+        return "\(sender): \(content)"
+    }
     var filtered: [Conversation] {
-        store.conversations.filter { (category == "all" || $0.category == category) && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || ($0.last_message_preview ?? "").localizedCaseInsensitiveContains(search)) }
-            .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
+        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.conversations.filter {
+            if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
+            return (category == "all" || $0.category == category)
+                && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
+        }
+        .sorted { a, b in a.is_pinned != b.is_pinned ? a.is_pinned : (a.last_message_at ?? a.created_at) > (b.last_message_at ?? b.created_at) }
     }
     var body: some View {
         List {
-            NanoSearchField(text: $search, prompt: L("搜索聊天", "Search conversations"))
-                .listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 8, trailing: 20))
-            if !store.connectionText.isEmpty { Text(store.connectionText).font(.caption).foregroundStyle(.secondary) }
-            if let error = store.listError { ErrorNotice(message: error); Button(L("重试", "Retry")) { Task { await store.loadConversations() } } }
-            if !store.listLoaded && store.listError == nil { ProgressView(L("正在加载聊天…", "Loading conversations…")) }
-            Group {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        categoryButton("all", L("全部", "All")); categoryButton("people", L("真人", "People"))
-                        categoryButton("agent", "Agent"); categoryButton("group", L("群聊", "Groups")); categoryButton("network", L("协作网", "Network"))
-                    }.padding(.vertical, 2)
+            searchRow
+                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .listRowSeparator(.hidden)
+            if let reason = store.storageDegradedReason {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("本次没有本地缓存", "No local cache this time")).font(.callout.weight(.semibold))
+                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                    Button(L("重试", "Retry")) { Task { await store.retryStorage() } }
+                        .buttonStyle(.crewdenChipAccent)
+                }.listRowSeparator(.hidden)
+            }
+            if store.pendingCount > 0 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("\(store.pendingCount) 条未确认的发送", "\(store.pendingCount) unconfirmed sends")).font(.callout.weight(.semibold))
+                    Text(L("连接后会核对：仍在的会话可在其中查看，已无权访问的会被清除。",
+                           "Checked once connected: sends in conversations you can still access stay visible, the rest are cleared."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }.listRowSeparator(.hidden)
+            }
+            if store.listPhase == .failed || (store.listPhase == .loadingFirst && store.listError != nil) {
+                loadFailure
+            } else if store.listPhase == .loadingFirst {
+                // A5: the count above is the whole story before the first successful sync; a
+                // placeholder conversation row would be a row that cannot be opened.
+                if store.pendingCount > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L("本地还没有可显示的会话", "No conversations saved locally yet")).font(.callout)
+                        Text(L("正在从服务器读取上次的会话列表…", "Reading your conversation list from the server…")).font(.caption).foregroundStyle(.secondary)
+                    }.listRowSeparator(.hidden)
+                } else { ProgressView(L("正在加载聊天…", "Loading conversations…")) }
+            }
+            if let error = store.listError, store.listPhase == .loaded || store.listPhase == .empty {
+                CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
+                    Task { await store.retryListError() }
                 }
-            }.listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 10, trailing: 20)).listRowSeparator(.hidden)
-            ForEach(filtered) { chat in
-                Button { open(chat.id) } label: {
-                    HStack(spacing: 12) {
-                        AvatarView(name: chat.avatarName(selfID: store.user.id), kind: chat.type == "group" ? "group" : chat.category == "agent" ? "agent" : "person")
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                Text(chat.title).font(.body.weight(.semibold)).foregroundStyle(NanoTheme.ink).lineLimit(1)
-                                if chat.is_pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
-                                if chat.is_muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(NanoTheme.muted) }
-                                if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption2).foregroundStyle(NanoTheme.accent) }
-                                Spacer(minLength: 4)
-                                NanoTimestamp(value: chat.last_message_at ?? chat.created_at)
-                            }
-                            HStack(spacing: 8) {
-                                Text(chat.last_message_preview ?? L("开始聊天", "Start a conversation"))
-                                    .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)
-                                Spacer(minLength: 0)
-                                if chat.unread_count > 0 { Text(chat.unread_count > 99 ? "99+" : "\(chat.unread_count)").font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 3).foregroundStyle(.white).background(NanoTheme.accent, in: Capsule()) }
-                            }
-                        }
-                    }.padding(.vertical, 8)
-                }.buttonStyle(.plain).listRowInsets(EdgeInsets(top: 3, leading: 20, bottom: 3, trailing: 20)).contextMenu {
-                    if chat.can_write != false {
-                    Button(chat.is_pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")) { patch(chat, "is_pinned", !chat.is_pinned) }
-                    Button(chat.is_muted ? L("取消静音", "Unmute") : L("静音", "Mute")) { patch(chat, "is_muted", !chat.is_muted) }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden)
+            }
+            if showPersonalRow {
+                if let chat = store.conversations.first(where: { $0.id == personalID }) {
+                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id)) { open(chat.id) }
+                        .modifier(ChatRowActions(chat: chat, patch: patch))
+                } else if let binding = personal?.binding, let id = personalID {
+                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding)) { open(id) }
+                } else if personal != nil {
+                    setupRow
+                }
+            }
+            filterRail
+            ForEach(filtered.filter { !showPersonalRow || $0.id != personalID }) { chat in
+                conversationRow(chat)
+            }
+            let trimmedQuery = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedQuery.isEmpty {
+                ChatMessageSearch(store: store, query: trimmedQuery, category: category, open: open)
+            } else if filtered.isEmpty, [.empty, .loaded].contains(store.listPhase), personalID == nil || !showPersonalRow {
+                VStack(spacing: 10) {
+                    Text(category == "all" ? L("还没有聊天", "No conversations yet") : L("这里还没有会话", "No conversations here yet"))
+                        .font(.headline)
+                    if category != "network" {
+                        Button(L("发起聊天", "Start a chat")) { newChat = true }.buttonStyle(.crewdenPrimary)
+                    }
+                }.frame(maxWidth: .infinity).padding(.vertical, 20).listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden).background(NanoTheme.surface)
+        .environment(\.defaultMinListRowHeight, 44)
+        .scrollDismissesKeyboard(.interactively)
+        .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
+            .task { await readPersonal() }
+            .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
+                NavigationStack {
+                    PersonalAssistantSetup(client: store.client, user: store.user) { id in
+                        setupAssistant = false
+                        open(id)
+                        Task { await store.loadConversations() }
+                    }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) {
+                        Button(L("稍后", "Later")) { setupAssistant = false }
+                    } }
+                }
+            }
+            .refreshable { await store.loadConversations(); await readPersonal() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button(L("整理会话知识", "Distill conversations"), systemImage: "sparkles") { distill = true }
+                    } label: { Image(systemName: "ellipsis").foregroundStyle(NanoTheme.ink) }
+                    .accessibilityLabel(L("更多聊天操作", "More conversation actions"))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { newChat = true } label: { Image(systemName: "square.and.pencil") }
+                        .buttonStyle(.glassProminent).tint(NanoTheme.accent)
+                        .accessibilityLabel(L("新建聊天", "New conversation"))
+                }
+            }
+            .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
+            .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
+    }
+    private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
+    private func readPersonal() async {
+        do {
+            let state: NativePersonalAgentState = try await store.client.get("/im/v1/personal-agent")
+            try Task.checkCancellation()
+            personal = state
+        } catch let error as APIError where error.status == 403 { personal = nil }
+        catch { }
+    }
+    private var searchRow: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                TextField(L("搜索聊天", "Search conversations"), text: $search)
+                    .focused($searching).font(.subheadline).submitLabel(.search)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(NanoTheme.muted) }
+                        .buttonStyle(.plain).accessibilityLabel(L("清除搜索", "Clear search"))
+                }
+            }
+            .padding(.horizontal, 13).frame(minHeight: 44)
+            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 13))
+            .overlay { if searching { RoundedRectangle(cornerRadius: 13).strokeBorder(NanoTheme.accent, lineWidth: 1) } }
+            if searching {
+                Button(L("取消", "Cancel")) { search = ""; searching = false }
+                    .buttonStyle(.plain).font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.accent)
+            }
+        }
+    }
+
+    private var filterRail: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                categoryButton("all", L("全部", "All")); categoryButton("people", L("同事", "People"))
+                categoryButton("agent", L("助手", "Assistants")); categoryButton("group", L("群聊", "Groups"))
+                categoryButton("network", L("AI 协作", "Network"))
+            }
+        }.listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+    }
+
+    private func personalRow(chat: Conversation?, conversationID: String?, name: String, identity: AvatarIdentity,
+                             open: @escaping () -> Void) -> some View {
+        let emptyPrompt = chat != nil && chat?.last_message_at == nil
+            ? L("开始第一次交办", "Start your first request") : L("打开聊天", "Open chat")
+        let rowID = chat?.id ?? conversationID
+        return Button(action: open) {
+            HStack(spacing: 12) {
+                AvatarView(id: identity, size: 55)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(L("我的个人助手", "My personal assistant")).font(.caption2.weight(.semibold))
+                            .foregroundStyle(NanoTheme.accent)
+                        Spacer(minLength: 0)
+                        if let time = chat?.last_message_at { NanoTimestamp(value: time) }
+                    }
+                    HStack(spacing: 6) {
+                        Text(name).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if chat?.is_muted == true { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
+                        if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
+                        Text(chat.flatMap(preview) ?? emptyPrompt)
+                            .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
+                        Spacer(minLength: 0)
+                        if let chat { unreadSegmentsBadge(chat) }
                     }
                 }
-                .swipeActions(edge: .leading, allowsFullSwipe: false) { if chat.can_write != false { Button { patch(chat, "is_pinned", !chat.is_pinned) } label: { Label(chat.is_pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"), systemImage: "pin") }.tint(NanoTheme.accent) } }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) { if chat.can_write != false { Button { patch(chat, "is_muted", !chat.is_muted) } label: { Label(chat.is_muted ? L("取消静音", "Unmute") : L("静音", "Mute"), systemImage: "bell.slash") }.tint(.gray) } }
             }
-            if filtered.isEmpty, store.listError == nil, store.listLoaded {
-                ContentUnavailableView(search.isEmpty ? L("暂无聊天", "No conversations") : L("没有找到聊天", "No matching conversations"), systemImage: search.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", description: Text(search.isEmpty ? L("使用右上角 + 创建聊天。", "Use + to start a conversation.") : L("试试其他名称或关键词。", "Try another name or keyword.")))
+            .padding(.horizontal, 13).padding(.vertical, 10)
+            .background(NanoTheme.softAccent.opacity(0.70), in: RoundedRectangle(cornerRadius: 18))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityHint(L("打开个人助手聊天", "Open personal assistant chat"))
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            .listRowSeparator(.hidden)
+    }
+
+    private var setupRow: some View {
+        Button { setupAssistant = true } label: {
+            HStack(spacing: 12) {
+                PortraitPreview(personal: true, variant: 0, size: 50)
+                Text(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续设置个人助手", "Continue assistant setup"))
+                    .font(.headline).foregroundStyle(NanoTheme.ink)
+                Spacer()
+                Image(systemName: "arrow.right").font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.accent)
+            }.padding(.vertical, 10).padding(.horizontal, 14)
+                .background(NanoTheme.softAccent.opacity(0.70), in: RoundedRectangle(cornerRadius: 18))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("assistant.setup.entry")
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)).listRowSeparator(.hidden)
+    }
+
+    private func conversationRow(_ chat: Conversation) -> some View {
+        Button { open(chat.id) } label: {
+            HStack(spacing: 12) {
+                AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(chat.title).font(.body.weight(chat.unread_count > 0 ? .bold : .semibold))
+                            .foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if chat.is_pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
+                        if chat.is_muted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
+                        Spacer(minLength: 0)
+                        if let time = chat.last_message_at { NanoTimestamp(value: time) }
+                    }
+                    HStack(spacing: 6) {
+                        if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
+                        if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
+                        Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
+                            .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                        Spacer(minLength: 0)
+                        unreadSegmentsBadge(chat)
+                    }
+                }
+            }.padding(.vertical, 8).frame(minHeight: 60).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+            .modifier(ChatRowActions(chat: chat, patch: patch))
+    }
+
+    @ViewBuilder
+    private func unreadSegmentsBadge(_ chat: Conversation) -> some View {
+        let segments = chat.unreadSegments()
+        if segments.main > 0 || segments.threads > 0 {
+            let mainText = segments.main > 99 ? "99+" : String(segments.main)
+            let threadText = L("话题 \(segments.threads)", segments.threads == 1 ? "1 thread" : "\(segments.threads) threads")
+            let isThreadOnly = segments.main == 0 && segments.threads > 0
+            let foreground: Color = chat.is_muted
+                ? NanoTheme.muted
+                : (isThreadOnly ? NanoTheme.accent : Color("Surface"))
+            let background: Color = chat.is_muted
+                ? NanoTheme.muted.opacity(0.18)
+                : (isThreadOnly ? NanoTheme.accent.opacity(0.14) : NanoTheme.accent)
+            HStack(spacing: 3) {
+                if segments.main > 0 {
+                    Text(mainText).monospacedDigit()
+                }
+                if segments.main > 0 && segments.threads > 0 {
+                    Text("·").opacity(0.75)
+                }
+                if segments.threads > 0 {
+                    Text(threadText)
+                }
             }
-        }.nanoList().nanoRootTitle(L("聊天", "Chats"))
-            .refreshable { await store.loadConversations() }
-            .toolbar { ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu { Button(L("整理会话知识", "Distill conversations"), systemImage: "sparkles") { distill = true } } label: { Image(systemName: "ellipsis") }.accessibilityLabel(L("更多聊天操作", "More conversation actions"))
-                Button { newChat = true } label: { Image(systemName: "plus") }.accessibilityLabel(L("新建聊天", "New conversation"))
-            } }
-            .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
-            .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.drafts[id] = text; distill = false; open(id) } }
+            .font(.caption2.bold())
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 20, minHeight: 20)
+            .background(background, in: Capsule())
+            .accessibilityLabel(
+                segments.main > 0 && segments.threads > 0
+                    ? L("\(segments.main) 条未读，\(threadText)", "\(segments.main) unread, \(threadText)")
+                    : segments.threads > 0
+                        ? threadText
+                        : L("\(segments.main) 条未读", "\(segments.main) unread")
+            )
+        }
+    }
+
+    /// A3. A first load with nothing to show must not claim "no conversations" — it may be the
+    /// network or the service, and the two say different things.
+    private var loadFailure: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(L("无法加载聊天", "Could not load chats"), systemImage: "cloud").font(.callout.weight(.semibold))
+            Text(store.readFailureBody(.list)).font(.caption).foregroundStyle(.secondary)
+            Button(L("重试", "Retry")) { Task { await store.loadConversations() } }
+                .buttonStyle(.crewdenSecondary)
+        }.listRowSeparator(.hidden)
     }
     private func categoryButton(_ value: String, _ title: String) -> some View {
         Button { category = value } label: {
-            Text(title).font(.subheadline.weight(category == value ? .semibold : .regular))
+            Text(title).font(.footnote.weight(category == value ? .bold : .medium)).fixedSize()
                 .foregroundStyle(category == value ? NanoTheme.accent : NanoTheme.muted)
-                .padding(.horizontal, 13).padding(.vertical, 9)
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(category == value ? NanoTheme.softAccent : Color.clear, in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(category == value ? .isSelected : [])
     }
     private func patch(_ chat: Conversation, _ key: String, _ value: Bool) {
-        Task { do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(chat.id.pathComponent)", method: "PATCH", body: [key: value]); await store.loadConversations() } catch { store.listError = error.localizedDescription } }
+        Task { await store.updateConversationPreference(chat.id, key: key, value: value) }
     }
 }
 
-struct NewChatView: View {
-    let client: IMClient
-    let userID: String
-    let completed: (Conversation) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var contacts: [Contact] = []
-    @State private var selection: Set<String> = []
-    @State private var group = false
-    @State private var visibility = "public"
-    @State private var title = ""
-    @State private var search = ""
-    @State private var error: String?
-    @State private var busy = false
-    @State private var loaded = false
-    private var filtered: [Contact] { contacts.filter { $0.user_id != userID && (search.isEmpty || ($0.display_name + " " + ($0.agent_id ?? "") + " " + $0.user_id + " " + ($0.node_name ?? "")).localizedCaseInsensitiveContains(search)) } }
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle(L("创建群聊", "Create group"), isOn: $group).onChange(of: group) { _, value in if !value { selection = Set(selection.prefix(1)) } }
-                }
-                if group {
-                    Section(L("群设置", "Group settings")) {
-                        TextField(L("群名称（可选）", "Group name (optional)"), text: $title)
-                        Picker(L("可见范围", "Visibility"), selection: $visibility) { Text(L("公开", "Public")).tag("public"); Text(L("私密", "Private")).tag("private") }.pickerStyle(.segmented)
-                    }
-                }
-                Section {
-                    NavigationLink(L("发现公开群", "Discover public groups")) { PublicGroupsView(client: client, completed: completed) }
-                }
-                if let error { Section { ErrorNotice(message: error) } }
-                Section(L("联系人", "Contacts")) {
-                    if !loaded && error == nil { ProgressView(L("正在加载联系人…", "Loading contacts…")) }
-                    if loaded && filtered.isEmpty && error == nil { Text(search.isEmpty ? L("暂无联系人", "No contacts") : L("没有匹配的联系人", "No matching contacts")).foregroundStyle(.secondary) }
-                    ForEach(filtered) { contact in
-                        Button { if selection.contains(contact.id) { selection.remove(contact.id) } else if group { selection.insert(contact.id) } else { selection = [contact.id] } } label: {
-                            HStack { AvatarView(name: contact.display_name, online: contact.status == "online", kind: contact.kind == "agent" ? "agent" : "person"); VStack(alignment: .leading) {
-                                Text(contact.display_name).foregroundStyle(.primary)
-                                Text([contact.kind == "agent" ? "Agent" : L("真人", "Person"), contact.owner_display_name, contact.node_name].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                            }; Spacer(); Image(systemName: selection.contains(contact.id) ? "checkmark.circle.fill" : "circle") }
-                        }
-                    }
-                }
-            }.navigationTitle(L("新建聊天", "New conversation"))
-                .searchable(text: $search, prompt: L("搜索联系人", "Search contacts"))
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button(L("创建", "Create")) { Task { await create() } }.disabled(busy || selection.isEmpty) }
-                }.task { do { contacts = try await client.contacts(); loaded = true } catch { self.error = error.localizedDescription } }
+private struct ChatRowActions: ViewModifier {
+    let chat: Conversation
+    let patch: (Conversation, String, Bool) -> Void
+    func body(content: Content) -> some View {
+        if chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "") { content }
+        else {
+            content.contextMenu {
+                pinButton
+                muteButton
+            }.swipeActions(edge: .leading, allowsFullSwipe: false) { pinButton.tint(NanoTheme.accent) }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) { muteButton.tint(.gray) }
         }
     }
-    private func create() async {
-        busy = true; error = nil; defer { busy = false }
-        let selected = contacts.filter { selection.contains($0.id) }
-        let groupTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? selected.map(\.display_name).joined(separator: "、") : title
-        do { let chat = try await client.createConversation(title: group ? groupTitle : selected.first?.display_name ?? "", type: group ? "group" : "direct", participants: selected.map(\.actor), userID: userID, visibility: visibility); completed(chat) }
-        catch { self.error = error.localizedDescription }
+    private var pinButton: some View {
+        Button { patch(chat, "is_pinned", !chat.is_pinned) } label: {
+            Label(chat.is_pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"), systemImage: chat.is_pinned ? "pin.slash" : "pin")
+        }
+    }
+    private var muteButton: some View {
+        Button { patch(chat, "is_muted", !chat.is_muted) } label: {
+            Label(chat.is_muted ? L("取消静音", "Unmute") : L("静音", "Mute"), systemImage: chat.is_muted ? "bell" : "bell.slash")
+        }
     }
 }
 
@@ -153,34 +367,108 @@ struct DistillView: View {
     private var candidates: [Conversation] { store.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
     var body: some View {
         NavigationStack {
-            Form {
-                Section { Text(L("选择同一设备上的已空闲会话。生成的内容会进入草稿，确认后再发送。", "Select idle conversations on one device. The generated prompt remains a draft for review.")) }
-                Section(L("来源会话", "Source conversations")) { ForEach(candidates) { item in
-                    Toggle(item.title, isOn: Binding(get: { selected.contains(item.id) }, set: { if $0 { selected.insert(item.id) } else { selected.remove(item.id) } }))
-                } }
-                Section {
-                    Picker(L("执行 Agent", "Execution agent"), selection: $execution) {
-                        Text(L("请选择", "Select")).tag("")
-                        ForEach(executionCandidates, id: \.self) { agent in Text(agent).tag(agent) }
-                    }.pickerStyle(.navigationLink)
-                    Picker(L("目标范围", "Target scope"), selection: $scope) { Text("Agent").tag("agent"); Text(L("全局", "Global")).tag("global") }.pickerStyle(.navigationLink)
+            CrewdenFormPage {
+                if candidates.isEmpty {
+                    CrewdenSection(contentPadding: EdgeInsets(top: 22, leading: 16, bottom: 22, trailing: 16)) {
+                        ContentUnavailableView(L("还没有可整理的对话", "No conversations to distill yet"), systemImage: "text.bubble",
+                            description: Text(L("和助手完成一轮对话后，就可以在这里把它整理成笔记草稿。", "Finish a conversation with an assistant to turn it into a draft note here.")))
+                    }
+                } else {
+                    CrewdenSection(
+                        L("从哪些对话整理？", "Choose conversations"),
+                        footer: L("一次可以整理同一台电脑上的多段对话。", "Choose conversations from one computer at a time.")
+                    ) {
+                        ForEach(Array(candidates.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { CrewdenDivider() }
+                            CrewdenToggleRow(
+                                title: item.title,
+                                subtitle: item.source_node_id.map { L("设备：", "Computer: ") + $0 },
+                                isOn: Binding(get: { selected.contains(item.id) }, set: {
+                                    if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
+                                    if !executionCandidates.contains(execution) { execution = executionCandidates.count == 1 ? executionCandidates[0] : "" }
+                                })
+                            )
+                            .disabled(busy || (selectedNode != nil && selectedNode != item.source_node_id))
+                        }
+                    }
+
+                    if !selected.isEmpty {
+                        CrewdenSection(L("整理目标", "Destination")) {
+                            let executionLabel: String = {
+                                guard !execution.isEmpty else { return L("请选择", "Select") }
+                                return candidates.first { $0.source_agent_id == execution }?.peerAgent?.display_name
+                                    ?? candidates.first { $0.source_agent_id == execution }?.title
+                                    ?? execution
+                            }()
+                            Menu {
+                                Picker(L("交给谁整理", "Choose an assistant"), selection: $execution) {
+                                    Text(L("请选择", "Select")).tag("")
+                                    ForEach(executionCandidates, id: \.self) { id in
+                                        Text(candidates.first { $0.source_agent_id == id }?.peerAgent?.display_name ?? candidates.first { $0.source_agent_id == id }?.title ?? id).tag(id)
+                                    }
+                                }
+                            } label: {
+                                CrewdenRow(L("交给谁整理", "Choose an assistant"), subtitle: executionLabel, symbol: "sparkles", tone: .brand) {
+                                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(busy)
+
+                            CrewdenDivider()
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("保存范围", "Scope")).font(.caption.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                                CrewdenSegmentControl(
+                                    options: [
+                                        CrewdenSegmentOption(value: "agent", title: L("此助手", "This assistant")),
+                                        CrewdenSegmentOption(value: "global", title: L("全局", "Global")),
+                                    ],
+                                    selection: $scope,
+                                    disabled: busy
+                                )
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                        }
+
+                        CrewdenFeedbackBanner(error: error)
+
+                        Button {
+                            Task { await create() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if busy { ProgressView().controlSize(.mini).tint(NanoTheme.accentForeground) }
+                                Text(busy ? L("正在生成草稿…", "Generating draft…") : L("生成待发草稿", "Generate draft"))
+                            }
+                        }
+                        .buttonStyle(.crewdenPrimaryFull)
+                        .disabled(busy || execution.isEmpty)
+                    }
                 }
-                if let error { ErrorNotice(message: error) }
-                Button(L("生成待发草稿", "Generate draft")) { Task { await create() } }.disabled(busy || selected.isEmpty || execution.isEmpty)
-            }.navigationTitle(L("整理知识", "Distill knowledge"))
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() } } }
+            }
+            .navigationTitle(L("整理知识", "Distill knowledge"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() }.disabled(busy) } }
         }
+        .interactiveDismissDisabled(busy)
     }
+    private var selectedNode: String? { candidates.first { selected.contains($0.id) }?.source_node_id }
     private var executionCandidates: [String] {
-        let node = candidates.first { selected.contains($0.id) }?.source_node_id
-        return Array(Set(candidates.filter { $0.source_node_id == node }.compactMap(\.source_agent_id))).sorted()
+        return Array(Set(candidates.filter { $0.source_node_id == selectedNode }.compactMap(\.source_agent_id))).sorted()
     }
     private func create() async {
         let sources = candidates.filter { selected.contains($0.id) }
         guard Set(sources.compactMap(\.source_node_id)).count == 1 else { error = L("来源必须属于同一设备。", "Sources must belong to one device."); return }
         struct Source: Encodable, Sendable { let conversation_id: String; let source_agent_id: String }
-        struct Body: Encodable, Sendable { let sources: [Source]; let execution_agent_id: String; let target_scope: String }
-        struct Result: Decodable, Sendable { let conversation: Conversation; let prompt: String }
+        struct Body: Encodable, Sendable, IMHTTPBody {
+            static let imRequests: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let sources: [Source]; let execution_agent_id: String; let target_scope: String
+        }
+        struct Result: Decodable, Sendable, IMHTTPReply {
+            static let imReplies: Set<IMNativeOperation> = [.chatCreateDistillPrompt]
+            let conversation: Conversation; let prompt: String
+        }
         busy = true; error = nil; defer { busy = false }
         do {
             let nodes: [AgentNode] = try await store.client.get("/im/v1/nodes")

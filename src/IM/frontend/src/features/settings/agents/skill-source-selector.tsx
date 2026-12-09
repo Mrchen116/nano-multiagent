@@ -3,7 +3,7 @@ import * as Label from "@radix-ui/react-label";
 import { useTranslation } from "../../../i18n";
 import { AgentAllowlistOption } from "./im-agent-config-api";
 
-type SelectionMode = "default_discovery" | "explicit_allowlist" | "explicit_denylist";
+type SelectionMode = "explicit_denylist";
 type SourceKey = "workspace" | "global" | "compatibility";
 
 function normalizePath(value: string | null | undefined) {
@@ -15,7 +15,7 @@ function skillSourceKey(option: AgentAllowlistOption, workspaceRoot: string): So
   const location = normalizePath(option.location);
   const root = normalizePath(workspaceRoot);
   if (root && location.startsWith(`${root}/`)) return "workspace";
-  if (option.default_on === true || location.includes("/.nanoassistant/skills/")) return "global";
+  if (option.default_on === true || location.includes("/.agents/skills/") || location.includes("/.nanoassistant/builtin-skills/") || location.includes("/.nanoassistant/skills/")) return "global";
   return "compatibility";
 }
 
@@ -58,8 +58,7 @@ export function SkillSourceSelector({
     options: options.filter((option) => skillSourceKey(option, workspaceRoot ?? "") === group.key),
   })).filter((group) => group.options.length > 0);
 
-  const disabled = selectionMode === "explicit_denylist" ? selected
-    : selectionMode === "explicit_allowlist" ? options.map(option => option.name).filter(name => !selected.includes(name)) : [];
+  const disabled = selected;
   const isUnknown = (option: AgentAllowlistOption) => readOnly && option.enabled === null;
   const effectiveSelected = options.filter(option => !isUnknown(option)).map(option => option.name).filter(name => !disabled.includes(name));
 
@@ -77,8 +76,8 @@ export function SkillSourceSelector({
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <Label.Root>{label}</Label.Root>
         <span className="text-[11px] text-slate-500" data-testid={`${testId}-mode`}>
-          {(!discoveryConfirmed && selectionMode !== "explicit_allowlist") || options.some(isUnknown) ? t("agents.settings.featureUnknown") : selectionMode === "default_discovery"
-            ? t("agents.form.access.skillsDefaultDiscovery")
+          {!discoveryConfirmed || options.some(isUnknown)
+            ? t("agents.settings.featureUnknown")
             : t("agents.form.access.skillsExplicitCount", { count: effectiveSelected.length })}
         </span>
       </div>

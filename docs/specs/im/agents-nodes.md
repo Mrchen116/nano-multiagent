@@ -1,15 +1,26 @@
 # IM - Agents and Nodes Specification
 
-> 对齐: feat-723
+> 对齐: feat-909
 > 上级: [IM Specification](spec.md)
->
-> 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 **IM 的消费者真正依赖的对外行为**:浏览器前端、Node Gateway、终端用户，以及 `tests/im_service/` 里的契约测试。
 
 ## Purpose
 
 首次安装与模型/助手引导、Agent 配置中心、外部 channel 控制面、节点绑定、节点状态、runtime 能力解析、用户维事件流和配置 RPC 的 IM 契约。
 
 ## Requirements
+
+### Requirement: 创建助手时可选择统一且可辨认的角色头像
+
+#### Scenario: 创建与恢复
+- **WHEN** 用户首次设置 PA、创建 PA 或创建普通 Agent
+- **THEN** Web 提供已预选且可更换的头像，直接使用默认形象即可完成创建。PA 与普通 Agent 的轮廓可辨。
+- **AND** IM 随创建请求保存可选的 `avatar_variant`（整数 0–23），恢复已受理的待确认请求时保留原选择。头像属于 IM 身份资料，不进入执行配置请求及其运行时指纹。
+
+#### Scenario: 在不同聊天入口识别同一角色
+- **WHEN** 用户查看绑定、联系人、会话成员、提及候选或历史与实时消息
+- **THEN** 各入口使用同一头像；未选头像的已有 Agent 按稳定 ID 获得默认形象，改名后仍保持。头像可以相同，姓名仍显示。
+- **AND** Web IM 按身份 ID 展示头像，消息、已读回执和搜索结果可使用不同尺寸。同名身份各自保留所选头像。成员离群后，历史回执仍能识别原收件人。
+- **AND** PA 代主人发言时保留主人的身份呈现。
 
 ### Requirement: 每个 Agent 可独立选择自动审批策略
 
@@ -59,14 +70,14 @@ Agent 新建页与编辑页的主模型选择器仍在原位置。备用模型�
 
 ### Requirement: Agent 配置中心可读可改，版本乐观锁，新运行配置由既有聊天下一轮新回复采用
 
-前端经 `/im/v1/agents/*` 读写 Agent 展示与运行配置，配置以 `profile_version` 乐观锁持久化。展示字段更新立即反映在 UI；model、有序 `model_fallbacks`、其可空 `reasoning_effort`、可见的 Custom Instructions (`custom_prompt`)、skills、tools 与运行 features 等配置由 Gateway 在每个既有聊天下一轮新回复开始时采用，并保持该聊天历史。完整配置不在已进行的整轮中切换；可调用工具的取消选择例外地立即收缩，新增工具仍等待当前执行空闲后的完整配置应用，不中断已开始的工具调用。IM 自有字段在 live 快照合并时仍以持久值为准。公开 Agent profile 和能力目录都不提供 `system_prompt` 或上游请求参数。缺省或空的 `model_fallbacks` 与从未配置等价。
+前端经 `/im/v1/agents/*` 读写 Agent 展示与运行配置，配置以 `profile_version` 乐观锁持久化。展示字段更新立即反映在 UI；model、有序 `model_fallbacks`、其可空 `reasoning_effort`、skills、tools 与运行 features 等配置由 Gateway 在每个既有聊天下一轮新回复开始时采用，并保持该聊天历史。完整配置不在已进行的整轮中切换；可调用工具的取消选择例外地立即收缩，新增工具仍等待当前执行空闲后的完整配置应用，不中断已开始的工具调用。IM 自有字段在 live 快照合并时仍以持久值为准。公开 Agent profile 和能力目录都不提供 `system_prompt` 或上游请求参数。缺省或空的 `model_fallbacks` 与从未配置等价。
 
 本次取消选择若会撤销仍被开启 Feature、有效业务责任或正在执行的工具调用需要的能力，保存先被拒绝；只有通过依赖与占用校验的变更才进入上述生效流程。普通运行中不因此阻止无关配置更新。
 
 #### Scenario: 读配置暴露稳定字段集
 - **WHEN** 前端读取 Agent 配置
 - **THEN** 响应保留既有稳定配置字段、可空 `reasoning_effort`、有序 `model_fallbacks` 及 profile version
-- **AND** 专属人设只以可见的 `custom_prompt` 返回，不含 profile `system_prompt`
+- **AND** 角色正文通过独立 ROLE 接口读取，配置不含 `custom_prompt` 或 `system_prompt`
 
 #### Scenario: 新离线请求不产生配置操作
 - **GIVEN** Agent 所属节点当前不可达
@@ -129,24 +140,19 @@ Agent 新建页与编辑页的主模型选择器仍在原位置。备用模型�
 - **WHEN** 前端读取某 Agent 的 heartbeat cadence
 - **THEN** 返回该 Agent 的真实 `heartbeat.every` 配置值；未配置时体现为默认 `30m`
 
-### Requirement: Agent 专属说明只有可见的 Custom Instructions，预览覆盖全部稳定公开配置
+### Requirement: Agent 用户角色约定唯一入口与系统配置预览
 
-Agent owner 通过 Custom Instructions 管理该 Agent 的专属职责或约束；它是公开 profile 唯一会改变专属人设的文本。提示词预览使用已保存或当前草稿的同一 `custom_prompt`、features、tools 与 skills 组装稳定提示词，并明确排除群聊、记忆等仅在运行时才确定的上下文。
+#### Scenario: 查看与编辑用户角色
+- **WHEN** 管理者在Web或iOS创建、查看或编辑Agent
+- **THEN** 只提供角色约定入口，不提供独立Custom Instructions，不读写custom_prompt。ROLE 通过独立版本接口持久化，普通配置 API 不覆盖其正文；Web 配置页统一通过 Save Agent 提交本页已修改字段。
 
-#### Scenario: 留空的 Custom Instructions 没有隐藏专属人设
-- **WHEN** owner 打开或保存 Agent 配置，Custom Instructions 为空
-- **THEN** Agent 不带任何由公开 Agent profile 注入的专属说明
+#### Scenario: 稳定系统配置预览
+- **WHEN** 管理者查看提示词预览
+- **THEN** 展示适用系统角色与所选能力；PA服务默认指导由系统提供。预览不把未保存ROLE当作已生效内容，明确排除运行时角色文件、记忆和聊天。
 
-#### Scenario: 预览可检查当前稳定专属说明
-- **WHEN** owner 展开提示词预览，或编辑 Custom Instructions 后再次查看预览
-- **THEN** 预览包含该 Agent 已保存或待保存的专属说明和已选能力配置
-- **AND** 页面明确说明群聊、记忆等运行时内容不在预览内
-
-#### Scenario: 退休字段不能影响升级后的新回复
-- **GIVEN** 某旧 profile、conversation snapshot 或 Gateway YAML 仍带 `system_prompt`
-- **WHEN** 新版本读取 Agent 配置、同步 profile 或开始下一轮新回复
-- **THEN** 该字段不被读取、展示、迁入 Custom Instructions 或传入运行时
-- **AND** 已知生产存量的删除由发布操作完成，不属于 IM/Gateway 的自动迁移
+#### Scenario: 一次性迁移退休用户配置
+- **WHEN** 获授权部署新版
+- **THEN** 按unit部署提示词将应保留的旧用户指令归入ROLE，去除旧字段；产品不自动迁移或兼容读取custom_prompt/system_prompt。
 
 ### Requirement: Agent 配置保存与聊天实际采用状态分离
 
@@ -187,7 +193,7 @@ IM 持久化 Agent 配置并用 `profile_version` 做乐观锁；保存成功表
 
 ### Requirement: PA 产品说明书 skill 可默认启用和关闭
 
-Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全局 skill 呈现在 Agent 配置中。新建 Agent 采用 Gateway 声明的默认选择；已有 Agent 的显式 skills 列表保持权威，资源刷新不改写选择。
+Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全局 skill 呈现在 Agent 配置中。新建 Agent 默认不禁用产品说明书；已有 Agent 的 Skill 禁用名单保持权威，资源刷新不改写选择。
 
 #### Scenario: 新建 Agent 默认选中产品说明书
 
@@ -196,9 +202,9 @@ Gateway 当前版本提供产品说明书 skill 时，IM 把它作为普通全�
 
 #### Scenario: 已有显式选择不因升级改变
 
-- **GIVEN** 某 Agent 已保存不含产品说明书的显式 skills 列表
+- **GIVEN** 某 Agent 已在禁用名单中关闭产品说明书
 - **WHEN** Gateway 升级、刷新内置资源并重新连接 IM
-- **THEN** 该 Agent 原有选择保持不变，产品说明书显示为未选中
+- **THEN** 该 Agent 原有禁用选择保持不变，产品说明书显示为未选中
 
 #### Scenario: 用户关闭或重新开启产品说明书
 
@@ -253,10 +259,10 @@ IM 进程**绝不**直读 gateway 侧 workspace 文件（IM 与 gateway 可跨�
 
 #### Scenario: Web 配置页管理当前计划
 - **WHEN** 用户查看 Agent 配置中的当前计划
-- **THEN** 仅展示已取得列表中仍有效的计划；到达计划时间但尚未投递的有效计划仍保留，不能仅按时间隐藏
-- **AND** 无有效计划时显示“暂无待执行的定时任务”；离线快照继续显示来源提示，不宣称实时状态
-- **AND** 任务信息与带时区的下次执行时间分层展示，窄容器改为上下排列；详情默认收起执行指令和自定义 cron 规则，取消操作位于详情内并沿用当前可信状态保护
-- **AND** 页面隐藏失效记录不删除底层历史，也不表示后续工作执行成功；列表沿用现有查询刷新机制
+- **THEN** 展示已取得列表中仍有效（`active`）与已暂停（`paused`）的计划并清晰区分「运行中 / 已暂停」状态；到达计划时间但尚未投递的 `active` 计划仍保留，不能仅按时间隐藏；已结束（`ended`）历史记录不在当前计划列表展示
+- **AND** 使用标准日历重复规则（`rrule`）创建的周期任务展示为人类可读的规律描述，仅单次（如 `COUNT=1`）标为单次，不得将重复 `rrule` 误标为「单次」；无运行中或已暂停计划时显示“暂无待执行的定时任务”；离线快照继续显示来源提示，不宣称实时状态
+- **AND** `active` 任务分层展示任务信息与带时区的下次执行时间；`paused` 任务在下次执行槽位明确显示「已暂停（恢复后继续）」而非陈旧或过期的原触发时间戳，窄容器改为上下排列；详情默认收起执行指令和原始规则（含 `rrule` / `cron` 原文），取消操作位于详情内并沿用当前可信状态保护；本页不新增手工暂停/恢复或创建/编辑表单
+- **AND** 页面隐藏已结束记录不删除底层历史，也不表示后续工作执行成功；列表沿用现有查询刷新机制
 
 #### Scenario: 删 cron 任务经 RPC 代理
 - **WHEN** 前端 `DELETE /im/v1/agents/{id}/cron/jobs/{job_id}`
@@ -284,6 +290,12 @@ IM 为每个尚未落 profile 的创建请求先持久化一个仅限该请求�
 operation id、已持久化 root/provenance/display identity 时，才能原子认领那条待认领 profile；成功
 认领后 operation 与待认领标记都清除。普通 `node.register` 首见 profile、预配置 Agent 和任意
 operation-id 广告都不是可认领证据；任意一次正常 profile 更新也会清除未认领标记。
+
+#### Scenario: 打开 Web 创建页时即可填写身份
+- **WHEN** 用户从 Agent 列表打开创建页，节点列表或所选节点的能力目录仍在加载
+- **THEN** 用户可以填写 Agent ID、显示名与描述；配置加载完成或失败后重试，已输入的身份信息保留
+- **AND** 页面在确认可用节点与配置后开放提交；无绑定设备时提供设备管理入口
+- **AND** 浏览器可用 `GET /im/v1/nodes?include=creation_capabilities` 随列表取得默认在线节点已确认的创建配置。仅同一所有者与当前有效连接的缓存可被附带；未命中时字段缺省，再按所选节点读取能力。
 
 #### Scenario: 切换创建节点保留已选工作模式
 - **GIVEN** 用户已在创建页选择工作模式
@@ -313,7 +325,7 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 - **THEN** 不创建 AgentProfile，页面在路径字段说明 Gateway 返回的稳定错误原因
 - **WHEN** P 是已有目录
 - **THEN** 第一次提交不创建并明确提醒；用户确认后才创建，且不覆盖已有文件
-- **AND** 同一 canonical root 在同一节点只可归属一个 Agent，不同节点不共享该唯一性
+- **AND** 同一节点的多个 Agent 可共享同一 canonical workspace 目录（各自状态隔离在独立 `~/.nanoassistant/agents/<agentId>/`），不再按 workspace 唯一性拦截创建
 
 #### Scenario: 重复 agent_id 与未知节点被拒
 - **WHEN** 前端以已存在的 `agent_id` 再次创建
@@ -333,6 +345,12 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 - **GIVEN** A 是普通 `node.register` 首见 profile、预配置 Agent，或其 profile 已通过 PATCH 正常更新
 - **WHEN** 任意用户对 A 发送创建请求，或 Gateway 广告不存在/不匹配的 operation id
 - **THEN** IM 返回 409，不派发恢复式创建，也不改变 A 的 owner、root、provenance 或展示字段
+
+#### Scenario: 初始角色与创建结果一致
+- **WHEN** 用户通过客户端或PA提交带initial_role的创建请求
+- **THEN** 仅在目标 Agent 私有目录 `~/.nanoassistant/agents/<agentId>/ROLE.md` 实际保存该角色后才确认创建成功；正文不得超过2,000 UTF-16单元。未填写时保持角色未设置，不因共享已有工作区与其他 Agent 的 `ROLE.md` 冲突。
+- **AND** 初始角色仅在持久创建意图中保留，不成为长期配置副本。重复请求必须匹配同一初始角色，创建完成后的恢复不覆盖后续用户编辑。
+- **AND** 每个新 Agent 拥有独立的私有 `ROLE.md`，共享已有工作区不会触发与其他 Agent 的角色冲突。普通配置更新不能提交 initial_role。
 
 ### Requirement: 桌面 Agent 页面提供连续导航，并保护新建草稿
 
@@ -361,12 +379,12 @@ operation-id 广告都不是可认领证据；任意一次正常 profile 更新�
 
 ### Requirement: node.register 首见 agent 时以上报种子值落库，且不伪造创建恢复凭据（bugfix-404-M2 / bugfix-467）
 
-IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 agent,以帧内种子值落库: `workspace_root` 与 `workspace_is_default` 分别只取 `agent_workspaces` 与 `agent_workspace_is_default` 的 Gateway 声明；旧帧缺失任一值时保存为未知(`null`)，绝不从 IM 的 home 或 Agent ID 推导路径。skills / tool_allowlist 取 `agent_skills` / `agent_tool_allowlist` 上报值(帧未携带或单 agent 值非法时按空落库,兼容旧帧; 单 agent 值内混入非法项时仅丢弃非法项)。已存在 profile 的用户配置保持不被注册改写；仅尚未知的 workspace root/provenance 可由后续 Gateway 声明补全。帧可选的 `agent_create_operations` 仅在该 agent 首见、值对应 IM 已保留的同一 node/agent 创建 operation 时写入待认领标记；它不改变普通注册的语义，也不凭自身创建或重开恢复资格。
+IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 agent,以帧内种子值落库: `workspace_root` 与 `workspace_is_default` 分别只取 `agent_workspaces` 与 `agent_workspace_is_default` 的 Gateway 声明；旧帧缺失任一值时保存为未知(`null`)，绝不从 IM 的 home 或 Agent ID 推导路径。skills / tool_allowlist 取 `agent_skills` / `agent_tool_allowlist` 上报值，且 Skill 选择模式仅接受 `explicit_denylist`：若帧内携带 `explicit_allowlist` / `default_discovery`，或省略 `agent_skills_selection_modes` 却携带非空 `agent_skills`，IM 必须拒绝该注册（防止旧节点白名单被静默反转为禁用名单）；仅当帧未携带 `agent_skills` 或为空数组且省略 mode 时按 `explicit_denylist` + 空列表落库。已存在 profile 的用户配置保持不被注册改写；仅尚未知的 workspace root/provenance 可由后续 Gateway 声明补全。帧可选的 `agent_create_operations` 仅在该 agent 首见、值对应 IM 已保留的同一 node/agent 创建 operation 时写入待认领标记；它不改变普通注册的语义，也不凭自身创建或重开恢复资格。
 
 #### Scenario: 首见 agent 用上报值落库
 - **GIVEN** IM 中无 agent X 的 profile
-- **WHEN** 收到 `node.register`,`agent_workspaces["X"]` 为非默认绝对路径 P, `agent_skills["X"]` 为技能列表 S,`agent_tool_allowlist["X"]` 为工具列表 T
-- **THEN** agent X 的 profile 落库 workspace_root=P、skills=S、tool_allowlist=T, `GET /im/v1/agents` 广播 P 且 `workspace_is_default=false`
+- **WHEN** 收到 `node.register`,`agent_workspaces["X"]` 为非默认绝对路径 P, `agent_skills["X"]` 为禁用技能列表 S、`agent_skills_selection_modes["X"]` 为 `explicit_denylist`, `agent_tool_allowlist["X"]` 为工具列表 T
+- **THEN** agent X 的 profile 落库 workspace_root=P、skills=S、skills_selection_mode=`explicit_denylist`、tool_allowlist=T, `GET /im/v1/agents` 广播 P 且 `workspace_is_default=false`
 
 #### Scenario: 已确认的 profile 不被重注册改写
 - **GIVEN** agent X 的 profile 已存在、其 workspace root/provenance 已由 Gateway 确认(含用户特意清空的 skills / tool_allowlist)
@@ -382,7 +400,12 @@ IM 处理 `node.register` 时,对帧中**首次出现**(无既有 profile)的 ag
 #### Scenario: 旧帧未声明 workspace 时保持未知
 - **GIVEN** IM 中无 agent Y 的 profile
 - **WHEN** 收到不含 `agent_workspaces` / `agent_skills` / `agent_tool_allowlist` 字段的 `node.register`
-- **THEN** agent Y 的 `workspace_root` 与 `workspace_is_default` 均为 `null`,skills / tool_allowlist 落库为空
+- **THEN** agent Y 的 `workspace_root` 与 `workspace_is_default` 均为 `null`,skills / tool_allowlist 落库为空且 `skills_selection_mode` 为 `explicit_denylist`
+
+#### Scenario: 拒绝旧模式或省略模式却携带非空技能列表的注册种子
+- **GIVEN** 某节点在 `node.register` 帧中上报了 `explicit_allowlist` / `default_discovery`，或省略了 `agent_skills_selection_modes` 却携带非空 `agent_skills`
+- **WHEN** IM 校验该 `node.register` 帧
+- **THEN** IM 拒绝本次注册并返回明确校验错误，不将该非空技能列表静默按 `explicit_denylist` 落库
 
 ### Requirement: agent workspace_root 创建后不可经配置更新修改（bugfix-404-M2）
 
@@ -390,7 +413,7 @@ agent 的 workspace_root 在创建时确定(`agent.create` 由节点分配 / `no
 
 #### Scenario: 配置更新不重置 workspace_root
 - **GIVEN** agent X 的 profile workspace_root 为非默认路径 P
-- **WHEN** 调用 update config 接口修改其他字段(如 custom_prompt),payload 不含 workspace_root
+- **WHEN** 调用 update config 接口修改其他字段(如 default_model),payload 不含 workspace_root
 - **THEN** 返回成功,workspace_root 仍为 P
 
 #### Scenario: update config 携带 workspace_root 被忽略
@@ -430,9 +453,15 @@ Gateway 和其全部 Agent 由同一个有效账号管理；绑定与整体换�
 - **WHEN** 确认前取消，或提交期间连接中断
 - **THEN** 取消不改变归属；中断能核实并恢复同一提交结果，不出现部分 Agent 转移或旧账号继续控制的状态。
 
+### Requirement: 注册修订与目录预热使用同一连接
+
+#### Scenario: 首次设置读取刚预热的目录
+- **WHEN** 已绑定节点在 `node.register` 携带可选非空 `model_revision`，IM 成功注册并预热目录，同一连接的首次设置状态报告相同修订
+- **THEN** IM 可以复用仍有效的目录或共享进行中的预热；后续不同修订、无版本的能力变更通知或连接替换仍使旧目录失效。旧节点省略字段时仍可注册，并沿用首次观察模型修订时的失效行为。
+
 ### Requirement: 节点 runtime 能力按需向在线网关解析,不入库快照
 
-工具候选合并 Gateway 的 PA 内置声明与对应上下文中已注册的工具：内置声明保持既有顺序及 default_on，其他注册工具去重追加、default_on=false；已有注册项携带真实描述，缺失 runtime 实例的内置声明仍保留。节点创建页使用共享目录，Agent 编辑页还包含其工作区工具并采用该工作区的同名覆盖。候选可见不代表已启用；选中状态和保存值仍由用户配置决定，不因新增候选而扩大已有白名单（含显式空集），global 固定基础工具规则不变。
+工具候选合并 Gateway 的 PA 内置声明与对应上下文中已注册的工具：内置声明保持既有顺序及 default_on，其他注册工具去重追加、default_on=false；已有注册项携带真实描述，缺失 runtime 实例的内置声明仍保留。节点创建页使用共享目录，Agent 编辑页还包含该 Agent 私有目录（`~/.nanoassistant/agents/<agentId>/plugins/`）的专属插件工具并采用该 Agent 的同名覆盖；内置 Skills 在配置页归属 `global` 分组以保持既有三组展示体验。候选可见不代表已启用；选中状态和保存值仍由用户配置决定，不因新增候选而扩大已有白名单（含显式空集），global 固定基础工具规则不变。
 
 新建/编辑 Agent 页需要的 runtime 候选项（skills / tools / models / features）由在线 Gateway 解析，IM 可在相同 owner、绑定、连接、Workspace 和配置版本下复用最长五分钟的内存候选缓存，IM 不在本地持久化该能力目录，也不据 IM 部署机文件系统推断。Agent 设置页可保留已成功取得的有限展示信息，供离线只读；这些信息带真实取得时间，不作为当前候选目录、保存校验或操作许可；缓存命中不伪造新的确认时间，保存仍由运行时按真实候选校验。节点级 `GET /im/v1/nodes/{id}/capabilities`（agent 尚不存在时用）与 agent 级 `GET /im/v1/agents/{id}/capabilities` 都把网关返回的 `features` 和每模型安全的 reasoning descriptor 透传给前端；节点级响应另透传可选的 `default_workspace_template`，供创建页展示该 Gateway 的默认路径，IM 不自行推导。Skill 候选的 `location` 和可选 `source_group` 亦由 Gateway 解析；IM 只透传，不直读 Gateway Workspace。
 
@@ -451,10 +480,10 @@ Gateway 和其全部 Agent 由同一个有效账号管理；绑定与整体换�
 - **THEN** T 仍是候选但不在保存的白名单，后续会话按既有执行层权限契约拒绝未授权调用
 
 #### Scenario: 工作区候选不跨 Agent 混入
-- **GIVEN** Agent A 与 B 使用不同工作区，各有各自的用户工具
+- **GIVEN** Agent A 与 B 即使使用同一工作区，各有各自的私有插件工具
 - **WHEN** 用户分别编辑 A 与 B，或打开其节点的新建页
-- **THEN** 各编辑页只包含共享目录及自身工作区工具；节点新建页不借用 A/B 的工作区目录
-- **AND** 同名工具只显示一次，其描述与该 Agent 的实际工作区覆盖一致
+- **THEN** 各编辑页只包含节点共享目录及自身私有插件工具，不跨 Agent 混入；节点新建页不借用 A/B 的私有插件目录
+- **AND** 同名工具只显示一次，其描述与该 Agent 的实际覆盖一致
 
 #### Scenario: agent 能力透传 features 五元字段
 - **WHEN** 前端 `GET /im/v1/agents/{id}/capabilities`
@@ -557,34 +586,47 @@ Agent 创建/编辑页在已有 Skill 来源分组内提供紧凑的批量选择
 
 ### Requirement: Agent 通道页统一管理外部 channel 与安全凭据
 
-Agent 详情页的“通道”页只管理可配置的外部 channel，不把内置 Web IM 列为 channel。页面和 REST 资源按 provider 通用建模；本期 provider catalog 只有飞书，且同一 Agent 每种 provider 最多一个实例。飞书向导只给简短准备说明和开放平台入口。App Secret 只在新增或显式替换时提交，服务端立即封装为目标节点公钥可解的密文；list/get/edit 不返回明文或 envelope，Gateway 的普通 `config.yaml` 也不是该凭据的持久化位置。
+Agent 详情页的“通道”页只管理可配置的外部 channel，不把内置 Web IM 列为 channel。页面和 REST 资源按 provider 通用建模；provider catalog 包含飞书（`feishu`）与个人微信（`wechat`），同一 Agent 每种 provider 最多一个实例，不同 provider 可同时并存。飞书向导给简短准备说明和开放平台入口；微信在 Web 端通过节点受控的二维码扫码与手机数字验证码确认完成绑定与重绑（服务端拒绝客户端直接经普通通道创建/更新接口提交明文微信凭据，仅允许通过节点扫码确认原子建档/重绑及以 `keep` 模式切换启停）。飞书 App Secret 只在新增或显式替换时提交，微信连接凭据由节点扫码确认后经服务端直接以目标节点公钥封装为密文；list/get/edit/setup 响应均不返回明文密钥、令牌或 envelope，Gateway 的普通 `config.yaml` 也不是该凭据的持久化位置。原生 iOS 客户端支持在添加入口区分飞书与微信（对微信给出前往电脑或网页端扫码绑定的明确指引），如实展示飞书与微信通道的提供商名称、绑定标识摘要与连接状态，并支持对两类通道执行启用、停用、重连与删除；原生 iOS 端不向微信通道展示飞书专属字段、表单或外链。
 
-#### Scenario: 空态与添加入口不展示 Web IM
+#### Scenario: 空态与添加入口不展示 Web IM 且支持多 provider 并存
 - **GIVEN** 当前 Agent 没有外部 channel
-- **WHEN** 用户打开“通道”页
-- **THEN** 页面显示通用空态和“添加通道”，provider picker 当前包含飞书
-- **AND** 页面不展示 Web IM；已有飞书时 picker 标记已添加并禁止第二个实例
+- **WHEN** 用户在 Web 端打开“通道”页
+- **THEN** 页面显示通用空态和“添加通道”，provider picker 包含飞书与微信，不展示 Web IM
+- **AND** 已添加某一 provider 时 picker 将该项标为已添加并禁止同 provider 第二个实例，未添加的另一 provider 仍可继续添加
 
 #### Scenario: 飞书向导提供轻量开放平台入口
 - **WHEN** 用户选择添加飞书
 - **THEN** 页面简要提示准备应用、Bot 与长连接，并提供 `https://open.feishu.cn/page/launcher?from=backend_oneclick`
 - **AND** App ID/App Secret 缺失时在字段处提示，不提交连接请求
 
+#### Scenario: Web 端微信扫码与数字验证码绑定、取消恢复及禁传明文凭据
+- **GIVEN** 目标 Agent 所属节点在线且已登记节点凭据公钥
+- **WHEN** 用户在 Web 端选择添加微信（或对已有微信通道点击重新扫码），用手机微信扫描二维码并在需要时输入手机显示的数字验证码完成确认
+- **THEN** 页面依次反映待扫码、已扫码待确认、数字验证码输入（含校验失败就地提示重试）或二维码过期刷新状态；确认成功后保存微信通道并展示掩码绑定标识摘要与连接状态，浏览器全程不接收明文令牌
+- **AND** 用户在确认前取消或关闭弹窗时，节点立即终止本次扫码轮询，不产生半成品通道或破坏既有已保存通道
+- **AND** 客户端若绕过扫码流程直接向通道创建或更新接口提交 `wechat` 明文凭据，服务端明确拒绝写入
+
+#### Scenario: 原生 iOS 端查看与管理微信通道并提供添加引导
+- **GIVEN** 用户在原生 iOS 客户端打开某 Agent 的外部通道页
+- **WHEN** 用户点击添加通道并选择微信，或查看已绑定的微信通道
+- **THEN** 选择添加微信时展示前往电脑或网页端扫码绑定的清晰说明，不误入飞书专属编辑表单；若飞书尚未添加仍可正常添加飞书
+- **AND** 已绑定的微信通道以「微信」分组展示掩码绑定标识与真实连接/离线状态，支持启用、停用、重连与删除，不展示飞书 App ID、飞书编辑表单或飞书开放平台权限外链，并在登录失效时提示前往网页端重新扫码
+
 #### Scenario: channel 列表读取失败不伪装成空态
 - **WHEN** IM 无法读取当前 Agent 的 channel resources
 - **THEN** 页面显示失败原因和重试入口，不显示“尚未配置”的空态
 
 #### Scenario: 已保存密钥不可读取且 App ID 换绑必须换密钥
-- **GIVEN** 飞书 channel 已保存 App Secret
-- **WHEN** 用户再次读取或编辑该 channel
-- **THEN** 响应只表明 `secret_configured=true`，不返回明文或 envelope；用户可显式 keep 或 replace
-- **AND** App ID 改变时 keep 被拒，必须同时 replace App Secret；通过 IM 新建/更新不会把 secret 写入 Gateway `config.yaml`
+- **GIVEN** 飞书或微信 channel 已保存加密凭据
+- **WHEN** 用户再次读取、启停或编辑该 channel
+- **THEN** 响应只表明 `secret_configured=true`，不返回明文或 envelope；启停切换可沿用 `keep` 保留原加密凭据
+- **AND** 飞书 App ID 改变时 keep 被拒，必须同时 replace App Secret；通过 IM 新建/更新不会把凭据写入 Gateway `config.yaml`
 
 #### Scenario: 节点尚未登记 credential public key
 - **GIVEN** IM 从未取得目标节点的 credential public key
-- **WHEN** 用户新增 channel 或 replace secret
-- **THEN** IM 拒绝凭据写入，并说明需让节点至少上线一次以建立安全存储
-- **AND** 不把该错误误报成飞书凭据无效
+- **WHEN** 用户新增 channel、替换飞书密钥或发起微信扫码绑定
+- **THEN** IM 拒绝凭据写入并说明需让节点至少上线一次以建立安全存储
+- **AND** 不把该错误误报成飞书或微信凭据无效
 
 ### Requirement: 外部 channel desired state 与 runtime state 分离并自动收敛
 
@@ -647,17 +689,23 @@ IM 持久化用户期望的 channel 配置，Gateway 上报实际连接和诊断
 
 ### Requirement: 设置 detail 页工具勾选态按存储真值渲染
 
-agent 设置 detail 页的工具面板按存储的 `tool_allowlist` 渲染勾选态:合法空名单不按默认值回填，运行模式固定项仍显示真实有效状态,不再按 capabilities `default_on` 显示为默认全开;用户勾选/取消直接写显式名单,空名单在 single_thread 且无开启 Feature 依赖业务工具时合法；有固定项或开启 Feature 时不能借空集绕过依赖保护。
+Agent 创建与设置 detail 页的工具区域默认处于折叠状态并显示当前启用工具计数摘要；展开后完整展示当前已启用运行时的全量工具（包含静态可选工具、`cordis_inspect_list` 与 `cordis_inspect_query`、当前模式基础固定工具，以及当前已启用工作区插件提供的工具）。静态可选工具按存储的 `tool_allowlist`（含升级前存量配置对 `plugin_management` 的平滑承接）渲染勾选态：合法空名单不按默认值回填，运行模式固定项与已启用插件工具按当前有效运行态渲染，不再按 capabilities `default_on` 显示为默认全开；用户勾选或取消静态可选工具只读写纯净的静态 `tool_allowlist`（不混入模式固定工具名或工作区插件工具名）。空名单在 single_thread 且无开启 Feature 依赖业务工具时合法；有固定项或开启 Feature 时不能借空集绕过依赖保护。
+
+#### Scenario: 默认折叠摘要与展开查看全量现役工具
+- **WHEN** 用户在 Web 或原生 iOS 打开 Agent 创建或配置页
+- **THEN** 工具区域默认折叠并展示当前有效启用工具计数摘要
+- **WHEN** 用户展开工具区域
+- **THEN** 完整展示当前已启用运行时的全部工具，包括静态可选工具、`cordis_inspect_list`、`cordis_inspect_query`、运行模式基础固定工具与当前已启用插件（含系统内置可选插件及工作区自装插件）注册的工具；已关闭插件的工具不出现在列表与计数中
 
 #### Scenario: 存储为空全不亮
 - **GIVEN** single_thread agent 的存储 `tool_allowlist` 为空且依赖工具的 Feature 均关闭
-- **WHEN** 打开该 agent 的设置 detail 页
-- **THEN** 可选业务工具均不亮，当前运行模式的固定能力保持选中
+- **WHEN** 打开该 agent 的设置 detail 页并展开工具区域
+- **THEN** 可选业务工具均不亮，当前运行模式固定能力与仍处于启用态的 `dsh-agent-context` 内部工具保持选中
 
 #### Scenario: 显式清空保存后保持
 - **GIVEN** single_thread agent 当前启用若干工具且依赖工具的 Feature 均关闭
-- **WHEN** 用户取消全部勾选、保存、刷新页面
-- **THEN** 工具面板保持全部不亮
+- **WHEN** 用户取消全部可选工具勾选、保存、刷新页面
+- **THEN** 可选业务工具保持全部不亮，且提交与持久化的 `tool_allowlist` 不混入固定工具或工作区插件工具名
 
 ### Requirement: Gateway 声明 Agent workspace 的路径与 provenance
 
@@ -691,6 +739,20 @@ agent 设置 detail 页的工具面板按存储的 `tool_allowlist` 渲染勾选
 - **THEN** 页面显示未选择真值
 - **AND** 该 Agent 下一轮完整失去 Workflow tool、prompt、commands 与 ultracode 入口
 
+### Requirement: Agent 可辨认原生群聊同伴的执行节点身份
+
+节点信息受现有会话与设备信息的可见范围约束。Agent 查询自己已加入的原生群聊时，可获取可见同伴的节点 ID 和允许查看的设备显示名。显示名可重名，节点 ID 可用于比较。
+
+#### Scenario: 无法确认节点归属
+
+- **WHEN** 群成员的执行节点未知或当前 Agent 无权查看
+- **THEN** 该成员不返回节点身份。
+
+#### Scenario: 归属已知但设备离线
+
+- **WHEN** 当前 Agent 查询有权限查看的群成员，而该成员的已知节点离线
+- **THEN** 仍能获取已知节点 ID，设备显示名在存在且允许查看时一并返回。
+
 ### Requirement: Agents 列表可辨认归属设备，状态由头像角标表达
 
 Agent 目录、详情与创建页导航中的条目沿用同一设备名称优先级，与电脑页的别名或设备名一致；在线状态由头像角标表达。桌面将设备与稳定标识紧凑排列，移动端保留归属标注；不因节点离线丢失已知设备名称。个人助手公开联系人未提供设备信息时不伪造归属。
@@ -704,14 +766,11 @@ Agent 目录、详情与创建页导航中的条目沿用同一设备名称优�
 - **WHEN** 已知归属设备离线，或用户在移动端查看列表
 - **THEN** 已知设备名仍可见，在线状态与归属信息分别表达，长文本不挤出主要操作。
 
-### Requirement: 三处列表条目文字在统一浅色侧栏上清晰可读
+### Requirement: Agent 管理列表的名称和 ID 在各选择状态下可读
 
-Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅色侧栏上,条目的显示名与 Agent ID 以正文与辅助文字颜色呈现、清晰可读,选中与 hover 底色上保持可读,三处观感一致。
-
-#### Scenario: 浅色侧栏文字可读
-- **WHEN** 在桌面端查看列表
-- **THEN** 未选中条目的显示名与 Agent ID 以正文与辅助文字颜色呈现在浅色侧栏上,清晰可读
-- **AND** 选中与 hover 底色上文字保持可读
+#### Scenario: 在桌面列表中辨认 Agent
+- **WHEN** 用户在 Agent 设置首页、详情页或新建页浏览、悬停或选中列表条目
+- **THEN** 各入口的显示名和 Agent ID 均清楚可读。
 
 ### Requirement: 新建时选择工作模式，已有 Agent 保持原行为
 
@@ -738,8 +797,8 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 ### Requirement: 浏览器经用户维 WebSocket 接收和重放当前成员事件
 
 浏览器以当前 active 账号的 Bearer access 调 `POST /im/v1/auth/ws-ticket` 取得短时一次性票据，再经 `/im/ws/user?ticket=...` 建用户事件流。缺失、非法、过期、已消费的票据或不匹配的 Origin 被拒绝；不能使用旧 JWT 查询串/子协议或 user_id 绕过。票据绑定当前 session 和资格，登出/停用后不能继续使用；长期 JWT 不进入 WS URL。
-握手后发 `{op:"resume", after_event_id:N}` 即回放该用户当前参与聊天范围内、`event_id > N` 的事件帧
-(`op:"event"`),非成员聊天事件不投递；个人节点／配置事件仍只向 owner 发送。`GET /im/v1/sync` 给出会话列表快照 + 全局 `max_event_id`,供前端在
+握手后发 `{op:"resume", after_event_id:N}` 即回放该用户当前有权读取的聊天范围内、`event_id > N` 的事件帧
+(`op:"event"`),当前不可读的聊天事件不投递；个人节点／配置事件仍只向 owner 发送。`GET /im/v1/sync` 给出会话列表快照 + 全局 `max_event_id`,供前端在
 `resync_required` 后对齐游标。浏览器短暂断网或登录凭证自动更新后,使用当前登录身份恢复连接和游标;
 账号切换后不再接收前一账号事件。
 
@@ -763,11 +822,16 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 
 #### Scenario: 切换账号后只接收新账号事件
 - **WHEN** 用户退出账号 A 并登录账号 B
-- **THEN** 浏览器停止接收 A 的事件,后续用户流只交付 B 当前成员范围内的聊天事件及其个人事件
+- **THEN** 浏览器停止接收 A 的事件,后续用户流只交付 B 当前可读范围内的聊天事件及其个人事件
 
 #### Scenario: 票据签发失败与资格撤销
 - **WHEN** 浏览器票据请求被拒、限流或当前成员停用
 - **THEN** 显示可行动的重新登录/等待/成员状态反馈，不重试长期 JWT 旁路，不无限快速重连；停用或退出后旧连接停止投递。
+
+#### Scenario: 回放窗口取决于本人可读的待补事件
+- **WHEN** 已连接用户提交游标后恢复，而其他不可读聊天在断线期间产生大量事件
+- **THEN** 只以当前可读的待补事件判断是否能回放；窗口内的事件按事件 ID 恢复，无可读缺口时无需全量刷新。
+- **AND** 本人可读的积压超量或已过期时仍提示重新同步，并经当前资格重新读取。首次零游标只判断数量。
 
 ### Requirement: Agent 概览与会话页展示真实已知信息
 
@@ -785,13 +849,14 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 ### Requirement: 登录用户可发现人和 Agent，管理配置保持个人归属
 
 #### Scenario: 从目录直接发起聊天
-- **WHEN** 有效账号按名字或稳定 ID 搜索联系人
-- **THEN** 可辨认自己及私人 Agent，获批团队成员还可辨认公司成员和公司 Agent 并直接私聊，不要求已有 Gateway、好友申请或管理者逐人授权；无匹配时显示空结果。
+- **WHEN** 有效账号按名字、用户名或稳定 ID 搜索联系人
+- **THEN** 可辨认自己名下全部可用 Agent（含「团队公开」「项目级」与「私有」）；获批的有效团队成员还可辨认其他有效团队成员（含公开 `@username`）、其设为「团队公开」的普通/全局 Agent 与已激活 PA、以及当前与本人共同处于至少一个未解散私密群的「项目级」普通/全局 Agent（无论该管理者是否同时启用了个人空间）并直接私聊，不要求已有 Gateway、好友申请或额外逐人授权；他人设为「私有」的 Agent 与 PA 以及未与本人共享未解散私密群的他人「项目级」Agent 不出现在目录或单联系人查询结果中；无匹配时显示空结果。
 
-#### Scenario: 公开 Agent 资料与配置分开
-- **GIVEN** 公司 Agent 由另一人管理
-- **WHEN** 用户浏览该 Agent 资料
-- **THEN** 能看到名字、管理者、设备名、在线状态及工作模式，能发消息，全局 Agent 可进入 Work；不能读取完整配置、凭据或保存管理修改。
+#### Scenario: 公开与同项目 Agent 资料与配置分开
+- **GIVEN** 另一位有效团队成员管理的普通/全局 Agent 处于「团队公开」，或处于「项目级」且查看者当前与其共享至少一个未解散私密群，或已激活 PA 处于「团队公开」
+- **WHEN** 有效团队成员浏览该 Agent 资料
+- **THEN** 能看到名字、管理者、在线状态、协作范围标识及工作模式（普通/全局 Agent 显示已知设备名，全局普通 Agent 可进入 Work；他人公开 PA 不暴露设备名与私人 Work），能向该 Agent 发消息；当管理者对应的用户为当前可见非本人团队成员时，还可从管理者字段直接向该真人同事发起私聊；不能读取完整配置、凭据或保存管理修改
+- **AND** 若该他人 Agent 处于「私有」档位、或处于「项目级」但查看者不在任何共同未解散私密群中、或属于他人「私有」PA，非管理者访问其资料或全局 Work 均返回不可访问。
 
 #### Scenario: 一个人多 Gateway，单台离线
 - **WHEN** 用户绑定多台 Gateway，其中一台离线
@@ -799,7 +864,7 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 
 ### Requirement: 托管 IM 提供连续首次设置
 
-新个人用户可从连接电脑、连接模型、定义首个助手一路进入真实聊天。安装页提供可复制给本地 Agent 的 prompt 和可直接运行的手动命令，都针对当前 IM，不包含用户密码或模型凭据。进度由真实节点、模型和助手状态恢复；已有用户不被强制重新引导。
+新个人用户可从连接电脑、连接模型、定义首个助手一路进入真实聊天。连接电脑步骤在支持桌面客户端的平台上同时提供「下载完整 Desktop 客户端」与「仅安装轻量后台节点」两套并存入口；命令行/本地 Agent 安装指引与轻量后台安装器继续保留，所有安装材料均针对当前 IM 且不包含用户密码或模型凭据。进度由真实节点、模型和助手状态恢复；已有用户不被强制重新引导。
 
 #### Scenario: 短窗口完整完成设置
 
@@ -808,30 +873,46 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 - **THEN** 可纵向滚动到完整表单、保存与继续操作，不因屏幕高度被截断。
 
 #### Scenario: 安装并恢复
-- WHEN 用户运行页面提供的安装方式并确认设备绑定
-- THEN 页面显示本人电脑并继续模型步骤；重复安装/刷新不重建身份或丢失数据。
+- **WHEN** 用户运行页面提供的安装方式并确认设备绑定
+- **THEN** 页面显示本人电脑并继续模型步骤；重复安装/刷新不重建身份或丢失数据。
+- **AND** 首次连接确认展示当前账号和电脑，并以连接成功引导继续设置；只有整机交接使用设备转移文案，不将首次连接描述为转移。绑定页与首次设置使用聚焦的设置页头，分别呈现账号确认与电脑端连接进度，实际提交完成前不展示连接成功。
 
-#### Scenario: 有指导的助手创建
-- WHEN 用户选择用途、名称与目标并完成创建
-- THEN 获得独立助手及工作目录，进入真实聊天并可发送符合用途的起步任务；建议不冒充真实回复。
+#### Scenario: 有指导的助手创建与冷启动检查恢复
+- **WHEN** 用户完成电脑绑定与模型验证后选择名称、角色形象与协作范围并提交创建个人助手（包括 Windows 电脑首次冷启动能力检查耗时较长的场景）
+- **THEN** 系统在电脑已配置模型上线与模型保存变更后后台预热并复用已确认的节点能力目录，避免创建时重复拉起冷检查子进程，在单次创建操作内落地独立助手与工作目录，进入尚无消息的私人对话；空态建议不冒充真实回复
+- **AND** 首次设置用个人助手、电脑和模型等用户可理解的称呼；创建前的连接摘要优先展示模型显示名，不以内部服务标识代替模型名称
+- **AND** 当提交创建遇到电脑离线、能力检查暂不可用/超时或节点正在确认应用结果时，保留已填写的名称、头像与协作范围草稿，并按实际状态分别给出离线恢复、能力准备中稍后重试或按同一创建请求核对结果的可行动提示
+- **AND** 已持久化的首次创建仍在确认时，留在该向导的用户可以等待原操作完成并进入原私聊。自动确认只恢复当前账号、在线电脑、绑定 ID 和请求键匹配的创建。离开创建步骤、电脑离线或真正失败时停止自动确认，并保留手动恢复入口。
+
+#### Scenario: Windows 用户从 IM 下载并连接工作电脑
+- **GIVEN** 用户使用 Windows 10 或 Windows 11 x64，电脑上没有 Node.js 或 WSL。
+- **WHEN** 用户从当前 IM 下载 Windows 安装包，双击安装并确认要连接的电脑和账号。
+- **THEN** 用户无需终端或系统开发环境即可在同一 IM 看见电脑在线，连接模型、创建助手并收到真实回复。
+- **AND** 当前服务尚未提供对应版本时，页面说明可稍后重试；下载或唤起电脑端后，仅实际连接的电脑可以进入下一步。
+
+#### Scenario: 连接电脑并列提供完整 Desktop 客户端与轻量后台节点入口
+- **WHEN** 用户在首次设置选择 macOS 或 Windows 10/11 x64 连接电脑
+- **THEN** 页面同时提供「下载完整 Desktop 客户端」（macOS 标明支持 Apple Silicon 并引导 Intel Mac 选用轻量后台节点；支持下载安装包及通过桌面协议带入当前 IM 地址打开）和「仅装轻量后台节点」（保留终端/本地 Agent 脚本或 Windows 轻量后台安装器）两套可选路径，Linux/WSL 展示后台脚本路径
+- **AND** 当某平台的 Desktop 安装包尚未发布时，该入口如实说明暂不可用并允许切换至轻量后台节点路径，仅实际完成绑定并上线的电脑可推进下一步
+- **AND** 默认仅在 `https://`（及本机开发回环 `http://`）连接下开放桌面安装与唤起材料；独立 IM 私有化部署显式启用内网私网 HTTP 支持且服务地址属于 RFC1918/RFC4193 私网或 `.local` 范围时，开放自包含内置运行环境的完整 Desktop 客户端下载与桌面唤起入口，而依赖公网 HTTPS / 官方 GitHub 源的轻量后台安装入口在未满足其协议与发布源前提时如实标为暂不可用，不暴露必败链接或命令
 
 ### Requirement: 页面完成模型连接
 
-节点 owner 可选择内置服务商、填写自定义 API，或启动可选的原生 Codex 授权；API 接入为默认路径，不自动扫描开发者代理配置。状态区分等待、验证、成功和失败。验证失败不完成设置，凭据不回显或进入安装材料。
+节点 owner 可选择内置服务商、填写自定义 API（支持 `OpenAI Chat Completions`、`OpenAI Responses`、`Anthropic Messages` 与 `Gemini API`），或启动可选的原生 Codex 授权；API 接入为默认路径，不自动扫描开发者代理配置。状态区分等待、验证、成功和失败。验证失败不完成设置，凭据不回显或进入安装材料。Web 和 Desktop 的 API 验证区分显示本机验证器无法启动、准备超时、模型请求超时，以及脱敏后的上游失败原因（鉴权失败、接口路径不可用、Anthropic 地址末尾误带 `/v1`、模型不可用、限流/额度不足、上游服务异常、网络不可达或空响应）。
 
 #### Scenario: 验证与失败恢复
 - **WHEN** 用户测试连接
-- **THEN** 以节点实际模型请求结果显示可用或修复动作；等待、失败、重试不丢失电脑绑定。
+- **THEN** 以节点实际模型请求结果显示可用或对应的脱敏修复建议（不回显密钥或敏感请求头）；等待、失败、重试不丢失电脑绑定、当前草稿或原可用连接。
 
 ### Requirement: API 接入与日常模型服务管理共用电脑上下文
 
 #### Scenario: 首次 API 接入
 - **WHEN** 新用户打开模型接入步骤
-- **THEN** 首先看到内置服务商与自定义 API 的选择，可填写凭据和模型并测试；订阅登录为可选路径，不要求开发者本机代理。
+- **THEN** 首先看到内置服务商与自定义 API 的选择，保持简洁单模型流程并支持四类协议（含 `Gemini API` 及强制密钥）、按协议查看准确地址示例与 Anthropic 末尾 `/v1` 提醒、填写模型并测试（内置目录模型自动继承推理能力）；订阅登录为可选路径，不要求开发者本机代理。
 
 #### Scenario: 日常新增和编辑
 - **WHEN** 用户从常驻模型服务入口选择自己的电脑
-- **THEN** 可查看、新增、编辑服务及多个模型；密钥不回显，空输入保留原凭据；其他用户不能管理这些服务。
+- **THEN** 可查看、新增、编辑服务及多个模型；自定义 API 支持切换四类协议并同步更新地址示例（OpenAI 带 `/v1`、Anthropic Messages 不带 `/v1` 且输入末尾 `/v1` 时给出非阻塞提醒、Gemini 带 `/v1beta` 且新建与编辑均强制要求密钥）、点击「获取可用模型」搜索勾选上游列表（保留不在候选中的已有手填模型与已编辑字段，失败或空态可回退手动填写）、在每个模型的「模型能力」中开关并编辑推理等级（Gemini 按四档固定值约束）；内置服务商模型保存后自动继承目录推理能力；密钥不回显，空输入保留原凭据；其他用户不能管理这些服务。
 - **AND** 电脑离线或未连接时明确显示恢复入口，不把无法读取呈现为无配置。
 
 #### Scenario: 未完成保存保留草稿
@@ -844,9 +925,19 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 
 ### Requirement: IM 安装入口指定版本，程序包由独立发布源直接分发
 
-#### Scenario: 安装当前服务选择的版本
-- **WHEN** 用户运行当前 IM 提供的安装方式
-- **THEN** 电脑按该 IM 提供的固定版本和校验信息，直接从发布源下载程序包；不随发布源 latest 变化选取其他版本，程序包不经 IM 转发，安装完成后仍连接发起安装的 IM。
+#### Scenario: 安装当前服务选择的版本与受控自托管发布源
+- **WHEN** 用户运行当前 IM 提供的安装方式或发起受管更新
+- **THEN** 电脑按该 IM 当次提供的固定版本和校验信息，直接从默认官方 GitHub Release 或该部署与桌面安装包共同声明的受信自托管发布源下载程序包；显式配置本地发布目录的部署严格固定所选清单版本、不随发布源 latest 变化选取其他版本，未配置本地目录的自部署实例按默认官方回退规则获取经校验的最新官方发布清单；外部发布源由电脑直接访问；管理员也可显式启用 IM 独立下载目录，从同一台 IM 直接分发本地已发布的 Desktop 文件，安装完成后仍连接目标 IM
+- **AND** 发布源基地址默认要求加密 `https://`（仅本机测试回环或私有化部署显式受控允许的内网私网自托管源例外，且明文私网源禁止跨源重定向），下载路径或哈希与受信发布清单不一致时一律拒绝
+
+#### Scenario: 未配置本地发布目录的自部署实例默认复用官方发布清单并支持离线降级
+- **GIVEN** 自部署 IM 未显式配置本地发布目录或私有发布源基地址
+- **WHEN** 宿主机可访问官方 GitHub Release 且用户打开首页下载区或首次接入引导页
+- **THEN** IM 非阻塞获取并经既定清单校验规则验证官方最新发布清单（首次冷启动期间对首访页面/安装接口做有界短等待以避免首访空态），自动展示对应平台客户端下载与指向当前 IM 的连接入口，无需管理员手工下载清单文件
+- **WHEN** 宿主机处于离线内网或上游发布源不可达
+- **THEN** IM 正常启动并保持所有聊天与节点功能可用，下载区如实显示暂未发布状态而不报错或阻塞请求
+- **WHEN** 管理员显式配置了包含有效清单的本地发布目录
+- **THEN** 实例优先使用本地发布目录中的清单，不被远端官方清单覆盖
 
 #### Scenario: 下载失败保留原安装
 - **WHEN** 指定程序包不可下载或校验失败
@@ -862,6 +953,14 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 - **THEN** 发布对应 `vX.Y.Z` Release，源码提交仅作为追溯信息，安装包内容经校验后才可供安装入口选择；已有版本不覆盖。
 - **AND** 缺少确定版本号时不猜测或自动递增；现有已发布的 SHA 版本在被替换前仍可安装。
 
+#### Scenario: 同一 IM 为不同电脑提供各自的受管版本
+- **WHEN** 用户安装或请求更新一台受支持的电脑
+- **THEN** IM 提供已验证且适用于该电脑的指定版本。该平台未发布或下载校验失败时显示可重试的结果；已安装的版本和数据仍可使用。
+
+#### Scenario: 私有 Desktop 完整发布
+- **WHEN** 管理员通过 Windows Desktop 完整发布入口发布一组私有文件
+- **THEN** 校验整组依赖并验证服务可读取后才切换当前清单；缺少或损坏的文件具名报错，原当前版本仍可完整下载。
+
 ### Requirement: Skill 配置保存取消项
 
 #### Scenario: 新增技能与手动选择
@@ -871,7 +970,7 @@ Agents 设置首页、agent 详情页与新建页的左侧列表在桌面端浅�
 
 ### Requirement: 配置 API 表达 Skill 禁用名单与旧选择模式
 
-Agent profile 的公开配置与保存结果表达 Skill selection mode：explicit denylist 的 names 是禁用名称；勾选代表启用，首次单项或分组编辑保存取消项。尚未迁移的 default discovery / explicit allowlist 按既有语义读取；认证节点上线后以真实候选迁移。
+Agent profile 的公开配置、创建默认值与保存结果统一表达单一 Skill 禁用名单语义（`skills_selection_mode=explicit_denylist`）：`skills` 保存禁用名称，空列表表示默认启用全部已发现 Skill；勾选代表启用，单项或分组编辑保存取消项。Web、iOS、配置创建 API 与 PA 聊天创建（`agent_creation`）均默认初始化为空禁用名单。系统不再接受或兼容 `explicit_allowlist`、`default_discovery` 及在线 `skills/migrate` 迁移接口：HTTP 配置与预览入口收到旧模式或携带非空 `skills`/`skill_ids` 却省略模式时返回 `422` 校验错误；非 HTTP RPC 与持久化存储读取遇到未迁移的旧模式或缺失模式时返回明确校验错误，绝不静默反转。
 
 #### Scenario: 显式空选择在配置页和后续回复中一致
 - **GIVEN** 用户在 Agent 配置页显式取消所有 Skill 并保存成功
@@ -884,17 +983,18 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 - **WHEN** 用户在 Agent 配置页成功禁用部分或全部当前 Skill 后立即回到该聊天
 - **THEN** SlashPicker 重新解析候选，不在缓存有效期内继续显示已禁用 Skill
 
-#### Scenario: 只读 mirror 保留旧模式，认证迁移单独提交
-- **GIVEN** 某历史 Agent 的 Gateway YAML 与 IM mirror profile 未携带 selection mode
-- **WHEN** IM 只读 mirror profile
-- **THEN** 只读响应保留历史缺席状态，前端仍按有效语义呈现
-- **AND** 只读本身不写 YAML；认证节点重连后的独立迁移使用真实候选和版本化配置操作写入禁用名单
+#### Scenario: 全入口默认初始化为空禁用名单并拒绝历史旧模式
+- **WHEN** 用户通过 Web、iOS、配置创建 API 或 PA 聊天 `agent_creation` 创建独立 Agent（未显式禁用 Skill）；或外部调用方提交 `explicit_allowlist` / `default_discovery`，或在携带非空 `skills` / `skill_ids` 时省略 `skills_selection_mode`
+- **THEN** 新建 Agent 均以空禁用名单（`explicit_denylist` + `[]`）落库并应用到节点，此后新增 Skill 默认可用
+- **AND** HTTP 配置与预览入口拒绝上述非法模式请求并返回 `422`，非 HTTP RPC 与存储读取边界显式报错，已下线的在线 `skills/migrate` 接口不再暴露
 
 ### Requirement: 电脑端更新由 owner 主动发起并显示真实结果
 
+在 Web IM 远端管理电脑时，电脑端更新由 owner 主动点击发起并如实反映阶段与结果；在 Crewden Desktop 本机客户端内，额外支持本机用户可随时开关的「自动保持最新」（默认开启后台静默预下载并在空闲或一键确认时平滑切换）。
+
 #### Scenario: 查看并发起
 - **WHEN** owner 查看电脑设置或聊天的本人电脑入口
-- **THEN** 可发现该电脑可用版本及说明；点击更新后才下载、安装和重启，不重复确认，不影响其他电脑。
+- **THEN** 可发现该电脑可用版本及说明；在 Web 远端管理页点击更新后才下载、安装和重启，不重复确认，不影响其他电脑；在 Crewden Desktop 本机内则与桌面端更新状态及「自动保持最新」偏好保持一致。
 
 #### Scenario: 等待与取消
 - **WHEN** 新包已准备但电脑仍有任务
@@ -905,8 +1005,8 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 - **THEN** 显示实际阶段或结果；只有新版已上线才显示成功，只有旧版已恢复才显示已回退，失败可重试或进入明确恢复指引。
 
 #### Scenario: 不可更新与旧安装
-- **WHEN** 电脑离线、无新版、清单未发布、旧安装缺少能力或由源码运行
-- **THEN** 分别显示可理解的状态与适用入口；旧安装提供一次性升级说明，源码运行不会被网页更改部署。
+- **WHEN** 电脑离线、无新版、清单未发布、旧安装缺少能力、桌面端需升级外层客户端安装包或由源码运行
+- **THEN** 分别显示通俗可理解的状态与适用入口：需要升级外层桌面客户端时引导在该电脑 Crewden Desktop 内一键下载安装新版客户端（不向桌面端展示终端命令行升级报错），旧独立节点安装提供一次性升级说明，源码运行不会被网页更改部署。
 
 ### Requirement: 电脑管理 SHALL 以身份与实际可用性为首要信息并按需展开管理操作
 
@@ -923,7 +1023,7 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 
 #### Scenario: 连接第一台或另一台电脑
 - **WHEN** 用户从电脑页选择连接电脑。
-- **THEN** 展示当前服务的安装与绑定指引，并可返回列表；未发布安装包时明确说明不可用，不提供无效命令。
+- **THEN** 展示与当前服务首次设置一致的平台选择及「完整 Desktop 客户端 / 轻量后台节点」并存连接指引，并可返回列表；未发布对应安装包时明确说明不可用，不提供无效命令或失效链接。
 
 #### Scenario: 读取失败
 - **WHEN** 首次读取电脑失败或已有列表刷新失败。
@@ -931,17 +1031,22 @@ Agent profile 的公开配置与保存结果表达 Skill selection mode：explic
 
 ### Requirement: Agent 配置页展示 workspace 自动工具的实际可用状态
 
-Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DSH 插件包，包括没有工具、已停用和加载失败的插件。显示可读名称、描述、版本及真实运行状态，并提供开关、详情和卸载确认。静态工具权限沿用原有控件；自建工具不因保存无关配置加入静态名单。插件页明确作用于共享 workspace，关闭为整体停用且保留安装包，卸载为独立操作；均不重建聊天。
+Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DSH 插件包（含系统内置可选插件如 `dsh-agent-context` 与工作区自装插件），包括没有工具、已停用和加载失败的插件。显示可读名称、描述、版本及真实运行状态，并提供开关、详情和（对可移除包的）卸载确认。配置页展开全量工具列表时如实呈现当前已启用插件提供的工具及其有效状态；工作区插件工具与运行模式固定工具均不因编辑保存无关配置而写入静态 `tool_allowlist`（历史配置曾混入的固定或上下文工具名在插件关闭时不触发缺失目录报错，并在下次保存时清除）。插件页开关或卸载完成结算后实时刷新当前 Agent 的能力与配置视图，无需手工刷新页面。插件页明确作用于当前 Agent 的私有插件目录（`~/.nanoassistant/agents/<agentId>/plugins/`），不再按 workspace 与其他 Agent 共享；关闭为整体停用且保留安装包，卸载为独立操作；均不重建聊天。
 
 #### Scenario: 安装后查看与保存配置
-- **GIVEN** Agent 已在 workspace 自助安装工具并实际可用
-- **WHEN** 用户打开配置页并保存无关配置
-- **THEN** 插件页显示对应包已启用，静态名单不添加工具名
+- **GIVEN** Agent 已在 workspace 自助安装工具插件并启用生效
+- **WHEN** 用户打开配置页展开全量工具列表，并修改保存无关配置
+- **THEN** 插件页显示对应包已启用，配置页全量工具列表显示该插件提供的工具处于开启态，且持久化静态 `tool_allowlist` 不添加插件工具或固定工具名
+
+#### Scenario: 启停或卸载插件后切回配置页即时同步且不阻塞保存
+- **GIVEN** 助手已保存过配置，且「插件」页包含系统内置可选插件 `dsh-agent-context` 或已启用的工作区自装工具插件
+- **WHEN** 用户在「插件」页将其关闭或卸载（待操作结算完成），直接切回「配置」页查看并保存其他配置修改
+- **THEN** 无需手动刷新页面，被关闭或卸载插件的工具立即从全量工具列表与启用计数中移除，页面不出现缺失工具或“目录未报告”错误，保存正常成功；重新开启插件后，其工具立即恢复显示在全量工具列表中
 
 #### Scenario: 关闭管理能力
-- **GIVEN** workspace 插件仍安装但 Agent 管理工具已关闭
-- **WHEN** 用户重新打开插件页
-- **THEN** 用户仍能查看及管理安装包；页面说明插件运行状态与 Agent 工具调用权限分别控制，不把包启用等同工具可调用
+- **GIVEN** workspace 自装插件仍安装启用，但 Agent 的「插件开发与管理」及 `plugin_manager` 工具已关闭
+- **WHEN** 用户重新打开插件页与配置页全量工具列表
+- **THEN** 用户仍能在插件页查看及管理安装包；配置页将自装插件工具如实展示为未激活态，不把包启用等同该受限 Agent 可调用
 
 #### Scenario: 不提供工具的插件仍可管理
 - **WHEN** 用户打开插件页
@@ -950,7 +1055,7 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 #### Scenario: 开关和卸载即时提交且反馈准确
 - **WHEN** 用户点击开关或确认卸载
 - **THEN** 无需另存 Agent 表单；忙碌时显示等待，终态按实际运行结果展示，操作失败保留诊断和重试入口
-- **AND** 同 workspace 的其他 Agent 共享这一选择，其他 workspace 不受影响；卸载保留源码和用户文件
+- **AND** 仅当前 Agent 生效，同 workspace 的其他 Agent 与其他 workspace 均不受影响；卸载保留源码和用户文件
 
 #### Scenario: 离线、空列表与中断可区分
 - **WHEN** 无插件、读取失败或待执行操作期间节点重启
@@ -967,12 +1072,17 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 
 #### Scenario: 开启、关闭和独立重开
 - **WHEN** 用户创建或编辑 Agent 的 Feature、工具或 Skill
-- **THEN** 开启 Feature 完整展开依赖；合法关闭默认撤销直接工具和 Skill但保留共享及固定能力；随后单开工具或 Skill 尊重最后选择，不反开 Feature
-- **AND** 默认 Task 带出 Cron；关闭 Task 不级联关闭 Cron，工具旁不增加依赖归属标注
+- **THEN** 开启 Feature（含默认开启的「插件开发与管理」`plugin_management` 与全局模式的「主动筹划」`proactive_planning`）完整展开依赖；合法关闭默认撤销直接工具和 Skill 但保留共享及固定能力；随后单开工具（如单独启用 `cordis_inspect_list`）或 Skill 尊重最后选择，不反开 Feature
+- **AND** 默认 Task 带出 Cron；关闭 Task 不级联关闭 Cron；Goal 与 Workflow 等独立工具保持各自工具选择，不设额外 Feature 开关，工具旁不增加依赖归属标注
 
-#### Scenario: 阻止关闭时保留选择
-- **WHEN** 用户点击被开启 Feature、固定基础能力或真实业务责任需要的开关
-- **THEN** 开关保持原态且不闪动；操作附近轻提示说明先处理什么，约 2 秒后淡出，无关闭按钮、不遮挡目标或抢焦点；提示作为独立浮层，不挤开控件、不改变列表换行或留下空位
+#### Scenario: 全局模式默认开启与独立启停主动筹划，单会话模式不暴露
+- **WHEN** 管理者在 Web IM、Desktop 客户端或原生 iOS 新建或编辑全局工作模式（`work_mode === "global"`，含个人助手与普通全局数字员工）或单会话工作模式（`work_mode === "single_thread"`）Agent
+- **THEN** 满足「任务图」（`task_graph`）能力前提的全局模式 Agent 默认开启「主动筹划」（`proactive_planning`），并以符合其角色定位的说明展示开启与关闭后果（普通全局数字员工说明对话安静后原位记账、夜间围绕角色职责生成原会话待拍板候选卡及低噪跟进，关闭后停止自动记账与夜间提议立卡但保留已有任务图、正式记忆、角色约定与显式定时任务）；开启期间与「任务图」保持同一页面的依赖联动与轻提示
+- **AND** 单会话模式 Agent 不显示且不持久化 `proactive_planning` 开关（新建页从全局模式切换为单会话模式时隐藏并剥离该项，提交前再切回全局模式且此前未手动关过该项、`task_graph` 仍开启时自动恢复默认开启态；编辑单会话模式 Agent 时关闭 `task_graph` 或 `cron_scheduling` 不受 `proactive_planning` 阻断）；所属节点不可达时沿用整页离线只读保护
+
+#### Scenario: 阻止关闭或点击插件工具时保留状态并轻提示
+- **WHEN** 用户点击被开启 Feature、模式固定基础能力或真实业务责任需要的开关，或在全量工具列表中点击由已启用插件提供的工具
+- **THEN** 开关保持原态且不闪动；操作附近轻提示说明先关闭哪个 Feature、前往「插件」页关闭哪个插件、或说明其为基础固定能力/需开启 `plugin_manager` 方可激活，约 2 秒后自动淡出，无关闭按钮、不遮挡目标或抢焦点；提示作为独立浮层，不挤开控件、不改变列表换行或留下空位
 - **AND** 重复点击延长同一提示，不堆叠；批量取消保留需要项，页面仍可编辑其他配置
 
 #### Scenario: 保存重新校验且保留草稿
@@ -993,7 +1103,7 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 - **THEN** 页面显示已保存配置和最后成功同步的展示信息、来源与时间，没有取得的信息明确暂时无法获取
 - **AND** 模型与推理强度成对保留；插件、统计、任务和渠道的未知状态不伪装为空、关闭或失败，已同步工作历史仍可阅读
 - **AND** 所有配置写入和节点操作禁用，阅读、展开、取消、放弃草稿及检查连接仍可用
-- **AND** 独立的 Agent 停用控制例外：有权管理的真人仍可向 IM 提交持久停用意图并重试；页面显示等待节点确认，不声称已停止，尚未确认时不能重新启用
+- **AND** 独立的 Agent 停用控制例外：有权管理的真人仍可向 IM 提交持久停用意图；页面提示电脑离线、联网后会继续停用，尚未确认时不显示已停用，也不能重新启用
 
 #### Scenario: 编辑中掉线并恢复
 - **GIVEN** 用户已有未保存草稿或已打开的渠道编辑弹窗
@@ -1018,14 +1128,22 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 #### Scenario: Web 列表与详情保持紧凑且停用状态可辨认
 - **WHEN** 用户浏览 Web Agent 列表、详情侧栏或详情标题
 - **THEN** 列表与侧栏不逐项展示启停按钮，正常已启用状态不额外占行；已停用以名称旁的紧凑标签显示
-- **AND** 详情页集中提供「停用 / 启用」操作；停止中、停止未确认或读取失败保留状态反馈及相应说明、重试入口
+- **AND** 详情页集中提供「停用 Agent / 启用 Agent」操作；停用进度、离线说明和失败重试在操作处展示，不作为 Agent 状态标签
 - **AND** 设备在线与 Agent 是否启用分别表达，不能相互替代
 
 #### Scenario: 非管理者和 Agent 自身
 - **WHEN** 非管理者或 Agent 工具尝试改变开关
 - **THEN** 操作被拒，不能通过普通消息、任务或节点配置上报解除停用；原有可见性仍适用
 
-### Requirement: 停用意图与停止确认分别展示
+### Requirement: Agent 目录提供已确认停用状态
+
+已授权 Agent 联系人条目提供 `lifecycle_disabled` 布尔值，表示当前停用意图已由节点在同一代次确认。列表与导航可用此字段显示已有徽标。
+
+#### Scenario: 停用确认及重新启用
+- **WHEN** 停用仍在进行、已确认，随后用户重新启用 Agent
+- **THEN** 目录摘要依次为 false、true、false；仅可查看该联系人的用户能读取该摘要。
+
+### Requirement: 确认执行停止后才显示已停用
 
 #### Scenario: 在线清理
 - **WHEN** 停用已受理但尚在清理执行
@@ -1033,7 +1151,7 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 
 #### Scenario: 离线或清理失败
 - **WHEN** 节点离线或无法确认全部受管活动停止
-- **THEN** 显示等待节点确认或停止未确认，并向管理者显示具体原因；保留禁止新工作的状态并允许重试停止，不允许直接重新启用旧执行
+- **THEN** 节点离线时提示联网后会继续停用；在线清理失败时说明停用还未完成，并提供重试。确认前禁止新工作，也不能重新启用旧执行
 
 #### Scenario: 设备在线但 Agent 停用
 - **WHEN** 查看停用 Agent
@@ -1095,3 +1213,203 @@ Agent 设置通过独立“插件”页签管理当前 workspace 的已安装 DS
 #### Scenario: 连接或准入失效
 - **WHEN** 节点断线、用户身份或权限变化、版本冲突或操作仍待确认
 - **THEN** 不使用过期数据授权提交；展示可辨认状态并保留允许保留的草稿。
+
+### Requirement: 所有者可以永久删除已确认停止的普通或 Global Agent
+
+#### Scenario: 确认删除和专用工作区选项
+- **WHEN** 真人所有者在管理详情删除一个已确认停止的普通或 Global Agent
+- **THEN** 在提交前显示目标、永久删除的执行数据与保留的 IM 历史，允许取消
+- **AND** 工作区默认保留。所有者可以单独选择删除已确认专属于目标的工作区，选择时显示目录；共享或不能确认专属的工作区保留
+
+#### Scenario: 权限或停止条件不满足
+- **WHEN** 操作者没有所有权、操作者是 Agent，或目标尚未确认停止
+- **THEN** 不能提交删除
+
+#### Scenario: 等待、失败和重试
+- **WHEN** 已确认删除的操作等待节点、执行中或清理失败
+- **THEN** 所有者看到实际状态及可采取的动作，目标保持停止，重试沿用原确认范围
+- **AND** 只有节点和中心均确认清理完成，才显示已删除
+- **AND** Web 详情以已受理的删除进度为准，即使联系人条目或生命周期状态先不可用；确认成功后直接返回 Agent 列表，目标立即从列表移除
+
+#### Scenario: 删除完成后的旧聊天和新入口
+- **WHEN** 删除完成后查看原聊天、共享任务或 Agent 列表
+- **THEN** Agent 不再出现在可用列表或新聊天候选中，已有聊天不再向其投递工作，重连或重启不恢复它
+- **AND** 原有 IM 消息、聊天附件、发送者身份与共享任务按原权限可读；有权用户打开已删除执行的旧链接时能看到记录已删除
+
+### Requirement: Agent 配置页可直接编辑工作区角色约定
+
+#### Scenario: 管理者直接读写角色
+- **WHEN** PA 主人或独立 Agent 的管理者在 Web 或原生 iOS 打开使用文档记忆的 Agent 配置页
+- **THEN** 页面可读取该 Agent 私有目录中的现行角色约定并提供编辑入口（即使与其他 Agent 共享同一 workspace 仍正常可编辑）。本人主动保存就是对这份约定的确认。
+- **AND** 保存成功表示节点已保存 `~/.nanoassistant/agents/<agentId>/ROLE.md`。清空后页面显示未设置，主 Agent 恢复主动对齐。Web 使用页面底部的 Save Agent 统一提交角色及普通配置修改，不提供独立角色保存按钮；仅修改角色时不重提普通配置，放弃修改同时清除两类草稿。原生 iOS 保留既有保存交互。
+- **AND** Web 先保存已修改角色，再保存已修改配置；角色失败保留两类草稿，配置失败保留配置草稿并显示错误，不把整个页面报为保存成功。重试只提交仍未保存的修改。
+
+#### Scenario: 草稿超过角色约定长度上限
+- **WHEN** 角色约定草稿超过 2,000 个 UTF-16 码元
+- **THEN** Web 和原生 iOS 显示长度提示并禁用保存。直接提交超限内容时，服务端拒绝写入。
+
+#### Scenario: 编辑期间角色变化或节点不可用
+- **GIVEN** 用户有未保存的角色草稿
+- **WHEN** 文件版本变化、读取失败、连接断开或保存结果未确认
+- **THEN** 保留草稿，显示可确认的状态。获取当前版本后，由用户核对再主动保存，旧草稿不自动覆盖现行文件。
+
+#### Scenario: 角色约定是管理者专用内容
+- **WHEN** 非管理者浏览公开资料或请求角色设置
+- **THEN** 不获得约定正文或编辑能力。节点当前无法读取时，页面不会将未取得的数据视为未设置。
+
+Global 创建后的管理者私聊首屏引导，见[首次建立合作约定](personal-agent.md#首次建立合作约定)。
+
+#### Scenario: 共用同一 Workspace 的两个 Agent 均可独立保存角色约定
+- **GIVEN** 同一节点上 Agent A 与 Agent B 的 `workspace_root` 相同
+- **WHEN** 管理员在 Web 或原生 iOS 分别编辑并保存 Agent A 与 Agent B 的角色约定
+- **THEN** 两者均保存成功并分别独立生效，不再返回共享工作区不可编辑状态
+
+### Requirement: Agent 协作范围决定哪些聊天新消息可以送达
+
+各角色与档位的完整能力边界遵循 [统一权限矩阵](auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核)。
+
+#### Scenario: 创建、保存与查看
+- **WHEN** 用户在 Web、Desktop、原生 iOS 创建或编辑普通/全局 Agent，或通过主 PA 代建普通/全局 Agent
+- **THEN** 权限档位提供「团队公开」（`team`，默认）、「项目级」（`project`，仅共同未解散私密群成员可见、可私聊及查看 Work）与「私有（仅自己与名下助手）」（`owner_only`）三档，支持创建时直接选择任意一档，单纯切换该档位不在既有聊天时间线插入运行配置缓存分界线
+- **WHEN** 用户在首次设置引导、聊天弹窗、Web 或原生 iOS 配置页创建或编辑个人助手（PA）
+- **THEN** 仅提供「团队公开」（`team`，默认）与「私有（仅自己与名下助手）」（`owner_only`）两档；尝试为 PA 提交 `project` 档位返回 422 拒绝。
+
+#### Scenario: 项目级档位的动态圈内协同与圈外隔离
+- **WHEN** 普通或全局 Agent 处于「项目级」（`project`）
+- **THEN** 在尚未加入任何含其他成员的私密群时仅创建者本人及同创建者名下 Agent 可见可联系；当创建者本人将其拉入未解散站内私密群后，共同处于该私密群的有效团队成员可在该私密群内及一对一私聊中与其双向沟通并查看其全局 Work；禁止将其拉入公开群、禁止将含该助手的私密群改为公开群、禁止非创建者将其拉入其他群，且该助手在非主人外部渠道单聊外不接收无项目归属的外部消息。
+
+#### Scenario: 私有档位的内部协同与对外双向隔离
+- **WHEN** 普通 Agent 或 PA 处于「私有」（`owner_only`）
+- **THEN** 对其他团队成员隐藏目录、个人名片关联展示、公开资料与全局 Work；允许接收创建者本人、同一创建者名下其他 Agent 发来的一对一私聊（及已绑定创建者的飞书/微信单聊），以及仅含同一创建者本人与其名下 Agent 的私密专属群消息与话题回复，并允许在上述内部会话中正常回复与主动发言（其中私有 PA 向同创建者名下 `project` 或 `team` 助手发送消息与附件须经出站披露审核）
+- **AND** 其他团队成员无法向其新建私聊或将其拉入含外部成员的群聊；该助手（含 PA 自身发言与代表主人发言）向任何外部成员或含外部成员的会话发送消息、创建外部会话或加入公开群均被拒绝；私有 PA 对主人已参与且未排除会话的静默旁观能力按 [personal-agent](personal-agent.md#requirement-双向主人消息可用于协助) 保持有效。
+
+#### Scenario: 放宽风险确认与收紧/恢复范围
+- **WHEN** 主人将已处于「私有」（`owner_only`）的助手切换为「项目级」或「团队公开」
+- **THEN** 界面按助手类型给出准确提示（全局普通助手说明此前私有阶段积累的记忆、工作区与全局 Work 将对同项目或团队成员可见；单线程普通助手说明将开放对应范围成员发现、对话及后续运行涉及的工作区内容；个人助手说明将开放团队成员发现与联系而私人 Work 与记忆仍仅主人可见），服务端要求携带显式放宽确认后才保存生效；取消确认则保持「私有」不变
+- **WHEN** 设置成功从「团队公开」收紧为「项目级」
+- **THEN** 该助手自动退出所有既有公开群，保留已加入的私密群；当前未与其共享任何未解散私密群的外部成员历史一对一私聊转为只读并停止递送未消费积压与待办上下文，已共享私密群的成员继续保持群聊、一对一私聊与 Work 访问
+- **WHEN** 设置成功从「团队公开」或「项目级」收紧为「私有」
+- **THEN** 该助手自动退出所有包含其他团队成员（或公开可见）的既有群聊，仅保留主人与同主人名下 Agent 的私密专属群；越出私有范围且尚未交给模型的外部积压消息停止递送，恢复后也不补发；此前与其他团队成员建立的一对一私聊保留历史可读但双向禁止继续发消息，后续重新共享私密群（处于「项目级」时）或切回「团队公开」后该一对一私聊自动恢复可收发。
+
+### Requirement: 节点拥有者可通过网页引导完成日常 Chrome 配对且凭据不落中心服务
+
+#### Scenario: 电脑详情与助手电脑操作特性的就地配对引导与能力边界说明
+- **WHEN** 节点拥有者在 Web IM 或 Desktop 客户端查看本机/在线电脑详情中的日常 Chrome 配对区、访问 `/settings/nodes?pair_browser=1` 深链（聊天中点击该链接在应用内路由跳转：仅有一台在线电脑时直接展开其配对抽屉，多台在线电脑时停留在电脑列表供明确选择而不猜测），或在新建/编辑助手时开启「电脑操作」运行特性（`computer_use` Feature；连接尚未升级的旧节点时按工具选择回退兼容）
+- **THEN** 配对卡片在中英文下明确说明连接后助手可在后台标签页操作该 Chrome 浏览器（打开网页、点击、输入、读取页面与截图）并复用已登录网站会话，未连接或无需个人登录态时使用干净隔离浏览器（独立环境，不触碰个人浏览器数据）；拥有者触发引导连接时，节点在所选 Chrome Profile 自动打开官方扩展商店页并在检测到扩展安装后自动打开扩展 Token 管理页（已安装则直接打开 Token 管理页），拥有者手动粘贴 Token（支持粘贴 `PLAYWRIGHT_MCP_EXTENSION_TOKEN=…` 整行或裸值）即可免重启保存生效，并可随时断开连接
+- **AND** 助手设置页中该配对引导卡片随「电脑操作」运行特性有效开启态（含存量老配置升级后保存前）就地呈现于特性网格下方全宽区域，不再归属于折叠的工具列表下方；节点「电脑」页原有配对区展示与交互保持不变
+
+#### Scenario: 瞬时直通不保存扩展凭据且跨租户隔离
+- **WHEN** 客户端经 `POST /im/v1/nodes/:node_id/browser` 查询状态、启动引导、提交 Token 或断开配对
+- **THEN** 仅该电脑所属拥有者可调用，IM 以 `Cache-Control: no-store` 经在线节点通道瞬时转发，不将 Token 写入 IM 数据库、响应体或日志；节点离线、跨用户访问或不支持的平台分别返回明确状态。
+
+### Requirement: Global / PA Agent 配置页提供渐进披露式后台执行引擎与单引擎模型配置
+
+Global / PA Agent 创建与编辑页以渐进披露方式呈现「后台执行引擎」配置：普通用户默认看到紧凑摘要并零负担继承所属节点已开放的全部引擎；高阶用户可展开定制引擎子集、指定默认首选引擎，并按单个引擎从实时探测模型列表中选择默认模型覆盖、推理强度或收紧允许模型白名单；页面不提供任何手动输入模型 ID 的输入框，探测列表暂不可得时在选择器原位给出清晰原因与刷新入口，历史已保存但不在当前探测列表中的模型 ID 清晰标示并允许清理或改选；节点关闭某引擎或离线时给出明确标示与保存保护；SingleThread 模式不展示该配置区。
+
+#### Scenario: 新建 Global / PA Agent 默认收起摘要并继承节点开放引擎
+- **GIVEN** 目标节点在线且已开放两个及以上执行引擎
+- **WHEN** 用户打开新建 Global Agent 或 Personal Agent 页面且不主动展开后台执行引擎设置
+- **THEN** 后台执行引擎区默认收起为单行摘要，展示「跟随节点默认」、默认首选引擎（优先内置引擎，否则取节点开放列表首项）与已启用引擎数，用户无需额外操作即可直接创建
+
+#### Scenario: 高阶展开定制引擎子集、首选引擎及单引擎纯列表模型配置
+- **GIVEN** 用户正在创建或编辑一个 Global / PA Agent 且所属节点在线，目标引擎已探测出可用模型列表
+- **WHEN** 用户展开后台执行引擎区，勾选节点已开放引擎的非空子集、切换默认首选（仅剩 1 项时自动作为默认首选），或进一步展开单个引擎的模型设置选择默认模型覆盖、按所选模型支持档位覆盖默认推理强度、从探测列表中勾选允许模型白名单或点击恢复跟随节点默认
+- **THEN** 界面仅允许从节点已开放集合与该引擎实时探测模型列表中选择并阻止取消到零个引擎；切换默认模型时自动清理不兼容的推理强度覆盖；页面不提供任何手动输入模型 ID 的文本框；保存经节点校验持久化生效
+
+#### Scenario: 节点关闭引擎、模型探测不可得、历史失效模型与节点离线时的清晰反馈与防误存
+- **GIVEN** 某显式定制的 Global / PA Agent 启用了若干执行引擎
+- **WHEN** 所属节点随后取消开放其中某引擎、某外部引擎因未安装或探测失败暂无可用模型列表、该 Agent 历史保存了不在当前探测列表中的模型 ID，或打开编辑页时所属节点处于离线状态
+- **THEN** 被节点关闭的引擎明确标示为失效并阻止继续保存超范围配置，提供移除或恢复跟随默认的修正入口；外部引擎暂无可用模型列表时在选择器原位清晰说明原因，在线时提供「刷新可用模型」按钮，保持「跟随引擎默认」不受阻断且不展示手动输入模型 ID 的文本框；历史已保存但不在当前目录中的默认模型或白名单项明确标示并允许移除或恢复默认，但不支持手动新增任意模型 ID；节点离线时明确说明无法刷新最新引擎与模型目录并禁止基于陈旧目录保存修改；SingleThread 创建与编辑页始终不展示该配置区
+
+### Requirement: 节点拥有者可在 Web 节点详情在线管理后台执行引擎与工具审批模型并免重启生效
+
+节点拥有者在 Web「设置 → 电脑 → 节点详情抽屉」中，可对在线节点查看各执行引擎的本机安装与模型探测概况、多选开启或关闭节点开放引擎、就地触发刷新可用模型（所有刷新与同类无参动作请求统一以标准 `application/json` 载荷 `{}` 发送并经 IM 严格 JSON 契约校验），并在「跟随各助手自身模型（默认）」与节点已注册模型之间切换工具审批模型；修改经节点权威校验并免重启热生效；节点离线、升级切换/恢复中或非拥有者禁止修改；Desktop 本机电脑卡片在线仅修改这两项时同步免重启生效，代理、环境变量与进程生命周期仍保留在本地。
+
+#### Scenario: Web 节点详情抽屉在线调整开放引擎、刷新模型与切换审批模型
+- **GIVEN** 节点处于在线可管理状态且当前用户为该节点拥有者
+- **WHEN** 用户在「设置 → 电脑」打开节点详情抽屉，修改开放执行引擎集合或工具审批模型并保存，或点击刷新模型（客户端发送 `Content-Type: application/json` 与 `{}` 请求体）
+- **THEN** 刷新请求经公网反代与 IM 服务端正常送达在线节点并原地更新已发现模型概况；保存免重启即时生效且节点保持在线，不中断既有任务；新开放或缩减的引擎立即同步到该节点下各 Agent 设置页，清除审批模型覆盖后可顺利删除原被占用的模型
+- **AND** 尝试取消勾选至零个引擎时界面拦截并提示至少保留 1 个引擎；节点离线或升级切换中时禁用编辑与保存并给出明确说明，非拥有者提交被服务端拒绝
+
+#### Scenario: Desktop 本机电脑卡片区分免重启热更新与需重启的底层环境修改
+- **GIVEN** Desktop 本机节点在线且存在活跃任务
+- **WHEN** 用户在本机电脑卡片仅修改开放执行引擎或工具审批模型（未修改代理与环境变量）并保存
+- **THEN** 修改经本机桥接热生效，不重启节点进程也不弹出活跃任务重启确认
+- **WHEN** 用户修改代理或自定义环境变量并保存
+- **THEN** 继续执行原有的活跃任务重启确认与本地重启生效流程
+
+### Requirement: IM 托管面向全局模式 PA 与普通长期数字员工的多实例外部事件源及空间权限隔离
+
+IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA 与普通全局数字员工）的详情页提供与「外部通道」「插件」并列的「事件源」管理入口，支持同一 Agent 绑定多个外部事件源（Gmail、通用外部推送、节点托管本地监听）。权限沿用既有 Agent 归属模型（严格由该 Agent 的 `owner_id` 管理并遵守其 `space_id` 私人/公司空间边界，公司管理员不自动代管他人 Agent），分离展示期望配置与实时运行状态，节点离线时进入只读保护；对 `single_thread` 模式 Agent 明确拒绝创建事件源且不显示该管理页签。
+
+#### Scenario: 私人 PA 与普通全局数字员工事件源遵循既有 Owner 与空间边界
+- **GIVEN** 某用户为自己的私人 PA 或名下全局模式团队数字员工配置了外部事件源
+- **WHEN** 非该 Agent 所有者（`owner_id`）的其他组织成员尝试查询、创建、修改、停用、删除该事件源或查看其近期事件
+- **THEN** 服务端明确拒绝该请求，不暴露任何事件源配置、推送地址或事件摘要
+- **AND** 所有者本人在 Web/Desktop 的「事件源」页签中可完整查看状态、近期事件并执行管理操作；无事件源时展示清晰空态与双接入引导
+
+#### Scenario: single_thread 模式 Agent 不支持挂载事件源
+- **GIVEN** 某普通数字员工处于 `single_thread` 工作模式
+- **WHEN** 查看其详情页或向服务端发起创建事件源请求
+- **THEN** 详情页不展示「事件源」页签，服务端明确拒绝创建并返回需全局模式的提示
+
+#### Scenario: 节点离线时保留期望配置只读展示并阻止变更
+- **GIVEN** 目标 Agent 所属节点当前离线
+- **WHEN** 所有者打开「事件源」页签
+- **THEN** 页面顶部展示节点离线提示，保留最近保存的期望配置供只读查看并将运行状态标为可能滞后；新增、对话协助入口、编辑、启停、轮换令牌与删除操作均处于禁用保护
+
+#### Scenario: 事件源授权失效或持续异常时主动提醒所有者介入
+- **GIVEN** 某已启用事件源（如 Gmail 或节点本地监听）进入 `auth_expired` 或持续退避失败状态
+- **WHEN** IM 服务端收到节点上报的首次异常状态跃迁
+- **THEN** 除在「事件源」页签展示醒目诊断与恢复入口外，IM 服务端自动向该 Agent 所有者的 1 对 1 原生私聊发送一条去重系统提醒（附直达该 Agent「事件源」页签入口），同一故障未恢复前不重复刷屏
+
+### Requirement: 公网受权外部推送入口独立鉴权、令牌单次可见并经中继持久投递
+
+IM 服务端提供独立于用户 JWT 的公网受权事件推送入口，每个自定义推送事件源拥有独立的随机访问令牌（服务端仅存不可逆校验摘要，明文仅在创建或轮换时展示一次），受限流保护，记录脱敏的最近拒绝统计供排障，并在校验通过后按目标 Agent 当前启停与生命周期代际持久化事件并经节点连接可靠中继。
+
+#### Scenario: 受权外部推送受理并记录近期事件，无效或已停用/撤销凭据被拒
+- **GIVEN** 用户为目标全局模式 Agent 创建并启用了一个自定义外部推送事件源，并在一次性展示弹窗中保存了访问令牌
+- **WHEN** 外部系统携带该有效令牌推送一条 `silent_inbox` 或 `immediate_wake` 事件
+- **THEN** IM 服务端受理该事件并中继至目标节点，近期事件列表可查对应投递模式与时间
+- **WHEN** 请求缺失令牌、令牌错误、原令牌在轮换后失效，或事件源已被停用/删除
+- **THEN** IM 服务端明确拒绝请求，不入队也不中继到节点，并仅累计脱敏的拒绝计数与时间（不记录原始正文或错误令牌）
+
+### Requirement: 对话协助接入外部事件源须验证主人原始消息、固定投递主人私聊确认卡且不泄露凭据
+
+用户可在与自己名下全局模式 Agent 的对话中请求接入或调整事件源；Agent 发起提案时必须携带主人原始消息引用并在服务端核验发言者确为该 Agent 的 `owner_id`，提案卡片严格投递至所有者与该 Agent 的 1 对 1 原生私聊，采用宿主受控卡片结构并实时同步终态，必须经所有者显式点击确认（或完成外部 OAuth 授权）后才真正写入生效，拒绝或取消不产生任何变更，且授权令牌与密钥永不以明文回显到聊天正文。
+
+#### Scenario: 对话发起提案经主人确认后生效，取消则零变更
+- **GIVEN** 所有者在与自己名下全局模式 Agent 的私聊中请求接入 Gmail、创建自定义外部推送入口，或让 Agent 依据外部产品 SDK 文档编写本地监听脚本后挂载启用
+- **WHEN** 服务端核验主人原始消息后在 1 对 1 私聊生成事件源接入确认卡片（本地监听卡清晰展示脚本启动命令、参数与工作目录），所有者点击确认并完成必要授权
+- **THEN** 卡片终态同步更新为已确认，事件源立即创建并在「事件源」页签可见；若为自定义推送，访问令牌通过受保护的一次性弹窗向所有者展示而不进入聊天记录；若为本地监听，节点立即拉起对应受管监听进程
+- **WHEN** 所有者在确认卡片点击取消或中途放弃 OAuth 授权
+- **THEN** 卡片同步标记为已取消，服务端与节点不创建或修改任何事件源
+
+#### Scenario: 非主人成员或缺少有效主人原始消息的提案被服务端拒绝
+- **WHEN** 群聊中非所有者的成员尝试诱导 Agent 发起事件源提案，或提案缺少有效的主人原始消息引用
+- **THEN** 服务端拒绝创建提案，不向任何人展示伪造的事件源确认卡片
+
+### Requirement: IM 服务端承载 Gmail OAuth 2.0 授权回调并以节点密文信封下发凭据
+
+IM 服务端为内置 Gmail 事件源提供 Google OAuth 2.0 授权发起、状态防重放校验与回调换取凭据流程（服务端未配置 Google OAuth Client 时优雅提示不可用而不影响其他事件源），将获取到的刷新令牌使用目标节点公钥加密为密文信封下发，IM 持久化存储与客户端响应均不保存或回显明文令牌，并在节点上报授权失效时提供醒目的重新授权入口。
+
+#### Scenario: 完成 Gmail OAuth 授权与失效后重新授权
+- **GIVEN** IM 服务端已配置 Google OAuth Client 且目标节点在线
+- **WHEN** 所有者在 Web/Desktop 发起 Gmail 事件源授权并同意权限
+- **THEN** 回调校验防重放状态通过后，服务端将刷新令牌加密封装下发至目标节点，事件源进入运行状态并仅展示脱敏邮箱地址
+- **WHEN** 节点后续上报 Gmail 授权失效
+- **THEN** 「事件源」页签清晰展示失效原因与「重新授权 Gmail」入口，重新授权后无需重建事件源即可恢复监听
+
+### Requirement: 助手设置页跨端提供「电脑操作」运行特性与专属 Skill 联动管理
+
+#### Scenario: Web、Desktop 与 iOS 一致管理电脑操作特性及依赖保护
+- **WHEN** 用户在 Web、Desktop 或 iOS 客户端新建普通助手（Global / SingleThread）或编辑未启用电脑操作的存量助手
+- **THEN** Features 列表中展示默认关闭的「电脑操作」运行特性（`computer_use`）；关闭状态下专属 Skill `nano-computer-use` 不在可选 Skill 列表、离线配置摘要与聊天 SlashPicker 中作为已启用项展示，也不计入 iOS 的已禁用 Skill 计数
+- **WHEN** 用户在具备电脑操作能力的节点上新建个人助手（PA）
+- **THEN** 该 PA 默认开启「电脑操作」运行特性并联动启用 `computer_use` 工具与 `nano-computer-use` Skill（节点缺少必需工具或 Skill 时保持关闭不阻断创建），用户后续可在设置页随时关闭
+- **WHEN** 用户开启「电脑操作」运行特性并保存
+- **THEN** 自动联动启用 `computer_use` 工具与 `nano-computer-use` Skill，开启态下尝试在工具列表或 Skill 列表中单独关闭任一必需项时被阻断并明确提示依赖「电脑操作」特性；关闭特性后工具、Skill 与 Web/Desktop 就地配对引导卡同步撤回
+- **WHEN** 用户打开升级前已通过工具白名单启用 `computer_use` 的存量助手设置页（且未在 Skill 禁用名单中显式禁用 `nano-computer-use`）
+- **THEN** 「电脑操作」特性自动呈现为开启状态、`nano-computer-use` 呈现为已选中，且提示词预览与其他无关配置项编辑保存均不受阻塞
+- **WHEN** 目标节点不具备电脑操作必需工具或专属 Skill
+- **THEN** Web、Desktop 与 iOS 界面均明确标示该特性当前不可用并禁止新开启（若历史配置已误开则仍允许关闭），阻止保存无效的开启配置

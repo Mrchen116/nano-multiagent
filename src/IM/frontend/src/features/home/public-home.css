@@ -1,0 +1,372 @@
+/* Crewden Public Homepage v5: Crisp Gallery White × Airy Porcelain × Balanced 50/50 Airy Lilac & Warm Butter (Zero Deep-Purple Fatigue) */
+.public-home {
+  --crew-bg: #ffffff;
+  --crew-bg-warm: #f8f8fc;
+  --crew-bg-track: #f1f0f6;
+  --crew-ink: #18171c;
+  --crew-ink-hover: #2f2d38;
+  --crew-ink-2: #3b3946;
+  --crew-muted: #646273;
+  --crew-line: #e8e7ef;
+  --crew-line-strong: #d6d4e2;
+
+  --crew-butter: #fff1b8;
+  --crew-butter-hover: #fce590;
+  --crew-butter-soft: #fffbeb;
+  --crew-butter-border: #ead78e;
+  --crew-butter-ink: #46360a;
+
+  --crew-lilac-soft: #f5f2fd;
+  --crew-lilac-pill: #ede7fb;
+  --crew-lilac-border: #dcd2f6;
+  --crew-lilac-ink: #5d4a96;
+
+  --crew-role-human-bg: #f3f3f7;
+  --crew-role-human-ink: #444252;
+  --crew-pa-bubble: #fffcf0;
+  --crew-role-spec-bg: #f3effd;
+  --crew-spec-bubble: #f8f6fe;
+  --crew-role-spec-border: #dcd2f6;
+  --crew-role-spec-ink: #5d4a96;
+  --crew-status-ok-bg: #eaf6ef;
+  --crew-status-ok-border: #c5e5d2;
+  --crew-status-ok-ink: #246141;
+  --crew-cinema-bg: #151418;
+
+  /* Override inherited product-entry tokens only inside .public-home */
+  --home-ink: var(--crew-ink);
+  --home-muted: var(--crew-muted);
+  --home-line: var(--crew-line);
+  --im-bg: var(--crew-bg);
+  --im-text: var(--crew-ink);
+  --im-text-muted: var(--crew-muted);
+  --im-border: var(--crew-line);
+
+  height: 100%;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  background: var(--crew-bg);
+  color: var(--crew-ink);
+  font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.public-home * { box-sizing: border-box; }
+.public-home a { text-decoration: none; }
+.public-home button { cursor: pointer; }
+.public-home svg { flex: none; }
+.public-home button:focus-visible,
+.public-home a:focus-visible,
+.public-home summary:focus-visible,
+.crew-dialog button:focus-visible {
+  outline: 2px solid var(--crew-lilac-ink, #5d4a96);
+  outline-offset: 3px;
+}
+
+.public-home section[id],
+.public-home div[id='download'] {
+  scroll-margin-top: 84px;
+}
+
+.crew-skip {
+  position: absolute;
+  top: -80px;
+  left: 20px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--crew-ink);
+  border: 1px solid var(--crew-line-strong);
+  z-index: 60;
+}
+
+.crew-skip:focus { top: 12px; }
+
+/* Act 1 · Centered Editorial Pure-White Hero with Balanced Airy Lilac × Warm Butter Halo */
+.crew-hero {
+  padding: 28px 32px 64px;
+  background:
+    radial-gradient(ellipse 46% 32% at 28% -4%, rgba(154, 132, 236, 0.13), transparent 72%),
+    radial-gradient(ellipse 48% 34% at 72% -2%, rgba(255, 231, 153, 0.24), transparent 72%),
+    var(--crew-bg);
+}
+
+.crew-hero-copy {
+  max-width: 980px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.crew-hero-copy h1 {
+  margin: 0 0 14px;
+  font-size: clamp(32px, 4vw, 52px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+  color: var(--crew-ink);
+}
+
+.crew-hero-br {
+  display: none;
+}
+
+.crew-hero-sub {
+  max-width: 600px;
+  margin: 0 auto;
+  font-size: 16.5px;
+  line-height: 1.68;
+  color: var(--crew-muted);
+  text-wrap: pretty;
+}
+
+.crew-hero-sub strong {
+  color: var(--crew-ink);
+  font-weight: 600;
+}
+
+/* Shared Architectural Bands & Section Headings */
+.crew-band {
+  padding: 84px 32px;
+  border-top: 1px solid var(--crew-line);
+}
+
+.crew-band--white {
+  background: var(--crew-bg);
+}
+
+.crew-band--warm {
+  background: var(--crew-bg-warm);
+}
+
+.crew-shell {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.crew-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 48px;
+  margin-bottom: 36px;
+}
+
+.crew-section-head h2 {
+  margin: 0;
+  max-width: 580px;
+  font-size: clamp(28px, 3vw, 40px);
+  font-weight: 600;
+  line-height: 1.18;
+  letter-spacing: -0.03em;
+  color: var(--crew-ink);
+  text-wrap: balance;
+}
+
+.crew-section-head > p {
+  margin: 0;
+  padding-top: 6px;
+  max-width: 460px;
+  font-size: 15.5px;
+  line-height: 1.72;
+  color: var(--crew-muted);
+  text-wrap: pretty;
+}
+
+/* Minimal Footer */
+.crew-footer {
+  background: var(--crew-bg);
+  border-top: 1px solid var(--crew-line);
+  padding: 32px 32px;
+  font-size: 13px;
+  color: var(--crew-muted);
+}
+
+.crew-footer-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  flex-wrap: wrap;
+}
+
+.crew-footer-inner > span {
+  margin-right: auto;
+}
+
+.crew-footer-inner a {
+  color: var(--crew-muted);
+}
+
+.crew-footer-inner a:hover {
+  color: var(--crew-ink);
+}
+
+.crew-footer .im-nano-brand {
+  color: var(--crew-ink);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  gap: 8px;
+}
+
+.crew-footer .im-nano-brand svg {
+  width: 24px;
+  height: 24px;
+  padding: 3px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #fff3c2 0%, #f4edff 100%);
+  color: var(--crew-lilac-ink);
+  border: 1px solid rgba(124, 92, 231, 0.14);
+}
+
+/* Preserved shared dialog styles used by src/IM/frontend/src/desktop/mac-install-guide.tsx (R1-R1) */
+.crew-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(21, 20, 18, 0.45);
+  backdrop-filter: blur(4px);
+  z-index: 100;
+}
+
+.crew-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 101;
+  width: min(540px, calc(100% - 32px));
+  max-height: 85dvh;
+  overflow-y: auto;
+  padding: 32px;
+  background: #ffffff;
+  color: #181715;
+  border: 1px solid #eae6de;
+  border-radius: 20px;
+  box-shadow: 0 30px 100px rgba(21, 20, 18, 0.22);
+}
+
+.mac-install-guide-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #181715;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: #d8d3c8;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.mac-install-guide-link:hover {
+  text-decoration-color: #181715;
+}
+
+.crew-dialog h2 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0 0 12px;
+}
+
+.crew-dialog p,
+.crew-dialog li {
+  font-size: 14px;
+  line-height: 1.8;
+  color: #6e6a63;
+}
+
+.crew-dialog h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #181715;
+}
+
+.crew-dialog.mac-install-guide h3 {
+  margin: 18px 0 6px;
+}
+
+.crew-dialog-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #6e6a63;
+  cursor: pointer;
+}
+
+.crew-dialog-close:hover {
+  background: #faf8f3;
+  color: #181715;
+}
+
+@media (max-width: 1050px) {
+  .crew-section-head {
+    display: block;
+    margin-bottom: 28px;
+  }
+  .crew-section-head > p {
+    padding-top: 0;
+    margin-top: 10px;
+    max-width: 600px;
+  }
+}
+
+@media (max-width: 560px) {
+  .crew-hero {
+    padding: 20px 18px 36px;
+  }
+  .crew-hero-br {
+    display: inline;
+  }
+  .crew-hero-space {
+    display: none;
+  }
+  .crew-hero-sub {
+    max-width: 344px;
+    font-size: 14.5px;
+    line-height: 1.66;
+    text-wrap: balance;
+  }
+  .crew-hero-sub strong {
+    display: block;
+    margin-bottom: 2px;
+  }
+  .crew-band {
+    padding: 40px 18px;
+  }
+  .crew-section-head {
+    margin-bottom: 22px;
+  }
+  .crew-footer {
+    padding: 24px 18px;
+  }
+  .crew-footer-inner {
+    gap: 16px;
+  }
+  .crew-footer-inner > span {
+    order: 3;
+    flex-basis: 100%;
+    font-size: 12px;
+  }
+  .crew-dialog {
+    padding: 26px 20px;
+  }
+  .crew-dialog h2 {
+    font-size: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .public-home {
+    scroll-behavior: auto;
+  }
+}

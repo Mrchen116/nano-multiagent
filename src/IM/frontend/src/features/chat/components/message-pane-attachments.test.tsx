@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
 import type { Attachment, Conversation } from "../chat-types";
 import { AttachmentUploadError } from "../attachments/use-attachment-upload";
-import { MessagePane } from "./message-pane";
+import { pane } from "./message-pane-test-fixture";
 
 const conversation: Conversation = {
   id: "local-preview", title: "Image Review", type: "direct", direct_kind: "user",
@@ -31,7 +31,7 @@ it("shows every local preview before upload completes and retries a failure on t
   let reject!: (error: Error) => void;
   const uploadAttachment = vi.fn((_file: File): Promise<Attachment> => new Promise((_resolve, failure) => { reject = failure; }));
   const onSend = vi.fn();
-  render(<MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} onSend={onSend} uploadAttachment={uploadAttachment} />);
+  render(pane(conversation, { onSend, uploadAttachment }));
   const composer = screen.getByRole("textbox");
   composer.focus();
   paste([file("first.png"), file("second.png")]);
@@ -68,14 +68,14 @@ it("removes uploading and queued files without resurrecting a late result", asyn
   let complete!: (value: Attachment) => void;
   const uploadAttachment = vi.fn(() => new Promise<Attachment>(resolve => { complete = resolve; }));
   const onSend = vi.fn().mockResolvedValue(undefined);
-  const { unmount } = render(<MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} onSend={onSend} uploadAttachment={uploadAttachment} />);
+  const { unmount } = render(pane(conversation, { onSend, uploadAttachment }));
   paste([file("uploading.png"), file("queued.png")]);
   const url = screen.getByRole("img", { name: "uploading.png" }).getAttribute("src");
   await userEvent.click(screen.getByRole("button", { name: "Remove queued.png" }));
   await userEvent.click(screen.getByRole("button", { name: "Remove uploading.png" }));
   await userEvent.type(screen.getByRole("textbox"), "text without removed images");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledWith("text without removed images", [], undefined, expect.any(String), []));
+  await waitFor(() => expect(onSend).toHaveBeenCalledWith("text without removed images", [], undefined, expect.any(String)));
   await act(async () => { complete(attachment("uploading.png")); });
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(uploadAttachment).toHaveBeenCalledTimes(1);
@@ -88,7 +88,7 @@ it("keeps paste order in the sent attachments when separate uploads finish out o
   const finish: Record<string, (value: Attachment) => void> = {};
   const uploadAttachment = vi.fn((value: File) => new Promise<Attachment>(resolve => { finish[value.name] = resolve; }));
   const onSend = vi.fn().mockResolvedValue(undefined);
-  render(<MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} onSend={onSend} uploadAttachment={uploadAttachment} />);
+  render(pane(conversation, { onSend, uploadAttachment }));
   paste([file("first.png")]);
   paste([file("second.png")]);
   await act(async () => { finish["second.png"](attachment("second.png")); });
@@ -96,7 +96,7 @@ it("keeps paste order in the sent attachments when separate uploads finish out o
   await act(async () => { finish["first.png"](attachment("first.png")); });
   expect(screen.getAllByRole("img").map(image => image.getAttribute("alt"))).toEqual(["first.png", "second.png"]);
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledWith("", [attachment("first.png"), attachment("second.png")], undefined, expect.any(String), []));
+  await waitFor(() => expect(onSend).toHaveBeenCalledWith("", [attachment("first.png"), attachment("second.png")], undefined, expect.any(String)));
   await waitFor(() => expect(screen.queryByRole("img")).not.toBeInTheDocument());
 });
 
@@ -106,7 +106,7 @@ it("enables retry immediately after an HTTP failure long after entering the chat
   let reject!: (error: Error) => void;
   const uploadAttachment = vi.fn(() => new Promise<Attachment>((_resolve, fail) => { reject = fail; }));
   try {
-    render(<MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} onSend={() => {}} uploadAttachment={uploadAttachment} />);
+    render(pane(conversation, { uploadAttachment }));
     paste([file("retry.png")]);
     clock.mockReturnValue(6000);
     await act(async () => { reject(new AttachmentUploadError("network", 500, "unavailable")); });
@@ -120,7 +120,7 @@ it("enables retry immediately after an HTTP failure long after entering the chat
 it("keeps the open/download action on a ready document in the draft", async () => {
   setLanguage("en");
   const uploadAttachment = vi.fn().mockResolvedValue({ url: "/im/v1/conversations/local-preview/attachments/report", file_name: "report.pdf", content_type: "application/pdf" });
-  render(<MessagePane conversation={conversation} messages={[]} mentionCandidates={[]} onSend={() => {}} uploadAttachment={uploadAttachment} />);
+  render(pane(conversation, { uploadAttachment }));
   fireEvent.drop(screen.getByRole("textbox").closest("[data-dragging]")!, {
     dataTransfer: { files: [new File(["pdf"], "report.pdf", { type: "application/pdf" })], types: ["Files"] }
   });

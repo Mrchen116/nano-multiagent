@@ -1,0 +1,53 @@
+import {readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {expect, it} from 'vitest';
+import {desktopHttp, desktopRequest} from '../../../packages/product-contracts/src/desktop-http.js';
+import {discoverNative} from '../../../scripts/contract-inventory/native.js';
+import {compareDesktopHttpRoutes} from '../../../scripts/contract-inventory/desktop-http.js';
+
+it('encodes the loopback operations on their declared wire', () => {
+  expect(desktopRequest('internalReload')).toEqual({path:'/desktop/internal/reload-assets', init:{method:'POST'}});
+  expect(desktopRequest('updaterCheck')).toMatchObject({path:'/desktop/v1/updater/check', init:{method:'POST'}});
+  expect(desktopRequest('workspaceOpen', {agent_id:'a',path:'.',action:'reveal'})).toMatchObject({
+    path:'/desktop/v1/workspace/open', init:{method:'POST', headers:{'content-type':'application/json'}, body:'{"agent_id":"a","path":".","action":"reveal"}'},
+  });
+});
+
+it('binds every v1 response decoder to its real operation, including reused local-admin shapes', () => {
+  const v1 = Object.values(desktopHttp).filter(route => route.path.startsWith('/desktop/v1/'));
+  for (const route of v1) {
+    if (!('response' in route)) throw Error('Missing decoder for ' + route.path);
+    expect(route.response.safeParse({unknown:true}).success, route.path).toBe(false);
+  }
+  expect(desktopHttp.localInspect.response.safeParse({ownership:'managed_online', node_name:'PC', workers:[{runtime:'unregistered'}]}).success).toBe(false);
+  expect(desktopHttp.localConnect.response.safeParse({ok:true,node_id:'n',node_name:'PC',ready:true,autostart:true}).success).toBe(false);
+  expect(desktopHttp.trajectoryPrepare.response.safeParse({mode:'local',ticket:12}).success).toBe(false);
+  expect(desktopHttp.workspaceOpen.response.safeParse({ok:true,resolved_path:'ok',is_directory:false}).success).toBe(true);
+});
+
+it('detects missing, extra and wrong-method registrations from actual Rust source', () => {
+  const file = 'apps/desktop/src/generated_desktop_http.rs';
+  const host = 'apps/desktop/src/host_server.rs';
+  const source = readFileSync(file, 'utf8');
+  const temp = mkdtempSync(join(tmpdir(), 'nano-desktop-registrations-'));
+  try {
+    mkdirSync(join(temp, 'apps/desktop/src'), {recursive:true});
+    writeFileSync(join(temp, file), source);
+    writeFileSync(join(temp, host), readFileSync(host));
+    const inspect = () => compareDesktopHttpRoutes(discoverNative(temp, [file, host]));
+    expect(inspect()).toEqual({missingFromHost:[], unexpectedInHost:[]});
+    const call = source.split('\n').find(line => line.trimStart().startsWith('.route("/desktop/v1/context"'))!;
+    writeFileSync(join(temp, file), source.replace(call, ''));
+    expect(inspect().missingFromHost).toEqual(['GET /desktop/v1/context']);
+    writeFileSync(join(temp, file), source.replace(call, call.replace('get(', 'put(')));
+    expect(inspect()).toMatchObject({missingFromHost:['GET /desktop/v1/context'], unexpectedInHost:[expect.stringContaining('PUT /desktop/v1/context')]});
+    writeFileSync(join(temp, file), source);
+    writeFileSync(join(temp, host), readFileSync(host, 'utf8').replace('desktop_http::routes()', 'desktop_http::routes().route("/desktop/extra", post(extra))'));
+    expect(inspect().unexpectedInHost).toEqual([expect.stringMatching(/host_server\.rs:\d+ POST \/desktop\/extra/)]);
+    writeFileSync(join(temp, host), 'fn probe(client: reqwest::Client, port: u16, url: &str) { client.post(format!("http://127.0.0.1:{port}/desktop/internal/shutdown")); client.get(url); }');
+    expect(inspect().unexpectedInHost).toEqual([expect.stringContaining('unbound Rust request POST /desktop/internal/shutdown')]);
+  } finally {
+    rmSync(temp, {recursive:true, force:true});
+  }
+});

@@ -1,0 +1,116 @@
+import {mkdir, mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {afterEach, expect, it} from 'vitest';
+import {definitionsForRole} from '@nano/product-contracts/capabilities';
+import {ConfigurationInspector, prepareProfile, RuntimeClient} from '../lib/client.js';
+
+const cleanups: (()=>Promise<unknown>)[] = [];
+afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse()) await cleanup();});
+async function fixture(options: {startupMs?:number; idleMs?:number; preload?:string} = {}) {
+  const home = await mkdtemp(join(tmpdir(),'nano-inspection-deadlines-'));
+  cleanups.push(()=>rm(home,{recursive:true,force:true}));
+  const preload = join(home,'slow-boot.cjs'), root = join(home,'inspections');
+  await writeFile(preload,options.preload ?? 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1600)');
+  const failures: string[]=[];
+  const elapsed: Record<string,number>={};
+  const events: {event:string;modules?:number;timeout_reason?:string}[]=[];
+  const inspector = new ConfigurationInspector({root,timeoutMs:1200,startupTimeoutMs:options.startupMs ?? 12_000,startupIdleMs:options.idleMs,
+    env:{NODE_OPTIONS:'--require='+JSON.stringify(preload)},onLog:line=>{
+      if(line.startsWith('{"component":"node.configuration-inspector"')) {
+        const event=JSON.parse(line);
+        events.push(event);
+        if(event.event==='inspection.operation_failed') failures.push(event.stage);
+        if(typeof event.elapsed_ms==='number') elapsed[event.event]=event.elapsed_ms;
+      }
+    }});
+  cleanups.push(()=>inspector.close());
+  const features = Object.fromEntries(definitionsForRole(false,undefined,'single_thread').map(feature=>[feature.key,false]));
+  const config = {agentId:'candidate',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features,workspace:home};
+  const input = {method:'catalog' as const,cwd:home,config,providers:{}};
+  return {home,root,inspector,input,failures,elapsed,events};
+}
+
+it.each(['settings','configuration.prepare'] as const)('reserves the full native inspection deadline after cold managed startup through %s',async route=>{
+  const preload=`const lock=new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(lock,0,0,1600);
+    const fs=require('node:fs'),path=require('node:path'),read=fs.readFileSync;let delayed=false;
+    fs.readFileSync=function(file,...args){
+      if(!delayed && String(file).endsWith(path.join('.nanoassistant','plugins','package.json'))){delayed=true;Atomics.wait(lock,0,0,1600)}
+      return read.call(this,file,...args);
+    }; require('node:module').syncBuiltinESMExports();`;
+  const {home,root,inspector,input,elapsed,events}=await fixture({preload});
+  if(route==='settings') {
+    await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+  } else {
+    const executionHome=join(home,'execution');
+    await prepareProfile(executionHome,[{id:'llm-pi-ai',config:{providers:{}}}],{agentDeletion:true});
+    const runtime=new RuntimeClient({home:executionHome,cwd:home,inspector});
+    cleanups.push(async()=>{runtime.process.kill('SIGKILL');await runtime.exited;});
+    expect(await runtime.rpc.request('runtime.health',{})).toEqual({healthy:true});
+    await runtime.rpc.request('initialize',{protocol:1,agents:[],bindings:[],providers:{}});
+    await expect(runtime.rpc.request('configuration.prepare',{operationId:'test',fingerprint:'fixture',config:{...input.config,workspace:home}}))
+      .resolves.toMatchObject({ready:true});
+  }
+  expect(events.some(e=>e.event==='inspection.owner_plugin')).toBe(false);
+  expect(elapsed['inspection.done']!-elapsed['inspection.ready']!).toBeGreaterThan(1600);
+  expect(await readdir(root)).toEqual([]);
+},25_000);
+
+it.each(['workspace manifest','global manifest','Cordis profile'])('enforces the short deadline before a blocking owner plugin in %s',async source=>{
+  const {home,root,inspector,input,failures,elapsed,events}=await fixture();
+  const manifest=join(home,'plugins.json');
+  const plugin=join(home,'blocked.mjs');
+  await writeFile(plugin,"export const name='blocked-workspace'; export function apply(){while(true){}}");
+  if(source==='Cordis profile'){
+    const dir=join(home,'.nanoassistant','plugins');
+    await mkdir(dir,{recursive:true}); await writeFile(join(dir,'cordis.patch.yml'),JSON.stringify([{insert:[{id:'blocked',name:plugin}]}]));
+  }else await writeFile(manifest,JSON.stringify([{module:'./blocked.mjs'}]));
+  const extensions=source==='workspace manifest'?{workspace:manifest}:source==='global manifest'?{global:manifest}:undefined;
+  await expect(inspector.inspect({...input,config:{...input.config,extensions}}))
+    .rejects.toMatchObject({code:'catalog_timeout'});
+  expect(failures).toEqual(['catalog']);
+  expect(events.find(e=>e.event==='inspection.operation_failed')?.timeout_reason).toBe('owner_plugin_limit');
+  expect(elapsed['inspection.operation_failed']!-elapsed['inspection.ready']!).toBeLessThan(3000);
+  expect(await readdir(root)).toEqual([]);
+},20_000);
+
+it('includes custom root plugins in the original hard deadline',async()=>{
+  const {home,inspector,input,failures}=await fixture();
+  const plugin=join(home,'extra.mjs');
+  await writeFile(plugin,"export const name='extra'; export function apply(){}");
+  const profilePatch=[{insert:[{id:'root-plugin',name:plugin}]}];
+  await expect(inspector.inspect({...input,profilePatch})).rejects.toMatchObject({code:'catalog_timeout'});
+  expect(failures).toEqual(['initialize']);
+},10_000);
+
+it('honors an earlier caller deadline during managed bootstrap',async()=>{
+  const {inspector,input,failures}=await fixture();
+  await expect(inspector.inspect({...input,deadlineAt:Date.now()+500})).rejects.toMatchObject({code:'catalog_timeout'});
+  expect(failures).toEqual(['startup']);
+},10_000);
+
+it('fails a stalled managed bootstrap without waiting for its hard limit',async()=>{
+  const {inspector,input,events}=await fixture({idleMs:400});
+  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_timeout'});
+  expect(events.find(e=>e.event==='inspection.operation_failed')).toMatchObject({timeout_reason:'startup_stalled',modules:0});
+},10_000);
+
+it.each(['ready','hard cap'])('counts real file loads through a slow bootstrap and respects %s',async outcome=>{
+  // Slow real module reads while leaving the DSH launcher, load results and transport intact.
+  const preload=`const start=performance.now(),lock=new Int32Array(new SharedArrayBuffer(4));
+    require('node:module').registerHooks({load(url,ctx,next){
+      if(url.startsWith('file:') && performance.now()-start<8000) Atomics.wait(lock,0,0,30);
+      return next(url,ctx);
+    }});`;
+  const {inspector,input,events,elapsed}=await fixture({preload,idleMs:6500,startupMs:outcome==='ready'?16_000:7500});
+  if(outcome==='ready') {
+    await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+    expect(events.find(e=>e.event==='inspection.loaded')?.modules).toBeGreaterThan(100);
+    expect(elapsed['inspection.loaded']).toBeGreaterThan(6500);
+  } else {
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_timeout'});
+    const failure=events.find(e=>e.event==='inspection.operation_failed');
+    expect(failure?.timeout_reason).toBe('startup_limit');
+    expect(failure?.modules).toBeGreaterThan(0);
+  }
+},25_000);

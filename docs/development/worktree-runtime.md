@@ -1,6 +1,6 @@
 # Worktree Runtime Isolation
 
-本文负责在 worktree 或临时目录中运行真实 IM、Gateway 和可选 Vite 时的隔离、观察与清理。这里的服务用于开发和 E2E 验证，生命周期随本次任务结束；独立生产 checkout 中的持久服务见 [`../operations/`](../operations/README.md)。
+本文负责开发与验证中临时服务、模拟器、浏览器会话和运行产物的隔离、观察与回收。这里的服务用于开发和 E2E 验证，生命周期随本次任务结束；独立生产 checkout 中的持久服务见 [`../operations/`](../operations/README.md)。
 
 ## 适用场景
 
@@ -11,15 +11,43 @@
 
 单元测试、静态检查和不依赖真实进程的集成测试不需要启动这套环境。
 
+## 网络相关故障如何选择复现环境
+
+从用户动作追到预期结果，标出客户端、Gateway、IM 各在哪台机器，以及已知的第一个异常。例如“请求迟迟未返回”和“请求已返回、状态仍不更新”都表现为转圈，两者需要复现的条件不同。选择能保留可疑条件、同时能区分原因的最小环境，可直接从合适的一行开始。
+
+| 待验证的问题 | 怎样选环境和对照 |
+|---|---|
+| 相同的数据或状态能否触发故障？ | 在本地隔离栈还原记录规模、缺口或积压，沿原操作观察。例如让已完成的子执行仍有待补记录，观察后端是否追平、界面是否自动更新。 |
+| 慢读、延迟或断连是否足以触发故障？ | 在隔离连接上控制一个有现场依据的条件，如在同一批上传确认前断线再恢复，并与正常连接对照。这样能验证重试与恢复；实际公网耗时仍需实测。 |
+| 跨设备运行或实际公网路径会带来多大等待？ | 在独立测试实例上保留受影响组件的部署位置、客户端出口和协议。比如浏览器在 Air、IM 和故障节点都在 Mini，就保留 Mini 节点到 IM 的本机路径。需要跨公网时可用独立测试入口，从客户端核对实际 HTTP/WS 路由和目标实例。 |
+| 换测试入口后现象消失，是否与原域名、代理规则或命名 Tunnel 有关？ | 尽量固定客户端、应用版本、数据与操作，比较两条入口；记录一同改变的网络条件。只有确需经过原入口时，才考虑复用共享链路。 |
+
+修前先记录原操作出现的错误或耗时；修后从相同数据初态，在相同入口和冷暖条件下重做，计到用户看到正确结果。保留失败样本和网络波动。若只复现了其中一段，在现有故障记录里写清已覆盖的链路、仍有差异的条件，以及该差异会影响哪项判断。
+
+## 跨机预览
+
+当本地响应太快，观察不到用户实际经历的加载、切换或重连过程时，在 Air 上进入当前需求的 worktree，用浏览器经公网访问 Mini 的预览。
+
+1. 提交要测试的版本，运行 `python3 scripts/e2e-preview.py up` 获取专属 URL。运行 `python3 scripts/e2e-preview.py password` 获取口令，在该 URL 的 `/login` 用 `nano` 登录。
+2. 按需求场景操作。例如切换聊天时，从点击目标聊天观察到消息出现。提交修复后运行 `python3 scripts/e2e-preview.py update`，用原 URL 和相同测试数据复测。随时可用 `python3 scripts/e2e-preview.py status` 核对版本和地址。
+3. 保存需要的测试证据，然后运行 `python3 scripts/e2e-preview.py down`。这会删除本次预览的数据和远端 checkout，归还入口。
+
 ## 隔离与清理红线
 
 1. worktree 不使用主实例的 IM 端口 `8011` 或常用 Vite 端口 `5173`，所有监听服务分配空闲高位端口。
 2. Gateway 必须使用 worktree 内的 config 副本，不能让验证过程读写用户的 `~/.nanoassistant/config.yaml`。
 3. IM 数据库、JWT secret、Gateway runtime state、agent workspace 和 node identity 必须属于本次运行。
-4. 谁启动进程，谁负责记录进程身份、停止进程并确认端口已经释放。
+4. 谁创建或启动资源，谁负责按 [测试资源回收](#测试资源回收) 记录归属、回收并核实结果；共享现场须交接清理责任。
 5. config 副本、secret、PID、日志、数据库、凭据和 workspace 都是本地运行数据，不提交。
 6. Node 管理独立 DSH 子进程，只经 stdio 通信；两者都不监听独立业务端口。DSH home 与 owner 配置根也必须隔离。
 7. up/down 在任何文件修改或进程停止前检查生产保护路径与 `.nano-production` 标记；拒绝时另选独立目录，不删除标记绕过。配置与判定规则见 [本机开发配置](local-development.md#本机开发配置)。
+
+## 测试资源回收
+
+- 谁创建谁回收。**若本轮隔离栈或 `.dsh-runtime` / SQLite 原始产物需要交接给独立审查者（如 `product-journey-review`、`frontend-experience-review`、运行时 `agent-context-review`），须等全部相关独立审查完成并收口后再执行 `e2e-down.sh` 与目录删除**；不得在作者自测结束后立即销毁现场再派审查。验证结束（含失败、取消、阻塞）后，保存必要证据，停止本轮进程，关闭测试浏览器会话，删除独占的临时数据、凭据和构建产物；不等 PR 合入或 worktree 删除。
+- 本轮新建的模拟器按 UDID 关闭并删除，不能只 Shutdown；借用设备恢复原状态。按精确标识核对归属，只清本轮资源，不动用户、生产、共享缓存或其他任务现场。
+- 确需保留或交接时，在已有记录中写明资源、原因、负责人和回收时点；接手前仍由创建者负责。
+- 收尾核实进程退出、端口释放、临时设备和目录已移除；简要报告回收结果及残留项。
 
 ## 前置条件
 
@@ -44,10 +72,10 @@
 
 | 固定角色 | 职责 | 主模型 / 推理档位 |
 |---|---|---|
-| P · 产品与体验（`daily-product`） | 整理目标、范围和可观察验收标准 | `codexOAuth:gpt-6.1-sol` / `high` |
-| E · 工程交付（`daily-engineering`） | 完成交办、自测、交付可检查产物 | `codexOAuth:gpt-6.1-sol` / `high` |
-| Q · 独立质量（`daily-quality`） | 依据原始要求和真实产物独立核实 | `codexOAuth:gpt-6.1-sol` / `high` |
-| PA · 个人助手（产品生成 ID） | 服务测试主人、读取允许的来源、跟进明确交办 | `codexOAuth:gpt-6-astra` / `medium` |
+| P · 产品与体验（`daily-product`） | 整理目标、范围和可观察验收标准 | `codexOAuth:gpt-6.2-sol` / `high` |
+| E · 工程交付（`daily-engineering`） | 完成交办、自测、交付可检查产物 | `codexOAuth:gpt-6.2-sol` / `high` |
+| Q · 独立质量（`daily-quality`） | 依据原始要求和真实产物独立核实 | `codexOAuth:gpt-6.2-sol` / `high` |
+| PA · 个人助手（产品生成 ID） | 服务测试主人、读取允许的来源、跟进明确交办 | `codexOAuth:gpt-6.2-sol` / `high` |
 
 四者均为 Global 模式，显式选择 Codex 审核规则，无备用主模型；独立工具/PA 审核模型为 `codexOAuth:gpt-6-luna`。审核执行代码优先使用受支持的 `low`，不继承主 Agent 的 effort，也没有额外的模板审核 effort 参数。隔离 owner 配置明确开启 Auto、不跳过权限；权限路由和 PA 对外披露仍遵循[产品审核规则](../operations/auto-permissions.md)。开发侧独立 code reviewer/product reviewer 的模型由各自 skill 派发适配决定，产品内的 Q 不能替代它们。
 
@@ -63,7 +91,7 @@
 
 `NANO_MULTIAGENT_E2E_MODEL` 可显式覆盖本轮全部工作模型，采用所选模型目录默认 effort，独立审核仍使用 Luna；清单显示实际值，不把覆盖后的运行冒充默认模型验证。一般验收不设置该变量。daily 不与 `--main-config` 或 `--feishu` 混合。
 
-无参数的 `default` 继续提供 `e2e/e2e-peer/e2e-global` 环境；[关键路径自动回归](e2e-critical-paths.md) 通过 `--main-config` 将所有 provider 替换为本地 recording fixture，不使用模板中的真实代理地址；专用 Feishu、错误上游等场景作为按需补充，不代替日常基线。
+无参数的 `default` 提供 `e2e/e2e-peer/e2e-global` 环境，与 `feishu` profile 一样默认使用 `codexOAuth:gpt-6.2-sol`。[关键路径自动回归](e2e-critical-paths.md) 通过 `--main-config` 将所有 provider 替换为本地 recording fixture，不使用模板中的真实代理地址。专用 Feishu、错误上游等场景按需补充日常验收。
 
 ## 推荐路径：脚本化起停
 
@@ -136,7 +164,7 @@ curl -fsS "$IM_URL/openapi.json" >/dev/null
 | `.gateway-workspace/` | 本次 agent workspace | 保留用于排障 |
 | `data/im_service.sqlite3` 及 Gateway SQLite state | 本次运行数据 | 保留或由下次 E2E 启动重建 |
 
-保留下来的内容仍然是本地运行数据。提交前检查 `git status`；需要删除时先解析并确认具体 worktree 路径，不对仓库根或不明确变量执行递归删除。
+`e2e-down.sh` 只停止服务并暂留现场，不负责删除运行数据；上表描述的是脚本执行后的状态，不是永久保留策略。按 [测试资源回收](#测试资源回收) 在本轮不再需要时提取必要证据并删除独占运行产物。提交前检查 `git status`；需要删除时先解析并确认具体 worktree 路径，不对仓库根或不明确变量执行递归删除。
 
 ## 如何确认当前栈仍然有效
 
@@ -154,6 +182,18 @@ tail -n 50 "$WT_ROOT/gateway.log"
 ```
 
 `e2e-up.sh` 的 readiness 只证明启动阶段通过。具体功能仍应执行与 change 对应的 API、E2E 或产品验收。
+
+### 标准化 DSH 轨迹与 IM 状态只读审计
+
+DSH v4 会话轨迹以多帧压缩的 `session.v4.jsonl.zstd` 写入 `$WT_ROOT/.dsh-runtime/`，不要手写 `rglob("*.jsonl")` 盲扫（会漏掉压缩日志和工具返回报错）。作者自测和独立审查者在完成真实对话后，统一使用只读审计脚本核查工具调用、报错与 IM 凭据/唤醒状态：
+
+```bash
+python3 scripts/e2e-inspect-trace.py --wt "$WT_ROOT" --fail-on-tool-error
+# 需要机器可读输出或同时检查未确认唤醒时：
+python3 scripts/e2e-inspect-trace.py --wt "$WT_ROOT" --json --fail-on-tool-error --fail-on-pending-wakeups
+```
+
+脚本按 `toolCallId` 去重合并 DSH `tool/result` 记录（含 `tool/ptc-dispatch`），自动识别 `isError: true`、`data.error` 与 `Error:`/`ToolOutputError:` 前缀报错，并以只读 URI 方式检查 `data/im_service.sqlite3` 的非敏感列白名单（缺表时自动降级、绝不读取 `.credentials.yaml` 或密钥）。
 
 ### 浏览器验收身份
 
@@ -192,7 +232,7 @@ Vite 绑定 loopback 的独立空闲端口并使用 `--strictPort`。`/im` 的 H
 加入 IM 的 `IM_BROWSER_ORIGINS`，不使用通配符或关闭安全校验。up 清除继承的其他
 origin 白名单。`.vite.pid`、`.vite.process-start` 和 `.vite.log` 属于本轮目录；down
 核对进程出生时间后仅停止该实例，不扫描端口杀进程，也不停止调用者手工启动的 Vite。
-若启动失败，仍须对同一目录运行 down；日志、配置及数据库作为证据保留。
+若启动失败，仍须对同一目录运行 down；提取必要排障证据后按 [测试资源回收](#测试资源回收) 处理日志、配置及数据库。
 
 ## 手工调试时必须保持的契约
 
@@ -237,12 +277,12 @@ fi
 
 `e2e-down.sh` 先向 Gateway 发送 SIGTERM 并等待在途任务收口，超时后强制停止，再关闭 IM。脚本可以重复执行。
 
-unit 完成或 worktree 删除前，还要确认：
+每轮验证收口时，还要确认：
 
 - 没有本次 IM、Gateway、Vite 监听端口。
 - 没有本次 PID 对应的存活进程或相关 `tmux` session。
-- 配置、secret 和 channel 凭据仅保留在本轮隔离目录，不能提交或当作新一轮运行状态。
-- 保留的日志、数据库和 workspace 没有被暂存或提交。
+- 本轮模拟器、浏览器会话及独占运行/构建产物已按 [测试资源回收](#测试资源回收) 处理。
+- 例外保留项有精确标识、原因、owner 和回收触发；本地状态与凭据没有被暂存或提交。
 
 ## 常见失败
 
@@ -259,3 +299,15 @@ unit 完成或 worktree 删除前，还要确认：
 | 需要模拟 LLM 上游错误 | 复用 [`../../scripts/fixtures/README.md`](../../scripts/fixtures/README.md) 中的 HTTP fixtures |
 
 Gateway 当前可观察生命周期以 [`../specs/gateway/service-lifecycle.md`](../specs/gateway/service-lifecycle.md) 为准；本文只负责开发隔离环境。
+
+## 配置共享测试入口
+
+在 Mini 准备开发 checkout、项目支持的 Node/pnpm、Python 开发依赖、Traefik 3 和已登录测试域名所在区域的 cloudflared。将对应 bin 目录加入当前 shell 的 `PATH`，确认 `python` 和 `python3` 均使用开发环境。选择有边缘 TLS 证书覆盖的专用子域名，在图形登录用户的 shell 运行：
+
+```bash
+python3 scripts/e2e-preview-setup.py --repo "$PWD" preview-a.nanoim.win preview-b.nanoim.win
+```
+
+该命令在 `~/.local/share/nano-preview/` 准备源码仓库、构建环境及可用域名，注册专用命名 Tunnel `nano-worktree-preview` 的 DNS。用户级 LaunchAgent 管理 Tunnel 与监听 `127.0.0.1:18471` 的 Traefik，Tunnel readiness 在本机 `18472`。路由按域名精确匹配 HTTP 和 WebSocket。增加容量时用同一命令注册额外域名。共享设施独立于正式 IM 的域名、Tunnel 和进程。
+
+Air 默认通过 SSH 别名 `mini` 管理预览，可用 `NANO_PREVIEW_HOST` 指定已配置的主机。

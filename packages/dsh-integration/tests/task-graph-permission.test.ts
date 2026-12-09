@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async functi
       await client.rpc.request('session.ensure',{sessionId:config.agentId,agentId:config.agentId,revision:'1',ownerId:'owner',cwd:home});
       for (const [index,text] of ['删除已讨论的 n2 子树',config.agentId==='allow'?'对':'直接删！'].entries()) {
         const inputId=config.agentId+'-'+index;
-        await client.rpc.request('session.submit',{sessionId:config.agentId,inputId,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+        await submitOwnerText(client, config.agentId, inputId, text);
         await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:config.agentId,inputId})as{terminal?:unknown}).terminal).toBeTruthy();
       }
     }

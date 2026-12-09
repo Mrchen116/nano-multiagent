@@ -1,0 +1,41 @@
+import { Pin } from 'lucide-react';
+import { useTranslation } from '../../../i18n';
+import type { Conversation } from '../chat-types';
+import { AssistantIllustration, Avatar, agentAvatarId } from './avatar';
+import { ConversationMutedIcon, ConversationUnreadBadge } from './conversation-unread-badge';
+import { conversationPreview, formatConversationDate } from './conversation-preview';
+import { FailedSendRowIndicator } from './optimistic-send-bubble';
+
+/** Keep the owner's assistant pinned while showing the same live summary as other chats. */
+export function PersonalAgentEntry({ name, agentId, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
+  name?: string;
+  agentId?: string;
+  pending?: boolean;
+  conversation?: Conversation;
+  active: boolean;
+  hasFailedSend?: boolean;
+  onSelect(): void;
+}) {
+  const { t } = useTranslation();
+  const title = (!pending ? conversation?.title : undefined) || name || t('pa.create');
+  const preview = !pending && conversation ? conversationPreview(conversation, t) : '';
+  const time = !pending ? formatConversationDate(conversation?.last_message_at ?? null) : null;
+  return <div className="pa-entry">
+    <button type="button" className={`chat-sidebar-row${active ? ' chat-sidebar-row--active' : ''}`} aria-current={active ? 'true' : undefined} onClick={onSelect}>
+      {agentId && !pending ? <Avatar id={agentAvatarId(agentId)} size={36} /> : <AssistantIllustration size={36} />}
+      <span className="chat-sidebar-row-body">
+        <span className="chat-sidebar-row-title-line">
+          <span className="chat-sidebar-row-title">{title}</span>
+          <Pin className="pa-entry-pin" aria-hidden="true" />
+          {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
+          {time && <span className="chat-sidebar-row-time">{time}</span>}
+        </span>
+        <span className="chat-sidebar-row-preview-line">
+          {!pending && hasFailedSend && <FailedSendRowIndicator />}
+          <span className="chat-sidebar-row-preview">{preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')}</span>
+          {!pending && conversation && <ConversationUnreadBadge conversation={conversation} />}
+        </span>
+      </span>
+    </button>
+  </div>;
+}

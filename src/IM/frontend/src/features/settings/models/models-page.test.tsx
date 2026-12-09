@@ -1,12 +1,13 @@
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { useAuthStore } from '../../auth/auth-store';
 import { TEST_AUTH_USER } from '../../../test/render-router';
 import { setLanguage } from '../../../i18n';
 import { getOnboarding, setupNode, type SetupStatus } from '../../onboarding/onboarding-api';
+import { formatSetupError } from './model-services-panel';
 import { ModelsPage } from './models-page';
 
 vi.mock('../../onboarding/onboarding-api');
@@ -17,9 +18,9 @@ const snapshot: SetupStatus = {
   revision: 'r1', services: [service], models: [{ provider: service.provider, model: 'custom-team/shared' }], default_model: 'custom-team/shared', workspace_base: '/workspaces',
   catalog: [{provider: 'deepseek', display_name: 'DeepSeek', models: [{id: 'deepseek-chat', contextWindow: 128000, maxTokens: 8192, inputModalities: ['text']}]}, {provider: 'openai-codex', display_name: 'Codex subscription', models: [{id: 'codex-model'}]}],
 };
-function mount(cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
+function mount(cache = createTestQueryClient({ queries: { gcTime: 0 } })) {
   const router = createMemoryRouter([{path: '/settings/models', element: <ModelsPage />}], { initialEntries: ['/settings/models'] });
-  render(<QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider>);
+  render(withDataRouter(cache, router));
   return cache;
 }
 beforeEach(() => {
@@ -49,9 +50,11 @@ it('edits multiple model capabilities with a stable service ID and preserves a b
 it('takes built-in API choices from the catalog and keeps subscription login separate', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', {name: '+ Add service'}));
-  const provider = screen.getByLabelText('Provider');
-  expect(provider).toHaveValue('deepseek');
-  expect(provider.querySelector('option[value="openai-codex"]')).toBeNull();
+  const provider = screen.getByRole('combobox', {name: 'Provider'});
+  expect(provider).toHaveTextContent('DeepSeek');
+  await userEvent.click(provider);
+  expect(screen.queryByRole('option', {name: 'Codex subscription'})).toBeNull();
+  await userEvent.keyboard('{Escape}');
   expect(screen.getByLabelText('Model ID')).toHaveValue('deepseek-chat');
   await userEvent.click(screen.getByText('Model capabilities'));
   expect(screen.getByLabelText('Context window')).toHaveValue(128000);
@@ -134,4 +137,150 @@ it('updates the visible name and capabilities when another catalog model is sele
   expect(screen.getByLabelText('Context window')).toHaveValue(256000);
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(16384);
   expect(screen.getByLabelText('Supports image input')).toBeChecked();
+});
+
+it('keeps the open model editor and unsaved draft mounted when background computer polling fails and later recovers', async () => {
+  const cache = mount();
+  await userEvent.click(await screen.findByRole('button', {name: 'Edit Team service'}));
+  await userEvent.clear(screen.getByLabelText('Service name'));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Unsaved Draft');
+  await userEvent.type(screen.getByLabelText('API Key'), 'sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockRejectedValue(new Error('network offline'));
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh computer status/);
+  expect(screen.queryByText('Could not load your computers.')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
+  await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
+
+  await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
+  expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
+  expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
+});
+
+it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, enforces Gemini key, and edits custom reasoning levels', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
+
+  const urlInput = screen.getByLabelText(/API URL/);
+  const protocolSelect = screen.getByRole('combobox', { name: 'Protocol' });
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1');
+
+  await userEvent.click(protocolSelect);
+  await userEvent.click(await screen.findByRole('option', { name: 'Anthropic Messages' }));
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com');
+  await userEvent.type(urlInput, 'https://claude.nanoim.win/v1');
+  expect(screen.getByText(/omit the trailing \/v1/i)).toBeInTheDocument();
+
+  await userEvent.click(protocolSelect);
+  await userEvent.click(await screen.findByRole('option', { name: 'Gemini API' }));
+  expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1beta');
+  expect(screen.getByText(/Gemini API requires an API key/i)).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText('Service name'), 'Gemini Custom');
+  await userEvent.type(screen.getByLabelText('Model ID'), 'gemini-2.5-pro');
+  await userEvent.click(screen.getByText('Model capabilities'));
+  await userEvent.click(screen.getByLabelText('Reasoning levels'));
+  expect(screen.getByText(/supports minimal, low, medium, and high/i)).toBeInTheDocument();
+
+  // Submitting Gemini without API key is blocked client-side.
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  expect(screen.getByRole('alert')).toHaveTextContent(/Gemini API requires an API key/i);
+  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'save')).toHaveLength(0);
+
+  // Supplying API key sends reasoning_efforts with Gemini 4 fixed levels.
+  await userEvent.type(screen.getByLabelText('API Key'), 'gm-live-key');
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-gm', state: 'succeeded' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  await screen.findByText(/Connection verified and saved/);
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  expect(saveCall).toMatchObject({
+    protocol: 'google-generative-ai',
+    api_key: 'gm-live-key',
+    models: [{
+      id: 'gemini-2.5-pro',
+      reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
+    }],
+  });
+});
+
+it('fetches available models via independent read-only discover, filters, preserves unlisted manual models, and handles errors', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+
+  // Upstream failure shows inline error and keeps draft editable.
+  vi.mocked(setupNode).mockResolvedValueOnce({
+    ...snapshot,
+    error: { code: 'auth_failed', message: 'Auth failed', http_status: 401 },
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
+  expect(await screen.findByText(/HTTP 401/)).toBeInTheDocument();
+
+  // Successful discover opens modal, preserves unlisted manual model ("shared"), and adopts newly checked model.
+  vi.mocked(setupNode).mockResolvedValueOnce({
+    ...snapshot,
+    discovered_models: [
+      { id: 'upstream-alpha', name: 'Alpha', context_window: 128000 },
+      { id: 'upstream-beta', name: 'Beta' },
+    ],
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
+  expect(await screen.findByRole('dialog', { name: 'Choose available models' })).toBeInTheDocument();
+
+  await userEvent.type(screen.getByLabelText('Search models'), 'alpha');
+  expect(screen.queryByText('upstream-beta')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Select shown (1)' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Update list' }));
+
+  const modelInputs = screen.getAllByLabelText('Model ID');
+  expect(modelInputs.map(el => (el as HTMLInputElement).value)).toEqual(['shared', 'upstream-alpha']);
+
+  const text = (zh: string, en: string) => en;
+  expect(formatSetupError({ code: 'anthropic_base_url_v1', message: 'x', http_status: 401 }, text)).toContain('/v1');
+  expect(formatSetupError({ code: 'model_not_found', message: 'x', failed_model: 'claude-x', http_status: 404 }, text)).toContain('claude-x');
+  expect(formatSetupError({ code: 'quota_or_rate_limited', message: 'x', http_status: 429 }, text)).toContain('429');
+  expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
+});
+
+it('keeps Model capabilities open while clearing and typing custom reasoning API values, and sends reasoning_efforts: null when toggled off', async () => {
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot,
+    services: [{
+      ...service,
+      models: [{
+        name: 'custom-team/shared',
+        id: 'shared',
+        display_name: 'Shared model',
+        reasoning_efforts: { off: null, low: 'low', high: 'high' },
+      }],
+    }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  const summary = screen.getByText('Model capabilities');
+  const details = summary.closest('details') as HTMLDetailsElement;
+  await userEvent.click(summary);
+  expect(details.open).toBe(true);
+
+  // Clearing a non-off API value triggers inline error, then typing a custom value must NOT collapse <details>.
+  const lowInput = screen.getByLabelText('low API value');
+  await userEvent.clear(lowInput);
+  expect(screen.getByRole('alert')).toHaveTextContent(/non-empty API value/i);
+  expect(details.open).toBe(true);
+  await userEvent.type(lowInput, 'budget_low');
+  expect(details.open).toBe(true);
+  expect(lowInput).toHaveValue('budget_low');
+
+  // Toggling reasoning levels off sends explicit reasoning_efforts: null on save.
+  await userEvent.click(screen.getByLabelText('Reasoning levels'));
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-off', state: 'succeeded' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  await screen.findByText(/Connection verified and saved/);
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  expect(saveCall.models?.[0]?.reasoning_efforts).toBeNull();
 });

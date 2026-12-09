@@ -47,4 +47,38 @@ final class ChatTextTests: XCTestCase {
         XCTAssertEqual(completion.query, "ne")
         XCTAssertEqual(ChatText.replacing("/ne later", completion: completion, with: "@planner2 /new").text, "@planner2 /new later")
     }
+    func testPlainPreviewUnwrapsTaskLinksTruncatedTailsAndMentions() {
+        let full = #"Test User: [完成 Gate 2 评审](/tasks/tg_1?scope=n1&node=n6), 已完成。<mention type="user" target_id="u_two"/>"#
+        XCTAssertEqual(ChatText.plainPreview(full, participants: members), "Test User: 完成 Gate 2 评审, 已完成。@Plan Two")
+
+        let truncatedTask = "Test User: [更新团队使用说明](/tasks/tg_360f74dc?scope=..."
+        XCTAssertEqual(ChatText.plainPreview(truncatedTask, participants: members), "Test User: 更新团队使用说明")
+
+        let truncatedWeb = "参考 [设计文档](https://example.com/docs/..."
+        XCTAssertEqual(ChatText.plainPreview(truncatedWeb, participants: members), "参考 设计文档")
+
+        let truncatedMention = #"Ping <mention type="user" target_id="u_two"#
+        XCTAssertEqual(ChatText.plainPreview(truncatedMention, participants: members), "Ping")
+
+        let onlyTruncatedMention = #"<mention type="user" target_id="u_two"#
+        XCTAssertEqual(ChatText.plainPreview(onlyTruncatedMention, participants: members), "")
+    }
+
+    func testMentionWiringHandlesPunctuationAndCJKPrefixWithoutBreakingEmails() {
+        let people = members + [ActorRef(type: "user", id: "u_person", display_name: "小陈", user_id: nil)]
+        XCTAssertEqual(
+            ChatText.wire("@小陈，帮我看看", participants: people),
+            #"<mention type="user" target_id="u_person"/>，帮我看看"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("@Plan Two, please check!", participants: people),
+            #"<mention type="user" target_id="u_two"/>, please check!"#
+        )
+        XCTAssertEqual(
+            ChatText.wire("请@小陈：确认一下", participants: people),
+            #"请<mention type="user" target_id="u_person"/>：确认一下"#
+        )
+        // Emails and ASCII prefix collisions must remain untouched.
+        XCTAssertEqual(ChatText.wire("mail a@Plan and @PlanTwo", participants: people), "mail a@Plan and @PlanTwo")
+    }
 }

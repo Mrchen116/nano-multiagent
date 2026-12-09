@@ -29,7 +29,7 @@ function setup() {
     });
   });
   ctx.gateway.broadcast = broadcast;
-  ctx.gateway.register(connection, { node_id: 'n', agents: ['a'], capabilities: { agent_lifecycle_v1: 1 } });
+  ctx.gateway.register(connection, { node_id: 'n', agents: ['a'], capabilities: { agent_lifecycle_v1: true } });
   const app = Fastify();
   apps.push(app);
   registerMessagingRoutes(app, ctx);

@@ -1,11 +1,15 @@
-import { mentionNameMap, mentionPlainText } from "./mention-parser";
+import { memo } from "react";
+import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
 
 import { useTranslation } from "../../../i18n";
-import { formatSystemNotice } from "../system-notice";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
-import { Avatar, GroupAvatar, colorForAgent, colorForAgentSeed, directPersonAvatarName } from "./avatar";
+import type { Contact } from "../contacts-api";
+import { Avatar, ConversationAvatar } from "./avatar";
+import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
+import { FailedSendRowIndicator } from "./optimistic-send-bubble";
+import { useFailedSendConversationIds } from "../optimistic-send-store";
 import { NewConversationMenu } from "./new-conversation-menu";
 import {
   getDistillConversationUnavailableKey,
@@ -22,6 +26,8 @@ type FilterKey = "all" | ConversationKind;
 type SidebarSearchState = { query: string; filter: FilterKey; pages: number; scrollTop: number; listFilter?: FilterKey };
 
 const FILTER_ORDER: FilterKey[] = ["all", "direct-user", "direct-agent", "group", "agent-network"];
+const CONTACT_PREVIEW_LIMIT = 5;
+const UNCHATTED_COLLEAGUES_LIMIT = 6;
 
 const FILTER_LABEL: Record<FilterKey, string> = {
   all: "chat.list.filters.all",
@@ -36,16 +42,20 @@ export interface ConversationSidebarProps {
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
   emptyLabel?: string;
+  savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
   activeConversationId: string | null;
   onSelect(conversationId: string): void;
   searchMessages?(query: string, kind: string, cursor?: string, signal?: AbortSignal): Promise<MessageSearchResult>;
-  onSelectMessage?(conversationId: string, messageId: string): void;
+  onSelectMessage?(conversationId: string, messageId: string, threadRootMessageId?: string): void;
   initialSearch?: SidebarSearchState;
   onSearchChange?(state: SidebarSearchState): void;
   onDiscover?(): void;
   onNewGroup(): void;
   onNewChat?(): void;
+  contacts?: Contact[];
+  onStartDirectChat?(contact: Contact): void | Promise<void>;
+  onOpenPeopleDirectory?(): void;
   agents?: SidebarAgent[];
   distillMode?: boolean;
   selectedDistillConversationIds?: Set<string>;
@@ -58,30 +68,12 @@ export interface ConversationSidebarProps {
   onStartDistill?(): void;
 }
 
-function formatDate(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const now = new Date();
-  const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-  if (isToday) {
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
-  }
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (d.getDate() === yesterday.getDate() && d.getMonth() === yesterday.getMonth() && d.getFullYear() === yesterday.getFullYear()) {
-    return "Yesterday";
-  }
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
 
 function formatSearchDate(iso: string): string {
   const date = new Date(iso);
   if (!Number.isNaN(date.getTime()) && date.getFullYear() !== new Date().getFullYear())
     return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-  return formatDate(iso);
+  return formatConversationDate(iso);
 }
 
 function highlightMatch(text: string, query: string): ReactNode {
@@ -90,11 +82,58 @@ function highlightMatch(text: string, query: string): ReactNode {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.trim().length)}</mark>{text.slice(index + query.trim().length)}</>;
 }
 
+function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, previewLeading, preview, badge }: {
+  avatar: ReactNode;
+  avatarTestId?: string;
+  title: ReactNode;
+  titleSuffix?: ReactNode;
+  detail: ReactNode;
+  previewLeading?: ReactNode;
+  preview: ReactNode;
+  badge?: ReactNode;
+}) {
+  return <>
+    <span data-testid={avatarTestId} className="chat-sidebar-row-avatar">{avatar}</span>
+    <span className="chat-sidebar-row-body">
+      <span className="chat-sidebar-row-title-line">
+        <span className="chat-sidebar-row-title">{title}</span>
+        {titleSuffix}
+        {detail}
+      </span>
+      <span className="chat-sidebar-row-preview-line">
+        {previewLeading}
+        <span className="chat-sidebar-row-preview">{preview}</span>
+        {badge}
+      </span>
+    </span>
+  </>;
+}
+
+// Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, query, reason, hasFailedSend}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:"online"|"offline"|null; preview:string; query:string; reason:string|null; hasFailedSend?:boolean;
+}) {
+  const {t} = useTranslation();
+  const date = formatConversationDate(chat.last_message_at);
+  return <SidebarRowContents
+    avatar={<ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} status={agentStatus} groupLabel={t("chat.list.filters.group")} />}
+    avatarTestId={`conv-avatar-${chat.id}`}
+    title={query ? highlightMatch(chat.title,query) : chat.title}
+    titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
+    detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
+      : date && <span className="chat-sidebar-row-time">{date}</span>}
+    previewLeading={hasFailedSend ? <FailedSendRowIndicator /> : undefined}
+    preview={query ? highlightMatch(preview,query) : preview}
+    badge={<ConversationUnreadBadge conversation={chat} />}
+  />;
+});
+
 export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
   personalAgentEntry,
   emptyLabel,
+  savedChats = [],
   selfUserId = null,
   activeConversationId,
   onSelect,
@@ -105,6 +144,9 @@ export function ConversationSidebar({
   onDiscover,
   onNewGroup,
   onNewChat,
+  contacts,
+  onStartDirectChat,
+  onOpenPeopleDirectory,
   agents,
   distillMode = false,
   selectedDistillConversationIds = new Set(),
@@ -120,6 +162,7 @@ export function ConversationSidebar({
   const [filter, setFilter] = useState<FilterKey>(initialSearch?.filter ?? "all");
   const [search, setSearch] = useState(initialSearch?.query ?? "");
   const [searchActive, setSearchActive] = useState(Boolean(initialSearch?.query));
+  const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
   const [searchResult, setSearchResult] = useState<MessageSearchResult | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(false);
@@ -128,12 +171,39 @@ export function ConversationSidebar({
   const searchState = useRef<SidebarSearchState>(initialSearch ?? {query:'',filter:'all',pages:1,scrollTop:0});
   const listFilter = useRef<FilterKey>(initialSearch?.listFilter ?? initialSearch?.filter ?? "all");
   const listRef = useRef<HTMLUListElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const restoreScroll = useRef<number | null>(initialSearch?.scrollTop ?? null);
+  const [pendingContactId, setPendingContactId] = useState<string | null>(null);
+  const [showAllContacts, setShowAllContacts] = useState(false);
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
   const saveSearch = (update: Partial<SidebarSearchState>) => {
     searchState.current = {...searchState.current, ...update};
     onSearchChange?.(searchState.current);
   };
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setShowAllContacts(false);
+  }, [search, filter]);
+
+  useEffect(() => {
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
+      if (distillMode || !searchInputRef.current) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      if (!searchActive && searchMessages) {
+        listFilter.current = filter;
+        saveSearch({ listFilter: filter });
+        setSearchActive(true);
+      }
+      searchInputRef.current.focus();
+      searchInputRef.current.select();
+    }
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [distillMode, filter, searchActive, searchMessages]);
 
   useEffect(() => {
     const q = search.trim();
@@ -178,15 +248,15 @@ export function ConversationSidebar({
       .finally(() => { if (!signal?.aborted) setSearchLoading(false); });
   };
 
-  const previews = useMemo(() => new Map(searchConversations.map((c) => [
-    c.id, formatSystemNotice(t, c.last_message_system_notice, c.type === "direct")
-      ?? mentionPlainText(c.last_message_preview ?? "", mentionNameMap(c.participants))
-  ])), [searchConversations, t]);
+  const previews = useMemo(() => new Map(searchConversations.map(c =>
+    [c.id, conversationPreview(c, t)]
+  )), [searchConversations, t]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (searchActive ? searchConversations : conversations).filter((c) => {
       const kind = classifyConversationKind(c);
+      if (filter === "all" && !q && c.is_observer) return false;
       if (filter !== "all" && kind !== filter) return false;
       if (!q) return true;
       const haystack = `${c.title} ${previews.get(c.id) ?? ""}`.toLowerCase();
@@ -194,9 +264,96 @@ export function ConversationSidebar({
     });
   }, [conversations, searchConversations, searchActive, filter, search, previews]);
 
+  const matchedContacts = useMemo(() => {
+    const rawQ = search.trim().toLowerCase();
+    if (!rawQ || distillMode || !contacts?.length || !onStartDirectChat) return [];
+    if (filter !== "all" && filter !== "direct-user" && filter !== "direct-agent") return [];
+    const userQ = rawQ.startsWith("@") ? rawQ.slice(1) : rawQ;
+    const matchedDirectHumans = new Set<string>();
+    const matchedDirectAgents = new Set<string>();
+    for (const c of filtered) {
+      if (c.type !== "direct" || c.external_source || c.direct_kind === "agent-agent" || c.is_observer) continue;
+      for (const p of c.participants) {
+        if (p.type === "user") {
+          const uid = p.user_id ?? p.id;
+          if (uid !== selfUserId) matchedDirectHumans.add(uid);
+        } else if (p.type === "agent") {
+          matchedDirectAgents.add(p.id);
+        }
+      }
+    }
+    return contacts
+      .filter((c) => {
+        if (c.user_id === selfUserId) return false;
+        if (filter === "direct-user" && c.kind !== "human") return false;
+        if (filter === "direct-agent" && c.kind !== "agent") return false;
+        if (c.kind === "human" && matchedDirectHumans.has(c.user_id)) return false;
+        if (c.kind === "agent" && c.agent_id && matchedDirectAgents.has(c.agent_id)) return false;
+        const fields = [c.display_name, c.agent_id ?? "", c.owner_display_name ?? ""];
+        if (fields.some((val) => val.toLowerCase().includes(rawQ))) return true;
+        if (c.username && userQ) {
+          const uname = c.username.toLowerCase();
+          return uname.includes(rawQ) || uname.includes(userQ);
+        }
+        return false;
+      })
+      .sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === "human" ? -1 : 1;
+        return a.display_name.localeCompare(b.display_name);
+      });
+  }, [search, distillMode, contacts, onStartDirectChat, filter, filtered, selfUserId]);
+
+  const unchattedColleagues = useMemo(() => {
+    if (searchActive || search.trim() || distillMode || filter !== "direct-user" || !contacts?.length || !onStartDirectChat) {
+      return [];
+    }
+    const existingDirectHumans = new Set<string>();
+    for (const c of searchConversations) {
+      if (c.type !== "direct" || c.external_source || c.direct_kind === "agent-agent" || c.is_observer) continue;
+      for (const p of c.participants) {
+        if (p.type === "user") {
+          const uid = p.user_id ?? p.id;
+          if (uid !== selfUserId) existingDirectHumans.add(uid);
+        }
+      }
+    }
+    return contacts
+      .filter((c) => c.kind === "human" && c.user_id !== selfUserId && !existingDirectHumans.has(c.user_id))
+      .sort((a, b) => a.display_name.localeCompare(b.display_name));
+  }, [searchActive, search, distillMode, filter, contacts, onStartDirectChat, searchConversations, selfUserId]);
+
+  const totalColleaguesCount = useMemo(
+    () => (contacts ?? []).filter((c) => c.kind === "human" && c.user_id !== selfUserId).length,
+    [contacts, selfUserId]
+  );
+
+  const openContactChat = (contact: Contact) => {
+    if (!onStartDirectChat || pendingContactId) return;
+    setPendingContactId(contact.user_id);
+    void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
+  };
+
+  function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
+    const match = source === "contact";
+    return (
+      <li key={`${source}:${contact.user_id}`}>
+        <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
+          onClick={() => openContactChat(contact)}>
+          <SidebarRowContents
+            avatar={<Avatar id={contact.user_id} size={36} status={match ? contact.status : undefined} />}
+            title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
+            detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
+            preview={match ? highlightMatch(subtitle, search) : subtitle}
+          />
+        </button>
+      </li>
+    );
+  }
+
   const exitSearch = () => {
     setSearchActive(false);
     setSearch("");
+    setShowAllContacts(false);
     setFilter(listFilter.current);
     restoreScroll.current = null;
     saveSearch({query:"", filter:listFilter.current, pages:1, scrollTop:0});
@@ -232,6 +389,7 @@ export function ConversationSidebar({
         <div className="chat-search-input-row">
         <button type="button" className="chat-search-back" aria-label={t("chat.list.exitSearch")} aria-hidden={!searchActive} disabled={!searchActive} tabIndex={searchActive ? 0 : -1} onClick={exitSearch}>‹</button>
         <input
+          ref={searchInputRef}
           type="search"
           role="searchbox"
           className="chat-sidebar-search"
@@ -239,23 +397,21 @@ export function ConversationSidebar({
           value={search}
           onFocus={() => { if (!searchActive && searchMessages && !distillMode) { listFilter.current = filter; saveSearch({listFilter:filter}); setSearchActive(true); } }}
           onChange={(e) => { restoreScroll.current = null; setSearch(e.target.value); saveSearch({query:e.target.value,filter,pages:1,scrollTop:0}); }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && searchActive) {
+              e.preventDefault();
+              exitSearch();
+              searchInputRef.current?.blur();
+            } else if (e.key === "Enter" && !e.nativeEvent.isComposing && search.trim() && !distillMode && filtered.length === 0 && matchedContacts.length > 0) {
+              e.preventDefault();
+              openContactChat(matchedContacts[0]!);
+            }
+          }}
         />
+        {!searchActive && !search && !distillMode && <kbd className="chat-search-shortcut" aria-hidden="true">{shortcutLabel}</kbd>}
         {searchActive && search && <button type="button" className="chat-search-clear" aria-label={t("chat.list.clearSearch")} onClick={() => { restoreScroll.current = null; setSearch(""); saveSearch({query:"",filter,pages:1,scrollTop:0}); }}>×</button>}
         </div>
-        <div className="chat-sidebar-filters" role="tablist">
-          {FILTER_ORDER.map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={filter === key}
-              className={`chat-sidebar-filter${filter === key ? " chat-sidebar-filter--active" : ""}`}
-              onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); }}
-            >
-              {t(FILTER_LABEL[key])}
-            </button>
-          ))}
-        </div>
+
       </header>
       {contextMenu ? (
         <div
@@ -280,17 +436,34 @@ export function ConversationSidebar({
         </div>
       ) : null}
       {!searchActive && personalAgentEntry}
+      <div className="chat-sidebar-filters" role="tablist">
+        {FILTER_ORDER.map((key) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={filter === key}
+            className={`chat-sidebar-filter${filter === key ? " chat-sidebar-filter--active" : ""}`}
+            onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); }}
+          >
+            {t(FILTER_LABEL[key])}
+          </button>
+        ))}
+      </div>
       <ul ref={listRef} className="chat-sidebar-list" onScroll={event => { if (search.trim() && !searchLoading) saveSearch({scrollTop:event.currentTarget.scrollTop}); }}>
         {searchActive && !search.trim() ? <li className="chat-search-hint">{t('chat.list.searchHint')}</li> : null}
         {search.trim() && searchMessages && !distillMode && filtered.length > 0 ? <li className="chat-search-heading">{t('chat.list.conversationResults')}</li> : null}
-        {filtered.length === 0 && !searchActive ? (
+        {!searchActive && !distillMode && filter === "all" && savedChats.map(chat => (
+          <li key={chat.conversation_id}><button type="button" className="chat-sidebar-row" onClick={() => onSelect(chat.conversation_id)}>
+            <span className="chat-sidebar-row-title">{chat.title}</span></button></li>
+        ))}
+        {(filter !== "all" || !savedChats.length) && filtered.length === 0 && !searchActive && matchedContacts.length === 0 && unchattedColleagues.length === 0 ? (
           <li className="chat-sidebar-empty">{search.trim() ? t('chat.list.noConversationResults') : emptyLabel ?? t("chat.list.empty")}</li>
         ) : (
           (searchActive && !search.trim() ? [] : filtered).map((c) => {
             const active = c.id === activeConversationId;
-            const dateStr = formatDate(c.last_message_at);
             const kind = classifyConversationKind(c);
-            const distillUnavailableKey = getDistillConversationUnavailableKey(c);
+            const distillUnavailableKey = distillMode ? getDistillConversationUnavailableKey(c) : null;
             const crossGateway = Boolean(
               selectedDistillSourceNodeId
               && c.source_node_id
@@ -311,11 +484,11 @@ export function ConversationSidebar({
             const agentStatus = kind === "direct-agent" && agentParticipant
               ? (agentRow?.status ?? null)
               : null;
-            const avatarName = kind === "direct-user" ? directPersonAvatarName(c, selfUserId) : c.title;
-            const avatarColor =
-              kind === "direct-agent" && agentRow
-                ? colorForAgent(agentRow)
-                : colorForAgentSeed(avatarName);
+            const preview = previews.get(c.id) ?? "";
+            const highlight = searchActive && !distillMode;
+            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
+              preview={preview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
+              hasFailedSend={failedSendConversationIds.has(c.id)} />;
             return (
               <li key={c.id}>
                 {distillMode ? (
@@ -330,27 +503,7 @@ export function ConversationSidebar({
                       disabled={distillDisabled}
                       onChange={() => onToggleDistillConversation?.(c.id)}
                     />
-                    <span data-testid={`conv-avatar-${c.id}`} className="chat-sidebar-row-avatar">
-                      {c.type === "group" ? <GroupAvatar size={36} label={t("chat.list.filters.group")} /> : <Avatar initials={avatarName.slice(0, 2)} color={avatarColor} size={36} status={agentStatus} />}
-                    </span>
-                    <span className="chat-sidebar-row-body">
-                      <span className="chat-sidebar-row-title-line">
-                        <span className="chat-sidebar-row-title">{c.title}</span>
-                        {distillUnavailableReason ? (
-                          <span className="chat-sidebar-run-state">{distillUnavailableReason}</span>
-                        ) : dateStr ? (
-                          <span className="chat-sidebar-row-time">{dateStr}</span>
-                        ) : null}
-                      </span>
-                      <span className="chat-sidebar-row-preview-line">
-                        <span className="chat-sidebar-row-preview">{previews.get(c.id) ?? ""}</span>
-                        {c.unread_count > 0 && (
-                          <span className="chat-sidebar-row-unread" aria-label={`${c.unread_count} unread`}>
-                            {c.unread_count}
-                          </span>
-                        )}
-                      </span>
-                    </span>
+                    {content}
                   </label>
                 ) : (
                   <button
@@ -364,43 +517,60 @@ export function ConversationSidebar({
                     }}
                     aria-current={active ? "true" : undefined}
                   >
-                  <span data-testid={`conv-avatar-${c.id}`} className="chat-sidebar-row-avatar">
-                    {c.type === "group" ? <GroupAvatar size={36} label={t("chat.list.filters.group")} /> : <Avatar initials={avatarName.slice(0, 2)} color={avatarColor} size={36} status={agentStatus} />}
-                  </span>
-                  <span className="chat-sidebar-row-body">
-                    <span className="chat-sidebar-row-title-line">
-                      <span className="chat-sidebar-row-title">{searchActive ? highlightMatch(c.title, search) : c.title}</span>
-                      {dateStr && (
-                        <span className="chat-sidebar-row-time">{dateStr}</span>
-                      )}
-                    </span>
-                    <span className="chat-sidebar-row-preview-line">
-                      <span className="chat-sidebar-row-preview">{searchActive ? highlightMatch(previews.get(c.id) ?? "", search) : previews.get(c.id) ?? ""}</span>
-                      {c.unread_count > 0 && (
-                        <span className="chat-sidebar-row-unread" aria-label={`${c.unread_count} unread`}>
-                          {c.unread_count}
-                        </span>
-                      )}
-                    </span>
-                  </span>
+                    {content}
                   </button>
                 )}
               </li>
             );
           })
         )}
+        {matchedContacts.length > 0 && !distillMode ? <>
+          <li className="chat-search-heading">{t("chat.list.contactResults")}</li>
+          {(showAllContacts ? matchedContacts : matchedContacts.slice(0, CONTACT_PREVIEW_LIMIT)).map((contact) => {
+            const subtitle = contact.kind === "human"
+              ? (contact.username ? `@${contact.username}` : t("chat.contacts.person"))
+              : [contact.owner_display_name, contact.role === "personal" ? t("pa.label") : contact.node_name].filter(Boolean).join(" · ");
+            return startChatRow(contact, "contact", subtitle);
+          })}
+          {!showAllContacts && matchedContacts.length > CONTACT_PREVIEW_LIMIT ? (
+            <li>
+              <button type="button" className="chat-search-more" onClick={() => setShowAllContacts(true)}>
+                {t("chat.list.showAllContacts", { count: matchedContacts.length })}
+              </button>
+            </li>
+          ) : null}
+        </> : null}
+        {unchattedColleagues.length > 0 ? <>
+          <li className="chat-search-heading">{t("chat.list.teamColleagues")}</li>
+          {unchattedColleagues.slice(0, UNCHATTED_COLLEAGUES_LIMIT).map((colleague) => {
+            const pa = contacts?.find((c) => c.kind === "agent" && c.role === "personal" && (c.owner_user_id ?? c.owner_id) === colleague.user_id);
+            const subtitle = [colleague.username ? `@${colleague.username}` : t("chat.contacts.person"), pa ? t("chat.contacts.hasAssistant", { name: pa.display_name }) : null].filter(Boolean).join(" · ");
+            return startChatRow(colleague, "colleague", subtitle);
+          })}
+          {unchattedColleagues.length > UNCHATTED_COLLEAGUES_LIMIT && onOpenPeopleDirectory ? (
+            <li>
+              <button type="button" className="chat-search-more" onClick={onOpenPeopleDirectory}>
+                {t("chat.list.openPeopleDirectory", { count: totalColleaguesCount })}
+              </button>
+            </li>
+          ) : null}
+        </> : null}
         {search.trim() && searchMessages && !distillMode ? <>
           {searchResult && searchResult.messages.length > 0 ? <li className="chat-search-heading">{t('chat.list.messageResults')}</li> : null}
-          {searchResult?.messages.map(message => <li key={message.message_id}>
-            <button type="button" className="chat-sidebar-row chat-search-result" onClick={() => onSelectMessage?.(message.conversation_id, message.message_id)}>
-              <span className="chat-sidebar-row-avatar">{searchConversations.find(c => c.id === message.conversation_id)?.type === 'group' ? <GroupAvatar size={36} label={t("chat.list.filters.group")} /> : <Avatar initials={message.conversation_name.slice(0, 2)} color={colorForAgentSeed(message.conversation_name)} size={36} />}</span>
+          {searchResult?.messages.map(message => {
+            const chat = searchConversations.find(c => c.id === message.conversation_id);
+            return <li key={message.message_id}>
+            <button type="button" className="chat-sidebar-row chat-search-result" onClick={() => message.thread_root_message_id
+              ? onSelectMessage?.(message.conversation_id, message.message_id, message.thread_root_message_id)
+              : onSelectMessage?.(message.conversation_id, message.message_id)}>
+              <span className="chat-sidebar-row-avatar"><ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} groupLabel={t("chat.list.filters.group")} /></span>
               <span className="chat-sidebar-row-body"><span className="chat-sidebar-row-title-line"><span className="chat-sidebar-row-title">{message.conversation_name}</span><span className="chat-sidebar-row-time">{formatSearchDate(message.created_at)}</span></span>
                 <span className="chat-search-snippet">{message.sender_name}: {highlightMatch(message.snippet, search)}</span></span>
             </button>
-          </li>)}
+          </li>; })}
           {searchLoading ? <li className="chat-sidebar-empty" role="status">{t('chat.list.searchLoading')}</li> : null}
           {searchError ? <li className="chat-sidebar-empty" role="alert">{t('chat.list.searchError')} <button type="button" onClick={() => searchResult?.next_cursor ? loadMore() : setRetrySearch(n => n + 1)}>{t('chat.list.retrySearch')}</button></li> : null}
-          {!searchLoading && !searchError && searchResult && !searchResult.messages.length && filtered.length === 0 ? <li className="chat-search-empty">{t('chat.list.noSearchResults')}</li> : null}
+          {!searchLoading && !searchError && searchResult && !searchResult.messages.length && filtered.length === 0 && matchedContacts.length === 0 ? <li className="chat-search-empty">{t('chat.list.noSearchResults')}</li> : null}
           {!searchLoading && !searchError && searchResult?.next_cursor ? <li><button type="button" className="chat-search-more" onClick={loadMore}>{t('chat.list.loadMore')}</button></li> : null}
         </> : null}
       </ul>

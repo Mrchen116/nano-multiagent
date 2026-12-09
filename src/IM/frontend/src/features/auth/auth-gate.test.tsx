@@ -1,4 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { testAuthUser } from "../../test/auth-user";
+import { useEffect } from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,19 +9,9 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 import { LoginPage } from "./login-page";
 import { RequireAuth } from "./require-auth";
+import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 
-const SAMPLE_USER = {
-  id: "user-7",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-7",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-7", "alex", "Alex");
 
 function ProtectedHello() {
   return <div data-testid="protected">welcome alex</div>;
@@ -60,14 +52,20 @@ function renderAt(initialPath: string) {
 }
 
 describe("auth gate", () => {
+  const originalLocks = Object.getOwnPropertyDescriptor(window.navigator, "locks");
+
   beforeEach(() => {
     localStorage.clear();
+    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
     useAuthStore.getState().clear();
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(SAMPLE_USER), { status: 200 }));
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    if (originalLocks) Object.defineProperty(window.navigator, "locks", originalLocks);
     vi.restoreAllMocks();
+    setAuthConfigCacheForTest(null);
     localStorage.clear();
   });
 
@@ -78,7 +76,7 @@ describe("auth gate", () => {
     ), { status: 200 }));
     renderAt("/login");
     expect(await screen.findByTestId("protected")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /sign in/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /welcome back/i })).not.toBeInTheDocument();
   });
 
   it("uses the user just verified by cookie restoration without a second identity request", async () => {
@@ -111,7 +109,7 @@ describe("auth gate", () => {
       { initialEntries: [{ pathname: "/login", state: { signOut: true } }] },
     );
     render(<RouterProvider router={router} />);
-    expect(await screen.findByRole("heading", { name: /sign in/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /welcome back/i })).toBeInTheDocument();
     await waitFor(() => expect(useAuthStore.getState().user).toBeNull());
     expect(router.state.location.pathname).toBe("/login");
   });
@@ -120,12 +118,12 @@ describe("auth gate", () => {
     useAuthStore.setState({ hydrated: false });
     vi.mocked(fetch).mockResolvedValue(new Response("", { status: 401 }));
     renderAt("/login");
-    expect(await screen.findByRole("heading", { name: /sign in/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /welcome back/i })).toBeInTheDocument();
   });
 
   it("redirects to /login when unauthenticated", async () => {
     renderAt("/chat");
-    expect(await screen.findByRole("heading", { name: /sign in/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /welcome back/i })).toBeInTheDocument();
     expect(screen.queryByTestId("protected")).not.toBeInTheDocument();
   });
 
@@ -146,7 +144,7 @@ describe("auth gate", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify(SAMPLE_USER)));
     renderAt("/chat/conversation-1?focus=yes#message");
     expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /sign in/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /welcome back/i })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /refresh/i }));
     expect(await screen.findByTestId("protected")).toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/auth/refresh"))).toHaveLength(2);
@@ -154,13 +152,10 @@ describe("auth gate", () => {
 
   it("logs in via POST /im/v1/auth/login and stores session", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          access_token: "tok-new",
-          user: SAMPLE_USER
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      )
+      Response.json({
+        access_token: "tok-new",
+        user: SAMPLE_USER
+      })
     );
 
     renderAt("/login");
@@ -180,10 +175,7 @@ describe("auth gate", () => {
 
   it("shows inline error on 401 login response", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "invalid credentials" }), {
-        status: 401,
-        headers: { "content-type": "application/json" }
-      })
+      Response.json({ detail: "invalid credentials" }, { status: 401 })
     );
 
     renderAt("/login");
@@ -198,13 +190,10 @@ describe("auth gate", () => {
 
   it("returns to the full protected path, query, and hash after login", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          access_token: "tok-new",
-          user: SAMPLE_USER
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      )
+      Response.json({
+        access_token: "tok-new",
+        user: SAMPLE_USER
+      })
     );
 
     const router = createMemoryRouter(
@@ -223,7 +212,7 @@ describe("auth gate", () => {
     );
     render(<RouterProvider router={router} />);
 
-    await screen.findByRole("heading", { name: /sign in/i });
+    await screen.findByRole("heading", { name: /welcome back/i });
     await userEvent.type(screen.getByLabelText(/username/i), "alex");
     await userEvent.type(screen.getByLabelText(/^password$/i), "secret12");
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
@@ -232,5 +221,93 @@ describe("auth gate", () => {
     expect(router.state.location.pathname).toBe("/chat/conversation-1");
     expect(router.state.location.search).toBe("?message_id=message-7");
     expect(router.state.location.hash).toBe("#focus");
+  });
+
+  it("renders the login form on cleartext HTTP when navigator.locks is undefined", async () => {
+    Object.defineProperty(window.navigator, "locks", { configurable: true, value: undefined });
+    useAuthStore.setState({ hydrated: false, hydrationError: false, user: null, accessToken: null });
+    vi.mocked(fetch).mockResolvedValue(new Response("", { status: 401 }));
+
+    renderAt("/login");
+
+    expect(await screen.findByRole("heading", { name: /welcome back/i })).toBeInTheDocument();
+    expect(screen.queryByText(/restoring/i)).not.toBeInTheDocument();
+  });
+
+  it("falls through to the login form when another frozen tab holds the session lock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    Object.defineProperty(window.navigator, "locks", {
+      configurable: true,
+      value: { request: () => new Promise(() => {}) }
+    });
+    useAuthStore.setState({ hydrated: false, hydrationError: false, user: null, accessToken: null });
+    vi.mocked(fetch).mockResolvedValue(new Response("", { status: 401 }));
+
+    renderAt("/login");
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^password$/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+
+    expect(await screen.findByLabelText(/^password$/i)).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows a retryable alert instead of a blank screen when /auth/me hangs on a protected route", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    useAuthStore.getState().setSession({ access_token: "tok", user: SAMPLE_USER });
+    vi.mocked(fetch).mockImplementation(() => new Promise(() => {}));
+
+    renderAt("/chat");
+    expect(screen.queryByTestId("protected")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /refresh/i })).toBeInTheDocument();
+  });
+
+  it("keeps protected children mounted without unmount/remount across offline_cached -> online recovery", async () => {
+    let mountCount = 0;
+    let unmountCount = 0;
+    function LifecycleProbe() {
+      useEffect(() => {
+        mountCount += 1;
+        return () => {
+          unmountCount += 1;
+        };
+      }, []);
+      return <div data-testid="continuous-shell">continuous</div>;
+    }
+
+    useAuthStore.setState({
+      user: SAMPLE_USER,
+      accessToken: null,
+      hydrated: true,
+      hydrationError: false,
+      sessionMode: "offline_cached",
+      verifiedAt: null,
+    });
+
+    const router = createMemoryRouter(
+      [{ path: "/chat", element: <RequireAuth><LifecycleProbe /></RequireAuth> }],
+      { initialEntries: ["/chat"] },
+    );
+    render(<RouterProvider router={router} />);
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
+
+    // Background refresh succeeds -> setSession(session, true) upgrades to online without unmounting.
+    act(() => {
+      useAuthStore.getState().setSession({ access_token: "fresh-online", user: SAMPLE_USER }, true);
+    });
+    expect(screen.getByTestId("continuous-shell")).toBeInTheDocument();
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
   });
 });

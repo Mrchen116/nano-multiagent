@@ -1,17 +1,26 @@
+import { personalHttp } from '@nano/product-contracts/im-personal-http';
+import { jsonRouteOptions } from './json-response.js';
+import { externalAvatarId } from "./identity.js";
+import { isPersonalCollaborationScope } from '@nano/product-contracts';
+import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
+import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
+import { conversationName } from './conversation-name.js';
+import {parseAvatarVariant} from './configuration-input.js';
 import {configurationOperations} from './configuration-assembly.js';
 import { captureTaskContextAccess, personalSourceAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
+import { threadRelayMetadata } from './threads.js';
+import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {isRecord} from './node-rpc-values.js';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
-import { requireSettingsNodeOnline } from './agent-settings.js';
-import { personalAgentDefaultInstructions } from './personal-agent-defaults.js';
-import { changeCapability, featureDependencies } from '@nano/product-contracts/capabilities';
+import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.js';
+import { readNodeCapabilitiesRaw } from './agent-creation.js';
+import { changeCapability, definitionsForRole, sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { all, one, now, fail, body, params, transaction, type Row, type ImContext } from './context.js';
+import { all, one, now, chatId, fail, body, params, transaction, type Row, type ImContext } from './context.js';
 import { conversationAccess } from './conversation-access.js';
 import { profileResponse } from './control.js';
-import { personalInputContext } from './personal-input-context.js';
+import { personalInputBatchContext, personalInputContext } from './personal-input-context.js';
 import { PersonalActions } from './personal-actions.js';
 import {PersonalAgentCreation} from './personal-agent-creation.js';
 
@@ -25,7 +34,12 @@ export class PersonalAgents {
   readonly actions: PersonalActions;
   constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
   get db() { return this.ctx.db; }
-  binding(owner: string) { return one(this.db, 'SELECT * FROM personal_agent_bindings WHERE owner_id=?', owner); }
+  binding(owner: string) {
+    return one(this.db, `SELECT b.*, COALESCE(s.collaboration_scope, 'team') AS collaboration_scope
+      FROM personal_agent_bindings b
+      LEFT JOIN pa_binding_scopes s ON s.binding_id=b.binding_id
+      WHERE b.owner_id=?`, owner);
+  }
   policy(bindingId: string): Row {
     const p = one(this.db, 'SELECT * FROM pa_policies WHERE binding_id=?', bindingId)!;
     return { revision: p.revision, excluded_conversation_ids: JSON.parse(p.excluded_json) };
@@ -33,8 +47,9 @@ export class PersonalAgents {
   state(owner: string) {
     const binding = this.binding(owner), node=binding?one(this.db,'SELECT status FROM nodes WHERE node_id=?',binding.node_id):undefined;
     const runtime=binding?one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',binding.binding_id,binding.node_epoch):undefined;
-    return {binding:binding?{...binding,status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
-      policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key}:null};
+    const profile=binding?readAgentProfile(this.db,binding.agent_id):undefined;
+    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
+      policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key,collaboration_scope:binding.collaboration_scope ?? 'team'}:null};
   }
   private activeBinding(principal: Row): Row | undefined {
     const binding=one(this.db, `SELECT b.* FROM personal_agent_bindings b JOIN node_binding_state n ON n.node_id=b.node_id
@@ -56,14 +71,26 @@ export class PersonalAgents {
   sourceAllowed(b: Row, conversationId: string, mode: 'read'|'write' = 'read') {
     return !!this.sourceAccess(b, conversationId, mode) && !this.policy(b.binding_id).excluded_conversation_ids.includes(conversationId);
   }
-  sourceConversations(b: Row,scope="joined"): Row[] {
+  /** List authorized sources using the requested reader's display perspective.
+   *
+   * Args:
+   *   b: Validated personal binding.
+   *   scope: Discovery scope, unchanged from the source access policy.
+   *   readerId: Owner for settings UI, or PA account ID for model-facing queries.
+   * Returns:
+   *   Accessible source metadata and exclusion flags without expanding access.
+   */
+  sourceConversations(b: Row,scope="joined",readerId: string = b.owner_user_id): Row[] {
     const agentUser = this.ctx.messaging.agentUser(b.agent_id);
     const policy = this.policy(b.binding_id);
     const ids = new Set<string>([...all(this.db,'SELECT conversation_id FROM conversation_participation_history WHERE user_id=?',b.owner_user_id).map(row=>row.conversation_id),
       ...this.ctx.messaging.conversations(agentUser.id,scope).map(row=>row.id),...policy.excluded_conversation_ids]);
     return [...ids].filter(id => this.sourceAccess(b,id)).map(id => {
-      const viewer = conversationAccess(this.db,id,b.owner_user_id) ? b.owner_user_id : agentUser.id;
-      return {...this.ctx.messaging.conversation(id,viewer),excluded:policy.excluded_conversation_ids.includes(id)};
+      const agentIsMember = readerId === agentUser.id && !!conversationAccess(this.db,id,agentUser.id)?.is_member;
+      const viewer = agentIsMember
+        ? agentUser.id
+        : (conversationAccess(this.db,id,b.owner_user_id) ? b.owner_user_id : agentUser.id);
+      return {...this.ctx.messaging.conversation(id,viewer,readerId),excluded:policy.excluded_conversation_ids.includes(id)};
     });
   }
   /** Change future source access using an authenticated owner message, without erasing prior work. */
@@ -77,7 +104,7 @@ export class PersonalAgents {
       if (args.action === 'exclude') excluded.add(args.conversation_id); else excluded.delete(args.conversation_id);
       this.updatePolicy(b.owner_id,{expected_revision:args.expected_revision,excluded_conversation_ids:[...excluded]});
     }
-    return {policy:this.policy(b.binding_id),items:this.sourceConversations(b)};
+    return {policy:this.policy(b.binding_id),items:this.sourceConversations(b,"joined",this.ctx.messaging.agentUser(b.agent_id).id)};
   }
   /** Revalidate every ingress path, including relays queued before a policy change. */
   sourceActor(message:Row) {return message.sender_source_id?`external:${message.conversation_id}:${message.sender_source_id}`:message.sender_user_id;}
@@ -92,16 +119,12 @@ export class PersonalAgents {
     return this.sourceAllowed(b,message.conversation_id) && !!one(this.db,`SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id
       WHERE m.id=? AND ${contactReadable}`,message.id,b.binding_id);
   }
-  private feishuChannel(b: Row, conversationId: string): Row | undefined {
-    const chat=one(this.db,"SELECT * FROM conversations WHERE id=? AND owner_id=? AND config_agent_id=? AND external_source='feishu'",conversationId,b.owner_id,b.agent_id);
-    if(!chat)return;
-    const channel=all(this.db,"SELECT config_json,provider_runtime_json FROM agent_channels WHERE owner_id=? AND node_id=? AND agent_id=? AND provider='feishu' AND enabled=1",b.owner_id,b.node_id,b.agent_id)
-      .find(row=>String(chat.external_chat_id).startsWith(`feishu:${JSON.parse(row.config_json).app_id}:${chat.type==='group'?'group':'dm'}:`));
-    return channel;
-  }
-  private feishuOwner(b: Row, conversationId: string): string | undefined {
-    const channel=this.feishuChannel(b,conversationId);
-    return channel?JSON.parse(channel.provider_runtime_json).owner_open_id:undefined;
+  private externalChannel(b:Row,chat:Row):Row|undefined {
+    if((chat.external_source!=='feishu'&&chat.external_source!=='wechat')||chat.owner_id!==b.owner_id)return;
+    return all(this.db,`SELECT ch.agent_id,ch.node_id,ch.provider,ch.config_json,ch.provider_runtime_json FROM agent_channels ch
+      JOIN agent_profiles a ON a.agent_id=ch.agent_id AND a.node_id=ch.node_id
+      WHERE ch.owner_id=? AND ch.agent_id=? AND ch.provider=? AND ch.enabled=1`,b.owner_id,chat.config_agent_id,chat.external_source)
+      .find(row=>matchesExternalChannel(row,chat));
   }
   /** Identify a private owner destination from current persisted channel facts.
    *
@@ -113,9 +136,19 @@ export class PersonalAgents {
    */
   ownerConversation(b: Row, conversationId: string): boolean {
     if(conversationId===b.conversation_id)return true;
-    const owner=this.feishuOwner(b,conversationId);
-    const chat=one(this.db,'SELECT type,external_chat_id FROM conversations WHERE id=?',conversationId);
-    return !!owner && chat?.type==='direct' && chat.external_chat_id.endsWith(`:dm:${owner}`);
+    const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',conversationId);
+    if(!chat||chat.config_agent_id!==b.agent_id)return false;
+    const channel=this.externalChannel(b,chat);
+    const owner=channel && channel.node_id===b.node_id ? externalChannelOwnerId(channel) : undefined;
+    return !!owner && chat.type==='direct' && chat.external_chat_id.endsWith(`:dm:${owner}`);
+  }
+  /** Check whether a destination belongs to the owner's private chat or an owner-internal conversation. */
+  ownerOrInternalDestination(b: Row, conversationId: string): boolean {
+    return this.ownerConversation(b, conversationId) || isOwnerInternalConversation(this.db, conversationId, b.owner_id);
+  }
+  /** Check whether a destination is strictly pure-owner-private (owner DM or exclusively owner + same-owner `owner_only` Agents). */
+  pureOwnerPrivateDestination(b: Row, conversationId: string): boolean {
+    return this.ownerConversation(b, conversationId) || isPureOwnerPrivateConversation(this.db, conversationId, b.owner_id, b.agent_id);
   }
   /** Resolve identity and participation from persisted origin facts.
    *
@@ -126,23 +159,52 @@ export class PersonalAgents {
    *   Owner identity and current PA participation in the original conversation.
    */
   sourceFacts(b: Row, message: Row) {
-    const chat=one(this.db,'SELECT type,external_source FROM conversations WHERE id=?',message.conversation_id)!;
+    const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
+    const channel=this.externalChannel(b,chat);
+    const providerOwner=channel ? externalChannelOwnerId(channel) : undefined;
     const participant=chat.external_source
-      ? !!this.feishuChannel(b,message.conversation_id)
+      ? !!channel && channel.agent_id===b.agent_id && channel.node_id===b.node_id
       : !!one(this.db,'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',message.conversation_id,this.ctx.messaging.agentUser(b.agent_id).id);
     const isOwner=message.sender_type==='user' && message.sender_user_id===b.owner_user_id
-      && (!message.sender_source_id || message.sender_source_id===this.feishuOwner(b,message.conversation_id));
-    return {is_owner:isOwner,delivery:participant?'participant':'observer',conversation_type:chat.type,channel:chat.external_source??'web'};
+      && (!message.sender_source_id || message.sender_source_id===providerOwner);
+    const provider=storedProviderFacts(this.db,message.id);
+    const sourceId=message.sender_source_id;
+    const direct=ownerDirect(this.db,b.agent_id,message.id);
+    const reply=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
+    const mentioned=this.ctx.messaging.mentionedUsers(message.conversation_id,message.content);
+    const explicit=provider ? (provider.mentioned_bot && channel?[channel.agent_id]:[]) : mentioned.filter(u=>u.username.startsWith('agent:')).map(u=>u.username.slice(6));
+    const ownerRecipient=!sourceId && chat.type==='direct' && !participant && (chat.external_source
+      ? !!providerOwner && chat.external_chat_id.endsWith(`:dm:${providerOwner}`)
+      : !!one(this.db,'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',message.conversation_id,b.owner_user_id));
+    const addressedOwner=!isOwner && (ownerRecipient || (provider ? provider.mentioned_owner||provider.replied_to_owner
+      : mentioned.some(u=>u.id===b.owner_user_id)||reply?.sender?.user_id===b.owner_user_id));
+    const threadRoot = message.thread_root_id ?? message.thread_root_message_id;
+    const followedThread = !!threadRoot && chat.type==='group' && !!one(this.db, 'SELECT 1 FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=? AND following=1', message.conversation_id, threadRoot, this.ctx.messaging.agentUser(b.agent_id).id);
+    const addressedAgent=followedThread || participant && (chat.type==='direct' || (provider ? provider.mentioned_bot||provider.replied_to_bot : this.addressedAgents(message).includes(b.agent_id)));
+    const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
+    const trustedOwnerTaskNotice = message.sender_type==='system'
+      && !sourceId
+      && !this.representedBy(message.id)
+      && this.ownerConversation(b, message.conversation_id)
+      && sysNotice?.kind==='task_graph'
+      && sysNotice?.actor?.type==='user'
+      && sysNotice?.actor?.id===b.owner_user_id
+      && message.sender_user_id===b.owner_user_id;
+    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
+      owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent,explicit_mentioned_agent_ids:explicit,
+      ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
   private addressedAgents(message:Row):string[] {
     const reply=message.interaction_reply_json?JSON.parse(message.interaction_reply_json):message.interaction_reply;
-    return [...new Set([...this.ctx.messaging.mentionedAgents(message.conversation_id,message.content),...(reply?.agent_id?[reply.agent_id]:[])])];
+    const quoted=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
+    return [...new Set([...this.ctx.messaging.mentionedAgents(message.conversation_id,message.content),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[])])];
   }
   private representedBy(id:string):string|undefined {return one(this.db,'SELECT agent_id FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL',id)?.agent_id;}
-  private directOwnerMessage(b:Row,message:Row):boolean {
+  directOwnerMessage(b:Row,message:Row):boolean {
+    if(message.sender_type!=='user')return false;
     const facts=this.sourceFacts(b,message);
     return !this.representedBy(message.id) && facts.is_owner && facts.delivery==='participant' && (facts.conversation_type==='direct' && this.ownerConversation(b,message.conversation_id)
-      || facts.conversation_type==='group' && this.addressedAgents(message).includes(b.agent_id));
+      || facts.conversation_type==='group' && facts.addressed_to_agent);
   }
   /** Project the same original facts for authorization and disclosure evidence.
    *
@@ -159,8 +221,38 @@ export class PersonalAgents {
         ...(message.sender_source_id?{source_id:message.sender_source_id}:{})},
       ...(original.pa_agent_id?{pa_agent_id:original.pa_agent_id}:{}),
       content:message.content,created_at:message.created_at,attachments:original.attachments,
+      ...(original.reply_to?{reply_to:original.reply_to}:{}),
       ...(original.interaction_reply?{interaction_reply:original.interaction_reply}:{}),
       ...(original.interactive?{interactive:original.interactive}:{})};
+  }
+  /** Project per-message facts without repeating shared conversation boilerplate in batch reviews. */
+  compactMessageEvidence(b: Row, message: Row, needsDecision?: boolean): Row {
+    const original = this.ctx.messaging.message(message.id), facts = this.sourceFacts(b, message);
+    const risk = needsDecision ? this.actorRisk(b, this.sourceActor(message)) : undefined;
+    return {
+      id: message.id,
+      ...(needsDecision !== undefined ? { needs_decision: needsDecision } : {}),
+      sender: { id: message.sender_user_id, name: original.sender.display_name, type: message.sender_type, is_owner: facts.is_owner,
+        ...(message.sender_source_id ? { source_id: message.sender_source_id } : {}) },
+      ...(original.pa_agent_id ? { pa_agent_id: original.pa_agent_id } : {}),
+      addressed_to_agent: facts.addressed_to_agent,
+      ...(facts.addressed_to_owner ? { addressed_to_owner: true } : {}),
+      ...(facts.explicit_mentioned_agent_ids.length ? { explicit_mentioned_agent_ids: facts.explicit_mentioned_agent_ids } : {}),
+      ...(risk ? { actor_risk: risk } : {}),
+      content: message.content,
+      created_at: message.created_at,
+      ...(original.attachments.length ? { attachments: original.attachments.map((a: Row) => ({ content_type: a.content_type, file_name: a.file_name })) } : {}),
+      ...(original.reply_to ? { reply_to: { message_id: original.reply_to.message_id } } : {}),
+      ...(original.interaction_reply ? { interaction_reply: original.interaction_reply } : {}),
+      ...(original.interactive ? { interactive: original.interactive } : {}),
+    };
+  }
+  private batchConversationMeta(b: Row, chat: Row): Row {
+    const channel = this.externalChannel(b, chat);
+    const participant = chat.external_source
+      ? !!channel && channel.agent_id === b.agent_id && channel.node_id === b.node_id
+      : !!one(this.db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', chat.id, this.ctx.messaging.agentUser(b.agent_id).id);
+    return { id: chat.id, type: chat.type, delivery: participant ? 'participant' : 'observer', channel: chat.external_source ?? 'web' };
   }
   /** List current restrictions and evidence the owner can actually open. */
   blockedContacts(owner: string) {
@@ -168,7 +260,9 @@ export class PersonalAgents {
     const incidents=this.incidents(owner).items;
     return {items:all(this.db,'SELECT actor_id FROM pa_contact_blocks WHERE binding_id=? ORDER BY rowid DESC',b.binding_id).map(block=>{
       const history=incidents.filter((i:Row)=>i.actor_id===block.actor_id);
-      return {actor_id:block.actor_id,actor_name:history[0]?.actor_name ?? block.actor_id,reason:history[0]?.reason ?? '',
+      const isExternal=block.actor_id.startsWith('external:');
+      const humanRow=!isExternal ? one(this.db,"SELECT avatar_version FROM users WHERE id=? AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system'",block.actor_id) : undefined;
+      return {actor_id:block.actor_id,...(isExternal ? {avatar_id:externalAvatarId(block.actor_id)} : humanRow ? {avatar_version:humanRow.avatar_version ?? null} : {}),actor_name:history[0]?.actor_name ?? block.actor_id,reason:history[0]?.reason ?? '',
         evidence:history.map((i:Row)=>{
           const original=!!conversationAccess(this.db,i.conversation_id,b.owner_user_id);
           return {id:i.id,reason:i.reason,original,conversation_id:original?i.conversation_id:b.conversation_id,message_id:original?i.source_message_id:i.owner_notice_message_id};
@@ -197,11 +291,35 @@ export class PersonalAgents {
     });
     this.wake(b);return {ok:true};
   }
+  /** Resolve whether the owner can open a non-owner conversation and its direct link.
+   *
+   * Args:
+   *   b: Authenticated personal binding.
+   *   conversationId: Target conversation identifier.
+   * Returns:
+   *   Empty object for the owner's own PA DM; otherwise `owner_can_read` and optional `conversation_url`.
+   */
+  ownerReadLink(b: Row, conversationId: string): { owner_can_read?: boolean; conversation_url?: string } {
+    if (this.ownerConversation(b, conversationId)) return {};
+    const ownerCanRead = Boolean(conversationAccess(this.db, conversationId, b.owner_user_id));
+    return {
+      owner_can_read: ownerCanRead,
+      ...(ownerCanRead
+        ? { conversation_url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(conversationId)}` }
+        : {}),
+    };
+  }
   admitSource(principal: Row, args: Row) {
     const b=this.authority(principal,args),m=one(this.db,'SELECT * FROM messages WHERE id=? AND conversation_id=?',args.source_message_id,args.conversation_id);
-    if(!m || this.representedBy(m.id)===b.agent_id || !this.messageAllowed(b,m)) return {allowed:false};
+    if(!m || this.representedBy(m.id)===b.agent_id || (m.sender_type==='agent' && m.sender_user_id===this.ctx.messaging.agentUser(b.agent_id).id) || !this.messageAllowed(b,m))
+      return {allowed:false};
+    const facts=this.sourceFacts(b,m);
+    const providerSkipped=storedProviderFacts(this.db,m.id)?.scope_skipped===true;
+    const eventSkipped=!!one(this.db,"SELECT 1 FROM pa_source_events WHERE binding_id=? AND message_id=? AND state='scope_skipped'",b.binding_id,m.id);
+    if(providerSkipped || eventSkipped || (facts.delivery==='participant' && !chatAllowed(this.db,b.agent_id,m.id)))
+      return {allowed:false,scope_skipped:true};
     this.db.prepare('INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)').run(b.binding_id,m.id,m.conversation_id,this.policy(b.binding_id).revision);
-    return {allowed:true,...this.sourceFacts(b,m),policy_revision:this.policy(b.binding_id).revision,actor_risk:this.actorRisk(b,this.sourceActor(m))};
+    return {allowed:true,...facts,...this.ownerReadLink(b,m.conversation_id),...(m.sender_source_id?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...threadRelayMetadata(this.db,m.id,b.agent_id),policy_revision:this.policy(b.binding_id).revision,actor_risk:this.actorRisk(b,this.sourceActor(m))};
   }
   updatePolicy(owner: string, input: Row) {
     const b = this.binding(owner); if (!b) fail(404, 'personal_agent_not_found');
@@ -261,7 +379,7 @@ export class PersonalAgents {
         const conversation=e.conversation_id?one(this.db,'SELECT type,external_source FROM conversations WHERE id=?',e.conversation_id):undefined;
         const message=e.message_id?this.ctx.messaging.message(e.message_id):null;
         return {...e,lifecycle_revision:JSON.parse(e.payload_json).lifecycle_revision??1,conversation_type:conversation?.type,channel:conversation?.external_source??'web',
-          ...(message?{mentioned_agent_ids:this.addressedAgents(message)}:{}),payload:e.kind==='security.incident'?this.incidentEvent(b,one(this.db,'SELECT * FROM pa_incidents WHERE id=?',JSON.parse(e.payload_json).incident_ref)!):JSON.parse(e.payload_json),
+          ...(message?{mentioned_agent_ids:this.addressedAgents(message),...(conversation?.external_source?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...this.sourceFacts(b,message),...threadRelayMetadata(this.db,message.id,b.agent_id)}:{}),payload:e.kind==='security.incident'?this.incidentEvent(b,one(this.db,'SELECT * FROM pa_incidents WHERE id=?',JSON.parse(e.payload_json).incident_ref)!):e.kind==='credential.handoff.resolved'&&this.ctx.credentialRequests?this.ctx.credentialRequests.projectWakeupPayload(b,JSON.parse(e.payload_json)):JSON.parse(e.payload_json),
           message:message?{...message,sender_source_id:message.sender_source_id}:null};
       });
     for(const event of items) if(event.message_id) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(b.binding_id,event.message_id,event.conversation_id,policy.revision);
@@ -272,6 +390,7 @@ export class PersonalAgents {
     if(!Array.isArray(args.event_ids)||!['received','processed'].includes(args.stage)) fail(422,'invalid_observation_ack');
     transaction(this.db,()=>{ for(const id of args.event_ids) {
       const e=one(this.db,'SELECT * FROM pa_source_events WHERE event_id=? AND binding_id=?',id,b.binding_id);
+      if(e?.state==='scope_skipped')continue; // A late node receipt cannot reopen retired work.
       if(!e || e.state==='revoked' || (e.conversation_id&&!this.sourceAllowed(b,e.conversation_id))) fail(409,'observation_revoked');
       if(e.state!=='processed') this.db.prepare('UPDATE pa_source_events SET state=? WHERE event_id=?').run(args.stage,id);
     }});
@@ -297,15 +416,15 @@ export class PersonalAgents {
     }
     return hash.digest('hex');
   }
-  /** Return original owner inputs and their published UI context; private drafts are not authorization. */
+  /** Return original owner inputs and accessible conversation context; private drafts are not authorization. */
   authorization(principal: Row, args: Row) {
     const b = this.authority(principal,args);
     const messages = all(this.db,"SELECT * FROM messages WHERE sender_user_id=? AND sender_type='user' ORDER BY rowid",b.owner_user_id)
       .filter(m=>!this.representedBy(m.id) && this.sourceFacts(b,m).is_owner && this.messageAllowed(b,m));
     const conversationIds=[...new Set(messages.map(m=>m.conversation_id))];
     const conversations=conversationIds.map(id=>{
-      const chat=one(this.db,'SELECT id,title,type,external_source FROM conversations WHERE id=?',id)!;
-      return {id,name:chat.title,conversation_type:chat.type,channel:chat.external_source??'web',
+      const chat=one(this.db,'SELECT id,title,type,title_is_custom,external_source,config_agent_id FROM conversations WHERE id=?',id)!;
+      return {id,name:conversationName(chat,this.ctx.messaging.members(id),this.ctx.messaging.agentUser(b.agent_id).id),conversation_type:chat.type,channel:chat.external_source??'web',
         messages:all(this.db,'SELECT * FROM messages WHERE conversation_id=? ORDER BY rowid',id)
           .filter(m=>this.messageAllowed(b,m)).map(m=>this.messageEvidence(b,m))};
     });
@@ -315,17 +434,17 @@ export class PersonalAgents {
   }
 
   incidents(owner:string) {
-    const b=this.binding(owner);return {items:b?all(this.db,'SELECT i.*,COALESCE(m.sender_display_name,u.display_name,i.actor_id) actor_name FROM pa_incidents i JOIN messages m ON m.id=i.source_message_id LEFT JOIN users u ON u.id=i.actor_id WHERE i.binding_id=? ORDER BY i.rowid DESC',b.binding_id):[]};
+    const b=this.binding(owner);return {items:b?all(this.db,'SELECT i.*,COALESCE(m.sender_display_name,u.display_name,i.actor_id) actor_name,u.username actor_username,u.avatar_version actor_avatar_version FROM pa_incidents i JOIN messages m ON m.id=i.source_message_id LEFT JOIN users u ON u.id=i.actor_id WHERE i.binding_id=? ORDER BY i.rowid DESC',b.binding_id).map(({actor_username,actor_avatar_version,...row}) => row.actor_id.startsWith('external:') ? {...row,avatar_id:externalAvatarId(row.actor_id)} : (actor_username && !actor_username.startsWith('agent:') && !actor_username.startsWith('shadow:') && actor_username!=='system' ? {...row,avatar_version:actor_avatar_version ?? null} : row)):[]};
   }
   /** Project unfinished communication from persisted receipts, not model claims. */
   incidentEvent(b:Row,incident:Row) {
     const source=this.sourceAllowed(b,incident.conversation_id)?one(this.db,`SELECT m.content,
       COALESCE(NULLIF(m.sender_display_name,''),NULLIF(u.display_name,'')) actor_name,
-      c.id conversation_id,c.title conversation_name,c.type conversation_type
+      c.id conversation_id,c.title conversation_name,c.type conversation_type,c.title_is_custom,c.external_source,c.config_agent_id
       FROM messages m JOIN conversations c ON c.id=m.conversation_id LEFT JOIN users u ON u.id=?
       WHERE m.id=?`,incident.actor_id,incident.source_message_id):undefined;
     const identity=source?{...(source.actor_name?{actor_name:source.actor_name}:{}),
-      conversation:{id:source.conversation_id,name:source.conversation_name,type:source.conversation_type}}:{};
+      conversation:{id:source.conversation_id,name:conversationName({title:source.conversation_name,type:source.conversation_type,title_is_custom:source.title_is_custom,external_source:source.external_source,config_agent_id:source.config_agent_id},this.ctx.messaging.members(source.conversation_id),this.ctx.messaging.agentUser(b.agent_id).id),type:source.conversation_type}}:{};
     const automatic=one(this.db,'SELECT 1 FROM pa_contact_violations WHERE incident_id=? AND triggered_block=1',incident.id);
     if(automatic) {
       // The system action remains reportable to the owner after source access or contact policy changes.
@@ -412,7 +531,10 @@ export class PersonalAgents {
       case 'pa.runtime.status':
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
         this.db.prepare('INSERT OR REPLACE INTO pa_runtime_status VALUES(?,?,?)').run(b.binding_id,b.node_epoch,Number(args.available));return {recorded:true};
-      case 'pa.input.context': return personalInputContext(this.db,args.source_message_id,m=>this.messageAllowed(b,m),m=>this.messageEvidence(b,m));
+      case 'pa.input.context':
+        return Array.isArray(args.source_message_ids)
+          ? personalInputBatchContext(this.db, args.conversation_id, args.source_message_ids, cid => this.sourceAllowed(b, cid), m => this.messageAllowed(b, m), chat => this.batchConversationMeta(b, chat), (m, needsDecision) => this.compactMessageEvidence(b, m, needsDecision))
+          : personalInputContext(this.db,args.source_message_id,m=>this.messageAllowed(b,m),m=>this.messageEvidence(b,m));
       case 'pa.incidents.pending': return this.pendingIncidents(principal,args);
       case 'pa.incident.read': return this.incidentRead(principal,args);
       case 'pa.source.admit': return this.admitSource(principal,args);
@@ -420,6 +542,7 @@ export class PersonalAgents {
       case 'pa.observations.ack': return this.acknowledge(principal,args);
       case 'pa.incident.report': return this.incident(principal,args);
       case 'pa.incident.receipt': return this.incidentReceipt(principal,args);
+      case 'pa.action.status': return this.actions.status(b,args);
       case 'pa.action.prepare': return this.actions.prepareChecked(principal,args);
       case 'pa.action.review-result': return this.actions.review(principal,args);
       case 'pa.action.commit': return this.actions.commitChecked(principal,args);
@@ -433,36 +556,129 @@ export class PersonalAgents {
 export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
   const pa=ctx.personal!; const ops=configurationOperations(ctx);
   const user=(req:any)=>ctx.identity.authenticateRequest(req);
-  app.get('/im/v1/personal-agent',req=>pa.state(user(req).owner_id));
-  app.post('/im/v1/personal-agent',async(req,reply)=>{
+  const discardUncommittedBinding=(binding:Row,ownerId:string):boolean=>{
+    if(binding.status==='active'||activeConfigOperation(ctx.db,binding.agent_id,ownerId)||readAgentProfile(ctx.db,binding.agent_id))return false;
+    transaction(ctx.db,()=>{
+      ctx.db.prepare('DELETE FROM pa_runtime_status WHERE binding_id=?').run(binding.binding_id);
+      ctx.db.prepare('DELETE FROM pa_policies WHERE binding_id=?').run(binding.binding_id);
+      ctx.db.prepare('DELETE FROM pa_binding_scopes WHERE binding_id=?').run(binding.binding_id);
+      ctx.db.prepare("DELETE FROM personal_agent_bindings WHERE binding_id=? AND status!='active'").run(binding.binding_id);
+      ctx.db.prepare('DELETE FROM pa_node_residencies WHERE node_id=? AND owner_id=? AND NOT EXISTS (SELECT 1 FROM personal_agent_bindings WHERE node_id=? AND owner_id=?)')
+        .run(binding.node_id,ownerId,binding.node_id,ownerId);
+    });
+    return true;
+  };
+  app.route({ ...jsonRouteOptions(personalHttp.state), handler: req=>pa.state(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.create), handler: async(req,reply)=>{
     const u=user(req),input=body(req);
+    const avatar=parseAvatarVariant(input.avatar_variant);
+    if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
-    const node=one(ctx.db,'SELECT n.*,b.node_epoch FROM nodes n JOIN node_binding_state b ON b.node_id=n.node_id WHERE n.node_id=? AND n.owner_id=?',input.node_id,u.owner_id);
-    if(!node) fail(404,'node_not_found');
     return ops.serialized(`personal:${u.owner_id}`,async()=>{
       let b=pa.binding(u.owner_id);
-      if(b && b.request_key!==input.request_key) return pa.state(u.owner_id);
-      if(!b) {
-        const id=randomUUID(),agent=`pa_${id.replaceAll('-','').slice(0,12)}`,conversation=`c_${randomUUID().replaceAll('-','').slice(0,12)}`;
-        transaction(ctx.db,()=>{
-          ctx.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(u.id);
-          ctx.db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,u.owner_id,u.id,agent,node.node_id,node.node_epoch,conversation,input.display_name.trim(),input.request_key,'pending',null,now());
-          ctx.db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(id);
-          ctx.db.prepare('INSERT OR IGNORE INTO pa_node_residencies VALUES(?,?)').run(node.node_id,u.owner_id);
-        });
-        b=pa.binding(u.owner_id)!;
+      const confirming = input.confirm_binding_id !== undefined;
+      if (confirming && (!b || b.binding_id !== input.confirm_binding_id || b.request_key !== input.request_key || b.node_id !== input.node_id)) {
+        fail(409, 'personal_agent_creation_changed');
       }
-      if(b.status==='active') return pa.state(u.owner_id);
-      const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
-      const recovered=await ops.recover(b.agent_id,u.owner_id);
-      if(!recovered) {
-        const resolved=await ctx.gateway.request(b.node_id,'node.capabilities.resolve',{});
-        const catalog=resolved?.capabilities;
-        if(!catalog||!Array.isArray(catalog.tools))fail(503,'node_capabilities_unavailable');
-        const tools=[...new Set([...catalog.tools.filter(isRecord).filter(tool=>tool.default_on||tool.name==='send_message').map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'personal_sources','agent_creation'])];
-        let candidate={agent_id:b.agent_id,display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,custom_prompt:personalAgentDefaultInstructions,features:Object.fromEntries(featureDependencies.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'default_discovery',tool_allowlist:tools,group_reply_policy:'manual',default_model:null,model_fallbacks:[],workspace_root:null};
-        for(const feature of featureDependencies) candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
-        await ops.create(candidate,u.owner_id,b.node_id);
+      const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=?',id,u.owner_id,u.owner_id);
+      if(!nodeBinding(input.node_id)) {
+        if(b?.status==='pending' && b.node_id===input.node_id && b.request_key===input.request_key) discardUncommittedBinding(b,u.owner_id);
+        fail(404,'node_not_found');
+      }
+      if(b?.status==='active') {
+        if(b.request_key===input.request_key && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+          fail(409,'collaboration_scope_conflict');
+        }
+        return pa.state(u.owner_id);
+      }
+      let alreadyCommitted=false;
+      if(b) {
+        const sameRequest=b.request_key===input.request_key;
+        if(sameRequest && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+          fail(409,'collaboration_scope_conflict');
+        }
+        try {
+          await ops.recover(b.agent_id,u.owner_id);
+        } catch(error) {
+          discardUncommittedBinding(b,u.owner_id);
+          throw error;
+        }
+        const profile=readAgentProfile(ctx.db,b.agent_id);
+        if(profile && (profile.is_stale || profile.owner_id!==u.owner_id || profile.node_id!==b.node_id)) {
+          fail(409,{code:'personal_agent_registration_unavailable',message:'Reconnect the original computer to confirm assistant registration, then retry.'});
+        }
+        alreadyCommitted=Boolean(profile);
+        if(!alreadyCommitted && !sameRequest) {
+          if(!discardUncommittedBinding(b,u.owner_id)) {
+            fail(409,{code:'personal_agent_creation_pending',message:'Personal assistant setup is still in progress. Retry the pending setup.'});
+          }
+          b=undefined;
+        }
+      }
+      // A confirmation may recover the original operation, but only an explicit create can start one.
+      if (confirming && !alreadyCommitted) fail(409, 'personal_agent_creation_changed');
+      if(!alreadyCommitted) {
+        const targetNodeId=b?.node_id ?? input.node_id;
+        let catalog: Awaited<ReturnType<typeof readNodeCapabilitiesRaw>>;
+        try {
+          catalog=await readNodeCapabilitiesRaw(ctx,targetNodeId,u.owner_id,{allowUnboundRequestFallback:true});
+          if(!Array.isArray(catalog?.tools)) fail(502,'Invalid computer capabilities');
+        } catch(error) {
+          if(b) discardUncommittedBinding(b,u.owner_id);
+          const errObj=error as {statusCode?:number;code?:string;detail?:unknown;message?:string}|null;
+          const status=Number(errObj?.statusCode ?? 0);
+          const msg=typeof errObj?.detail==='string' ? errObj.detail : String(errObj?.message ?? '');
+          const hasLiveNodesMap=ctx.gateway?.nodes instanceof Map;
+          const isNodeOffline=
+            errObj?.code==='node_offline' ||
+            /offline|not connected/i.test(msg) ||
+            (status===503 && (!hasLiveNodesMap ? msg==='' : !settingsConnection(ctx,{owner_id:u.owner_id,node_id:targetNodeId})));
+          if(status===504 || errObj?.code==='catalog_timeout') fail(504,{code:'node_capabilities_timeout',message:'Reading computer capabilities timed out. Retry in a few seconds.'});
+          if(isNodeOffline) fail(503,{code:'node_offline',message:'Target computer is offline. Reconnect Crewden Desktop and retry.'});
+          if(status===502 || status===503) fail(502,{code:'node_capabilities_unavailable',message:'Computer capabilities are temporarily unavailable. Retry shortly.'});
+          throw error;
+        }
+        // Read the epoch after the catalog RPC, immediately before persisting the creation identity.
+        const node=nodeBinding(targetNodeId);
+        if(!node) {
+          if(b) discardUncommittedBinding(b,u.owner_id);
+          fail(404,'node_not_found');
+        }
+        if(!b) {
+          const requestedScope = input.collaboration_scope ?? 'team';
+          const id=randomUUID(),agent=`pa_${id.replaceAll('-','').slice(0,12)}`,conversation=chatId('c_');
+          transaction(ctx.db,()=>{
+            ctx.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(u.id);
+            ctx.db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,u.owner_id,u.id,agent,node.node_id,node.node_epoch,conversation,input.display_name.trim(),input.request_key,'pending',null,now());
+            ctx.db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES(?,?)').run(id,requestedScope);
+            ctx.db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(id);
+            ctx.db.prepare('INSERT OR IGNORE INTO pa_node_residencies VALUES(?,?)').run(node.node_id,u.owner_id);
+          });
+          b=pa.binding(u.owner_id)!;
+        } else if(b.node_epoch!==node.node_epoch) {
+          ctx.db.prepare('UPDATE personal_agent_bindings SET node_epoch=? WHERE binding_id=?').run(node.node_epoch,b.binding_id);
+          b=pa.binding(u.owner_id)!;
+        }
+        const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
+        const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
+        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation'])];
+        const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
+        const paFeatures=definitionsForRole(true);
+        const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
+        const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
+        const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
+        let candidate={agent_id:b.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:null,model_fallbacks:[],workspace_root:null};
+        for(const feature of paFeatures) {
+          if (feature.key === 'computer_use' && !supportsComputerUse) continue;
+          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
+        }
+        candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
+        try {
+          await ops.create(candidate,u.owner_id,b.node_id);
+        } catch(error) {
+          discardUncommittedBinding(b,u.owner_id);
+          throw error;
+        }
       }
       transaction(ctx.db,()=>{
         const agentUser=ctx.messaging.agentUser(b!.agent_id);
@@ -474,10 +690,10 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       });
       reply.code(201);return pa.state(u.owner_id);
     });
-  });
-  app.patch('/im/v1/personal-agent',async req=>{
+  } });
+  app.route({ ...jsonRouteOptions(personalHttp.rename), handler: async req=>{
     const u=user(req),b=pa.binding(u.owner_id),name=body(req).display_name;
-    if(!b)fail(404,'personal_agent_not_found');if(typeof name!=='string'||!name.trim()||name.length>80)fail(422,'invalid_name');
+    if(!b||b.status!=='active')fail(404,'personal_agent_not_found');if(typeof name!=='string'||!name.trim()||name.length>80)fail(422,'invalid_name');
     return ops.serialized(b.agent_id,async()=>{
       const candidateFor = (profile: AgentProfileRecord) => ({...profileResponse(profile,true),display_name:name.trim()});
       if (await ops.recoverEdit(b.agent_id,u.owner_id,undefined,candidateFor)) return pa.state(u.owner_id);
@@ -486,7 +702,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       await ops.update(profile,candidateFor(profile),u.owner_id);
       return pa.state(u.owner_id);
     });
-  });
+  } });
   const settingsOwner = (req: import('fastify').FastifyRequest) => {
     const u=user(req), binding=pa.binding(u.owner_id);
     if (!binding) fail(404,'personal_agent_not_found');
@@ -498,12 +714,12 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     requireSettingsNodeOnline(ctx,profile);
     return u.owner_id;
   };
-  app.patch('/im/v1/personal-agent/policy',req=>pa.updatePolicy(settingsOwner(req),body(req)));
-  app.get('/im/v1/personal-agent/sources',req=>{const b=pa.binding(user(req).owner_id);return {policy:b?pa.policy(b.binding_id):null,items:b?pa.sourceConversations(b):[]};});
-  app.get('/im/v1/personal-agent/blocked-contacts',req=>pa.blockedContacts(user(req).owner_id));
-  app.delete('/im/v1/personal-agent/blocked-contacts/:actorId',req=>pa.unblockContact(settingsOwner(req),params(req).actorId));
-  app.get('/im/v1/personal-agent/incidents',req=>pa.incidents(user(req).owner_id));
-  app.post('/im/v1/personal-agent/incidents/:id',req=>{
+  app.route({ ...jsonRouteOptions(personalHttp.policy), handler: req=>pa.updatePolicy(settingsOwner(req),body(req)) });
+  app.route({ ...jsonRouteOptions(personalHttp.sources), handler: req=>{const b=pa.binding(user(req).owner_id);return {policy:b?pa.policy(b.binding_id):null,items:b?.status==='active'?pa.sourceConversations(b):[]};} });
+  app.route({ ...jsonRouteOptions(personalHttp.blocks), handler: req=>pa.blockedContacts(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.unblock), handler: req=>pa.unblockContact(settingsOwner(req),params(req).actorId) });
+  app.route({ ...jsonRouteOptions(personalHttp.incidents), handler: req=>pa.incidents(user(req).owner_id) });
+  app.route({ ...jsonRouteOptions(personalHttp.decide), handler: req=>{
     const b=pa.binding(user(req).owner_id);if(!b)fail(404,'personal_agent_not_found');
     const incident=one(ctx.db,'SELECT * FROM pa_incidents WHERE id=? AND binding_id=?',params(req).id,b.binding_id),action=body(req).action;
     if(!incident)fail(404,'incident_not_found');if(!['block','misunderstanding','dismiss'].includes(action))fail(422,'invalid_incident_action');
@@ -517,5 +733,5 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         ctx.db.prepare('UPDATE pa_policies SET revision=revision+1 WHERE binding_id=?').run(b.binding_id);
       }
     });if(action!=='dismiss')pa.wake(b);return pa.incidents(b.owner_id).items.find((i:Row)=>i.id===incident.id);
-  });
+  } });
 }

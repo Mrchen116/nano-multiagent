@@ -15,9 +15,9 @@ it('saves, preserves omitted mode, clears inheritance and rejects invalid approv
   app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.message}));
   registerControlRoutes(app, ctx);
   ctx.gateway.request = async (_node, _action, payload) => ({status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: payload.agent});
-  const patch = (profile_version: number, fields: Record<string, unknown>) => app.inject({method: 'PATCH', url: '/im/v1/agents/a/config', payload: {display_name: 'Agent', group_reply_policy: 'manual', profile_version, ...fields}});
+  const patch = (profile_version: number, fields: Record<string, unknown>) => app.inject({method: 'PATCH', url: '/im/v1/agents/a/config', payload: {display_name: 'Agent', collaboration_scope: 'team', profile_version, ...fields}});
   try {
-    const created = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'b', display_name: 'Second', workspace_root: '/b', group_reply_policy: 'manual', skills: [], approval_mode: 'cc'}});
+    const created = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'b', display_name: 'Second', workspace_root: '/b', collaboration_scope: 'team', skills: [], approval_mode: 'cc'}});
     expect(created.statusCode).toBe(201);
     expect(created.json().approval_mode).toBe('cc');
     for (const [version, fields, expected] of [[1, {approval_mode: 'codex'}, 'codex'], [2, {}, 'codex'], [3, {approval_mode: 'cc'}, 'cc'], [4, {approval_mode: null}, null]] as const) {
@@ -64,10 +64,9 @@ it('upgrades existing profiles to inherited mode without rewriting their saved s
   } finally { db.close(); rmSync(directory, {recursive: true, force: true}); }
 });
 
-// Baseline a34af8473: DEL differs between the two persisted fingerprint formats.
-it('retains historical Unicode configuration receipts without normalizing their DEL difference', () => {
-  const configuration = {"agent_id":"agent","display_name":"\u4e2d\u6587\ud83d\ude00","custom_prompt":"\u63d0\u793a\u007f\u0080\u2028\ud800","heartbeat_json":"{\"z\":\"\u7b49\u5019\ud83d\ude00\u007f\",\"a\":{\"b\":2,\"a\":1}}","skills":[],"skills_selection_mode":"explicit_allowlist"};
-  expect(agentConfigurationFingerprint(configuration)).toBe("641c5f675dc5df748d30d90b2f48419b547f67137b915ec93329bb6f85f74c10");
-  expect(candidateFingerprint(configuration)).toBe("0579b27719ef2e8de51f2f88fe8cdb2ec3167b2e3bbf166c3eddc9d4ad6ddc34");
-  expect(gatewayCandidate(configuration).heartbeat_json).toBe("{\"a\":{\"a\":1,\"b\":2},\"z\":\"\\u7b49\\u5019\\ud83d\\ude00\\u007f\"}");
+it('keeps Unicode configuration fingerprints deterministic for node and IM projections', () => {
+  const configuration = {agent_id:'agent',display_name:'中文😀',heartbeat_json:JSON.stringify({z:'等待😀',a:{b:2,a:1}}),skills:[],skills_selection_mode:'explicit_denylist'};
+  expect(candidateFingerprint(configuration)).toBe(agentConfigurationFingerprint(configuration));
+  expect(candidateFingerprint({...configuration,initial_role:'角色'})).toBe(candidateFingerprint(configuration));
+  expect(JSON.parse(gatewayCandidate(configuration).heartbeat_json!)).toEqual({a:{a:1,b:2},z:'等待😀'});
 });

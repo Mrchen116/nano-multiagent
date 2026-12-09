@@ -14,24 +14,34 @@ function isSupported(value: string): value is Locale {
 }
 
 function readPersistedLocale(): Locale {
-  if (typeof window === "undefined") return "en";
+  if (typeof window === "undefined" || typeof window.localStorage?.getItem !== "function") return "en";
   const raw = window.localStorage.getItem(I18N_STORAGE_KEY);
   if (raw && isSupported(raw)) return raw;
   return "en";
 }
 
+function syncDocumentLanguage(locale: Locale) {
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.lang = locale === "zh" ? "zh-CN" : "en";
+  }
+}
+
 export const i18n = i18next.createInstance();
+
+const initialLocale = readPersistedLocale();
 
 i18n.use(initReactI18next).init({
   resources: {
     en: { translation: enResources },
     zh: { translation: zhResources }
   },
-  lng: readPersistedLocale(),
+  lng: initialLocale,
   fallbackLng: "en",
   interpolation: { escapeValue: false },
   returnNull: false
 });
+
+syncDocumentLanguage(initialLocale);
 
 export function getCurrentLanguage(): Locale {
   const current = i18n.language;
@@ -41,7 +51,8 @@ export function getCurrentLanguage(): Locale {
 export function setLanguage(next: Locale) {
   if (!isSupported(next)) return;
   i18n.changeLanguage(next);
-  if (typeof window !== "undefined") {
+  syncDocumentLanguage(next);
+  if (typeof window !== "undefined" && typeof window.localStorage?.setItem === "function") {
     window.localStorage.setItem(I18N_STORAGE_KEY, next);
   }
 }

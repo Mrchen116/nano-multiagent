@@ -22,14 +22,15 @@ final class SendRecoveryTests: XCTestCase {
         await first.send("chat")
         let key = try XCTUnwrap(first.pending["chat"]?.key)
         let original = try XCTUnwrap(first.pending["chat"]?.requestBody)
-        first.stop(); first.clear()
+        first.stop(); first.resetProjection()
 
         // A fresh transport owner restores credentials and reads disk, as after process termination.
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
+        await restored.restoreAttempts()
         XCTAssertEqual(restored.pending["chat"]?.key, key)
-        XCTAssertEqual(restored.attachments["chat"]?.first?.file_name, "kept.png")
+        XCTAssertEqual(restored.pending["chat"]?.attachments.first?.file_name, "kept.png")
         await restored.loadConversations()
         restored.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
         restored.drafts["chat"] = "new work"
@@ -48,9 +49,9 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertNil(restored.pending["chat"])
         XCTAssertEqual(restored.drafts["chat"], "new work")
         XCTAssertEqual(restored.attachments["chat"]?.map(\.id), [newAttachment.id])
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
+        XCTAssertTrue(try handoffAttempts().isEmpty)
         XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
-        restored.clear()
+        restored.resetProjection()
     }
 
     func testRestoredCommittedCardUsesNamespacedLookupAndDoesNotResend() async throws {
@@ -59,7 +60,7 @@ final class SendRecoveryTests: XCTestCase {
         do { _ = try await first.submitInteraction("chat", input: input, key: "card-key"); XCTFail("Expected lost acknowledgement") } catch {}
         XCTAssertNil(first.pending["chat"])
         XCTAssertEqual(first.interactionAttempt("chat", sourceMessageID: "card")?.key, "card-key")
-        first.clear()
+        first.resetProjection()
         await transport.setLookup(status: 200)
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
@@ -72,8 +73,8 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertNil(restored.interactionAttempt("chat", sourceMessageID: "card"))
         XCTAssertEqual(restored.drafts["chat"], "keep this unrelated text")
         XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
-        restored.clear()
+        XCTAssertTrue(try handoffAttempts().isEmpty)
+        restored.resetProjection()
     }
 
     func testUnknownCardRetryKeepsOriginalBytesAndRawPostKey() async throws {
@@ -90,7 +91,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(sent.map { $0.value(forHTTPHeaderField: "Idempotency-Key") }, ["raw", "raw"])
         XCTAssertEqual(lookups, ["interaction:user:raw", "interaction:user:raw"])
         XCTAssertNil(restored.interactionPending["card"])
-        first.clear(); restored.clear()
+        first.resetProjection(); restored.resetProjection()
     }
 
     func testWriteFailureDoesNotPostAndConflictChecksAuthoritativeReceipt() async throws {
@@ -101,9 +102,10 @@ final class SendRecoveryTests: XCTestCase {
         await blocked.send("chat")
         let blockedRequests = await blockedTransport.sent()
         XCTAssertTrue(blockedRequests.isEmpty)
-        XCTAssertNil(blocked.pending["chat"])
-        XCTAssertEqual(blocked.drafts["chat"], "do not lose")
-        blocked.clear()
+        XCTAssertEqual(blocked.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(blocked.optimisticMessages.first?.draft.content, "do not lose")
+        XCTAssertEqual(blocked.drafts["chat"], "")
+        blocked.resetProjection()
         try FileManager.default.removeItem(at: directory)
 
         let (store, transport, _) = try await makeStore(firstPostStatus: 409)
@@ -115,7 +117,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(lookups.count, 1)
         XCTAssertNil(store.pending["chat"])
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["sent"])
-        store.clear()
+        store.resetProjection()
     }
 
     func testSignOutAndPermissionRevocationRemoveDiskAndRejectLateResult() async throws {
@@ -123,37 +125,41 @@ final class SendRecoveryTests: XCTestCase {
         store.drafts["chat"] = "private"
         let send = Task { await store.send("chat") }
         await transport.waitForPost()
-        XCTAssertEqual(try disk.load(origin: origin, userID: user.id).count, 1)
+        XCTAssertEqual(try handoffAttempts().count, 1)
         _ = await store.client.session.signOut()
-        store.clear()
+        // This unit owns no AppModel observer. Apply its actual controller cleanup primitive
+        // explicitly; Session only publishes lifecycle and never deletes the legacy source.
+        try purgeHandoffs()
+        store.resetProjection()
         await transport.releasePost()
         await send.value
         XCTAssertTrue(store.timelines.isEmpty)
         XCTAssertTrue(store.pending.isEmpty)
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
+        XCTAssertTrue(try handoffAttempts().isEmpty)
 
         let (revoked, _, _) = try await makeStore()
         revoked.drafts["chat"] = "remove with permission"
         await revoked.send("chat")
-        XCTAssertEqual(try disk.load(origin: origin, userID: user.id).count, 1)
+        XCTAssertEqual(try handoffAttempts().count, 1)
         await revoked.inspectConversation("chat")
         XCTAssertNil(revoked.pending["chat"])
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
-        revoked.clear()
+        XCTAssertTrue(try handoffAttempts().isEmpty)
+        revoked.resetProjection()
     }
 
     func testOriginAndAccountIsolationAndAccountIneligibilityCleanup() async throws {
         let (store, transport, _) = try await makeStore()
         store.drafts["chat"] = "owner only"
         await store.send("chat")
-        XCTAssertEqual(try disk.load(origin: origin, userID: user.id).count, 1)
-        XCTAssertTrue(try disk.load(origin: URL(string: "https://other.example.test")!, userID: user.id).isEmpty)
-        XCTAssertTrue(try disk.load(origin: origin, userID: "other").isEmpty)
+        XCTAssertEqual(try handoffAttempts().count, 1)
+        XCTAssertTrue(try handoffAttempts(origin: URL(string: "https://other.example.test")!).isEmpty)
+        XCTAssertTrue(try handoffAttempts(userID: "other").isEmpty)
         var disabled = user; disabled.membership_status = "suspended"
-        await transport.setCurrentUser(try JSONEncoder().encode(disabled))
+        await transport.setCurrentUser(try wireFixture(disabled))
         _ = try await store.client.session.updateUser()
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
-        store.clear()
+        try purgeHandoffs()
+        XCTAssertTrue(try handoffAttempts().isEmpty)
+        store.resetProjection()
     }
 
     func testBackgroundStopKeepsUnknownAttemptAndLateConfirmationKeepsNewDraft() async throws {
@@ -168,12 +174,13 @@ final class SendRecoveryTests: XCTestCase {
             await send.value
             XCTAssertEqual(store.drafts["chat"], "new draft")
             XCTAssertEqual(store.pending["chat"] != nil, status == 0)
-            XCTAssertEqual(try disk.load(origin: origin, userID: user.id).count, status == 0 ? 1 : 0)
-            store.clear()
+            XCTAssertEqual(try handoffAttempts().count, status == 0 ? 1 : 0)
+            store.resetProjection()
             let reopened = ChatStore(client: store.client, user: user)
+            await reopened.restoreAttempts()
             XCTAssertEqual(reopened.pending["chat"] != nil, status == 0)
-            reopened.clear()
-            try disk.remove(origin: origin, userID: user.id)
+            reopened.resetProjection()
+            try purgeHandoffs()
         }
     }
 
@@ -185,57 +192,159 @@ final class SendRecoveryTests: XCTestCase {
         _ = try await store.client.session.login(username: "user", password: "test")
         await store.send("chat", retry: true)
         let sent = await transport.sent()
-        XCTAssertEqual(sent.count, 1)
-        XCTAssertTrue(try disk.load(origin: origin, userID: user.id).isEmpty)
+        XCTAssertEqual(sent.count, 1, "the old Session revision must not authorize another POST")
+        XCTAssertEqual(try handoffAttempts().count, 1, "same-account reauthentication alone is not an explicit discard")
         let next = ChatStore(client: store.client, user: user)
-        XCTAssertTrue(next.pending.isEmpty)
-        store.clear(); next.clear()
+        await next.restoreAttempts()
+        XCTAssertEqual(next.pending["chat"]?.key, store.pending["chat"]?.key)
+        let afterRestore = await transport.sent()
+        XCTAssertEqual(afterRestore.count, 1, "the new owner may restore, but never automatically resend")
+        store.resetProjection(); next.resetProjection()
     }
 
-    func testPrivateBackgroundFiltersHistoryAndFreezesLatestThreeSelections() async throws {
-        for group in [false, true] {
-            let (store, transport, _) = try await makeStore()
-            await store.loadConversations()
-            store.conversations[0].type = group ? "group" : "direct"
-            let base = try JSONDecoder().decode(ChatMessage.self, from: transport.message)
-            let cards = ["old", "a", "b", "c", "d", "read-only"]
-            store.timelines["chat"] = cards.enumerated().map { index, id in
-                var message = base; message.id = id
-                message.interactive = MessageInteractive(format: "openuilang", catalog_version: "nano-1", source: "root = Text(\"example\")", read_only: id == "read-only", superseded_by: nil, supersedes_message_id: id == "d" ? "old" : nil)
-                store.interactionSelections[id] = InteractionSelection(conversationID: "chat", source_message_id: id, state: ["value": .number(Double(index))], editedAt: Double(index))
-                return TimelineItem(type: "message", message: message)
-            }
-            store.drafts["chat"] = "  preserve handwritten text  "
-            await store.send("chat")
-            let firstRequests = await transport.sent()
-            let first = try XCTUnwrap(firstRequests.first?.httpBody)
-            let body = try JSONDecoder().decode(JSONValue.self, from: first)
-            XCTAssertEqual(body["content"].stringValue, "  preserve handwritten text  ")
-            XCTAssertEqual(body["interaction_contexts"].arrayValue?.compactMap { $0["source_message_id"].stringValue } ?? [], group ? [] : ["d", "c", "b"])
-            store.interactionSelections = [:]
-            await store.send("chat", retry: true)
-            let sent = await transport.sent()
-            XCTAssertEqual(sent[1].httpBody, first)
-            store.clear()
-        }
+    func testQuotedSendFreezesIdentityAndCardSubmissionLeavesQuoteDraftIntact() async throws {
+        let (store, _, _) = try await makeStore()
+        let repository = try await openRepository(for: store)
+        await store.loadConversations()
+        let reply = ChatReply(message_id: "original", sender: ActorRef(type: "user", id: "peer"),
+                              content: "Original text", attachments: [])
+        store.setReply("chat", reply)
+        await store.flushDrafts()
+        let seed = try await repository.bootstrapSeed()
+        XCTAssertEqual(seed.replies["chat"], reply)
+        let input = InteractionReplyInput(source_message_id: "card", state: [:])
+        let card = try store.client.prepareMessage(PendingSend(content: "", attachments: [], reply: reply),
+                                                   userID: user.id, interaction: input)
+        let cardBody = try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(card.requestBody))
+        XCTAssertNil(cardBody.objectValue?["reply_to_message_id"])
+        XCTAssertNotNil(cardBody.objectValue?["interaction_reply"])
+        try await repository.upsertPending(SendAttempt(conversationID: "chat", sourceMessageID: "card", draft: card),
+                                           write: repository.writeContext())
+        let afterCard = try await repository.bootstrapSeed()
+        XCTAssertEqual(afterCard.replies["chat"], reply)
+
+        store.setDraft("chat", "My reply")
+        await store.send("chat")
+        let frozen = try XCTUnwrap(store.pending["chat"])
+        let payload = try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(frozen.requestBody))
+        XCTAssertEqual(payload["reply_to_message_id"].stringValue, "original")
+        let pending = try await repository.pendingAttempts()
+        let restored = try XCTUnwrap(pending.first { $0.sourceMessageID == nil }?.draft)
+        XCTAssertEqual(restored.reply, reply)
+        XCTAssertEqual(restored.key, frozen.key)
+        XCTAssertEqual(restored.requestBody, frozen.requestBody)
+        let consumed = try await repository.bootstrapSeed()
+        XCTAssertNil(consumed.replies["chat"])
+        store.resetProjection()
+        try await repository.close()
     }
 
-    private func makeStore(firstPostStatus: Int = 0, gated: Bool = false) async throws -> (ChatStore, RecoveryTransport, RecoveryCredentials) {
-        let pair = try JSONEncoder().encode(TokenPair(access_token: "token", refresh_token: "refresh", user: user))
-        let transport = RecoveryTransport(pair: pair, user: try JSONEncoder().encode(user), firstPostStatus: firstPostStatus, gated: gated)
-        let vault = RecoveryCredentials()
+    func testNewBodiesOmitPrivateBackgroundButLegacyFrozenBodyIsUnchanged() async throws {
+        let (store, transport, _) = try await makeStore()
+        let draft = try store.client.prepareMessage(PendingSend(content: "handwritten", attachments: []), userID: user.id)
+        let body = try JSONDecoder().decode(JSONValue.self, from: XCTUnwrap(draft.requestBody))
+        XCTAssertNil(body.objectValue?["interaction_contexts"])
+        // Bytes from a previous app version must survive preparation, persistence and resend.
+        let bytes = Data(#"{ "content":"old", "interaction_contexts":[{"source_message_id":"card","state":{}}] }"#.utf8)
+        var legacy = PendingSend(content: "old", attachments: []); legacy.requestBody = bytes
+        let frozen = try store.client.prepareMessage(legacy, userID: user.id)
+        XCTAssertEqual(frozen.requestBody, bytes)
+        try disk.save(SendAttempt(conversationID: "chat", sourceMessageID: nil, draft: frozen), origin: origin, userID: user.id)
+        let restored = ChatStore(client: store.client, user: user)
+        await restored.restoreAttempts()
+        await restored.send("chat", retry: true)
+        let sent = await transport.sent()
+        XCTAssertEqual(sent.first?.httpBody, bytes)
+        store.resetProjection(); restored.resetProjection()
+    }
+
+    func testOversizedBackgroundKeepsTheDurableDraftAndAttachmentsForANewSend() async throws {
+        let (store, transport, _) = try await makeStore(firstPostStatus: 422)
+        let repository = try await openRepository(for: store)
+        await store.loadConversations()
+        store.setDraft("chat", "keep my message")
+        let attachment = ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")
+        store.attachments["chat"] = [attachment]
+        await store.send("chat")
+        let rejected = await transport.sent()
+        XCTAssertEqual(rejected.count, 1)
+        XCTAssertTrue(store.errors["chat"]?.contains(L("消息尚未发送", "not sent")) == true)
+        // Oversized background stays as a retryable failed bubble preserving message, attachments, and card edits.
+        XCTAssertEqual(store.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(store.optimisticMessages.first?.draft.content, "keep my message")
+        XCTAssertEqual(store.optimisticMessages.first?.draft.attachments.map(\.id), [attachment.id])
+        XCTAssertEqual(store.optimisticMessages.first?.needsCardFlush, true)
+        XCTAssertEqual(store.drafts["chat"], "")
+        let lookups = await transport.lookupKeys()
+        XCTAssertTrue(lookups.isEmpty)
+        // Retrying the failed bubble reuses the same key and succeeds once card content is reduced.
+        await store.send("chat", retry: true)
+        let sent = await transport.sent()
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first?.value(forHTTPHeaderField: "Idempotency-Key"), sent.last?.value(forHTTPHeaderField: "Idempotency-Key"))
+        XCTAssertNil(store.pending["chat"])
+        XCTAssertTrue(store.optimisticMessages.isEmpty)
+        store.resetProjection()
+        try await repository.close()
+    }
+
+    func testOversizedBackgroundOnRetryRestoresTheOriginalDraftAfterColdRestore() async throws {
+        let (first, transport, _) = try await makeStore()
+        let repository = try await openRepository(for: first)
+        await first.loadConversations()
+        first.setDraft("chat", "persisted before disconnect")
+        await first.send("chat")
+        let frozen = try XCTUnwrap(first.pending["chat"])
+        first.resetProjection()
+
+        let reopened = ChatStore(client: first.client, user: user)
+        let seed = try await repository.bootstrapSeed()
+        reopened.bind(storage: .ready(repository), seed: seed)
+        await reopened.reloadPending()
+        XCTAssertEqual(reopened.pending["chat"]?.key, frozen.key)
+        await transport.setNextPostStatus(422)
+        await reopened.send("chat", retry: true)
+        let requests = await transport.sent()
+        XCTAssertEqual(requests.map(\.httpBody), [frozen.requestBody, frozen.requestBody])
+        XCTAssertEqual(reopened.optimisticMessages.first?.state, .failedRetryable)
+        XCTAssertEqual(reopened.optimisticMessages.first?.draft.content, frozen.content)
+        XCTAssertEqual(reopened.optimisticMessages.first?.needsCardFlush, true)
+        reopened.resetProjection()
+        try await repository.close()
+    }
+
+    private func openRepository(for store: ChatStore) async throws -> ChatRepository {
+        await store.restoreAttempts()
+        let storage = persistence()
+        let repository = try ChatRepository.open(storage.partition, location: storage.location, legacyAttemptRoot: directory)
+        await store.client.session.useChatStorage(storage.partition, location: storage.location)
+        let seed = try await repository.bootstrapSeed()
+        store.bind(storage: .ready(repository), seed: seed)
+        return repository
+    }
+
+    private func persistence(origin: URL? = nil, userID: String? = nil) -> ChatAttemptPersistence {
+        let partition = ChatPartition(origin: origin ?? self.origin, userID: userID ?? user.id)
+        let location = ChatStorageLocation.directory(directory.appendingPathComponent("Chat", isDirectory: true)
+            .appendingPathComponent(partition.digest, isDirectory: true))
+        return ChatAttemptPersistence.shared(partition: partition, location: location)
+    }
+    private func handoffAttempts(origin: URL? = nil, userID: String? = nil) throws -> [SendAttempt] {
+        try persistence(origin: origin, userID: userID).loadHandoffs().map(\.attempt)
+    }
+    private func purgeHandoffs() throws {
+        let persistence = persistence()
+        try ChatRepository.purgeFiles(partition: persistence.partition, location: persistence.location)
+    }
+
+    private func makeStore(firstPostStatus: Int = 0, gated: Bool = false) async throws -> (ChatStore, RecoveryTransport, LockedMemoryCredentials) {
+        let pair = try TokenPair(access_token: "token", refresh_token: "refresh", user: user).responseFixture()
+        let transport = RecoveryTransport(pair: pair, user: try wireFixture(user), firstPostStatus: firstPostStatus, gated: gated)
+        let vault = LockedMemoryCredentials()
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.login(username: "user", password: "test")
         return (ChatStore(client: IMClient(baseURL: origin, session: session), user: user), transport, vault)
     }
-}
-
-private final class RecoveryCredentials: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: StoredSession?
-    func load() throws -> StoredSession? { lock.lock(); defer { lock.unlock() }; return stored }
-    func save(_ value: StoredSession) throws { lock.lock(); defer { lock.unlock() }; stored = value }
-    func remove() throws { lock.lock(); defer { lock.unlock() }; stored = nil }
 }
 
 private actor RecoveryTransport: HTTPTransport {
@@ -246,15 +355,17 @@ private actor RecoveryTransport: HTTPTransport {
     var posts: [URLRequest] = []
     var lookups: [String] = []
     var lookupStatus = 404
+    var nextPostStatus: Int?
     var postStarted = false
     var start: CheckedContinuation<Void, Never>?
     var release: CheckedContinuation<Void, Never>?
-    let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"confirmed","attachments":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
-    let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+    let message = Data(#"{"id":"sent","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"confirmed","attachments":[],"permission_requests":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
+    let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
     init(pair: Data, user: Data, firstPostStatus: Int, gated: Bool) { self.pair = pair; self.user = user; self.firstPostStatus = firstPostStatus; self.gated = gated }
     func sent() -> [URLRequest] { posts }
     func lookupKeys() -> [String] { lookups }
     func setLookup(status: Int) { lookupStatus = status }
+    func setNextPostStatus(_ status: Int) { nextPostStatus = status }
     func setCurrentUser(_ data: Data) { user = data }
     func waitForPost() async { if !postStarted { await withCheckedContinuation { start = $0 } } }
     func releasePost() { release?.resume(); release = nil }
@@ -271,9 +382,12 @@ private actor RecoveryTransport: HTTPTransport {
             posts.append(request)
             if gated { await withCheckedContinuation { release = $0; postStarted = true; start?.resume(); start = nil } }
             if posts.count == 1, firstPostStatus == 0 { throw URLError(.networkConnectionLost) }
-            status = posts.count == 1 ? firstPostStatus : 200
-            data = status == 200 ? message : Data(#"{"detail":{"code":"message_attempt_conflict","message":"conflict"}}"#.utf8)
-        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[]}"#.utf8) }
+            status = nextPostStatus ?? (posts.count == 1 ? firstPostStatus : 200)
+            nextPostStatus = nil
+            data = status == 200 ? message : status == 422
+                ? Data(#"{"detail":{"code":"interaction_background_too_large","message":"raw-server-detail"}}"#.utf8)
+                : Data(#"{"detail":{"code":"message_attempt_conflict","message":"conflict"}}"#.utf8)
+        } else if path.hasSuffix("/messages") { data = Data(#"{"items":[],"next_before_message_id":null}"#.utf8) }
         else if path == "/im/v1/conversations" { data = list }
         else { status = 404; data = Data(#"{"detail":"not found"}"#.utf8) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: [:])!)

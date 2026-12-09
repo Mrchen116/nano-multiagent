@@ -1,7 +1,9 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, rm, writeFile, readFile, readlink, symlink, unlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
@@ -12,7 +14,7 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
   let logs = '';
   const config = {
     protocol: 1,
-    agents: [{ agentId: 'test', revision: '1', provider: 'deepseek-official', model: 'deepseek-flash' }],
+    agents: [{ agentId: 'test', revision: '1', mode: 'global', provider: 'deepseek-official', model: 'deepseek-flash' }],
     bindings: [],
   };
   const binding = { sessionId: 'nano-test-session', agentId: 'test', revision: '1', ownerId: 'test-owner', cwd: workspace };
@@ -37,7 +39,7 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     expect(await Promise.all(links.map(path => readlink(path)))).toEqual(targets);
     client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
-    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.2.1-alpha.1' });
+    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.2.2-rc.5' });
     await client.rpc.request('session.ensure', binding);
     const input = { sessionId: binding.sessionId, inputId: 'stable-input', mode: 'inject',
       content: [{ type: 'text', text: 'retained without waking' }],
@@ -74,25 +76,31 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
 }, 30_000);
 
 
-it('emits liveness from a real running native Agent while the model is silent', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-liveness-'));
+it('reports liveness and preserves the host interruption of a silent model across restart', async () => {
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-liveness-');
   let client: RuntimeClient | undefined;
   try {
-    await writeFile(join(home, 'quiet.mjs'), `export const name='quiet'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(o){await new Promise(resolve=>{const timer=setTimeout(resolve,60000);o.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});o.signal.throwIfAborted();yield{type:'finish',reason:{kind:'stop'}};});}`);
-    await prepareProfile(home, [{insert:[{id:'quiet',name:join(home,'quiet.mjs')}]}]);
-    client = new RuntimeClient({home,cwd:home});
+    await installTestPlugin('quiet', 'quiet.mjs', `export const name='quiet'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(o){await new Promise(resolve=>{const timer=setTimeout(resolve,60000);o.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});o.signal.throwIfAborted();yield{type:'finish',reason:{kind:'stop'}};});}`);
+    client = startClient();
     registerNoopTaskHosts(client);
     const notifications: {method: string; data: unknown}[] = [];
     client.rpc.onNotification((method,data)=>notifications.push({method,data}));
-    await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'}],bindings:[]});
-    await client.rpc.request('session.ensure',{sessionId:'quiet',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
-    await client.rpc.request('session.submit',{sessionId:'quiet',inputId:'input',mode:'followup',content:[{type:'text',text:'Wait'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'input'}});
+    const config = {agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash'};
+    const binding = {sessionId:'quiet',agentId:'a',revision:'1',ownerId:'owner',cwd:home};
+    await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
+    await client.rpc.request('session.ensure',binding);
+    await submitOwnerText(client, 'quiet', 'input', 'Wait');
     await expect.poll(()=>notifications.filter(item=>item.method==='session.liveness'),{timeout:20000}).toEqual([{method:'session.liveness',data:{sessionId:'quiet'}}]);
     expect(await client.rpc.request('session.observe',{sessionId:'quiet'})).toMatchObject({status:'running'});
     await client.shutdown(); client=undefined;
+    client = startClient();
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});
+    expect(await client.rpc.request('session.lookup',{sessionId:'quiet',inputId:'input'}))
+      .toMatchObject({accepted:true,hostInterrupted:true,terminal:{kind:'aborted',reason:{kind:'hook',reason:'nano-node-shutdown'}}});
+    await client.shutdown(); client=undefined;
   } finally {
-    if(client){client.process.kill('SIGKILL');await client.exited;}
-    await rm(home,{recursive:true,force:true});
+    await removeHome(client, 'SIGKILL');
   }
 },30000);
 
@@ -110,3 +118,21 @@ it.each(['file', 'directory'])('preserves a non-symlink %s at a managed profile 
     expect(await readFile(retained, 'utf8')).toBe('owner content');
   } finally { await rm(home, {recursive:true, force:true}); }
 });
+
+it('records the runtime decision to stop when its control input closes', async () => {
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-dsh-stdio-close-');
+  let client: RuntimeClient | undefined;
+  let log = '';
+  try {
+    await prepareProfile(home);
+    client = startClient({ onLog: text => { log += text; } });
+    await client.rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
+    client.process.stdin.end();
+    await client.exited;
+    await expect.poll(() => log).toContain('"event":"dsh.rpc_self_stop"');
+    const line = log.split('\n').find(value => value.startsWith('{"event":"dsh.rpc_self_stop"'))!;
+    expect(JSON.parse(line)).toMatchObject({pid: client.process.pid, source: 'input_closed'});
+  } finally {
+    await removeHome(client, 'SIGKILL');
+  }
+}, 15_000);

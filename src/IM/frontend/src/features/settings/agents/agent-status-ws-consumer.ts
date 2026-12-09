@@ -33,6 +33,14 @@ export function applyAgentStatusEvent(client: QueryClient, event: UserStreamEven
     });
     return;
   }
+  if (event.eventType === "agent.event_source.status_changed") {
+    const agentId = typeof event.payload.agent_id === "string" ? event.payload.agent_id : null;
+    if (!agentId) return;
+    void client.invalidateQueries({
+      queryKey: ["settings", "agents", agentId, "event-sources"],
+    });
+    return;
+  }
   if (event.eventType !== "agent.status_changed") return;
   const payload = event.payload;
   const agentId = typeof payload.agent_id === "string" ? payload.agent_id : null;

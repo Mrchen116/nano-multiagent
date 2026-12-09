@@ -1,5 +1,5 @@
 import {globalWorkRole, isOrdinaryChild} from './child-role.js';
-import {fixedTools} from '@nano/product-contracts/capabilities';
+import {definitionsForRole, effectiveFeatures, effectiveSelectedTools, fixedTools, isComputerUseSkillActive} from '@nano/product-contracts/capabilities';
 import { freezeMessage, MessageId, type UserMessage } from '@deepseek-ai/dsh-llm';
 import { isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill';
 import type {} from '@deepseek-ai/dsh-tool-skill';
@@ -11,17 +11,79 @@ import type { SkillCandidate, SkillProviderControl } from '@deepseek-ai/dsh-skil
 import type { AgentConfiguration } from './index.js';
 import { contextTools } from './agent-context.js';
 import { isHumanSource } from './input-source.js';
+import type { WorkspaceToolMetadata } from './workspace-tools.js';
 
 export const goalTools = ['create_goal', 'get_goal', 'update_goal'];
-const defaultOff = [...goalTools, 'subagent_fork', 'exit_plan_mode'];
-const userEntryTools = new Set(['ask_user_question', 'present', 'enter_plan_mode', 'exit_plan_mode', 'plugin_manager', 'workflow']);
+export const cordisInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'] as const;
+export const THREAD_WORKER_TOOL_NAMES = ['thread_read', 'thread_reply', 'parent_report', 'thread_handback'] as const;
+/** Tools strictly reserved for the main Agent and never exposed to external CLI or DSH workers via plugin bridges. */
+export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
+  'inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment',
+  'send_message', 'send_user_message',
+  ...THREAD_WORKER_TOOL_NAMES,
+  'memory', 'memory_maintenance',
+  'agent_creation', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
+  'external_credential', 'dynamic_mcp',
+  ...cordisInspectTools,
+  'delegate_worker', 'read_worker', 'personal_sources',
+  'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
+  'task_graph', 'computer_use', 'run_code',
+]);
+const cordisInspectSet = new Set<string>(cordisInspectTools);
+const defaultOff = ['computer_use', ...goalTools, 'subagent_fork', 'exit_plan_mode'];
+const userEntryTools = new Set(['ask_user_question', 'present', 'enter_plan_mode', 'exit_plan_mode', 'plugin_manager', 'workflow', ...cordisInspectTools]);
+
+function allowsCordisInspect(config: AgentConfiguration, agent?: Agent): boolean {
+  if (!config.workspace) return false;
+  if (agent && (isOrdinaryChild(agent) || globalWorkRole(agent, config))) return false;
+  return true;
+}
+
+/** Check whether the builtin nano-event-source-development Skill is active for a root Global session. */
+export function allowsEventSourceDevSkill(config: AgentConfiguration, isInternalOrWorker = false): boolean {
+  if (isInternalOrWorker || config.mode !== 'global') return false;
+  return !config.skillSelection?.names.includes('nano-event-source-development');
+}
+
+/** Check whether the builtin nano-proactive-care Skill is active for a root Global session. */
+export function allowsProactiveCareSkill(config: AgentConfiguration, isInternalOrWorker = false): boolean {
+  if (isInternalOrWorker || config.mode !== 'global') return false;
+  const eff = effectiveFeatures(config.features, definitionsForRole(Boolean(config.personal), undefined, 'global'), {
+    tool_allowlist: config.toolAllowlist,
+  });
+  if (eff.proactive_planning !== true || eff.task_graph === false || (config.toolAllowlist && !config.toolAllowlist.includes('task_graph'))) {
+    return false;
+  }
+  return !config.skillSelection?.names.includes('nano-proactive-care');
+}
+
+/** Check whether the builtin nano-computer-use Skill is active under the computer_use Feature gate. */
+export function allowsComputerUseSkill(config: AgentConfiguration | undefined): boolean {
+  if (!config) return false;
+  return isComputerUseSkillActive(
+    {
+      features: config.features,
+      tool_allowlist: config.toolAllowlist,
+      skills: config.skillSelection?.names,
+      skills_selection_mode: config.skillSelection?.mode,
+      work_mode: config.mode,
+      personal_agent: config.personal,
+    },
+    definitionsForRole(Boolean(config.personal), undefined, config.mode === 'global' ? 'global' : 'single_thread'),
+  );
+}
 
 /** Filters the native callable view after preset contributions are assembled. */
 export class ToolSelection {
-  private readonly agents = new Map<Agent, { config: AgentConfiguration; dispose?: () => void; presentation?: () => void }>();
+  private readonly agents = new Map<Agent, { config: AgentConfiguration; isWorkWorker: boolean; dispose?: () => void }>();
   private changing = false;
   private nativeDefaults?: Set<string>;
-  constructor(private readonly ctx: Context, private readonly installed: (config: AgentConfiguration) => string[] = () => []) {
+  constructor(
+    private readonly ctx: Context,
+    private readonly installed: (config: AgentConfiguration) => string[] = () => [],
+    private readonly installedMetadata: (config: AgentConfiguration) => ReadonlyMap<string, WorkspaceToolMetadata> = () => new Map(),
+    private readonly dynamicMcpTools: (config: AgentConfiguration) => string[] = () => [],
+  ) {
     ctx.on('tools/change', () => {
       if (this.changing) return;
       this.changing = true;
@@ -31,20 +93,33 @@ export class ToolSelection {
   }
   /** Snapshot the loaded runtime before Nano mounts product or workspace contributions. */
   captureDefaults(): void { this.nativeDefaults ??= new Set(this.ctx.tools.schemas().map(tool => tool.name)); }
+  /** Return the captured native default tool names (excluding product and plugin additions). */
+  defaults(): ReadonlySet<string> { return this.nativeDefaults ?? new Set(); }
   /** Whether a Global child tool remains available independently of root selection. */
   independentTool(agent: Agent, config: AgentConfiguration, name: string): boolean {
+    if (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp') return false;
     return !!globalWorkRole(agent, config) && !!this.nativeDefaults?.has(name) && !goalTools.includes(name) && !userEntryTools.has(name);
   }
   /** Resolve the same configured and workspace-installed collection for dispatch and selection previews. */
   selection(config: AgentConfiguration, names: string[], agent?: Agent): string[] {
     const allow = config.toolAllowlist;
-    if (allow === undefined) return names.filter(name => agent && this.independentTool(agent, config, name) || !defaultOff.includes(name));
+    const inspectAllowed = allowsCordisInspect(config, agent);
+    const isChildOrWorker = Boolean(agent && (isOrdinaryChild(agent) || globalWorkRole(agent, config)));
+    const dynamicMcp = isChildOrWorker ? [] : this.dynamicMcpTools(config);
+    if (allow === undefined) return names.filter(name => {
+      if (isChildOrWorker && (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp')) return false;
+      return cordisInspectSet.has(name) ? inspectAllowed : (agent && this.independentTool(agent, config, name) || !defaultOff.includes(name));
+    });
+    const effectiveAllow = effectiveSelectedTools({ features: config.features, tool_allowlist: allow, work_mode: config.mode, personal_agent: config.personal }, { tools: names });
     const installed = allow.includes('plugin_manager') ? this.installed(config) : [];
-    const selected = new Set([...allow, ...installed, ...contextTools]);
-    return names.filter(name => selected.has(name) || agent && this.independentTool(agent, config, name));
+    const selected = new Set([...effectiveAllow, ...installed, ...dynamicMcp, ...contextTools]);
+    return names.filter(name => {
+      if (isChildOrWorker && (name.startsWith('mcp__') || name === 'external_credential' || name === 'dynamic_mcp')) return false;
+      return cordisInspectSet.has(name) ? (inspectAllowed && selected.has(name)) : (selected.has(name) || agent && this.independentTool(agent, config, name));
+    });
   }
-  attach(agent: Agent, config: AgentConfiguration) {
-    const state = { config }; this.agents.set(agent, state);
+  attach(agent: Agent, config: AgentConfiguration, isWorkWorker: boolean) {
+    const state = { config, isWorkWorker }; this.agents.set(agent, state);
     agent.ctx.effect(() => () => { this.agents.delete(agent); });
     this.update(config.agentId);
   }
@@ -53,11 +128,21 @@ export class ToolSelection {
     this.changing = true;
     try {
       state.dispose?.(); state.dispose = undefined;
-      const schemas = agent.ctx.tools.schemas(agent);
+      const inspectAllowed = allowsCordisInspect(state.config, agent);
+      const schemas = agent.ctx.tools.schemas(agent).filter(tool => inspectAllowed || !cordisInspectSet.has(tool.name));
       const installed = new Set(this.installed(state.config));
+      const metadata = this.installedMetadata(state.config);
       const selected = new Set(this.selection(state.config, schemas.map(tool => tool.name), agent));
-      return schemas.map(tool => installed.has(tool.name)
-        ? { ...tool, source_group: 'workspace' as const, enabled: selected.has(tool.name) } : tool);
+      return schemas.map(tool => {
+        if (!installed.has(tool.name)) return tool;
+        const owner = metadata.get(tool.name);
+        return {
+          ...tool,
+          source_group: 'workspace' as const,
+          enabled: selected.has(tool.name),
+          ...(owner ? { plugin_bundle: owner.plugin_bundle, plugin_title: owner.plugin_title } : {}),
+        };
+      });
     }
     finally { this.refresh(agent, state); this.changing = false; }
   }
@@ -66,25 +151,37 @@ export class ToolSelection {
     try { for (const [agent, state] of this.agents) if (state.config.agentId === agentId) this.refresh(agent, state); }
     finally { this.changing = false; }
   }
-  private refresh(agent: Agent, state: { config: AgentConfiguration; dispose?: () => void; presentation?: () => void }) {
+  private refresh(agent: Agent, state: { config: AgentConfiguration; isWorkWorker: boolean; dispose?: () => void }) {
     // Provider teardown publishes tools/change while sibling Agent scopes are
     // already unloading; rebuilding their restrictions would register new effects.
     if (agent.ctx.fiber.uid === null) return;
     state.dispose?.(); state.dispose = undefined;
-    state.presentation?.(); state.presentation = undefined;
+    const workRole = globalWorkRole(agent, state.config);
+    const hasWorkerComputerSeat = workRole === 'worker' && this.ctx.get('nanoComputer')?.hasWorkerSeat(agent.id) === true;
     const disabled: string[] = [state.config.knowledge?.memoryMode === 'legacy' ? 'memory_maintenance' : 'memory'];
-    if (state.config.toolAllowlist === undefined) disabled.push(...goalTools, 'exit_plan_mode', ...(!globalWorkRole(agent, state.config) ? ['subagent_fork'] : []));
-    if (globalWorkRole(agent, state.config)) disabled.push(...userEntryTools);
-    if (isOrdinaryChild(agent) || globalWorkRole(agent, state.config)) disabled.push('conversations', 'personal_sources', 'agent_creation', 'schedule_run', 'schedule_history');
+    if (state.isWorkWorker) disabled.push('memory', 'memory_maintenance');
+    if (!allowsCordisInspect(state.config, agent)) disabled.push(...cordisInspectTools);
+    if (state.config.toolAllowlist === undefined) disabled.push(...(hasWorkerComputerSeat ? [] : ['computer_use']), ...goalTools, 'exit_plan_mode', ...(!workRole ? ['subagent_fork'] : []));
+    // Explicit root forks inherit the root declarations, including its delegation boundary.
+    if (state.config.mode === 'global' && (agent.session.header.origin !== 'subagent' ||
+      agent.session.header.delegationDepth === 1 && !isOrdinaryChild(agent))) disabled.push('subagent', 'list_agents', 'interrupt_agent');
+    if (workRole) disabled.push(...userEntryTools, 'memory', 'memory_maintenance', 'task_graph');
+    if (isOrdinaryChild(agent) || workRole) {
+      disabled.push(
+        ...(hasWorkerComputerSeat ? [] : ['computer_use']),
+        'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker',
+        'personal_sources', 'agent_creation', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
+        'plugin_manager', 'workflow', 'external_credential', 'dynamic_mcp',
+        ...this.dynamicMcpTools(state.config),
+      );
+    }
     if (state.config.toolAllowlist === undefined && !disabled.length) return;
-    // The native PTC transport lives outside restriction layers. An empty
-    // product selection must also withdraw this executable transport.
-    if (state.config.toolAllowlist?.length === 0 && !globalWorkRole(agent, state.config)) state.presentation = agent.ctx.tools.presentAs('native');
     const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
     // Global root communication is part of the work mode, not an optional selection.
     const fixed = fixedTools(state.config.mode, isOrdinaryChild(agent) || globalWorkRole(agent, state.config) ? 'subagent' : state.config.personal ? 'personal' : 'root');
-    // Root product tools are scope-local; DSH excludes local-only names from inherited masks.
-    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'send_user_message' && !(state.config.mode === 'global' && ['inbox', 'conversations'].includes(name)) && !disabled.includes(name)) });
+    // Scope-local product & thread-worker tools must be excluded from DSH's global tools.restrict() mask;
+    // their lifecycle is owned directly by their scope registrations.
+    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'send_user_message' && !(THREAD_WORKER_TOOL_NAMES as readonly string[]).includes(name) && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });
   }
 }
 
@@ -98,7 +195,13 @@ export async function skillCatalog(config: AgentConfiguration, cwd: string) {
   for (const provider of [...(providers.get(config) ?? [])].sort((a, b) => a.index - b.index)) {
     const result = await provider.native.list({ cwd });
     const candidates = (Array.isArray(result) ? result : result.candidates) as SkillCandidate[];
-    for (const skill of candidates) if (skill.name !== 'skill-creator' && !found.has(skill.name)) found.set(skill.name, { ...skill, rank: provider.index, source: provider.source });
+    for (const skill of candidates) {
+      if (skill.name === 'skill-creator') continue;
+      if (skill.name === 'nano-proactive-care' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
+      if (skill.name === 'nano-event-source-development' && (provider.source !== 'builtin' || config.mode !== 'global')) continue;
+      if (skill.name === 'nano-computer-use' && provider.source !== 'builtin') continue;
+      if (!found.has(skill.name)) found.set(skill.name, { ...skill, rank: provider.index, source: provider.source });
+    }
   }
   return [...found.values()];
 }
@@ -111,7 +214,7 @@ function skillGestures(inputs: { id: string; content: UserMessage['content'] }[]
   }));
 }
 /** Native file parsing and resource loading with one selected provider surface. */
-export function apply(ctx: Context, config: AgentConfiguration) {
+export function apply(ctx: Context, {config, isWorkWorker, isInternalChild = false}: {config: AgentConfiguration; isWorkWorker: boolean; isInternalChild?: boolean}) {
   const pending = new WeakMap<Agent, SkillGesture[]>();
   // Consume the complete host value once; later pruning may make its rendered JSON incomplete.
   ctx.on('tools/result', (exec, result) => {
@@ -148,16 +251,31 @@ export function apply(ctx: Context, config: AgentConfiguration) {
     return additions.length ? { ...decision, messages: [...decision.messages, ...additions] } : decision;
   });
   // Only the host-supplied package root owns fixed guidance; user copies cannot shadow it.
-  const allowed = (name: string, source: string) => name === 'skill-creator'
-    ? source === 'builtin'
-    : config.skillSelection?.mode === 'explicit_denylist'
-      ? !config.skillSelection.names.includes(name)
-      : config.skillSelection?.mode !== 'explicit_allowlist' || config.skillSelection.names.includes(name);
+  const allowed = (name: string, source: string) => {
+    if (isWorkWorker && name === 'nano-memory') return false;
+    if (name === 'skill-creator') return source === 'builtin';
+    if (name === 'nano-proactive-care') {
+      return source === 'builtin' && allowsProactiveCareSkill(config, isWorkWorker || isInternalChild);
+    }
+    if (name === 'nano-event-source-development') {
+      return source === 'builtin' && allowsEventSourceDevSkill(config, isWorkWorker || isInternalChild);
+    }
+    if (name === 'nano-computer-use') {
+      return source === 'builtin' && allowsComputerUseSkill(config);
+    }
+    return !config.skillSelection?.names.includes(name);
+  };
+  const isWorkerOrInternal = isWorkWorker || isInternalChild;
   for (const [index, root] of (config.skillRoots ?? []).entries()) {
+    if (isWorkerOrInternal && root.audience === 'root_only') continue;
     let native!: FileSystemSkillProvider;
     const providerName = `nano-files-${index}`;
     ctx.skills.registerProvider(control => {
-      native = new FileSystemSkillProvider(ctx, control, { providerName, includeDefaultRoots: false, customSkillDirs: [root.path], watch: true });
+      // A single-use inspector reads each root directly. A live watcher only delays its teardown.
+      native = new FileSystemSkillProvider(ctx, control, {
+        providerName, includeDefaultRoots: false, customSkillDirs: [root.path],
+        watch: !process.env.NANO_CONFIGURATION_INSPECTION_ID,
+      });
       let entries = providers.get(config); if (!entries) { entries = new Set(); providers.set(config, entries); }
       const entry = { native, control, index, source: root.source }; entries.add(entry);
       ctx.effect(() => () => { entries.delete(entry); });
@@ -168,7 +286,9 @@ export function apply(ctx: Context, config: AgentConfiguration) {
           return { candidates: candidates.filter(candidate => allowed(candidate.name, root.source)).map(candidate => ({ ...candidate, rank: index, source: root.source })),
             complete: Array.isArray(found) || found.complete };
         },
-        async get(candidate, options) { return allowed(candidate.name, root.source) ? native.get(candidate, options) : undefined; },
+        async get(candidate, options) {
+          return allowed(candidate.name, root.source) ? native.get(candidate, options) : undefined;
+        },
       };
     });
     ctx.effect(() => async () => { await native.dispose(); });

@@ -1,27 +1,19 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { completedMessage } from "../../../test/chat-records";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import {MemoryRouter} from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "../../../i18n";
+import * as desktopApi from "../../../desktop/desktop-api";
+import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
+import * as desktopAgents from "../../../desktop/use-desktop-local-agents";
 import type { Attachment, Conversation, MentionCandidate, Message, PermissionRequest } from "../chat-types";
-import { MessagePane } from "./message-pane";
+import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
+import { MessagePane, type ReadingPosition } from "./message-pane";
+import { pane, plannerConversation } from "./message-pane-test-fixture";
 
-const DIRECT_CONV: Conversation = {
-  id: "c1",
-  title: "Planner",
-  participants: [{ type: "agent", id: "a-planner", display_name: "Planner" }],
-  participant_ids: ["a-planner"],
-  type: "direct",
-  direct_kind: "agent",
-  owner_id: "u1",
-  creator_id: "u1",
-  is_pinned: false,
-  is_muted: false,
-  unread_count: 0,
-  last_message_preview: null,
-  last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z"
-};
+const DIRECT_CONV = plannerConversation();
 
 const GROUP_CONV: Conversation = {
   ...DIRECT_CONV,
@@ -37,31 +29,32 @@ const GROUP_CONV: Conversation = {
   participant_ids: ["u1", "a-planner", "a-coder"]
 };
 
-const SAMPLE_MESSAGES: Message[] = [
-  {
-    id: "m1",
-    conversation_id: "c1",
-    sender: { type: "user", id: "u1", display_name: "You" },
-    sender_user_id: "u1",
-    sender_type: "user",
-    content: "Hello",
-    attachments: [],
-    delivery_status: "completed",
-    created_at: "2026-01-01T00:00:00Z",
-    permission_requests: []
-  },
-  {
-    id: "m2",
+function plannerMessage(fields: Pick<Message, "id" | "content"> & Partial<Message>): Message {
+  return {
     conversation_id: "c1",
     sender: { type: "agent", id: "a-planner", display_name: "Planner" },
     sender_user_id: "u1",
     sender_type: "agent",
-    content: "Hi back",
     attachments: [],
     delivery_status: "completed",
+    created_at: "2026-01-01T00:00:00Z",
+    permission_requests: [],
+    ...fields,
+  };
+}
+
+const SAMPLE_MESSAGES: Message[] = [
+  completedMessage({
+    id: "m1",
+    conversation_id: "c1",
+    sender: { type: "user", id: "u1", display_name: "You" },
+    content: "Hello",
+  }),
+  plannerMessage({
+    id: "m2",
+    content: "Hi back",
     created_at: "2026-01-01T00:00:01Z",
-    permission_requests: []
-  }
+  })
 ];
 
 const MENTION_CANDIDATES: MentionCandidate[] = [
@@ -70,6 +63,47 @@ const MENTION_CANDIDATES: MentionCandidate[] = [
 ];
 
 describe("MessagePane", () => {
+  it("opens and reveals the original UNC file URL from a Windows Desktop chat message", async () => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
+    const localAgents = vi.spyOn(desktopAgents, "useDesktopLocalAgentMap").mockReturnValue(
+      new Map([["a-planner", { display_name: "Planner", workspace_root: "//fileserver/team/work" }]]),
+    );
+    const open = vi.spyOn(desktopApi, "openDesktopWorkspacePath").mockResolvedValue({ ok: true, resolved_path: "", is_directory: false });
+    const pdf = "file://fileserver/team/work/total%20%231.pdf";
+    const script = "file://fileserver/team/work/run%2Ecmd";
+    try {
+      render(pane(DIRECT_CONV, {
+        messages: [{
+          ...SAMPLE_MESSAGES[1], content: `[Report](${pdf}) [Script](${script})`,
+        }],
+      }));
+      await userEvent.click(screen.getByRole("link", { name: "Report" }));
+      await userEvent.click(screen.getByRole("button", { name: "Open file" }));
+      await userEvent.click(screen.getAllByRole("button", { name: "Show in Explorer" })[0]);
+      await userEvent.click(screen.getByRole("link", { name: "Script" }));
+      expect(open.mock.calls.map(([request]) => request)).toEqual([
+        { agent_id: "a-planner", path: pdf, action: "open" },
+        { agent_id: "a-planner", path: pdf, action: "open" },
+        { agent_id: "a-planner", path: pdf, action: "reveal" },
+        { agent_id: "a-planner", path: script, action: "reveal" },
+      ]);
+    } finally {
+      setDesktopBootContextForTest(undefined);
+      open.mockRestore();
+      localAgents.mockRestore();
+    }
+  });
+
+  it.each([false, true])('keeps a large group header compact and opens its member details (mobile=%s)', async isMobile => {
+    const members = Array.from({length: 100}, (_, i) => ({type: 'user' as const, id: `member-${i}`, display_name: `Member ${i}`}));
+    const open = vi.fn();
+    const { container } = render(pane({...GROUP_CONV, participants:members}, { onOpenConfig: open, isMobile }));
+    const header = within(container.querySelector('.chat-pane-header')! as HTMLElement);
+    expect(header.queryByText('Member 0')).not.toBeInTheDocument();
+    await userEvent.click(header.getByRole('button', {name: '100 members'}));
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -95,15 +129,55 @@ describe("MessagePane", () => {
     });
   }
 
-  it("renders the conversation title and each message content", () => {
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={SAMPLE_MESSAGES}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
+  it('links each Global reply to its own message anchor in the same Agent Work', () => {
+    const reply = SAMPLE_MESSAGES[1];
+    render(<MemoryRouter>{pane(DIRECT_CONV, {
+      messages: [reply, {...reply, id: 'older/reply?', content: 'Older reply'}],
+      globalAgentIds: ['a-planner'],
+    })}</MemoryRouter>);
+    const links = screen.getAllByRole('toolbar').flatMap(toolbar =>
+      within(toolbar).queryAllByRole('link', {name: /^(Execution record|执行记录)$/i})
     );
+    expect(document.querySelector('.chat-work-link')).toBeNull();
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/settings/agents/a-planner?view=work&message_id=m2',
+      '/settings/agents/a-planner?view=work&message_id=older%2Freply%3F'
+    ]);
+  });
+
+  it("opens the Work action from the menu on a read-only reply with no text", () => {
+    const reply = {...SAMPLE_MESSAGES[1], content: ""};
+    render(<MemoryRouter>{pane({...DIRECT_CONV, can_write: false}, {
+      messages: [reply],
+      globalAgentIds: ["a-planner"],
+    })}</MemoryRouter>);
+
+    const bubble = screen.getByTestId("message-bubble-m2");
+    const rightClick = createEvent.contextMenu(bubble, {button: 2, buttons: 2});
+    Object.defineProperty(rightClick, "pointerType", {value: "mouse"});
+    fireEvent(bubble, rightClick);
+    const action = screen.getByRole("menuitem", {name: /^(Execution record|执行记录)$/i});
+    expect(action).toHaveAttribute("href", "/settings/agents/a-planner?view=work&message_id=m2");
+    expect(screen.queryByTestId("message-thread-m2")).toBeNull();
+    expect(action).toHaveFocus();
+  });
+
+  it("reads a private topic delivery through the DM watermark without rendering it in the timeline", () => {
+    const onReadMessage = vi.fn();
+    const props = {conversation: DIRECT_CONV, messages: SAMPLE_MESSAGES, mentionCandidates: [], onSend: vi.fn(), onReadMessage};
+    const {rerender} = render(<MessagePane {...props} directReadThroughId="last-topic-reply" />);
+    expect(onReadMessage).toHaveBeenLastCalledWith("last-topic-reply");
+    const reply = {...SAMPLE_MESSAGES[0], id: "next-topic-reply", content: "inside the topic", thread_root_message_id: "m1"};
+    rerender(<MessagePane {...props} messages={[...SAMPLE_MESSAGES, reply]} directReadThroughId={reply.id}/>);
+    expect(screen.queryByText("inside the topic")).not.toBeInTheDocument();
+    expect(onReadMessage).toHaveBeenLastCalledWith(reply.id);
+    onReadMessage.mockClear();
+    rerender(<MessagePane {...props} directReadThroughId="historical-topic" focusMessageId="m1" />);
+    expect(onReadMessage).not.toHaveBeenCalled();
+  });
+
+  it("renders the conversation title and each message content", () => {
+    render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
     expect(screen.getByRole("heading", { name: "Planner" })).toBeInTheDocument();
     expect(screen.getByText("Hello")).toBeInTheDocument();
     expect(screen.getByText("Hi back")).toBeInTheDocument();
@@ -115,14 +189,7 @@ describe("MessagePane", () => {
       id: "m-multiline-user",
       content: "line one\nline two",
     };
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[multilineUserMessage]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    render(pane(DIRECT_CONV, { messages: [multilineUserMessage] }));
 
     expect(screen.getByTestId("message-bubble-m-multiline-user")
       .querySelector(".chat-message-body"))
@@ -181,7 +248,37 @@ describe("MessagePane", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("keeps a deep-linked historical message away from automatic bottom hydration", () => {
+  it("keeps empty-chat introductions at the top and follows the first real message", () => {
+    const props = {conversation:DIRECT_CONV, messages:[] as Message[], mentionCandidates:[], onSend:vi.fn()};
+    const {container, rerender} = render(<MessagePane {...props} />);
+    const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+    const metrics = {scrollTop:0, scrollHeight:900, clientHeight:400};
+    setScrollMetrics(scroller, metrics);
+    rerender(<MessagePane {...props} messages={[]} />);
+    expect(scroller.scrollTop).toBe(0);
+    rerender(<MessagePane {...props} messages={SAMPLE_MESSAGES} />);
+    expect(scroller.scrollTop).toBe(900);
+  });
+
+  it.each([false, true])("restores the saved row unless the conversation advanced while away (new=%s)", newMessage => {
+    const readingPositions = new Map<string, ReadingPosition>();
+    const props = { conversation: DIRECT_CONV, messages: SAMPLE_MESSAGES, readingPositions, mentionCandidates: [], onSend: vi.fn() };
+    const first = render(<MessagePane {...props} />);
+    setScrollMetrics(first.container.querySelector(".chat-pane-messages")!, {scrollTop: 200, scrollHeight: 1200, clientHeight: 400});
+    const row = first.container.querySelector<HTMLElement>('[data-message-id="m1"]')!;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -12, 100, 60));
+    first.unmount();
+    expect(readingPositions.get("c1")).toMatchObject({anchorId: "m1", offset: -12, latestId: "m2"});
+
+    const conversation = {...DIRECT_CONV, last_message_at: newMessage ? "2026-01-01T00:00:02Z" : null};
+    const second = render(<MessagePane {...props} conversation={conversation} messages={[]} />);
+    const scroll = second.container.querySelector<HTMLElement>(".chat-pane-messages")!;
+    setScrollMetrics(scroll, {scrollTop: 0, scrollHeight: 1200, clientHeight: 400});
+    second.rerender(<MessagePane {...props} conversation={conversation} />);
+    expect(scroll.scrollTop).toBe(newMessage ? 1200 : 12);
+  });
+
+  it("preserves a deep-linked position until the conversation is opened normally", () => {
     const props={conversation:DIRECT_CONV,messages:[] as Message[],selfUserId:"u1",mentionCandidates:[],onSend:vi.fn(),focusMessageId:"m1"};
     const {container,rerender}=render(<MessagePane {...props}/>);
     const scroller=container.querySelector(".chat-pane-messages") as HTMLElement;
@@ -189,39 +286,32 @@ describe("MessagePane", () => {
     setScrollMetrics(scroller,metrics);
     rerender(<MessagePane {...props} messages={SAMPLE_MESSAGES}/>);
     expect(scroller.scrollTop).toBe(0);
-    rerender(<MessagePane {...props} messages={[...SAMPLE_MESSAGES,{...SAMPLE_MESSAGES[1],id:"m3"}]}/>);
+    const refreshed = [...SAMPLE_MESSAGES, {...SAMPLE_MESSAGES[1], id: "m3"}];
+    rerender(<MessagePane {...props} messages={refreshed}/>);
     expect(scroller.scrollTop).toBe(0);
+    rerender(<MessagePane {...props} messages={refreshed} focusMessageId={null}/>);
+    expect(scroller.scrollTop).toBe(1800);
   });
 
   describe("history pagination scroll trigger (feat-451 R1)", () => {
-    const MANY_MESSAGES: Message[] = Array.from({ length: 8 }, (_, idx) => ({
+    const MANY_MESSAGES: Message[] = Array.from({ length: 8 }, (_, idx) => completedMessage({
       id: `hist-${idx + 1}`,
       conversation_id: "c1",
       sender: idx % 2 === 0
         ? { type: "user", id: "u1", display_name: "You" }
         : { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: idx % 2 === 0 ? "u1" : "a-planner",
-      sender_type: idx % 2 === 0 ? "user" : "agent",
       content: `history message ${idx + 1}`,
-      attachments: [],
-      delivery_status: "completed",
       created_at: `2026-01-01T00:00:0${idx}Z`,
-      permission_requests: []
     }));
 
     it("calls onLoadOlder when scrollTop enters the upper third of scrollable content", () => {
       const onLoadOlder = vi.fn();
-      const { container } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={onLoadOlder}
-          onSend={() => {}}
-        />
-      );
+      const { container } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       setScrollMetrics(scroller, {
         scrollTop: 260,
@@ -236,17 +326,12 @@ describe("MessagePane", () => {
 
     it("does not call onLoadOlder below the upper-third threshold or while loading", () => {
       const onLoadOlder = vi.fn();
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={onLoadOlder}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       setScrollMetrics(scroller, {
         scrollTop: 400,
@@ -256,17 +341,12 @@ describe("MessagePane", () => {
       fireEvent.scroll(scroller);
       expect(onLoadOlder).not.toHaveBeenCalled();
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory
-          onLoadOlder={onLoadOlder}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder,
+      }));
       setScrollMetrics(scroller, {
         scrollTop: 100,
         scrollHeight: 1200,
@@ -280,17 +360,12 @@ describe("MessagePane", () => {
       const beforeAnchorOffset = 240;
       const afterAnchorOffset = 640;
       let anchorOffset = beforeAnchorOffset;
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       setScrollMetrics(scroller, {
         scrollTop: beforeAnchorOffset,
@@ -303,55 +378,40 @@ describe("MessagePane", () => {
         get: () => anchorOffset,
       });
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
 
       anchorOffset = afterAnchorOffset;
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            {
-              ...MANY_MESSAGES[0]!,
-              id: "older-1",
-              content: "older message",
-              created_at: "2025-12-31T23:59:00Z"
-            },
-            ...MANY_MESSAGES
-          ]}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "older-1",
+            content: "older message",
+            created_at: "2025-12-31T23:59:00Z"
+          },
+          ...MANY_MESSAGES
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
 
       expect(scroller.scrollTop).toBe(afterAnchorOffset);
     });
 
     it("does not treat the user as near bottom after restoring an older-history anchor away from bottom", () => {
       let anchorOffset = 600;
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       const metrics = { scrollTop: 600, scrollHeight: 900, clientHeight: 300 };
       setScrollMetrics(scroller, metrics);
@@ -362,67 +422,52 @@ describe("MessagePane", () => {
         get: () => anchorOffset,
       });
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
 
       anchorOffset = 100;
       metrics.scrollHeight = 1200;
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            {
-              ...MANY_MESSAGES[0]!,
-              id: "older-near-bottom-1",
-              content: "older near bottom reset",
-              created_at: "2025-12-31T23:59:00Z"
-            },
-            ...MANY_MESSAGES
-          ]}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "older-near-bottom-1",
+            content: "older near bottom reset",
+            created_at: "2025-12-31T23:59:00Z"
+          },
+          ...MANY_MESSAGES
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
       expect(scroller.scrollTop).toBe(100);
 
       metrics.scrollHeight = 1300;
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            {
-              ...MANY_MESSAGES[0]!,
-              id: "older-near-bottom-1",
-              content: "older near bottom reset",
-              created_at: "2025-12-31T23:59:00Z"
-            },
-            ...MANY_MESSAGES,
-            {
-              ...MANY_MESSAGES[0]!,
-              id: "live-after-anchor-restore",
-              content: "live after anchor restore",
-              created_at: "2026-01-01T00:00:20Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "older-near-bottom-1",
+            content: "older near bottom reset",
+            created_at: "2025-12-31T23:59:00Z"
+          },
+          ...MANY_MESSAGES,
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "live-after-anchor-restore",
+            content: "live after anchor restore",
+            created_at: "2026-01-01T00:00:20Z"
+          }
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
 
       expect(scroller.scrollTop).toBe(100);
     });
@@ -431,17 +476,12 @@ describe("MessagePane", () => {
       const beforeAnchorOffset = 240;
       const afterAnchorOffset = 640;
       let anchorOffset = beforeAnchorOffset;
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       setScrollMetrics(scroller, {
         scrollTop: beforeAnchorOffset,
@@ -454,167 +494,113 @@ describe("MessagePane", () => {
         get: () => anchorOffset,
       });
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
 
       anchorOffset = afterAnchorOffset;
-      rerender(
-        <MessagePane
-          conversation={{ ...DIRECT_CONV, id: "c-next", title: "Writer" }}
-          messages={[
-            {
-              ...MANY_MESSAGES[3]!,
-              conversation_id: "c-next",
-              content: "next conversation message",
-              created_at: "2026-01-02T00:00:00Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          hasMoreHistory={false}
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane({ ...DIRECT_CONV, id: "c-next", title: "Writer" }, {
+        messages: [
+          {
+            ...MANY_MESSAGES[3]!,
+            conversation_id: "c-next",
+            content: "next conversation message",
+            created_at: "2026-01-02T00:00:00Z"
+          }
+        ],
+        hasMoreHistory: false,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
 
       expect(scroller.scrollTop).not.toBe(afterAnchorOffset);
     });
 
     it("renders loading and no-more history status at the top of the message list", () => {
-      const { rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory
-          isLoadingHistory
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      const { rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
       expect(screen.getByText(/Loading earlier messages/i)).toBeInTheDocument();
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory={false}
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: false,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
       expect(screen.getByText(/No earlier messages/i)).toBeInTheDocument();
     });
 
     it("does not render no-more history status while history metadata is unknown", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={MANY_MESSAGES}
-          mentionCandidates={[]}
-          hasMoreHistory={undefined}
-          isLoadingHistory={false}
-          onLoadOlder={() => {}}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: undefined,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
 
       expect(screen.queryByText(/No earlier messages/i)).not.toBeInTheDocument();
     });
   });
 
   describe("smart auto-scroll and composer input behavior (feat-451 R2)", () => {
-    const BASE_MESSAGES: Message[] = Array.from({ length: 3 }, (_, idx) => ({
+    const BASE_MESSAGES: Message[] = Array.from({ length: 3 }, (_, idx) => completedMessage({
       id: `scroll-${idx + 1}`,
       conversation_id: "c1",
       sender: idx % 2 === 0
         ? { type: "user", id: "u1", display_name: "You" }
         : { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: idx % 2 === 0 ? "u1" : "a-planner",
-      sender_type: idx % 2 === 0 ? "user" : "agent",
       content: `scroll message ${idx + 1}`,
-      attachments: [],
-      delivery_status: "completed",
       created_at: `2026-01-01T00:00:0${idx}Z`,
-      permission_requests: []
     }));
 
     it("does not auto-scroll to bottom when a new message arrives while the user is reading history", () => {
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, { messages: BASE_MESSAGES }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       const metrics = { scrollTop: 120, scrollHeight: 1200, clientHeight: 300 };
       setScrollMetrics(scroller, metrics);
       fireEvent.scroll(scroller);
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            ...BASE_MESSAGES,
-            {
-              ...BASE_MESSAGES[0]!,
-              id: "scroll-new",
-              content: "new arrival",
-              created_at: "2026-01-01T00:00:10Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          ...BASE_MESSAGES,
+          {
+            ...BASE_MESSAGES[0]!,
+            id: "scroll-new",
+            content: "new arrival",
+            created_at: "2026-01-01T00:00:10Z"
+          }
+        ],
+      }));
 
       expect(scroller.scrollTop).toBe(120);
     });
 
     it("auto-scrolls to bottom when a new message arrives and the user is already near bottom", () => {
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, { messages: BASE_MESSAGES }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       const metrics = { scrollTop: 860, scrollHeight: 1200, clientHeight: 300 };
       setScrollMetrics(scroller, metrics);
       fireEvent.scroll(scroller);
       metrics.scrollHeight = 1400;
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            ...BASE_MESSAGES,
-            {
-              ...BASE_MESSAGES[0]!,
-              id: "scroll-bottom-new",
-              content: "bottom arrival",
-              created_at: "2026-01-01T00:00:10Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          ...BASE_MESSAGES,
+          {
+            ...BASE_MESSAGES[0]!,
+            id: "scroll-bottom-new",
+            content: "bottom arrival",
+            created_at: "2026-01-01T00:00:10Z"
+          }
+        ],
+      }));
 
       expect(scroller.scrollTop).toBe(1400);
     });
@@ -622,15 +608,7 @@ describe("MessagePane", () => {
     it("inserts a newline on mobile Enter and sends the complete draft only with the button", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: true, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "first line");
       await user.keyboard("{Enter}");
@@ -638,143 +616,138 @@ describe("MessagePane", () => {
       expect(onSend).not.toHaveBeenCalled();
       expect(composer.value).toBe("first line\nsecond line");
       await user.click(screen.getByRole("button", { name: "Send" }));
-      expect(onSend).toHaveBeenCalledWith("first line\nsecond line", [], undefined, expect.any(String), []);
+      expect(onSend).toHaveBeenCalledWith("first line\nsecond line", [], undefined, expect.any(String));
       expect(composer.value).toBe("");
     });
 
     it("sends on desktop Enter without Shift and clears the composer", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile={false}
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: false, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "desktop send");
       await user.keyboard("{Enter}");
-      expect(onSend).toHaveBeenCalledWith("desktop send", [], undefined, expect.any(String), []);
+      expect(onSend).toHaveBeenCalledWith("desktop send", [], undefined, expect.any(String));
       expect(composer.value).toBe("");
     });
 
-    it("keeps the draft when the asynchronous send fails", async () => {
+    it.each([
+      { isComposing: true, keyCode: 13 },
+      { isComposing: false, keyCode: 229 },
+    ])("leaves an IME confirmation Enter to the input method (%j)", async (imeEvent) => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      render(<MessagePane conversation={DIRECT_CONV} messages={BASE_MESSAGES} mentionCandidates={[]} onSend={onSend} />);
+      const composer = screen.getByRole("textbox");
+      await user.type(composer, "confirmed draft");
+
+      await act(async () => {
+        expect(fireEvent.keyDown(composer, { key: "Enter", ...imeEvent })).toBe(true);
+        fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      expect(composer).toHaveValue("confirmed draft");
+
+      fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
+      await user.keyboard("{Enter}");
+      expect(onSend).toHaveBeenCalledExactlyOnceWith("confirmed draft", [], undefined, expect.any(String));
+      expect(composer).toHaveValue("");
+    });
+
+    it("clears the composer at 0ms and shows a retryable failed bubble when the asynchronous send fails", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "retry this draft");
       await user.keyboard("{Enter}");
 
+      expect(composer.value).toBe("");
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-      expect(composer.value).toBe("retry this draft");
+      expect(await screen.findByText("retry this draft")).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
     });
 
-    it("does not submit the retained draft twice while its send is pending", async () => {
+    it("does not submit the same draft twice on rapid Enter presses because the first send clears the composer at 0ms", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn(() => new Promise<void>(() => {}));
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "one pending send");
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
 
+      expect(composer.value).toBe("");
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
       expect(onSend).toHaveBeenCalledTimes(1);
-      expect(composer.value).toBe("one pending send");
     });
 
-    it("freezes attachment add and remove while an asynchronous send is pending", async () => {
+    it("releases the composer attachments at 0ms so the user can attach files for a follow-up send while the first is in flight", async () => {
       const user = userEvent.setup();
-      const uploadAttachment = vi.fn().mockResolvedValue({
-        url: "http://im.local/im/uploads/first.png",
-        content_type: "image/png",
-        file_name: "first.png"
-      });
+      const uploadAttachment = vi.fn()
+        .mockResolvedValueOnce({
+          url: "http://im.local/im/uploads/first.png",
+          content_type: "image/png",
+          file_name: "first.png"
+        })
+        .mockResolvedValueOnce({
+          url: "http://im.local/im/uploads/second.png",
+          content_type: "image/png",
+          file_name: "second.png"
+        });
       const onSend = vi.fn(() => new Promise<void>(() => {}));
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={onSend}
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend, uploadAttachment }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       const dropZone = composer.closest("[data-dragging]") as HTMLElement;
       fireEvent.drop(dropZone, {
         dataTransfer: { files: [new File(["first"], "first.png", { type: "image/png" })], types: ["Files"] }
       });
-      const remove = await screen.findByRole("button", { name: "Remove first.png" });
+      await screen.findByRole("button", { name: "Remove first.png" });
       await user.type(composer, "send with first attachment");
       fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
 
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-      expect(remove).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Remove first.png" })).not.toBeInTheDocument();
       fireEvent.drop(dropZone, {
         dataTransfer: { files: [new File(["second"], "second.png", { type: "image/png" })], types: ["Files"] }
       });
-      expect(uploadAttachment).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("button", { name: "Remove first.png" })).toBeInTheDocument();
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole("button", { name: "Remove second.png" })).toBeInTheDocument();
     });
 
-    it("does not keep a force-scroll request when send resolves without appending a message", async () => {
+    it("scrolls to bottom for the 0ms optimistic bubble and does not force-scroll later external messages once scrolled up", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          selfUserId="u1"
-          onSend={onSend}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, selfUserId: "u1", onSend }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       const metrics = { scrollTop: 120, scrollHeight: 1200, clientHeight: 300 };
       setScrollMetrics(scroller, metrics);
       fireEvent.scroll(scroller);
 
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
-      await user.type(composer, "send but no append");
+      await user.type(composer, "send optimistic bubble");
       await user.keyboard("{Enter}");
-      await waitFor(() => expect(onSend).toHaveBeenCalledWith("send but no append", [], undefined, expect.any(String), []));
-      expect(scroller.scrollTop).toBe(120);
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith("send optimistic bubble", [], undefined, expect.any(String)));
+      expect(scroller.scrollTop).toBe(1200);
 
+      // User scrolls back up to read history; a subsequent external message must not hijack scroll position.
+      metrics.scrollTop = 120;
+      scroller.scrollTop = 120;
+      fireEvent.scroll(scroller);
       metrics.scrollHeight = 1400;
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            ...BASE_MESSAGES,
-            {
-              ...BASE_MESSAGES[1]!,
-              id: "external-after-no-append",
-              content: "external after no append",
-              created_at: "2026-01-01T00:00:10Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          onSend={onSend}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          ...BASE_MESSAGES,
+          {
+            ...BASE_MESSAGES[1]!,
+            id: "external-after-no-append",
+            content: "external after no append",
+            created_at: "2026-01-01T00:00:10Z"
+          }
+        ],
+        onSend,
+      }));
 
       expect(scroller.scrollTop).toBe(120);
     });
@@ -782,15 +755,7 @@ describe("MessagePane", () => {
     it("keeps force-scroll for the local user message appended after send", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      const { container, rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          selfUserId="u1"
-          onSend={onSend}
-        />
-      );
+      const { container, rerender } = render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, selfUserId: "u1", onSend }));
       const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
       const metrics = { scrollTop: 120, scrollHeight: 1200, clientHeight: 300 };
       setScrollMetrics(scroller, metrics);
@@ -801,23 +766,19 @@ describe("MessagePane", () => {
       await user.keyboard("{Enter}");
       metrics.scrollHeight = 1400;
 
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[
-            ...BASE_MESSAGES,
-            {
-              ...BASE_MESSAGES[0]!,
-              id: "local-user-append",
-              content: "local append",
-              created_at: "2026-01-01T00:00:10Z"
-            }
-          ]}
-          mentionCandidates={[]}
-          selfUserId="u1"
-          onSend={onSend}
-        />
-      );
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          ...BASE_MESSAGES,
+          {
+            ...BASE_MESSAGES[0]!,
+            id: "local-user-append",
+            content: "local append",
+            created_at: "2026-01-01T00:00:10Z"
+          }
+        ],
+        selfUserId: "u1",
+        onSend,
+      }));
 
       expect(scroller.scrollTop).toBe(1400);
     });
@@ -825,14 +786,7 @@ describe("MessagePane", () => {
     it("keeps desktop Shift+Enter as newline without sending", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "line one");
       await user.keyboard("{Shift>}{Enter}{/Shift}");
@@ -844,16 +798,12 @@ describe("MessagePane", () => {
     it("keeps mobile Enter as newline while slash candidates are open", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          slashSkills={[{ kind: "skill", name: "doc", description: "docs", location: "/skills/doc", fromAgents: ["Planner"] }]}
-          isMobile
-          onSend={onSend}
-        />
-      );
+      render(pane(DIRECT_CONV, {
+        messages: BASE_MESSAGES,
+        slashSkills: [{ kind: "skill", name: "doc", description: "docs", location: "/skills/doc", fromAgents: ["Planner"] }],
+        isMobile: true,
+        onSend,
+      }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "/");
       expect(await screen.findByText("/stop")).toBeInTheDocument();
@@ -862,10 +812,27 @@ describe("MessagePane", () => {
       expect(composer.value).toBe("/\n");
     });
 
+    it("does not let a held IME confirmation Enter select a chat mention", async () => {
+      const user = userEvent.setup();
+      const onSend = vi.fn();
+      render(<MessagePane conversation={GROUP_CONV} messages={[]} mentionCandidates={MENTION_CANDIDATES} onSend={onSend} />);
+      const composer = screen.getByRole("textbox");
+      await user.type(composer, "@Pla");
+
+      expect(fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 })).toBe(true);
+      fireEvent.keyDown(composer, { key: "Enter", keyCode: 13, repeat: true });
+      expect(composer).toHaveValue("@Pla");
+
+      fireEvent.keyUp(composer, { key: "Enter", keyCode: 13 });
+      await user.keyboard("{Enter}");
+      expect(composer).toHaveValue("@Planner ");
+      expect(onSend).not.toHaveBeenCalled();
+    });
+
     it("keeps mobile Enter as newline while mention candidates are open", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(<MessagePane conversation={GROUP_CONV} messages={[]} mentionCandidates={MENTION_CANDIDATES} isMobile onSend={onSend} />);
+      render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, isMobile: true, onSend }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(composer, "@Pla");
       await user.keyboard("{Enter}");
@@ -875,15 +842,7 @@ describe("MessagePane", () => {
 
     it("auto-grows the mobile composer up to four rows", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={BASE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: BASE_MESSAGES, isMobile: true }));
       const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
       expect(composer.rows).toBe(1);
       await user.type(composer, "one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three{Shift>}{Enter}{/Shift}four{Shift>}{Enter}{/Shift}five");
@@ -915,19 +874,13 @@ describe("MessagePane", () => {
       });
       Object.defineProperty(event, "pointerType", { value: opts.pointerType ?? "", configurable: true });
       fireEvent(element, event);
+      return event;
     }
 
     it("copies the whole message from the desktop toolbar", async () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       await user.click(screen.getByTestId("message-copy-m2"));
 
@@ -938,33 +891,26 @@ describe("MessagePane", () => {
     it("opens a desktop right-click context menu and copies the message", async () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
 
       expect(screen.getByRole("menu")).toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: /^Cancel$/i })).not.toBeInTheDocument();
-      await user.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      await user.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
 
       await waitFor(() => expect(writeText).toHaveBeenCalledWith("Hi back"));
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     });
 
-    it("uses the original context menu for both mobile right-click and holding, while preserving selection", () => {
+    it.each([false, true])("opens the touch menu without interrupting scroll or text selection (mobile=%s)", isMobile => {
       vi.useFakeTimers();
       try {
-        render(<MessagePane conversation={DIRECT_CONV} messages={SAMPLE_MESSAGES} mentionCandidates={[]} isMobile onSend={() => {}} />);
+        render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES, isMobile }));
         const bubble = screen.getByTestId("message-bubble-m2");
         const body = bubble.querySelector(".chat-message-body")!;
-        vi.spyOn(body, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} });
+        vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON() {} });
         fireEvent.touchStart(bubble, { touches: [{ clientX: 20, clientY: 20 }] });
         fireEvent.touchMove(bubble, { touches: [{ clientX: 20, clientY: 40 }] });
         act(() => { vi.advanceTimersByTime(600); });
@@ -992,16 +938,17 @@ describe("MessagePane", () => {
       }
     });
 
-    it("does not open a custom menu on mobile long-press", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile
-          onSend={() => {}}
-        />
-      );
+    it("offers copy and hides reply in the read-only context menu", () => {
+      render(pane({...DIRECT_CONV,can_write:false}, { messages: SAMPLE_MESSAGES }));
+      const bubble = screen.getByTestId("message-bubble-m2");
+      fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
+      expect(screen.getByRole("menuitem", { name: /^Copy$/i })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /^Reply$/i })).not.toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    });
+
+    it("does not open a custom menu on a quick tap", () => {
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES, isMobile: true }));
 
       const bubble = screen.getByTestId("message-bubble-m1");
       fireEvent.touchStart(bubble, { touches: [{ clientX: 24, clientY: 32 }] });
@@ -1010,25 +957,58 @@ describe("MessagePane", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
-    it("opens the More action sheet and copies the message", async () => {
-      const user = userEvent.setup();
-      const writeText = stubClipboard();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+    it("handles a browser's touch contextmenu before the hold timer and leaves pen and links native", () => {
+      vi.useFakeTimers();
+      try {
+        const message = {...SAMPLE_MESSAGES[1], content: "[Example](https://example.com)"};
+        render(pane(DIRECT_CONV, { messages: [message] }));
+        const bubble = screen.getByTestId(`message-bubble-${message.id}`);
+        const touch = { touches: [{clientX: 0, clientY: 0}] };
+        fireEvent.touchStart(bubble, touch);
+        const nativeMenu = {button: 2, buttons: 0, clientX: 0, clientY: 0};
+        expect(fireContextMenu(bubble, {...nativeMenu, pointerType: "touch"}).defaultPrevented).toBe(true);
+        expect(screen.getByRole("menu")).toBeInTheDocument();
+        act(() => vi.advanceTimersByTime(600));
+        fireEvent.touchEnd(bubble);
+        fireEvent.keyDown(screen.getByRole("menu"), {key: "Escape"});
+        expect(fireContextMenu(bubble, {...nativeMenu, pointerType: "pen"}).defaultPrevented).toBe(false);
+        const link = bubble.querySelector("a")!;
+        fireEvent.touchStart(link, touch);
+        expect(fireContextMenu(link, {...nativeMenu, pointerType: "touch"}).defaultPrevented).toBe(false);
+        act(() => vi.advanceTimersByTime(600));
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
-      await user.click(screen.getByTestId("message-more-m2"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /^Cancel$/i })).not.toBeInTheDocument();
-
-      await user.click(screen.getByRole("button", { name: /Copy message/i }));
-
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith("Hi back"));
+    it("preserves the disclosure and attachment preview controls inside the message", () => {
+      vi.useFakeTimers();
+      const reply = {...SAMPLE_MESSAGES[1], interaction_reply: {
+        source_message_id: "card", source_summary: "Choices", agent_id: "a-planner", state: {}, fields: []
+      }};
+      render(pane(DIRECT_CONV, { messages: [reply] }));
+      const bubble = screen.getByTestId("message-bubble-m2");
+      const summary = bubble.querySelector("summary")!;
+      const onPreview = vi.fn();
+      const preview = render(<AttachmentPreviewTrigger onActivate={onPreview}><img alt="Preview" /></AttachmentPreviewTrigger>,
+        {container: bubble.appendChild(document.createElement("div"))});
+      for (const target of [summary, preview.getByAltText("Preview")]) {
+        const secondary = {button: 2, buttons: 2, clientX: 0, clientY: 0};
+        expect(fireContextMenu(target, {...secondary, pointerType: "mouse"}).defaultPrevented).toBe(false);
+        fireEvent.touchStart(target, {touches: [{clientX: 0, clientY: 0}]});
+        expect(fireContextMenu(target, {...secondary, pointerType: "touch"}).defaultPrevented).toBe(false);
+        act(() => vi.advanceTimersByTime(550));
+        fireEvent.touchEnd(target);
+        const keyboardTarget = target.closest<HTMLElement>("summary,[role=button]")!;
+        keyboardTarget.focus();
+        fireEvent.keyDown(keyboardTarget, {key: "F10", shiftKey: true});
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      }
+      fireEvent.keyDown(preview.getByRole("button"), {key: "Enter"});
+      expect(onPreview).toHaveBeenCalledOnce();
+      fireEvent.click(summary);
+      expect(summary.parentElement).not.toHaveAttribute("open");
     });
 
     it("does not expose dead Copy or More controls for an attachment-only user message", () => {
@@ -1044,22 +1024,14 @@ describe("MessagePane", () => {
           },
         ],
       };
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[attachmentOnlyMessage]}
-          mentionCandidates={[]}
-          isMobile
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [attachmentOnlyMessage], isMobile: true }));
 
       expect(screen.getByText("report.pdf")).toBeInTheDocument();
       expect(screen.queryByTestId("message-copy-m-attachment-only")).not.toBeInTheDocument();
       expect(screen.queryByTestId("message-more-m-attachment-only")).not.toBeInTheDocument();
     });
 
-    it("keeps Branch available without Copy for an empty forkable agent reply", async () => {
+    it("keeps Branch available from the keyboard for an empty forkable agent reply", async () => {
       const user = userEvent.setup();
       const onFork = vi.fn();
       const emptyForkableMessage: Message = {
@@ -1068,23 +1040,15 @@ describe("MessagePane", () => {
         content: "",
         kernel_message_id: "km-empty-forkable",
       } as Message;
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[emptyForkableMessage]}
-          mentionCandidates={[]}
-          isDirectChat
-          agentOnline
-          onFork={onFork}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [emptyForkableMessage], isDirectChat: true, agentOnline: true, onFork }));
 
       expect(screen.queryByTestId("message-copy-m-empty-forkable")).not.toBeInTheDocument();
-      await user.click(screen.getByTestId("message-more-m-empty-forkable"));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /Copy message/i })).not.toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: /Branch from here/i }));
+      const bubble = screen.getByTestId("message-bubble-m-empty-forkable");
+      bubble.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /^Copy$/i })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("menuitem", { name: /Branch from here/i }));
       expect(onFork).toHaveBeenCalledWith("m-empty-forkable");
     });
 
@@ -1097,17 +1061,7 @@ describe("MessagePane", () => {
         content: "",
         kernel_message_id: "km-empty-forkable-context",
       } as Message;
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[emptyForkableMessage]}
-          mentionCandidates={[]}
-          isDirectChat
-          agentOnline
-          onFork={onFork}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [emptyForkableMessage], isDirectChat: true, agentOnline: true, onFork }));
 
       fireContextMenu(
         screen.getByTestId("message-bubble-m-empty-forkable-context"),
@@ -1115,7 +1069,7 @@ describe("MessagePane", () => {
       );
 
       expect(screen.getByRole("menu")).toBeInTheDocument();
-      expect(screen.queryByRole("menuitem", { name: /Copy message/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /^Copy$/i })).not.toBeInTheDocument();
       await user.click(screen.getByRole("menuitem", { name: /Branch from here/i }));
       expect(onFork).toHaveBeenCalledWith("m-empty-forkable-context");
     });
@@ -1128,18 +1082,11 @@ describe("MessagePane", () => {
         configurable: true,
         value: { writeText },
       });
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
 
       expect(writeText).toHaveBeenCalledWith("Hi back");
       expect(await screen.findByText(/Copy failed/i)).toBeInTheDocument();
@@ -1151,14 +1098,7 @@ describe("MessagePane", () => {
         configurable: true,
         value: undefined,
       });
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       fireEvent.click(screen.getByTestId("message-copy-m2"));
 
@@ -1168,18 +1108,11 @@ describe("MessagePane", () => {
     it("restores focus to the connected trigger after copy success closes the menu", async () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      const copyItem = screen.getByRole("menuitem", { name: /Copy message/i });
+      const copyItem = screen.getByRole("menuitem", { name: /^Copy$/i });
       await user.click(copyItem);
 
       await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
@@ -1192,17 +1125,12 @@ describe("MessagePane", () => {
         id: "m-fork",
         kernel_message_id: "km-fork",
       } as Message;
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[forkableMessage]}
-          mentionCandidates={[]}
-          isDirectChat
-          agentOnline={false}
-          onFork={() => {}}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, {
+        messages: [forkableMessage],
+        isDirectChat: true,
+        agentOnline: false,
+        onFork: () => {},
+      }));
 
       const bubble = screen.getByTestId("message-bubble-m-fork");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
@@ -1211,8 +1139,10 @@ describe("MessagePane", () => {
       // 首项自动聚焦,ArrowDown 应能把焦点移到 aria-disabled 的 Branch 上
       // (可聚焦以发现 disabled 原因,激活仍由 action model 拒绝)。
       await waitFor(() =>
-        expect(screen.getByRole("menuitem", { name: /Copy message/i })).toHaveFocus()
+        expect(screen.getByRole("menuitem", { name: /^Reply$/i })).toHaveFocus()
       );
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
       fireEvent.keyDown(menu, { key: "ArrowDown" });
       const branch = screen.getByRole("menuitem", { name: /Branch from here/i });
       expect(branch).toHaveFocus();
@@ -1227,28 +1157,14 @@ describe("MessagePane", () => {
     it("does not restore focus when the original trigger is no longer connected", async () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();
-      const { rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { rerender } = render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      await user.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      await user.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
 
       // Remove the bubble before the copy settles.
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES.filter((m) => m.id !== "m2")}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES.filter((m) => m.id !== "m2") }));
       await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
       // Should not throw; focus simply stays on body.
       expect(document.activeElement).toBe(document.body);
@@ -1272,18 +1188,11 @@ describe("MessagePane", () => {
     it("ignores a stale copy promise when a newer context menu surface is open", async () => {
       const { writeText, resolve } = deferredClipboard();
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
       // First copy is in-flight; menu is still open because promise is pending.
       expect(screen.getByRole("menu")).toBeInTheDocument();
 
@@ -1303,28 +1212,16 @@ describe("MessagePane", () => {
     it("makes an old copy promise a no-op after switching conversations", async () => {
       const { writeText, resolve } = deferredClipboard();
 
-      const { rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { rerender } = render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
 
       // Switch conversation before the promise resolves.
-      rerender(
-        <MessagePane
-          conversation={{ ...DIRECT_CONV, id: "c2" }}
-          messages={SAMPLE_MESSAGES.map((m) => ({ ...m, conversation_id: "c2" }))}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane({ ...DIRECT_CONV, id: "c2" }, {
+        messages: SAMPLE_MESSAGES.map((m) => ({ ...m, conversation_id: "c2" })),
+      }));
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
       resolve();
@@ -1335,35 +1232,16 @@ describe("MessagePane", () => {
     it("makes an old copy promise a no-op after A→B→A conversation switches", async () => {
       const { writeText, resolve } = deferredClipboard();
 
-      const { rerender } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { rerender } = render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       const bubble = screen.getByTestId("message-bubble-m2");
       fireContextMenu(bubble, { button: 2, buttons: 2, clientX: 0, clientY: 0, pointerType: "mouse" });
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy message/i }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Copy$/i }));
 
-      rerender(
-        <MessagePane
-          conversation={{ ...DIRECT_CONV, id: "c2" }}
-          messages={SAMPLE_MESSAGES.map((m) => ({ ...m, conversation_id: "c2" }))}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
-      rerender(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      rerender(pane({ ...DIRECT_CONV, id: "c2" }, {
+        messages: SAMPLE_MESSAGES.map((m) => ({ ...m, conversation_id: "c2" })),
+      }));
+      rerender(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       resolve();
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
@@ -1373,14 +1251,7 @@ describe("MessagePane", () => {
     it("ignores an older copy attempt when a newer attempt supersedes it", async () => {
       const first = deferredClipboard();
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       // First copy.
       fireEvent.click(screen.getByTestId("message-copy-m2"));
@@ -1406,14 +1277,7 @@ describe("MessagePane", () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
 
       fireEvent.click(screen.getByTestId("message-copy-m2"));
       expect(await screen.findByText(/Copied/i)).toBeInTheDocument();
@@ -1442,12 +1306,8 @@ describe("MessagePane", () => {
 
 
   describe("message interactions (feat-484-M1)", () => {
-    const RICH_MD_MESSAGE: Message = {
+    const RICH_MD_MESSAGE: Message = plannerMessage({
       id: "m-rich",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: "u1",
-      sender_type: "agent",
       content: [
         "Intro paragraph.",
         "",
@@ -1476,23 +1336,12 @@ describe("MessagePane", () => {
         'print("second block")',
         "```",
       ].join("\n"),
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-01-01T00:00:02Z",
       kernel_message_id: "km-rich",
-      permission_requests: [],
-    };
+    });
 
     it("renders external links with target, rel and localized aria-label", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[RICH_MD_MESSAGE]}
-          mentionCandidates={[]}
-          isDirectChat
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [RICH_MD_MESSAGE], isDirectChat: true }));
 
       const namedExternal = screen.getByText("Example").closest("a") as HTMLAnchorElement;
       expect(namedExternal).toHaveAttribute("target", "_blank");
@@ -1510,14 +1359,7 @@ describe("MessagePane", () => {
         id: "m-formatted-link",
         content: "[**OpenAI Docs**](https://example.com)",
       };
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[formattedLinkMessage]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [formattedLinkMessage] }));
 
       expect(
         screen.getByRole("link", { name: "OpenAI Docs, opens in new tab" })
@@ -1530,14 +1372,7 @@ describe("MessagePane", () => {
         id: "m-same-origin",
         content: "[OpenAPI](/openapi.json)",
       };
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[sameOriginMsg]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [sameOriginMsg] }));
 
       const link = screen.getByRole("link", { name: /OpenAPI/i }) as HTMLAnchorElement;
       expect(link).not.toHaveAttribute("target");
@@ -1552,15 +1387,7 @@ describe("MessagePane", () => {
         value: { writeText },
       });
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[RICH_MD_MESSAGE]}
-          mentionCandidates={[]}
-          isDirectChat
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [RICH_MD_MESSAGE], isDirectChat: true }));
 
       const codeBlocks = screen.getAllByRole("button", { name: /Copy code/i });
       expect(codeBlocks).toHaveLength(2);
@@ -1576,67 +1403,29 @@ describe("MessagePane", () => {
     });
 
     it("does not render a copy button on inline code", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[RICH_MD_MESSAGE]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [RICH_MD_MESSAGE] }));
 
       const inlineCode = screen.getByText("code");
       expect(inlineCode.tagName).toBe("CODE");
       expect(inlineCode.closest(".im-code-block")).toBeNull();
     });
 
-    it("hides the More button on mobile", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          isMobile
-          onSend={() => {}}
-        />
-      );
-
-      expect(screen.queryByTestId("message-more-m2")).not.toBeInTheDocument();
-    });
-
-    it("opens the More action sheet and restores focus to More on close", async () => {
+    it("keeps message actions off the status row and restores keyboard focus on Escape", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
-
-      const more = screen.getByTestId("message-more-m2");
-      await user.click(more);
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-
-      // Dialog should trap focus: first action is focused.
-      expect(screen.getByRole("button", { name: /Copy message/i })).toHaveFocus();
-
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
+      expect(screen.queryByTestId("message-more-m2")).not.toBeInTheDocument();
+      const bubble = screen.getByTestId("message-bubble-m2");
+      expect(bubble.tabIndex).toBe(0);
+      bubble.focus();
+      await user.keyboard("{ContextMenu}");
+      expect(screen.getByRole("menuitem", { name: /^Reply$/i })).toHaveFocus();
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(more).toHaveFocus();
+      await waitFor(() => expect(bubble).toHaveFocus());
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     });
 
     it("shows localized Chinese labels without isolated English 'fork'", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[RICH_MD_MESSAGE]}
-          mentionCandidates={[]}
-          isDirectChat
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [RICH_MD_MESSAGE], isDirectChat: true }));
 
       // No isolated "fork" text anywhere in the pane.
       expect(screen.queryByText(/fork/i)).not.toBeInTheDocument();
@@ -1648,12 +1437,8 @@ describe("MessagePane", () => {
 
 
   it("renders a GFM markdown table in an agent message as a real <table>", () => {
-    const tableMsg: Message = {
+    const tableMsg: Message = plannerMessage({
       id: "m-table",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: "u1",
-      sender_type: "agent",
       content: [
         "Here are the repos:",
         "",
@@ -1664,19 +1449,9 @@ describe("MessagePane", () => {
         "",
         "That is all.",
       ].join("\n"),
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-01-01T00:00:02Z",
-      permission_requests: [],
-    };
-    const { container } = render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[tableMsg]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    });
+    const { container } = render(pane(DIRECT_CONV, { messages: [tableMsg] }));
 
     expect(container.querySelector("table")).not.toBeNull();
     expect(screen.getByRole("columnheader", { name: "Repo" })).toBeInTheDocument();
@@ -1694,30 +1469,17 @@ describe("MessagePane", () => {
 
   // CR-6: GFM table column alignment — th/td align attr mapped to style.textAlign
   it("applies column alignment from GFM table delimiter row to th and td", () => {
-    const alignMsg: Message = {
+    const alignMsg: Message = plannerMessage({
       id: "m-align",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
       sender_user_id: "a-planner",
-      sender_type: "agent",
       content: [
         "| Left | Center | Right |",
         "|:-----|:------:|------:|",
         "| a    | b      | c     |",
       ].join("\n"),
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-01-01T00:00:02Z",
-      permission_requests: [],
-    };
-    const { container } = render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[alignMsg]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    });
+    const { container } = render(pane(DIRECT_CONV, { messages: [alignMsg] }));
     const headers = container.querySelectorAll("th");
     expect(headers[0]?.style.textAlign).toBe("left");
     expect(headers[1]?.style.textAlign).toBe("center");
@@ -1729,12 +1491,8 @@ describe("MessagePane", () => {
   });
 
   it("keeps blank lines inside fenced code blocks", () => {
-    const codeMsg: Message = {
+    const codeMsg: Message = plannerMessage({
       id: "m-code",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: "u1",
-      sender_type: "agent",
       content: [
         "The file contains:",
         "",
@@ -1749,19 +1507,9 @@ describe("MessagePane", () => {
         "",
         "Done.",
       ].join("\n"),
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-01-01T00:00:02Z",
-      permission_requests: [],
-    };
-    const { container } = render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[codeMsg]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    });
+    const { container } = render(pane(DIRECT_CONV, { messages: [codeMsg] }));
 
     const code = container.querySelector("pre > code");
     expect(code).not.toBeNull();
@@ -1773,32 +1521,18 @@ describe("MessagePane", () => {
   });
 
   it("renders an empty-state hint when there are no messages", () => {
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    render(pane(DIRECT_CONV));
     expect(screen.getByText(/No messages yet/i)).toBeInTheDocument();
   });
 
   it("submits typed draft and calls onSend with trimmed text", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={SAMPLE_MESSAGES}
-        mentionCandidates={[]}
-        onSend={onSend}
-      />
-    );
+    render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES, onSend }));
     const composer = screen.getByRole("textbox");
     await user.type(composer, "  hello world  ");
     await user.click(screen.getByRole("button", { name: /Send/i }));
-    expect(onSend).toHaveBeenCalledWith("hello world", [], undefined, expect.any(String), []);
+    expect(onSend).toHaveBeenCalledWith("hello world", [], undefined, expect.any(String));
   });
 
   describe("clipboard image attachments", () => {
@@ -1835,15 +1569,7 @@ describe("MessagePane", () => {
       const second = new File([new Uint8Array(4)], "second.jpeg", { type: "image/jpeg" });
       const uploadAttachment = vi.fn(async (file: File) => imageAttachment(file));
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          onSend={onSend}
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      render(pane(DIRECT_CONV, { onSend, uploadAttachment }));
       const composer = screen.getByRole("textbox");
 
       const event = dispatchPaste(composer, {
@@ -1864,22 +1590,14 @@ describe("MessagePane", () => {
       await user.click(screen.getByRole("button", { name: "Remove first.png" }));
       await user.type(composer, "caption");
       await user.click(screen.getByRole("button", { name: /Send/i }));
-      expect(onSend).toHaveBeenCalledWith("caption", [imageAttachment(second)], undefined, expect.any(String), []);
+      expect(onSend).toHaveBeenCalledWith("caption", [imageAttachment(second)], undefined, expect.any(String));
     });
 
     it("falls back to clipboard files only when items produce no image file", async () => {
       const unusableItemImage = new File([new Uint8Array(4)], "unusable.png", { type: "image/png" });
       const fallbackImage = new File([new Uint8Array(4)], "fallback.png", { type: "image/png" });
       const uploadAttachment = vi.fn(async (file: File) => imageAttachment(file));
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      render(pane(DIRECT_CONV, { uploadAttachment }));
       const composer = screen.getByRole("textbox");
 
       const event = dispatchPaste(composer, {
@@ -1912,15 +1630,7 @@ describe("MessagePane", () => {
     ])("leaves native paste untouched for $label", async ({ items, files }) => {
       const user = userEvent.setup();
       const uploadAttachment = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      render(pane(DIRECT_CONV, { uploadAttachment }));
       const composer = screen.getByRole("textbox");
       await user.type(composer, "keep draft");
 
@@ -1932,24 +1642,19 @@ describe("MessagePane", () => {
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
     });
 
-    it("does not accept pasted attachments while the composer is busy sending", () => {
+    it("keeps pasted attachments unlocked while an earlier send is in flight", async () => {
       const image = new File([new Uint8Array(4)], "busy.png", { type: "image/png" });
-      const uploadAttachment = vi.fn();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          isSending
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      const uploadAttachment = vi.fn().mockResolvedValue({
+        url: "http://im.local/im/uploads/busy.png",
+        content_type: "image/png",
+        file_name: "busy.png",
+      });
+      render(pane(DIRECT_CONV, { isSending: true, uploadAttachment }));
       const composer = screen.getByRole("textbox");
 
       dispatchPaste(composer, { items: [fileItem(image)], files: [image] });
 
-      expect(uploadAttachment).not.toHaveBeenCalled();
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
     });
 
     it("keeps successful pasted images in order and reports each failed upload without aborting the batch", async () => {
@@ -1961,15 +1666,7 @@ describe("MessagePane", () => {
         if (file === failed) throw failure;
         return imageAttachment(file);
       });
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          uploadAttachment={uploadAttachment}
-        />
-      );
+      render(pane(DIRECT_CONV, { uploadAttachment }));
       const composer = screen.getByRole("textbox");
 
       dispatchPaste(composer, {
@@ -1999,15 +1696,7 @@ describe("MessagePane", () => {
       file_name: "a.pdf"
     };
     const uploader = vi.fn(async () => uploaded);
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-        uploadAttachment={uploader}
-      />
-    );
+    render(pane(DIRECT_CONV, { uploadAttachment: uploader }));
     const composer = screen.getByRole("textbox");
     const dropZone = composer.closest("[data-dragging]") as HTMLElement;
     fireEvent.drop(dropZone, {
@@ -2032,19 +1721,13 @@ describe("MessagePane", () => {
         { url: "http://im.local/im/uploads/y.pdf", content_type: "application/pdf", file_name: "y.pdf" }
       ]
     };
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[withAttach]}
-        mentionCandidates={[]}
-        onSend={() => {}}
-      />
-    );
+    render(pane(DIRECT_CONV, { messages: [withAttach] }));
     expect(screen.getByRole("img", { name: "x.png" })).toHaveAttribute(
       "src",
       "http://im.local/im/uploads/x.png"
     );
-    expect(screen.getByText("y.pdf").closest("a")).toHaveAttribute(
+    expect(screen.getByText("y.pdf")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /y\.pdf/i })).toHaveAttribute(
       "href",
       "http://im.local/im/uploads/y.pdf"
     );
@@ -2052,14 +1735,7 @@ describe("MessagePane", () => {
 
   it("shows mention picker after typing '@' inside a group conversation", async () => {
     const user = userEvent.setup();
-    render(
-      <MessagePane
-        conversation={GROUP_CONV}
-        messages={[]}
-        mentionCandidates={MENTION_CANDIDATES}
-        onSend={() => {}}
-      />
-    );
+    render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "hey @P");
     expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Coder/ })).not.toBeInTheDocument();
@@ -2067,14 +1743,7 @@ describe("MessagePane", () => {
 
   it("does not show mention picker in direct-agent conversations", async () => {
     const user = userEvent.setup();
-    render(
-      <MessagePane
-        conversation={DIRECT_CONV}
-        messages={[]}
-        mentionCandidates={MENTION_CANDIDATES}
-        onSend={() => {}}
-      />
-    );
+    render(pane(DIRECT_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     await user.type(screen.getByRole("textbox"), "@");
     // mention picker container is the listbox/role-button list; ensure no candidate
     // buttons render
@@ -2086,14 +1755,7 @@ describe("MessagePane", () => {
   // 按 XML 字符长度定位,会飘到 chip 右侧远处)。
   it("inserts visible @DisplayName text into textarea (not raw XML)", async () => {
     const user = userEvent.setup();
-    render(
-      <MessagePane
-        conversation={GROUP_CONV}
-        messages={[]}
-        mentionCandidates={MENTION_CANDIDATES}
-        onSend={() => {}}
-      />
-    );
+    render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
     await user.click(await screen.findByRole("button", { name: /Planner/ }));
@@ -2106,14 +1768,7 @@ describe("MessagePane", () => {
   it("reconstructs wire <mention/> XML in onSend when picker-tracked label is present", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
-    render(
-      <MessagePane
-        conversation={GROUP_CONV}
-        messages={[]}
-        mentionCandidates={MENTION_CANDIDATES}
-        onSend={onSend}
-      />
-    );
+    render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "ping @P");
     await user.click(await screen.findByRole("button", { name: /Planner/ }));
@@ -2128,14 +1783,7 @@ describe("MessagePane", () => {
   it("drops a tracked mention from wire content when user deletes the @DisplayName label before send", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn();
-    render(
-      <MessagePane
-        conversation={GROUP_CONV}
-        messages={[]}
-        mentionCandidates={MENTION_CANDIDATES}
-        onSend={onSend}
-      />
-    );
+    render(pane(GROUP_CONV, { mentionCandidates: MENTION_CANDIDATES, onSend }));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "@P");
     await user.click(await screen.findByRole("button", { name: /Planner/ }));
@@ -2162,28 +1810,43 @@ describe("MessagePane", () => {
       status: "pending",
     };
 
-    const AGENT_MSG_WITH_PERM: Message = {
+    const AGENT_MSG_WITH_PERM: Message = plannerMessage({
       id: "m-perm",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: "u1",
-      sender_type: "agent",
       content: "",
-      attachments: [],
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:00Z",
       permission_requests: [PERM_REQUEST],
-    };
+    });
+
+    it("answers a Worker card in the owner chat and shows the actual terminal body after reopening", async () => {
+      const question = "Reviewer (codex, w12) requests chmod +x /tmp/check";
+      const card = {
+        ...PERM_REQUEST, request_id: "worker-approval", agent_id: "a-planner", call_id: "call-12",
+        worker: {workerId: "w12", label: "Reviewer", runtime: "codex"}, tool_name: "command",
+        question, tool_input: {command: "chmod +x /tmp/check"}, expires_at: Date.now() + 60_000,
+      };
+      const message: Message = {...AGENT_MSG_WITH_PERM, content: question, delivery_status: "completed", permission_requests: [card]};
+      const props = {conversation: DIRECT_CONV, mentionCandidates: [], onSend: () => {}};
+      const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({status: "submitted", decision: "allow_once"}));
+      try {
+        const view = render(<MessagePane {...props} messages={[message]} />);
+        const region = within(screen.getByRole("region", {name: /command/i}));
+        expect(region.getByText(question)).toBeVisible();
+        expect(region.getByTestId("permission-tool-input")).toHaveTextContent("chmod +x /tmp/check");
+        await userEvent.click(region.getByRole("button", {name: /allow once/i}));
+        expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/c1/permissions/worker-approval"), expect.objectContaining({
+          method: "POST", body: JSON.stringify({message_id: message.id, decision: "allow_once"}),
+        }));
+        view.unmount();
+        render(<MessagePane {...props} messages={[{...message, content: question + "\n\n已取消",
+          permission_requests: [{...card, status: "resolved", decision: "cancelled"}]}]} />);
+        expect(screen.getByText(question)).toBeVisible();
+        expect(screen.getByText("已取消")).toBeVisible();
+        expect(screen.queryByRole("button", {name: /allow once/i})).not.toBeInTheDocument();
+      } finally { fetch.mockRestore(); }
+    });
 
     it("renders the pending PermissionCard INSIDE the bubble (feat-434 合一气泡)", () => {
-      const { container } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[AGENT_MSG_WITH_PERM]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container } = render(pane(DIRECT_CONV, { messages: [AGENT_MSG_WITH_PERM] }));
       expect(screen.getByText(/Allow bash to run this command/i)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /allow once/i })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /deny/i })).toBeInTheDocument();
@@ -2202,14 +1865,7 @@ describe("MessagePane", () => {
         id: "m-resolved",
         permission_requests: [{ ...PERM_REQUEST, status: "resolved", decision: "allow_once" }],
       };
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[resolvedMsg]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [resolvedMsg] }));
       expect(screen.queryByTestId("permission-resolved")).not.toBeInTheDocument();
       // no pending buttons either (it's resolved)
       expect(screen.queryByRole("button", { name: /allow once/i })).not.toBeInTheDocument();
@@ -2217,39 +1873,25 @@ describe("MessagePane", () => {
 
   });
 
-  // M19/R11-8: prototype `im-chat-page.jsx::MessagePaneView` 移动模式头部紧凑 —
-  // 隐藏 participants / KindBadge / 顶部 TokenChip,Config 退化为 ⚙ icon-only 方块。
-  // 桌面模式 (>= 768px) 全部保留 (不回归 R7-5 Node chip + ⚙ 桌面布局)。
+  // Both screen sizes share a compact header; mobile retains touch-sized actions.
   describe("R11-8: mobile compact header", () => {
     it("hides participants line on mobile", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          onBack={() => {}}
-          isMobile
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES, onBack: () => {}, isMobile: true }));
       expect(screen.queryByText("Planner", { selector: ".chat-pane-participants" })).not.toBeInTheDocument();
     });
 
-    it("hides KindBadge on mobile but keeps NodeChip", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          onBack={() => {}}
-          isMobile
-          nodeName="laptop-prod"
-          nodeStatus="online"
-        />
-      );
+    it("keeps machine details out of the mobile conversation header", () => {
+      render(pane(DIRECT_CONV, {
+        messages: SAMPLE_MESSAGES,
+        onBack: () => {},
+        isMobile: true,
+        nodeName: "laptop-prod",
+        nodeStatus: "online",
+      }));
       expect(document.querySelector(".chat-kind-badge")).toBeNull();
-      expect(screen.getByText("laptop-prod")).toBeInTheDocument();
+      expect(screen.queryByText("laptop-prod")).not.toBeInTheDocument();
+      expect(document.querySelector(".chat-pane-header [data-avatar]")).toBeNull();
+      expect(document.querySelector(".chat-pane-messages [data-avatar]")).not.toBeNull();
     });
 
     it("hides the header TokenChip on mobile (token chip lives under each bubble per R6)", () => {
@@ -2257,52 +1899,31 @@ describe("MessagePane", () => {
         ...SAMPLE_MESSAGES[1],
         token_usage: { output: 100, context_used: 5000, context_window: 20000 }
       };
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[msg]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          onBack={() => {}}
-          isMobile
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [msg], onBack: () => {}, isMobile: true }));
       const header = document.querySelector(".chat-pane-header");
       expect(header).not.toBeNull();
       expect(header!.querySelector(".chat-token-chip")).toBeNull();
     });
 
     it("renders compact icon-only Config button on mobile (no Config text)", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          onBack={() => {}}
-          onOpenConfig={() => {}}
-          isMobile
-        />
-      );
+      render(pane(DIRECT_CONV, {
+        messages: SAMPLE_MESSAGES,
+        onBack: () => {},
+        onOpenConfig: () => {},
+        isMobile: true,
+      }));
       const configBtn = screen.getByRole("button", { name: /config/i });
       expect(configBtn.className).toMatch(/compact|icon|chat-pane-config-icon/);
       expect(configBtn.textContent?.trim()).toBe("");
       expect(configBtn.querySelector("svg")).not.toBeNull();
     });
 
-    it("keeps participants + KindBadge + text Config on desktop (isMobile=false)", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={SAMPLE_MESSAGES}
-          mentionCandidates={[]}
-          onSend={() => {}}
-          onOpenConfig={() => {}}
-        />
-      );
-      expect(document.querySelector(".chat-pane-participants")).not.toBeNull();
+    it("keeps desktop identity and an accessible icon-only Config action", () => {
+      render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES, onOpenConfig: () => {} }));
+      expect(document.querySelector(".chat-pane-participants")).toBeNull();
       const configBtn = screen.getByRole("button", { name: /config/i });
-      expect(configBtn.textContent).toMatch(/Config/i);
+      expect(configBtn.textContent).toBe("");
+      expect(configBtn).toHaveAttribute("title", "Config");
     });
   });
 
@@ -2310,57 +1931,32 @@ describe("MessagePane", () => {
   // Prototype source: docs/changes/archive/feat-340-agent-native-im/attachments/prototype/project/im-components.jsx::MessageBubble
   //   avatar 30×30 outside bubble (row-reverse for user) + timestamp + per-bubble TokenChip in status row below bubble
   describe("R11-7 MessageBubble visual", () => {
-    const TS_USER: Message = {
+    const TS_USER: Message = completedMessage({
       id: "mt-user",
       conversation_id: "c1",
       sender: { type: "user", id: "u1", display_name: "You" },
-      sender_user_id: "u1",
-      sender_type: "user",
       content: "User bubble",
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-05-12T14:30:00Z",
-      permission_requests: []
-    };
-    const TS_AGENT_LOW: Message = {
+    });
+    const TS_AGENT_LOW: Message = plannerMessage({
       id: "mt-agent-low",
-      conversation_id: "c1",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-      sender_user_id: "u1",
-      sender_type: "agent",
       content: "Agent bubble low usage",
-      attachments: [],
-      delivery_status: "completed",
       created_at: "2026-05-12T14:30:01Z",
       token_usage: { output: 1234, context_used: 30000, context_window: 200000 },
-      permission_requests: []
-    };
-    it("matches prototype: user bubbles have no avatar, agent avatar stays outside the bubble", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[TS_USER, TS_AGENT_LOW]}
-          selfUserId={TS_USER.sender.id}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+    });
+    it("keeps both sender avatars outside the message bubbles", () => {
+      render(pane(DIRECT_CONV, { messages: [TS_USER, TS_AGENT_LOW], selfUserId: TS_USER.sender.id }));
       const userBubble = screen.getByTestId(`message-bubble-${TS_USER.id}`);
-      expect(screen.queryByTestId(`message-avatar-${TS_USER.id}`)).toBeNull();
+      const userAvatar = screen.getByTestId(`message-avatar-${TS_USER.id}`);
+      expect(userAvatar).toBeVisible();
+      expect(userBubble.contains(userAvatar)).toBe(false);
       const agentAvatar = screen.getByTestId(`message-avatar-${TS_AGENT_LOW.id}`);
       const agentBubble = screen.getByTestId(`message-bubble-${TS_AGENT_LOW.id}`);
       expect(agentBubble.contains(agentAvatar)).toBe(false);
     });
 
     it("renders a timestamp BELOW the bubble (not inside) in HH:MM format", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[TS_USER]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [TS_USER] }));
       const ts = screen.getByTestId(`message-timestamp-${TS_USER.id}`);
       const bubble = screen.getByTestId(`message-bubble-${TS_USER.id}`);
       expect(bubble.contains(ts)).toBe(false);
@@ -2368,14 +1964,7 @@ describe("MessagePane", () => {
     });
 
     it("renders a per-bubble TokenChip when token_usage is present", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[TS_AGENT_LOW]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [TS_AGENT_LOW] }));
       const chip = screen.getByTestId(`message-token-chip-${TS_AGENT_LOW.id}`);
       expect(chip).toBeInTheDocument();
       const bubble = screen.getByTestId(`message-bubble-${TS_AGENT_LOW.id}`);
@@ -2383,14 +1972,7 @@ describe("MessagePane", () => {
     });
 
     it("does not render a per-bubble TokenChip when token_usage is absent", () => {
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[TS_USER]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [TS_USER] }));
       expect(screen.queryByTestId(`message-token-chip-${TS_USER.id}`)).not.toBeInTheDocument();
     });
   });
@@ -2398,37 +1980,21 @@ describe("MessagePane", () => {
   // bugfix-413: agent 气泡块级 Markdown 渲染（react-markdown 管线）
   describe("MarkdownContent block-level rendering (bugfix-413)", () => {
     function agentMsg(content: string): Message {
-      return {
-        id: "m-block",
-        conversation_id: "c1",
-        sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-        sender_user_id: "a-planner",
-        sender_type: "agent",
-        content,
-        attachments: [],
-        delivery_status: "completed",
-        created_at: "2026-01-01T00:00:00Z",
-        permission_requests: [],
-      };
+      return plannerMessage({ id: "m-block", sender_user_id: "a-planner", content });
     }
 
     it("preserves ordinary agent line breaks alongside paragraphs and inline Markdown", () => {
-      const { container } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[agentMsg([
-            "你好 Tracy，**欢迎**！",
-            "",
-            "你可以找我：",
-            "• 理思路",
-            "• 做功课：[资料](https://example.com)",
-            "",
-            "直接说需求就好。",
-          ].join("\n"))]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container } = render(pane(DIRECT_CONV, {
+        messages: [agentMsg([
+          "你好 Tracy，**欢迎**！",
+          "",
+          "你可以找我：",
+          "• 理思路",
+          "• 做功课：[资料](https://example.com)",
+          "",
+          "直接说需求就好。",
+        ].join("\n"))],
+      }));
 
       const paragraphs = container.querySelectorAll(".im-md > p");
       expect(paragraphs).toHaveLength(3);
@@ -2438,28 +2004,14 @@ describe("MessagePane", () => {
     });
 
     it.each(["  \n", "\\\n"])("keeps an explicit Markdown line break singular (%j)", (lineBreak) => {
-      const { container } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[agentMsg(`第一行${lineBreak}第二行`)]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container } = render(pane(DIRECT_CONV, { messages: [agentMsg(`第一行${lineBreak}第二行`)] }));
 
       expect(container.querySelectorAll(".im-md br")).toHaveLength(1);
       expect(container.querySelectorAll(".im-md > p")).toHaveLength(1);
     });
 
     it("renders <script> as escaped text, not executed", () => {
-      const { container } = render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[agentMsg('<script>alert("xss")</script>')]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      const { container } = render(pane(DIRECT_CONV, { messages: [agentMsg('<script>alert("xss")</script>')] }));
       // No actual <script> element should exist in DOM
       expect(container.querySelector("script")).toBeNull();
     });
@@ -2481,14 +2033,9 @@ describe("MessagePane", () => {
       }
 
       it("renders mention chip inside a paragraph", () => {
-        render(
-          <MessagePane
-            conversation={CONV_WITH_PARTICIPANTS}
-            messages={[agentMsgWithParticipants('<mention type="user" target_id="a-coder"/> 你怎么看？')]}
-            mentionCandidates={[]}
-            onSend={() => {}}
-          />
-        );
+        render(pane(CONV_WITH_PARTICIPANTS, {
+          messages: [agentMsgWithParticipants('<mention type="user" target_id="a-coder"/> 你怎么看？')],
+        }));
         expect(screen.getByText("@Coder")).toBeInTheDocument();
         expect(screen.queryByText(/<mention/)).toBeNull();
       });
@@ -2497,14 +2044,9 @@ describe("MessagePane", () => {
       // remark-parse 将整段（mention行+后续文本）打包为单个 html 节点，
       // 旧 MENTION_FULL_RE 全锚定失配导致 mention 退化为字面量。
       it("preserves line breaks after a mention on the first line (type-7 html block)", () => {
-        const { container } = render(
-          <MessagePane
-            conversation={CONV_WITH_PARTICIPANTS}
-            messages={[agentMsgWithParticipants('<mention type="user" target_id="a-coder"/>\n正文继续\n第二行')]}
-            mentionCandidates={[]}
-            onSend={() => {}}
-          />
-        );
+        const { container } = render(pane(CONV_WITH_PARTICIPANTS, {
+          messages: [agentMsgWithParticipants('<mention type="user" target_id="a-coder"/>\n正文继续\n第二行')],
+        }));
         expect(screen.getByText("@Coder")).toBeInTheDocument();
         // Prose text after the mention must still appear
         expect(screen.getByText(/正文继续/)).toBeInTheDocument();
@@ -2515,16 +2057,11 @@ describe("MessagePane", () => {
 
       it("renders multiple mentions mixed with text in a single html node", () => {
         // Two mentions in the same block-level html node (no blank lines between)
-        render(
-          <MessagePane
-            conversation={CONV_WITH_PARTICIPANTS}
-            messages={[agentMsgWithParticipants(
-              '<mention type="user" target_id="a-coder"/> 和 <mention type="user" target_id="a-planner"/> 请审阅'
-            )]}
-            mentionCandidates={[]}
-            onSend={() => {}}
-          />
-        );
+        render(pane(CONV_WITH_PARTICIPANTS, {
+          messages: [agentMsgWithParticipants(
+            '<mention type="user" target_id="a-coder"/> 和 <mention type="user" target_id="a-planner"/> 请审阅'
+          )],
+        }));
         expect(screen.getByText("@Coder")).toBeInTheDocument();
         expect(screen.getByText("@Planner")).toBeInTheDocument();
         expect(screen.queryByText(/<mention/)).toBeNull();
@@ -2544,28 +2081,15 @@ describe("MessagePane", () => {
       ],
     };
 
-    const AGENT_MSG_WITH_MENTION: Message = {
+    const AGENT_MSG_WITH_MENTION: Message = plannerMessage({
       id: "m-mention",
       conversation_id: "c-group-mention",
-      sender: { type: "agent", id: "a-planner", display_name: "Planner" },
       sender_user_id: "a-planner",
-      sender_type: "agent",
       content: '<mention type="user" target_id="a-coder"/> 你怎么看？',
-      attachments: [],
-      delivery_status: "completed",
-      created_at: "2026-01-01T00:00:00Z",
-      permission_requests: [],
-    };
+    });
 
     it("renders mention tag as chip showing current display_name (not raw tag text)", () => {
-      render(
-        <MessagePane
-          conversation={GROUP_CONV_WITH_PARTICIPANTS}
-          messages={[AGENT_MSG_WITH_MENTION]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(GROUP_CONV_WITH_PARTICIPANTS, { messages: [AGENT_MSG_WITH_MENTION] }));
       // Should not show raw XML tag
       expect(screen.queryByText(/<mention/)).not.toBeInTheDocument();
       // Should show the display_name chip for the mentioned agent
@@ -2578,14 +2102,7 @@ describe("MessagePane", () => {
         id: "m-unknown",
         content: '<mention type="user" target_id="nonexistent-agent"/> hello',
       };
-      render(
-        <MessagePane
-          conversation={GROUP_CONV_WITH_PARTICIPANTS}
-          messages={[msg]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(GROUP_CONV_WITH_PARTICIPANTS, { messages: [msg] }));
       // Unknown target: should degrade gracefully (not throw, not show raw tag)
       expect(screen.queryByText(/<mention/)).not.toBeInTheDocument();
     });
@@ -2599,28 +2116,15 @@ describe("MessagePane", () => {
       const NOW = new Date("2026-01-01T10:00:00Z").getTime();
       vi.setSystemTime(NOW);
 
-      const RUNNING_MSG: Message = {
+      const RUNNING_MSG: Message = plannerMessage({
         id: "m-running-tick",
-        conversation_id: "c1",
-        sender: { type: "agent", id: "a-planner", display_name: "Planner" },
-        sender_user_id: "u1",
-        sender_type: "agent",
         content: "Processing…",
-        attachments: [],
         delivery_status: "running",
         // created_at = 3s before NOW so initial tick starts at 3s
         created_at: new Date(NOW - 3000).toISOString(),
-        permission_requests: []
-      };
+      });
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[RUNNING_MSG]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [RUNNING_MSG] }));
 
       // Advance clock by 6 seconds → tick should reach ~9s from created_at
       vi.advanceTimersByTime(6000);
@@ -2650,14 +2154,7 @@ describe("MessagePane", () => {
         permission_requests: []
       };
 
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[USER_MSG]}
-          mentionCandidates={[]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { messages: [USER_MSG] }));
 
       expect(
         screen.queryByTestId("message-elapsed-m-user-no-elapsed")
@@ -2674,15 +2171,7 @@ describe("MessagePane", () => {
 
     it("opens the slash picker with control commands and skills when typing '/' at the start", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          slashSkills={SLASH_SKILLS}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { slashSkills: SLASH_SKILLS }));
       await user.type(screen.getByRole("textbox"), "/");
       expect(await screen.findByText("/stop")).toBeInTheDocument();
       expect(screen.getByText("/new")).toBeInTheDocument();
@@ -2695,34 +2184,18 @@ describe("MessagePane", () => {
       async (command) => {
         const user = userEvent.setup();
         const onSend = vi.fn();
-        render(
-          <MessagePane
-            conversation={DIRECT_CONV}
-            messages={[]}
-            mentionCandidates={[]}
-            slashSkills={SLASH_SKILLS}
-            onSend={onSend}
-          />
-        );
+        render(pane(DIRECT_CONV, { slashSkills: SLASH_SKILLS, onSend }));
         const box = screen.getByRole("textbox") as HTMLTextAreaElement;
         await user.type(box, command);
         await user.keyboard("{Enter}");
-        expect(onSend).toHaveBeenCalledWith(command, [], undefined, expect.any(String), []);
+        expect(onSend).toHaveBeenCalledWith(command, [], undefined, expect.any(String));
         expect(box.value).toBe("");
       }
     );
 
     it("inserts /skill:name when a skill is selected", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          slashSkills={SLASH_SKILLS}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, { slashSkills: SLASH_SKILLS }));
       const box = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(box, "/pr");
       await user.click(await screen.findByText("pr-review"));
@@ -2731,18 +2204,12 @@ describe("MessagePane", () => {
 
     it("shows and inserts authoritative dynamic commands supplied by the active runtime", async () => {
       const user = userEvent.setup();
-      render(
-        <MessagePane
-          conversation={DIRECT_CONV}
-          messages={[]}
-          mentionCandidates={[]}
-          slashSkills={[]}
-          slashCommands={[
-            { kind: "command", name: "workflows", description: "Inspect Workflow runs" },
-          ]}
-          onSend={() => {}}
-        />
-      );
+      render(pane(DIRECT_CONV, {
+        slashSkills: [],
+        slashCommands: [
+          { kind: "command", name: "workflows", description: "Inspect Workflow runs" },
+        ],
+      }));
       const box = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(box, "/work");
       await user.click(await screen.findByText("/workflows"));
@@ -2752,24 +2219,20 @@ describe("MessagePane", () => {
     it("addresses a group Agent when selecting its model-derived effort command", async () => {
       const user = userEvent.setup();
       const onSend = vi.fn();
-      render(
-        <MessagePane
-          conversation={GROUP_CONV}
-          messages={[]}
-          mentionCandidates={MENTION_CANDIDATES}
-          slashSkills={[]}
-          slashCommands={[
-            {
-              kind: "command",
-              name: "effort",
-              description: "Set session reasoning effort: medium, max",
-              fromAgents: ["Coder"],
-              targetAgentId: "a-coder",
-            },
-          ]}
-          onSend={onSend}
-        />
-      );
+      render(pane(GROUP_CONV, {
+        mentionCandidates: MENTION_CANDIDATES,
+        slashSkills: [],
+        slashCommands: [
+          {
+            kind: "command",
+            name: "effort",
+            description: "Set session reasoning effort: medium, max",
+            fromAgents: ["Coder"],
+            targetAgentId: "a-coder",
+          },
+        ],
+        onSend,
+      }));
       const box = screen.getByRole("textbox") as HTMLTextAreaElement;
       await user.type(box, "/eff");
       await user.click(await screen.findByText("/effort"));
@@ -2781,7 +2244,7 @@ describe("MessagePane", () => {
       expect(onSend).toHaveBeenCalledWith(
         '<mention type="user" target_id="a-coder"/> /effort max',
         [],
-        undefined, expect.any(String), [],
+        undefined, expect.any(String),
       );
     });
 
@@ -2792,7 +2255,7 @@ it.each(['legacy','owner','recipient'])('preserves PA message identity and conte
  const message:Message=viewer==='legacy'
    ? {...SAMPLE_MESSAGES[1],delegation:{agent_id:'a-planner',authorized_by:'owner',display_name:'Planner',label:'Owner’s PA · Sent on behalf'}}
    : {...SAMPLE_MESSAGES[0],id:'represented',sender:{id:'owner',type:'user',display_name:'Chen'},sender_user_id:'owner',sender_type:'user',pa_agent_id:'actual-pa',content:'**Agreed**\nNext step'};
- render(<MessagePane conversation={GROUP_CONV} selfUserId={viewer} messages={[message]} mentionCandidates={[]} onSend={()=>{}}/>);
+ render(pane(GROUP_CONV, { selfUserId: viewer, messages: [message] }));
  if(viewer==='legacy') {
    expect(screen.getByText('Owner’s PA · Sent on behalf')).toHaveClass('pa-delegation');
    expect(screen.getByText('Hi back')).toBeInTheDocument();
@@ -2803,4 +2266,15 @@ it.each(['legacy','owner','recipient'])('preserves PA message identity and conte
    expect(screen.getByText('Agreed').tagName).toBe('STRONG');
    expect(screen.getByTestId('message-bubble-represented').closest('.chat-bubble')).toHaveClass(viewer==='owner' ? 'chat-bubble--user':'chat-bubble--agent');
  }
+});
+
+
+it.each(['direct', 'group', 'observer'] as const)('shows sender identity where needed in %s conversations', mode => {
+  const personalReply: Message = {...SAMPLE_MESSAGES[1], sender:{...SAMPLE_MESSAGES[1].sender,role:'personal'}};
+  const {container} = render(pane({...(mode === 'group' ? GROUP_CONV : DIRECT_CONV),is_observer:mode==='observer'}, {
+    messages: [personalReply],
+  }));
+  expect(container.querySelector('.chat-bubble-sender') !== null).toBe(mode !== 'direct');
+  expect(container.querySelector('.pa-badge')).toBeNull();
+  expect(container.querySelector('.chat-kind-badge')).toBeNull();
 });

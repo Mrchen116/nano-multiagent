@@ -1,9 +1,15 @@
+import {modelControl, type ControlResult, type NotificationListener} from '@nano/product-contracts/runtime-rpc';
 import type { AgentConfiguration, RuntimePort, SessionBinding } from '@nano/product-contracts';
+import {decodeRuntimeInput, decodeRuntimeResult, isRuntimeMethod, type RuntimeInput, type RuntimeMethod,
+  type RuntimeOutput, type RuntimeRequestInput, type ScheduleAction} from '@nano/product-contracts/runtime-rpc';
 
-export interface PartitionRuntime extends RuntimePort {
+export interface PartitionRuntime {
+  request(method: string, params: unknown): Promise<unknown>;
+  onNotification: RuntimePort['onNotification'];
   readonly available: boolean;
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void;
   start(): Promise<void>;
+  resumeAfterDependency(needed: () => boolean): Promise<void>;
   shutdown(): Promise<void>;
 }
 export interface RuntimePartition {
@@ -18,6 +24,7 @@ interface Options {
   create(partition: RuntimePartition): PartitionRuntime;
   onError(error: unknown): void;
   allowed?(agentId: string): boolean;
+  retired?(agentId: string): boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
 }
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -26,17 +33,21 @@ const object = (value: unknown) => value && typeof value === 'object' ? value as
  *
  * Collection RPCs deliberately require scoped ports: an ACK never searches hosts.
  */
-export class RuntimePartitions implements RuntimePort {
+export class RuntimePartitions {
+  readonly product: RuntimePort = {
+    request: (method, input) => this.route(method, input, raw => decodeRuntimeResult(method, input, raw)),
+    onNotification: listener => this.onNotification(listener),
+  };
   readonly partitions = new Map<string, RuntimePartition>();
   private readonly agents = new Map<string, RuntimePartition>();
   private readonly sessions = new Map<string, RuntimePartition>();
   private readonly observers = new Map<string, { partition: RuntimePartition; generation: number }>();
   private readonly sessionAgents = new Map<string, string>();
-  private readonly approvalAgents = new Map<string, string>();
-  private readonly approvals = new Map<string, RuntimePartition>();
+  private readonly approvals = new Map<string, {partition: RuntimePartition; agentId: string; sessionId: string}>();
   private readonly handlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
-  private readonly listeners = new Set<(method: string, params: unknown) => void>();
+  private readonly listeners = new Set<NotificationListener>();
   private readonly starting = new Map<string, Promise<void>>();
+  private readonly awaitingModelSnapshot = new Set<RuntimePartition>();
   private started = false;
   constructor(private readonly options: Options) {
     this.create('ordinary');
@@ -61,14 +72,28 @@ export class RuntimePartitions implements RuntimePort {
     if (this.options.allowed?.(id) === false) throw new Error('agent_disabled');
     return this.options.execution ? this.options.execution(id, action, revision) : action();
   }
-  private async invoke(partition: RuntimePartition, method: string, params: unknown, readOnly = false): Promise<unknown> {
+  private async invoke(partition: RuntimePartition, method: string, params: unknown, decode: (raw: unknown) => unknown, readOnly = false): Promise<unknown> {
     const value = object(params), generation = partition.generation;
     const call = async () => {
       const result = await partition.runtime.request(method, params);
       if (generation !== partition.generation) throw new Error('Runtime generation_changed');
-      return readOnly ? result : this.execution(value, () => result);
+      return readOnly ? decode(result) : this.execution(value, () => decode(result));
     };
     return readOnly ? call() : this.execution(value, call, typeof value.lifecycle_revision === 'number' ? value.lifecycle_revision : undefined);
+  }
+  /** Drop one completed deletion from the shared host's future initialization set. */
+  removeAgent(agentId: string): void {
+    const partition=this.agents.get(agentId);
+    if (partition) {
+      const index=partition.agents.findIndex(agent=>agent.agentId===agentId);
+      if (index!==-1) partition.agents.splice(index,1);
+      if (!partition.agents.length) this.awaitingModelSnapshot.delete(partition);
+    }
+    this.agents.delete(agentId);
+    for (const [id,owner] of this.sessionAgents) if (owner===agentId) {
+      this.sessionAgents.delete(id);
+      this.sessions.delete(id);
+    }
   }
   forAgent(agentId: string): RuntimePartition {
     const partition = this.agents.get(agentId);
@@ -81,44 +106,91 @@ export class RuntimePartitions implements RuntimePort {
     };
     return {
       capture: () => this.scoped(partition, generation ?? partition.generation),
-      request: async (method, params) => {
-        current();
-        const value = object(params);
-        if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) {
-          const result = await partition.runtime.request(method, params);
-          current();
-          const visible = (record: unknown) => {
-            this.validateOrigin(partition, record);
-            const id = this.agentId(object(record));
-            return !id || this.options.allowed?.(id) !== false;
-          };
-          if (method === 'knowledge.facts') return {...object(result), facts: ((object(result).facts ?? []) as unknown[]).filter(visible)};
-          if (method === 'workflow.pending') return (result as unknown[]).filter(visible);
-          return result;
-        }
-        if (this.resolve(value) !== partition) throw new Error('Cross-partition scoped request');
-        const result = await this.request(method, params);
-        current();
-        return result;
-      },
-      onNotification: listener => partition.runtime.onNotification((method, value) => {
-        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(method, value)); } catch (error) { this.options.onError(error); }
+      request: (method, input) => this.scopedRequest(partition, current, method, input),
+      onNotification: listener => partition.runtime.onNotification((...notice) => {
+        const [, value] = notice;
+        try { if(this.validateOrigin(partition, value, true)) this.execution(object(value), () => listener(...notice)); } catch (error) { this.options.onError(error); }
       }),
     };
+  }
+  private scopedRequest<K extends RuntimeMethod, A extends ScheduleAction>(partition: RuntimePartition, current: () => void,
+    method: K, input: RuntimeRequestInput<NoInfer<K>, A>): Promise<RuntimeOutput<K, A>>;
+  private async scopedRequest(partition: RuntimePartition, current: () => void, method: RuntimeMethod, input: RuntimeInput<RuntimeMethod>) {
+    current();
+    const visible = (record: unknown) => {
+      this.validateOrigin(partition, record);
+      const id = this.agentId(object(record));
+      return !id || this.options.allowed?.(id) !== false;
+    };
+    if (method === 'knowledge.facts' || method === 'workflow.pending') {
+      const raw = await partition.runtime.request(method, input);
+      current();
+      if (method === 'knowledge.facts') {
+        const result = decodeRuntimeResult(method, input, raw);
+        return {...result, facts: result.facts.filter(visible)};
+      }
+      return decodeRuntimeResult(method, input, raw).filter(visible);
+    }
+    if (method === 'knowledge.acknowledge' || method === 'workflow.acknowledge') {
+      const raw = await partition.runtime.request(method, input);
+      current();
+      return decodeRuntimeResult<RuntimeMethod>(method, input, raw);
+    }
+    if (this.resolve(object(input)) !== partition) throw new Error('Cross-partition scoped request');
+    const result = await this.product.request<RuntimeMethod>(method, input);
+    current();
+    return result;
   }
   /** Invalidate ephemeral observers on a crash; durable bindings retain their host. */
   unavailable(partition: RuntimePartition): string[] {
     partition.generation++;
     const closed: string[] = [];
     for (const [id, observer] of this.observers) if (observer.partition === partition) { this.observers.delete(id); closed.push(id); }
-    for (const [id, owner] of this.approvals) if (owner === partition) { this.approvals.delete(id); this.approvalAgents.delete(id); }
+    for (const [id, owner] of this.approvals) if (owner.partition === partition) this.approvals.delete(id);
     return closed;
   }
-  onNotification(listener: (method: string, params: unknown) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
+  onNotification(listener: NotificationListener) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>) {
     this.handlers.set(method, handler);
     for (const partition of this.partitions.values()) this.attachHandler(partition, method, handler);
   }
+  /** Clear the previous attempt's snapshot dependency before any new launch can fail.
+   *
+   * Args:
+   *   partition: The runtime starting a fresh process.
+   */
+  beginLaunchAttempt(partition: RuntimePartition): void {
+    this.awaitingModelSnapshot.delete(partition);
+  }
+
+  /** Read the shared model setup for a starting personal runtime.
+   *
+   * Args:
+   *   partition: The personal binding whose initialization needs the snapshot.
+   * Returns:
+   *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
+   */
+  async personalModelSnapshot(partition: RuntimePartition): Promise<ControlResult<'model.setup.snapshot'>> {
+    this.awaitingModelSnapshot.add(partition);
+    const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+    // Failures after this point belong to the personal runtime's own crash budget.
+    this.awaitingModelSnapshot.delete(partition);
+    return modelControl['model.setup.snapshot'].result.parse(snapshot);
+  }
+
+  /** Resume live personal bindings waiting on the recovered ordinary runtime.
+   *
+   * Args:
+   *   current: Whether the ordinary instance that signalled readiness still owns that generation.
+   */
+  async resumeModelDependents(current: () => boolean): Promise<void> {
+    await Promise.all(Array.from(this.awaitingModelSnapshot, async partition => {
+      const needed = () => current() && this.awaitingModelSnapshot.has(partition)
+        && partition.agents.some(({agentId}) => this.options.allowed?.(agentId) !== false && !this.options.retired?.(agentId));
+      if (needed()) await partition.runtime.resumeAfterDependency(needed).catch(this.options.onError);
+    }));
+  }
+
   async start(): Promise<void> {
     this.started = true;
     await this.startPartition(this.partitions.get('ordinary')!);
@@ -126,7 +198,12 @@ export class RuntimePartitions implements RuntimePort {
     await Promise.all([...this.partitions.values()].filter(p => p.key !== 'ordinary').map(p => this.startPartition(p).catch(this.options.onError)));
   }
   async startAgent(agentId: string) { this.started = true; await this.startPartition(this.partitions.get('ordinary')!); await this.startPartition(this.forAgent(agentId)); }
-  async shutdown() { await Promise.all([...this.partitions.values()].map(p => p.runtime.shutdown())); }
+  async shutdown() {
+    this.awaitingModelSnapshot.clear();
+    const results=await Promise.allSettled([...this.partitions.values()].map(p => p.runtime.shutdown()));
+    const failure=results.find(result=>result.status==='rejected');
+    if(failure) throw failure.reason;
+  }
   private async startPartition(partition: RuntimePartition): Promise<void> {
     if (partition.runtime.available) return;
     const prior = this.starting.get(partition.key); if (prior) return prior;
@@ -138,13 +215,20 @@ export class RuntimePartitions implements RuntimePort {
     partition.runtime = this.options.create(partition);
     this.partitions.set(key, partition);
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
-    partition.runtime.onNotification((method, value) => {
+    partition.runtime.onNotification((...notice) => {
+      const [method, value] = notice;
       try {
         if(!this.validateOrigin(partition, value, true)) return;
         const data = object(value);
-        if (method === 'approval.request' && typeof data.requestId === 'string') { this.approvals.set(data.requestId, partition); const id = this.agentId(data); if (id) this.approvalAgents.set(data.requestId, id); }
-        if (method === 'approval.resolved' && typeof data.requestId === 'string') { this.approvals.delete(data.requestId); this.approvalAgents.delete(data.requestId); }
-        this.execution(data, () => { for (const listener of this.listeners) listener(method, value); });
+        if ((method === 'approval.request' || method === 'approval.resolved') && typeof data.requestId === 'string') {
+          const agentId = this.agentId(data);
+          const prior = this.approvals.get(data.requestId);
+          if (!agentId || typeof data.sessionId !== 'string' || prior &&
+              (prior.partition !== partition || prior.sessionId !== data.sessionId)) throw new Error('Conflicting approval origin');
+          if (method === 'approval.request') this.approvals.set(data.requestId, {partition, agentId, sessionId: data.sessionId});
+          else this.approvals.delete(data.requestId);
+        }
+        this.execution(data, () => { for (const listener of this.listeners) listener(...notice); });
       } catch (error) { this.options.onError(error); }
     });
     return partition;
@@ -206,8 +290,18 @@ export class RuntimePartitions implements RuntimePort {
   private attachHandler(partition: RuntimePartition, method: string, handler: (params: unknown) => unknown | Promise<unknown>) {
     partition.runtime.handle(method, async params => { this.validateOrigin(partition, params); return this.execution(object(params), () => handler(params)); });
   }
+  /** Node maintenance also uses host-private methods through this internal entry. */
   async request(method: string, params: unknown): Promise<unknown> {
+    if (isRuntimeMethod(method)) return this.product.request(method, decodeRuntimeInput(method, params));
+    return this.route(method, params, raw => raw);
+  }
+  private route<K extends RuntimeMethod, A extends ScheduleAction>(method: K, params: RuntimeRequestInput<K, A>,
+    decode: (raw: unknown) => RuntimeOutput<K, A>): Promise<RuntimeOutput<K, A>>;
+  private route(method: string, params: unknown, decode: (raw: unknown) => unknown): Promise<unknown>;
+  private async route(method: string, params: unknown, decode: (raw: unknown) => unknown): Promise<unknown> {
     const value = object(params);
+    const owner=this.agentId(value);
+    if (owner && this.options.retired?.(owner)) throw new Error('agent_deletion_requested');
     if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) throw new Error('Collection operations require a scoped runtime port');
     if (method === 'update.prepare') {
       const prepared: RuntimePartition[] = [];
@@ -235,10 +329,9 @@ export class RuntimePartitions implements RuntimePort {
       return result;
     }
     if (method === 'approval.answer') {
-      const partition = this.approvals.get(String(value.requestId));
-      if (!partition) throw new Error('Unknown approval request');
-      const agentId = this.approvalAgents.get(String(value.requestId));
-      return this.execution({agentId}, () => this.invoke(partition, method, params));
+      const approval = this.approvals.get(String(value.requestId));
+      if (!approval) throw new Error('Unknown approval request');
+      return this.execution({agentId: approval.agentId}, () => this.invoke(approval.partition, method, params, decode));
     }
     if (method.startsWith('trajectory.') && method !== 'trajectory.prepare') {
       const observer = this.observers.get(String(value.observerId));
@@ -251,6 +344,9 @@ export class RuntimePartitions implements RuntimePort {
       const candidate = (method === 'configuration.prepare' ? value.config : params) as AgentConfiguration;
       // Preparing a candidate must not change what a crashed child initializes from.
       partition = this.routeConfiguration(candidate);
+      // Ordinary onReady recovers the same configuration queue. Do not start it from a pending ROLE creation in that queue.
+      if (method === 'configuration.prepare' && value.initialRole !== undefined && partition.key === 'ordinary' && !partition.runtime.available)
+        throw new Error('Runtime recovery pending; initial ROLE outcome may be unknown');
       if (this.started && !partition.runtime.available) await this.startPartition(partition);
     } else if (['configuration.preview', 'configuration.catalog'].includes(method) && value.config) {
       const candidate = value.config as AgentConfiguration;
@@ -271,8 +367,8 @@ export class RuntimePartitions implements RuntimePort {
       if (generation !== partition.generation) throw new Error('trajectory generation_changed');
       this.observers.set(id, {partition, generation}); return result;
     }
-    const readOnly = method.startsWith('configuration.') || ['session.export', 'session.work.check', 'session.descendants', 'task.execution.state', 'knowledge.usage'].includes(method);
-    const result = await this.invoke(partition, method, params, readOnly);
+    const readOnly = method.startsWith('configuration.') || ['session.export', 'session.work.check', 'session.work.children', 'session.work.child', 'task.execution.state', 'knowledge.usage'].includes(method);
+    const result = await this.invoke(partition, method, params, decode, readOnly);
     if (method === 'configuration.apply' && object(result).effective === true) {
       const {operationId: _operationId, fingerprint: _fingerprint, ...applied} = value;
       this.assign(applied as unknown as AgentConfiguration);

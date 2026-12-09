@@ -1,3 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
+import { workDescendants } from './helpers/work-history.js';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -17,9 +20,9 @@ const fixture = [
   "import {freezeMessage} from " + JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-llm')).href) + ';',
   "export const name='task-child-context-fixture'; export const inject=['agents','tools','sessionQuery','sessions','subagents'];",
   'export function apply(ctx){let seeded=false;const children=new Set();',
-  "ctx.tools.register({name:'visibility_continuable',description:'Fixture: establish a native continuable fork',parameters:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']},output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},execute:async(args,exec)=>{const child=await ctx.subagents.startContinuable({provider:'fork',label:'Retain findings',request:{parent:exec.agent,prompt:[{type:'text',text:args.prompt}],agentOptions:{provider:'wire',model:'fixture'}},signal:exec.signal});return {childId:child.childId};}});",
+  "ctx.tools.register({name:'visibility_continuable',description:'Fixture: establish a native continuable fork',parameters:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']},output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},execute:async(args,exec)=>{const child=await ctx.subagents.startActivation({provider:'fork',label:'Retain findings',delivery:'parent',parent:exec.agent,prompt:[{type:'text',text:args.prompt}],agentOptions:{provider:'wire',model:'fixture'},signal:exec.signal});return {childId:child.childId};}});",
   "ctx.tools.register({name:'visibility_resume',description:'Fixture: use native adjacent cold-resume delivery',parameters:{type:'object',properties:{agent_id:{type:'string'},message:{type:'string'}},required:['agent_id','message']},output:{schema:{type:'object'},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},execute:async(args,exec)=>({messageId:await ctx.subagents.sendMessage(exec.agent,args.agent_id,[{type:'text',text:args.message}],{signal:exec.signal})})});",
-  "ctx.on('agent/created',({agent})=>{agent.ctx.tools.presentAs('native');",
+  "ctx.on('agent/created',({agent})=>{",
   " if(agent.id!=='root')children.add(agent.id);",
   " if(agent.id==='root'||agent.session.snapshotEvents().some(e=>e.type==='user/message'&&e.data.id==='child-local-schedule'))return;",
   " for(const [id,channel,body] of [['child-local-schedule','schedule-change','CHILD_LOCAL_SCHEDULE'],['child-local-private','task-context-limitation','CHILD_LOCAL_DIAGNOSTIC']])agent.inject(freezeMessage({id,role:'user',source:{kind:'nano-system',actorId:'a',channel,messageId:id},content:[{type:'text',text:body}]}));",
@@ -53,46 +56,38 @@ it('retains inherited Task context and the parent system on fork wire and cold r
       ];
       else calls = [['visibility_resume', { agent_id: command.slice(7), message: 'PARENT_RESUME_DELEGATION' }]];
     }
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-    emit('message_start', { message: { id: 'fixture-' + requests.length, type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    if (calls.length) for (const [index, [name, input]] of calls.entries()) {
-      emit('content_block_start', { index, content_block: { type: 'tool_use', id: 'visibility-' + requests.length + '-' + index, name, input: {} } });
-      emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
-      emit('content_block_stop', { index });
-    } else {
-      emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: session === 'root' ? 'ROOT_WIRE_DONE' : 'CHILD_WIRE_DONE' } });
-      emit('content_block_stop', { index: 0 });
-    }
-    emit('message_delta', { delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } });
-    emit('message_stop', {}); res.end();
+    const reply = beginAnthropicReply(res, 'fixture-' + requests.length);
+    if (calls.length) reply.blocks(calls.map(([name, input], index) => ({
+      type: 'tool_use', id: 'visibility-' + requests.length + '-' + index, name, input,
+    })));
+    else reply.text(session === 'root' ? 'ROOT_WIRE_DONE' : 'CHILD_WIRE_DONE', true);
+    reply.finish(calls.length ? 'tool_use' : 'end_turn', 4);
   });
-  const config = { agentId: 'a', displayName: 'P · 产品与体验', revision: '1', mode: 'global', workspace: home, provider: 'wire', model: 'fixture', systemPrompt: 'VISIBILITY_SYSTEM_HEAD',
+  const config = { agentId: 'a', displayName: 'P · 产品与体验', revision: '1', mode: 'global', workspace: home, provider: 'wire', model: 'fixture',
     toolAllowlist: ['subagent_fork', 'visibility_continuable', 'visibility_resume', 'skill'], knowledge: { memoryMode: 'legacy' },
-    skillRoots: [{ path: join(home, 'skills'), source: 'workspace' }], skillSelection: { mode: 'explicit_allowlist', names: ['evidence'] },
+    skillRoots: [{ path: join(home, 'skills'), source: 'workspace' }], skillSelection: { mode: 'explicit_denylist', names: [] },
     features: { task_graph: false, intelligent_ui: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false } };
   const binding = { sessionId: 'root', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
   const start = async () => {
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture-only' }, onLog: value => { logs += value; } });
     registerNoopTaskContext(client);
-    client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [], repair_task_ids: [] }));
+    client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [] }));
     await client.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [binding] });
     await client.rpc.request('session.ensure', binding);
   };
   const submit = async (inputId: string, value: string) => {
-    await client!.rpc.request('session.submit', { sessionId: 'root', inputId, mode: 'followup', content: [{ type: 'text', text: value }], source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: inputId } });
+    await submitOwnerText(client!, 'root', inputId, value);
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'root', inputId }) as any).terminal, { timeout: 15_000 }).toBeTruthy();
   };
   const observe = async (): Promise<Event[]> => (await client!.rpc.request('session.observe', { sessionId: 'root' }) as any).events;
-  const descendants = async (): Promise<{ id: string; kind:string;mode?:string;events?:Event[] }[]> => await client!.rpc.request('session.descendants', { sessionId: 'root' }) as any;
+  const descendants = async (): Promise<{ id: string; kind:string;mode?:string;events?:Event[] }[]> => await workDescendants(client!.rpc, { sessionId: 'root' }) as any;
   const canonical=async(id:string):Promise<Event[]>=>JSON.parse(await readFile(join(home,id+'.canonical.json'),'utf8'));
   const omissions = (events: Event[]) => events.filter(event => event.type === 'system/message' && event.data.message.content.length === 0 && event.sourceEventSeqs?.length === 1 && events.some(target => target.seq === event.sourceEventSeqs![0] && target.type === 'user/message' && privateChannels.includes(target.data.source?.channel)));
   const assertWire = (request: Request, events: Event[]) => {
     const raw = JSON.stringify(request.body);
     for (const channel of privateChannels) expect(raw).toContain('ROOT_PRIVATE_' + channel);
     for (const retained of ['BUSINESS_D3_TASK_FACT', 'PARENT_AUTHORIZATION_EVIDENCE', 'PARENT_SCHEDULE_EVIDENCE', 'PARENT_ORDINARY_AUTHORIZATION', 'QUOTED Current Task context: PRIVATE_SNAPSHOT', 'CHILD_LOCAL_SCHEDULE', 'CHILD_LOCAL_DIAGNOSTIC']) expect(raw).toContain(retained);
-    expect(JSON.stringify(request.body.system)).toContain('VISIBILITY_SYSTEM_HEAD');
+    expect(JSON.stringify(request.body.system)).toContain(config.displayName);
     expect(JSON.stringify(request.body.system)).not.toContain('You are an internal execution agent');
     expect(JSON.stringify(request.body.system)).not.toContain('You are an internal subagent of this product Agent:');
     expect(JSON.stringify(request.body.system)).toContain(config.displayName);

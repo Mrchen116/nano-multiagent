@@ -1,8 +1,18 @@
-import {featureDependencies, validateCapabilities} from '@nano/product-contracts/capabilities';
+import {setMediaDownloadAgent} from '@nano/product-contracts/im-media-http';
+import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
+import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
+import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
+import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
+import {dispatchNodeCommand} from './node-rpc.js';
+import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
 import { parseEnv } from 'node:util';
+import { windowsHost } from './windows-platform.js';
+import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
+import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
-import { requestIm } from './im-http.js';
+import { requestIm, type ImRequestOptions } from './im-http.js';
+import { uploadAttachment, uploadScreenshot, downloadAttachment } from './file-transfer.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -10,15 +20,24 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {claimGateway,applyGatewayEnvironment} from './lifecycle.js';
+import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
+import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
 import { providerProfiles } from './providers.js';
-import { ModelSetup, type SetupRequest } from './model-setup.js';
+import { ModelSetup } from './model-setup.js';
 import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
-import { WebRelayConnection, FeishuConnection, ChannelKey } from '@nano/channels';
-import { WorkSync, NodeStore, TaskExecution, TaskContext, ScheduleDeletions, SingleThread, GlobalAgent, InboxStore, ConfigurationOperations, Heartbeat, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, installBuiltinSkills, needsAttention, type HeartbeatSettings, type ProductCall } from '@nano/personal-assistant';
-import type { AgentConfiguration, AgentLifecycleSnapshot, RelayInput } from '@nano/product-contracts';
+import { LocalNodeBridge } from './local-bridge.js';
+import { probeDesktopWorkers } from './local-admin.js';
+import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
+import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
+import { readMachineBootToken } from './platform-io.js';
+import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
+import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
+import { LocalEventPluginRuntime } from './event-plugin-host.js';
+import { LogicalClockController } from './logical-clock.js';
+import { migrateAgentHomes } from './agent-home-migration.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1]) throw new Error('Usage: node apps/node/lib/main.js --config <gateway.yaml>');
@@ -27,53 +46,180 @@ try {
   const migration = JSON.parse(await readFile(join(dirname(configPath), 'migration-report.json'), 'utf8')) as {blockers: string[]};
   if(migration.blockers.length)throw new Error(`Migration has ${migration.blockers.length} unreconciled operations; inspect migration-report.json before starting`);
 } catch(error) { if((error as NodeJS.ErrnoException).code !== 'ENOENT')throw error; }
-const configuration = await NodeConfiguration.read(configPath);
+const deletionLedger = new AgentDeletionLedger(`${configPath}.deletions.sqlite3`);
+const configuration = await NodeConfiguration.read(configPath,deletionLedger.states());
 const config = configuration.value;
 const release = await loadNodeRelease();
 let updateHolding: string | undefined;
+let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
 let admissions = 0;
 async function admitted<T>(action: () => Promise<T>): Promise<T> {
   if (updateHolding) throw new Error('Computer is preparing to update');
   admissions++;
   try { return await action(); } finally { admissions--; }
 }
-applyGatewayEnvironment(config);
+applyGatewayEnvironment(config, configPath);
 const imOverride=process.argv.indexOf('--im-service-url');if(imOverride>=0)config.im_service.url=process.argv[imOverride+1]!;
-const lifecycle=await claimGateway(configPath);
+const {lifecycle} = await import('./foreground-lease.js');
 if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this node before starting its runtime');
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
 const { providers, env } = providerProfiles(config.llm);
+const workerPath = configuredWorkerPath(config.gateway?.environment);
+const workerModelCatalog = new WorkerModelCatalogManager(
+  () => configuration.ownerRoot,
+  () => config,
+  () => probeDesktopWorkers(workerPath),
+  () => buildWorkerProbeEnv(config.gateway?.environment),
+);
+async function fanOutWorkerCatalog(
+  catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+  workerRuntimes?: WorkerRuntime[],
+) {
+  const resolvedCatalog = catalog ?? (await workerModelCatalog.snapshot());
+  const registeredDshModels = registeredDshModelDescriptors(config);
+  await Promise.all(
+    [...runtime.partitions.values()].map(partition =>
+      partition.runtime.available
+        ? partition.runtime.request('runtime.workers.catalog.updated', {
+            workerCatalog: resolvedCatalog,
+            registeredDshModels,
+            ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
+          }).catch(reportError)
+        : Promise.resolve(),
+    ),
+  );
+  return resolvedCatalog;
+}
+function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typeof workerModelCatalog.snapshot>>[number][]): string {
+  return JSON.stringify(
+    catalog.map(item => ({
+      runtime: item.runtime,
+      enabled: item.enabled,
+      available: item.available,
+      resolved_path: item.resolved_path,
+      model_probe_status: item.model_probe_status,
+      default_model: item.default_model,
+      models: item.models,
+    })),
+  );
+}
+async function refreshWorkerCatalogAndBroadcast(
+  notifyMode: 'always' | 'if-changed' | 'never' = 'never',
+  previousCatalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+) {
+  const beforeFingerprint = notifyMode === 'if-changed' && previousCatalog
+    ? workerCatalogChangeFingerprint(previousCatalog)
+    : null;
+  const catalog = await workerModelCatalog.refresh();
+  await fanOutWorkerCatalog(catalog);
+  if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
+    // worker_runtimes is merged outside ConfigurationInspector; notify IM without aborting in-flight tool/skill inspections.
+    notifyImCapabilitiesChanged();
+  }
+  return catalog;
+}
+async function applyNodeRuntimeSettings(patch: {
+  worker_runtimes?: WorkerRuntime[];
+  tool_approval_model?: string | null;
+}) {
+  if (updateHolding) {
+    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
+  }
+  admissions++;
+  try {
+    const applied = await configuration.persistRuntimeSettings(patch);
+    const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
+    const allProjectedAgents = new Set<AgentConfiguration>([
+      ...agents,
+      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+    ]);
+    for (const agentCfg of allProjectedAgents) {
+      if (applied.workerRuntimesChanged) {
+        agentCfg.workerRuntimes = [...applied.workerRuntimes];
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+      }
+      if (applied.approvalModelChanged && agentCfg.approval) {
+        if (applied.approvalReviewer) {
+          agentCfg.approval.reviewer = { ...applied.approvalReviewer };
+        } else {
+          delete agentCfg.approval.reviewer;
+        }
+      }
+    }
+    const catalog = await workerModelCatalog.snapshot();
+    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
+    if (applied.approvalModelChanged) {
+      await Promise.all(
+        [...runtime.partitions.values()].map(partition =>
+          partition.runtime.available
+            ? partition.runtime.request('runtime.approval.reviewer.updated', {
+                reviewer: applied.approvalReviewer,
+              }).catch(reportError)
+            : Promise.resolve(),
+        ),
+      );
+    }
+    if (applied.workerRuntimesChanged || applied.approvalModelChanged) {
+      publishCatalogChange();
+    }
+    const needsBackgroundProbe = applied.newlyEnabledRuntimes.some(rt => {
+      if (rt === 'dsh') return false;
+      const item = catalog.find(entry => entry.runtime === rt);
+      return Boolean(item?.available && item.model_probe_status === 'unprobed');
+    });
+    if (needsBackgroundProbe) {
+      void refreshWorkerCatalogAndBroadcast('always').catch(reportError);
+    }
+    return {
+      worker_runtimes: catalog,
+      tool_approval_model: applied.approvalModel,
+    };
+  } finally {
+    admissions--;
+  }
+}
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
 // Failed inspection recovery must not prevent durable conversation runtimes from starting.
-await inspector.initialize().catch(error => process.stderr.write(`${String(error)}\n`));
-const machineBoot = process.platform === 'darwin' ? execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], {encoding:'utf8'}).trim() : (await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim();
-await installBuiltinSkills(join(configuration.ownerRoot, 'skills'));
+await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+const machineBoot = await readMachineBootToken();
+await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
+await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {
-  // Persisted explicit tool restrictions may leave new Dreaming unavailable after upgrade.
-  const invalid = validateCapabilities(agent, {features:featureDependencies.filter(feature => feature.key !== 'dreaming')});
+  // Persisted explicit tool restrictions may leave new Dreaming or legacy proactive_planning unavailable after upgrade.
+  const workMode = agent.work_mode === 'global' ? 'global' : 'single_thread';
+  const roleFeatures = definitionsForRole(Boolean(agent.personal_agent), undefined, workMode).filter(
+    feature => feature.key !== 'dreaming' && (feature.key !== 'proactive_planning' || agent.features?.proactive_planning !== undefined),
+  );
+  const invalid = validateCapabilities({...agent, work_mode: workMode}, {features: roleFeatures});
   if (invalid.length) throw new Error(`Invalid capability dependencies for ${agent.agent_id}: ${JSON.stringify(invalid)}`);
 }
 const agents: AgentConfiguration[] = config.agents.map(agent => configuration.runtime(agent));
 const store = new NodeStore(join(home, 'node.sqlite3'), config.node.user_id);
 const inbox = new InboxStore(join(home, 'global.sqlite3'));
+inbox.attachToolReferences(store.toolReferences);
+const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
 let lifecycleSync: Promise<void> = Promise.resolve();
 const supervisors = new Map<string, RuntimeSupervisor>();
+const runningSessionsByPartition = new Map<string, Set<string>>();
 let product: SingleThread;
+let paRuntime: PersonalAssistantRuntime<ProactiveCoordinator>;
 let tasks:TaskExecution;
 const productCalls=new Map<string,{sessionId:string;promise:Promise<unknown>}>();
 let globalProduct: GlobalAgent;
 let operations: ConfigurationOperations;
 let heartbeat: Heartbeat;
+let proactiveCoordinator: ProactiveCoordinator;
+let logicalClock: LogicalClockController | undefined;
 let external: ExternalChannels;
 let managed: ManagedChannels;
+let managedEventSources: ManagedEventSources;
 const knowledgeByPartition = new Map<string, KnowledgeUpdates>();
 const knowledge = { get busy() { return [...knowledgeByPartition.values()].some(item => item.busy); },
   recover: () => settlePartitions([...knowledgeByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.recover())),
-  migrateSkills: () => settlePartitions([...knowledgeByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.migrateSkills())),
   stop: () => Promise.all([...knowledgeByPartition.values()].map(item => item.stop())) };
 let history: ConversationHistory;
 const workflowsByPartition = new Map<string, WorkflowResults>();
@@ -101,18 +247,77 @@ async function reportPersonalAvailability(partition: RuntimePartition, available
     request_id:randomUUID(),node_id:config.node.node_id,agent_id:agent.agentId,binding_id:agent.personal.bindingId,epoch:agent.personal.epoch,available,
   }).catch(reportError);
 }
+type ReadyRecovery = {generation:string; timer?:ReturnType<typeof setTimeout>; resume?:()=>void};
+const readyRecovery = new Map<string,ReadyRecovery>();
+const readyRecoveryTasks = new Set<Promise<void>>();
+let registrationGeneration=0;
+function recoverAfterReady(key:string,generation:string,current:()=>boolean,restore:()=>Promise<void>): void {
+  const previous=readyRecovery.get(key);
+  if (!current() || previous?.generation===generation) return;
+  clearTimeout(previous?.timer);
+  const recovery:ReadyRecovery={generation};
+  readyRecovery.set(key,recovery);
+  let delay=1000;
+  const run=()=>{
+    if (!current() || readyRecovery.get(key)!==recovery) return;
+    if (updateHolding) {recovery.resume=run;return;}
+    recovery.resume=undefined;
+    const task=admitted(restore).catch(error=>{
+      reportError(error);
+      if (!current() || readyRecovery.get(key)!==recovery) return;
+      recovery.timer=setTimeout(run,delay);
+      recovery.timer.unref();
+      delay=Math.min(delay*2,30_000);
+    }).finally(()=>{readyRecoveryTasks.delete(task);});
+    readyRecoveryTasks.add(task);
+  };
+  queueMicrotask(run);
+}
+function schedulePartitionRecovery(partition:RuntimePartition,generation:string,current:()=>boolean):void {
+  const key=`partition:${partition.key}`;
+  for(const {agentId} of partition.agents) {
+    const available=()=>current() && runtime.availableFor(agentId);
+    recoverAfterReady(`${key}:${agentId}`,generation,available,async()=>{
+      await agentLifecycle.waitFor(agentId);
+      if(!available())return;
+      if(relay.ready) {
+        const scope=[agentId];
+        await tasks.recoverStops(scope);
+        if(!available())return;
+        await scheduleDeletions.recover(scope);
+        if(!available())return;
+        await tasks.recover(scope);
+      }
+      if(!available())return;
+      await product.recover(!relay.ready,[agentId]);
+      if(!available())return;
+      await Promise.all([globalProduct.recoverForAgent(agentId),external.recover(agentId)]);
+      if(available() && partition.agents.some(agent=>agent.agentId===agentId && agent.personal))
+        await globalProduct.recoverPersonalObservations();
+    });
+  }
+  recoverAfterReady(key,generation,current,async()=>{
+    const knowledge=knowledgeByPartition.get(partition.key);
+    if(current())await Promise.all([knowledge?.recover(),workflowsByPartition.get(partition.key)?.recover()]);
+  });
+}
 const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings(), onError: reportError,
   allowed: agentId => agentLifecycle?.allowed(agentId) === true,
+  retired: agentId => !!deletionLedger.read(agentId),
   execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
   create: partition => {
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
+      // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
+      health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
       onLog: text => process.stderr.write(text),
+      onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
       initialize: async rpc => {
         await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
-        for (const agent of partition.agents) if (agentLifecycle.allowed(agent.agentId)) await agentLifecycle.launching(agent.agentId, supervisor.processInstanceId!);
+        await Promise.all(partition.agents.filter(agent=>agentLifecycle.allowed(agent.agentId))
+          .map(agent=>agentLifecycle.launching(agent.agentId,supervisor.processInstanceId!)));
         if (partition.key !== 'ordinary') {
-          const snapshot = await runtime.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+          const snapshot = await runtime.personalModelSnapshot(partition);
           await rpc.request('model.setup.sync', snapshot);
         }
         const frozen = await Promise.all(partition.agents.map(agent => relay.request('task.execution.frozen_schedules', {node_id:config.node.node_id,agent_id:agent.agentId}, {priority:'control'})));
@@ -120,192 +325,571 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           const state = store.lifecycle.snapshot(agent.agentId)!;
           return [agent.agentId, {revision:state.revision, disabled:state.desired==='disabled', disabledThroughRevision:state.disabled_through_revision}];
         }));
-        await rpc.request('initialize', { protocol: 1, blockedScheduleIds: frozen.flatMap(frame => frame.payload.schedule_ids ?? []), lifecycle: states, taskStopFences:store.controls().filter(i=>i.action==='task-stop'&&partition.agents.some(a=>a.agentId===i.binding.agentId)).map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:store.controls().filter(i=>i.action==='task-stop'&&!i.text&&partition.agents.some(a=>a.agentId===i.binding.agentId)).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
+        const stops = store.controls().filter(intent => intent.action === 'task-stop' && partition.agents.some(agent => agent.agentId === intent.binding.agentId));
+        const workerCatalog = await workerModelCatalog.snapshot();
+        await rpc.request('initialize', { protocol: 1, recoveryMarkers: true,
+          ownerTimezone: proactiveCoordinator.effectiveTimeZone(),
+          ...(logicalClock ? { initialLogicalNowMs: logicalClock.now() } : {}),
+          blockedScheduleIds: frozen.flatMap(frame => {
+            const ids = frame.payload.schedule_ids ?? [];
+            if (!Array.isArray(ids) || !ids.every((id): id is string => typeof id === 'string')) throw new Error('Invalid frozen schedule IDs');
+            return ids;
+          }), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
+          workerCatalog,
+          registeredDshModels: registeredDshModelDescriptors(config),
           providers: providerProfiles(config.llm).providers,
+          nodeDshHome: home,
+          channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
           bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
       },
       onReady: async () => {
-        for (const agent of partition.agents) if (agentLifecycle.allowed(agent.agentId)) await agentLifecycle.ready(agent.agentId, supervisor.processInstanceId!);
         installPartitionConsumers(partition);
-        await reportPersonalAvailability(partition,true);
         if (!updateHolding) await admitted(async () => {
           if (partition.key === 'ordinary') await modelSetup.recover();
           if (operations) {
             if (partition.key === 'ordinary') await operations.recover();
             else queueMicrotask(() => { void operations.recover().catch(reportError); });
           }
-          if (relay.ready) await knowledgeByPartition.get(partition.key)?.migrateSkills();
-          if (product) {
-            if(relay.ready){await tasks.recoverStops(partition.agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));await scheduleDeletions.recover(partition.agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));await tasks.recover(partition.agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));}
-            await settlePartitions([product.recover(!relay.ready), globalProduct.recover(), external.recover(),
-              knowledgeByPartition.get(partition.key)!.recover(), workflowsByPartition.get(partition.key)!.recover()]);
-          }
         });
-        if (partition.key === 'ordinary') await lifecycle.ready(supervisor.process!.pid!);
+        for (const agent of partition.agents) if (store.lifecycle.snapshot(agent.agentId)?.desired==='disabled')
+          void agentLifecycle.recoverStop(agent.agentId).catch(reportError);
+        await Promise.all(partition.agents.filter(agent=>agentLifecycle.allowed(agent.agentId))
+          .map(agent=>agentLifecycle.ready(agent.agentId,supervisor.processInstanceId!)));
+        await reportPersonalAvailability(partition,true);
+        if (partition.key === 'ordinary') {
+          await lifecycle.ready(supervisor.process!.pid!);
+          const instance = supervisor.processInstanceId!;
+          const current = () => !stopping && supervisor.available && supervisor.processInstanceId === instance;
+          recoverAfterReady('personal-model-dependents', instance, current, () => runtime.resumeModelDependents(current));
+        }
+        const generation=partition.generation,registration=registrationGeneration;
+        const current=()=>!stopping && partition.generation===generation && registrationGeneration===registration && partition.runtime.available;
+        schedulePartitionRecovery(partition,`${generation}:${registration}`,current);
       },
       onError: reportError,
       onUnavailable: async () => {
+        runningSessionsByPartition.get(partition.key)?.clear();
+        for (const agent of partition.agents) workerApprovals.cancelAgent(agent.agentId, 'unavailable');
+        globalProduct?.runtimeUnavailable(partition.agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId));
         await reportPersonalAvailability(partition,false);
         for (const observer of runtime.unavailable(partition)) trajectory?.close(observer);
         if (partition.key === 'ordinary') { await rm(updatePath(configPath, '.node-update-handoff.json'), {force:true}); await lifecycle.unavailable(); }
       },
+    });
+    const partitionRunning = new Set<string>();
+    runningSessionsByPartition.set(partition.key, partitionRunning);
+    supervisor.onNotification((method, value) => {
+      if (method === 'session.status') {
+        if (value.status === 'running') partitionRunning.add(value.sessionId);
+        else partitionRunning.delete(value.sessionId);
+      } else if (method === 'runtime.workers.models.observed') {
+        if (value.models.length > 0) {
+          void workerModelCatalog
+            .observe(value.runtime, value.models, value.defaultModel, value.resolvedPath)
+            .then(async changed => {
+              if (changed) {
+                await fanOutWorkerCatalog();
+                notifyImCapabilitiesChanged();
+              }
+            })
+            .catch(reportError);
+        }
+      }
     });
     supervisors.set(partition.key, supervisor);
     return { get available() { return supervisor.available; },
       request: (method, params) => supervisor.request(method, params),
       onNotification: listener => supervisor.onNotification(listener),
       handle: (method, handler) => supervisor.handle(method, handler),
-      start: async () => { await mkdir(partitionHome, {recursive:true, mode:0o700}); await prepareProfile(partitionHome, [{id:'llm-pi-ai', config:{providers:providerProfiles(config.llm).providers}}]); await supervisor.start(); },
+      start: async () => { await mkdir(partitionHome, {recursive:true, mode:0o700}); await prepareProfile(partitionHome, [{id:'llm-pi-ai', config:{providers:providerProfiles(config.llm).providers}}], {agentDeletion:partition.key==='ordinary'}); await supervisor.start(); },
+      resumeAfterDependency: needed => supervisor.resumeAfterDependency(needed),
       shutdown: () => supervisor.shutdown(),
     };
   },
 });
+const wechatStateRoot = join(home, 'wechat-state');
+let wechatLogin: WeChatLoginCoordinator;
 const modelSetup = new ModelSetup(configuration, runtime);
 const relay = new WebRelayConnection({
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
   credentials: () => ({ accessToken: config.im_service.token, registration: {
     node_id: config.node.node_id, node_name: config.node.node_name ?? config.node.node_id, version: release.version, release,
-    agents: agents.map(agent => agent.agentId), user_id: config.node.user_id,
+    agents: agents.map(agent => agent.agentId), user_id: config.node.user_id, model_revision: configuration.modelRevision,
     agent_configurations: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)])),
     agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
     agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
     agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
-    agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)?.skills_selection_mode])),
+    agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
     agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
-    ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true },
+    ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
   } }),
   heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version }),
   onFrame: async frame => {
     const payload = frame.payload;
-    if (frame.type === 'node.request.cancel') {await capabilityRequests.handle(frame);return;}
-    if (capabilityRequests.accepts(frame.type)) {await admitted(()=>capabilityRequests.handle(frame));return;}
-    if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(payload as unknown as AgentLifecycleSnapshot); return; }
-    await lifecycleSync;
+    if (frame.type === 'node.request.cancel') {capabilityRequests.cancel(payload.target_request_id);return;}
+    const command = isNodeCommand(frame.type) ? frame.type : undefined;
+    if (command && nodeCommands[command].inspection) {await admitted(()=>dispatch(command,payload));return;}
+    if (frame.type === 'agent.deletion.apply') {
+      void deletions.apply(nodeNotices['agent.deletion.apply'].parse(payload)).catch(reportError);
+      return;
+    }
+    if (command === 'agent.deletion.preview') {await dispatch(command,payload);return;}
+    if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(nodeNotices['agent.lifecycle.apply'].parse(payload)); return; }
+    if (frame.type === 'relay.message' && agentLifecycle.synchronized && typeof payload.agent_id === 'string')
+      await agentLifecycle.waitFor(payload.agent_id);
+    else await lifecycleSync;
     if (frame.type === 'pa.observations.available') { await globalProduct.recoverPersonalObservations(); return; }
-    if (frame.type === 'user.timezone') { store.setOwnerTimezone(String(payload.timezone)); return; }
+    if (frame.type === 'credential.handoff.resolved') {
+      const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
+      await recoverOrdinaryCredentialWakeups(targetAgentId);
+      return;
+    }
+    if (frame.type === 'agent.conversation.externalized') {
+      const agentId = String(payload.agent_id), cid = String(payload.conversation_id);
+      globalProduct.externalizeConversation(agentId, cid);
+      product.externalizeConversation(agentId, cid);
+      return;
+    }
+    if (frame.type === 'agent.scope.revoked') {
+      const agentId = String(payload.agent_id);
+      const conversationIds = Array.isArray(payload.conversation_ids) ? payload.conversation_ids.map(String) : [];
+      const operationId = typeof payload.operation_id === 'string' && payload.operation_id ? payload.operation_id : randomUUID();
+      const changes = [...globalProduct.revokeConversations(agentId, conversationIds), ...product.revokeConversations(agentId, conversationIds)];
+      if (changes.length && runtime.availableFor(agentId)) {
+        const {withdrawn} = await runtime.request('configuration.restrictChat', {agentId, operationId, changes}) as {withdrawn:Array<{sessionId:string;inputId?:string;toolCallId?:string}>};
+        globalProduct.confirmRestricted(agentId, withdrawn);
+        product.confirmRestricted(withdrawn.filter((row): row is {sessionId:string;inputId:string} => !!row.inputId));
+      } else {
+        globalProduct.confirmRestricted(agentId, changes);
+        product.confirmRestricted(changes.filter((row): row is {sessionId:string;inputId:string} => !!row.inputId));
+      }
+      return;
+    }
+    if (frame.type === 'user.timezone') {
+      store.setOwnerTimezone(String(payload.timezone));
+      void syncRuntimeTimeZone();
+      return;
+    }
     if (frame.type === 'node.update.request') { await updater.request(String(payload.operation_id)); return; }
     const permission = frame.type === 'node.streaming_delta' && payload.kind === 'permission_response';
     if (updateHolding && !permission) return; // Unacknowledged relays remain in IM and are replayed after release.
     admissions++;
     try {
-    if (frame.type === 'node.setup.request') {
-      const status = await modelSetup.handle(payload as unknown as SetupRequest).catch(error => ({ error_code: 'setup_invalid', message: 'Model setup is unavailable' }));
-      await relay.request('node.setup', { request_id: payload.request_id, node_id: config.node.node_id, ...status });
-      return;
+    if (command) {await dispatch(command,payload);return;}
+    if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id), { recover: true });return;}
+    if (frame.type === 'trajectory.prepare') {
+      const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
+      trajectory.prepare(scope,ticket); return;
     }
-    if(frame.type==='task.execution.state') {
-      const result=await runtime.request('task.execution.state',{agentId:String(payload.agent_id)}).catch(()=>({state:'unknown'})) as import('@nano/product-contracts').TaskExecutionState;
-      await relay.request('task.execution.state.result',{...result,request_id:payload.request_id,node_id:config.node.node_id});return;
-    }
-    if(frame.type==='task.wait.validate') {
-      const result=await tasks.inspect(payload as unknown as Parameters<TaskExecution['inspect']>[0]).catch(error=>({error:String(error)}));
-      await relay.request('task.wait.validate.result',{...result,request_id:payload.request_id,node_id:config.node.node_id});return;
-    }
-    if(frame.type==='task.execution.changed'){await tasks.recover([String(payload.agent_id)]);return;}
-    if (frame.type === 'trajectory.prepare') { trajectory.prepare(payload.scope as Parameters<NodeTrajectory['prepare']>[0], String(payload.ticket)); return; }
     if (frame.type === 'trajectory.close') { trajectory.close(String(payload.observer_id)); return; }
-    if (frame.type === 'session.fork.request') await relay.request('session.fork.result', { request_id: payload.request_id, node_id: config.node.node_id, ...await history.fork(payload) });
-    if (frame.type === 'node.distill.prompt.request') await relay.request('node.distill.prompt', { request_id: payload.request_id, node_id: config.node.node_id,
-      ...await history.distill(payload).catch(error => ({ error_code: 'runtime_unavailable', message: String(error) })) });
-    if (frame.type === 'node.approval.resolve') {
-      const workspace = resolve(String(payload.workspace_root));
-      await relay.request('node.approval.resolve.result', {request_id: payload.request_id, node_id: config.node.node_id,
-        inherited_approval_rules: configuration.inheritedApproval(workspace).rules});
+    if (['channels.bootstrap.request', 'channel.reconcile', 'channel.reconnect'].includes(frame.type)) await managed.handle(frame);
+    if (frame.type === 'event_source.reconcile') {
+      await managedEventSources.reconcile(nodeNotices['event_source.reconcile'].parse(payload));
       return;
     }
-    if (['channels.bootstrap.request', 'channel.reconcile', 'channel.reconnect'].includes(frame.type)) await managed.handle(frame);
-    if (frame.type === 'node.plugins.request') {
-      const result = await (async () => {
-        const agentId = String(payload.agent_id);
-        if (!config.agents.some(agent => agent.agent_id === agentId)) throw new Error('Plugin request has no Agent on this node');
-        return {plugins: await runtime.request('plugins.manage', {agentId, action: payload.action, target: payload.target, enabled: payload.enabled})};
-      })().catch(error => ({error: String(error)}));
-      if (payload.action !== 'list_bundles' && !('error' in result)) publishCatalogChange();
-      await relay.request('node.plugins', {request_id: payload.request_id, node_id: config.node.node_id, ...result});
-    }
-    if (frame.type === 'agent.capability-usage.request') {
-      const agentId = String(payload.agent_id);
-      const result = await (async () => {
-        const usage = await runtime.request('configuration.usage', {agentId}) as {checked_at: string; active_schedules: number; busy: {kind: string; name: string}[]};
-        if (heartbeat.busyFor(agentId)) usage.busy.push({kind: 'feature', name: 'heartbeat'});
-        return {usage};
-      })().catch(() => ({error: {code: 'capability_usage_unavailable', message: 'Unable to confirm capability usage'}}));
-      await relay.request('agent.capability-usage', {request_id: payload.request_id, node_id: config.node.node_id, agent_id: agentId, ...result});
-    }
-    if (frame.type === 'node.skills.usage.request') {
-      const agentId = String(payload.agent_id);
-      const usage = await runtime.request('knowledge.usage', { agentId }) as Record<string, unknown>;
-      await relay.request('node.skills.usage', { request_id: payload.request_id, node_id: config.node.node_id, usage: { agent_id: agentId, node_id: config.node.node_id, ...usage } });
-    }
-    if (frame.type === 'heartbeat.trigger') await heartbeat.tick(String(payload.agent_id), true);
-    if (frame.type === 'node.heartbeat.md.request') {
-      const agent = agents.find(agent => agent.agentId === payload.agent_id || !payload.agent_id && agent.workspace === payload.workspace_root);
-      if (!agent) throw new Error('Heartbeat request has no Agent on this node');
-      const content = await readFile(join(agent.workspace, '.nanoassistant', 'HEARTBEAT.md'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
-      await relay.request('node.heartbeat.md', { node_id: config.node.node_id, request_id: payload.request_id, content });
-    }
-    if (frame.type === 'agent.config.get') await relay.request('agent.config', { node_id: config.node.node_id, request_id: payload.request_id, agent_id: payload.agent_id, agent: configuration.current(String(payload.agent_id)) ?? null });
-    if (frame.type === 'agent.config.apply' || frame.type === 'agent.create') {
-      const result = await operations.handle(frame.type === 'agent.create' ? 'create' : 'apply', payload as unknown as Parameters<ConfigurationOperations['handle']>[1]).catch(error => { reportError(error); return operations.status(String(payload.operation_id)); });
-      await relay.request(frame.type === 'agent.create' ? 'agent.created' : 'agent.config.apply.result', { request_id: payload.request_id, node_id: config.node.node_id, ...result });
-    }
-    if (frame.type === 'agent.config.operation.status') await relay.request('agent.config.operation.status.result', { request_id: payload.request_id, node_id: config.node.node_id, ...operations.status(String(payload.operation_id)) });
-    if (frame.type === 'node.cron.jobs.request' || frame.type === 'node.cron.delete.request') {
-      const agent = agents.find(agent => agent.agentId === payload.agent_id || !payload.agent_id && agent.workspace === payload.workspace_root);
-      if (!agent) throw new Error('Cron request has no Agent on this node');
-      const jobs = await runtime.request('schedule.command', { agentId: agent.agentId, action: 'jobs' }) as { id: string; sessionId: string }[];
-      if (frame.type === 'node.cron.jobs.request') await relay.request('node.cron.jobs', { request_id: payload.request_id, node_id: config.node.node_id, jobs });
-      else {
-        const job = jobs.find(job => job.id === payload.job_id);
-        const result = job ? await scheduleDeletions.delete({agentId:agent.agentId,scheduleId:job.id,operationId:String(payload.operation_id??''),actor:{kind:'user',id:String(payload.actor_user_id??'')}}) : undefined;
-        await relay.request('node.cron.delete', { request_id: payload.request_id, node_id: config.node.node_id, deleted: result?.deleted === true });
+    if (frame.type === 'event.delivery') {
+      const delivery = nodeNotices['event.delivery'].parse(payload);
+      const state = store.lifecycle.snapshot(delivery.agent_id);
+      const allowed = Boolean(
+        agents.some(agent => agent.agentId === delivery.agent_id && agent.mode === 'global') &&
+        store.lifecycle.allowed(delivery.agent_id) &&
+        state &&
+        delivery.lifecycle_revision > (state.disabled_through_revision ?? 0),
+      );
+      if (!allowed) {
+        await relay.request('event.delivery.ack', {
+          node_id: config.node.node_id,
+          delivery_id: delivery.delivery_id,
+          source_id: delivery.source_id,
+          agent_id: delivery.agent_id,
+          external_event_id: delivery.external_event_id,
+          outcome: 'dropped_disabled',
+        });
+        return;
       }
+      const sourceMeta = managedEventSources.sourceById(delivery.source_id);
+      const outcome = await globalProduct.ingestExternalEvent({
+        agent_id: delivery.agent_id,
+        source_id: delivery.source_id,
+        source_type: sourceMeta?.source_type ?? 'webhook',
+        source_name: sourceMeta?.display_name ?? 'Webhook',
+        external_event_id: delivery.external_event_id,
+        delivery_mode: delivery.delivery_mode,
+        title: delivery.title,
+        summary: delivery.summary ?? '',
+        payload: delivery.payload,
+        occurred_at: delivery.occurred_at,
+      });
+      if (outcome === 'inbox' || outcome === 'woken') {
+        managedEventSources.reportRecent({
+          source_id: delivery.source_id,
+          agent_id: delivery.agent_id,
+          external_event_id: delivery.external_event_id,
+          delivery_mode: delivery.delivery_mode,
+          title: delivery.title,
+          summary: delivery.summary,
+          outcome,
+          occurred_at: delivery.occurred_at,
+        });
+      }
+      await relay.request('event.delivery.ack', {
+        node_id: config.node.node_id,
+        delivery_id: delivery.delivery_id,
+        source_id: delivery.source_id,
+        agent_id: delivery.agent_id,
+        external_event_id: delivery.external_event_id,
+        outcome: outcome === 'deduped' ? 'deduped' : outcome === 'dropped_disabled' ? 'dropped_disabled' : 'accepted',
+      });
+      return;
     }
     if (frame.type === 'relay.message') {
-      const input = frame.payload as unknown as RelayInput;
+      const input = decodeRelayInput(frame.payload);
       if(input.metadata.node_epoch !== undefined && input.metadata.node_epoch!==relay.registration?.node_epoch)throw new Error('Stale relay epoch');
       if (!agents.some(agent=>agent.agentId===input.agent_id))throw new Error('Unknown relay target');
       if (agents.find(agent => agent.agentId === input.agent_id)?.mode === 'global') await globalProduct.receive(input);
       else await product.receive(input);
     }
-    if (frame.type === 'node.streaming_delta' && frame.payload.kind === 'permission_response') await product.permission(frame.payload);
+    if (permission && !(await workerApprovals.answer(payload))) await product.permission(payload);
     } finally { admissions--; }
   },
   onState: async state => {
-    if (state !== 'ready') capabilityRequests.cancelAll();
-    if(state==='ready') {
-      lifecycleSync = agentLifecycle.synchronize(relay.registration?.agent_lifecycles as AgentLifecycleSnapshot[]);
-      await lifecycleSync;
-      await runtime.start();
-      workAvailable=true;workSync.signal();
-      if(typeof relay.registration?.owner_timezone==='string')store.setOwnerTimezone(relay.registration.owner_timezone);
+    clearTimeout(relayRecoveryTimer);
+    if (state !== 'ready') {
+      capabilityRequests.cancelAll();
+      await lifecycle.connected(false);
+      trajectory?.closeAll();
+      if (state === 'revoked') { workAvailable=false; await managed.revoke(); await managedEventSources.revoke(); }
+      return;
     }
-    await lifecycle.connected(state==='ready');
-    if(state!=='ready')trajectory?.closeAll();
-    if(state==='revoked') {workAvailable=false;managed.revoke();}
-    if(state==='ready' && !updateHolding)await admitted(async()=>{
-      await tasks.recoverStops(agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));
-      await scheduleDeletions.recover(agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));
-      await tasks.recover(agents.filter(a=>runtime.availableFor(a.agentId)).map(a=>a.agentId));
-      await settlePartitions([globalProduct.recover(), (async()=>{
-        for(const partition of runtime.partitions.values())await reportPersonalAvailability(partition,partition.runtime.available);
-        await knowledge.migrateSkills();await managed.flush();await external.recover();await product.recover();
-        await knowledge.recover();await workflows.recover();
-      })()]);
-    });
+    const registration = relay.registration;
+    if (!registration) return;
+    const generation=++registrationGeneration;
+    const warmPartitions=[...runtime.partitions.values()].filter(partition=>partition.runtime.available)
+      .map(partition=>({partition,runtimeGeneration:partition.generation}));
+    const current = () => !stopping && relay.ready && relay.registration === registration;
+    let initialized = false;
+    let delay = 1000;
+    const recover = async () => {
+      if (!current()) return;
+      try {
+        if (!initialized) {
+          const snapshot=nodeRegistrationAck.runtime.parse(registration);
+          const transitions=agentLifecycle.synchronize(snapshot.agent_lifecycles);
+          lifecycleSync=transitions;
+          // Target-specific Relay dispatch can proceed as soon as its transition
+          // completes. Start Work transport before waiting on the rest of the node.
+          void transitions.catch(()=>{});
+          for(const {partition,runtimeGeneration} of warmPartitions) {
+            const runtimeCurrent=()=>current() && partition.generation===runtimeGeneration && partition.runtime.available;
+            schedulePartitionRecovery(partition,`${runtimeGeneration}:${generation}`,runtimeCurrent);
+          }
+          await runtime.start();
+          if (!current()) return;
+          workAvailable=true;workSync.signal();
+          await transitions;
+          if (!current()) return;
+          for (const intent of snapshot.agent_deletions ?? [])
+            void deletions.apply(intent).catch(reportError);
+          if (typeof snapshot.owner_timezone === 'string') {
+            store.setOwnerTimezone(snapshot.owner_timezone);
+            await syncRuntimeTimeZone();
+          }
+          initialized = true;
+        }
+        recoverAfterReady('relay-registration',String(generation),current,async()=>{
+          for(const partition of runtime.partitions.values())await reportPersonalAvailability(partition,partition.runtime.available);
+          if(current())await managed.flush();
+          if(current())await managedEventSources.flush();
+          if(current())await recoverOrdinaryCredentialWakeups();
+        });
+        if (current()) await lifecycle.connected(true);
+      } catch (error) {
+        reportError(error);
+        // The transport reports callback failures but keeps the connection. Retry
+        // the durable cut on this registration before reporting it recovered.
+        if (current()) {
+          relayRecoveryTimer = setTimeout(() => { void recover(); },delay);
+          relayRecoveryTimer.unref();
+          delay = Math.min(delay * 2,30_000);
+        }
+      }
+    };
+    await recover();
   },
   onError: reportError,
   onDiagnostic: event => { process.stderr.write(`${JSON.stringify({ ...event, node_id: config.node.node_id, component: 'im_relay' })}\n`); },
 });
-const capabilityRequests = new CapabilityRequests({configuration,inspector,packageManager:installedPackageManager(release),
-  reply:(type,payload)=>relay.request(type,payload)});
-function publishCatalogChange() {
-  inspector.invalidate();
-  if (relay.ready) void relay.request('node.capabilities.changed',{node_id:config.node.node_id}).catch(reportError);
+const capabilityRequests = new CapabilityRequests({
+  configuration,
+  inspector,
+  packageManager: installedPackageManager(release),
+  workerCatalogSnapshot: () => workerModelCatalog.snapshot(),
+});
+function handleConfiguration(kind:'create'|'apply',input:NodeParams<'agent.create'>) {
+  return operations.handle(kind,input).catch(error=>{reportError(error);return operations.status(input.operation_id);});
 }
-configuration.onModelsChanged = publishCatalogChange;
+function workspaceAgent(input:NodeParams<'node.cron.jobs.request'>) {
+  const agent = agents.find(agent=>agent.agentId===input.agent_id || !input.agent_id && agent.workspace===input.workspace_root);
+  if (!agent) throw new Error('Request has no Agent on this node');
+  return agent;
+}
+function scheduleJobs(agentId:string) {
+  return runtime.product.request('schedule.command',{agentId,action:'jobs'});
+}
+const handlers:NodeHandlers = {
+  'agent.create':input=>handleConfiguration('create',input),
+  'agent.config.apply':input=>handleConfiguration('apply',input),
+  'agent.config.operation.status':input=>operations.status(input.operation_id),
+  'agent.config.get':input=>({agent_id:input.agent_id,agent:configuration.current(input.agent_id) ?? null}),
+  'agent.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
+  'node.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
+  'node.workers.refresh':async()=>{
+    try {
+      return { worker_runtimes: await refreshWorkerCatalogAndBroadcast() };
+    } catch (error) {
+      return { error_code: 'worker_refresh_failed', message: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  'node.runtime_settings.update':async input=>{
+    try {
+      return await applyNodeRuntimeSettings(input);
+    } catch (error) {
+      const errorCode =
+        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+          ? (error as { error_code: string }).error_code
+          : 'runtime_settings_update_failed';
+      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  'agent.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
+  'node.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
+  'node.approval.resolve':input=>({inherited_approval_rules:configuration.inheritedApproval(resolve(input.workspace_root)).rules}),
+  'node.plugins.request':async input=>{
+    try {
+      if (!config.agents.some(agent=>agent.agent_id===input.agent_id)) throw new Error('Plugin request has no Agent on this node');
+      const plugins = await runtime.request('plugins.manage',{agentId:input.agent_id,action:input.action,
+        target:'target' in input ? input.target : undefined,enabled:'enabled' in input ? input.enabled : undefined}) as NonNullable<NodeReply<'node.plugins.request'>['plugins']>;
+      if (input.action !== 'list_bundles' && !plugins.pending) publishCatalogChange();
+      return {plugins};
+    } catch (error) {return {error:String(error)};}
+  },
+  'node.skills.usage.request':async input=>{
+    const usage = await runtime.request('knowledge.usage',{agentId:input.agent_id});
+    if (!isCurrentSkillUsage(usage)) throw new Error('Invalid skill usage result');
+    return {usage:{agent_id:input.agent_id,node_id:config.node.node_id,...usage}};
+  },
+  'agent.capability-usage.request':async input=>{
+    try {
+      const usage = await runtime.request('configuration.usage',{agentId:input.agent_id}) as NonNullable<NodeReply<'agent.capability-usage.request'>['usage']>;
+      if (heartbeat.busyFor(input.agent_id)) usage.busy.push({kind:'feature',name:'heartbeat'});
+      if (proactiveCoordinator.busyFor(input.agent_id)) usage.busy.push({kind:'feature',name:'proactive_planning'});
+      return {agent_id:input.agent_id,usage};
+    } catch {return {agent_id:input.agent_id,error:{code:'capability_usage_unavailable',message:'Unable to confirm capability usage'}};}
+  },
+  'node.heartbeat.md.request':async input=>{
+    const targetAgent = workspaceAgent(input);
+    const agentHome = targetAgent.agentHome ?? configuration.agentHome(targetAgent.agentId);
+    const content = await readFile(join(agentHome, 'HEARTBEAT.md'),'utf8')
+      .catch(error=>{if(error.code==='ENOENT') return '';throw error;});
+    return {content};
+  },
+  'node.agent.role.request':async input=>{
+    try {
+      const agentHome = await configuration.roleHome(input.agent_id);
+      if (!agentHome) return {error:'role_unavailable'};
+      const response = await runtime.request('configuration.role',{agentId:input.agent_id,agentHome,...(input.update ? {update:input.update} : {})}) as
+        NonNullable<NodeParams<'node.agent.role.request'>['update']> | {error:'role_conflict'|'role_unavailable'|'role_too_long'};
+      return 'error' in response ? {error:response.error} : {role:response};
+    } catch {return {error:'role_unavailable'};}
+  },
+  'node.cron.jobs.request':async input=>({jobs:await scheduleJobs(workspaceAgent(input).agentId)}),
+  'node.cron.delete.request':async input=>{
+    const {agentId} = workspaceAgent(input);
+    const job = (await scheduleJobs(agentId)).find(job=>job.id===input.job_id);
+    const result = job && await scheduleDeletions.delete({agentId,scheduleId:job.id,operationId:input.operation_id,actor:{kind:'user',id:input.actor_user_id}});
+    return {deleted:result?.deleted===true};
+  },
+  'node.setup.request':input=>modelSetup.handle(input).catch(()=>({error_code:'setup_invalid',message:'Model setup is unavailable'})),
+  'node.browser.request':async input=>{
+    try {
+      return await handleNodeBrowserRequest(browserPairingFile(configPath,config.node),input);
+    } catch (err) {
+      if (err instanceof BrowserPairingRequestError) return {error:{code:err.code,message:err.message}};
+      return {error_code:'browser_unavailable',message:'Browser pairing is unavailable'};
+    }
+  },
+  'node.wechat.setup.request':async input=>{
+    if (!agents.some(agent=>agent.agentId===input.agent_id)) {
+      return {state:'failed' as const,error_code:'agent_not_found',message:'Agent does not exist on this node'};
+    }
+    return wechatLogin.handle(input).catch(error=>({
+      state:'failed' as const,
+      error_code:'wechat_setup_failed',
+      message:error instanceof Error ? error.message : 'WeChat QR setup failed',
+    }));
+  },
+  'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
+  'session.fork.request':input=>history.fork(input),
+  'agent.work.permission':()=>({ok:false,error:'request_ended'}),
+  'agent.deletion.preview':async input=>{
+    const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));
+    return workspace ? {workspace} : {};
+  },
+  'task.execution.state':async input=>{
+    const result = await runtime.request('task.execution.state',{agentId:input.agent_id}).catch(()=>({state:'unknown'}));
+    return nodeCommands['task.execution.state'].result.parse(result);
+  },
+  'task.wait.validate':input=>paRuntime.validateTaskWait(input).catch(error=>({error:String(error)})),
+  'node.event_source.retry':input=>managedEventSources.retry(input.agent_id,input.source_id),
+  'node.credential.handoff':async input=>{
+    if (!runtime.availableFor(input.agent_id)) {
+      return {
+        status: 'unknown' as const,
+        error_code: 'runtime_unavailable',
+        message: 'Target agent runtime is not ready on this node.',
+      };
+    }
+    if (input.action === 'status') {
+      return (await runtime.request('credential.handoff.status', {
+        agentId: input.agent_id,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        submit_attempt_id: input.submit_attempt_id,
+        card_seq: input.card_seq,
+        attempt_seq: input.attempt_seq,
+      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+    }
+    if (input.action === 'clear') {
+      return (await runtime.request('credential.handoff.clear', {
+        agentId: input.agent_id,
+        consumer_id: input.consumer_id,
+        credential_slot: input.credential_slot,
+        clear_seq: input.clear_seq,
+        cleared_through_card_seq: input.cleared_through_card_seq,
+      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+    }
+    let values: Record<string, string>;
+    try {
+      values = channelKey.openCredentialHandoff(
+        input.envelope,
+        {
+          owner_id: input.owner_id,
+          node_id: input.node_id,
+          agent_id: input.agent_id,
+          consumer_id: input.consumer_id,
+          credential_slot: input.credential_slot,
+          request_id: input.request_id,
+        },
+        input.credential_key_id,
+      );
+    } catch (error) {
+      const code = (error as { code?: string })?.code === 'credential_key_rotated'
+        ? 'credential_key_rotated'
+        : 'credential_envelope_invalid';
+      return {
+        status: 'failed' as const,
+        error_code: code,
+        message: code === 'credential_key_rotated'
+          ? 'Node credential key rotated; please refresh and re-submit.'
+          : 'Unable to decrypt credential envelope on this node.',
+      };
+    }
+    return (await runtime.request('credential.handoff.submit_and_verify', {
+      agentId: input.agent_id,
+      consumer_id: input.consumer_id,
+      credential_slot: input.credential_slot,
+      request_id: input.request_id,
+      submit_attempt_id: input.submit_attempt_id,
+      card_seq: input.card_seq,
+      attempt_seq: input.attempt_seq,
+      delivery_mode: input.delivery_mode,
+      target_display: input.target_display,
+      target_binding: input.target_binding,
+      ...(input.mount_spec ? { mount_spec: input.mount_spec } : {}),
+      fields: input.fields,
+      values,
+    })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
+  },
+};
+const ordinaryWakeupPullInFlight = new Set<string>();
+async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise<void> {
+  if (!relay.ready) return;
+  const targets = agents.filter(agent =>
+    !agent.personal
+    && (!targetAgentId || agent.agentId === targetAgentId)
+    && store.lifecycle.allowed(agent.agentId)
+    && runtime.availableFor(agent.agentId),
+  );
+  for (const agent of targets) {
+    if (ordinaryWakeupPullInFlight.has(agent.agentId)) continue;
+    ordinaryWakeupPullInFlight.add(agent.agentId);
+    try {
+      const res = await relay.request('credential.wakeups.read', {
+        node_id: config.node.node_id,
+        agent_id: agent.agentId,
+        limit: 20,
+      });
+      if (res.payload?.ok !== true) {
+        throw new Error(
+          `credential.wakeups.read failed: ${JSON.stringify(res.payload?.error ?? 'invalid_envelope')}`,
+        );
+      }
+      const wakeResult = res.payload.result as { items?: unknown } | undefined;
+      const items = Array.isArray(wakeResult?.items) ? (wakeResult.items as Array<{
+        wakeup_id: string;
+        agent_id: string;
+        conversation_id: string;
+        request_id: string;
+        dedupe_key: string;
+        lifecycle_revision: number;
+        payload: Record<string, unknown>;
+      }>) : [];
+      const ackIds: string[] = [];
+      for (const item of items) {
+        if (agent.mode === 'global') {
+          await globalProduct.deliverOrdinaryCredentialWakeup(agent.agentId, item);
+        } else {
+          await product.credentialWakeup(item);
+        }
+        ackIds.push(item.wakeup_id);
+      }
+      if (ackIds.length) {
+        const ackRes = await relay.request('credential.wakeups.ack', {
+          node_id: config.node.node_id,
+          agent_id: agent.agentId,
+          wakeup_ids: ackIds,
+        });
+        if (ackRes.payload?.ok !== true) {
+          throw new Error(
+            `credential.wakeups.ack failed: ${JSON.stringify(ackRes.payload?.error ?? 'invalid_envelope')}`,
+          );
+        }
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      ordinaryWakeupPullInFlight.delete(agent.agentId);
+    }
+  }
+}
+function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
+  return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
+}
+function notifyImCapabilitiesChanged(modelRevision?: string) {
+  if (relay.ready) void relay.request('node.capabilities.changed', {
+    node_id: config.node.node_id, ...(modelRevision ? {model_revision: modelRevision} : {}),
+  }).catch(reportError);
+}
+function publishCatalogChange(modelRevision?: string) {
+  inspector.invalidate();
+  notifyImCapabilitiesChanged(modelRevision);
+}
+configuration.onModelsChanged = modelRevision => {
+  publishCatalogChange(modelRevision);
+  void fanOutWorkerCatalog().catch(reportError);
+};
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
   return relay.ready && scope.nodeId === config.node.node_id && scope.ownerId === config.node.user_id
@@ -316,51 +900,208 @@ async function downloadImage(url: string, agentId: string) {
     if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
     const target = new URL(url, config.im_service.url);
     if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
-    target.searchParams.set('agent_id', agentId);
-    const response = await fetch(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
+    setMediaDownloadAgent(target, agentId);
+    const response = await fetchImHttp(target, { headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
     if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
     return Buffer.from(await response.arrayBuffer()).toString('base64');
 }
 
-async function im(path: string, options?: RequestInit): Promise<unknown> {
+async function im(path: string, options?: ImRequestOptions): Promise<unknown> {
     return requestIm(config.im_service.url, relay.registration?.gateway_access_token ?? config.im_service.token, path, options);
 }
 
 external = new ExternalChannels(join(home, 'external.sqlite3'), { nodeId: config.node.node_id, ownerId: config.node.user_id, store, relay,
+  agentName: id => agents.find(agent => agent.agentId === id)?.displayName,
+  collaborationScope: id => agents.find(agent => agent.agentId === id)?.collaborationScope ?? 'team',
+  ownerOnly: id => (agents.find(agent => agent.agentId === id)?.collaborationScope ?? 'team') !== 'team',
   personalAgent: id => !!agents.find(agent => agent.agentId === id)?.personal,
+  globalAgent: id => agents.some(agent => agent.agentId === id && agent.mode === 'global' && !agent.personal),
   personalDelivery: delivery => globalProduct.externalDelivery(delivery),
-  onError: reportError, runtimeFooter: config.display?.platforms?.feishu?.runtime_footer?.enabled ?? config.display?.runtime_footer?.enabled,
+  onError: reportError,
+  runtimeFooter: provider => (provider === 'wechat'
+    ? config.display?.platforms?.wechat?.runtime_footer?.enabled
+    : config.display?.platforms?.feishu?.runtime_footer?.enabled) ?? config.display?.runtime_footer?.enabled ?? false,
   attention: input => needsAttention(input, agents.find(agent => agent.agentId === input.agent_id)!),
   receive: input => admitted(() => agents.find(agent => agent.agentId === input.agent_id)?.mode === 'global' ? globalProduct.receive(input) : product.receive(input)),
   permission: payload => product.permission(payload),
   im,
 });
 managed = new ManagedChannels(join(home, 'channels.sqlite3'), { nodeId: config.node.node_id, ownerId: config.node.user_id, key: channelKey, relay,
-  hasAgent: id => agents.some(agent => agent.agentId === id), onError: reportError,
-  remove: agentId => external.remove(agentId),
+  hasAgent: id => agents.some(agent => agent.agentId === id), retired: id=>!!deletionLedger.read(id), onError: reportError,
+  remove: (agentId, provider) => external.remove(agentId, provider),
+  purgeChannel: async ({ channelId, provider }) => {
+    if (provider === 'wechat') await purgeWeChatChannelState(wechatStateRoot, channelId);
+  },
   create: (channel, secret, callbacks) => {
-    const connection = new FeishuConnection({ appId: channel.config.app_id, appSecret: secret.app_secret!, botOpenId: channel.provider_runtime.bot_open_id, ownerOpenId: channel.provider_runtime.owner_open_id }, {
-      receive: message => external.receive(channel.agent_id, message), card: value => external.card(channel.agent_id, value), onError: reportError,
+    if (channel.provider === 'wechat') {
+      const connection = new WeChatConnection({
+        channelId: channel.channel_id,
+        botId: channel.config.bot_id!,
+        botToken: secret.bot_token!,
+        ownerUserId: channel.config.owner_user_id!,
+        baseUrl: channel.config.base_url,
+        stateRoot: wechatStateRoot,
+        credentialRevision: channel.credential_revision,
+        env: { ...process.env, ...env },
+      }, {
+        receive: message => external.receive(channel.agent_id, message, 'wechat'),
+        onError: reportError,
+        status: state => {
+          callbacks.status(state);
+          const summary = typeof state === 'string' ? state : `${state.state}:${state.code ?? ''}`;
+          process.stderr.write(`WeChat ${channel.agent_id}: ${summary}\n`);
+        },
+      });
+      external.add(channel.agent_id, connection, 'wechat');
+      return connection;
+    }
+    const connection = new FeishuConnection({ appId: channel.config.app_id!, appSecret: secret.app_secret!, botOpenId: channel.provider_runtime.bot_open_id, ownerOpenId: channel.provider_runtime.owner_open_id }, {
+      receive: message => external.receive(channel.agent_id, message, 'feishu'), card: value => external.card(channel.agent_id, value), onError: reportError,
       metadata: callbacks.metadata,
       status: state => { callbacks.status(state); process.stderr.write(`Feishu ${channel.agent_id}: ${state}\n`); },
     });
-    external.add(channel.agent_id, connection); return connection;
+    external.add(channel.agent_id, connection, 'feishu'); return connection;
   },
+});
+const eventSourceStateRoot = join(home, 'event-source-state');
+managedEventSources = new ManagedEventSources(join(home, 'event-sources.sqlite3'), {
+  nodeId: config.node.node_id,
+  ownerId: config.node.user_id,
+  key: channelKey,
+  relay,
+  hasAgent: id => agents.some(agent => agent.agentId === id && agent.mode === 'global') && !deletionLedger.read(id),
+  isAgentEnabled: id => store.lifecycle.allowed(id),
+  onError: reportError,
+  purgeSource: async ({ agentId, sourceId }) => {
+    eventInbox.purgeSource(agentId, sourceId);
+    await rm(join(eventSourceStateRoot, sourceId), { recursive: true, force: true });
+  },
+  onEvent: async (source, event) => globalProduct.ingestExternalEvent({
+    agent_id: source.agent_id,
+    source_id: source.source_id,
+    source_type: source.source_type,
+    source_name: source.display_name,
+    external_event_id: event.external_event_id,
+    delivery_mode: event.delivery,
+    title: event.title,
+    summary: event.summary ?? '',
+    payload: event.payload,
+    occurred_at: event.occurred_at ?? new Date().toISOString(),
+  }),
+  create: (source, secret, callbacks) => {
+    const stateDir = join(eventSourceStateRoot, source.source_id);
+    if (source.source_type === 'local_plugin') {
+      return new LocalEventPluginRuntime({
+        source,
+        secret,
+        stateDir,
+        baseEnv: { ...process.env, ...env },
+        onEmit: callbacks.emit,
+        onStatus: callbacks.status,
+        onError: reportError,
+      });
+    }
+    if (source.source_type === 'gmail') {
+      return new GmailEventSourceDriver({
+        sourceId: source.source_id,
+        stateDir,
+        config: source.config as GmailEventSourceConfig,
+        secret,
+        oauthTokenUrl: process.env.NANO_GOOGLE_OAUTH_TOKEN_URL || env.NANO_GOOGLE_OAUTH_TOKEN_URL,
+        gmailApiBaseUrl: process.env.NANO_GMAIL_API_BASE_URL || env.NANO_GMAIL_API_BASE_URL,
+        onStatus: callbacks.status,
+        onEmit: callbacks.emit,
+      });
+    }
+    return null;
+  },
+});
+wechatLogin = new WeChatLoginCoordinator({
+  env: { ...process.env, ...env },
+  resolveLocalCredentials: (channelId, agentId) => {
+    const opened = managed.openCachedChannel(channelId, agentId, 'wechat');
+    if (!opened || !opened.secret.bot_token) return undefined;
+    return {
+      bot_token: opened.secret.bot_token,
+      bot_id: opened.channel.config.bot_id ?? '',
+      owner_user_id: opened.channel.config.owner_user_id ?? '',
+      base_url: opened.channel.config.base_url ?? '',
+      revoked: isWeChatChannelRevokedOnDisk(wechatStateRoot, channelId, opened.channel.credential_revision),
+    };
+  },
+  listLocalTokens: () => managed.listCachedSecrets('wechat')
+    .filter(item => !isWeChatChannelRevokedOnDisk(wechatStateRoot, item.channel.channel_id, item.channel.credential_revision))
+    .map(item => item.secret.bot_token ?? '')
+    .filter(Boolean),
 });
 // Disabled local placeholders have no provider identity to enroll.
 managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('feishu:') && (channel.enabled !== false || channel.settings.appId)).map(channel => ({
   agentId: channel.name.slice(7), enabled: channel.enabled !== false, appId: channel.settings.appId!, appSecret: channel.settings.appSecret!, botOpenId: channel.settings.botOpenId, ownerOpenId: channel.settings.ownerOpenId,
 })));
-tasks=new TaskExecution({nodeId:config.node.node_id,ownerId:config.node.user_id,agents,store,runtime,relay,context:binding=>taskContext.prepare({sessionId:binding.sessionId,agentId:binding.agentId,ownerId:binding.ownerId}),
-  drain:async sessionId=>{await Promise.allSettled([...productCalls.values()].filter(c=>c.sessionId===sessionId).map(c=>c.promise));},
-});
-product = new SingleThread({
-  nodeId: config.node.node_id, ownerId: config.node.user_id, agents, store, runtime, relay: external, onError: reportError,
-  image: downloadImage, taskStop:(binding,input)=>tasks.stop(binding,input),
-});
 let workAvailable=false;
-const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError});
-globalProduct = new GlobalAgent({ nodeId: config.node.node_id, ownerId: config.node.user_id, agents, store, inbox, runtime, relay: external, image: downloadImage, onError: reportError, onWork:()=>workSync.signal(), authorityEpoch:()=>relay.registration?.node_epoch,taskStop:(binding,input)=>tasks.stop(binding,input) });
+const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
+  readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
+    session => store.bindingForSession(session)?.agentId),
+});
+paRuntime = assemblePersonalAssistantRuntime({
+  nodeId: config.node.node_id,
+  ownerId: config.node.user_id,
+  agents,
+  store,
+  inbox,
+  runtime: runtime.product,
+  relay: external,
+  taskContextRelay: relay,
+  image: downloadImage,
+  uploadScreenshot: input => uploadScreenshot(im, input),
+  stageExternalImage: input => external.stageOutboundImage(input),
+  uploadAttachment: input => uploadAttachment(im, input),
+  downloadAttachment: input => downloadAttachment({ baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
+  onError: reportError,
+  onWork: () => workSync.signal(),
+  authorityEpoch: () => relay.registration?.node_epoch,
+  drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
+  eventSources: { eventInbox, managedEventSources },
+  proactive: {
+    available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
+  },
+});
+tasks = paRuntime.tasks;
+globalProduct = paRuntime.globalAgent;
+const taskContext = paRuntime.taskContext;
+proactiveCoordinator = paRuntime.proactive;
+const workerApprovals = new WorkerApprovals({nodeId: config.node.node_id, agents, store, runtime: runtime.product, relay, onError: reportError});
+product = new SingleThread({
+  nodeId: config.node.node_id, ownerId: config.node.user_id, agents, store, runtime: runtime.product, relay: external, onError: reportError,
+  image: downloadImage, taskStop:(binding,input)=>tasks.stop(binding,input),
+  queueMessageReceipt: (input, read) => {
+    try {
+      inbox.queueNativeReceipt(input, read);
+      globalProduct.scheduleReceipts();
+    } catch (error) { reportError(error); }
+  },
+  recoveryGeneration: binding => {
+    const channelAvailable = binding.conversationId.startsWith('external:') ? external.canRecoverConversation(binding.agentId,binding.conversationId) : relay.ready;
+    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId))
+      return supervisors.get(runtime.forAgent(binding.agentId).key)?.processInstanceId;
+  },
+});
+runtime.handle('session.recovery.mark', value => {
+  const {sessionId, agentId} = value as {sessionId: string; agentId: string};
+  const binding = store.bindingForSession(sessionId);
+  const generation = supervisors.get(runtime.forAgent(agentId).key)?.processInstanceId;
+  if (!generation || binding?.agentId !== agentId) throw new Error('Invalid writable Session recovery identity');
+  store.markSessionWritable(sessionId, generation);
+  return {marked: true};
+});
+async function syncRuntimeTimeZone(): Promise<void> {
+  const timezone = proactiveCoordinator.effectiveTimeZone();
+  await settlePartitions(
+    [...runtime.partitions.values()]
+      .filter(partition => partition.runtime.available)
+      .map(partition => partition.runtime.request('runtime.timezone', { timezone })),
+  );
+}
 runtime.handle('configuration.workflow', async value => {
   const {agentId, guideline} = value as {agentId: string; guideline: string};
   const next = await configuration.setWorkflowGuideline(agentId, guideline);
@@ -369,28 +1110,38 @@ runtime.handle('configuration.workflow', async value => {
   return {effective: true};
 });
 runtime.handle('model.check', value => product.modelCheck(value as { sessionId: string; turn: number }));
-const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agents,store,runtime,onError:reportError,repair:intent=>tasks.scheduleDeleted(intent),
+runtime.handle('knowledge.role.workspace', async value => ({
+  workspace: await configuration.roleHome((value as {agentId: string}).agentId),
+}));
+const scheduleDeletions=new ScheduleDeletions({ownerId:config.node.user_id,agents,store,runtime: runtime.product,onError:reportError,
  notify:async intent=>{
   await runtime.request('schedule.deleted.notify',{agentId:intent.agentId,sessionId:intent.sessionId,inputId:intent.changeInputId,content:[{type:'text',text:'The user deleted the Schedule identified below. It will no longer wake you as planned. Account for this change when checking your existing arrangements. This is a Schedule change, not a new task or permission, and it does not resume paused work.\n'+JSON.stringify({schedule_id:intent.scheduleId,title:intent.title,agent_id:intent.agentId,session_id:intent.sessionId,deleted_at:intent.deletedAt,actor:intent.actor})}]});
  }});
-const taskContext=new TaskContext({nodeId:config.node.node_id,ownerId:config.node.user_id,agents,store,inbox,runtime,relay,refreshSources:agentId=>globalProduct.prepareSystemContext(agentId)});
 runtime.handle('product.task_context.prepare',value=>taskContext.prepare(value as Parameters<TaskContext['prepare']>[0]));
 runtime.handle('product.task_context.commit',value=>taskContext.commit(value as Parameters<TaskContext['commit']>[0]));
 runtime.handle('product.task_execution.snapshot', value=>tasks.snapshot(value as Parameters<TaskExecution['snapshot']>[0]));
+runtime.handle('product.task_execution.ack', value=>tasks.ackDoing(value as Parameters<TaskExecution['ackDoing']>[0]));
+runtime.handle('product.proactive.sync_observations', value=>proactiveCoordinator.syncObservations(value as ProactiveSyncObservationsInput));
 runtime.handle('product.call', value=>{
   const call=value as ProductCall;
   const promise=call.method==='schedule.delete'?(async()=>{
     const binding=store.bindings().find(binding=>binding.sessionId===(call.rootSessionId??call.sessionId));
     if(!binding||binding.agentId!==call.agentId||binding.ownerId!==call.ownerId||call.ownerId!==config.node.user_id)throw new Error('Invalid Schedule tool identity');
-    const args=call.args as {id?:unknown};if(typeof args.id!=='string')throw new Error('Invalid Schedule identity');
+    const args=call.args as {id?:unknown;expectedUpdatedAt?:unknown};
+    if(typeof args.id!=='string')throw new Error('Invalid Schedule identity');
+    if(args.expectedUpdatedAt!==undefined&&args.expectedUpdatedAt!==null&&typeof args.expectedUpdatedAt!=='string')throw new Error('Invalid Schedule expectedUpdatedAt');
     store.lifecycle.assert(call.agentId);
-    return scheduleDeletions.delete({operationId:call.operationId,agentId:call.agentId,sessionId:call.sessionId,scheduleId:args.id,actor:{kind:'agent',id:call.agentId}});
+    return scheduleDeletions.delete({operationId:call.operationId,agentId:call.agentId,sessionId:call.sessionId,scheduleId:args.id,actor:{kind:'agent',id:call.agentId},...(args.expectedUpdatedAt!==undefined?{expectedUpdatedAt:args.expectedUpdatedAt}:{})});
   })():globalProduct.call(call);productCalls.set(call.operationId,{sessionId:call.rootSessionId,promise});
   void promise.finally(()=>productCalls.delete(call.operationId)).catch(()=>{});return promise;
 });
 operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   current: agentId => configuration.current(agentId),
-  resolve: (candidate, creating) => configuration.resolve(candidate, creating),
+  resolve: async (candidate, creating) => {
+    if (deletionLedger.read(candidate.agent_id)) throw new Error('Agent deletion requested');
+    const workerCatalog = await workerModelCatalog.snapshot().catch(() => undefined);
+    return configuration.resolve(candidate, creating, workerCatalog);
+  },
   persist: candidate => configuration.persist(candidate),
   prepare: async (candidate, intent) => {
     const previous = agents.find(agent => agent.agentId === candidate.agent_id);
@@ -399,19 +1150,55 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       heartbeat.release(candidate.agent_id, intent.operation_id);
       return {ready: false, error_code: 'capability_in_use', message: 'Heartbeat is active', blocks: [{code: 'capability_busy', target: {kind: 'feature', name: 'heartbeat'}}]};
     }
+    const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
+    const candidateProactive = effectiveFeatures(candidate.features, definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode), candidate).proactive_planning === true;
+    const withdrawProactive = Boolean(previous && isProactivePlanningEnabled(previous) && !candidateProactive);
+    if (withdrawProactive && !proactiveCoordinator.hold(candidate.agent_id, intent.operation_id)) {
+      heartbeat.release(candidate.agent_id, intent.operation_id);
+      proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
+      return {ready: false, error_code: 'capability_in_use', message: 'Proactive planning is active', blocks: [{code: 'capability_busy', target: {kind: 'feature', name: 'proactive_planning'}}]};
+    }
+    // A persisted creation may already have a later user edit: only initialize before the first config write.
+    const initialRole = configuration.current(candidate.agent_id) ? undefined : intent.initial_role;
     try {
-      return await runtime.request('configuration.prepare', {operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint, config: configuration.runtime(candidate)}) as import('@nano/personal-assistant').ConfigurationPreparation;
-    } catch { heartbeat.release(candidate.agent_id, intent.operation_id); return {ready: false, error_code: 'capability_usage_unavailable', message: 'Unable to confirm capability usage'}; }
+      if (initialRole !== undefined && !await configuration.creationRoleHome(candidate)) {
+        heartbeat.release(candidate.agent_id, intent.operation_id);
+        proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
+        return {ready:false, error_code:'role_unavailable', message:'Initial role requires document memory mode'};
+      }
+      return await runtime.request('configuration.prepare', {operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint,
+        config: configuration.runtime(candidate), ...(configuration.isFreshDefaultWorkspace(candidate.agent_id) ? {freshDefaultWorkspace:true} : {}),
+        ...(initialRole === undefined ? {} : {initialRole})}) as import('@nano/personal-assistant').ConfigurationPreparation;
+    } catch (error) {
+      heartbeat.release(candidate.agent_id, intent.operation_id);
+      proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
+      // Initial ROLE may already be on disk when the runtime reply is lost. Keep the creation pending for the same intent.
+      if (initialRole !== undefined) throw error;
+      return {ready: false, error_code: 'capability_usage_unavailable', message: 'Unable to confirm capability usage'};
+    }
   },
   release: async (candidate, intent) => {
     heartbeat.release(candidate.agent_id, intent.operation_id);
+    proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
+    configuration.releaseWorkspace(candidate.agent_id);
     if (runtime.availableFor(candidate.agent_id)) await runtime.request('configuration.release', {agentId: candidate.agent_id, operationId: intent.operation_id});
   },
   apply: async (candidate, intent) => {
     const next = configuration.runtime(candidate);
+    const previous = agents.find(agent => agent.agentId === next.agentId);
+    if (previous && next.collaborationScope === 'owner_only') {
+      previous.collaborationScope = 'owner_only';
+      external.restrictToOwner(next.agentId);
+      const changes = [...globalProduct.restrictToOwner(next.agentId), ...product.restrictToOwner(next.agentId)];
+      const {withdrawn} = await runtime.request('configuration.restrictChat', {agentId:next.agentId, operationId:intent.operation_id, changes}) as {withdrawn:Array<{sessionId:string;inputId?:string}>};
+      globalProduct.confirmRestricted(next.agentId,withdrawn);
+      product.confirmRestricted(withdrawn.filter((row): row is {sessionId:string;inputId:string} => !!row.inputId));
+    } else if (previous && (previous.collaborationScope ?? 'team') === 'team' && next.collaborationScope === 'project') {
+      previous.collaborationScope = 'project';
+      external.restrictToOwner(next.agentId);
+    }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
-    const previous = agents.find(agent => agent.agentId === next.agentId);
     if (previous) Object.assign(previous, next); else agents.push(next);
     if (runtime.availableFor(next.agentId)) {
       if (next.personal) await reportPersonalAvailability(runtime.forAgent(next.agentId), true);
@@ -422,32 +1209,110 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   },
 });
 
-history = new ConversationHistory({ agents, store, runtime, externalConversation: (agentId, source, chatId) => external.historyConversation(agentId, source, chatId) });
+history = new ConversationHistory({ agents, store, runtime: runtime.product, externalConversation: (agentId, source, chatId) => external.historyConversation(agentId, source, chatId) });
 for (const partition of runtime.partitions.values()) installPartitionConsumers(partition);
-heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime, lifecycle: store.lifecycle, onError: reportError,
+heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: runtime.product, lifecycle: store.lifecycle, onError: reportError,
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
+  beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
   available: agentId => !updateHolding && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
-runtime.onNotification((method, value) => { if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange(); if (method === 'heartbeat.subscription') { const data = value as { agentId: string; enabled: boolean }; heartbeat.subscription(data.agentId, data.enabled); } });
+logicalClock = LogicalClockController.fromEnvironment({
+  advancePartitions: async (nowMs, settle) => {
+    await settlePartitions(
+      [...runtime.partitions.values()]
+        .filter(partition => partition.runtime.available)
+        .map(partition => partition.runtime.request('runtime.clock.advance', { nowMs, settle })),
+    );
+  },
+  tickNode: async nowMs => {
+    await paRuntime.tickLogicalClock(nowMs, {
+      runProactive: true,
+      runBackground: true,
+      beforeProactive: () => heartbeat.tick(undefined, false, nowMs),
+    });
+  },
+  isNodeBusy: () => admissions > 0 || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || knowledge.busy || workflows.busy,
+});
+if (logicalClock) {
+  const readLogicalNow = () => logicalClock!.now();
+  paRuntime.useClock(readLogicalNow);
+  heartbeat.useClock(readLogicalNow);
+}
+runtime.onNotification((method, value) => {
+  if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
+  if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
+});
 const updater = new NodeUpdater(configuration, {
   onError: reportError,
   prepare: async operationId => {
     if (updateHolding && updateHolding !== operationId) return false;
     updateHolding = operationId;
-    const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || product.busy || globalProduct.busy || heartbeat.busy || operations.busy || knowledge.busy || workflows.busy;
+    const busy = () => admissions > 0 || inspector.metrics().preview_active > 0 || modelSetup.busy || wechatLogin?.busy || product.busy || globalProduct.busy || heartbeat.busy || proactiveCoordinator.busy || operations.busy || knowledge.busy || workflows.busy;
     if (!runtime.available || busy()) return false;
     const result = await runtime.request('update.prepare', {operationId}) as {ready: boolean};
-    return result.ready && !busy();
+    const ready = result.ready && !busy();
+    if (ready) await managedEventSources.pauseAll();
+    return ready;
   },
   resume: async operationId => {
     if (updateHolding && updateHolding !== operationId) return;
     if (runtime.available) await runtime.request('update.release', {operationId});
     updateHolding = undefined;
+    for(const recovery of readyRecovery.values())recovery.resume?.();
     if (runtime.available && !stopping) await admitted(async () => {
+      if (relay.ready) await tasks.recoverStops(agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId));
       await external.recover(); await product.recover(!relay.ready); await globalProduct.recover();
       await knowledge.recover(); await workflows.recover();
+      await managedEventSources.resumeAll();
     });
+  },
+});
+const deletions = new NodeAgentDeletions(deletionLedger,{
+  assertStopped: intent => {
+    const state=store.lifecycle.snapshot(intent.agent_id);
+    if (state?.revision!==intent.revision || state.applied_revision!==intent.revision || state.desired!=='disabled' || state.observed!=='disabled')
+      throw new Error('Agent stop has not been confirmed on this node');
+    if (!agents.some(agent=>agent.agentId===intent.agent_id && !agent.personal)) throw new Error('Unknown deletable Agent');
+  },
+  plan: async intent => {
+    const workspace=intent.workspace;
+    if (workspace) {
+      const current=await configuration.deletionWorkspace(intent.agent_id,operations.pending().map(row=>row.candidate));
+      if (current?.path!==workspace.path || current.witness!==workspace.witness) throw new Error('Workspace is no longer exclusive');
+    }
+    const knownSessionIds=[...new Set([...store.bindings().filter(row=>row.agentId===intent.agent_id).map(row=>row.sessionId),
+      ...inbox.deletionSessionIds(intent.agent_id)])];
+    const result = await supervisors.get('ordinary')!.request('agent.deletion.plan',{agentId:intent.agent_id,revision:intent.revision,knownSessionIds});
+    return result as {sessionIds:string[]};
+  },
+  purge: async (intent,plan) => {
+    await supervisors.get('ordinary')!.request('agent.deletion.purge',{agentId:intent.agent_id,revision:intent.revision,operationId:intent.operation_id,plan});
+  },
+  finalize: async (intent,plan) => {
+    const agentId=intent.agent_id;
+    const manifest=inbox.deletionWork(agentId);
+    for (let i=0;i<manifest.entries.length;i+=250) {
+      await relay.request('agent.deletion.work',{node_id:config.node.node_id,agent_id:agentId,operation_id:intent.operation_id,
+        manifest:{journal_id:manifest.journal_id,entries:manifest.entries.slice(i,i+250)}},{priority:'control'});
+    }
+    inbox.purgeAgent(agentId,plan.sessionIds);
+    workSync.redacted();
+    await managed.purgeAgent(agentId);
+    await managedEventSources.purgeAgent(agentId);
+    eventInbox.purgeAgent(agentId);
+    external.purgeAgent(agentId);
+    heartbeat.purgeAgent(agentId);
+    operations.purgeAgent(agentId);
+    store.purgeAgent(agentId,plan.sessionIds);
+    await configuration.removeAgent(agentId,intent.operation_id,intent.workspace,()=>operations.pending().map(row=>row.candidate));
+    runtime.removeAgent(agentId);
+    const index=agents.findIndex(agent=>agent.agentId===agentId);
+    if (index!==-1) agents.splice(index,1);
+  },
+  report: async (intent,state,errorDetail) => {
+    await relay.request('agent.deletion.report',{node_id:config.node.node_id,agent_id:intent.agent_id,operation_id:intent.operation_id,
+      state,...(errorDetail ? {error_detail:errorDetail.slice(0,500)} : {})},{priority:'control'});
   },
 });
 let stopping = false;
@@ -460,12 +1325,12 @@ agentLifecycle = new NodeAgentLifecycle({
     const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
     return {get available() {return supervisor.available;}, get processInstanceId() {return supervisor.processInstanceId;}, disable: async () => {
       await runtime.startAgent(agentId);
-      const cursors = Object.fromEntries(store.bindings().filter(binding => binding.agentId === agentId).flatMap(binding => {
-        const cuts = inbox.workCheckpoints(binding.sessionId);
-        return [[binding.sessionId, store.cursor(binding.sessionId)], ...Object.entries(cuts).map(([id, cut]) => [id, cut.replayFrom - 1])];
-      }));
-      const result = await supervisor.disableAgent(agentId, store.lifecycle.snapshot(agentId)!.revision, cursors);
-      if (result.confirmed) globalProduct.recordStopped(agentId, result.history ?? []);
+      const revision=store.lifecycle.snapshot(agentId)!.revision;
+      const result=await supervisor.disableAgent(agentId,revision);
+      if (result.confirmed) {
+        agentLifecycle.recordCleanup(agentId,revision,result.processInstanceId);
+        await globalProduct.recordStopped(agentId,revision,typedRuntimeRequest(supervisor.request.bind(supervisor)));
+      }
       return result;
     }};
   },
@@ -476,19 +1341,64 @@ agentLifecycle = new NodeAgentLifecycle({
     const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
     await supervisor.request('agent.enable', {agentId, revision:state.revision, disabledThroughRevision:state.disabled_through_revision, blockedScheduleIds:frozen.payload.schedule_ids ?? []});
     await agentLifecycle.launching(agentId, supervisor.processInstanceId!);
+    if (!updateHolding) await admitted(async () => {
+      if (relay.ready) await tasks.recoverStops([agentId]);
+      await product.recover(!relay.ready, [agentId]);
+    });
     await agentLifecycle.ready(agentId, supervisor.processInstanceId!);
+    void managedEventSources.resumeAgent(agentId).catch(reportError);
   },
-  cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
+  cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); eventInbox.clearOnDisable(agentId); void managedEventSources.pauseAgent(agentId).catch(reportError); external.cancelAgent(agentId); workerApprovals.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
   resetHeartbeat: agentId => heartbeat.resetAgent(agentId),
   report: async report => { await relay.request('agent.lifecycle.report', {...report}, {priority:'control'}); },
 });
+const localBridge = new LocalNodeBridge({
+  configPath,
+  nodeId: config.node.node_id,
+  ownerId: () => config.node.user_id,
+  nodeEpoch: () => relay.registration?.node_epoch,
+  ready: () => !stopping,
+  connected: () => relay.ready,
+  bindings: () => store.bindings(),
+  runtime,
+  workerSnapshot: () => workerModelCatalog.snapshot(),
+  refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
+  updateHolding: () => Boolean(updateHolding),
+  updateRuntimeSettings: applyNodeRuntimeSettings,
+  activeTasks: () => {
+    let runningSessions = 0;
+    for (const set of runningSessionsByPartition.values()) runningSessions += set.size;
+    return Math.max(
+      runningSessions,
+      productCalls.size +
+        (admissions > 0 ? 1 : 0) +
+        (product?.busy ? 1 : 0) +
+        (globalProduct?.busy ? 1 : 0) +
+        (heartbeat?.busy ? 1 : 0) +
+        (workflows.busy ? 1 : 0),
+    );
+  },
+});
+await localBridge.start();
 await updater.start();
 await managed.start();
+await managedEventSources.start();
 workSync.start();
 // Empty nodes have no execution intent to reconcile, but still expose the
 // management host while the center is unreachable.
 if (!agents.length) await runtime.start();
+if (logicalClock) await logicalClock.start();
+void workerModelCatalog.snapshot().then(items => {
+  const needsWarm = items.some(
+    item =>
+      item.runtime !== 'dsh' &&
+      item.available &&
+      (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
+  );
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
+}).catch(reportError);
 void relay.start().catch(reportError);
+paRuntime.startWatchers(reportError);
 heartbeat.start();
 const taskWatch=setInterval(()=>{
   if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
@@ -497,11 +1407,42 @@ process.stdout.write(`Node ${config.node.node_id} ready; DSH hosts=${runtime.par
 async function stop() {
   if (stopping) return;
   stopping = true;
+  clearTimeout(relayRecoveryTimer);
+  for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(taskWatch);
   trajectory.closeAll();
-  try { capabilityRequests.cancelAll(); await inspector.close(); await workSync.stop(); await updater.close(); await modelSetup.stop(); await managed.stop(); await heartbeat.stop(); await knowledge.stop(); await workflows.stop(); await runtime.shutdown(); for (const agent of agents) agentLifecycle.recordStopped(agent.agentId); await product.stop(); await globalProduct.stop(); await operations.close(); await external.stop(); await relay.stop(); inbox.close(); store.close(); }
-  catch (error) { reportError(error); process.exitCode = 1; }
-  finally {await lifecycle.close();}
+  await localBridge.close().catch(reportError);
+  const finish = async (close:()=>unknown) => {
+    try { await close(); } catch (error) { reportError(error); process.exitCode=1; }
+  };
+  for (const close of [
+    ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
+    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
+    ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
+  ]) await finish(close);
+  for (const agent of agents) {
+    const child=supervisors.get(RuntimePartitions.key(agent))?.process;
+    if (!child?.pid || child.exitCode!==null || child.signalCode!==null) await finish(()=>agentLifecycle.recordStopped(agent.agentId));
+  }
+  for (const close of [
+    ()=>relay.stop(), ()=>product.stop(), ()=>globalProduct.stop(), ()=>Promise.allSettled(readyRecoveryTasks),
+    ()=>operations.close(), ()=>external.stop(), ()=>inbox.close(), ()=>eventInbox.close(), ()=>store.close(),
+  ]) await finish(close);
+  // A failed tree termination can leave an execution owner alive. Releasing the
+  // foreground lock before its exit would admit another Gateway for this home.
+  await Promise.all([...supervisors.values()].map(supervisor=>{
+    const child=supervisor.process;
+    if (child?.pid && child.exitCode===null && child.signalCode===null)
+      return new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+  }));
+  await finish(()=>lifecycle.close());
 }
 process.once('SIGTERM', () => { void stop(); });
 process.once('SIGINT', () => { void stop(); });
+
+// Only the supervising host owns the write end of this inherited anonymous pipe.
+if (process.platform === 'win32' && process.env.CREWDEN_SUPERVISED_GATEWAY === '1') {
+  const control = createInterface({input: process.stdin});
+  control.on('line', line => { if (line === 'stop') { control.close(); process.stdin.pause(); void stop(); } });
+}

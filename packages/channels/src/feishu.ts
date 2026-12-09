@@ -5,12 +5,13 @@ import { Client, WSClient, EventDispatcher } from '@larksuiteoapi/node-sdk';
 export interface FeishuConfiguration { appId: string; appSecret: string; botOpenId?: string; ownerOpenId?: string; domain?: string }
 export interface FeishuMessage {
   messageId: string; chatId: string; senderId: string; isGroup: boolean; mentioned: boolean; time: string;
+  parentId?: string; mentionIds?: string[];
   senderName?: string; chatName?: string; contextOnly?: boolean;
   parts: ({ type: 'text'; text: string } | { type: 'image'; key: string })[];
 }
 interface MessageEvent {
   sender: { sender_type: string; sender_id?: { open_id?: string } };
-  message: { message_id: string; chat_id: string; chat_type: string; message_type: string; create_time: string; content: string;
+  message: { message_id: string; parent_id?: string; chat_id: string; chat_type: string; message_type: string; create_time: string; content: string;
     mentions?: { key: string; name: string; id: { open_id?: string } }[] };
 }
 
@@ -48,6 +49,7 @@ export function parseFeishuMessage(event: MessageEvent, botId: string): FeishuMe
   }
   if (!parts.length) return;
   return { messageId: message.message_id, chatId: message.chat_id, senderId, isGroup: message.chat_type === 'group',
+    parentId: message.parent_id, mentionIds: mentions.flatMap(mention => mention.id.open_id ?? []),
     mentioned: mentions.some(mention => mention.id.open_id === botId), time: message.create_time, parts };
 }
 
@@ -101,6 +103,15 @@ export class FeishuConnection {
       }
     } catch (error) { this.options.onError(error as Error); }
   }
+  /** Resolve the author of a quoted message within the original platform chat. */
+  async quotedSender(chatId: string, messageId: string): Promise<string | undefined> {
+    const result = await this.call(() => this.client.im.v1.message.get({ path: { message_id: messageId } }));
+    check(result);
+    const original = result.data?.items?.find(item => item.chat_id === chatId && item.message_id === messageId);
+    // Lark identifies a bot sender with the app ID, and people with open IDs.
+    if (original?.sender?.id === this.config.appId) return this.config.botOpenId;
+    return original?.sender?.id;
+  }
   private async history(trigger: FeishuMessage): Promise<void> {
     try {
       const response = await this.call(() => this.client.im.v1.message.list({ params: { container_id_type: 'chat', container_id: trigger.chatId, end_time: String(Math.ceil(Number(trigger.time) / 1000)), sort_type: 'ByCreateTimeDesc', page_size: 50, with_sender_name: true } }));
@@ -115,26 +126,53 @@ export class FeishuConnection {
       }
     } catch (error) { this.options.onError(error as Error); }
   }
-  async send(chatId: string, text: string, operationId: string, card?: Record<string, unknown>): Promise<string> {
-    const rendered = await renderFeishuImages(text, async data => {
-      const uploaded = await this.call(() => this.client.im.v1.image.create({ data: { image_type: 'message', image: data } }));
-      if (!uploaded?.image_key) throw new Error('Feishu returned no image identity'); return uploaded.image_key;
-    });
-    if (card && rendered !== text) card = JSON.parse(JSON.stringify(card).replaceAll(JSON.stringify(text).slice(1, -1), JSON.stringify(rendered).slice(1, -1))) as Record<string, unknown>;
-    const result = await this.call(() => this.client.im.v1.message.create({ params: { receive_id_type: 'chat_id' }, data: {
-      receive_id: chatId, msg_type: card ? 'interactive' : 'post',
-      content: JSON.stringify(card ?? { zh_cn: { title: '', content: [[{ tag: 'md', text: rendered }]] } }),
-      uuid: createHash('sha256').update(operationId).digest('hex').slice(0, 32),
-    } }));
-    check(result); if (!result.data?.message_id) throw new Error('Feishu returned no message identity');
-    return result.data.message_id;
+  async send(
+    chatId: string,
+    text: string,
+    operationId: string,
+    card?: Record<string, unknown>,
+    images?: { data: Buffer; mediaType: string }[],
+  ): Promise<string> {
+    let lastMessageId = '';
+    if (text.trim() || card || !images?.length) {
+      const rendered = await renderFeishuImages(text, async data => {
+        const uploaded = await this.call(() => this.client.im.v1.image.create({ data: { image_type: 'message', image: data } }));
+        if (!uploaded?.image_key) throw new Error('Feishu returned no image identity'); return uploaded.image_key;
+      });
+      if (card && rendered !== text) card = JSON.parse(JSON.stringify(card).replaceAll(JSON.stringify(text).slice(1, -1), JSON.stringify(rendered).slice(1, -1))) as Record<string, unknown>;
+      const result = await this.call(() => this.client.im.v1.message.create({ params: { receive_id_type: 'chat_id' }, data: {
+        receive_id: chatId, msg_type: card ? 'interactive' : 'post',
+        content: JSON.stringify(card ?? { zh_cn: { title: '', content: [[{ tag: 'md', text: rendered }]] } }),
+        uuid: createHash('sha256').update(operationId).digest('hex').slice(0, 32),
+      } }));
+      check(result); if (!result.data?.message_id) throw new Error('Feishu returned no message identity');
+      lastMessageId = result.data.message_id;
+    }
+    for (const [index, img] of (images ?? []).entries()) {
+      const uploaded = await this.call(() => this.client.im.v1.image.create({ data: { image_type: 'message', image: img.data } }));
+      if (!uploaded?.image_key) throw new Error('Feishu returned no image identity');
+      const imgResult = await this.call(() => this.client.im.v1.message.create({
+        params: { receive_id_type: 'chat_id' },
+        data: {
+          receive_id: chatId,
+          msg_type: 'image',
+          content: JSON.stringify({ image_key: uploaded.image_key }),
+          uuid: createHash('sha256').update(`${operationId}:image:${index}`).digest('hex').slice(0, 32),
+        },
+      }));
+      check(imgResult);
+      if (!imgResult.data?.message_id) throw new Error('Feishu returned no message identity');
+      lastMessageId = imgResult.data.message_id;
+    }
+    return lastMessageId;
   }
   async updateCard(messageId: string, card: Record<string, unknown>): Promise<void> {
     check(await this.call(() => this.client.im.v1.message.patch({ path: { message_id: messageId }, data: { content: JSON.stringify(card) } })));
   }
-  async thinking(messageId: string, reactionId?: string): Promise<string | undefined> {
+  /** Add a message reaction, or remove the Bot's prior reaction by ID. */
+  async reaction(messageId: string, reactionId?: string, emoji = 'THINKING'): Promise<string | undefined> {
     if (reactionId) { check(await this.call(() => this.client.im.v1.messageReaction.delete({ path: { message_id: messageId, reaction_id: reactionId } }))); return; }
-    const result = await this.call(() => this.client.im.v1.messageReaction.create({ path: { message_id: messageId }, data: { reaction_type: { emoji_type: 'THINKING' } } }));
+    const result = await this.call(() => this.client.im.v1.messageReaction.create({ path: { message_id: messageId }, data: { reaction_type: { emoji_type: emoji } } }));
     check(result); return result.data?.reaction_id;
   }
   async image(messageId: string, key: string): Promise<{ data: Buffer; mediaType: string }> {

@@ -1,8 +1,7 @@
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {AgentConfigRequestError} from "./im-agent-config-api";
 
@@ -44,6 +43,7 @@ vi.mock("./im-agent-config-api", async (importOriginal) => ({
 
 import { AgentDetailPage } from "./agent-detail-page";
 import type { AgentDetailState } from "./im-agent-config-api";
+import { agentSummary, confirmedSettingsRead, nodeCapabilities } from "../../../test/agent-settings-fixtures";
 
 const HEARTBEAT = {
   key: "heartbeat",
@@ -70,11 +70,10 @@ function agentState(feature: typeof HEARTBEAT | typeof CRON): AgentDetailState {
       owner_id: "owner-1",
       display_name: "Settings Agent",
       description: "",
-      custom_prompt: "",
       features: {},
       skills: [],
       tool_allowlist: [] as string[],
-      group_reply_policy: "MENTION" as const,
+      collaboration_scope: "team" as const,
       default_model: null,
       model_fallbacks: [],
       reasoning_effort: null,
@@ -87,50 +86,24 @@ function agentState(feature: typeof HEARTBEAT | typeof CRON): AgentDetailState {
       updated_at: "2026-03-13T10:00:00Z",
       heartbeat: { every: "1h" },
     },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-03-13T10:00:00Z",
-      skills: [],
+    capabilities: nodeCapabilities({
       tools: [{ name: "cron", description: "Cron scheduling", default_on: false }],
-      model_options: [],
-      platform_default_model: null,
       features: [feature],
-    },
-    ready: true, liveCapabilities: true, pendingOperation: null,
-    display: {source: "current", captured_at: null, data: null, error: null},
-    owningNode: null,
+    }),
+    ...confirmedSettingsRead(),
   };
 }
 
 function renderDetail() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <AgentDetailPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  const queryClient = createTestQueryClient();
+  return render(withMemoryRouter(queryClient, <AgentDetailPage />));
 }
 
 beforeEach(() => {
   apiMocks.getAgentCapabilityUsage.mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] });
   apiMocks.listNodes.mockResolvedValue([]);
   apiMocks.listAgentSummaries.mockResolvedValue([
-    {
-      agent_id: "agent-1",
-      display_name: "Settings Agent",
-      owner_id: "owner-1",
-      description: "",
-      profile_version: 1,
-      default_model: null,
-      workspace_root: "",
-      workspace_is_default: false,
-    },
+    agentSummary({ agent_id: "agent-1", display_name: "Settings Agent" }),
   ]);
   apiMocks.listAgents.mockResolvedValue([]);
 });
@@ -195,6 +168,7 @@ it("saves a single Goal tool without a feature or selecting its siblings", async
   apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({...state.config,...payload}));
   renderDetail();
   await screen.findByRole('heading', {name:'Settings Agent'});
+  await user.click(screen.getByTestId('pill-selector-tools-toggle'));
   const pill = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="pill-selector-tools"] [data-pill-name="${name}"]`)!;
   expect(screen.queryByRole('checkbox', {name:/DSH Goal/})).toBeNull();
   for (const name of names) expect(pill(name)).toHaveAttribute('aria-pressed', 'false');
@@ -214,10 +188,41 @@ it("keeps required tools selected and presents a transient overlay", async () =>
   state.capabilities.features = [{ ...HEARTBEAT, requires: { features: [], tools: ["read"], skills: [] } }];
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   renderDetail();
+  await userEvent.click(await screen.findByTestId("pill-selector-tools-toggle"));
   const tool = await screen.findByRole("button", { name: "read" });
   await userEvent.click(tool);
   expect(tool).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("status")).toHaveTextContent("Heartbeat");
+});
+
+it("guides plugin-provided tools to Plugins via toast and purifies legacy fixed/context tools without marking clean profiles dirty", async () => {
+  const user = userEvent.setup();
+  const state = agentState(HEARTBEAT);
+  state.config.work_mode = "global";
+  state.config.tool_allowlist = ["read", "notes", "inbox"];
+  state.capabilities.fixed_tools = ["inbox", "notes"];
+  state.capabilities.tools = [
+    { name: "read", description: "Read", default_on: true },
+    { name: "notes", description: "Notes", default_on: false, enabled: true, source_group: "workspace", plugin_bundle: "dsh-agent-context", plugin_title: "Context Management" },
+  ];
+  apiMocks.getAgentDetailState.mockResolvedValue(state);
+  apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({ ...state.config, ...payload }));
+  renderDetail();
+  await screen.findByRole("heading", { name: "Settings Agent" });
+  expect(screen.getByRole("button", { name: /^Save Agent$/i })).toBeDisabled();
+  expect(screen.queryByText(/No longer available/i)).toBeNull();
+
+  await user.click(screen.getByTestId("pill-selector-tools-toggle"));
+  const notes = screen.getByRole("button", { name: "notes" });
+  expect(notes).toHaveAttribute("aria-pressed", "true");
+  await user.click(notes);
+  expect(notes).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("status")).toHaveTextContent(/Context Management.*Plugins/i);
+
+  const desc = screen.getByLabelText("Description");
+  await user.type(desc, "Updated");
+  await user.click(screen.getByRole("button", { name: /^Save Agent$/i }));
+  await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1", expect.objectContaining({ tool_allowlist: ["read"] })));
 });
 
 
@@ -269,6 +274,7 @@ it("extends one overlay on repeated attempts and fades it after two seconds", as
   state.capabilities.features = [{ ...HEARTBEAT, requires: { features: [], tools: ["read"], skills: [] } }];
   apiMocks.getAgentDetailState.mockResolvedValue(state);
   renderDetail();
+  await userEvent.click(await screen.findByTestId("pill-selector-tools-toggle"));
   const tool = await screen.findByRole("button", { name: "read" });
   vi.useFakeTimers();
   try {

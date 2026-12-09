@@ -18,7 +18,9 @@ async function fixture(seed: {owner: string; bytes: number; state?: string}[] = 
   db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('chat','Chat','group','2026-01-01')").run();
   for (const [index, row] of seed.entries()) db.prepare('INSERT INTO attachment_storage VALUES(?,?,?,?)').run(`seed-${index}`, row.owner, row.bytes, row.state ?? 'stored');
   const handlers = new Map<string, (req: any, reply: any) => Promise<any>>();
-  const app = { get() {}, post(path: string, handler: any) { handlers.set(path, handler); },
+  const app = { route({method,url,handler}: {method:string;url:string;handler:(req:any,reply:any)=>Promise<any>}) {
+      if (method === 'POST') handlers.set(url,handler);
+    },
     async register(install: (app: any) => Promise<void>) { await install(app); }, removeAllContentTypeParsers() {}, addContentTypeParser() {} };
   let denied = false;
   const ctx = { db, dbPath: join(directory, 'im.db'), identity: { rateLimit() {} },
@@ -55,8 +57,12 @@ it.each(['owner', 'service'])('counts concurrent %s reservations and releases a 
 it('rebuilds quota after restart cleanup and releases only accepted bytes on oversize', async () => {
   const f = await fixture([{ owner: 'owner', bytes: ownerLimit - 10 }, { owner: 'owner', bytes: 100, state: 'reserved' }]);
   expect(f.reserved()).toBe(0);
-  const body = Readable.from((async function* () { yield Buffer.alloc(6); yield Buffer.alloc(10 * 1024 * 1024); })());
+  const body = Readable.from((async function* () { yield Buffer.alloc(6); yield Buffer.alloc(25 * 1024 * 1024); })());
   await expect(f.upload(body)).rejects.toMatchObject({ statusCode: 413 });
+  expect(f.used()).toBe(ownerLimit - 10);
+  const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const oversizedImage = Readable.from((async function* () { yield pngHeader; yield Buffer.alloc(10 * 1024 * 1024); })());
+  await expect(f.upload(oversizedImage, 'owner', 'too-big-png')).rejects.toMatchObject({ statusCode: 413 });
   expect(f.used()).toBe(ownerLimit - 10);
   await f.upload(Readable.from([Buffer.alloc(10)]));
   await expect(f.upload(Readable.from([Buffer.alloc(1)]))).rejects.toMatchObject({ statusCode: 507 });

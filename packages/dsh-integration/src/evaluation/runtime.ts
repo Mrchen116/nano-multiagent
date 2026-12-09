@@ -1,10 +1,14 @@
-import { createServer } from 'node:net';
+import {
+  capEvaluationOutput,
+  hideEvaluationSandboxTools,
+  listenForEvaluationControl,
+  SANDBOX_HIDDEN_INFRA_TOOLS,
+} from './control.js';
 import { appendFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-subagent';
 import type { EvaluationHistory, EvaluationLimits, EvaluationUsage } from '@nano/product-contracts';
-import { RpcPeer } from '../rpc.js';
 import { initializeHistory, appendHistoryWindow } from './history.js';
 import { contextTools } from '../agent-context.js';
 import type {} from '../owned-sessions.js';
@@ -36,10 +40,8 @@ export function apply(ctx: Context, config: Configuration) {
     outputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? outputTokens : null } });
   const persistAudit = () => writeFileSync(join(config.audit, 'usage.json'), JSON.stringify(audit()));
   persistAudit();
-  ctx.on('agent/request', async (_payload, next) => {
-    const request = await next();
-    return { ...request, maxTokens: Math.min(request.maxTokens ?? config.limits.maxOutputTokens, config.limits.maxOutputTokens) };
-  }, { prepend: true });
+  ctx.on('agent/request', async (_payload, next) =>
+    capEvaluationOutput(await next(), config), { prepend: true });
   ctx.on('llm/stream', async function* (options, next) {
     if (usage.modelCalls >= config.limits.maxModelCalls) { budgetExhausted = true; throw new Error('Evaluation model-call budget exhausted'); }
     usage.modelCalls++; persistAudit();
@@ -56,12 +58,13 @@ export function apply(ctx: Context, config: Configuration) {
     } finally { if (observed) accountedCalls++; persistAudit(); }
   }, { prepend: true });
   if (config.stage === 'answer') {
+    hideEvaluationSandboxTools(ctx, SANDBOX_HIDDEN_INFRA_TOOLS);
     const root = realpathSync(join(config.workspace, '.nanoassistant/memory'));
     const guidance = realpathSync(config.builtinSkillsRoot);
     ctx.tools.guard(execution => {
       let reason: string | undefined;
       const args = execution.arguments as Record<string, unknown>;
-      if (contextTools.has(execution.name) || ['inbox', 'conversations', 'send_message', 'send_user_message', 'personal_sources', 'skill', 'subagent'].includes(execution.name)) return;
+      if (contextTools.has(execution.name) || ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'send_user_message', 'personal_sources', 'skill', 'delegate_worker', 'read_worker', 'subagent'].includes(execution.name)) return;
       if (!['read', 'glob', 'grep'].includes(execution.name)) reason = 'Evaluation answer allows only memory reads and local communication';
       else {
         const requested = args.file_path ?? args.path ?? root;
@@ -77,9 +80,7 @@ export function apply(ctx: Context, config: Configuration) {
       return reason;
     });
   }
-  const peers = new Set<RpcPeer>();
-  const server = createServer(socket => {
-    const peer = new RpcPeer(socket, socket); peers.add(peer); socket.once('close', () => peers.delete(peer));
+  listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initializeHistory', async value => initializeHistory(ctx, value as EvaluationHistory, config.workspace, config.agentId, config.rootSessionId));
     peer.handle('prepare', async value => {
       const history = value as EvaluationHistory;
@@ -93,7 +94,11 @@ export function apply(ctx: Context, config: Configuration) {
         await parent.whenIdle(); await ctx.sessions.flush(parent.session);
         await ctx.nanoSessions.disposeAgent(config.agentId);
         timeline({ event: 'automatic_end', result: run });
-        if (run?.state === 'completed' || run?.reason === 'no_eligible_increment') return;
+        if (
+          run?.state === 'completed'
+          || run?.reason === 'no_eligible_increment'
+          || run?.reason === 'deferred_below_min_volume'
+        ) return;
         return { status: budgetExhausted || run?.state === 'cancelled' ? 'incomplete' as const : 'failed' as const,
           reason: budgetExhausted ? 'Evaluation model-call budget exhausted' : run?.error ?? run?.reason ?? run?.summary ?? run?.state ?? 'Automatic maintenance was not admitted', details: run };
       };
@@ -146,6 +151,4 @@ export function apply(ctx: Context, config: Configuration) {
     });
     peer.handle('audit', audit);
   });
-  server.listen(config.socket);
-  ctx.effect(() => () => { for (const peer of peers) peer.close(); server.close(); });
 }

@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>feat-845 原型 — 节点多 Worker 开放 &amp; Agent 渐进披露执行引擎配置</title>
+  <style>
+    :root {
+      --im-surface: #ffffff;
+      --im-surface-2: #f6f5fa;
+      --im-bg: #f4f5f7;
+      --im-border: #e4e7ec;
+      --im-text: #111827;
+      --im-text-muted: #64717d;
+      --im-accent: #6b43d8;
+      --im-accent-2: #5732bf;
+      --im-accent-soft: #eee7fc;
+      --im-ok-bg: #e7f6ee;
+      --im-ok-fg: #157347;
+      --im-warn-bg: #fff4e5;
+      --im-warn-fg: #9a5b00;
+      --im-err-bg: #fdecec;
+      --im-err-fg: #b42318;
+      --im-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--im-font);
+      background: var(--im-bg);
+      color: var(--im-text);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    /* 外层原型标注与演示控制区（仅原型演示，非产品界面） */
+    .proto-banner {
+      background: #1f2430;
+      color: #f3f4f6;
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 18px;
+      font-size: 12px;
+      border-bottom: 1px solid #303746;
+    }
+    .proto-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .proto-badge.demo { background: #3b4254; color: #e5e7eb; }
+    .proto-badge.delta { background: #6b43d8; color: #fff; }
+    .proto-badge.bg { background: #2c3445; color: #9ca3af; border: 1px solid #4b5563; }
+
+    .proto-controls {
+      background: #ffffff;
+      border-bottom: 1px solid var(--im-border);
+      padding: 10px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+      font-size: 12px;
+    }
+    .proto-controls strong { font-size: 12px; color: var(--im-text-muted); }
+    .proto-tabs, .proto-presets {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .proto-btn {
+      border: 1px solid var(--im-border);
+      background: #fff;
+      color: var(--im-text);
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .proto-btn:hover { background: var(--im-surface-2); }
+    .proto-btn[aria-pressed="true"] {
+      background: var(--im-accent-soft);
+      border-color: var(--im-accent);
+      color: var(--im-accent-2);
+      font-weight: 600;
+    }
+
+    .stage {
+      max-width: 980px;
+      margin: 20px auto 48px;
+      padding: 0 16px;
+    }
+
+    /* 标注框：区分现有界面背景与本次新增/修改区域 */
+    .surface-frame {
+      background: var(--im-surface);
+      border: 1px solid var(--im-border);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(17, 24, 39, 0.05);
+    }
+    .section-tag {
+      display: inline-flex;
+      align-items: center;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      vertical-align: middle;
+      margin-left: 6px;
+    }
+    .section-tag.new { background: var(--im-accent-soft); color: var(--im-accent-2); }
+    .section-tag.existing { background: #f1f3f5; color: #5c6670; }
+
+    /* 入口 A: Desktop 这台电脑 */
+    .desktop-head {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .desktop-head h1 { margin: 0; font-size: 17px; font-weight: 650; }
+    .desktop-head p { margin: 3px 0 0; font-size: 12px; color: var(--im-text-muted); }
+    .local-panel-box {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--im-border);
+    }
+    .local-panel-box:last-child { border-bottom: 0; }
+    .box-head-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .local-panel-box h3 { margin: 0; font-size: 14px; font-weight: 650; }
+    .hint { margin: 4px 0 0; font-size: 12px; color: var(--im-text-muted); }
+
+    .local-worker-options {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .local-worker-option {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      padding: 12px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--im-border);
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .local-worker-option:hover { background: #faf9fd; }
+    .local-worker-option[aria-checked="true"] {
+      border-color: var(--im-accent);
+      background: #faf7ff;
+      box-shadow: 0 0 0 1px var(--im-accent);
+    }
+    .local-worker-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-width: 0;
+    }
+    .check-box {
+      width: 16px;
+      height: 16px;
+      margin-top: 2px;
+      flex-shrink: 0;
+      border-radius: 4px;
+      border: 1.5px solid #cbd5e1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #fff;
+      background: #fff;
+    }
+    .local-worker-option[aria-checked="true"] .check-box {
+      border-color: var(--im-accent);
+      background: var(--im-accent);
+    }
+    .local-worker-meta { min-width: 0; }
+    .local-worker-meta strong { display: block; font-size: 13px; color: var(--im-text); }
+    .local-worker-meta small { display: block; font-size: 11.5px; color: var(--im-text-muted); margin-top: 2px; word-break: break-word; }
+    .local-worker-models {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: #475467;
+    }
+
+    .desktop-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .desktop-chip.online { background: var(--im-ok-bg); color: var(--im-ok-fg); }
+    .desktop-chip.warn { background: var(--im-warn-bg); color: var(--im-warn-fg); }
+    .desktop-chip.err { background: var(--im-err-bg); color: var(--im-err-fg); }
+    .desktop-chip.muted { background: #eef1f4; color: #5c6670; }
+
+    .inline-alert {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .inline-alert.err { background: var(--im-err-bg); color: var(--im-err-fg); border: 1px solid #f7c5c2; }
+    .inline-alert.warn { background: var(--im-warn-bg); color: var(--im-warn-fg); border: 1px solid #f5d8a8; }
+
+    .action-row {
+      margin-top: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .im-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 32px;
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--im-border);
+      background: #fff;
+      color: var(--im-text);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+    }
+    .im-btn:hover { background: var(--im-surface-2); }
+    .im-btn.primary {
+      background: var(--im-accent);
+      border-color: var(--im-accent);
+      color: #fff;
+    }
+    .im-btn.primary:hover { background: var(--im-accent-2); }
+    .im-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .im-btn.link {
+      border: 0;
+      background: transparent;
+      color: var(--im-accent);
+      padding: 4px 6px;
+      min-height: 28px;
+    }
+    .im-btn.link:hover { background: var(--im-accent-soft); }
+
+    /* 入口 B: Agent 设置页连续画布（与 agent-settings.css 一致） */
+    .im-agent-panel-header {
+      padding: 18px 28px 0;
+      border-bottom: 1px solid var(--im-border);
+    }
+    .im-agent-panel-title-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .im-agent-panel-title { font-size: 18px; font-weight: 650; margin: 0; }
+    .im-agent-panel-subtitle { font-size: 12px; color: var(--im-text-muted); margin-top: 3px; }
+    .im-agent-settings-tabs {
+      display: flex;
+      gap: 24px;
+      margin-top: 14px;
+    }
+    .im-agent-settings-tabs span {
+      padding: 9px 0 11px;
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--im-text-muted);
+      border-bottom: 2px solid transparent;
+    }
+    .im-agent-settings-tabs span.active {
+      color: var(--im-accent);
+      border-bottom-color: var(--im-accent);
+    }
+    .im-settings-availability {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+      padding: 9px 28px;
+      border-bottom: 1px solid var(--im-border);
+      background: #fafbfc;
+      font-size: 12px;
+      color: var(--im-text-muted);
+    }
+    .im-settings-availability.offline {
+      background: var(--im-warn-bg);
+      color: var(--im-warn-fg);
+    }
+
+    .im-agent-detail-body {
+      padding: 0 28px 28px;
+    }
+    .im-agent-card {
+      border-bottom: 1px solid var(--im-border);
+      padding: 22px 0;
+      display: grid;
+      grid-template-columns: 152px minmax(0, 1fr);
+      column-gap: 28px;
+      row-gap: 12px;
+    }
+    .im-agent-card:last-child { border-bottom: 0; }
+    .im-agent-card-title { font-size: 14px; font-weight: 650; margin: 0; }
+    .im-agent-card-sub { font-size: 12px; color: var(--im-text-muted); margin: 4px 0 0; }
+
+    .existing-fields-muted {
+      opacity: 0.72;
+    }
+    .im-field-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+      gap: 14px;
+    }
+    .im-field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 550;
+      margin-bottom: 5px;
+    }
+    .im-input {
+      width: 100%;
+      border: 1px solid var(--im-border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+      min-height: 36px;
+      background: #fff;
+      color: var(--im-text);
+    }
+    .im-input:disabled { background: #f8fafb; color: var(--im-text-muted); }
+
+    /* 本次新增：渐进披露 Worker 策略组件 */
+    .worker-summary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 11px 14px;
+      border: 1px solid var(--im-border);
+      border-radius: 8px;
+      background: #faf9fd;
+    }
+    .worker-summary-bar.has-warning {
+      border-color: #f5d8a8;
+      background: #fffbf2;
+    }
+    .worker-summary-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .worker-summary-headline {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--im-text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .worker-summary-meta {
+      font-size: 12px;
+      color: var(--im-text-muted);
+    }
+
+    .worker-editor-panel {
+      margin-top: 12px;
+      border: 1px solid var(--im-border);
+      border-radius: 10px;
+      background: #fff;
+      overflow: hidden;
+    }
+    .worker-editor-toolbar {
+      padding: 10px 14px;
+      background: #fafbfc;
+      border-bottom: 1px solid var(--im-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .worker-row {
+      border-bottom: 1px solid var(--im-border);
+      padding: 12px 14px;
+    }
+    .worker-row:last-child { border-bottom: 0; }
+    .worker-row.invalid { background: #fff9f2; }
+    .worker-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .worker-row-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .worker-row-left input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--im-accent);
+      cursor: pointer;
+    }
+    .worker-row-title {
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .worker-row-sub {
+      font-size: 12px;
+      color: var(--im-text-muted);
+    }
+    .worker-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .default-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 550;
+      border: 1px solid var(--im-border);
+      background: #fff;
+      color: var(--im-text-muted);
+      cursor: pointer;
+    }
+    .default-pill.active {
+      background: var(--im-accent-soft);
+      border-color: var(--im-accent);
+      color: var(--im-accent-2);
+    }
+
+    /* 二级展开：单引擎模型覆盖与允许模型收紧 */
+    .worker-model-drawer {
+      margin-top: 12px;
+      margin-left: 26px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #f9fafb;
+      border: 1px solid var(--im-border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .model-mode-radios {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .model-mode-radios label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-weight: 500;
+      margin: 0;
+    }
+    .model-checklist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .model-chip-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--im-border);
+      background: #fff;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .model-chip-check.checked {
+      border-color: var(--im-accent);
+      background: var(--im-accent-soft);
+      color: var(--im-accent-2);
+      font-weight: 550;
+    }
+    .manual-model-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .manual-model-row input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 720px) {
+      .local-worker-options { grid-template-columns: 1fr; }
+      .im-agent-panel-header { padding: 14px 16px 0; }
+      .im-settings-availability { padding: 8px 16px; }
+      .im-agent-detail-body { padding: 0 16px 20px; }
+      .im-agent-card { grid-template-columns: 1fr; gap: 10px; padding: 16px 0; }
+      .im-field-grid { grid-template-columns: 1fr; }
+      .worker-model-drawer { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-banner">
+    <span class="proto-badge demo">feat-845 交互原型（仅演示，不接真实后端）</span>
+    <span><span class="proto-badge bg">现有界面背景</span> 沿用 Crewden Desktop「这台电脑」与 Web Agent 设置连续画布</span>
+    <span><span class="proto-badge delta">本次新增/修改</span> 节点多选开放与模型刷新、Agent 渐进披露执行引擎与单引擎模型控制</span>
+  </div>
+
+  <div class="proto-controls" role="region" aria-label="原型视图与状态演示切换">
+    <strong>入口切换：</strong>
+    <div class="proto-tabs">
+      <button type="button" class="proto-btn" id="tab-node" aria-pressed="false" onclick="switchView('node')">入口 A · Desktop「这台电脑」</button>
+      <button type="button" class="proto-btn" id="tab-agent" aria-pressed="true" onclick="switchView('agent')">入口 B · Global / PA Agent 配置页</button>
+    </div>
+    <strong style="margin-left:8px;">场景预设（仅演示）：</strong>
+    <div class="proto-presets" id="agent-presets">
+      <button type="button" class="proto-btn" data-preset="default" aria-pressed="true" onclick="applyPreset('default')">普通用户默认（收起）</button>
+      <button type="button" class="proto-btn" data-preset="power" aria-pressed="false" onclick="applyPreset('power')">高阶展开（多选+单引擎模型）</button>
+      <button type="button" class="proto-btn" data-preset="revoked" aria-pressed="false" onclick="applyPreset('revoked')">异常：节点已关闭某引擎</button>
+      <button type="button" class="proto-btn" data-preset="probe-missing" aria-pressed="false" onclick="applyPreset('probe-missing')">异常：外部模型探测未就绪+手输</button>
+      <button type="button" class="proto-btn" data-preset="offline" aria-pressed="false" onclick="applyPreset('offline')">异常：节点离线</button>
+    </div>
+  </div>
+
+  <main class="stage">
+    <!-- 入口 A: Desktop 这台电脑 -->
+    <section id="view-node" class="surface-frame hidden" aria-label="Desktop 这台电脑设置">
+      <div class="desktop-head">
+        <div>
+          <h1>这台电脑 · MacBook Air <span class="section-tag existing">现有界面背景</span></h1>
+          <p>节点在线 · 已连接 Crewden IM · 运行中任务 0</p>
+        </div>
+        <span class="desktop-chip online">已就绪</span>
+      </div>
+
+      <div class="local-panel-box">
+        <div class="box-head-row">
+          <div>
+            <h3>开放的后台执行引擎 <span class="section-tag new">本次修改：单选 → 多选 + 模型刷新</span></h3>
+            <p class="hint">勾选这台电脑允许开放给 Global / PA 助手使用的后台执行引擎；新建或未单独定制的助手会自动继承这里开放的引擎。</p>
+          </div>
+          <button type="button" class="im-btn" id="node-refresh-btn" onclick="refreshNodeModels()">刷新可用模型</button>
+        </div>
+
+        <div class="local-worker-options" id="node-worker-list" role="group" aria-label="本节点开放的执行引擎"></div>
+
+        <div id="node-zero-error" class="inline-alert err hidden" role="alert">
+          <span>至少保留一个已开放的执行引擎，才能保存节点设置。</span>
+        </div>
+
+        <div class="action-row">
+          <span class="hint" id="node-save-hint">已勾选 3 个引擎（修改后将按既有规则平滑重启本机节点生效）</span>
+          <button type="button" class="im-btn primary" id="node-save-btn" onclick="saveNodeDemo()">保存并生效</button>
+        </div>
+      </div>
+
+      <div class="local-panel-box existing-fields-muted">
+        <h3>网络代理与安全审核模型 <span class="section-tag existing">现有界面背景</span></h3>
+        <p class="hint">沿用现有高级运行设置（HTTP/HTTPS 代理、安全审核模型与自定义环境变量）。</p>
+      </div>
+    </section>
+
+    <!-- 入口 B: Global / PA Agent 配置页 -->
+    <section id="view-agent" class="surface-frame" aria-label="Global Agent 配置页">
+      <div class="im-agent-panel-header">
+        <div class="im-agent-panel-title-line">
+          <div>
+            <h1 class="im-agent-panel-title">前端研发助手 <span class="section-tag existing">现有界面背景</span></h1>
+            <div class="im-agent-panel-subtitle">Global 模式 · 运行节点：MacBook Air</div>
+          </div>
+          <button type="button" class="im-btn primary" id="agent-save-btn" onclick="saveAgentDemo()">保存修改</button>
+        </div>
+        <div class="im-agent-settings-tabs" aria-hidden="true">
+          <span class="active">配置</span>
+          <span>工作记录</span>
+          <span>频道</span>
+          <span>定时任务</span>
+        </div>
+      </div>
+
+      <div id="agent-availability-bar" class="im-settings-availability">
+        <span>节点已在线 · 能力与模型目录已同步（刚刚更新）</span>
+        <button type="button" class="im-btn link" onclick="refreshAgentCatalog()">刷新节点引擎与模型</button>
+      </div>
+
+      <div class="im-agent-detail-body">
+        <div class="im-agent-card existing-fields-muted">
+          <div>
+            <h2 class="im-agent-card-title">基础模型 <span class="section-tag existing">现有界面背景</span></h2>
+            <p class="im-agent-card-sub">主对话与内置引擎默认使用的模型与推理强度。</p>
+          </div>
+          <div class="im-field-grid">
+            <div class="im-field">
+              <label for="primary-model">默认模型</label>
+              <select id="primary-model" class="im-input" disabled>
+                <option>gpt-6.2-sol · Codex OAuth（节点默认）</option>
+              </select>
+            </div>
+            <div class="im-field">
+              <label for="reasoning-level">推理强度</label>
+              <select id="reasoning-level" class="im-input" disabled>
+                <option>中（默认）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- 本次新增：渐进披露执行引擎配置 -->
+        <div class="im-agent-card" id="agent-worker-section">
+          <div>
+            <h2 class="im-agent-card-title">后台执行引擎 <span class="section-tag new">本次新增</span></h2>
+            <p class="im-agent-card-sub">控制此助手派发后台工作时可选用的引擎与模型范围；未指定时默认不填模型以使用默认设置。</p>
+          </div>
+
+          <div>
+            <div id="agent-summary-bar" class="worker-summary-bar"></div>
+            <div id="agent-revoked-alert" class="inline-alert warn hidden" role="alert">
+              <span>节点已关闭 <strong>Claude Code</strong>，继续保存前请先取消该已失效引擎或恢复跟随节点默认。</span>
+              <button type="button" class="im-btn" onclick="cleanupRevoked()">一键移除已失效项</button>
+            </div>
+            <div id="agent-offline-alert" class="inline-alert warn hidden" role="alert">
+              <span>所属节点当前离线，无法刷新节点开放引擎与最新可用模型目录；为避免基于陈旧目录误存，请待节点上线后再修改引擎配置。</span>
+            </div>
+
+            <div id="agent-worker-editor" class="worker-editor-panel hidden"></div>
+          </div>
+        </div>
+
+        <div class="im-agent-card existing-fields-muted">
+          <div>
+            <h2 class="im-agent-card-title">能力与权限 <span class="section-tag existing">现有界面背景</span></h2>
+            <p class="im-agent-card-sub">沿用现有审批策略、工具与 Skill 选择（SingleThread 模式不展示上方的后台执行引擎区）。</p>
+          </div>
+          <div class="im-field">
+            <label>自动审批策略</label>
+            <input class="im-input" disabled value="继承节点默认（CC）" />
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const RUNTIME_META = {
+      dsh: { name: "内置默认引擎（DSH）", desc: "随客户端内置 · 无需额外安装", path: null, available: true },
+      codex: { name: "Codex CLI", desc: "适合代码修改、测试与仓库排障", path: "/opt/homebrew/bin/codex", available: true },
+      claude: { name: "Claude Code", desc: "适合长上下文架构分析与代码审查", path: "/Users/czj/.local/bin/claude", available: true },
+      antigravity: { name: "Antigravity CLI", desc: "本机暂未安装（安装后自动识别，或补充 PATH）", path: null, available: false }
+    };
+
+    const NODE_CATALOG = {
+      dsh: { status: "ready", defaultModel: "gpt-6.2-sol", models: ["gpt-6.2-sol", "gpt-6.2-mini", "deepseek-v3.2"] },
+      codex: { status: "ready", defaultModel: "gpt-5.4", models: ["gpt-5.4", "gpt-5.4-mini", "o3-codex"] },
+      claude: { status: "ready", defaultModel: "claude-sonnet-4-6", models: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"] },
+      antigravity: { status: "unavailable", defaultModel: null, models: [] }
+    };
+
+    let state = {
+      view: "agent",
+      nodeEnabled: ["dsh", "codex", "claude"],
+      nodeOffline: false,
+      probeMissingForCodex: false,
+      agent: {
+        mode: "inherit", // inherit | custom
+        expanded: false,
+        allowed: ["dsh", "codex", "claude"],
+        defaultRuntime: "dsh",
+        expandedModelsFor: null,
+        overrides: {
+          dsh: { defaultModel: "", restriction: "all", allowedModels: [] },
+          codex: { defaultModel: "", restriction: "all", allowedModels: [] },
+          claude: { defaultModel: "", restriction: "all", allowedModels: [] }
+        }
+      }
+    };
+
+    function switchView(view) {
+      state.view = view;
+      document.getElementById("view-node").classList.toggle("hidden", view !== "node");
+      document.getElementById("view-agent").classList.toggle("hidden", view !== "agent");
+      document.getElementById("tab-node").setAttribute("aria-pressed", String(view === "node"));
+      document.getElementById("tab-agent").setAttribute("aria-pressed", String(view === "agent"));
+      render();
+    }
+
+    function applyPreset(preset) {
+      document.querySelectorAll("#agent-presets .proto-btn").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.preset === preset));
+      });
+      state.nodeOffline = false;
+      state.probeMissingForCodex = false;
+      state.nodeEnabled = ["dsh", "codex", "claude"];
+      if (preset === "default") {
+        state.agent = {
+          mode: "inherit",
+          expanded: false,
+          allowed: ["dsh", "codex", "claude"],
+          defaultRuntime: "dsh",
+          expandedModelsFor: null,
+          overrides: {
+            dsh: { defaultModel: "", restriction: "all", allowedModels: [] },
+            codex: { defaultModel: "", restriction: "all", allowedModels: [] },
+            claude: { defaultModel: "", restriction: "all", allowedModels: [] }
+          }
+        };
+      } else if (preset === "power") {
+        state.agent = {
+          mode: "custom",
+          expanded: true,
+          allowed: ["dsh", "codex"],
+          defaultRuntime: "codex",
+          expandedModelsFor: "codex",
+          overrides: {
+            dsh: { defaultModel: "gpt-6.2-mini", restriction: "all", allowedModels: [] },
+            codex: { defaultModel: "", restriction: "restricted", allowedModels: ["gpt-5.4", "gpt-5.4-mini"] },
+            claude: { defaultModel: "", restriction: "all", allowedModels: [] }
+          }
+        };
+      } else if (preset === "revoked") {
+        state.nodeEnabled = ["dsh", "codex"];
+        state.agent = {
+          mode: "custom",
+          expanded: true,
+          allowed: ["dsh", "codex", "claude"],
+          defaultRuntime: "dsh",
+          expandedModelsFor: null,
+          overrides: {
+            dsh: { defaultModel: "", restriction: "all", allowedModels: [] },
+            codex: { defaultModel: "", restriction: "all", allowedModels: [] },
+            claude: { defaultModel: "", restriction: "all", allowedModels: [] }
+          }
+        };
+      } else if (preset === "probe-missing") {
+        state.probeMissingForCodex = true;
+        state.agent = {
+          mode: "custom",
+          expanded: true,
+          allowed: ["dsh", "codex"],
+          defaultRuntime: "codex",
+          expandedModelsFor: "codex",
+          overrides: {
+            dsh: { defaultModel: "", restriction: "all", allowedModels: [] },
+            codex: { defaultModel: "", restriction: "all", allowedModels: [] },
+            claude: { defaultModel: "", restriction: "all", allowedModels: [] }
+          }
+        };
+      } else if (preset === "offline") {
+        state.nodeOffline = true;
+        state.agent.expanded = false;
+      }
+      switchView("agent");
+    }
+
+    function toggleNodeRuntime(rt) {
+      const idx = state.nodeEnabled.indexOf(rt);
+      if (idx >= 0) {
+        if (state.nodeEnabled.length === 1) {
+          document.getElementById("node-zero-error").classList.remove("hidden");
+          return;
+        }
+        state.nodeEnabled.splice(idx, 1);
+      } else {
+        state.nodeEnabled.push(rt);
+      }
+      document.getElementById("node-zero-error").classList.add("hidden");
+      render();
+    }
+
+    function refreshNodeModels() {
+      const btn = document.getElementById("node-refresh-btn");
+      btn.textContent = "已刷新（刚刚）";
+      setTimeout(() => { btn.textContent = "刷新可用模型"; }, 1800);
+    }
+
+    function saveNodeDemo() {
+      document.getElementById("node-save-hint").textContent = "已保存（原型演示）：节点已开放 " + state.nodeEnabled.length + " 个引擎。";
+    }
+
+    function refreshAgentCatalog() {
+      if (state.nodeOffline) return;
+      const bar = document.getElementById("agent-availability-bar");
+      bar.querySelector("span").textContent = "节点已在线 · 引擎与模型目录刚完成刷新";
+    }
+
+    function saveAgentDemo() {
+      const btn = document.getElementById("agent-save-btn");
+      btn.textContent = "已保存（演示）";
+      setTimeout(() => { btn.textContent = "保存修改"; }, 1500);
+    }
+
+    function toggleAgentExpanded() {
+      state.agent.expanded = !state.agent.expanded;
+      render();
+    }
+
+    function resetToInherit() {
+      state.agent.mode = "inherit";
+      state.agent.allowed = [...state.nodeEnabled];
+      state.agent.defaultRuntime = state.nodeEnabled.includes("dsh") ? "dsh" : state.nodeEnabled[0];
+      state.agent.expandedModelsFor = null;
+      Object.keys(state.agent.overrides).forEach((k) => {
+        state.agent.overrides[k] = { defaultModel: "", restriction: "all", allowedModels: [] };
+      });
+      render();
+    }
+
+    function cleanupRevoked() {
+      state.agent.allowed = state.agent.allowed.filter((rt) => state.nodeEnabled.includes(rt));
+      if (!state.agent.allowed.length) state.agent.allowed = [state.nodeEnabled[0]];
+      if (!state.agent.allowed.includes(state.agent.defaultRuntime)) {
+        state.agent.defaultRuntime = state.agent.allowed[0];
+      }
+      render();
+    }
+
+    function toggleAgentRuntime(rt) {
+      if (state.nodeOffline) return;
+      state.agent.mode = "custom";
+      const idx = state.agent.allowed.indexOf(rt);
+      if (idx >= 0) {
+        if (state.agent.allowed.length === 1) return;
+        state.agent.allowed.splice(idx, 1);
+        if (state.agent.defaultRuntime === rt) state.agent.defaultRuntime = state.agent.allowed[0];
+        if (state.agent.expandedModelsFor === rt) state.agent.expandedModelsFor = null;
+      } else {
+        if (!state.nodeEnabled.includes(rt)) return;
+        state.agent.allowed.push(rt);
+      }
+      render();
+    }
+
+    function setAgentDefault(rt) {
+      if (state.nodeOffline || !state.agent.allowed.includes(rt)) return;
+      state.agent.mode = "custom";
+      state.agent.defaultRuntime = rt;
+      render();
+    }
+
+    function toggleModelDrawer(rt) {
+      state.agent.expandedModelsFor = state.agent.expandedModelsFor === rt ? null : rt;
+      render();
+    }
+
+    function setModelOverride(rt, val) {
+      state.agent.mode = "custom";
+      state.agent.overrides[rt].defaultModel = val;
+      render();
+    }
+
+    function setModelRestriction(rt, mode) {
+      state.agent.mode = "custom";
+      const ov = state.agent.overrides[rt];
+      ov.restriction = mode;
+      if (mode === "restricted" && ov.allowedModels.length === 0) {
+        const models = getCatalogModels(rt);
+        ov.allowedModels = models.length ? [models[0]] : [];
+      }
+      render();
+    }
+
+    function toggleAllowedModel(rt, modelId) {
+      state.agent.mode = "custom";
+      const ov = state.agent.overrides[rt];
+      const idx = ov.allowedModels.indexOf(modelId);
+      if (idx >= 0) {
+        if (ov.allowedModels.length === 1) return;
+        ov.allowedModels.splice(idx, 1);
+      } else {
+        ov.allowedModels.push(modelId);
+      }
+      render();
+    }
+
+    function addManualModel(rt) {
+      const input = document.getElementById("manual-model-" + rt);
+      const val = (input?.value || "").trim();
+      if (!val) return;
+      state.agent.mode = "custom";
+      const ov = state.agent.overrides[rt];
+      if (ov.restriction === "restricted") {
+        if (!ov.allowedModels.includes(val)) ov.allowedModels.push(val);
+      } else {
+        ov.defaultModel = val;
+      }
+      input.value = "";
+      render();
+    }
+
+    function getCatalogModels(rt) {
+      if (rt === "codex" && state.probeMissingForCodex) return [];
+      return NODE_CATALOG[rt].models;
+    }
+
+    function renderNode() {
+      const list = document.getElementById("node-worker-list");
+      list.innerHTML = Object.entries(RUNTIME_META).map(([rt, meta]) => {
+        const checked = state.nodeEnabled.includes(rt);
+        const cat = NODE_CATALOG[rt];
+        const modelSummary = cat.models.length
+          ? `已发现 ${cat.models.length} 个模型（默认：${cat.defaultModel}）`
+          : (meta.available ? "尚未拉取模型列表（点击右上角刷新）" : "安装后自动探测可用模型");
+        return `
+          <button type="button" class="local-worker-option" role="checkbox" aria-checked="${checked}" onclick="toggleNodeRuntime('${rt}')">
+            <div class="local-worker-left">
+              <span class="check-box" aria-hidden="true">${checked ? "✓" : ""}</span>
+              <div class="local-worker-meta">
+                <strong>${meta.name}</strong>
+                <small>${meta.path ? "已检测到 · " + meta.path : meta.desc}</small>
+                <div class="local-worker-models">${modelSummary}</div>
+              </div>
+            </div>
+            <span class="desktop-chip ${meta.available ? "online" : "warn"}">${meta.available ? "可用" : "未安装"}</span>
+          </button>
+        `;
+      }).join("");
+      document.getElementById("node-save-hint").textContent =
+        `已勾选 ${state.nodeEnabled.length} 个引擎（修改后将按既有规则平滑重启本机节点生效）`;
+    }
+
+    function renderAgent() {
+      const effectiveAllowed = state.agent.mode === "inherit" ? [...state.nodeEnabled] : [...state.agent.allowed];
+      const effectiveDefault = state.agent.mode === "inherit"
+        ? (state.nodeEnabled.includes("dsh") ? "dsh" : state.nodeEnabled[0])
+        : state.agent.defaultRuntime;
+      const revoked = effectiveAllowed.filter((rt) => !state.nodeEnabled.includes(rt));
+
+      const availBar = document.getElementById("agent-availability-bar");
+      availBar.classList.toggle("offline", state.nodeOffline);
+      availBar.querySelector("span").textContent = state.nodeOffline
+        ? "节点离线 · 仅展示上次已保存配置，暂无法刷新节点引擎与模型目录"
+        : "节点已在线 · 能力与模型目录已同步（刚刚更新）";
+
+      document.getElementById("agent-revoked-alert").classList.toggle("hidden", revoked.length === 0 || state.nodeOffline);
+      document.getElementById("agent-offline-alert").classList.toggle("hidden", !state.nodeOffline);
+      document.getElementById("agent-save-btn").disabled = state.nodeOffline || revoked.length > 0;
+
+      const summaryBar = document.getElementById("agent-summary-bar");
+      summaryBar.classList.toggle("has-warning", revoked.length > 0 || state.nodeOffline);
+      const customizedCount = effectiveAllowed.filter((rt) => {
+        const ov = state.agent.overrides[rt];
+        return ov && (ov.defaultModel || ov.restriction === "restricted");
+      }).length;
+      const modeTag = state.agent.mode === "inherit"
+        ? `<span class="desktop-chip muted">跟随节点默认</span>`
+        : `<span class="desktop-chip online">已自定义</span>`;
+      summaryBar.innerHTML = `
+        <div class="worker-summary-main">
+          <div class="worker-summary-headline">
+            <span>默认首选：${RUNTIME_META[effectiveDefault].name}</span>
+            ${modeTag}
+            ${revoked.length ? `<span class="desktop-chip err">${revoked.length} 项已失效</span>` : ""}
+          </div>
+          <div class="worker-summary-meta">
+            已启用 ${effectiveAllowed.length} 个引擎（${effectiveAllowed.map((rt) => RUNTIME_META[rt].name.replace("内置默认引擎（DSH）", "DSH")).join("、")}） · ${customizedCount ? `${customizedCount} 个引擎含自定义模型策略` : "各引擎沿用默认模型，默认开放可用模型"}
+          </div>
+        </div>
+        <button type="button" class="im-btn" onclick="toggleAgentExpanded()" aria-expanded="${state.agent.expanded}">
+          ${state.agent.expanded ? "收起设置" : "自定义引擎与模型"}
+        </button>
+      `;
+
+      const editor = document.getElementById("agent-worker-editor");
+      editor.classList.toggle("hidden", !state.agent.expanded);
+      if (!state.agent.expanded) return;
+
+      const rowsToShow = Array.from(new Set([...state.nodeEnabled, ...revoked]));
+      editor.innerHTML = `
+        <div class="worker-editor-toolbar">
+          <span>仅可从所属节点已开放的引擎中启用子集（至少保留 1 个）；未显式指定时默认不填模型。</span>
+          ${state.agent.mode === "custom" ? `<button type="button" class="im-btn link" ${state.nodeOffline ? "disabled" : ""} onclick="resetToInherit()">恢复跟随节点默认</button>` : ""}
+        </div>
+        ${rowsToShow.map((rt) => {
+          const isRevoked = !state.nodeEnabled.includes(rt);
+          const checked = effectiveAllowed.includes(rt);
+          const isDefault = effectiveDefault === rt;
+          const ov = state.agent.overrides[rt] || { defaultModel: "", restriction: "all", allowedModels: [] };
+          const models = getCatalogModels(rt);
+          const probeMissing = rt === "codex" && state.probeMissingForCodex;
+          const drawerOpen = checked && !isRevoked && state.agent.expandedModelsFor === rt;
+          const modelMetaText = isRevoked
+            ? "节点已关闭此引擎，取消勾选或点击上方「一键移除已失效项」后可保存"
+            : !checked
+              ? `未启用（${models.length ? `已发现 ${models.length} 个可用模型` : "暂未探测到完整模型列表"}）`
+              : (ov.defaultModel || ov.restriction === "restricted"
+                ? `默认：${ov.defaultModel || "沿用引擎默认"} · 范围：${ov.restriction === "restricted" ? `仅限 ${ov.allowedModels.length} 个模型` : "全部可用模型"}`
+                : (probeMissing ? "暂未探测到完整模型列表（默认不填模型仍可运行）" : `默认沿用引擎默认（${NODE_CATALOG[rt].defaultModel || "自动"}）· 开放全部 ${models.length} 个可用模型`));
+
+          return `
+            <div class="worker-row ${isRevoked ? "invalid" : ""}">
+              <div class="worker-row-top">
+                <div class="worker-row-left">
+                  <input type="checkbox" ${checked ? "checked" : ""} ${state.nodeOffline || (checked && effectiveAllowed.length === 1 && !isRevoked) ? "disabled" : ""} onchange="toggleAgentRuntime('${rt}')" aria-label="启用 ${RUNTIME_META[rt].name}" />
+                  <div>
+                    <div class="worker-row-title">
+                      ${RUNTIME_META[rt].name}
+                      ${isRevoked ? `<span class="desktop-chip err" style="margin-left:6px;">节点已关闭</span>` : ""}
+                    </div>
+                    <div class="worker-row-sub">${modelMetaText}</div>
+                  </div>
+                </div>
+                <div class="worker-row-actions">
+                  ${checked && !isRevoked ? `
+                    <button type="button" class="default-pill ${isDefault ? "active" : ""}" ${state.nodeOffline || effectiveAllowed.length === 1 ? "disabled" : ""} onclick="setAgentDefault('${rt}')">
+                      ${isDefault ? "★ 默认首选" : "设为首选"}
+                    </button>
+                    <button type="button" class="im-btn link" onclick="toggleModelDrawer('${rt}')">
+                      ${drawerOpen ? "收起模型设置" : "模型设置"}
+                    </button>
+                  ` : ""}
+                </div>
+              </div>
+              ${drawerOpen ? `
+                <div class="worker-model-drawer">
+                  ${probeMissing ? `
+                    <div class="inline-alert warn" style="margin-top:0;">
+                      <span>未能从本机 Codex 探测到完整模型列表（可能尚未登录或探测超时）。常规任务默认不填模型仍可运行，你也可以在下方手动补充模型标识。</span>
+                    </div>
+                  ` : ""}
+                  <div class="im-field">
+                    <label>该引擎默认模型覆盖（留空则沿用引擎默认）</label>
+                    ${models.length ? `
+                      <select class="im-input" ${state.nodeOffline ? "disabled" : ""} onchange="setModelOverride('${rt}', this.value)">
+                        <option value="" ${!ov.defaultModel ? "selected" : ""}>沿用引擎默认（${NODE_CATALOG[rt].defaultModel}）</option>
+                        ${Array.from(new Set([...models, ...(ov.defaultModel ? [ov.defaultModel] : [])])).map((m) => `
+                          <option value="${m}" ${ov.defaultModel === m ? "selected" : ""}>${m}</option>
+                        `).join("")}
+                      </select>
+                    ` : `
+                      <input class="im-input" ${state.nodeOffline ? "disabled" : ""} placeholder="留空沿用本机 CLI 默认，或手动输入模型标识（如 gpt-5.4）" value="${ov.defaultModel}" onchange="setModelOverride('${rt}', this.value.trim())" />
+                    `}
+                  </div>
+                  <div class="im-field">
+                    <label>允许 Agent 显式切换的模型范围</label>
+                    <div class="model-mode-radios">
+                      <label><input type="radio" name="scope-${rt}" ${ov.restriction === "all" ? "checked" : ""} ${state.nodeOffline ? "disabled" : ""} onchange="setModelRestriction('${rt}', 'all')" /> 开放该引擎全部可用模型（默认）</label>
+                      <label><input type="radio" name="scope-${rt}" ${ov.restriction === "restricted" ? "checked" : ""} ${state.nodeOffline ? "disabled" : ""} onchange="setModelRestriction('${rt}', 'restricted')" /> 收紧为指定白名单</label>
+                    </div>
+                  </div>
+                  ${ov.restriction === "restricted" ? `
+                    <div class="model-checklist">
+                      ${Array.from(new Set([...models, ...ov.allowedModels])).map((m) => {
+                        const isChecked = ov.allowedModels.includes(m);
+                        return `<button type="button" class="model-chip-check ${isChecked ? "checked" : ""}" ${state.nodeOffline ? "disabled" : ""} onclick="toggleAllowedModel('${rt}', '${m}')">${isChecked ? "✓" : "+"} ${m}</button>`;
+                      }).join("")}
+                    </div>
+                    <div class="im-field">
+                      <label>手动补充模型标识到白名单（兜底新模型或自定义网关模型）</label>
+                      <div class="manual-model-row">
+                        <input id="manual-model-${rt}" class="im-input" ${state.nodeOffline ? "disabled" : ""} placeholder="输入模型 ID，如 o4-codex-preview" />
+                        <button type="button" class="im-btn" ${state.nodeOffline ? "disabled" : ""} onclick="addManualModel('${rt}')">加入白名单</button>
+                      </div>
+                    </div>
+                  ` : ""}
+                </div>
+              ` : ""}
+            </div>
+          `;
+        }).join("")}
+      `;
+    }
+
+    function render() {
+      renderNode();
+      renderAgent();
+    }
+    render();
+  </script>
+</body>
+</html>

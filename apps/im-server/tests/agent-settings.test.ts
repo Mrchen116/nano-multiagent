@@ -28,6 +28,63 @@ it('returns saved settings without a node inspection or granting save readiness'
   } finally {await app.close();}
 });
 
+it('keeps ROLE owner-only and writes the workspace version separately from Agent configuration', async () => {
+  const {app, ctx, db} = setup();
+  const url = '/im/v1/agents/a/role';
+  let stored = {content: 'Current role', version: 'file-1'};
+  const request = vi.fn(async (_node, _action, {update}) => {
+    if (update && update.version !== stored.version) return {error: 'role_conflict'};
+    if (update) stored = {content: update.content, version: 'file-2'};
+    return {role: stored};
+  });
+  ctx.gateway.request = request;
+  try {
+    expect((await app.inject({url, headers: {'x-user': 'u2'}})).statusCode).toBe(404);
+    expect((await app.inject({method: 'PUT', url, headers: {'x-user': 'u2'}, payload: stored})).statusCode).toBe(404);
+    expect(request).not.toHaveBeenCalled();
+    const read = await app.inject(url);
+    expect(read.statusCode).toBe(200);
+    expect(read.json()).toEqual(stored);
+    expect(read.headers['cache-control']).toBe('private, no-store');
+    expect(request).toHaveBeenLastCalledWith('n', 'node.agent.role.request', {agent_id: 'a'});
+
+    const update = {content: 'New role', version: 'file-1'};
+    const save = await app.inject({method: 'PUT', url, payload: update});
+    expect(save.statusCode).toBe(200);
+    expect(save.json()).toEqual({content: 'New role', version: 'file-2'});
+    expect(request).toHaveBeenLastCalledWith('n', 'node.agent.role.request', {agent_id: 'a', update});
+    const stale = await app.inject({method: 'PUT', url, payload: update});
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({detail: {code: 'role_conflict'}});
+    const tooLong = await app.inject({method: 'PUT', url, payload: {content: '😀'.repeat(1001), version: 'file-2'}});
+    expect(tooLong.statusCode).toBe(422);
+    expect(tooLong.json()).toMatchObject({detail: {code: 'role_too_long'}});
+    expect((await app.inject({method: 'PUT', url, payload: {...update, workspace: '/other'}})).statusCode).toBe(422);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(one(db, 'SELECT profile_version FROM agent_profiles')).toMatchObject({profile_version: 1});
+    expect(one(db, 'SELECT * FROM agent_settings_snapshots')).toBeUndefined();
+  } finally { await app.close(); }
+});
+
+it('never returns late ROLE text or reports an unconfirmed write as saved', async () => {
+  const {app, ctx, connection} = setup();
+  const url = '/im/v1/agents/a/role';
+  try {
+    ctx.gateway.nodes.clear();
+    const offline = await app.inject(url);
+    expect(offline.statusCode).toBe(503);
+    expect(offline.json()).toMatchObject({detail: {code: 'role_unavailable'}});
+    ctx.gateway.nodes.set('n', connection);
+    ctx.gateway.request = async () => {
+      ctx.gateway.nodes.set('n', {...connection});
+      return {role: {content: 'PRIVATE', version: 'old-connection'}};
+    };
+    const late = await app.inject({method: 'PUT', url, payload: {content: 'draft', version: null}});
+    expect(late.statusCode).toBe(503);
+    expect(late.body).not.toContain('PRIVATE');
+  } finally { await app.close(); }
+});
+
 it('keeps older Gateway capabilities without optional Features editable',async()=>{
   const {app,ctx}=setup();
   const {features: _features,...legacy}=capabilities;
@@ -118,7 +175,7 @@ it('rejects offline setting writes before creating operations or dispatching nod
   ctx.gateway.request=vi.fn(async()=>null as never);
   try {
     for(const request of [
-      {method:'PATCH' as const,url:'/im/v1/agents/a/config',payload:{display_name:'Changed',group_reply_policy:'manual',profile_version:1}},
+      {method:'PATCH' as const,url:'/im/v1/agents/a/config',payload:{display_name:'Changed',collaboration_scope:'team',profile_version:1}},
       {method:'POST' as const,url:'/im/v1/agents/a/plugins',payload:{action:'remove_bundle',target:'test'}},
       {method:'DELETE' as const,url:'/im/v1/agents/a/cron/jobs/job'},
       {method:'POST' as const,url:'/im/v1/agents/a/channels',payload:{provider:'feishu',config:{app_id:'app'},credentials:{mode:'replace',app_secret:'secret'}}},
@@ -170,7 +227,7 @@ it('recovers an already accepted config operation and keeps committed settings v
     return confirmed ? applied! : null as never;
   };
   try {
-    const patched=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Accepted',group_reply_policy:'manual',profile_version:1}});
+    const patched=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Accepted',collaboration_scope:'team',profile_version:1}});
     expect(patched.statusCode).toBe(503);
     const pending=(await app.inject('/im/v1/agents/a/settings')).json();
     expect(pending).toMatchObject({ready:false,config:{display_name:'Agent',profile_version:1},pending_operation:{status:'pending'}});
@@ -246,24 +303,54 @@ it('rejects legacy live and cached usage while retaining fresh offline statistic
   } finally {await app.close();}
 });
 
-it('preserves fixed context and personal tools in settings capabilities', async () => {
-  const {app,ctx}=setup();
-  ctx.gateway.request=async()=>({capabilities:{...capabilities,fixed_tools:['new_context','personal_sources']}});
+it('preserves fixed context, plugin bundle attribution, and pre-feat-791 plugin_management continuity in settings capabilities', async () => {
+  const {app,ctx,db}=setup();
+  const pluginFeature={key:'plugin_management',label_i18n:'feature.plugin_management.label',help_i18n:'feature.plugin_management.help',default_on:true,available:true,
+    requires:{features:[],tools:['plugin_manager','cordis_inspect_list','cordis_inspect_query'],skills:['nano-plugin-development']}};
+  ctx.gateway.request=async()=>({capabilities:{
+    ...capabilities,
+    features:[pluginFeature],
+    tools:[
+      {name:'read',description:'Read'},
+      {name:'plugin_manager',description:'Manage plugins'},
+      {name:'cordis_inspect_list',description:'List inspectable services'},
+      {name:'cordis_inspect_query',description:'Query inspectable service'},
+      {name:'notes',description:'Notes',source_group:'workspace',enabled:true,plugin_bundle:'dsh-agent-context',plugin_title:{zh:'上下文整理',en:'Context'}},
+    ],
+    skills:[{name:'nano-plugin-development',source_group:'global'}],
+    fixed_tools:['new_context','personal_sources'],
+  }});
   try {
-    const legacy=(await app.inject('/im/v1/agents/a/capabilities')).json();
-    const settings=(await app.inject('/im/v1/agents/a/settings')).json();
-    expect(settings.live_capabilities.fixed_tools).toEqual(legacy.fixed_tools);
-    expect(settings.live_capabilities.fixed_tools).toEqual(['new_context','personal_sources']);
+    db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"read\"]',features_json='{}',skills_selection_mode='explicit_denylist'").run();
+    const restricted=(await app.inject('/im/v1/agents/a/settings')).json();
+    expect(restricted.live_capabilities.fixed_tools).toEqual(['new_context','personal_sources']);
+    expect(restricted.live_capabilities.tools.find((t:any)=>t.name==='notes')).toMatchObject({plugin_bundle:'dsh-agent-context',plugin_title:{zh:'上下文整理',en:'Context'}});
+    expect(restricted.display.data.features.find((f:any)=>f.key==='plugin_management')).toMatchObject({enabled:false,source:'default'});
+    ctx.gateway.nodes.clear();
+    const offlineRestricted=(await app.inject('/im/v1/agents/a/settings')).json();
+    expect(offlineRestricted.display.data.features.find((f:any)=>f.key==='plugin_management')).toMatchObject({enabled:false});
+
+    // Stale cached snapshot with a legacy selection mode degrades safely to unavailable instead of 500.
+    db.prepare("UPDATE agent_settings_snapshots SET data_json=json_set(data_json,'$.skills_selection_mode','default_discovery') WHERE agent_id='a' AND section='configuration'").run();
+    const offlineStaleSnapshot = await app.inject('/im/v1/agents/a/settings');
+    expect(offlineStaleSnapshot.statusCode, offlineStaleSnapshot.body).toBe(200);
+    expect(offlineStaleSnapshot.json().display.source).toBe('unavailable');
+
+    connectFixtureGateway({ctx,db});
+    db.prepare("UPDATE agent_profiles SET profile_version=2,tool_allowlist_json='[\"plugin_manager\"]',features_json='{}',skills_selection_mode='explicit_denylist'").run();
+    const allowed=(await app.inject('/im/v1/agents/a/settings')).json();
+    expect(allowed.display.data.features.find((f:any)=>f.key==='plugin_management')).toMatchObject({enabled:true,source:'default'});
+    expect(allowed.display.data.tools.map((t:any)=>t.name)).toEqual(expect.arrayContaining(['plugin_manager','cordis_inspect_list','cordis_inspect_query']));
   } finally {await app.close();}
 });
 
 it('resolves approval for the owned node and exact target workspace', async () => {
   const {app,ctx}=setup();
-  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'nano',private_config:'never expose'}));
+  ctx.gateway.request=vi.fn(async()=>({inherited_approval_rules:'cc',private_config:'never expose'}));
   try {
     const result=await app.inject('/im/v1/nodes/n/approval?workspace_root=%2Fcustom%20space');
     expect(result.statusCode,result.body).toBe(200);
-    expect(result.json()).toEqual({inherited_approval_rules:'nano'});
+    expect(result.json()).toEqual({inherited_approval_rules:'cc'});
     expect(ctx.gateway.request).toHaveBeenCalledWith('n','node.approval.resolve',{workspace_root:'/custom space'});
     expect((await app.inject('/im/v1/nodes/n/approval')).statusCode).toBe(422);
     expect((await app.inject('/im/v1/nodes/unknown/approval?workspace_root=%2Fcustom')).statusCode).toBe(404);
@@ -300,7 +387,7 @@ it('lets configuration saves progress while a catalog read is blocked and reject
   try {
     const reading=app.inject('/im/v1/agents/a/settings').then(result=>result);
     await started;
-    const saved=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Saved during read',group_reply_policy:'manual',profile_version:1}});
+    const saved=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Saved during read',collaboration_scope:'team',profile_version:1}});
     expect(saved.statusCode,saved.body).toBe(200);
     release({capabilities});
     expect((await reading).json()).toMatchObject({ready:false,live_capabilities:null,config:{profile_version:2}});
@@ -332,7 +419,7 @@ it('returns pending settings promptly and starts one background recovery for con
   const {app,ctx,db}=setup();let release!:(value:any)=>void;
   ctx.gateway.request=async()=>null as never;
   try {
-    await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Pending',group_reply_policy:'manual',profile_version:1}});
+    await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Pending',collaboration_scope:'team',profile_version:1}});
     const held=new Promise<any>(r=>{release=r;});
     ctx.gateway.request=vi.fn(()=>held);
     const reads=await Promise.all(Array.from({length:10},()=>app.inject('/im/v1/agents/a/settings')));
@@ -377,4 +464,110 @@ it('invalidates catalog at setup start and again when asynchronous login publish
     await setupRequest('status');await settings();expect(catalogCalls).toBe(2);
     revision='new';await setupRequest('status');await settings();expect(catalogCalls).toBe(3);
   } finally {await app.close();}
+});
+
+it.each(['notification', 'status'])('preserves the refresh for a committed model revision when %s arrives first', async first => {
+  const {Gateway} = await import('../src/gateway.js');
+  const {registerOnboardingRoutes} = await import('../src/onboarding.js');
+  const {app, ctx, connection} = setup();
+  registerOnboardingRoutes(app, ctx, '/unused');
+  const gateway = new Gateway(ctx);
+  gateway.nodes.set('n', connection);
+
+  let revision = 'old';
+  const signals: AbortSignal[] = [];
+  let finish!: () => void;
+  const worker = new Promise<void>(resolve => { finish = resolve; });
+  let enter!: () => void;
+  const started = new Promise<void>(resolve => { enter = resolve; });
+  ctx.gateway.request = async (_node, action, _payload, signal) => {
+    if (action === 'node.setup.request') return {revision};
+    if (revision === 'new') {
+      signals.push(signal!);
+      enter();
+      await worker;
+    }
+    return {capabilities: {...capabilities, models: [{name: revision}]}};
+  };
+  const status = () => app.inject({method: 'POST', url: '/im/v1/nodes/n/setup', payload: {action: 'status'}});
+  const notify = () => gateway.handle(connection, 'node.capabilities.changed', {node_id: 'n', model_revision: revision});
+  const catalog = () => app.inject('/im/v1/nodes/n/capabilities').then(response => response.json());
+
+  try {
+    await status();
+    expect((await catalog()).models).toMatchObject([{name: 'old'}]);
+    revision = 'new';
+    await (first === 'notification' ? notify() : status());
+    const read = catalog();
+    await started;
+    await (first === 'notification' ? status() : notify());
+    await new Promise(resolve => setImmediate(resolve));
+    finish();
+    expect((await read).models).toMatchObject([{name: 'new'}]);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+  } finally {
+    finish();
+    await app.close();
+  }
+});
+
+it('projects three-state cron status, rejects malformed cron jobs without status, and degrades legacy cron snapshots safely', async () => {
+  const {app, ctx, db} = setup();
+  const validJobs = [
+    {
+      id: 'sched-active',
+      name: 'Morning check',
+      instruction: 'Check email',
+      schedule: { kind: 'rrule', rrule: 'DTSTART;TZID=UTC:20260701T090000\nRRULE:FREQ=DAILY', scheduledAt: '2026-07-01T09:00:00Z' },
+      status: 'active',
+      enabled: true,
+      delete_after_run: false,
+      secretField: 'MUST_BE_STRIPPED',
+    },
+    {
+      id: 'sched-paused',
+      name: 'Weekly digest',
+      instruction: 'Summarize week',
+      schedule: { kind: 'rrule', rrule: 'DTSTART;TZID=UTC:20260701T100000\nRRULE:FREQ=WEEKLY;BYDAY=MO', scheduledAt: '2020-01-01T10:00:00Z' },
+      status: 'paused',
+      enabled: false,
+      delete_after_run: false,
+    },
+  ];
+  try {
+    // 1) Valid 3-state cron jobs retain status and strip unknown fields.
+    ctx.gateway.request = async () => ({ jobs: validJobs });
+    const live = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(live.statusCode, live.body).toBe(200);
+    expect(live.json()).toMatchObject({
+      source: 'current',
+      data: [
+        { id: 'sched-active', status: 'active', enabled: true },
+        { id: 'sched-paused', status: 'paused', enabled: false },
+      ],
+    });
+    expect(live.body).not.toContain('MUST_BE_STRIPPED');
+
+    // 2) Legacy cron snapshot lacking status degrades cleanly to unavailable (no 500).
+    const legacySnapshot = JSON.stringify([
+      { id: 'legacy-1', name: 'Old', instruction: 'Run', schedule: { kind: 'daily', scheduledAt: '2026-07-01T09:00:00Z' }, enabled: true, delete_after_run: false },
+    ]);
+    db.prepare("UPDATE agent_settings_snapshots SET data_json=? WHERE agent_id='a' AND section='cron'").run(legacySnapshot);
+    ctx.gateway.nodes.clear();
+    const offline = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(offline.statusCode, offline.body).toBe(200);
+    expect(offline.json()).toMatchObject({ source: 'unavailable', data: null });
+
+    // 3) Live gateway response missing status fails section validation (does not leak invalid items).
+    connectFixtureGateway({ ctx, db } as any);
+    ctx.gateway.request = async () => ({
+      jobs: [{ id: 'broken-1', name: 'Broken', instruction: 'Run', schedule: { kind: 'rrule', rrule: 'RRULE:FREQ=DAILY', scheduledAt: '2026-07-01T09:00:00Z' }, enabled: true, delete_after_run: false }],
+    });
+    const invalidLive = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(invalidLive.statusCode, invalidLive.body).toBe(200);
+    expect(invalidLive.json()).toMatchObject({ source: 'unavailable', data: null, error: { code: 'read_failed' } });
+  } finally {
+    await app.close();
+  }
 });

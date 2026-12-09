@@ -389,7 +389,12 @@ private struct InteractiveModal: View {
         Binding(get: { runtime.fieldValue(node, form: form, property: "open").boolValue ?? false }, set: { runtime.edit(node, form: form, value: .bool($0), property: "open") })
     }
     var body: some View {
-        Color.clear.frame(height: 0).sheet(isPresented: open) {
+        Color.clear.frame(height: 0)
+            .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+                guard (note.object as? IMClient) === runtime.client || note.object == nil else { return }
+                if open.wrappedValue { open.wrappedValue = false }
+            }
+            .sheet(isPresented: open) {
             NavigationStack {
                 ScrollView { InteractiveChildren(nodes: props["children"].arrayValue ?? [], runtime: runtime, form: form).padding() }
                     .background(NanoTheme.surface).navigationTitle(InteractiveNode.text(props["title"]))
@@ -562,23 +567,5 @@ private struct InteractiveCardCollection: View {
         let content = AnyView(InteractiveNodeView(node: item, runtime: runtime, form: form).interactiveSurface("card"))
         guard props["action"] != .null else { return content }
         return AnyView(Button { runtime.activate(node, form: form) } label: { content }.buttonStyle(.plain).disabled(runtime.busy))
-    }
-}
-
-/// Public card images never receive the authenticated IM transport.
-private struct InteractiveImage: View {
-    let client: IMClient
-    let source: String
-    let label: String
-    var body: some View {
-        if let url = URL(string: source), let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()), !ServerOrigin.same(client.baseURL, url) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image): image.resizable().scaledToFit().frame(maxHeight: 260)
-                case .failure: Label(label.isEmpty ? L("图片暂不可用", "Image unavailable") : label, systemImage: "photo").font(.caption)
-                default: ProgressView().frame(minHeight: 44)
-                }
-            }.accessibilityLabel(label)
-        } else { ProtectedImageView(client: client, source: source, label: label) }
     }
 }

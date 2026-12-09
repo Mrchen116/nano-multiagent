@@ -1,0 +1,70 @@
+Index: TrajectoryTimeline.tsx
+===================================================================
+--- TrajectoryTimeline.tsx
++++ TrajectoryTimeline.tsx
+@@ -4,17 +4,17 @@
+   memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent,
+   type PointerEvent,
+ } from 'react'
+ import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+-import type { TrajectoryTurnModel } from './layout.ts'
+-import type { TrajectoryTranslate } from './locales.ts'
+-import type { AssistantMetricDetail, TrajectoryCellKind, TrajectoryCellProps } from './trajectory-record.ts'
++import type { TrajectoryTurnModel } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/layout.ts'
++import type { TrajectoryTranslate } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/locales.ts'
++import type { AssistantMetricDetail, TrajectoryCellKind, TrajectoryCellProps } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-record.ts'
+ import {
+   deriveTrajectoryTimeline,
+   formatTimelineOffset,
+   type TrajectoryTimelineMode,
+   type TrajectoryTimeRange,
+-} from './timeline.ts'
++} from '@deepseek-ai/dsh-client-ui-trajectory/src/client/timeline.ts'
+ import css from './TrajectoryTimeline.module.css'
+ 
+ const MINIMUM_DRAG_PX = 3
+ const MINIMUM_ZOOM_OPERATIONS = 4
+@@ -135,8 +135,11 @@
+   t: TrajectoryTranslate
+   turns: readonly TrajectoryTurnModel[]
+   mode: TrajectoryTimelineMode
+   range: TrajectoryTimeRange | null
++  /** Exact execution membership avoids inclusive timeline edge collisions. */
++  focusIndexes?: ReadonlySet<number> | null
++  openEnd?: boolean
+   /** Whether the loaded timeline omits an earlier history prefix. */
+   hasEarlierRecords?: boolean
+   /** Load one earlier history page from the truncation control. */
+   onLoadEarlier?: () => Promise<boolean>
+@@ -242,8 +245,10 @@
+   t,
+   turns,
+   mode,
+   range,
++  focusIndexes = null,
++  openEnd = false,
+   hasEarlierRecords = false,
+   onLoadEarlier,
+   selectedIndex = null,
+   searchMatchIndexes = null,
+@@ -638,8 +643,9 @@
+                 } as CSSProperties}
+               />
+               <div
+                 className={css.selectionEdges}
++                data-open-end={openEnd || undefined}
+                 data-dragging={draft === null ? undefined : 'true'}
+                 aria-hidden="true"
+                 style={{
+                   '--trajectory-selection-left': `${visibleRange.start * 100}%`,
+@@ -712,9 +718,9 @@
+                       data-hovered={hover?.recordIndex === span.index || undefined}
+                       data-search-match={searchMatchIndexes === null
+                         ? undefined
+                         : searchMatchIndexes.has(span.index) ? 'true' : 'false'}
+-                      data-selected={activeRange === null
++                      data-selected={draft === null && focusIndexes !== null ? (focusIndexes.has(span.index) ? 'true' : 'false') : activeRange === null
+                         ? undefined
+                         : span.start <= activeRange.end && span.end >= activeRange.start
+                           ? 'true'
+                           : 'false'}

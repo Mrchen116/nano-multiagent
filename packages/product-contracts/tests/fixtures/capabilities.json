@@ -60,10 +60,8 @@
         "tools": [
           "schedule_create",
           "schedule_list",
-          "schedule_update",
-          "schedule_delete",
-          "schedule_run",
-          "schedule_history"
+          "schedule_view",
+          "schedule_edit"
         ],
         "skills": []
       }
@@ -93,8 +91,10 @@
           "heartbeat": false
         },
         "tool_allowlist": [],
-        "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills": [
+          "nano-interactive-ui"
+        ],
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -118,10 +118,8 @@
             "send_message",
             "skill"
           ],
-          "skills": [
-            "nano-interactive-ui"
-          ],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills": [],
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -139,7 +137,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -163,13 +161,11 @@
             "task_graph",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -187,7 +183,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -212,7 +208,7 @@
             "read"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -230,7 +226,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -256,7 +252,7 @@
             "read"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -274,7 +270,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -297,13 +293,11 @@
           "tool_allowlist": [
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -321,7 +315,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -345,7 +339,7 @@
             "read"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -363,7 +357,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -392,13 +386,11 @@
             "task_graph",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": [
           {
@@ -427,7 +419,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -469,13 +461,13 @@
             "memory"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
     },
     {
-      "name": "discovery_to_denylist",
+      "name": "disable_feature_denies_skill",
       "draft": {
         "features": {
           "intelligent_ui": false,
@@ -487,7 +479,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "default_discovery"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -582,7 +574,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {
         "tools": [
@@ -608,7 +600,7 @@
           },
           "tool_allowlist": [],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": [
           {
@@ -637,7 +629,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {
         "fixed_tools": [
@@ -666,7 +658,7 @@
           },
           "tool_allowlist": [],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": [
           {
@@ -692,7 +684,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -720,13 +712,11 @@
           "tool_allowlist": [
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }
@@ -743,8 +733,10 @@
           "heartbeat": false
         },
         "tool_allowlist": [],
-        "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills": [
+          "nano-interactive-ui"
+        ],
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -773,10 +765,8 @@
             "send_message",
             "skill"
           ],
-          "skills": [
-            "nano-interactive-ui"
-          ],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills": [],
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": [
           {
@@ -793,7 +783,7 @@
       }
     },
     {
-      "name": "global_fixed_subagent",
+      "name": "global_fixed_worker",
       "draft": {
         "features": {
           "intelligent_ui": false,
@@ -805,7 +795,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist",
+        "skills_selection_mode": "explicit_denylist",
         "work_mode": "global"
       },
       "catalog": {
@@ -813,7 +803,7 @@
           "inbox",
           "conversations",
           "send_message",
-          "subagent",
+          "delegate_worker",
           "notes",
           "history",
           "new_context",
@@ -823,7 +813,7 @@
       "actions": [
         {
           "kind": "tool",
-          "name": "subagent",
+          "name": "delegate_worker",
           "enabled": false
         }
       ],
@@ -839,7 +829,7 @@
           },
           "tool_allowlist": [],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist",
+          "skills_selection_mode": "explicit_denylist",
           "work_mode": "global"
         },
         "blocks": [
@@ -847,7 +837,7 @@
             "code": "fixed_capability",
             "target": {
               "kind": "tool",
-              "name": "subagent"
+              "name": "delegate_worker"
             }
           }
         ]
@@ -866,7 +856,7 @@
         },
         "tool_allowlist": [],
         "skills": [],
-        "skills_selection_mode": "explicit_allowlist",
+        "skills_selection_mode": "explicit_denylist",
         "work_mode": "global"
       },
       "catalog": {
@@ -874,7 +864,7 @@
           "inbox",
           "conversations",
           "send_message",
-          "subagent",
+          "delegate_worker",
           "personal_sources",
           "notes",
           "history",
@@ -901,7 +891,7 @@
           },
           "tool_allowlist": [],
           "skills": [],
-          "skills_selection_mode": "explicit_allowlist",
+          "skills_selection_mode": "explicit_denylist",
           "work_mode": "global"
         },
         "blocks": [
@@ -920,8 +910,10 @@
       "draft": {
         "features": {},
         "tool_allowlist": [],
-        "skills": [],
-        "skills_selection_mode": "explicit_allowlist"
+        "skills": [
+          "nano-interactive-ui"
+        ],
+        "skills_selection_mode": "explicit_denylist"
       },
       "catalog": {},
       "actions": [
@@ -950,15 +942,11 @@
             "skill_manage",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
-          "skills": [
-            "nano-interactive-ui"
-          ],
-          "skills_selection_mode": "explicit_allowlist"
+          "skills": [],
+          "skills_selection_mode": "explicit_denylist"
         },
         "blocks": []
       }

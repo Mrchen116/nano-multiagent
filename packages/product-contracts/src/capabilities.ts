@@ -1,16 +1,37 @@
+import {z} from 'zod';
+
 /** Browser-safe declarations shared by configuration clients and owners. */
 export interface FeatureDependency {
   key: string;
+  roles?: ('root' | 'personal')[];
+  modes?: ('global' | 'single_thread')[];
   default_on: boolean;
   requires: {features: string[]; tools: string[]; skills: string[]};
 }
 export type CapabilityTarget = {kind: 'feature' | 'tool' | 'skill'; name: string};
 export type CapabilityAction = CapabilityTarget & {enabled: boolean};
 export interface CapabilityBlock {
-  code: 'required_by_feature' | 'fixed_capability' | 'active_tasks' | 'active_schedules' | 'capability_busy' | 'capability_unavailable';
+  code:
+    | 'required_by_feature'
+    | 'fixed_capability'
+    | 'provided_by_plugin'
+    | 'plugin_requires_manager'
+    | 'active_tasks'
+    | 'active_schedules'
+    | 'capability_busy'
+    | 'capability_unavailable';
   target: CapabilityTarget;
   required_by?: string[];
+  plugin?: string;
 }
+export const capabilityBlock = z.object({
+  code: z.enum(['required_by_feature','fixed_capability','provided_by_plugin','plugin_requires_manager',
+    'active_tasks','active_schedules','capability_busy','capability_unavailable']),
+  target: z.object({kind:z.enum(['feature','tool','skill']), name:z.string()}),
+  required_by: z.array(z.string()).optional(),
+  plugin: z.string().optional(),
+}) satisfies z.ZodType<CapabilityBlock>;
+
 export interface CapabilityDraft {
   features?: Record<string, boolean>;
   tool_allowlist?: string[];
@@ -19,27 +40,76 @@ export interface CapabilityDraft {
   work_mode?: string;
   personal_agent?: unknown;
 }
+export interface PluginToolCatalogEntry {
+  bundle?: string | null;
+  title?: string | Record<string, string> | null;
+  enabled?: boolean | null;
+}
 export interface CapabilityCatalog {
   features?: FeatureDependency[];
   tools?: string[];
   skills?: string[];
   fixed_tools?: string[];
+  plugin_tools?: Record<string, PluginToolCatalogEntry>;
 }
+export const pluginInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'] as const;
+export const contextWindowTools = ['notes', 'history', 'new_context', 'get_context_remaining'] as const;
 export const featureDependencies: FeatureDependency[] = [
   {key: 'intelligent_ui', default_on: true, requires: {features: [], tools: ['send_message', 'skill'], skills: ['nano-interactive-ui']}},
+  {key: 'plugin_management', default_on: true, requires: {features: [], tools: ['plugin_manager', ...pluginInspectTools], skills: ['nano-plugin-development']}},
+  {key: 'computer_use', default_on: false, requires: {features: [], tools: ['computer_use'], skills: ['nano-computer-use']}},
   {key: 'task_graph', default_on: true, requires: {features: ['cron_scheduling'], tools: ['task_graph'], skills: []}},
+  {key: 'proactive_planning', modes: ['global'], default_on: true, requires: {features: ['task_graph'], tools: ['task_graph'], skills: []}},
   {key: 'dreaming', default_on: true, requires: {features: [], tools: [], skills: []}},
-  {key: 'cron_scheduling', default_on: false, requires: {features: [], tools: ['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'], skills: []}},
+  {key: 'cron_scheduling', default_on: false, requires: {features: [], tools: ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'], skills: []}},
   {key: 'heartbeat', default_on: false, requires: {features: [], tools: ['read'], skills: []}},
 ];
 
+function draftWorkMode(draft: Pick<CapabilityDraft, 'work_mode' | 'personal_agent'>): 'global' | 'single_thread' {
+  if (draft.personal_agent) return 'global';
+  return draft.work_mode === 'global' ? 'global' : 'single_thread';
+}
+
+/** Select Feature declarations applicable to an Agent's runtime role and work mode. */
+export function definitionsForRole(
+  isPersonal = false,
+  definitions = featureDependencies,
+  workMode: 'global' | 'single_thread' = 'global',
+): FeatureDependency[] {
+  const role = isPersonal ? 'personal' : 'root';
+  const effectiveMode = isPersonal ? 'global' : workMode;
+  return definitions.filter(feature => {
+    const canonical = featureDependencies.find(item => item.key === feature.key);
+    const roles = feature.roles ?? canonical?.roles;
+    const modes = feature.modes ?? canonical?.modes;
+    return (!roles || roles.includes(role)) && (!modes || modes.includes(effectiveMode));
+  });
+}
+
 /** Resolve declared defaults without repairing the submitted dependency graph. */
-export function effectiveFeatures(features: Record<string, boolean> = {}, definitions = featureDependencies): Record<string, boolean> {
-  return {...Object.fromEntries(definitions.map(feature => [feature.key, feature.default_on])), ...Object.fromEntries(Object.entries(features).filter(([key]) => definitions.some(feature => feature.key === key) || !['memory_curation', 'skill_creation'].includes(key)))};
+export function effectiveFeatures(
+  features: Record<string, boolean> = {},
+  definitions = definitionsForRole(false),
+  draft?: Pick<CapabilityDraft, 'tool_allowlist'>,
+): Record<string, boolean> {
+  const resolved: Record<string, boolean> = {
+    ...Object.fromEntries(definitions.map(feature => [feature.key, feature.default_on])),
+    ...Object.fromEntries(Object.entries(features).filter(([key]) => definitions.some(feature => feature.key === key) || !['memory_curation', 'skill_creation'].includes(key))),
+  };
+  // Legacy Personal Agents saved before proactive_planning existed may have explicitly
+  // disabled task_graph; keep proactive_planning implicitly off rather than breaking startup.
+  if (
+    definitions.some(feature => feature.key === 'proactive_planning') &&
+    features.proactive_planning === undefined &&
+    (resolved.task_graph === false || (draft?.tool_allowlist !== undefined && !draft.tool_allowlist.includes('task_graph')))
+  ) {
+    resolved.proactive_planning = false;
+  }
+  return resolved;
 }
 
 /** Expand only Feature dependencies for a newly generated default selection. */
-export function featureClosure(features: Record<string, boolean> = {}, definitions = featureDependencies): Record<string, boolean> {
+export function featureClosure(features: Record<string, boolean> = {}, definitions = definitionsForRole(false)): Record<string, boolean> {
   const result = effectiveFeatures(features, definitions);
   const enable = (key: string) => {
     result[key] = true;
@@ -49,46 +119,136 @@ export function featureClosure(features: Record<string, boolean> = {}, definitio
   return result;
 }
 
+/** Universal root-only infrastructure tools fixed across both Global/PA and SingleThread root sessions. */
+export const rootCredentialTools = ['external_credential', 'dynamic_mcp'] as const;
+
 /** Fixed tools belong to the runtime role, never to a user's click history.
  *
  * Args:
  *   mode: Agent work mode; an unknown or absent mode has no cross-chat fixed tools.
+ *   role: Session role (`root`, `personal`, or `subagent`).
+ *   contextEnabled: Whether the default context-window plugin tools are enabled.
  */
 export function fixedTools(mode: string | undefined, role: 'root' | 'personal' | 'subagent' = 'root', contextEnabled = true): string[] {
   return [
-    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'send_message', 'subagent', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
-    ...(contextEnabled ? ['notes', 'history', 'new_context', 'get_context_remaining'] : []),
+    ...((mode === 'global' || mode === 'single_thread') && role !== 'subagent' ? [...rootCredentialTools] : []),
+    ...(mode === 'global' && role !== 'subagent' ? ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'send_message', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source', ...(role === 'personal' ? ['personal_sources', 'send_user_message'] : [])] : []),
+    ...(contextEnabled ? [...contextWindowTools] : []),
   ];
+}
+
+/** Check whether a Skill is enabled in the draft's denylist selection. */
+export function skillSelected(draft: CapabilityDraft, name: string): boolean {
+  return !draft.skills?.includes(name);
+}
+
+/** Check whether a pre-feat-883 config implicitly enables computer_use via tool_allowlist. */
+export function isImplicitLegacyComputerUse(
+  draft: CapabilityDraft,
+  definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
+  catalog: CapabilityCatalog = {},
+): boolean {
+  const computerFeature = definitions.find(feature => feature.key === 'computer_use');
+  if (!computerFeature || draft.features?.computer_use !== undefined) return false;
+  const hasTool = draft.tool_allowlist !== undefined && draft.tool_allowlist.includes('computer_use');
+  const notExplicitlyDenied = skillSelected(draft, 'nano-computer-use');
+  const toolsAvailable = computerFeature.requires.tools.every(name => catalog.tools?.includes(name) ?? true);
+  const skillsAvailable = computerFeature.requires.skills.every(name => catalog.skills?.includes(name) ?? true);
+  return hasTool && notExplicitlyDenied && toolsAvailable && skillsAvailable;
+}
+
+/** Resolve effective Feature flags, preserving pre-feat-791 plugin_manager and pre-feat-883 computer_use selections without disk migration. */
+export function effectiveCapabilityFeatures(
+  draft: CapabilityDraft,
+  definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
+  catalog: CapabilityCatalog = {},
+): Record<string, boolean> {
+  const result = effectiveFeatures(draft.features, definitions, draft);
+  const pluginFeature = definitions.find(feature => feature.key === 'plugin_management');
+  if (pluginFeature && draft.features?.plugin_management === undefined) {
+    const hasManager = draft.tool_allowlist === undefined || draft.tool_allowlist.includes('plugin_manager');
+    const hasSkills = pluginFeature.requires.skills.every(name => skillSelected(draft, name));
+    const toolsAvailable = pluginFeature.requires.tools.every(name => catalog.tools?.includes(name) ?? true);
+    const skillsAvailable = pluginFeature.requires.skills.every(name => catalog.skills?.includes(name) ?? true);
+    result.plugin_management = hasManager && hasSkills && toolsAvailable && skillsAvailable;
+  }
+  const computerFeature = definitions.find(feature => feature.key === 'computer_use');
+  if (computerFeature && draft.features?.computer_use === undefined) {
+    result.computer_use = isImplicitLegacyComputerUse(draft, definitions, catalog);
+  }
+  return result;
+}
+
+/** Whether the Feature-gated builtin nano-computer-use Skill is active for this draft. */
+export function isComputerUseSkillActive(
+  draft: CapabilityDraft,
+  definitions = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft)),
+  catalog: CapabilityCatalog = {},
+): boolean {
+  const effective = effectiveCapabilityFeatures(draft, definitions, catalog);
+  if (effective.computer_use !== true) return false;
+  return skillSelected(draft, 'nano-computer-use');
+}
+
+/** Expand implicit companion inspect tools only for pre-feat-791 configs that allowed plugin_manager. */
+export function effectiveSelectedTools(draft: CapabilityDraft, catalog: CapabilityCatalog = {}): string[] {
+  const definitions = definitionsForRole(Boolean(draft.personal_agent), catalog.features ?? featureDependencies, draftWorkMode(draft));
+  const base = draft.tool_allowlist ?? catalog.tools ?? definitions.flatMap(feature => feature.requires.tools);
+  if (draft.features?.plugin_management === undefined && (draft.tool_allowlist === undefined || base.includes('plugin_manager'))) {
+    const availableInspect = pluginInspectTools.filter(name => catalog.tools?.includes(name) ?? true);
+    return [...new Set([...base, ...availableInspect])];
+  }
+  return [...new Set(base)];
+}
+
+/** Strip mode-fixed, context-plugin, and workspace-plugin tool names from persisted static allowlists. */
+export function sanitizeStaticToolAllowlist(
+  tools: readonly string[],
+  workMode?: string,
+  role: 'root' | 'personal' | 'subagent' = 'root',
+  workspaceToolNames: Iterable<string> = [],
+): string[] {
+  const excluded = new Set<string>([
+    ...fixedTools(workMode, role, false),
+    ...contextWindowTools,
+    ...workspaceToolNames,
+  ]);
+  return [...new Set(tools.map(name => name.trim()).filter(name => Boolean(name) && !excluded.has(name)))];
 }
 
 const requiredKey = {feature: 'features', tool: 'tools', skill: 'skills'} as const;
 function owners(features: Record<string, boolean>, target: CapabilityTarget, definitions: FeatureDependency[]): string[] {
   return definitions.filter(feature => features[feature.key] && feature.requires[requiredKey[target.kind]].includes(target.name)).map(feature => feature.key);
 }
-function skillMode(draft: CapabilityDraft): string {
-  return draft.skills_selection_mode ?? (draft.skills?.length ? 'explicit_allowlist' : 'default_discovery');
+function catalogFeatures(draft: CapabilityDraft, catalog: CapabilityCatalog): FeatureDependency[] {
+  return definitionsForRole(Boolean(draft.personal_agent), catalog.features ?? featureDependencies, draftWorkMode(draft));
 }
 function selected(draft: CapabilityDraft, target: CapabilityTarget, catalog: CapabilityCatalog): boolean {
-  if (target.kind === 'feature') return !!effectiveFeatures(draft.features, catalog.features)[target.name];
-  if (target.kind === 'tool') return draft.tool_allowlist === undefined || draft.tool_allowlist.includes(target.name)
+  const definitions = catalogFeatures(draft, catalog);
+  if (target.kind === 'feature') return !!effectiveCapabilityFeatures(draft, definitions, catalog)[target.name];
+  if (target.kind === 'tool') return draft.tool_allowlist === undefined || effectiveSelectedTools(draft, catalog).includes(target.name)
     || (catalog.fixed_tools ?? fixedTools(draft.work_mode, draft.personal_agent ? 'personal' : 'root')).includes(target.name);
-  const mode = skillMode(draft);
-  return mode === 'default_discovery' || (mode === 'explicit_denylist' ? !draft.skills?.includes(target.name) : !!draft.skills?.includes(target.name));
+  return skillSelected(draft, target.name);
 }
 function setSkill(draft: CapabilityDraft, name: string, enabled: boolean): void {
-  const mode = skillMode(draft);
-  if (mode === 'default_discovery' && enabled) return;
-  draft.skills_selection_mode = mode === 'default_discovery' ? 'explicit_denylist' : mode;
-  const names = new Set(mode === 'default_discovery' ? [] : draft.skills ?? []);
-  if (enabled === (draft.skills_selection_mode === 'explicit_allowlist')) names.add(name); else names.delete(name);
+  draft.skills_selection_mode = 'explicit_denylist';
+  const names = new Set(draft.skills ?? []);
+  if (enabled) names.delete(name); else names.add(name);
   draft.skills = [...names];
 }
 
 /** Validate a final snapshot; API validation never infers omitted click actions. */
 export function validateCapabilities(draft: CapabilityDraft, catalog: CapabilityCatalog = {}): CapabilityBlock[] {
-  const definitions = catalog.features ?? featureDependencies;
-  const features = effectiveFeatures(draft.features, definitions);
+  const definitions = catalogFeatures(draft, catalog);
+  const roleAllowed = definitionsForRole(Boolean(draft.personal_agent), featureDependencies, draftWorkMode(draft));
+  const features = effectiveCapabilityFeatures(draft, definitions, catalog);
   const blocks: CapabilityBlock[] = [];
+  for (const [key, enabled] of Object.entries(draft.features ?? {})) {
+    if (!enabled) continue;
+    if (featureDependencies.some(item => item.key === key) && !roleAllowed.some(item => item.key === key)) {
+      blocks.push({code: 'capability_unavailable', target: {kind: 'feature', name: key}});
+    }
+  }
   const add = (code: CapabilityBlock['code'], target: CapabilityTarget, owner: string) => {
     const existing = blocks.find(block => block.code === code && block.target.kind === target.kind && block.target.name === target.name);
     if (existing) existing.required_by!.push(owner); else blocks.push({code, target, required_by: [owner]});
@@ -110,15 +270,23 @@ export function validateCapabilities(draft: CapabilityDraft, catalog: Capability
 
 /** Apply one UI action atomically, retaining fixed and shared dependencies. */
 export function changeCapability<T extends CapabilityDraft>(draft: T, action: CapabilityAction, catalog: CapabilityCatalog): {draft: T; blocks: CapabilityBlock[]} {
-  const definitions = catalog.features ?? featureDependencies;
-  const features = effectiveFeatures(draft.features, definitions);
+  const definitions = catalogFeatures(draft, catalog);
+  const features = effectiveCapabilityFeatures(draft, definitions, catalog);
   const fixed = catalog.fixed_tools ?? fixedTools(draft.work_mode, draft.personal_agent ? 'personal' : 'root');
+  if (action.kind === 'tool' && catalog.plugin_tools && Object.hasOwn(catalog.plugin_tools, action.name)) {
+    const pluginEntry = catalog.plugin_tools[action.name]!;
+    const pluginName = typeof pluginEntry.title === 'string' && pluginEntry.title.trim() ? pluginEntry.title.trim() : pluginEntry.bundle ?? undefined;
+    const code = !action.enabled || fixed.includes(action.name) || pluginEntry.enabled !== false
+      ? 'provided_by_plugin'
+      : 'plugin_requires_manager';
+    return {draft, blocks: [{code, target: {kind: 'tool', name: action.name}, ...(pluginName ? {plugin: pluginName} : {})}]};
+  }
   if (!action.enabled) {
     const required = owners(features, action, definitions);
     if (required.length) return {draft, blocks: [{code: 'required_by_feature', target: {kind: action.kind, name: action.name}, required_by: required}]};
     if (action.kind === 'tool' && fixed.includes(action.name)) return {draft, blocks: [{code: 'fixed_capability', target: {kind: 'tool', name: action.name}}]};
   }
-  const next = {...draft, features, tool_allowlist: [...(draft.tool_allowlist ?? catalog.tools ?? definitions.flatMap(feature => feature.requires.tools))], skills: draft.skills ? [...draft.skills] : draft.skills} as T;
+  const next = {...draft, features, tool_allowlist: effectiveSelectedTools(draft, catalog), skills: draft.skills ? [...draft.skills] : draft.skills} as T;
   const tools = new Set(next.tool_allowlist);
   if (action.kind === 'feature') {
     const feature = definitions.find(item => item.key === action.name);

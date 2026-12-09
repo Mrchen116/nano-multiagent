@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useConversationMenu } from "./use-conversation-menu";
 import { useTranslation } from "../../../i18n";
 
 /** A single creation entry keeps both chat actions reachable on narrow screens. */
@@ -8,35 +8,7 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover }: {
   onDiscover?(): void;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const dismiss = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open]);
-
-  function menuKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setOpen(false);
-      trigger.current?.focus();
-    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-      event.preventDefault();
-      const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-        : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-      items[next]?.focus();
-    }
-  }
+  const { open, setOpen, root, trigger, menuProps } = useConversationMenu();
 
   function select(action: () => void) {
     setOpen(false);
@@ -51,9 +23,8 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover }: {
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
         strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
     </button>
-    {open && <div ref={menu} role="menu" aria-label={t("chat.list.createConversation")}
-      className="chat-conversation-menu-items" onKeyDown={menuKeyDown}
-      onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) setOpen(false); }}>
+    {open && <div {...menuProps} role="menu" aria-label={t("chat.list.createConversation")}
+      className="chat-conversation-menu-items">
       {onNewChat && <button type="button" role="menuitem" onClick={() => select(onNewChat)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

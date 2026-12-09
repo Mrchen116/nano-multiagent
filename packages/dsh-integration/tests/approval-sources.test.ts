@@ -20,7 +20,7 @@ it('includes private snapshots only for disclosure without upgrading them to hum
   const disclosure=await sources.history(fixture(messages),undefined,false,{toolResults:true,fullAssistant:true,privateContext:true});
   expect(JSON.stringify(ordinary)).not.toContain('PRIVATE_MEMORY');
   expect(disclosure).toContainEqual({context:'PRIVATE_MEMORY',origin:{kind:'runtime-context'}});
-  expect(disclosure).toContainEqual({context:'SKILL_INSTRUCTIONS',origin:{kind:'skill-invocation'}});
+  expect(JSON.stringify(disclosure)).not.toContain('SKILL_INSTRUCTIONS');
   expect(disclosure.filter(row=>(row.origin as any)?.kind==='human')).toHaveLength(1);
   expect(JSON.stringify(disclosure)).toContain('FULL_PRIVATE_SOURCE');
 });
@@ -221,4 +221,12 @@ it('retains represented user provenance across live input, history reads and rec
   const reviewed=reviewInput([...history,...Array.from({length:41},(_,i)=>({id:`later-${i}`,tool_result:'progress'}))],{tool:'bash',arguments:{command:'git push origin report'}},50000);
   expect(reviewed).toContain('do not merge or deploy');
   expect(reviewed).toContain('\"pa_agent_id\":\"pa\"');
+});
+
+it('retains the outcome of computer actions without carrying clipboard content into reviewer history', async () => {
+  const agent=fixture([call('copy','computer_use',{surface:'desktop',action:'read_clipboard'}),result('copy','PRIVATE_CLIPBOARD_BODY')]);
+  const sources=new ApprovalSources();
+  const history=await sources.history(agent,undefined,true,{toolResults:true,fullAssistant:true});
+  expect(history).toContainEqual({outcome:'ok',id:'copy'});
+  expect(JSON.stringify(history)).not.toContain('PRIVATE_CLIPBOARD_BODY');
 });

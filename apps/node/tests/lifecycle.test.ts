@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,119 @@ import { WebSocketServer } from "ws";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { manageGateway, processBirth } from "../src/lifecycle.js";
+import type { NodeConfigurationFile } from "../src/configuration.js";
 const exec = promisify(execFile);
+
+it("publishes the scheduled PID before runtime imports and releases it on failed initialization", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-scheduled-start-")));
+  const config = join(dir, "config.yaml");
+  const probe = join(dir, "observe.mjs");
+  try {
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: "owner"}, im_service: {url: "http://127.0.0.1:9", token: "bound"},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
+    await writeFile(probe, `import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
+registerHooks({load(url, context, next) {
+  if (url.endsWith('/apps/node/lib/main.js')) {
+    const state = JSON.parse(readFileSync(process.env.OBSERVED_STATE, 'utf8'));
+    if (state.pid === process.pid && state.ready === false) throw new Error('fixture observed starting lease');
+    throw new Error('incorrect starting lease');
+  }
+  return next(url, context);
+}});`);
+    const statePath = join(dir, ".gateway-state.json");
+    await expect(exec(process.execPath, ["--import", pathToFileURL(probe).href, "apps/node/lib/cli.js", "--foreground", "--config", config], {
+      env: {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1", OBSERVED_STATE: statePath},
+    })).rejects.toMatchObject({stderr: expect.stringContaining("fixture observed starting lease")});
+    await expect(readFile(statePath)).rejects.toMatchObject({code: "ENOENT"});
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it.each([false, true])("reaches device binding in a supervised foreground process and guards another PID (recover=%s)", async recover => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-supervised-bind-")));
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    requests.push(request.url!);
+    response.writeHead(400).end("binding fixture reached");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as {port: number}).port;
+  const config = join(dir, "config.yaml");
+  const args = ["apps/node/lib/cli.js", "--foreground", "--config", config, ...(recover ? ["--recover-device"] : [])];
+  const env = {...process.env, CREWDEN_SUPERVISED_GATEWAY: "1"};
+  try {
+    await writeFile(config, JSON.stringify({
+      node: {node_id: "fixture", user_id: recover ? "old-owner" : ""},
+      im_service: {url: `http://127.0.0.1:${port}`, token: recover ? "old-device" : ""},
+      agents: [], llm: {default_model: "", providers: []},
+    }));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("binding fixture reached"),
+    });
+    expect(requests).toEqual(["/im/v1/device-binding/start"]);
+    const statePath = join(dir, ".gateway-state.json");
+    const foreign = {pid: process.pid, ready: false, process_start: await processBirth(process.pid), config_path: config};
+    await writeFile(statePath, JSON.stringify(foreign));
+    await expect(exec(process.execPath, args, {env, timeout: 8000})).rejects.toMatchObject({
+      stderr: expect.stringContaining("Stop this node before device binding"),
+    });
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual(foreign);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it("reads login registration while a live lifecycle writer holds the lock", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-login-status-")));
+  const config = join(dir, "config.yaml");
+  const owner = join(dir, ".gateway-owner", ".gateway-lifecycle.lock.json");
+  const lease = {pid: process.pid, process_start: await processBirth(process.pid), acquired_at: Date.now()};
+  try {
+    await writeFile(config, "{}");
+    await mkdir(join(dir, ".gateway-lifecycle.lock"));
+    await mkdir(join(dir, ".gateway-owner"));
+    await writeFile(owner, JSON.stringify(lease));
+    const module = pathToFileURL(resolve("apps/node/lib/lifecycle.js")).href;
+    const query = `import {manageGateway} from ${JSON.stringify(module)};
+      console.log((await manageGateway(process.argv[1], {}, "autostart-status")).text);`;
+    const {stdout} = await exec(process.execPath, ["--input-type=module", "-e", query, config], {
+      env: {...process.env, NANO_TEST_AUTOSTART_DIR: dir}, timeout: 5000,
+    });
+    expect(stdout.trim()).toBe("disabled");
+    expect(JSON.parse(await readFile(owner, "utf8"))).toEqual(lease);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+it("acknowledges a repeated Desktop bind while the same gateway is initializing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nano-binding-start-"));
+  const configPath = join(await realpath(dir), "config.yaml");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "bind-test", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    llm: { default_model: "", providers: [] },
+  };
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(join(dir, ".gateway-state.json"), JSON.stringify({
+      config_path: configPath, pid: process.pid, process_start: await processBirth(process.pid), ready: false,
+    }));
+    const result = await manageGateway(configPath, config, "ensure-started");
+    expect(result.state).toMatchObject({ pid: process.pid, ready: false });
+    await expect(manageGateway(configPath, config, "start")).rejects.toThrow("already running");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 it("manages one real node, preserves its environment, and refuses a reused PID", async () => {
   const home = await mkdtemp(join(tmpdir(), "nano-lifecycle-"));
   const config = join(home, "config.yaml");
@@ -120,7 +232,7 @@ it("applies configured proxy routing to initialized HTTP clients and inherited t
     origin = createHttpsServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) => response.end(request.url));
     const web = new WebSocketServer({ server: origin });
     web.on("connection", socket => socket.on("message", data => {
-      const frame=JSON.parse(data.toString()); socket.send(JSON.stringify({type:"ack",payload:{message_type:frame.type,probe:"websocket-through-proxy"}}));
+      const frame=JSON.parse(data.toString()); socket.send(JSON.stringify({type:"ack",payload:{message_type:frame.type,node_id:"proxy-test",gateway_access_token:"gateway-test",node_epoch:1,relay_request_ids:1,work_sync_http:1,agent_lifecycle_v1:1,agent_lifecycles:[],probe:"websocket-through-proxy"}}));
     }));
     await new Promise<void>(resolve => origin!.listen(0, "127.0.0.1", resolve));
     const originPort = (origin.address() as import("node:net").AddressInfo).port;
@@ -150,7 +262,7 @@ it("applies configured proxy routing to initialized HTTP clients and inherited t
       await get(direct+'/warm-http'); await (await fetch(direct+'/warm-fetch')).text();
       applyGatewayEnvironment({gateway:{environment:{NODE_USE_ENV_PROXY:'1',HTTP_PROXY:'http://127.0.0.1:${proxyPort}',HTTPS_PROXY:'http://127.0.0.1:${proxyPort}',NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1'}}});
       const result={http:await get(target+'/http'),fetch:await(await fetch(target+'/fetch')).text()};
-      const relay=new WebRelayConnection({url:target,credentials:()=>({accessToken:'fixture',registration:{node_id:'proxy-test'}}),onFrame(){},ackTimeoutMs:2000});result.websocket=(await relay.start()).probe;await relay.stop();
+      const relay=new WebRelayConnection({url:target,credentials:()=>({accessToken:'fixture',registration:{node_id:'proxy-test',agents:[]}}),onFrame(){},ackTimeoutMs:2000});result.websocket=(await relay.start()).probe;await relay.stop();
       result.tool=(await promisify(execFile)(process.execPath,['--input-type=module','-e',\`console.log(await(await fetch('https://proxy-only.invalid:${originPort}/tool')).text())\`],{env:process.env})).stdout.trim();
       result.bypass=await(await fetch(direct+'/no-proxy')).text();
       applyGatewayEnvironment({gateway:{environment:{HTTPS_PROXY:'http://127.0.0.1:9'}}});
@@ -167,3 +279,186 @@ it("applies configured proxy routing to initialized HTTP clients and inherited t
     await rm(home, {recursive:true,force:true});
   }
 }, 30000);
+
+it("fails fast within seconds and surfaces gateway.log reason when foreground process crashes on startup", async () => {
+  const home = await mkdtemp(join(tmpdir(), "nano-fastfail-"));
+  const config = join(home, "config.yaml");
+  try {
+    // Setting NODE_OPTIONS in gateway.environment leaves the parent CLI intact while making the spawned foreground child crash immediately.
+    await writeFile(
+      config,
+      JSON.stringify({
+        node: { node_id: "crash-node", user_id: "owner" },
+        im_service: { url: "http://127.0.0.1:9", token: "device-test" },
+        agents: [],
+        gateway: {
+          autostart: false,
+          startup_timeout_seconds: 60,
+          environment: { NODE_OPTIONS: "--require /nonexistent-fastfail-fixture.cjs" },
+        },
+        llm: { default_model: "", providers: [] },
+      }),
+    );
+    const startedAt = Date.now();
+    await expect(
+      exec(
+        process.execPath,
+        [resolve("apps/node/lib/cli.js"), "start", "--config", config],
+        { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 15000 },
+      ),
+    ).rejects.toThrow(/Gateway exited before becoming ready.*nonexistent-fastfail-fixture/);
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed while still serializing live holders", async () => {
+  const home = await mkdtemp(join(tmpdir(), "nano-deadlock-"));
+  const config = join(home, "config.yaml");
+  const env = { ...process.env, NANO_OWNER_CONFIG_ROOT: home };
+  let ignorer: ReturnType<typeof spawn> | undefined;
+  let killerCli: ReturnType<typeof spawn> | undefined;
+  let liveHolder: ReturnType<typeof spawn> | undefined;
+  const cli = (timeoutMs: number, ...args: string[]) =>
+    exec(
+      process.execPath,
+      [resolve("apps/node/lib/cli.js"), ...args, "--config", config],
+      { env, timeout: timeoutMs },
+    );
+  try {
+    await writeFile(
+      config,
+      JSON.stringify({
+        node: { node_id: "deadlock-node", user_id: "owner" },
+        im_service: { url: "http://127.0.0.1:9", token: "device-test" },
+        agents: [],
+        gateway: {
+          autostart: false,
+          shutdown_grace_seconds: 30,
+        },
+        llm: { default_model: "", providers: [] },
+      }),
+    );
+
+    // 1. Start a dummy process that ignores SIGTERM so `cli stop` holds `.gateway-lifecycle.lock`.
+    ignorer = spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+      { stdio: "ignore" },
+    );
+    await new Promise((r) => ignorer!.once("spawn", r));
+    const { processBirth } = await import("../src/lifecycle.js");
+    const birth = await processBirth(ignorer.pid!);
+    expect(birth).toBeTruthy();
+    await writeFile(
+      join(home, ".gateway-state.json"),
+      JSON.stringify({
+        pid: ignorer.pid,
+        config_path: await (await import("node:fs/promises")).realpath(config),
+        process_start: birth,
+        ready: true,
+      }),
+    );
+
+    killerCli = spawn(
+      process.execPath,
+      [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
+      { env, stdio: "ignore" },
+    );
+    await expect.poll(
+      async () =>
+        (await import("node:fs")).existsSync(join(home, ".gateway-lifecycle.lock")),
+      { interval: 25, timeout: 5000 },
+    ).toBe(true);
+
+    // 2. Force-kill both the lock-holding CLI and the dummy gateway, leaving `.gateway-lifecycle.lock` & `.gateway-state.json` behind.
+    killerCli.kill("SIGKILL");
+    ignorer.kill("SIGKILL");
+    await Promise.all([
+      new Promise((r) => killerCli!.once("exit", r)),
+      new Promise((r) => ignorer!.once("exit", r)),
+    ]);
+
+    const t0 = Date.now();
+    const statusAfterKill = await cli(5000, "status");
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(statusAfterKill.stdout).toContain("NOT RUNNING");
+
+    // 3. Verify a live lock holder is NOT prematurely stolen, and waits cleanly until released.
+    ignorer = spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 600)); setInterval(() => {}, 1000);"],
+      { stdio: "ignore" },
+    );
+    await new Promise((r) => ignorer!.once("spawn", r));
+    const liveBirth = await processBirth(ignorer.pid!);
+    await writeFile(
+      join(home, ".gateway-state.json"),
+      JSON.stringify({
+        pid: ignorer.pid,
+        config_path: await (await import("node:fs/promises")).realpath(config),
+        process_start: liveBirth,
+        ready: true,
+      }),
+    );
+    liveHolder = spawn(
+      process.execPath,
+      [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
+      { env, stdio: "ignore" },
+    );
+    await expect.poll(
+      async () =>
+        (await import("node:fs")).existsSync(join(home, ".gateway-lifecycle.lock")),
+      { interval: 25, timeout: 5000 },
+    ).toBe(true);
+    const tLive = Date.now();
+    const serializedStatus = await cli(10000, "status");
+    expect(Date.now() - tLive).toBeGreaterThanOrEqual(350);
+    expect(serializedStatus.stdout).toContain("NOT RUNNING");
+
+    // 4. Signal-exit leftover `.gateway-owner/*.json` (without lockDir) AND concurrent dead-lock reapers
+    // must NEVER steal a newly acquired live lock or trigger proper-lockfile ECOMPROMISED across >1s heartbeat!
+    const { mkdir } = await import("node:fs/promises");
+    const ownerDir = join(home, ".gateway-owner");
+    await mkdir(ownerDir, { recursive: true });
+    await writeFile(
+      join(ownerDir, ".gateway-lifecycle.lock.json"),
+      JSON.stringify({ pid: 999999991, process_start: "signal-exit-residue", acquired_at: 1 }),
+    );
+    ignorer = spawn(
+      process.execPath,
+      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 1400)); setInterval(() => {}, 1000);"],
+      { stdio: "ignore" },
+    );
+    await new Promise((r) => ignorer!.once("spawn", r));
+    const raceBirth = await processBirth(ignorer.pid!);
+    await writeFile(
+      join(home, ".gateway-state.json"),
+      JSON.stringify({
+        pid: ignorer.pid,
+        config_path: await (await import("node:fs/promises")).realpath(config),
+        process_start: raceBirth,
+        ready: true,
+      }),
+    );
+    // Also plant a dead `.gateway-lifecycle.lock` so 4 concurrent callers race to reap + hold >1s + serialize!
+    await mkdir(join(home, ".gateway-lifecycle.lock"), { recursive: true });
+    const concurrentResults = await Promise.all([
+      cli(15000, "stop"),
+      cli(15000, "status"),
+      cli(15000, "status"),
+      cli(15000, "status"),
+    ]);
+    expect(concurrentResults[0]!.stdout).toContain("STOPPED");
+    for (const r of concurrentResults.slice(1)) {
+      expect(r.stdout).toMatch(/RUNNING|NOT RUNNING/);
+    }
+  } finally {
+    ignorer?.kill("SIGKILL");
+    killerCli?.kill("SIGKILL");
+    liveHolder?.kill("SIGKILL");
+    await cli(5000, "stop").catch(() => {});
+    await rm(home, { recursive: true, force: true });
+  }
+}, 40000);

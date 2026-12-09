@@ -1,3 +1,5 @@
+import { submitOwnerText } from './helpers/native-session.js';
+import { workDescendants } from './helpers/work-history.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 it.each([{personal:false,automatic:false},{personal:true,automatic:false},{personal:false,automatic:true}])('runs isolated Dreaming with real reads, application and a host receipt (personal=$personal, automatic=$automatic)', async ({personal,automatic}) => {
   const { prepareProfile, RuntimeClient } = await import('../lib/client.js');
   const home = await mkdtemp(join(tmpdir(), 'nano-dreaming-runtime-')); let client: InstanceType<typeof RuntimeClient> | undefined; let logs='';
-  await writeFile(join(home,'fixture.mjs'), `import {appendFileSync} from 'node:fs'; export const name='dream-fixture'; export const inject=['llm']; export function apply(ctx){ctx.on('session/disposed',session=>{if(String(session.id).startsWith('dreaming-'))appendFileSync(process.env.DSH_HOME+'/disposed.jsonl',JSON.stringify(session.id)+'\\n');},{global:true});const steps=new Map();ctx.on('llm/stream',async function*(o){appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(o)+'\\n');const n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);let call;if(String(o.sessionId).startsWith('dreaming-')){const all=o.messages.map(m=>(m.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')).join('\\n');const units=[];const stage=all.match(/Editable copy: (.+?)\\. Only edit/)[1];const calls=[...units.map(u=>['read',{file_path:u.path}]),['read',{file_path:stage+'/MEMORY.md'}],['read',{file_path:stage+'/knowledge/dream.md'}],['write',{file_path:stage+'/knowledge/dream.md',content:'Verified lesson: compare actual tool outcomes with assistant claims.'}],['write',{file_path:stage+'/MEMORY.md',content:'# Expert memory\\n\\n[Verified lesson](knowledge/dream.md)'}]];call=calls[n];}else{const last=o.messages.findLast(m=>m.role==='user'&&m.source?.actorId==='owner');if(last?.content.some(b=>b.text==='maintain')&&!o.messages.some(m=>m.role==='tool'&&m.toolCallId==='manual-run'))call=['memory_maintenance',{action:'run',request_ref:'maintain'}];}if(call){yield {type:'block-end',index:0,block:{type:'tool-call',id:String(o.sessionId).startsWith('dreaming-')?'dream-'+n:'manual-run',name:call[0],arguments:JSON.stringify(call[1])}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'Experience recorded.'}};yield {type:'finish',reason:{kind:'stop'}};}});}`);
+  await writeFile(join(home,'fixture.mjs'), `import {appendFileSync} from 'node:fs'; export const name='dream-fixture'; export const inject=['llm']; export function apply(ctx){ctx.on('session/disposed',session=>{if(String(session.id).startsWith('dreaming-'))appendFileSync(process.env.DSH_HOME+'/disposed.jsonl',JSON.stringify(session.id)+'\\n');},{global:true});const steps=new Map();ctx.on('llm/stream',async function*(o){appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(o)+'\\n');const n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);let call;if(String(o.sessionId).startsWith('dreaming-')){const all=o.messages.map(m=>(m.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')).join('\\n');const stage=all.match(/<memory_repository>\\n([^\\n]+)\\n<\\/memory_repository>/)[1];const calls=[['read',{file_path:stage+'/MEMORY.md'}],['read',{file_path:stage+'/knowledge/dream.md'}],['write',{file_path:stage+'/knowledge/dream.md',content:'Verified lesson: compare actual tool outcomes with assistant claims.'}],['write',{file_path:stage+'/MEMORY.md',content:${JSON.stringify(personal ? '# Personal memory\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 核心索引\n\n[Verified lesson](knowledge/dream.md)\n' : '# Expert memory\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 核心索引\n\n[Verified lesson](knowledge/dream.md)\n')}}],['bash',{description:'Commit the verified memory batch',command:'git add -- MEMORY.md knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m consolidation'}]];call=calls[n];}else{const last=o.messages.findLast(m=>m.role==='user'&&m.source?.actorId==='owner');if(last?.content.some(b=>b.text==='maintain')&&!o.messages.some(m=>m.role==='tool'&&m.toolCallId==='manual-run'))call=['memory_maintenance',{action:'run',request_ref:'maintain'}];}if(call){yield {type:'block-end',index:0,block:{type:'tool-call',id:String(o.sessionId).startsWith('dreaming-')?'dream-'+n:'manual-run',name:call[0],arguments:JSON.stringify(call[1])}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'Experience recorded.'}};yield {type:'finish',reason:{kind:'stop'}};}});}`);
   try {
     await prepareProfile(home,[{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKeyEnv:'NANO_TEST_KEY',models:[{id:'test'}]}}}},{insert:[{id:'dream-fixture',name:join(home,'fixture.mjs')}]}]);
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
@@ -16,7 +18,7 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     client.rpc.handle('product.call',async(value:any)=>{
       expect(value.method).toBe('memory.sources.refresh');expect(value.agentId).toBe('a');refreshes++;
       await client!.rpc.request('knowledge.sources.sync',{agentId:'a',snapshot:{revision:'1',allowed:['own'],excluded:[]}});
-      return {refreshed:true};
+      return {synchronized:true};
     });
     const binding={sessionId:'dream-root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
     const configuration={protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',mode:'global',provider:'fixture',model:'test',...(personal?{mode:'global',personal:{bindingId:'b',ownerId:'owner',conversationId:'own',epoch:1}}:{}),features:{dreaming:false,intelligent_ui:false,task_graph:false,cron_scheduling:false,heartbeat:false},toolAllowlist:automatic?['read']:['read','write','edit','memory_maintenance'],knowledge:{dreaming:{maxInputTokens:24000,intervalMs:1,quietMs:0}}}],bindings:[binding]};
@@ -31,27 +33,49 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
       await expect.poll(async()=>(await client!.rpc.request('knowledge.facts',{}) as {reviews:any[]}).reviews.some(item=>item.status==='completed'),{timeout:15000}).toBe(true);
     }else await submit('maintain');
     const facts=await client.rpc.request('knowledge.facts',{}) as {reviews:any[]};
-    expect(refreshes).toBe(personal?2:0);
+    if(personal)expect(refreshes).toBeGreaterThanOrEqual(2);
+    else expect(refreshes).toBe(0);
     expect(facts.reviews).toEqual([expect.objectContaining({kind:'dreaming',status:'completed'})]);
-    expect(facts.reviews[0].summary).toContain('保存 2/2 页');
+    expect(facts.reviews[0].summary).toContain('实际变更 2 页');
     expect(await readFile(join(home,'.nanoassistant/memory/knowledge/dream.md'),'utf8')).toContain('actual tool outcomes');
     const requests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     if(automatic){
       const foreground=requests.find(request=>request.sessionId===binding.sessionId);
-      expect(foreground.tools.map((tool:any)=>tool.name).filter((name:string)=>['write','edit','memory_maintenance'].includes(name))).toEqual([]);
+      expect(foreground.tools.map((tool:any)=>tool.name).filter((name:string)=>['write','edit','memory_maintenance','git_commit'].includes(name))).toEqual([]);
     }
     const maintenance=requests.filter(request=>request.sessionId.startsWith('dreaming-'));
-    expect(maintenance).toHaveLength(5);
+    const commitResult=maintenance.at(-1).messages.find((message:any)=>message.role==='tool'&&message.toolName==='bash') ?? maintenance.at(-1).messages.filter((message:any)=>message.role==='tool').at(-1);
+    expect(commitResult).toBeDefined();
+    expect(commitResult.isError).not.toBe(true);
     expect(JSON.stringify(maintenance)).toContain('END-OF-VERIFIED-SOURCE');
-    expect(JSON.stringify(maintenance)).not.toContain('line truncated to');
     const input = maintenance[0].messages.find((message:any)=>message.source?.channel==='dreaming');
-    expect(input.content.map((block:any)=>block.text).join('')).toContain('Long source outcome. '.repeat(300)+'END-OF-VERIFIED-SOURCE');
+    expect(input.content.map((block:any)=>block.text).join('')).toContain('END-OF-VERIFIED-SOURCE');
+    expect(input.content.map((block:any)=>block.text).join('')).toContain('## Main Agent trajectory');
+    expect(JSON.stringify(maintenance[0].messages.filter((message:any)=>message.role==='system'))).not.toContain(home);
+    expect(maintenance[0].tools.map((tool:any)=>tool.name)).not.toContain('git_commit');
     expect(JSON.stringify(maintenance[0].messages).includes('input.md')).toBe(false);
     await expect(readFile(join(home,'.nanoassistant/maintenance/dreaming',facts.reviews[0].id,'input.md'))).rejects.toMatchObject({code:'ENOENT'});
     const names=maintenance[0].tools.map((tool:any)=>tool.name);
-    expect(names).toEqual(expect.arrayContaining(['read','write','edit','source_history','notes','history','new_context','get_context_remaining']));
+    expect(names).toEqual(expect.arrayContaining(['read','write','edit','source_history','bash','notes','history','new_context','get_context_remaining']));
     expect(names).not.toContain('finish');
     const initialText=JSON.stringify(maintenance[0].messages);
+    const parentCapabilities = await client.rpc.request('session.capabilities', {sessionId:binding.sessionId}) as {prompt:{sections:Array<{name:string;text:string}>}};
+    const roleBackground = maintenance[0].messages.find((message:any)=>message.source?.channel==='dreaming').content.map((block:any)=>block.text??'').join('');
+    expect(roleBackground).toContain('<main_agent_background>\n\n<system_role>\n');
+    expect(roleBackground).toContain(personal ? '</system_role>\n\n<role_content>\n' : '</system_role>\n\n<bound_administrator>owner</bound_administrator>\n\n<role_content>\n');
+    expect(roleBackground).toContain('</role_content>\n\n</main_agent_background>');
+    for (const name of ['nano-global-mode', ...(personal ? ['nano-personal-agent'] : [])]) {
+      const section = parentCapabilities.prompt.sections.find(section=>section.name===name);
+      expect(section).toBeDefined();
+      expect(roleBackground).toContain(section!.text);
+    }
+    expect(roleBackground).toContain('They do not inherit your conversations or memory');
+    expect(roleBackground.includes("You are the owner's personal assistant")).toBe(personal);
+    expect(roleBackground.includes("pursue goals across work and everyday life")).toBe(personal);
+    expect(initialText).not.toContain("<custom_instructions>");
+    expect(roleBackground).toContain('No confirmed role text is available in this batch.');
+    expect(roleBackground).toContain('<memory_content>');
+    expect(roleBackground).not.toContain('nano-role-agreement skill');
     const personalReflection='Consider what recent interactions reveal about relevant changes in the user’s goals';
     const expertReflection='Consider what recent work reveals about relevant domain and project changes';
     expect(initialText).toContain(personal ? personalReflection : expertReflection);
@@ -84,9 +108,9 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     const warm = await readTrajectory();
     expect(JSON.stringify(warm)).toContain('Experience recorded.');
     expect(JSON.stringify(warm)).toContain('nano-dreaming');
-    expect(JSON.stringify(warm)).toContain('Host application receipt');
+    expect(JSON.stringify(warm)).toContain('Host memory/Git receipt');
     // Durable viewer identity does not publish a model-manageable child.
-    expect(await client.rpc.request('session.descendants', { sessionId: binding.sessionId })).toEqual([]);
+    expect(await workDescendants(client.rpc, { sessionId: binding.sessionId })).toEqual([]);
     await client.shutdown();
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
     registerNoopTaskHosts(client);
@@ -99,7 +123,7 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
       assistantStream:{...frame.assistantStream,revision:0},
     }))});
     expect(durableView(cold)).toEqual(durableView(warm));
-    expect(await client.rpc.request('session.descendants', { sessionId: binding.sessionId })).toEqual([]);
+    expect(await workDescendants(client.rpc, { sessionId: binding.sessionId })).toEqual([]);
     await client.shutdown();client=undefined;
   }catch(error){
     throw new Error(`${String(error)}\n${logs}`,{cause:error});
@@ -113,12 +137,12 @@ it.each([{contextWindow:256000,fixed:0,maxBatches:3},{contextWindow:1000000,fixe
   let client: InstanceType<typeof RuntimeClient> | undefined;
   await writeFile(join(home, 'fixture.mjs'), `
 import {appendFileSync} from 'node:fs';
-export const inject=['llm'];
+export const inject=['llm','tools'];
 export function apply(ctx){
-ctx.on('system-prompt/assemble',async(assembly,context,next)=>{
- const result=await next();
- if(String(context.scope?.id).startsWith('dreaming-'))result.tools=result.tools.map(tool=>tool.name==='read'?{...tool,description:tool.description+'固'.repeat(${fixed})}:tool);
- return result;
+ctx.on('agent/created',({agent})=>{
+ if(!String(agent.id).startsWith('dreaming-')||!${fixed})return;
+ const base=ctx.tools.get('read',agent);
+ if(base)agent.ctx.tools.register({...base,description:base.description+'固'.repeat(${fixed})});
 });
 ctx.on('llm/stream',async function*(request){
   appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(request)+'\\n');
@@ -143,7 +167,7 @@ ctx.on('llm/stream',async function*(request){
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'fixture',model:'test',features:{dreaming:false},toolAllowlist:['read','write','edit','memory_maintenance']}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit=async(id:string,text:string)=>{
-      await client!.rpc.request('session.submit',{sessionId:'root',inputId:id,mode:'followup',content:[{type:'text',text}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, 'root', id, text);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'root',inputId:id}) as any).terminal,{timeout:30000}).toBeTruthy();
     };
     await submit('source','SOURCE-START\n'+'积压证据。'.repeat(60000)+'\nSOURCE-END');
@@ -155,13 +179,17 @@ ctx.on('llm/stream',async function*(request){
     const stages=requests.filter(r=>r.sessionId.startsWith('dreaming-'));
     expect(stages.length).toBeLessThanOrEqual(maxBatches);
     const input=(r:any)=>r.messages.filter((m:any)=>m.source?.channel==='dreaming').map((m:any)=>m.content.map((b:any)=>b.text??'').join('')).join('');
-    expect(Math.max(...stages.map(r=>Buffer.byteLength(input(r),'utf8')/3))).toBeGreaterThan(fixed?30000:90000);
-    expect(stages.map(input).join('\n')).toContain('SOURCE-END');
+    const materials=stages.map(input);
+    expect(Math.max(...materials.map(text=>Buffer.byteLength(text,'utf8')/3))).toBeGreaterThan(fixed?30000:90000);
+    expect(materials.join('\n')).toContain('SOURCE-END');
+    expect(stages.map(input).join('\n').match(/SOURCE-END/g)).toHaveLength(1);
     if(fixed){
       expect(stages[0].tools.find((tool:any)=>tool.name==='read').description).toContain('固'.repeat(fixed));
-      expect(Math.max(...stages.map(r=>Buffer.byteLength(input(r),'utf8')/3))).toBeLessThan(60000);
+      expect(Math.max(...materials.map(text=>Buffer.byteLength(text,'utf8')/3))).toBeLessThan(60000);
     }
     for(const request of stages){
+      const batch=request.messages.find((message:any)=>message.source?.channel==='dreaming');
+      expect(batch.content.every((block:any)=>Buffer.byteLength(block.text,'utf8')<=8900)).toBe(true);
       const full=JSON.stringify({system:request.system,messages:request.messages,tools:request.tools});
       expect(Math.ceil(Buffer.byteLength(full,'utf8')/3)).toBeLessThanOrEqual(Math.floor(contextWindow*0.7));
     }

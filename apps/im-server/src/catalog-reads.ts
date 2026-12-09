@@ -1,6 +1,7 @@
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {randomUUID} from 'node:crypto';
 import type {ImContext} from './context.js';
-import type {NodeCapabilities} from './node-rpc-contracts.js';
+import type {NodeCapabilities} from '@nano/product-contracts/node-rpc';
 
 /** Scope confirmed candidates to the exact authenticated binding and saved configuration. */
 export interface CatalogScope {
@@ -10,7 +11,7 @@ export interface CatalogScope {
   node_epoch: number;
   workspace_root?: string | null;
   profile_version?: number;
-  connection: object;
+  connection: {managedWindows?: boolean};
 }
 export interface CatalogRead {
   capabilities: NodeCapabilities;
@@ -26,12 +27,26 @@ interface Slot {
   abort?: AbortController;
   requestId?: string;
 }
+const slotKey = (scope: CatalogScope) => JSON.stringify([scope.owner_id,scope.node_id,scope.agent_id ?? null,1]);
+const sameScope = (left: CatalogScope, right: CatalogScope) =>
+  left.connection === right.connection && left.node_epoch === right.node_epoch &&
+  left.workspace_root === right.workspace_root && left.profile_version === right.profile_version;
+const freshResult = (slot?: Slot) =>
+  slot?.capturedAt !== undefined && Date.now() - slot.capturedAt < 300000 ? slot.result : undefined;
 const unavailable = () => Object.assign(new Error('Catalog read superseded'), {statusCode:503});
 
 /** Own bounded, memory-only candidates and refreshes independently of configuration writes. */
 export class CatalogReads {
   private readonly slots = new Map<string, Slot>();
+  private readonly modelRevisions = new WeakMap<object, string>();
   private active = 0;
+
+  /** The setup response and the change notification can observe the same commit in either order. */
+  observeModelRevision(connection: {node_id: string}, revision: string): void {
+    if (this.modelRevisions.get(connection) === revision) return;
+    this.modelRevisions.set(connection, revision);
+    this.invalidateNode(connection.node_id);
+  }
 
   /** Invalidate delivered results and cancel waiters before a changed catalog can be read. */
   invalidateNode(nodeId: string): void {
@@ -39,6 +54,12 @@ export class CatalogReads {
       this.slots.delete(key);
       slot.abort?.abort(unavailable());
     }
+  }
+
+  /** Read an already confirmed catalog without starting or waiting for a Gateway inspection. */
+  peek(scope: CatalogScope): CatalogRead | undefined {
+    const slot = this.slots.get(slotKey(scope));
+    return slot && sameScope(slot.scope, scope) ? freshResult(slot) : undefined;
   }
 
   /** Reuse a confirmed value for five minutes or join one deadline-bounded refresh.
@@ -50,10 +71,9 @@ export class CatalogReads {
    *   Candidates, their original capture time and a fence for final response/snapshot writes.
    */
   read(scope: CatalogScope, load: (signal: AbortSignal, requestId: string) => Promise<NodeCapabilities>): Promise<CatalogRead> {
-    const key = JSON.stringify([scope.owner_id,scope.node_id,scope.agent_id ?? null,1]);
+    const key = slotKey(scope);
     let slot = this.slots.get(key);
-    if (slot && (slot.scope.connection !== scope.connection || slot.scope.node_epoch !== scope.node_epoch
-      || slot.scope.workspace_root !== scope.workspace_root || slot.scope.profile_version !== scope.profile_version)) {
+    if (slot && !sameScope(slot.scope, scope)) {
       this.slots.delete(key);
       slot.abort?.abort(unavailable());
       slot = undefined;
@@ -69,7 +89,8 @@ export class CatalogReads {
     this.slots.delete(key);
     this.slots.set(key,slot);
     const entry = slot, current = () => this.slots.get(key) === entry;
-    if (entry.result && Date.now() - entry.capturedAt! < 300000) return Promise.resolve(entry.result);
+    const cached = freshResult(entry);
+    if (cached) return Promise.resolve(cached);
     if (entry.pending) return entry.pending;
     if (entry.failure && Date.now() < entry.failure.retryAt) return Promise.reject(entry.failure.error);
     const controller = new AbortController(), started = Date.now();
@@ -82,7 +103,8 @@ export class CatalogReads {
       abort = () => reject(controller.signal.reason ?? unavailable());
       controller.signal.addEventListener('abort',abort,{once:true});
     });
-    const timer = setTimeout(() => controller.abort(Object.assign(new Error('Catalog response timeout'), {statusCode:504})),9000);
+    const timeoutMs = inspectionTimeouts(scope.connection.managedWindows === true).rpcMs;
+    const timer = setTimeout(() => controller.abort(Object.assign(new Error('Catalog response timeout'), {statusCode:504})),timeoutMs);
     // A loader may fail synchronously or ignore abort; neither may retain this slot's waiter.
     let loaded: Promise<NodeCapabilities>;
     try { loaded = load(controller.signal,entry.requestId); } catch (error) { loaded = Promise.reject(error); }

@@ -1,19 +1,9 @@
+import { testAuthUser } from "../../test/auth-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "alex",
-  display_name: "Alex",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "alex", "Alex");
 
 describe("auth-store", () => {
   beforeEach(() => {
@@ -76,5 +66,24 @@ describe("auth-store", () => {
     expect(useAuthStore.getState().replaceUser(SAMPLE_USER)).toBe(false);
     expect(useAuthStore.getState().user?.id).toBe("user-b");
     expect(useAuthStore.getState().accessToken).toBe("access-b");
+  });
+
+  it("converges hydrate to hydrationError when restoration throws unexpectedly and recovers on retry", async () => {
+    useAuthStore.setState({ hydrated: false, hydrationError: false, user: null, accessToken: null });
+    const sessionModule = await import("./auth-session");
+    const restoreSpy = vi.spyOn(sessionModule, "restoreSession").mockRejectedValueOnce(new TypeError("locks unavailable"));
+
+    await expect(useAuthStore.getState().hydrate()).resolves.toBeUndefined();
+    expect(useAuthStore.getState().hydrated).toBe(false);
+    expect(useAuthStore.getState().hydrationError).toBe(true);
+
+    restoreSpy.mockImplementationOnce(async () => {
+      expect(useAuthStore.getState().hydrationError).toBe(false);
+      useAuthStore.getState().setSession({ access_token: "recovered", user: SAMPLE_USER }, true);
+    });
+    await useAuthStore.getState().hydrate();
+    expect(useAuthStore.getState().hydrated).toBe(true);
+    expect(useAuthStore.getState().hydrationError).toBe(false);
+    expect(useAuthStore.getState().accessToken).toBe("recovered");
   });
 });

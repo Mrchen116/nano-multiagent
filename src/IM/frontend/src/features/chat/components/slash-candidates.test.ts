@@ -80,27 +80,27 @@ const skill = (name: string, location: string | null, description = ""): AgentAl
   location,
 });
 
-describe("resolveEnabledSkills (config whitelist ∩ capabilities)", () => {
+describe("resolveEnabledSkills (capabilities minus denylist)", () => {
   const caps = [skill("pr-review", "/a"), skill("doc", "/b"), skill("log", "/c")];
 
-  it("intersects capabilities with a non-empty whitelist by name", () => {
-    const out = resolveEnabledSkills(["pr-review", "doc"], caps);
+  it("excludes disabled skills from capabilities by name", () => {
+    const out = resolveEnabledSkills(["log"], caps);
     expect(out.map((s) => s.name)).toEqual(["pr-review", "doc"]);
   });
 
-  it("excludes capabilities skills not in the whitelist", () => {
-    const out = resolveEnabledSkills(["doc"], caps);
+  it("excludes multiple disabled skills", () => {
+    const out = resolveEnabledSkills(["pr-review", "log"], caps);
     expect(out.map((s) => s.name)).toEqual(["doc"]);
     expect(out.some((s) => s.name === "pr-review")).toBe(false);
   });
 
-  it("empty whitelist means all discovered skills (runtime parity)", () => {
+  it("empty denylist means all discovered skills (runtime parity)", () => {
     const out = resolveEnabledSkills([], caps);
     expect(out.map((s) => s.name)).toEqual(["pr-review", "doc", "log"]);
   });
 
-  it("explicit empty whitelist exposes no skills", () => {
-    expect(resolveEnabledSkills([], caps, "explicit_allowlist")).toEqual([]);
+  it("disabling all discovered skills exposes no skills", () => {
+    expect(resolveEnabledSkills(["pr-review", "doc", "log"], caps)).toEqual([]);
   });
 });
 

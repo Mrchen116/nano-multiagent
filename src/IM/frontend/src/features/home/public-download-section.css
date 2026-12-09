@@ -1,0 +1,404 @@
+/* Hero CTA & Unified Download Hub (v5: Obsidian Primary + Crisp White Hairline Secondary + Balanced Lilac/Butter Accents) */
+.crew-hero-cta-group {
+  margin-top: 24px;
+}
+
+.crew-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.crew-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 24px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--crew-ink);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 10px 24px -14px rgba(24, 23, 28, 0.42);
+  transition: background 140ms ease;
+}
+
+.crew-primary:hover {
+  background: var(--crew-ink-hover);
+}
+
+.crew-primary--download svg {
+  width: 17px;
+  height: 17px;
+}
+
+.crew-secondary-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 22px;
+  border-radius: 999px;
+  border: 1px solid var(--crew-line-strong);
+  background: #ffffff;
+  color: var(--crew-ink);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px -4px rgba(24, 23, 28, 0.08);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.crew-secondary-cta:hover {
+  background: var(--crew-lilac-soft);
+  border-color: var(--crew-lilac-border);
+  color: var(--crew-ink);
+}
+
+.crew-hero-platforms {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--crew-muted);
+}
+
+.crew-hero-platforms-link {
+  color: var(--crew-ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--crew-line-strong);
+  text-underline-offset: 3px;
+}
+
+.crew-hero-platforms-link:hover {
+  text-decoration-color: var(--crew-ink);
+}
+
+/* Unified Download Card Box inside Act 4 #getting-started */
+.crew-download-shell {
+  background: #ffffff;
+  border: 1px solid var(--crew-line);
+  border-radius: 20px;
+  padding: 28px 30px 24px;
+  box-shadow: 0 20px 44px -36px rgba(24, 23, 21, 0.2);
+}
+
+.crew-download-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 22px;
+  flex-wrap: wrap;
+}
+
+.crew-download-head-copy h3 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--crew-ink);
+}
+
+.crew-download-head-copy p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--crew-muted);
+}
+
+.crew-download-web-btn {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 13.5px;
+}
+
+.crew-download-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.crew-plat-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--crew-bg-warm);
+  border: 1px solid var(--crew-line);
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.crew-plat-card.is-detected {
+  background: #ffffff;
+  border: 1.5px solid var(--crew-ink);
+  box-shadow: 0 14px 28px -20px rgba(24, 23, 21, 0.24);
+}
+
+.crew-plat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.crew-plat-glyph {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--crew-bg-track);
+  color: var(--crew-ink);
+  display: grid;
+  place-items: center;
+}
+
+.crew-plat-card.is-detected .crew-plat-glyph {
+  background: var(--crew-butter);
+  color: var(--crew-butter-ink);
+}
+
+.crew-plat-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--crew-butter);
+  color: var(--crew-butter-ink);
+  border: 1px solid var(--crew-butter-border);
+  white-space: nowrap;
+}
+
+.crew-plat-card h4 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--crew-ink);
+}
+
+.crew-plat-req {
+  font-size: 12.5px;
+  color: var(--crew-muted);
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+
+.crew-plat-desc {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--crew-ink-2);
+  flex: 1;
+}
+
+.crew-plat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--crew-line-strong);
+  background: #ffffff;
+  color: var(--crew-ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: center;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+a.crew-plat-btn:hover {
+  background: var(--crew-bg-warm);
+  border-color: var(--crew-ink);
+  color: var(--crew-ink);
+}
+
+.crew-plat-card.is-detected a.crew-plat-btn {
+  background: var(--crew-ink);
+  border-color: var(--crew-ink);
+  color: #ffffff;
+}
+
+.crew-plat-card.is-detected a.crew-plat-btn:hover {
+  background: var(--crew-ink-hover);
+  border-color: var(--crew-ink-hover);
+}
+
+.crew-plat-btn.is-soon {
+  background: var(--crew-bg-track);
+  border-style: dashed;
+  border-color: var(--crew-line-strong);
+  color: var(--crew-muted);
+  cursor: default;
+}
+
+.crew-plat-btn.is-muted {
+  background: var(--crew-bg-track);
+  border-color: var(--crew-line);
+  color: var(--crew-muted);
+  cursor: default;
+}
+
+.crew-headless-bar {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--crew-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--crew-muted);
+}
+
+.crew-headless-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--crew-ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--crew-line-strong);
+  text-underline-offset: 3px;
+}
+
+.crew-headless-toggle:hover {
+  text-decoration-color: var(--crew-ink);
+}
+
+.crew-headless-toggle svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 150ms ease;
+}
+
+.crew-headless-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.crew-headless-panel {
+  margin-top: 12px;
+  padding: 16px 18px;
+  border-radius: 13px;
+  background: var(--crew-bg-warm);
+  border: 1px solid var(--crew-line);
+}
+
+.crew-headless-panel p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--crew-ink-2);
+}
+
+.crew-headless-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crew-headless-cmd-row pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid var(--crew-line-strong);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--crew-ink);
+  overflow-x: auto;
+}
+
+.crew-headless-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--crew-line-strong);
+  background: #ffffff;
+  color: var(--crew-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.crew-headless-copy:hover {
+  background: var(--crew-butter-soft);
+  border-color: var(--crew-butter-border);
+}
+
+.crew-headless-win-note {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--crew-muted);
+}
+
+.crew-headless-win-note a {
+  color: var(--crew-ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--crew-line-strong);
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 1050px) {
+  .crew-download-grid {
+    grid-template-columns: 1fr;
+  }
+  .crew-plat-card.is-detected {
+    order: -1;
+  }
+}
+
+@media (max-width: 560px) {
+  .crew-download-shell {
+    padding: 20px 16px 18px;
+    border-radius: 16px;
+  }
+  .crew-download-head-copy h3 {
+    font-size: 19px;
+  }
+  .crew-headless-cmd-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .crew-headless-copy {
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crew-plat-card,
+  .crew-plat-btn,
+  .crew-primary,
+  .crew-secondary-cta,
+  .crew-headless-toggle svg {
+    transition: none;
+  }
+}

@@ -2,17 +2,118 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
+import { useDesktopUnsavedForm } from '../../../desktop/use-desktop-unsaved-form';
 import { useAuthStore } from '../../auth/auth-store';
-import { setupNode, type ModelService, type OnboardingNode, type SetupError, type SetupInput, type SetupStatus } from '../../onboarding/onboarding-api';
-import { ModelServiceEditor, newServiceDraft, serviceDraft, type ServiceDraft } from './model-service-editor';
+import { setupNode, type DiscoveredModel, type ModelService, type OnboardingNode, type SetupError, type SetupInput, type SetupStatus } from '../../onboarding/onboarding-api';
+import {
+  ModelDiscoveryModal,
+  ModelServiceEditor,
+  newServiceDraft,
+  serializeReasoningEfforts,
+  serviceDraft,
+  validateDraftReasoningEfforts,
+  type ServiceDraft,
+} from './model-service-editor';
+import { ModelSelect } from './model-select';
 import './models.css';
 
+export interface LiftedModelPrimaryAction {
+  formId: string;
+  label: string;
+  disabled: boolean;
+}
+
+/** Map redacted setup and discovery error codes into actionable localized text. */
+export function formatSetupError(error: SetupError | null | undefined, text: (zh: string, en: string) => string): string | undefined {
+  if (!error) return undefined;
+  const statusTag = error.http_status ? ` (HTTP ${error.http_status})` : '';
+  const modelTag = error.failed_model ? `「${error.failed_model}」` : '';
+  const modelTagEn = error.failed_model ? ` "${error.failed_model}"` : '';
+  switch (error.code) {
+    case 'anthropic_base_url_v1':
+      return text(
+        `Anthropic Messages 协议会自动拼接 /v1/messages${statusTag}，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，原连接保持可用。`,
+        `Anthropic Messages appends /v1/messages automatically${statusTag}. Remove the trailing /v1 from the API URL and retry.`,
+      );
+    case 'auth_failed':
+      return text(
+        `API 密钥鉴权失败${statusTag}。请检查 API Key 或权限后重试，原连接保持可用。`,
+        `Authentication failed${statusTag}. Check the API key and permissions, then retry.`,
+      );
+    case 'endpoint_not_found':
+      return text(
+        `接口地址路径不可用${statusTag}。请检查 API 地址和协议是否匹配后重试，原连接保持可用。`,
+        `The API endpoint path was not found${statusTag}. Check the API URL and protocol, then retry.`,
+      );
+    case 'model_not_found':
+      return text(
+        `上游服务不支持模型${modelTag}或无权访问${statusTag}。请检查模型 ID 后重试，原连接保持可用。`,
+        `Model${modelTagEn} was not found or is not accessible${statusTag}. Check the model ID and retry.`,
+      );
+    case 'quota_or_rate_limited':
+      return text(
+        `上游服务触发限流或额度不足${statusTag}。请检查额度或稍后重试，原连接保持可用。`,
+        `The service rate-limited or rejected the request due to quota${statusTag}. Check quota or retry shortly.`,
+      );
+    case 'invalid_request':
+      return text(
+        `上游服务拒绝了测试请求${statusTag}。请检查协议、模型 ID 与推理等级配置是否匹配后重试，原连接保持可用。`,
+        `The upstream service rejected the request${statusTag}. Check the protocol, model ID, and reasoning levels, then retry.`,
+      );
+    case 'upstream_server_error':
+      return text(
+        `上游模型服务暂时异常${statusTag}。请稍后重试，原连接保持可用。`,
+        `The upstream model service returned a server error${statusTag}. Retry shortly.`,
+      );
+    case 'network_unreachable':
+      return text(
+        '这台电脑无法连接到模型服务地址。请检查域名、网络或代理设置后重试，原连接保持可用。',
+        'Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.',
+      );
+    case 'empty_response':
+      return text(
+        `模型${modelTag}未返回有效文本回复。请确认该模型支持文本对话后重试，原连接保持可用。`,
+        `Model${modelTagEn} returned no text response. Check that it supports text replies and retry.`,
+      );
+    case 'discovery_unsupported':
+      return text(
+        '当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。',
+        'Automatic model listing is not supported for this protocol. Enter model IDs manually.',
+      );
+    case 'connection_failed':
+      return text(
+        `连接验证失败${statusTag}。请检查 API 地址、模型和密钥后重试，原连接保持可用。`,
+        error.message,
+      );
+    case 'verifier_unavailable':
+      return text('本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。', error.message);
+    case 'verifier_prepare_timeout':
+      return text('本机准备模型服务超时。请检查这台电脑的运行环境后重试。', error.message);
+    case 'verification_timeout':
+      return text('模型验证超时。请确认这台电脑可以访问模型服务后重试。', error.message);
+    case 'in_use':
+      return text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message);
+    case 'busy':
+      return text('这台电脑正在处理另一项模型修改，请等待完成。', error.message);
+    case 'conflict':
+      return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);
+    default:
+      return error.message;
+  }
+}
 
 /** Manage one computer's services while keeping editable drafts independent of polling. */
-export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, heading, children }: {
-  node: OnboardingNode; initialAdd?: boolean; heading?: string; children?: ReactNode; onEditingChange?: (editing: boolean) => void;
+export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimaryActionChange, onEditingChange, onConnected, heading, children }: {
+  node: OnboardingNode;
+  initialAdd?: boolean;
+  formId?: string;
+  onPrimaryActionChange?: (action: LiftedModelPrimaryAction | null) => void;
+  heading?: string;
+  children?: ReactNode;
+  onEditingChange?: (editing: boolean) => void;
+  onConnected?: () => void;
 }) {
-  useTranslation();
+  const { t } = useTranslation();
   const text = (zh: string, en: string) => getCurrentLanguage() === 'zh' ? zh : en;
   const userId = useAuthStore(s => s.user!.id);
   const cache = useQueryClient();
@@ -28,6 +129,12 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
   const [comparison, setComparison] = useState<SetupStatus | null>(null);
   const [codexModel, setCodexModel] = useState('');
   const [subscriptionFeedback, setSubscriptionFeedback] = useState(false);
+  const [accessMethod, setAccessMethod] = useState<'api' | 'subscription'>('api');
+  // Independent read-only discovery state so fetching models never touches write mutation or tracked operation.
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+
   const data = status.data;
   const offline = node.status !== 'online' || status.isError;
   const catalog = (data?.catalog ?? []).filter(p => p.provider !== 'openai-codex');
@@ -35,7 +142,12 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
   const operation = data?.operation;
   const running = operation?.state === 'testing' || operation?.state === 'waiting';
   const authorization = subscriptionFeedback || operation?.state === 'waiting' || Boolean(operation?.url);
-  useEffect(() => { if (operation?.state === 'waiting') setSubscriptionFeedback(true); }, [operation?.state]);
+  useEffect(() => {
+    if (operation?.state === 'waiting') {
+      setSubscriptionFeedback(true);
+      setAccessMethod('subscription');
+    }
+  }, [operation?.state]);
   const conflict = !!draft && (needsReview || error?.code === 'conflict' || (data && draft.revision !== data.revision));
   const mutation = useMutation({
     mutationFn: (input: SetupInput) => setupNode(node.node_id, input),
@@ -53,6 +165,7 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
   });
   const busy = mutation.isPending || running;
   const canWrite = !!data && !offline && !busy;
+  useDesktopUnsavedForm(Boolean(draft || removing));
   useEffect(() => { onEditingChange?.(!!draft || !!removing); }, [draft, removing, onEditingChange]);
   useEffect(() => {
     if (offline && draft) setNeedsReview(true);
@@ -67,42 +180,116 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
     if (operation?.state === 'succeeded') {
       setSubscriptionFeedback(false);
       setDraft(null); setRemoving(null); setComparison(null); setNeedsReview(false); setError(null);
+      setDiscoveredModels(null); setDiscoverError(null);
       setNotice(tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('连接验证成功，已保存。模型可在助手设置中选择。', 'Connection verified and saved. Models are available in assistant settings.'));
       void cache.invalidateQueries({ queryKey: ['settings'] });
       void cache.invalidateQueries({ queryKey: ['onboarding-capabilities'] });
+      if (tracked.action === 'save' || tracked.action === 'login') onConnected?.();
     } else if (operation?.state === 'failed') {
-      setError(operation.error ?? { code: 'invalid', message: text('测试未通过。请检查地址、API Key 和模型后重试，原连接保持可用。', 'The test failed. Check the URL, API key and models, then retry. Your previous connection is preserved.') });
+      setError(operation.error ?? { code: 'connection_failed', message: text('测试未通过。请检查地址、API Key 和模型后重试，原连接保持可用。', 'The test failed. Check the URL, API key and models, then retry. Your previous connection is preserved.') });
     } else if (operation?.state === 'cancelled') {
       setNotice(tracked.action === 'login' ? text('已取消账号连接。', 'Account connection cancelled.') : tracked.action === 'remove' ? text('已取消移除，服务保持不变。', 'Removal cancelled. This service is unchanged.') : text('验证已取消，未保存修改。草稿已保留，可以调整后重试。', 'Verification cancelled without saving. Your draft is preserved for retry.'));
     }
     setTracked(null);
-  }, [tracked, operation, running, cache]);
-  const resetFeedback = () => { setSubscriptionFeedback(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false); };
+  }, [tracked, operation, running, cache, onConnected]);
+  const resetFeedback = () => {
+    setSubscriptionFeedback(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false);
+    setDiscoveredModels(null); setDiscoverError(null);
+  };
   const add = () => { if (!data) return; resetFeedback(); setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
   const edit = (service: ModelService) => { if (!data) return; resetFeedback(); setDraft(serviceDraft(service, data.revision)); };
   async function compare() {
     const latest = await status.refetch();
     if (latest.data && !latest.error) setComparison(latest.data);
   }
+  async function handleDiscover() {
+    if (!draft || discovering || busy || offline) return;
+    const trimmedUrl = draft.base_url.trim();
+    if (!trimmedUrl) {
+      setDiscoverError(text('请先填写 API 地址，再获取可用模型。', 'Enter an API URL before fetching available models.'));
+      return;
+    }
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('invalid');
+    } catch {
+      setDiscoverError(text('请输入有效的 HTTP 或 HTTPS API 地址。', 'Enter a valid HTTP or HTTPS API URL.'));
+      return;
+    }
+    setDiscoverError(null);
+    setDiscovering(true);
+    try {
+      const result = await setupNode(node.node_id, {
+        action: 'discover',
+        ...(draft.provider ? { provider: draft.provider } : {}),
+        protocol: draft.protocol ?? 'openai-completions',
+        base_url: trimmedUrl,
+        ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
+      });
+      if (result.error) {
+        setDiscoverError(formatSetupError(result.error, text) ?? result.error.message);
+        return;
+      }
+      const list = result.discovered_models ?? [];
+      if (!list.length) {
+        setDiscoverError(text('该服务没有返回可用模型，请手动添加模型 ID。', 'This service returned no models. Add model IDs manually.'));
+        return;
+      }
+      setDiscoveredModels(list);
+    } catch {
+      setDiscoverError(text('无法获取可用模型，请检查连接后重试或手动添加模型 ID。', 'Could not fetch available models. Check your connection or add model IDs manually.'));
+    } finally {
+      setDiscovering(false);
+    }
+  }
   function save() {
     if (!draft || !canWrite || conflict) return;
+    const custom = draft.source === 'custom';
+    if (custom && draft.protocol === 'google-generative-ai' && !draft.api_key.trim() && !draft.credential_stored) {
+      setError({ code: 'invalid', message: text('Gemini API 协议必须填写 API Key。', 'Gemini API requires an API key.') }); return;
+    }
     if (!draft.models.length || draft.models.some(m => !m.id.trim()) || new Set(draft.models.map(m => m.id.trim())).size !== draft.models.length) {
       setError({ code: 'invalid', message: text('至少填写一个模型 ID，同一服务内不能重复。', 'Add at least one model ID; IDs must be unique within a service.') }); return;
     }
-    setNotice(''); setError(null);
-    mutation.mutate({ action: 'save', revision: draft.revision, provider: draft.provider, source: draft.source,
+    if (custom) {
+      const reasoningErr = validateDraftReasoningEfforts(draft.models, draft.protocol, text);
+      if (reasoningErr) {
+        setError({ code: 'invalid', message: reasoningErr }); return;
+      }
+    }
+    setNotice(''); setError(null); setDiscoverError(null);
+    mutation.mutate({
+      action: 'save', revision: draft.revision, provider: draft.provider, source: draft.source,
       display_name: draft.display_name.trim(), protocol: draft.protocol, base_url: draft.base_url.trim() || undefined,
       ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
-      models: draft.models.map(m => ({ ...m, id: m.id.trim(), display_name: m.display_name?.trim() || undefined })) });
+      models: draft.models.map(({ reasoning_rows: _rows, reasoning_touched: _touched, ...m }, idx) => {
+        const serializedReasoning = serializeReasoningEfforts(draft.models[idx]!, custom);
+        return {
+          ...m,
+          id: m.id.trim(),
+          display_name: m.display_name?.trim() || undefined,
+          ...(serializedReasoning !== undefined ? { reasoning_efforts: serializedReasoning } : {}),
+        };
+      }),
+    });
   }
-  const errorMessage = error?.code === 'connection_failed' ? text('连接验证失败。请检查 API 地址、模型和密钥后重试，原连接保持可用。', error.message)
-    : error?.code === 'in_use' ? text('此模型仍被助手或工具审批使用，请先更换对应模型，再移除。', error.message)
-    : error?.code === 'busy' ? text('这台电脑正在处理另一项模型修改，请等待完成。', error.message)
-    : error?.code === 'conflict' ? text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message)
-    : error?.message;
+  const errorMessage = formatSetupError(error, text);
   const latestService = draft?.provider ? comparison?.services.find(s => s.provider === draft.provider) : undefined;
   const codex = data?.catalog.find(p => p.provider === 'openai-codex');
   const codexConnected = data?.services.some(s => s.provider === 'openai-codex');
+  const firstConnection = initialAdd && !data?.services.length;
+  const liftPrimaryAction = Boolean(firstConnection && !(accessMethod === 'subscription' && codex) && draft && formId && onPrimaryActionChange);
+  const primaryLabel = busy ? text('正在验证…', 'Verifying…') : firstConnection ? text('验证并继续', 'Verify and continue') : text('测试并保存', 'Test and save');
+  const primaryDisabled = Boolean(!canWrite || conflict);
+  useEffect(() => {
+    if (!onPrimaryActionChange) return;
+    if (!liftPrimaryAction || !formId) {
+      onPrimaryActionChange(null);
+      return;
+    }
+    onPrimaryActionChange({ formId, label: primaryLabel, disabled: primaryDisabled });
+  }, [onPrimaryActionChange, liftPrimaryAction, formId, primaryLabel, primaryDisabled]);
+  useEffect(() => () => { onPrimaryActionChange?.(null); }, [onPrimaryActionChange]);
   const operationFeedback = <>
     {error && <div className="model-notice model-error" role="alert"><p>{errorMessage}</p>{error.dependencies?.length ? <><strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong><ul>{error.dependencies.map(a => <li key={a.agent_id}>{a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}</li>)}</ul></> : null}</div>}
     {notice && <div className="model-notice" role="status">{notice}</div>}
@@ -119,15 +306,33 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
     {!authorization && operationFeedback}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
+  const subscriptionFields = <>
+    {authorization && operationFeedback}
+    {offline && <p className="model-notice model-error" role="alert">{text('电脑暂时无法连接，请恢复连接后重试。', 'Your computer is unavailable. Reconnect and retry.')}</p>}
+    {!running && <div className="model-subscription-fields"><div className="model-field"><label htmlFor={`${formId ?? 'models'}-codex-model`}>{text('订阅模型', 'Subscription model')}</label><ModelSelect id={`${formId ?? 'models'}-codex-model`} ariaLabel={text('订阅模型', 'Subscription model')} value={codexModel || codex?.models[0]?.id || ''} disabled={busy} options={(codex?.models ?? []).map(m => ({ value: m.id, label: m.name || m.id }))} onValueChange={setCodexModel} /></div>
+      <button disabled={!canWrite || !codex?.models.length || (!firstConnection && conflict)} onClick={() => { setNotice(''); setError(null); setSubscriptionFeedback(true); mutation.mutate({ action: 'login', revision: data!.revision, provider: 'openai-codex', model: codexModel || codex!.models[0]!.id }); }}>{text('连接 Codex 账号', 'Connect Codex account')}</button>
+    </div>}
+  </>;
   return <div className="model-services">
-    {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{text('管理助手可用的 API 服务与模型。', 'Manage API services and models for your assistants.')}</p></div>{!draft && addButton}</header>}
+    {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{!draft && addButton}</header>}
     {children}
-    {draft ? <form className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
-      {!(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('← 模型服务', '← Model services')}</button>
+    {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => setAccessMethod('api')}>{text('使用 API 服务', 'Use an API service')}</button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}>{text('使用 ChatGPT / Codex 订阅', 'Use a ChatGPT / Codex subscription')}</button></div>}
+    {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription"><p className="model-hint">{text('在授权页面登录你的账号。授权完成并验证模型后，继续创建助手。', 'Sign in on the authorization page. Once the model is verified, continue to your assistant.')}</p>{subscriptionFields}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
+      {!(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{t('settings.models.backToModels')}</button>
       <h2>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h2>
       <p className="model-hint">{text('修改后先测试连接，成功才会保存。', 'Changes are tested before they are saved.')}</p></>}
       {!catalog.length && <p className="model-hint">{text('服务商目录暂不可用。可继续使用自定义 API，或重新检查连接。', 'The provider catalog is unavailable. You can use a custom API or check the connection again.')}</p>}
-      <ModelServiceEditor draft={draft} catalog={draft.provider ? catalog : availableCatalog} disabled={busy} onChange={setDraft} text={text} />
+      <ModelServiceEditor
+        draft={draft}
+        catalog={draft.provider ? catalog : availableCatalog}
+        disabled={busy}
+        onChange={next => { setDraft(next); setDiscoverError(null); if (error?.code === 'invalid') setError(null); }}
+        text={text}
+        firstRun={firstConnection}
+        onDiscover={!firstConnection ? () => void handleDiscover() : undefined}
+        discovering={discovering}
+        discoverError={discoverError}
+      />
       {feedback}
       {conflict && !offline && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对电脑上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
         {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看电脑上的最新配置', 'Compare latest configuration')}</button> : <>
@@ -136,7 +341,20 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
           <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用电脑上的配置', 'Use computer configuration')}</button>
             <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。点击测试并保存以重新应用草稿。', 'Latest version reviewed. Test and save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
         </>}</div>}
-      <div className="model-footer"><button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button><button className="model-primary" disabled={!canWrite || conflict}>{busy ? text('正在验证…', 'Verifying…') : text('测试并保存', 'Test and save')}</button></div>
+      {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>{!firstConnection && <button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button>}<button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button></div>}
+      {discoveredModels && (
+        <ModelDiscoveryModal
+          candidates={discoveredModels}
+          existingModels={draft.models}
+          text={text}
+          onClose={() => setDiscoveredModels(null)}
+          onConfirm={nextModels => {
+            setDraft({ ...draft, models: nextModels });
+            setDiscoveredModels(null);
+            setDiscoverError(null);
+          }}
+        />
+      )}
     </form> : <>
       {!heading && <div className="model-list-heading"><h2>{text('已连接的服务', 'Connected services')}</h2>{addButton}</div>}
       {feedback}
@@ -156,12 +374,9 @@ export function ModelServicesPanel({ node, initialAdd = false, onEditingChange, 
         </div>) : !offline && <div className="model-empty"><h3>{text('还没有模型服务', 'No model services yet')}</h3><p>{text('添加一个 API 服务，供这台电脑上的助手使用。', 'Add an API service for assistants on this computer.')}</p></div>}
       </div><p className="model-hint model-list-hint">{text('在助手设置中选择要使用的模型。', 'Choose which model to use in assistant settings.')}</p>
     </>}
-    {codex && !codexConnected && <details className="model-subscription" open={authorization || undefined}>
+    {!firstConnection && codex && !codexConnected && <details className="model-subscription" open={authorization || undefined}>
       <summary>{text('连接 ChatGPT / Codex 订阅', 'Connect a ChatGPT / Codex subscription')}</summary>
-      {authorization && operationFeedback}
-      {!running && <div className="model-subscription-fields"><label>{text('订阅模型', 'Subscription model')}<select value={codexModel || codex.models[0]?.id || ''} onChange={e => setCodexModel(e.target.value)}>{codex.models.map(m => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}</select></label>
-        <button disabled={!canWrite || !codex.models.length || conflict} onClick={() => { setNotice(''); setError(null); setSubscriptionFeedback(true); mutation.mutate({ action: 'login', revision: data!.revision, provider: 'openai-codex', model: codexModel || codex.models[0]!.id }); }}>{text('连接 Codex 账号', 'Connect Codex account')}</button>
-      </div>}
+      {subscriptionFields}
     </details>}
   </div>;
 }

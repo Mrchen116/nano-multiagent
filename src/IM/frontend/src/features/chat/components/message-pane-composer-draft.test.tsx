@@ -1,47 +1,29 @@
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode, type ComponentProps } from "react";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
 import { setLanguage } from "../../../i18n";
 import type { Conversation } from "../chat-types";
-import { forgetComposerConversation, restoreComposerMembership, type ComposerSnapshot } from "./composer-draft-store";
-import { MessagePane } from "./message-pane";
+import { composerStoreFor, forgetComposerConversation, resetComposerStores, restoreComposerMembership, subscribeComposerStore, type ComposerSnapshot } from "./composer-draft-store";
+import type { MessagePaneProps } from "./message-pane";
+import { pane, plannerConversation } from "./message-pane-test-fixture";
+import { registerDraftHandle, unregisterDraftHandle } from '../interaction-background';
 
-const CONV_A: Conversation = {
-  id: "c1",
-  title: "Planner",
-  participants: [{ type: "agent", id: "a-planner", display_name: "Planner" }],
-  participant_ids: ["a-planner"],
-  type: "direct",
-  direct_kind: "agent",
-  owner_id: "u1",
-  creator_id: "u1",
-  is_pinned: false,
-  is_muted: false,
-  unread_count: 0,
-  last_message_preview: null,
-  last_message_at: null,
-  created_at: "2026-01-01T00:00:00Z"
-};
+vi.mock("../../settings/agents/im-agent-config-api", async importOriginal => ({
+  ...await importOriginal<typeof import("../../settings/agents/im-agent-config-api")>(),
+  getAgentRole: vi.fn().mockResolvedValue({content:"",version:null}),
+}));
+
+const CONV_A = plannerConversation();
 
 const CONV_B: Conversation = {
   ...CONV_A,
   id: "c2",
   title: "Writer"
 };
-
-function pane(conversation: Conversation, extra: Partial<ComponentProps<typeof MessagePane>> = {}) {
-  return (
-    <MessagePane
-      conversation={conversation}
-      messages={[]}
-      mentionCandidates={[]}
-      onSend={() => {}}
-      {...extra}
-    />
-  );
-}
 
 describe("MessagePane composer drafts are per conversation", () => {
   it("does not carry an unsent draft into another conversation", async () => {
@@ -112,7 +94,7 @@ describe("MessagePane composer drafts are per conversation", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("clears a remounted pane when send succeeds after leaving the chat", async () => {
+  it("keeps the optimistic bubble across unmount and clears it when send succeeds", async () => {
     const user = userEvent.setup();
     let resolveSend: () => void = () => {};
     const onSend = vi.fn(() => new Promise<void>((resolve) => {
@@ -122,15 +104,35 @@ describe("MessagePane composer drafts are per conversation", () => {
     const { unmount } = render(pane(CONV_A, { onSend, composerStore: store }));
     await user.type(screen.getByRole("textbox"), "send then come back");
     await user.keyboard("{Enter}");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     unmount();
 
     render(pane(CONV_A, { onSend, composerStore: store }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("send then come back");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.getByText("send then come back")).toBeInTheDocument();
     resolveSend();
     await waitFor(() => {
-      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+      expect(screen.queryByText("send then come back")).not.toBeInTheDocument();
     });
+  });
+
+  it("keeps another account's editor and send slot independent while an earlier send is pending", async () => {
+    let confirm!: () => void;
+    const first = vi.fn(() => new Promise<void>(resolve => { confirm = resolve; }));
+    const second = vi.fn().mockResolvedValue(undefined);
+    const view = render(pane(CONV_A, {selfUserId: "alice", onSend: first}));
+    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Alice's message"}});
+    fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    view.rerender(pane(CONV_A, {selfUserId: "bob", onSend: second}));
+    expect(screen.getByRole("textbox")).toBeEnabled();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Bob's message"}});
+    await act(async () => { confirm(); });
+    expect(screen.getByRole("textbox")).toHaveValue("Bob's message");
+    fireEvent.submit(screen.getByRole("textbox").closest("form")!);
+    await waitFor(() => expect(second).toHaveBeenCalledWith("Bob's message", [], undefined, expect.any(String)));
   });
 
   it("keeps a completed upload on the conversation that started it", async () => {
@@ -138,14 +140,21 @@ describe("MessagePane composer drafts are per conversation", () => {
     const uploadAttachment = vi.fn(() => new Promise<{ url: string; content_type: string; file_name: string }>((resolve) => {
       resolveUpload = resolve;
     }));
-    const { rerender } = render(pane(CONV_A, { uploadAttachment }));
+    const store = new Map<string, ComposerSnapshot>();
+    const revisions: Array<[string, string | undefined]> = [];
+    const unsubscribe = subscribeComposerStore(store, id => {
+      const saved = store.get(id);
+      if (saved?.uploads?.[0]) revisions.push([saved.uploads[0].status, saved.revision]);
+    });
+    const props = {composerStore: store, uploadAttachment};
+    const { rerender } = render(pane(CONV_A, props));
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.drop(composer.closest("[data-dragging]") as HTMLElement, {
       dataTransfer: { files: [new File(["img"], "shot.png", { type: "image/png" })], types: ["Files"] }
     });
     await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
 
-    rerender(pane(CONV_B, { uploadAttachment }));
+    rerender(pane(CONV_B, props));
     resolveUpload({
       url: "http://im.local/im/uploads/shot.png",
       content_type: "image/png",
@@ -155,8 +164,50 @@ describe("MessagePane composer drafts are per conversation", () => {
       expect(screen.queryByRole("button", { name: "Remove shot.png" })).not.toBeInTheDocument();
     });
 
-    rerender(pane(CONV_A, { uploadAttachment }));
+    rerender(pane(CONV_A, props));
     expect(await screen.findByRole("button", { name: "Remove shot.png" })).toBeInTheDocument();
+    unsubscribe();
+    expect(revisions.map(([status]) => status)).toEqual(["queued", "uploading", "ready"]);
+    expect(revisions[1][1]).toBe(revisions[0][1]);
+    expect(revisions[2][1]).not.toBe(revisions[0][1]);
+  });
+
+  it("restores edits made in the Desktop composer and keeps the same draft revision when dismissing slash", () => {
+    setDesktopBootContextForTest({ imOrigin: "https://drafts.test", contextEpoch: 2, platform: "darwin-arm64" });
+    try {
+      const view = render(pane(CONV_A, {selfUserId: "me"}));
+      fireEvent.change(screen.getByRole("textbox"), {target: {value: "/"}});
+      const revision = composerStoreFor("me").get(CONV_A.id)!.revision;
+      expect(revision).toEqual(expect.any(String));
+      fireEvent.keyDown(window, {key: "Escape"});
+      const key = "crewden:composer-drafts::https://drafts.test::2::me";
+      const saved = sessionStorage.getItem(key)!;
+      expect(JSON.parse(saved)[CONV_A.id]).toMatchObject({draft: "/", revision, slashDismissed: true});
+      view.unmount();
+      resetComposerStores();
+      sessionStorage.setItem(key, saved);
+      render(pane(CONV_A, {selfUserId: "me"}));
+      expect(screen.getByRole("textbox")).toHaveValue("/");
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    } finally { setDesktopBootContextForTest(undefined); }
+  });
+
+  it("does not clear text edited while the submitted message waits for its card save", async () => {
+    let finish!: () => void;
+    const saving = new Promise<void>(resolve => { finish = resolve; });
+    const flush = vi.fn(async () => { await saving; return {}; });
+    registerDraftHandle(CONV_A.id, 'slow-card', { flush });
+    try {
+      const send = vi.fn().mockResolvedValue(undefined);
+      render(pane(CONV_A, { onSend: send }));
+      fireEvent.change(screen.getByRole('textbox'), {target: {value: 'first submitted text'}});
+      fireEvent.click(screen.getByRole('button', {name: 'Send'}));
+      await waitFor(() => expect(flush).toHaveBeenCalled());
+      fireEvent.change(screen.getByRole('textbox'), {target: {value: 'keep this newer draft'}});
+      await act(async () => { finish(); });
+      await waitFor(() => expect(send).toHaveBeenCalledWith('first submitted text', [], undefined, expect.any(String)));
+      expect(screen.getByRole('textbox')).toHaveValue('keep this newer draft');
+    } finally { unregisterDraftHandle(CONV_A.id, 'slow-card'); }
   });
 
   it("lets another conversation keep typing while a send is in flight", async () => {
@@ -238,18 +289,21 @@ describe("MessagePane composer drafts are per conversation", () => {
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("keeps a failed send's draft on the original conversation", async () => {
+  it("keeps a failed optimistic bubble scoped to the original conversation without blocking composer", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn().mockRejectedValue(new Error("send failed"));
     const { rerender } = render(pane(CONV_A, { onSend }));
     await user.type(screen.getByRole("textbox"), "retry later");
     await user.keyboard("{Enter}");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
 
     rerender(pane(CONV_B, { onSend }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText("retry later")).not.toBeInTheDocument();
     rerender(pane(CONV_A, { onSend }));
-    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("retry later");
+    expect(screen.getByText("retry later")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry|重试/i })).toBeInTheDocument();
   });
 
   it("restores the draft after the pane unmounts and remounts onto the same store", async () => {
@@ -308,7 +362,7 @@ it("keeps failed files across chats and sends only text without consuming attach
   expect(screen.queryByText("failed.png")).not.toBeInTheDocument();
   view.rerender(pane(CONV_A, { uploadAttachment, onSend }));
   await user.click(screen.getByRole("button", { name: "Send text only" }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledWith("keep my text", [], undefined, expect.any(String), []));
+  await waitFor(() => expect(onSend).toHaveBeenCalledWith("keep my text", [], undefined, expect.any(String)));
   expect(screen.getByRole("button", { name: "Remove failed.png" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send text only" })).toBeDisabled();
   expect(screen.getByRole("textbox")).toHaveValue("");
@@ -322,38 +376,57 @@ it("keeps failed files across chats and sends only text without consuming attach
 it("fills a first PA example without sending or replacing an existing draft", async () => {
   setLanguage('en');
   const onSend = vi.fn();
-  const {rerender} = render(pane(CONV_A, {personalAgent:true, personalStarterExamples:true, onSend}));
-  const example='Help me plan my study time and breaks this week.';
-  await userEvent.click(screen.getByRole('button',{name:example}));
+  const client = createTestQueryClient();
+  const withGuide = (conversation:Conversation, extra:Partial<MessagePaneProps>={}) => withQueryClient(client, pane(conversation,extra));
+  const cooperationAgent = {id:"a-planner",name:"Planner",personal:true,online:true};
+  const {rerender,unmount} = render(withGuide(CONV_A, { cooperationAgent, onSend}));
+  const example='I have an idea I haven’t quite figured out. Help me think it through. Start by asking what I want to do, one question at a time.';
+  await userEvent.click(await screen.findByRole('button',{name:/Untangle an idea/}));
   expect(screen.getByRole('textbox')).toHaveValue(example);
   expect(screen.getByRole('textbox')).toHaveFocus();
   expect(onSend).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button',{name:example})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:/Untangle an idea/})).toBeDisabled();
   await userEvent.type(screen.getByRole('textbox'),' Keep Friday free.');
-  rerender(pane(CONV_B));
-  expect(screen.queryByText('Start with something small')).not.toBeInTheDocument();
-  rerender(pane(CONV_A,{personalAgent:true,personalStarterExamples:true,onSend}));
+  rerender(withGuide(CONV_B));
+  expect(screen.queryByText('Let Planner get to know you')).not.toBeInTheDocument();
+  rerender(withGuide(CONV_A,{cooperationAgent,onSend}));
   expect(screen.getByRole('textbox')).toHaveValue(example+' Keep Friday free.');
   expect(onSend).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('button',{name:'Send'}));
   await waitFor(()=>expect(onSend).toHaveBeenCalledTimes(1));
+  const sentMessage = {
+    id:"first-user-message",conversation_id:CONV_A.id,sender:{type:"user" as const,id:"u1"},
+    sender_user_id:"u1",sender_type:"user",content:example,attachments:[],permission_requests:[],
+    delivery_status:"pending" as const,created_at:"2026-01-01T00:00:00Z",
+  };
+  rerender(withGuide(CONV_A,{cooperationAgent,onSend,messages:[sentMessage]}));
+  expect(screen.queryByRole('region',{name:'Working agreement'})).not.toBeInTheDocument();
+  rerender(withGuide(CONV_B));
+  rerender(withGuide(CONV_A,{cooperationAgent,onSend,messages:[sentMessage]}));
+  expect(screen.queryByRole('region',{name:'Working agreement'})).not.toBeInTheDocument();
+  unmount();client.clear();
 });
 
-it("hides PA examples while an attachment is uploading or waiting to retry", async () => {
+it("disables cooperation prompts while an attachment is uploading or waiting to retry", async () => {
   setLanguage('en');
   let rejectUpload!: (reason: Error) => void;
   const uploadAttachment = vi.fn(() => new Promise<{url:string}>((_resolve,reject) => { rejectUpload=reject; }));
-  render(pane(CONV_A,{personalStarterExamples:true,uploadAttachment}));
-  const example='Help me plan my study time and breaks this week.';
-  expect(screen.getByRole('button',{name:example})).toBeInTheDocument();
+  const client = createTestQueryClient();
+  const {unmount} = render(withQueryClient(
+    client,
+    pane(CONV_A,{cooperationAgent:{id:"a-planner",name:"Planner",personal:true,online:true},uploadAttachment}),
+  ));
+  const example=/Untangle an idea/;
+  expect(await screen.findByRole('button',{name:example})).toBeEnabled();
   fireEvent.drop(screen.getByRole('textbox').closest('[data-dragging]')!,{
     dataTransfer:{files:[new File(['img'],'first.png',{type:'image/png'})],types:['Files']}
   });
   await waitFor(()=>expect(uploadAttachment).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole('button',{name:example})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:example})).toBeDisabled();
   await act(async()=>{rejectUpload(new Error('offline'));});
   expect(screen.getByRole('button',{name:'Retry'})).toBeInTheDocument();
-  expect(screen.queryByRole('button',{name:example})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:example})).toBeDisabled();
   await userEvent.click(screen.getByRole('button',{name:'Remove first.png'}));
-  expect(screen.getByRole('button',{name:example})).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:example})).toBeEnabled();
+  unmount();client.clear();
 });

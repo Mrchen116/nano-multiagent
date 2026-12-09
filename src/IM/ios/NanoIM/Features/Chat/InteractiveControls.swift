@@ -234,7 +234,7 @@ struct InteractiveActionButton: View {
             }.font(InteractiveNode.font(props["size"].stringValue))
                 .padding(.horizontal, props["size"].stringValue == "extra-small" ? 9 : 14)
                 .padding(.vertical, props["size"].stringValue == "extra-small" ? 7 : 11)
-                .foregroundStyle(primary ? Color.white : destructive ? Color.red : NanoTheme.accent)
+                .foregroundStyle(primary ? (destructive ? Color.white : NanoTheme.accentForeground) : destructive ? Color.red : NanoTheme.accent)
                 .background(primary ? (destructive ? Color.red : NanoTheme.accent) : props["variant"].stringValue == "tertiary" ? .clear : NanoTheme.softAccent,
                             in: RoundedRectangle(cornerRadius: props["shape"].stringValue == "circle" ? 40 : 10))
         }.buttonStyle(.plain).disabled(runtime.busy)
@@ -289,13 +289,28 @@ struct InteractiveEditableTable: View {
             return count + (entry.element["values"].arrayValue ?? []).enumerated().filter { !previous.indices.contains($0.offset) || previous[$0.offset] != $0.element }.count
         }
     }
-    private var invalidNumber: Bool {
+    static func editableCellText(_ value: JSONValue, numeric: Bool) -> String {
+        if numeric, case .number(let number) = value {
+            return number.formatted(.number.grouping(.never).precision(.fractionLength(0...8)))
+        }
+        return InteractiveNode.text(value)
+    }
+
+    static func hasInvalidNumber(columns: [JSONValue], rows: [JSONValue]) -> Bool {
         rows.contains { row in
             let values = row["values"].arrayValue ?? []
             return columns.enumerated().contains { index, column in
-                InteractiveNode.props(column)["type"].stringValue == "number" && values.indices.contains(index) && Double(InteractiveNode.text(values[index])) == nil
+                guard InteractiveNode.props(column)["type"].stringValue == "number",
+                      values.indices.contains(index) else { return false }
+                if case .number = values[index] { return false }
+                let raw = editableCellText(values[index], numeric: true).trimmingCharacters(in: .whitespacesAndNewlines)
+                return Double(raw) == nil
             }
         }
+    }
+
+    private var invalidNumber: Bool {
+        Self.hasInvalidNumber(columns: columns, rows: rows)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -329,21 +344,22 @@ struct InteractiveEditableTable: View {
     }
     private func width(_ column: JSONValue) -> CGFloat { max(100, min(360, InteractiveNode.props(column)["width"].doubleValue ?? 150)) }
     private func binding(_ row: Int, column: Int) -> Binding<String> {
-        Binding(get: {
+        let numeric = columns.indices.contains(column) && InteractiveNode.props(columns[column])["type"].stringValue == "number"
+        return Binding(get: {
             let values = rows[row]["values"].arrayValue ?? []
-            return values.indices.contains(column) ? InteractiveNode.text(values[column]) : ""
+            return values.indices.contains(column) ? Self.editableCellText(values[column], numeric: numeric) : ""
         }, set: { text in
             if baseline == nil { baseline = saved }
             var next = rows, rowObject = rows[row].objectValue ?? [:], values = rows[row]["values"].arrayValue ?? []
             while values.count <= column { values.append(.string("")) }
-            let numeric = InteractiveNode.props(columns[column])["type"].stringValue == "number"
-            values[column] = numeric ? Double(text).map(JSONValue.number) ?? .string(text) : .string(text)
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            values[column] = numeric ? Double(trimmed).map(JSONValue.number) ?? .string(text) : .string(text)
             rowObject["values"] = .array(values); next[row] = .object(rowObject); localRows = next
         })
     }
     private func editor(_ row: Int, column: Int, definition: JSONValue) -> AnyView {
         let p = InteractiveNode.props(definition), value = binding(row, column: column)
-        let label = InteractiveNode.text(p["header"]) + " " + L("第", "row ") + "\(row + 1)"
+        let label = InteractiveNode.text(p["header"]) + " " + L("第 \(row + 1) 行", "row \(row + 1)")
         switch p["type"].stringValue {
         case "select":
             return AnyView(Picker(label, selection: value) {

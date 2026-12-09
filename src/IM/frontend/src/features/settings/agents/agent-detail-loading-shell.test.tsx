@@ -1,5 +1,6 @@
+import { createTestQueryClient, withQueryClient } from "../../../test/query-providers";
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -34,12 +35,15 @@ vi.mock("./agents-rail-desktop", () => ({
   )
 }));
 
-vi.mock("./im-agent-config-api", () => ({
+vi.mock("./im-agent-config-api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./im-agent-config-api")>(),
   getAgentDetailState: mocks.getAgentDetailState,
+  getAgentRole: vi.fn().mockResolvedValue({ content: "", version: null }),
   updateAgentConfig: mocks.updateAgentConfig
 }));
 
 import { AgentDetailPage } from "./agent-detail-page";
+import { confirmedSettingsRead, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
 type RouteCommit = { agentId: string; heading: string | null };
 
@@ -53,18 +57,15 @@ function RouteCommitProbe({ commits }: { commits: RouteCommit[] }) {
   return null;
 }
 
-function makeQueryClient() {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
-function renderPage({ queryClient = makeQueryClient(), commits }: { queryClient?: QueryClient; commits?: RouteCommit[] } = {}) {
+function renderPage({ queryClient = createTestQueryClient(), commits }: { queryClient?: QueryClient; commits?: RouteCommit[] } = {}) {
   const page = () => (
-    <QueryClientProvider client={queryClient}>
+    withQueryClient(
+      queryClient,
       <MemoryRouter>
         <AgentDetailPage />
         {commits ? <RouteCommitProbe commits={commits} /> : null}
-      </MemoryRouter>
-    </QueryClientProvider>
+      </MemoryRouter>,
+    )
   );
   const rendered = render(page());
   return { ...rendered, queryClient, rerenderPage: () => rendered.rerender(page()) };
@@ -72,38 +73,14 @@ function renderPage({ queryClient = makeQueryClient(), commits }: { queryClient?
 
 function makeDetailState(agentId: string, displayName: string) {
   return {
-    config: {
+    config: savedAgentConfig({
       agent_id: agentId,
-      owner_id: "owner-1",
       display_name: displayName,
-      description: "",
-      custom_prompt: "",
-      skills: [],
-      tool_allowlist: [],
-      group_reply_policy: "MENTION",
-      default_model: null,
       workspace_root: `/tmp/${agentId}`,
-      workspace_is_default: false,
-      profile_version: 1,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      updated_at: "2026-08-06T00:00:00Z"
-    },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-08-06T00:00:00Z",
-      skills: [],
-      tools: [],
-      model_options: [],
-      platform_default_model: null,
-      features: []
-    },
-    ready: true, liveCapabilities: true, pendingOperation: null,
-    display: {source: "current", captured_at: null, data: null, error: null},
-    owningNode: null
+      updated_at: "2026-08-06T00:00:00Z",
+    }),
+    capabilities: nodeCapabilities({ capabilities_updated_at: "2026-08-06T00:00:00Z", features: [] }),
+    ...confirmedSettingsRead()
   };
 }
 
@@ -168,7 +145,7 @@ describe("agent detail asynchronous shell", () => {
   it("does not let agent A's pending save update agent B after navigation", async () => {
     const agentA = makeDetailState("agent-one", "Agent One");
     const agentB = makeDetailState("agent-two", "Agent Two");
-    const queryClient = makeQueryClient();
+    const queryClient = createTestQueryClient();
     queryClient.setQueryData(["settings", "agents", "agent-one", "detail-state"], agentA);
     queryClient.setQueryData(["settings", "agents", "agent-two", "detail-state"], agentB);
     let resolveSave!: (config: typeof agentA.config) => void;
@@ -204,7 +181,7 @@ describe("agent detail asynchronous shell", () => {
   it("never commits agent A's form after navigating to synchronously cached agent B", async () => {
     const agentA = makeDetailState("agent-one", "Agent One");
     const agentB = makeDetailState("agent-two", "Agent Two");
-    const queryClient = makeQueryClient();
+    const queryClient = createTestQueryClient();
     queryClient.setQueryData(["settings", "agents", "agent-one", "detail-state"], agentA);
     queryClient.setQueryData(["settings", "agents", "agent-two", "detail-state"], agentB);
     const commits: RouteCommit[] = [];

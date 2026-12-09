@@ -1,4 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { withQueryClient } from "../../../test/query-providers";
+import { QueryClient } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
@@ -9,10 +10,16 @@ import { NodeChip } from '../../chat/components/node-chip';
 import { startNodeUpdate, cancelNodeUpdate, type NodeUpdateView } from '../im-settings-api';
 vi.mock('../im-settings-api',()=>({startNodeUpdate:vi.fn(),cancelNodeUpdate:vi.fn()}));
 const value:NodeUpdateView={installation:'managed',current:{version:'1.2.2'},target:{version:'1.2.3',sha256:'hash',release_notes:'Improved reconnects'},available:true,reason:'available',operation:null,install_command:'curl https://im.test/install.sh'};
-function show(update=value){return render(<QueryClientProvider client={new QueryClient({defaultOptions:{mutations:{retry:false}}})}><NodeUpdatePanel nodeId="my-computer" update={update}/></QueryClientProvider>);}
+function show(update=value){return render(withQueryClient(
+  new QueryClient({defaultOptions:{mutations:{retry:false}}}),
+  <NodeUpdatePanel nodeId="my-computer" update={update}/>,
+));}
 beforeEach(()=>{vi.resetAllMocks();setLanguage('en');});
+const started = {id:'op',request_id:'request',node_id:'my-computer',owner_id:'owner',node_epoch:1,state:'requested',
+  target:{version:'1.2.3',sha256:'hash',package:'nano-node.tgz',node_major:24,pnpm_version:'11.7.0',download_url:'https://example.test/package'},
+  cancel_requested:false,relay_gated:false,updated_at:'today'} as const;
 it('starts from one click with the displayed version and a stable authorization id',async()=>{
-  vi.mocked(startNodeUpdate).mockResolvedValue({});show();
+  vi.mocked(startNodeUpdate).mockResolvedValue(started);show();
   expect(startNodeUpdate).not.toHaveBeenCalled();
   expect(screen.getByText('Improved reconnects')).toBeVisible();
   await userEvent.click(screen.getByRole('button',{name:'Update'}));
@@ -21,7 +28,7 @@ it('starts from one click with the displayed version and a stable authorization 
 });
 it('allows cancellation while waiting, but removes it once switching starts',async()=>{
   const operation={id:'op',state:'waiting',cancel_requested:false,relay_gated:true,request_id:'request'};
-  vi.mocked(cancelNodeUpdate).mockResolvedValue({});const view=show({...value,reason:'active',available:false,operation});
+  vi.mocked(cancelNodeUpdate).mockResolvedValue(started);const view=show({...value,reason:'active',available:false,operation});
   await userEvent.click(screen.getByRole('button',{name:'Cancel update'}));
   expect(cancelNodeUpdate).toHaveBeenCalledWith('my-computer','op');
   view.unmount();show({...value,reason:'active',available:false,operation:{...operation,state:'switching'}});
@@ -30,7 +37,7 @@ it('allows cancellation while waiting, but removes it once switching starts',asy
 });
 it('shows the next published release after a previous update succeeded',()=>{
   show({...value,operation:{id:'previous',state:'succeeded',cancel_requested:false,relay_gated:false,request_id:'previous-click'}});
-  expect(screen.getByRole('heading',{name:/Nano 1.2.3 is ready/})).toBeVisible();
+  expect(screen.getByRole('heading',{name:/Crewden 1.2.3 is ready/})).toBeVisible();
   expect(screen.getByText('Improved reconnects')).toBeVisible();
 });
 it('clears an obsolete failure after a manual installation reaches the published version',()=>{

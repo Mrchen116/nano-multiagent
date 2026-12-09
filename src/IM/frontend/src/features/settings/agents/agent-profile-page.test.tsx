@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { httpFixture } from "../../../test/http-fixture";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentProfilePage } from "./agent-profile-page";
 import { NewChatModal } from "../../chat/components/new-chat-modal";
@@ -13,10 +14,20 @@ vi.mock("../../../realtime/user-stream", () => ({ subscribeUserStream: () => () 
 
 const visitor = {id:"visitor",membership_status:"active" as const,is_company_admin:true,username:"visitor",display_name:"Visitor",owner_id:"visitor",locale:"en",default_entry_node_id:null,owned_node_ids:[],created_at:""};
 const contact = {user_id:"agent-user",kind:"agent",agent_id:"colleague-agent",owner_id:"colleague",owner_display_name:"Colleague",display_name:"Muse",node_name:"Workstation",status:"online",work_mode:"global"};
+function directConversation(id:string) {
+  return {id,title:'Private conversation',type:'direct',direct_kind:'user-agent',participants:[],participant_ids:[],
+    owner_id:'viewer',creator_id:'viewer',created_at:'2026-01-01',is_pinned:false,is_muted:false,unread_count:0,
+    last_message_preview:null,last_message_at:null};
+}
 function response(data: unknown) { return new Response(JSON.stringify(data), {headers:{"Content-Type":"application/json"}}); }
 function view(element: React.ReactNode, path = "/settings/agents/colleague-agent") {
-  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Routes><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes></MemoryRouter></QueryClientProvider>);
+  const client = createTestQueryClient();
+  const rendered = render(withMemoryRouter(
+    client,
+    <Routes><Route path="/settings/agents" element={<h1>Agent list</h1>} /><Route path="/settings/agents/:agentId" element={element} /><Route path="/chat/:conversationId" element={<p>New private chat</p>} /></Routes>,
+    { initialEntries: [path] },
+  ));
+  return { ...rendered, client };
 }
 beforeEach(async () => {
   await act(async () => setLanguage("en"));
@@ -26,8 +37,8 @@ afterEach(() => { vi.unstubAllGlobals(); useAuthStore.getState().clear(); });
 
 it("opens another person's global Agent Work without requesting management configuration", async () => {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input); calls.push(url);
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    calls.push(url);
     if (url.includes("/contacts?")) return response({items:[contact],next_cursor:null});
     if (url.endsWith("/conversations")) return response({items:[]});
     if (url.includes("/work?view=summary")) return response({root_agent_id:contact.agent_id,main_session_id:null,revision:1,node_connection_state:"online",main_execution:"idle",latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
@@ -43,10 +54,9 @@ it("opens another person's global Agent Work without requesting management confi
 
 it("allows an account with no Gateway to message someone else's Agent using its public identity", async () => {
   const bodies: unknown[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+  vi.stubGlobal("fetch", httpFixture(async (url, init) => {
     if (url.includes("/contacts?")) return response({items:[contact],next_cursor:null});
-    if (url.endsWith("/conversations") && init?.method === "POST") { bodies.push(JSON.parse(String(init.body))); return response({id:"my-dm"}); }
+    if (url.endsWith("/conversations") && init?.method === "POST") { bodies.push(JSON.parse(String(init.body))); return response(directConversation("my-dm")); }
     return response({items:[]});
   }));
   view(<AgentProfilePage />);
@@ -57,7 +67,7 @@ it("allows an account with no Gateway to message someone else's Agent using its 
 
 it("finds a person on a later contacts page and keeps mixed group actors distinct", async () => {
   const chosen = vi.fn(async () => {});
-  const human = {user_id:"person-b",kind:"human",display_name:"Bo"};
+  const human = {user_id:"person-b",kind:"human",display_name:"Bo",username:"bo"};
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input),"http://localhost");
     return response(url.searchParams.has("cursor") ? {items:[human],next_cursor:null} : {items:[contact],next_cursor:"page-two"});
@@ -77,8 +87,8 @@ it("finds a person on a later contacts page and keeps mixed group actors distinc
 
 it("opens the owner's Work while configuration inspection is unavailable", async () => {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url=String(input); calls.push(url);
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    calls.push(url);
     if(url.includes("/contacts?")) return response({items:[{...contact,owner_id:visitor.id}],next_cursor:null});
     if(url.includes("/work?view=summary")) return response({root_agent_id:contact.agent_id,main_session_id:null,revision:1,node_connection_state:"online",main_execution:"idle",latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
     if(url.endsWith("/conversations")) return response({items:[]});
@@ -88,4 +98,143 @@ it("opens the owner's Work while configuration inspection is unavailable", async
   expect(await screen.findByRole("heading",{name:"Muse"})).toBeVisible();
   expect(await screen.findByRole("button",{name:"Config"})).toBeVisible();
   expect(calls.some(url=>url.includes("/settings") || url.includes("/capabilities"))).toBe(false);
+});
+
+it("explains an exact deleted Work link even when the Agent is no longer in contacts", async () => {
+  const fetch = httpFixture(async url => {
+    if (url.includes("/contacts?")) return response({ items: [], next_cursor: null });
+    if (url.includes("/work?view=summary&message_id=old-message")) {
+      return Response.json({ detail: { code: "agent_execution_deleted" } }, { status: 410 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetch);
+  view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work&message_id=old-message");
+  expect(await screen.findByText("Execution record deleted")).toBeVisible();
+  expect(fetch.mock.calls.some(([url]) => String(url).includes("/deletion"))).toBe(false);
+});
+
+it("keeps showing the accepted deletion as the lifecycle and contact disappear", async () => {
+  const ownAgent = {...contact, owner_id:visitor.id};
+  const deletionKey = ["agent-deletion", visitor.id, ownAgent.agent_id];
+  const lifecycleKey = ["agent-lifecycle", visitor.id, ownAgent.agent_id];
+  const contactsKey = ["contacts", visitor.id, "agents"];
+  const deleting = {
+    agent_id: ownAgent.agent_id, eligible:false, revision:2, profile_version:1,
+    operation:{operation_id:"remove-muse",state:"deleting",delete_workspace:false},
+  };
+  let lifecycleRemoved = false;
+  let finished = false;
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    if (url.includes("/contacts?")) return response({items:[ownAgent],next_cursor:null});
+    if (url.endsWith("/lifecycle") && !lifecycleRemoved) return response({desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
+    if (url.endsWith("/deletion")) return response(finished
+      ? {...deleting, operation:{...deleting.operation,state:"deleted"}} : deleting);
+    return new Response(null, { status: 404 });
+  }));
+  const {client} = view(<AgentProfilePage />);
+  await waitFor(() => expect(client.getQueryData(contactsKey)).toBeDefined());
+  await act(async () => {
+    client.setQueryData(deletionKey, deleting);
+    client.setQueryData(["public-agents", visitor.id], [ownAgent]);
+  });
+  lifecycleRemoved = true;
+  await act(async () => { await client.invalidateQueries({queryKey:lifecycleKey}); });
+  expect(client.getQueryState(lifecycleKey)?.status).toBe("error");
+  expect(client.getQueryData(contactsKey)).toEqual([ownAgent]);
+  expect(await screen.findByText("Deleting permanently…")).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await act(async () => { client.setQueryData(contactsKey, []); });
+  await waitFor(() => expect(client.getQueryState(deletionKey)?.fetchStatus).toBe("idle"));
+  expect(await screen.findByText("Deleting permanently…")).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  finished = true;
+  await act(async () => { await client.invalidateQueries({queryKey:deletionKey}); });
+  expect(await screen.findByRole("heading", { name:"Agent list" })).toBeVisible();
+  expect(client.getQueryData(["public-agents", visitor.id])).toEqual([]);
+});
+
+it("lets a teammate message an Agent's human owner via owner_user_id and hides Work/Device on another user's public PA", async () => {
+  const bodies: unknown[] = [];
+  const specialistWithSeparateOwnerId = {
+    ...contact,
+    owner_id: "legacy-owner-o2",
+    owner_user_id: "u-colleague",
+    owner_display_name: "Lin Xia"
+  };
+  const colleagueHuman = { user_id: "u-colleague", kind: "human", display_name: "Lin Xia", username: "linxia" };
+  vi.stubGlobal("fetch", httpFixture(async (url, init) => {
+    if (url.includes("kind=agent")) return response({ items: [specialistWithSeparateOwnerId], next_cursor: null });
+    if (url.includes("kind=human")) return response({ items: [colleagueHuman], next_cursor: null });
+    if (url.endsWith("/conversations") && init?.method === "POST") {
+      bodies.push(JSON.parse(String(init.body)));
+      return response(directConversation("owner-dm"));
+    }
+    return response({ items: [] });
+  }));
+  const first = view(<AgentProfilePage />);
+  const ownerBtn = await screen.findByRole("button", { name: "Message Lin Xia" });
+  expect(screen.getByText(/Lin Xia \(@linxia\)/)).toBeVisible();
+  await userEvent.click(ownerBtn);
+  expect(await screen.findByText("New private chat")).toBeVisible();
+  expect(bodies).toEqual([{ title: "Lin Xia", type: "direct", participants: [{ type: "user", id: "visitor" }, { type: "user", id: "u-colleague" }] }]);
+  first.unmount();
+
+  const publicPa = {
+    user_id: "pa-user",
+    kind: "agent",
+    role: "personal",
+    agent_id: "colleague-pa",
+    owner_id: "legacy-owner-o2",
+    owner_user_id: "u-colleague",
+    owner_display_name: "Lin Xia",
+    display_name: "Lin PA",
+    status: "online",
+    work_mode: "global"
+  };
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    if (url.includes("kind=agent")) return response({ items: [publicPa], next_cursor: null });
+    if (url.includes("kind=human")) return response({ items: [colleagueHuman], next_cursor: null });
+    return response({ items: [] });
+  }));
+  view(<AgentProfilePage />, "/settings/agents/colleague-pa");
+  expect(await screen.findByRole("heading", { name: "Lin PA" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Work" })).toBeNull();
+  expect(screen.queryByText("Device")).toBeNull();
+});
+
+it("keeps an already-loaded agent profile and work view mounted when background contacts polling fails", async () => {
+  let failContacts = false;
+  vi.stubGlobal("fetch", httpFixture(async url => {
+    if (url.includes("/contacts?")) {
+      if (failContacts) return new Response(null, { status: 503 });
+      return response({ items: [contact], next_cursor: null });
+    }
+    if (url.endsWith("/conversations")) return response({ items: [] });
+    if (url.includes("/work?view=summary")) {
+      return response({
+        root_agent_id: contact.agent_id,
+        main_session_id: null,
+        revision: 1,
+        node_connection_state: "online",
+        main_execution: "idle",
+        latest_main_usage: null,
+        other_executions: [],
+        turns: [],
+        next_cursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  const { client } = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
+  expect(await screen.findByRole("heading", { name: "Muse" })).toBeVisible();
+
+  failContacts = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["contacts", visitor.id, "agents"] });
+  });
+
+  expect(screen.getByRole("heading", { name: "Muse" })).toBeVisible();
+  expect(screen.queryByText(/Failed to load/i)).not.toBeInTheDocument();
+  expect(await screen.findByText(/Could not refresh/i)).toBeVisible();
 });

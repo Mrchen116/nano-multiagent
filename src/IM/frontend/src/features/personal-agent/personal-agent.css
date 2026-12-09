@@ -1,6 +1,8 @@
-.pa-entry { flex-shrink: 0; border-bottom: 1px solid var(--im-border); padding: 5px 8px; }
-.pa-entry .chat-sidebar-row { width: 100%; }
-.pa-entry-icon { width: 36px; height: 36px; display: grid; place-items: center; flex-shrink: 0; border-radius: 12px; color: var(--im-accent, #27685b); background: var(--im-surface-hover, #e7f1ec); font-size: 23px; }
+.pa-entry { flex-shrink: 0; padding: 0 8px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--im-border); }
+.pa-entry .chat-sidebar-row { width: 100%; padding: 10px 8px; }
+.pa-entry-pin { width: 12px; height: 12px; color: var(--im-text-muted); flex: none; }
+.pa-entry .chat-sidebar-row-title-line { gap: 6px; }
+.pa-entry .chat-sidebar-row-time { margin-left: auto; }
 .pa-badge { font-size: 11px; color: var(--im-text-muted); }
 .pa-collaboration { margin: 14px 0 0; width: min(100%, 720px); display: grid; gap: 10px; }
 .pa-notice { font-size: 12px; color: var(--im-text-muted); margin: 0; }
@@ -85,3 +87,12 @@
 .pa-dialog h2 { font-size: 17px; font-weight: 650; }
 .pa-dialog .im-btn, .pa-dialog .pa-secondary { min-height: 34px; padding: 6px 11px; border-radius: 6px; font-size: 13px; }
 @media(max-width:767px) { .pa-dialog .im-btn, .pa-dialog .pa-secondary { min-height: 42px; } }
+
+.pa-waiting { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.pa-waiting svg { flex: none; }
+.pa-scope-field { display: grid; gap: 6px; margin: 12px 0; }
+.pa-scope-label { font-size: 13px; font-weight: 600; color: var(--im-text); }
+.pa-scope-segment { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border: 1px solid var(--im-border); border-radius: 8px; background: var(--im-surface-2); }
+.pa-scope-segment button { min-height: 34px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--im-text-muted); font-size: 12px; font-weight: 600; cursor: pointer; line-height: 1.25; }
+.pa-scope-segment button[aria-pressed="true"] { background: var(--im-surface); color: var(--im-accent); box-shadow: 0 1px 3px #0001; }
+.pa-dialog p.pa-scope-help { margin: 0; font-size: 12px; line-height: 1.5; color: var(--im-text-muted); }

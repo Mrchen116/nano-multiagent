@@ -3,123 +3,60 @@
 
 from __future__ import annotations
 
-import http.server
 import json
 import os
 import sys
 import threading
 from typing import Any
 
-
-def _frames_bytes(frames: list[dict[str, Any]]) -> bytes:
-    output = bytearray()
-    for frame in frames:
-        output.extend(
-            f"event: {frame['event']}\r\ndata: {json.dumps(frame['data'])}\r\n\r\n".encode()
-        )
-    return bytes(output)
-
-
-def _message_start() -> dict[str, Any]:
-    return {
-        "event": "message_start",
-        "data": {
-            "type": "message_start",
-            "message": {
-                "role": "assistant",
-                "content": [],
-                "usage": {"input_tokens": 1, "output_tokens": 0},
-            },
-        },
-    }
-
-
-def _message_end(stop_reason: str) -> list[dict[str, Any]]:
-    return [
-        {
-            "event": "message_delta",
-            "data": {
-                "type": "message_delta",
-                "delta": {"stop_reason": stop_reason},
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
-        },
-        {"event": "message_stop", "data": {"type": "message_stop"}},
-    ]
+from anthropic_sse import text_response, tool_response
+from anthropic_sse_http import RecordingHandler, append_record, serve_recording
 
 
 def _sse_text(text: str) -> bytes:
-    frames = [
-        _message_start(),
-        {
-            "event": "content_block_start",
-            "data": {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            },
-        },
-        {
-            "event": "content_block_delta",
-            "data": {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": text},
-            },
-        },
-        {
-            "event": "content_block_stop",
-            "data": {"type": "content_block_stop", "index": 0},
-        },
-        *_message_end("end_turn"),
-    ]
-    return _frames_bytes(frames)
+    return text_response(
+        text,
+        message_start_usage={"input_tokens": 1, "output_tokens": 0},
+        message_delta_usage={"input_tokens": 1, "output_tokens": 1},
+    )
+
+
+def _tool(call_id: str, name: str, arguments: dict) -> bytes:
+    return tool_response(
+        call_id,
+        name,
+        arguments,
+        message_start_usage={"input_tokens": 1, "output_tokens": 0},
+        message_delta_usage={"input_tokens": 1, "output_tokens": 1},
+    )
 
 
 def _sse_tool_call(sequence: int) -> bytes:
-    arguments = json.dumps(
+    return _tool(
+        f"tool-{sequence}",
+        "write",
         {
-            "file_path": f"approval-route-{sequence}.txt",
+            "file_path": f"CLAUDE.md.approval-route-{sequence}.txt",
             "content": f"approval-route-{sequence}",
-        }
+        },
     )
-    frames = [
-        _message_start(),
-        {
-            "event": "content_block_start",
-            "data": {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": f"tool-{sequence}",
-                    "name": "write",
-                    "input": {},
-                },
-            },
-        },
-        {
-            "event": "content_block_delta",
-            "data": {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": arguments,
-                },
-            },
-        },
-        {
-            "event": "content_block_stop",
-            "data": {"type": "content_block_stop", "index": 0},
-        },
-        *_message_end("tool_use"),
-    ]
-    return _frames_bytes(frames)
+
+
+def _system_text(body: dict[str, Any]) -> str:
+    system = body.get("system", [])
+    if isinstance(system, str):
+        return system
+    return "\n".join(
+        block.get("text", "")
+        for block in system
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
 
 
 def _is_classifier(body: dict[str, Any]) -> bool:
-    return any(tool["name"].startswith("guardian_") for tool in body.get("tools", []))
+    return _system_text(body).startswith(
+        "You are judging one planned coding-agent action."
+    ) or any(tool["name"].startswith("guardian_") for tool in body.get("tools", []))
 
 
 def _last_message_has_tool_result(body: dict[str, Any]) -> bool:
@@ -133,7 +70,7 @@ def _last_message_has_tool_result(body: dict[str, Any]) -> bool:
     )
 
 
-class _Handler(http.server.BaseHTTPRequestHandler):
+class _Handler(RecordingHandler):
     record_path = ""
     failing_model = "approval-fail"
     _lock = threading.Lock()
@@ -149,11 +86,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             type(self)._count += 1
             sequence = type(self)._count
             kind = "classifier" if classifier else "normal"
-            with open(self.record_path, "a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps({"kind": kind, "request": body}, ensure_ascii=False)
-                    + "\n"
-                )
+            append_record(self.record_path, {"kind": kind, "request": body})
 
         if classifier:
             response = _sse_text(
@@ -166,15 +99,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         else:
             response = _sse_tool_call(sequence)
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(response)
-        self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
+        self.send_sse(response, no_cache=True)
 
 
 def main() -> int:
@@ -184,18 +109,7 @@ def main() -> int:
         return 2
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 19995
     _Handler.record_path = record_path
-    with open(record_path, "w", encoding="utf-8"):
-        pass
-    server = http.server.HTTPServer(("127.0.0.1", port), _Handler)
-    sys.stderr.write(
-        f"tool approval fixture listening on 127.0.0.1:{port} record={record_path}\n"
-    )
-    sys.stderr.flush()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+    return serve_recording(_Handler, port, record_path, "tool approval")
 
 
 if __name__ == "__main__":

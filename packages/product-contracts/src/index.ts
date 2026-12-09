@@ -1,16 +1,31 @@
 import type { PersonalAgentIdentity } from './personal-agent.js';
 export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
-/** Product vocabulary. This package deliberately imports no execution runtime. */
+export * from './collaboration.js';
+export * from './agent-deletion.js';
+export * from './credential-requests.js';
+import type { AgentWorkerPolicy, WorkerRuntime } from './worker-runtimes.js';
+export * from './worker-runtimes.js';
+export interface SkillRoot {
+  path: string;
+  source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
+  audience?: 'root_only' | 'shared' | 'computer_use';
+}
 export interface AgentConfiguration {
+  workerRuntime?: WorkerRuntime;
+  workerRuntimes?: WorkerRuntime[];
+  workerPolicy?: AgentWorkerPolicy | null;
   agentId: string;
   displayName?: string;
+  executionNode?: { id: string; name?: string };
   /** Server-issued personal identity; ordinary Agent configuration cannot grant this role. */
   personal?: PersonalAgentIdentity;
   revision: string;
   workspace: string;
+  /** Dedicated per-Agent home directory (e.g. ~/.nanoassistant/agents/<agentId>) decoupled from workspace. */
+  agentHome?: string;
   mode: 'single_thread' | 'global';
-  groupReplyPolicy?: 'always' | 'mention_only';
+  collaborationScope?: import('./collaboration.js').CollaborationScope;
   provider: string;
   model: string;
   reasoningEffort?: string;
@@ -20,9 +35,9 @@ export interface AgentConfiguration {
   systemPrompt?: string;
   features?: Record<string, boolean>;
   toolAllowlist?: string[];
-  skillSelection?: { mode: 'default_discovery' | 'explicit_allowlist' | 'explicit_denylist'; names: string[] };
-  skillRoots?: { path: string; source: string }[];
-  extensions?: { global?: string; workspace?: string };
+  skillSelection?: { mode: 'explicit_denylist'; names: string[] };
+  skillRoots?: SkillRoot[];
+  extensions?: { global?: string; agent?: string; workspace?: string };
   knowledge?: import('./knowledge.js').KnowledgeConfiguration;
   approval?: import('./approval.js').ApprovalConfiguration;
 }
@@ -46,16 +61,19 @@ export interface RelayInput {
   message: {
     id: string;
     content: string;
+    reply_to?: import('./chat.js').ChatReplyReference;
     interactive?: import('./interactive.js').MessageInteractive;
-    interaction_reply?: import('./interactive.js').InteractionSnapshot;
+    interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;
     sender_type: string;
+    thread_root_message_id?: string | null;
     pa_agent_id?: string;
     system_notice?: {kind:string}|null;
     created_at?: string;
-    timezone?: string;
+    timezone?: string | null;
     sender?: {display_name?: string};
-    attachments: { url: string; content_type: string; file_name?: string }[];
+    attachments: { url: string; content_type?: string | null; file_name?: string | null }[];
+    task_cards?: import('./task-graphs.js').TaskCardRef[];
   };
 }
 export interface RuntimeEvent {
@@ -67,8 +85,8 @@ export interface RuntimeEvent {
   data: Record<string, unknown>;
 }
 export interface RuntimePort {
-  request(method: string, params: unknown): Promise<unknown>;
-  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  request: import('./runtime-rpc.js').RuntimeRequest;
+  onNotification(listener: import('./runtime-notification.js').NotificationListener): () => void;
   /** Capture the current host generation for one asynchronous reconciliation. */
   capture?(): RuntimePort;
 }
@@ -82,12 +100,16 @@ export interface MessageApprovalContext {
   channel?: string;
 }
 
-export { canonicalAgentConfiguration, agentConfigurationFingerprint, type CanonicalAgentConfiguration } from './configuration.js';
+export { canonicalAgentConfiguration, agentConfigurationFingerprint, type AgentProfileSummary, type CanonicalAgentConfiguration } from './configuration.js';
 export { validateTimeZone, formatLocalTime } from './time.js';
 export { approvalDefaults, type ApprovalConfiguration } from './approval.js';
-export { parseReleaseManifest, nodeUpdateTerminal, nodeUpdateCancellable,
-  type ReleaseManifest, type NodeRelease, type NodeUpdateState, type NodeUpdateOperation,
+export { DESKTOP_SHELL_PROTOCOL, parseReleaseManifest, classifyOriginSecurity, normalizeReleaseBaseUrl,
+  nodeUpdateTerminal, nodeUpdateCancellable,
+  type OriginSecurityKind, type OriginSecurityClassification, type ParseReleaseManifestOptions,
+  type DesktopPlatform, type PlatformInstaller,
+  type MacDistribution, type ReleaseManifest, type NodeRelease, type NodeUpdateState, type NodeUpdateOperation,
   type NodeUpdateView, type NodeUpdateReport } from './node-update.js';
+export * from './desktop-local.js';
 export { TRAJECTORY_VERSION, TRAJECTORY_MAX_BYTES, type TrajectoryRun, type TrajectoryJson, type TrajectoryScope, type TrajectoryRequest, type TrajectoryResponse } from './trajectory.js';
 
 /** Native attempts grouped into one product reply and its model notices. */
@@ -101,27 +123,88 @@ export * from './interactive.js';
 export { interactiveCatalog } from './interactive-catalog.js';
 
 export * from './work-sync.js';
+export * from './task-graphs.js';
 export * from './task-execution.js';
 
-/** Final durable incremental history returned by a stopped execution host. */
-export interface RuntimeStopHistory {
-  sessionId: string;
-  rootSessionId: string;
-  parentSessionId?: string;
+export interface RuntimeWorkerDetail {
+  turnId: string;
+  fact: Extract<import('./work-events.js').WorkFact, {type: 'turn_started' | 'message' | 'tool_start' | 'tool_end' | 'turn_end'}>;
+}
+
+export interface RuntimeWorkerChange {
+  id: string;
+  time: number;
+  workerId: string;
+  rootId: string;
+  callId: string;
+  label: string;
+  runtime: WorkerRuntime;
+  state: import('./work-events.js').WorkWorkerFields['status'];
+  detail?: RuntimeWorkerDetail;
+  launch?: {callId:string; turnId:string};
+  /** One finished execution turn. A null total means the provider did not report it. */
+  turnUsage?: {id:string; totalTokens:number | null};
+}
+
+/** Private runtime Work protocol; a page advances only over the included durable prefix. */
+export interface RuntimeWorkPage {
+  durable: true;
+  /** Last inherited offset when a read starts before this session's own events. */
+  inheritedThroughSeq?: number;
+  /** Durable Inbox notification deliveries awaiting product projection acknowledgement. */
+  inboxDelivered?: string[];
+  workerChanges?: RuntimeWorkerChange[];
+  /** Native residency starts whose first child turn falls on this page. */
+  launchHistoryNext?: number;
+  toolLaunches?: {runId: string; callId: string; turn: number}[];
   events: RuntimeEvent[];
   modelRuns: ModelRunProjection[];
-  modelVersion?: string;
+  modelVersion: string;
   throughSeq: number;
+  more: boolean;
+}
+export interface RuntimeWorkChild {
+  hasRecordedLaunches?: boolean;
+  nativeWorker?: boolean;
+  kind: 'child' | 'diagnostic';
+  id: string;
+  parentId: string;
+  label?: string;
+  reason?: string;
+  workflowRunId?: string;
+  mode?: string;
+  depth?: number;
+  activity?: string;
+  hasChildren?: boolean;
+  throughSeq?: number;
+  modelVersion?: string;
+}
+export interface RuntimeWorkCatalog {
+  children: RuntimeWorkChild[];
+  next?: string;
+}
+
+/** Durable publication facts, separate from Work presentation and its checkpoint. */
+export interface RuntimePublicationEvidence {
+  durable: true;
+  call?: {turn: number; seq: number};
+  reads: RuntimeEvent[];
+  throughSeq: number;
+  head: number;
 }
 
 export type { AgentConfigurationFields, ConfigurationIntent, ConfigurationResult } from './configuration-rpc.js';
-export {parseAgentConfigurationFields} from './configuration-rpc.js';
+export {inspectionTimeouts, parseAgentConfigurationFields} from './configuration-rpc.js';
 export * from './work-events.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './attachment-media.js';
 export * from './chat-codec.js';
+export * from './client-parity.js';
+export * from './event-sources.js';
 
 export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog.js';
+export { definitionsForRole, effectiveFeatures } from './capabilities.js';
 export {normalizeKnowledge, DEFAULT_DREAMING_SCHEDULE, type KnowledgeConfiguration} from './knowledge.js';
 
 export type * from './memory-evaluation.js';

@@ -1,13 +1,13 @@
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {randomUUID} from 'node:crypto';
-import {nodeResponseTypes, type NodeCommand, type NodeInput, type NodeOutput, type NodeRequest} from './node-rpc-contracts.js';
+import {nodeCommands, inspectionReplies, type NodeCommand, type NodeInput, type NodeOutput, type NodeRequest} from '@nano/product-contracts/node-rpc';
 import {decodeNodeResult, isRecord} from './node-rpc-values.js';
 
-const inspections = new Set<NodeCommand>(['agent.capabilities.resolve','node.capabilities.resolve','agent.prompt.preview.request','node.prompt.preview.request']);
-const inspectionReplies = new Set<string>([...inspections].map(command => nodeResponseTypes[command]));
 interface Transport<Connection> {
   current(nodeId: string): Connection | undefined;
-  send(nodeId: string, frame: {type: NodeCommand | 'node.request.cancel'; payload: object}): boolean;
+  send(nodeId: string, frame: {type: NodeCommand; payload: object} | {type: 'node.request.cancel'; payload: {target_request_id: string}}): boolean;
   updating(nodeId: string): boolean;
+  windows(nodeId: string): boolean;
 }
 interface Pending<Connection> {
   connection: Connection | undefined;
@@ -15,6 +15,13 @@ interface Pending<Connection> {
   complete(payload: unknown): void;
   stop(error: Error): void;
 }
+
+const WINDOWS_SLOW_MUTATION_COMMANDS = new Set<NodeCommand>([
+  'agent.create',
+  'agent.config.apply',
+  'agent.config.operation.status',
+  'node.setup.request',
+]);
 
 /** Own request correlation and timers, independently of IM persistence and business services. */
 export class NodeRpc<Connection> {
@@ -24,7 +31,11 @@ export class NodeRpc<Connection> {
   /** Bound temporary inspections; durable timeouts still leave recovery to the caller. */
   readonly request: NodeRequest = <K extends NodeCommand>(nodeId: string, command: K, payload: NodeInput<NoInfer<K>>, signal?: AbortSignal): Promise<NodeOutput<K>> => {
     if (this.transport.updating(nodeId)) return Promise.reject(Object.assign(new Error('Computer is updating; try again when it reconnects'), {statusCode:409}));
-    const inspection = inspections.has(command), requestId = payload.request_id ?? randomUUID();
+    const inspection = nodeCommands[command].inspection, requestId = payload.request_id ?? randomUUID();
+    const isWindows = this.transport.windows(nodeId);
+    const slowWindowsMutation = isWindows && WINDOWS_SLOW_MUTATION_COMMANDS.has(command);
+    const carriesDeadline = inspection || slowWindowsMutation;
+    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (slowWindowsMutation ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);
@@ -36,24 +47,25 @@ export class NodeRpc<Connection> {
         reject(error);
       };
       const abort = () => stop(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
-      const timer = setTimeout(() => stop(Object.assign(new Error('node response timeout'), {statusCode:504})),inspection ? 9000 : 10000);
+      const timer = setTimeout(() => stop(Object.assign(new Error('node response timeout'), {statusCode:504})),timeoutMs);
       this.pending.set(requestId, {
         connection,
-        responseType: nodeResponseTypes[command],
+        responseType: nodeCommands[command].responseType,
         complete: value => {
           cleanup();
           try {
-            if (inspection && isRecord(value) && typeof value.error_code === 'string')
-              throw Object.assign(new Error('Catalog inspection unavailable'), {statusCode:value.error_code === 'catalog_timeout' ? 504 : 503});
-            resolve(decodeNodeResult(command, value));
+            const result = decodeNodeResult(command,value);
+            if (inspection && 'error_code' in result && typeof result.error_code === 'string')
+              throw Object.assign(new Error('Catalog inspection unavailable'), {statusCode:result.error_code === 'catalog_timeout' ? 504 : 503, code:result.error_code});
+            resolve(result);
           } catch (error) { reject(error); }
         },
         stop,
       });
       if (inspection) signal?.addEventListener('abort',abort,{once:true});
-      if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(inspection ? {deadline_at:Date.now()+9000} : {})}})) {
+      if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(carriesDeadline ? {deadline_at:Date.now()+timeoutMs} : {})}})) {
         cleanup();
-        reject(Object.assign(new Error('node offline'), {statusCode:503}));
+        reject(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
       }
     });
   };
@@ -71,7 +83,7 @@ export class NodeRpc<Connection> {
   /** Release inspections on disconnect without changing durable mutation recovery. */
   disconnect(connection: Connection): void {
     for (const waiter of this.pending.values()) if (waiter.connection === connection && inspectionReplies.has(waiter.responseType))
-      waiter.stop(Object.assign(new Error('node offline'), {statusCode:503}));
+      waiter.stop(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
   }
 
   /** Reject callers and cancel temporary inspections before sockets are released. */

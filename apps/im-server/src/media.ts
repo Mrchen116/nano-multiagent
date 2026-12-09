@@ -1,3 +1,6 @@
+import sharp from 'sharp';
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { jsonRouteOptions } from './json-response.js';
 import { requireLifecycle } from './agent-lifecycle.js';
 import { requireCompanyAdmin } from "./identity.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,22 +12,46 @@ import {
   unlinkSync,
   renameSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { decodePersonalImages } from "./personal-images.js";
+import { basename, dirname, extname, join } from "node:path";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import { isRasterImageMime, nativeAttachmentMimeType, RASTER_IMAGE_MIME_TYPES } from "@nano/product-contracts";
 import { all, one, fail, params, query, body, type Row, type ImContext } from "./context.js";
-const MAX_BYTES = 10 * 1024 * 1024,
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
+  MAX_FILE_BYTES = 25 * 1024 * 1024,
   OWNER_LIMIT = 1024 ** 3,
   SERVICE_LIMIT = 10 * 1024 ** 3;
-const IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const ALLOWED = new Set([
-  ...IMAGES,
-  "application/pdf",
-  "text/plain",
-  "text/markdown",
-  "application/json",
-]);
+const IMAGES = RASTER_IMAGE_MIME_TYPES;
+const MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
+function screenshotKey(agent: string, key: string): string {
+  return `screenshot:${agent}:${key}`;
+}
+function fileKey(agent: string, key: string): string {
+  return `file:${agent}:${key}`;
+}
+function normalizeUploadedMime(fileName: string, rawHeader: string | undefined): string {
+  const declared = (rawHeader ?? "").split(";")[0]!.trim().toLowerCase();
+  const validDeclared = declared && MIME_TYPE_RE.test(declared) ? declared : "";
+  if (validDeclared && validDeclared !== "application/octet-stream") return validDeclared;
+  return nativeAttachmentMimeType(extname(fileName));
+}
+function asciiFallbackFilename(fileName: string): string {
+  const safe = fileName
+    .replace(/[\r\n]/g, " ")
+    .replace(/["\\]/g, "_")
+    .replace(/[^\x20-\x7E]/g, "_")
+    .trim();
+  return safe || "download";
+}
+function buildContentDisposition(fileName: string, disposition: "inline" | "attachment"): string {
+  const safeName = fileName.replace(/[\r\n]+/g, " ").trim() || "download";
+  const encoded = encodeURIComponent(safeName).replace(/['()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename="${asciiFallbackFilename(safeName)}"; filename*=UTF-8''${encoded}`;
+}
 function imageType(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
     return "image/png";
@@ -56,10 +83,11 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       ownerBytes.set(row.owner_id, row.n);
     }
   };
-  const read = (req: FastifyRequest, reply: FastifyReply) => {
+  const read = async (req: FastifyRequest, reply: FastifyReply) => {
     const p = ctx.messaging.principal(req),
       r = params(req);
-    ctx.messaging.access(p, r.conversation_id, query(req).agent_id);
+    const q = query(req, mediaHttp.readImage, mediaHttp.readFile);
+    ctx.messaging.access(p, r.conversation_id, q.agent_id);
     const resource = one(
       db,
       "SELECT * FROM message_images WHERE conversation_id=? AND image_id=?",
@@ -68,17 +96,29 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     );
     if (!resource || !existsSync(join(directory, resource.storage_name)))
       fail(404, "attachment not found");
-    reply.header("Cache-Control", "private, no-store").type(resource.content_type);
-    if (!IMAGES.has(resource.content_type))
-      reply.header(
-        "Content-Disposition",
-        `attachment; filename*=UTF-8''${encodeURIComponent(resource.file_name)}`,
-      );
+    reply
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .type(resource.content_type);
+    if (q.view !== undefined) {
+      if (q.view !== 'thumbnail' || !isRasterImageMime(resource.content_type)) fail(400, 'invalid image view');
+      const thumbnail = await sharp(join(directory, resource.storage_name))
+        .rotate().resize({width: 480, height: 480, fit: 'inside', withoutEnlargement: true})
+        .webp({quality: 76}).toBuffer();
+      return reply.type('image/webp').send(thumbnail);
+    }
+    if (isRasterImageMime(resource.content_type)) {
+      reply.header("Content-Disposition", buildContentDisposition(resource.file_name, "inline"));
+    } else {
+      reply
+        .header("Content-Disposition", buildContentDisposition(resource.file_name, "attachment"))
+        .header("Content-Security-Policy", "default-src 'none'; sandbox");
+    }
     return reply.send(createReadStream(join(directory, resource.storage_name)));
   };
-  app.get("/im/v1/conversations/:conversation_id/images/:image_id", read);
-  app.get("/im/v1/conversations/:conversation_id/attachments/:resource_id", read);
-  app.get("/im/v1/attachments/capacity", (req) => {
+  app.route({...mediaHttp.readImage, handler: read});
+  app.route({...mediaHttp.readFile, handler: read});
+  app.route({ ...jsonRouteOptions(mediaHttp.capacity), handler: (req) => {
     const p = ctx.identity.authenticateRequest(req);
     requireCompanyAdmin(p);
     ctx.identity.requireSpace(p, "company:default");
@@ -111,8 +151,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     for (const item of [service, ...owners.values()])
       item.full = item.used_bytes + item.reserved_bytes >= item.limit_bytes;
     return { service, owners: [...owners.values()] };
-  });
-  app.post("/im/v1/image-delivery/target", (req) => {
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.target), handler: (req) => {
     const p = ctx.messaging.principal(req),
       b = body(req);
     if (p.kind !== "gateway") fail(401, "gateway credential required");
@@ -128,27 +168,64 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
     return {
       conversation_id: ctx.messaging.resolveTarget(b.agent_id, b.target),
     };
-  });
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.imageReceipt), handler: (req) => {
+    const principal = ctx.messaging.principal(req), q = query(req, mediaHttp.imageReceipt.route), id = params(req).conversation_id;
+    if (principal.kind !== "gateway") fail(401, "gateway credential required");
+    ctx.messaging.access(principal, id, q.agent_id, "write");
+    requireLifecycle(db, q.agent_id, Number(q.lifecycle_revision));
+    if (typeof q.upload_key !== "string" || !q.upload_key) fail(400, "upload_key required");
+    const resource = one(db, "SELECT * FROM message_images WHERE conversation_id=? AND source_key=?",
+      id, screenshotKey(q.agent_id, q.upload_key));
+    return {attachment: resource ? {
+      url: `/im/v1/conversations/${id}/images/${resource.image_id}`,
+      file_name: resource.file_name, content_type: resource.content_type,
+    } : null};
+  } });
+  app.route({ ...jsonRouteOptions(mediaHttp.fileReceipt), handler: (req) => {
+    const principal = ctx.messaging.principal(req), q = query(req, mediaHttp.fileReceipt.route), id = params(req).conversation_id;
+    if (principal.kind !== "gateway") fail(401, "gateway credential required");
+    ctx.messaging.access(principal, id, q.agent_id, "write");
+    requireLifecycle(db, q.agent_id, Number(q.lifecycle_revision));
+    if (typeof q.upload_key !== "string" || !q.upload_key) fail(400, "upload_key required");
+    const resource = one(db, "SELECT * FROM message_images WHERE conversation_id=? AND source_key=?",
+      id, fileKey(q.agent_id, q.upload_key));
+    return {attachment: resource ? {
+      url: `/im/v1/conversations/${id}/attachments/${resource.image_id}`,
+      file_name: resource.file_name, content_type: resource.content_type,
+    } : null};
+  } });
   await app.register(async (uploads) => {
     uploads.removeAllContentTypeParsers();
     uploads.addContentTypeParser("*", (req, payload, done) => done(null, payload));
     const upload = async (req: FastifyRequest, reply: FastifyReply) => {
       const p = ctx.messaging.principal(req),
-        q = query(req),
+        q = query(req, mediaHttp.upload.route, mediaHttp.uploadImage.route, mediaHttp.uploadFile.route),
         cId = params(req)?.conversation_id ?? q.conversation_id,
-        isImage = req.url.split("?")[0]!.endsWith("/images");
-      if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(p,cId,q.agent_id);
-      else {ctx.messaging.access(p, cId, q.agent_id, "write");if(p.kind==='gateway')requireLifecycle(db,q.agent_id,q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
+        routePath = req.url.split("?")[0]!,
+        isImage = routePath.endsWith("/images"),
+        isFileRoute = routePath.endsWith("/attachments");
+      const gatewayAgent = () => q.agent_id || fail(400, "agent_id required");
+      if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(p,cId,gatewayAgent());
+      else {ctx.messaging.access(p, cId, q.agent_id, "write");if(p.kind==='gateway')requireLifecycle(db,gatewayAgent(),q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
       let fileName = basename(String(q.file_name ?? "").trim());
-      const key = isImage
+      const screenshot = q.screenshot === "1";
+      const gatewayFile = q.file === "1";
+      if (screenshot && (p.kind !== "gateway" || !isImage || q.external_incoming === "1")) fail(403, "invalid screenshot upload");
+      if (isFileRoute && (p.kind !== "gateway" || !gatewayFile || q.external_incoming === "1")) fail(403, "invalid file upload");
+      if (gatewayFile && (p.kind !== "gateway" || !isFileRoute || q.external_incoming === "1")) fail(403, "invalid file upload");
+      const suppliedKey = isImage || isFileRoute
           ? String(req.headers["idempotency-key"] ?? "").trim()
           : `upload:${randomUUID()}`;
-      if (!fileName || !key) fail(400, "file_name and Idempotency-Key required");
-      let mime = (req.headers["content-type"] ?? "application/octet-stream")
-        .split(";")[0]!
-        .trim()
-        .toLowerCase();
-      if (!(isImage ? IMAGES : ALLOWED).has(mime)) fail(415, "unsupported content_type");
+      if (!fileName || !suppliedKey) fail(400, "file_name and Idempotency-Key required");
+      if (!screenshot && suppliedKey.startsWith("screenshot:")) fail(400, "reserved upload key");
+      if (!gatewayFile && suppliedKey.startsWith("file:")) fail(400, "reserved upload key");
+      const key = screenshot ? screenshotKey(gatewayAgent(), suppliedKey) : gatewayFile ? fileKey(gatewayAgent(), suppliedKey) : suppliedKey;
+      let mime = isImage
+        ? (req.headers["content-type"] ?? "application/octet-stream").split(";")[0]!.trim().toLowerCase()
+        : normalizeUploadedMime(fileName, req.headers["content-type"]);
+      if (isImage && !IMAGES.has(mime)) fail(415, "unsupported content_type");
+      const maxBytes = isImage || IMAGES.has(mime) ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
       const owner = p.kind === "gateway" ? p.owner_id : p.id;
       ctx.identity.rateLimit(`upload:${owner}`, 30, 60);
       if ((slots.get(owner) ?? 0) >= 2) fail(429, "too many concurrent uploads");
@@ -174,7 +251,7 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
           for await (const chunk of req.body as Readable) {
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
             size += bytes.length;
-            if (size > MAX_BYTES) fail(413, "attachment too large");
+            if (size > maxBytes) fail(413, "attachment too large");
             if (usedBytes! + bytes.length > SERVICE_LIMIT || (ownerBytes.get(owner) ?? 0) + bytes.length > OWNER_LIMIT)
               fail(507, "attachment storage unavailable");
             db.prepare("UPDATE attachment_storage SET byte_size=? WHERE storage_name=?").run(
@@ -205,9 +282,13 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
             fileName = `${fileName.replace(/\.[^.]+$/, "")}.${extension}`;
           }
         }
+        if (screenshot) {
+          if (mime === "image/gif") fail(415, "unsupported screenshot type");
+          await decodePersonalImages([{bytes: await readFile(temporary), byte_size: size, content_type: mime}]);
+        }
         const fresh = ctx.messaging.principal(req);
-        if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(fresh,cId,q.agent_id);
-        else {ctx.messaging.access(fresh, cId, q.agent_id, "write");if(fresh.kind==='gateway')requireLifecycle(db,q.agent_id,q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
+        if(q.external_incoming==='1')ctx.messaging.incomingExternalSource(fresh,cId,gatewayAgent());
+        else {ctx.messaging.access(fresh, cId, q.agent_id, "write");if(fresh.kind==='gateway')requireLifecycle(db,gatewayAgent(),q.lifecycle_revision==null?undefined:Number(q.lifecycle_revision));}
         const digest = hash.digest("hex"),
           old = one(
             db,
@@ -259,7 +340,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
         }
       }
     };
-    uploads.post("/im/v1/uploads", upload);
-    uploads.post("/im/v1/conversations/:conversation_id/images", upload);
+    uploads.route({...jsonRouteOptions(mediaHttp.upload), handler: upload});
+    uploads.route({...jsonRouteOptions(mediaHttp.uploadImage), handler: upload});
+    uploads.route({...jsonRouteOptions(mediaHttp.uploadFile), handler: upload});
   });
 }

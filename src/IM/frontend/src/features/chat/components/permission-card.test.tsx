@@ -160,7 +160,7 @@ describe("PermissionCard — submitting state", () => {
     for (const btn of buttons) {
       expect(btn).toBeDisabled();
     }
-    resolvePost(new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 }));
+    resolvePost(new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 }));
   });
 });
 
@@ -171,7 +171,7 @@ describe("PermissionCard — POST success → onResolved callback", () => {
   it("invokes onResolved with the chosen decision after successful POST (no local resolved state)", async () => {
     const user = userEvent.setup();
     const mockFetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 })
+      new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 })
     );
     const onResolved = vi.fn();
 
@@ -247,7 +247,7 @@ describe("PermissionCard — M4 auth header (default fetchFn → authFetch)", ()
   it("calls authFetch (not bare fetch) when no fetchFn prop is supplied", async () => {
     const user = userEvent.setup();
     vi.mocked(authFetchModule.authFetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 })
+      new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 })
     );
     const onResolved = vi.fn();
 
@@ -312,7 +312,7 @@ describe("PermissionCard — deny reason input (feat-440-M1)", () => {
     const user = userEvent.setup();
     const mockFetch = vi
       .fn()
-      .mockResolvedValue(new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 }));
+      .mockResolvedValue(new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 }));
 
     render(
       <PermissionCard
@@ -337,7 +337,7 @@ describe("PermissionCard — deny reason input (feat-440-M1)", () => {
     const user = userEvent.setup();
     const mockFetch = vi
       .fn()
-      .mockResolvedValue(new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 }));
+      .mockResolvedValue(new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 }));
 
     render(
       <PermissionCard
@@ -363,7 +363,7 @@ describe("PermissionCard — deny reason input (feat-440-M1)", () => {
     const mockFetch = vi
       .fn()
       .mockResolvedValueOnce(new Response("boom", { status: 500 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ status: "submitted", decision: "allow_once" }), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({status:"submitted",request_id:"permission-id",decision:"allow_once"}), { status: 200 }));
 
     render(
       <PermissionCard
@@ -388,5 +388,54 @@ describe("PermissionCard — deny reason input (feat-440-M1)", () => {
     const allowBody = JSON.parse((mockFetch.mock.calls[1][1] as RequestInit).body as string);
     expect(allowBody.decision).toBe("allow_once");
     expect("reason" in allowBody).toBe(false);
+  });
+});
+
+describe("PermissionCard — invalidated state", () => {
+  it.each([
+    ["agent_disabled", /Agent disabled/i],
+    ["collaboration_scope_restricted", /Collaboration scope changed/i],
+    [undefined, /^Permission expired$/i],
+  ] as const)("renders read-only expired status for reason=%s with no action controls", (reason, expectedText) => {
+    const req: PermissionRequest = {
+      ...SAMPLE_REQUEST,
+      status: "invalidated",
+      ...(reason ? { reason } : {}),
+      tool_input: { command: "rm -rf /tmp/old", description: "Clean temp dir" },
+    };
+    render(
+      <PermissionCard
+        request={req}
+        conversationId="conv-1"
+        messageId="msg-1"
+        onResolved={() => {}}
+      />
+    );
+    const card = screen.getByRole("status");
+    expect(card).toHaveTextContent("bash");
+    expect(screen.getByText(expectedText)).toBeInTheDocument();
+    expect(screen.getByTestId("permission-description")).toHaveTextContent("Clean temp dir");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryByTestId("permission-reason-input")).not.toBeInTheDocument();
+  });
+
+  it("falls back to request.question when invalidated tool_input has no description", () => {
+    const req: PermissionRequest = {
+      ...SAMPLE_REQUEST,
+      status: "invalidated",
+      reason: "agent_disabled",
+      tool_input: { command: "rm -rf /tmp/old" },
+      question: "Allow cleaning old cache?",
+    };
+    render(
+      <PermissionCard
+        request={req}
+        conversationId="conv-1"
+        messageId="msg-1"
+        onResolved={() => {}}
+      />
+    );
+    expect(screen.getByTestId("permission-description")).toHaveTextContent("Allow cleaning old cache?");
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 });

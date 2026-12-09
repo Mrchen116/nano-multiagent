@@ -1,10 +1,14 @@
-import {parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
-import {fail} from './context.js';
+import {controlHttp} from '@nano/product-contracts/im-control-http';
+import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
+import {fail,query} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
 /** Business candidate: no SQL columns, transport IDs, or arbitrary field indexing. */
 export interface ConfigurationCandidate extends AgentConfigurationFields {
+  /** IM identity metadata; excluded from the execution configuration. */
+  avatar_variant?: number;
   agent_id: string;
+  initial_role?: string;
   description?: string;
   owner_id?: string;
   space_id?: string;
@@ -15,14 +19,14 @@ interface ConfigurationWriteFields extends Omit<AgentConfigurationFields, 'work_
   features?: Record<string, boolean> | null;
 }
 export interface CreateConfigurationInput extends ConfigurationWriteFields {
+  avatar_variant?: number;
+  initial_role?: string;
   agent_id: string;
   display_name: string;
-  group_reply_policy: string;
   description?: string;
 }
 export interface UpdateConfigurationInput extends ConfigurationWriteFields {
   display_name: string;
-  group_reply_policy: string;
   profile_version: number;
   description?: string;
   heartbeat?: unknown;
@@ -42,8 +46,10 @@ export function parseConfigurationInput(value: unknown, create: true): CreateCon
 export function parseConfigurationInput(value: unknown, create?: false): UpdateConfigurationInput;
 export function parseConfigurationInput(value: unknown, create = false): CreateConfigurationInput | UpdateConfigurationInput {
   const p = isRecord(value) ? value : {};
+  const avatar = create ? parseAvatarVariant(p.avatar_variant) : undefined;
+  if ('initial_role' in p && (!create || typeof p.initial_role !== 'string' || p.initial_role.length > 2000)) fail(422, 'initial_role is creation-only text of at most 2000 UTF-16 code units');
   if (['knowledge', 'memoryMode', 'memory_mode', 'legacyMemory', 'dreaming'].some(key => key in p)) fail(422, 'Memory mode and maintenance budgets are file-only settings');
-  for (const key of create ? ['agent_id','display_name','group_reply_policy'] : ['display_name','group_reply_policy']) {
+  for (const key of create ? ['agent_id','display_name'] : ['display_name']) {
     if (typeof p[key] !== 'string' || !p[key].trim()) fail(422, `${key} is required`);
   }
   for (const key of ['skills','tool_allowlist','model_fallbacks']) {
@@ -52,17 +58,25 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
   }
   if (p.approval_mode != null && p.approval_mode !== 'cc' && p.approval_mode !== 'codex') fail(422, 'invalid approval_mode');
   if (p.work_mode != null && p.work_mode !== 'single_thread' && p.work_mode !== 'global') fail(422, 'invalid work_mode');
-  if (p.skills_selection_mode != null && !['default_discovery','explicit_allowlist','explicit_denylist'].includes(String(p.skills_selection_mode))) fail(422, 'invalid skills_selection_mode');
+  if ('worker_policy' in p) {
+    let normalizedPolicy: ReturnType<typeof normalizeAgentWorkerPolicy>;
+    try { normalizedPolicy = normalizeAgentWorkerPolicy(p.worker_policy); }
+    catch { fail(422, 'invalid worker_policy'); }
+    const effectiveMode = create ? (p.work_mode ?? 'global') : p.work_mode;
+    if (effectiveMode === 'single_thread' && normalizedPolicy !== null) fail(422, 'invalid worker_policy');
+  }
+  if (p.skills_selection_mode != null && String(p.skills_selection_mode) !== 'explicit_denylist') fail(422, 'invalid skills_selection_mode');
+  if (Array.isArray(p.skills) && p.skills.length > 0 && p.skills_selection_mode !== 'explicit_denylist') fail(422, 'invalid skills_selection_mode');
   if (!create && (typeof p.profile_version !== 'number' || !Number.isInteger(p.profile_version) || p.profile_version < 1)) fail(422, 'invalid profile_version');
   if (p.description != null && typeof p.description !== 'string') fail(422, 'description must be text');
   let fields: AgentConfigurationFields;
   try { fields = parseAgentConfigurationFields({...p,work_mode:p.work_mode ?? undefined,features:p.features ?? undefined}); }
   catch { fail(422, 'invalid configuration fields'); }
-  const displayName = p.display_name, policy = p.group_reply_policy;
+  const displayName = p.display_name;
   // Explicitly narrow the required fields rather than asserting an HTTP object
   // to a business type. The earlier checks retain their existing error details.
-  if (typeof displayName !== 'string' || typeof policy !== 'string') fail(422, 'invalid configuration fields');
-  const input = {...fields, display_name:displayName, group_reply_policy:policy,
+  if (typeof displayName !== 'string') fail(422, 'invalid configuration fields');
+  const input = {...fields, display_name:displayName,
     // Creation resolves an omitted mode to the product default; an update that
     // omits it keeps the stored mode instead of resetting it.
     work_mode: create
@@ -72,10 +86,14 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     ...(typeof p.description === 'string' ? {description:p.description} : {})};
   if (create) {
     if (typeof p.agent_id !== 'string') fail(422, 'agent_id is required');
-    return {...input,agent_id:p.agent_id};
+    const candidate = {...input,agent_id:p.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),...(typeof p.initial_role === 'string' ? {initial_role:p.initial_role} : {})};
+    if (!controlHttp.create.bodySchema.safeParse(candidate).success) fail(422, 'invalid configuration fields');
+    return candidate;
   }
   if (typeof p.profile_version !== 'number') fail(422, 'invalid profile_version');
-  return {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  const patch = {...input,profile_version:p.profile_version,...('heartbeat' in p ? {heartbeat:p.heartbeat} : {})};
+  if (!controlHttp.configure.bodySchema.safeParse(patch).success) fail(422, 'invalid configuration fields');
+  return patch;
 }
 
 /** Decode our persisted candidate at its JSON storage boundary, not in each caller. */
@@ -85,7 +103,8 @@ export function storedConfigurationCandidate(json: string): ConfigurationCandida
   if (!fields.agent_id || !isRecord(value)) throw new Error('Invalid stored configuration candidate');
   for (const key of ['description','owner_id','space_id']) if (value[key] !== undefined && typeof value[key] !== 'string') throw new Error(`Invalid stored configuration ${key}`);
   if (value.node_id != null && typeof value.node_id !== 'string') throw new Error('Invalid stored configuration node');
-  return {...fields,agent_id:fields.agent_id};
+  if (value.initial_role !== undefined && (typeof value.initial_role !== 'string' || value.initial_role.length > 2000)) throw new Error('Invalid stored initial_role');
+  return {...fields,agent_id:fields.agent_id,...(value.avatar_variant === undefined ? {} : {avatar_variant:parseAvatarVariant(value.avatar_variant)}),...(typeof value.initial_role === 'string' ? {initial_role:value.initial_role} : {})};
 }
 
 /** Read the configured resource identity from the HTTP router, never a Row cast. */
@@ -97,11 +116,12 @@ export function controlRouteId(request: {params: unknown}, name: string): string
 
 /** Preserve the existing live/mirror default; authorization still distinguishes humans and devices. */
 export function configurationSource(request: {query: unknown}): unknown {
-  return isRecord(request.query) ? request.query.source ?? 'live' : 'live';
+  return query(request, controlHttp.config.route).source ?? 'live';
 }
 
-/** Skill migration has a deliberately smaller write contract than profile editing. */
-export function parseSkillsMigration(value: unknown): {profile_version: number} {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== 'profile_version') || typeof value.profile_version !== 'number' || !Number.isInteger(value.profile_version)) fail(422, 'Invalid skills');
-  return {profile_version:value.profile_version};
+/** Validate the optional preset selected by the owner at creation. */
+export function parseAvatarVariant(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 23) fail(422, 'invalid_avatar_variant');
+  return value;
 }

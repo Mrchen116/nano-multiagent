@@ -1,0 +1,36 @@
+import { serviceHttp } from '@nano/product-contracts/im-service-http';
+import type { FastifyInstance } from 'fastify';
+import { openSafeFile, sendStaticRangeFile } from './static-range.js';
+
+const versionTag = /^(?:v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)|node-[a-f0-9]{40})$/;
+const desktopFiles = new Set([
+  'Crewden-Desktop-Setup-x64.exe', 'desktop-win32-x64.json',
+  'desktop-runtime-win32-x64.tar.gz', 'desktop-app-win32-x64.tar.gz',
+  'Crewden-Desktop-arm64.dmg', 'desktop-darwin-arm64.json',
+  'desktop-runtime-darwin-arm64.tar.gz', 'desktop-app-darwin-arm64.tar.gz',
+]);
+
+/** Serve published Desktop artifacts from the administrator's dedicated directory. */
+export function registerDesktopDownloads(app: FastifyInstance, directory: string) {
+  const missing = { detail: 'Download not found' };
+  app.get(serviceHttp.downloads.url, (_req, reply) => reply.code(404).send(missing));
+  app.route({
+    method: ['GET', 'HEAD'],
+    url: serviceHttp.artifact.url,
+    exposeHeadRoute: false,
+    async handler(req, reply) {
+      const parts = (req.params as { '*': string })['*'].split('/');
+      const [tag, name] = parts;
+      if (parts.length !== 2 || !tag || !versionTag.test(tag) || !name || !desktopFiles.has(name)) {
+        return reply.code(404).send(missing);
+      }
+      const file = await openSafeFile(directory, [tag, name]);
+      if (!file) return reply.code(404).send(missing);
+      return sendStaticRangeFile(req, reply, file, {
+        contentType: name.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+        cacheControl: 'public, max-age=31536000, immutable',
+        missingDetail: missing.detail,
+      });
+    },
+  });
+}

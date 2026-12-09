@@ -1,9 +1,12 @@
+import {capabilityBlock, type CapabilityBlock} from '@nano/product-contracts/capabilities';
 import { DatabaseSync } from 'node:sqlite';
-import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent, type ConfigurationResult } from '@nano/product-contracts';
+import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent } from '@nano/product-contracts';
 
+import type { NodeReply } from '@nano/product-contracts/node-rpc';
+type ConfigurationResult = NodeReply<'agent.config.apply'>;
 type Intent = ConfigurationIntent;
-export interface ConfigurationPreparation { ready: boolean; error_code?: string; message?: string; blocks?: unknown[] }
-interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: unknown[] }
+export interface ConfigurationPreparation { ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+interface Receipt { kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
   resolve(candidate: CanonicalAgentConfiguration, creating: boolean): Promise<CanonicalAgentConfiguration>;
@@ -41,11 +44,12 @@ export class ConfigurationOperations {
     return task;
   }
   private async perform(kind: string, intent: Intent): Promise<ConfigurationResult> {
-    const reject = (code: string, message: string) => ({ operation_id: intent.operation_id, candidate_fingerprint: intent.candidate_fingerprint, status: 'rejected', error_code: code, message });
+    const reject = (code: string, message: string) => ({ operation_id: intent.operation_id, candidate_fingerprint: intent.candidate_fingerprint, status: 'rejected' as const, error_code: code, message });
     if (!intent.operation_id || !intent.candidate_fingerprint || !intent.agent) return reject('invalid_agent_config', 'Missing operation identity or candidate');
+    if (intent.initial_role !== undefined && (kind !== 'create' || typeof intent.initial_role !== 'string' || intent.initial_role.length > 2000)) return reject('invalid_agent_config', 'initial_role is creation-only text of at most 2000 UTF-16 code units');
     let receipt = this.get(intent.operation_id);
     if (receipt) {
-      if (receipt.kind !== kind || receipt.intent.candidate_fingerprint !== intent.candidate_fingerprint || receipt.intent.expected_previous_fingerprint !== intent.expected_previous_fingerprint) return reject('operation_id_reused', 'Operation identity is already bound to a different intent');
+      if (receipt.kind !== kind || receipt.intent.candidate_fingerprint !== intent.candidate_fingerprint || receipt.intent.expected_previous_fingerprint !== intent.expected_previous_fingerprint || receipt.intent.initial_role !== intent.initial_role) return reject('operation_id_reused', 'Operation identity is already bound to a different intent');
       if (receipt.status !== 'pending') return this.result(receipt);
     } else {
       try {
@@ -54,7 +58,7 @@ export class ConfigurationOperations {
         const candidate = await this.options.resolve(canonicalAgentConfiguration(intent.agent), kind === 'create');
         receipt = { kind, intent: { ...intent, agent: canonicalAgentConfiguration(intent.agent) }, candidate, status: 'pending' };
         this.save(receipt);
-      } catch (error) { const failure = error as {error_code?: string; blocks?: unknown[]}; return {...reject(failure.error_code ?? 'invalid_agent_config', String(error)), ...(failure.blocks ? {blocks: failure.blocks} : {})}; }
+      } catch (error) { const failure = error as {error_code?: string; blocks?: unknown[]}; return {...reject(failure.error_code ?? 'invalid_agent_config', String(error)), ...(failure.blocks ? {blocks: capabilityBlock.array().parse(failure.blocks)} : {})}; }
     }
     const current = this.options.current(receipt.candidate.agent_id);
     const fingerprint = current ? agentConfigurationFingerprint(current) : null;
@@ -89,6 +93,10 @@ export class ConfigurationOperations {
       const receipt = JSON.parse(row.receipt) as Receipt;
       if (receipt.status === 'pending') await this.handle(receipt.kind as 'apply' | 'create', receipt.intent);
     }
+  }
+  /** Drop receipts with the retired Agent's configuration. */
+  purgeAgent(agentId:string):void {
+    this.db.prepare("DELETE FROM operations WHERE json_extract(receipt,'$.candidate.agent_id')=?").run(agentId);
   }
   async close(): Promise<void> { await Promise.all(this.chains.values()); this.db.close(); }
 }

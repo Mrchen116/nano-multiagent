@@ -1,9 +1,17 @@
+import { sourceInstant } from './attention.js';
 import type { ScheduleDeletionIntent } from './schedule-deletions.js';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
+import { writeTransaction } from './sqlite.js';
 import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@nano/product-contracts';
 import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
+import { ThreadDelegationStore } from './thread-delegations.js';
+
+interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
+const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
+const inputReceiptIdentity = "coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)";
+const activeDelivery = "state IN ('prepared','sending','completing')";
 
 interface SystemContextInput {message_id:string;conversation_id:string;session_id:string|null;input_id:string;digest:string;state:'prepared'|'consumed'|'revoked';turn:number|null}
 
@@ -22,19 +30,21 @@ export class NodeStore {
   advanceTaskContext(agentId:string,seq:number):void { this.db.prepare('INSERT INTO task_context_cursors VALUES(?,?) ON CONFLICT(agent_id) DO UPDATE SET seq=max(seq,excluded.seq)').run(agentId,seq); }
   /** Persist a stable native identity without treating admission as consumption. */
   prepareSystemContext(agentId:string,messageId:string,conversationId:string,sessionId:string,digest:string):void {
-    this.db.prepare("INSERT INTO system_context_inputs VALUES(?,?,?,?,?,?,'prepared',NULL) ON CONFLICT(agent_id,message_id) DO UPDATE SET session_id=excluded.session_id,digest=excluded.digest,turn=NULL WHERE state='prepared'").run(agentId,messageId,conversationId,sessionId,messageId,digest);
+    this.db.prepare("INSERT INTO system_context_inputs VALUES(?,?,?,?,?,?,'prepared',NULL) ON CONFLICT(agent_id,message_id) DO UPDATE SET session_id=excluded.session_id,digest=excluded.digest,turn=NULL WHERE state='prepared' AND (session_id=excluded.session_id OR EXISTS (SELECT 1 FROM sessions WHERE sessions.session_id=system_context_inputs.session_id AND sessions.conversation_id='history:'||sessions.session_id))").run(agentId,messageId,conversationId,sessionId,messageId,digest);
   }
-  /** List product mappings for execution evidence repair, including terminal revocations. */
-  systemContextInputs(agentId:string):SystemContextInput[] {
-    return this.db.prepare('SELECT * FROM system_context_inputs WHERE agent_id=?').all(agentId) as unknown as SystemContextInput[];
+  /** Select product mappings by Agent and optional state. */
+  systemContextInputs(agentId:string,state?:SystemContextInput['state']):SystemContextInput[] {
+    return (state === undefined
+      ? this.db.prepare('SELECT * FROM system_context_inputs WHERE agent_id=?').all(agentId)
+      : this.db.prepare('SELECT * FROM system_context_inputs WHERE agent_id=? AND state=?').all(agentId,state)) as unknown as SystemContextInput[];
   }
-  /** Load session receipts that still need a product mapping or Inbox acknowledgement. */
-  systemContextToReconcile(agentId: string, sessionId: string, unreadIds: string[]) {
-    return this.db.prepare(`
-      SELECT input_id, digest, state FROM system_context_inputs
-      WHERE session_id=? AND agent_id=? AND
-        (state='prepared' OR (state='consumed' AND input_id IN (SELECT value FROM json_each(?))))
-    `).all(sessionId, agentId, JSON.stringify(unreadIds)) as Pick<SystemContextInput,'input_id'|'digest'|'state'>[];
+  /** Locate one original by its durable product identity. */
+  systemContextInput(agentId:string,inputId:string):SystemContextInput|undefined {
+    return this.db.prepare('SELECT * FROM system_context_inputs WHERE agent_id=? AND message_id=?').get(agentId,inputId) as unknown as SystemContextInput|undefined;
+  }
+  /** A reset preserves historical delivery while retiring admission to its old Session. */
+  taskContextRetired(sessionId:string):boolean {
+    return !!this.db.prepare("SELECT 1 FROM sessions WHERE session_id=? AND conversation_id='history:'||session_id").get(sessionId);
   }
   /** Revocation is terminal and wins over delayed admission or evidence ACKs. */
   revokeSystemContext(agentId:string,messageId:string,conversationId:string):void {
@@ -47,6 +57,7 @@ export class NodeStore {
   private readonly db: DatabaseSync;
   readonly toolReferences: ToolReferences;
   readonly lifecycle: AgentLifecycleAuthority;
+  readonly threadDelegations: ThreadDelegationStore;
   constructor(path: string, readonly ownerId: string) {
     this.db = new DatabaseSync(path);
     const migrateInputs=!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_lifecycles'").get();
@@ -65,7 +76,6 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS conversation_aliases(agent_id TEXT NOT NULL,alias TEXT NOT NULL,canonical TEXT NOT NULL,PRIMARY KEY(agent_id,alias));
       CREATE TABLE IF NOT EXISTS input_lifecycles(agent_id TEXT,message_id TEXT,revision INTEGER NOT NULL,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS group_background (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS schedule_runs (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, schedule_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id), requested_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS canonical_sessions (agent_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id));
       CREATE TABLE IF NOT EXISTS inputs (
         input_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id),
@@ -89,10 +99,23 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS schedule_deletions(operation_id TEXT PRIMARY KEY,intent TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS task_context_cursors(agent_id TEXT PRIMARY KEY,seq INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS system_context_inputs(agent_id TEXT,message_id TEXT,conversation_id TEXT,session_id TEXT,input_id TEXT,digest TEXT,state TEXT NOT NULL,turn INTEGER,PRIMARY KEY(agent_id,message_id),UNIQUE(session_id,input_id));
+      CREATE INDEX IF NOT EXISTS system_context_state ON system_context_inputs(agent_id,state);
       CREATE TABLE IF NOT EXISTS control_intents(id TEXT PRIMARY KEY, intent TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS pending_controls ON control_intents(json_extract(intent,'$.binding.agentId')) WHERE coalesce(json_extract(intent,'$.delivered'),0)=0;
       CREATE TABLE IF NOT EXISTS command_results (id TEXT PRIMARY KEY, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS input_receipts (input_id TEXT PRIMARY KEY REFERENCES inputs(input_id), status TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_doing_watermarks (
+        agent_id TEXT NOT NULL, graph_id TEXT NOT NULL, node_id TEXT NOT NULL,
+        revision INTEGER NOT NULL, PRIMARY KEY(agent_id, graph_id, node_id)
+      );
+      CREATE TABLE IF NOT EXISTS proactive_state (
+        agent_id TEXT PRIMARY KEY,
+        last_activity_seq INTEGER NOT NULL DEFAULT 0,
+        last_activity_at INTEGER NOT NULL DEFAULT 0,
+        last_reviewed_seq INTEGER NOT NULL DEFAULT 0,
+        last_nightly_seq INTEGER NOT NULL DEFAULT 0,
+        last_nightly_cycle TEXT
+      );
     `);
     this.db.prepare('INSERT INTO node_owner(owner_id) SELECT ? WHERE NOT EXISTS(SELECT 1 FROM node_owner)').run(ownerId);
     const owner = this.db.prepare('SELECT owner_id FROM node_owner').get() as { owner_id: string };
@@ -102,6 +125,10 @@ export class NodeStore {
     if (!(this.db.prepare('PRAGMA table_info(inputs)').all() as { name: string }[]).some(column => column.name === 'evidence_final')) {
       this.db.exec('ALTER TABLE inputs ADD COLUMN evidence_final INTEGER NOT NULL DEFAULT 0');
     }
+    // Existing ledgers get the same point lookup without rewriting or duplicating history.
+    this.db.exec(`CREATE INDEX IF NOT EXISTS runtime_tool_call_lookup
+      ON runtime_events(session_id,json_extract(event,'$.data.callId'),seq)
+      WHERE json_extract(event,'$.type')='tool/call'`);
     this.db.exec('CREATE INDEX IF NOT EXISTS inputs_evidence_pending ON inputs(session_id,evidence_final)');
     this.db.exec(`CREATE INDEX IF NOT EXISTS inputs_group_session ON inputs(session_id)
       WHERE json_extract(payload,'$.metadata.conversation_type')='group';
@@ -109,9 +136,109 @@ export class NodeStore {
       CREATE INDEX IF NOT EXISTS inputs_unsubmitted ON inputs(session_id) WHERE accepted=0 AND (terminal IS NULL OR terminal='');`);
     this.toolReferences = new ToolReferences(this.db);
     this.lifecycle = new AgentLifecycleAuthority(this.db);
+    this.threadDelegations = new ThreadDelegationStore(this.db);
+    this.installRecoveryHeads();
     if(!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c=>c.name==='cancelled'))this.db.exec('ALTER TABLE group_background ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0');
-    if(migrateInputs)this.db.exec("INSERT OR IGNORE INTO input_lifecycles SELECT s.agent_id,json_extract(i.payload,'$.message.id'),coalesce(json_extract(i.payload,'$.lifecycle_revision'),1) FROM inputs i JOIN sessions s USING(session_id)");
-    if(migrateInputs)this.db.exec("INSERT OR IGNORE INTO input_lifecycles SELECT agent_id,json_extract(payload,'$.message.id'),coalesce(json_extract(payload,'$.lifecycle_revision'),1) FROM group_background");
+    if (!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c => c.name === 'due_at'))
+      this.db.exec('ALTER TABLE group_background ADD COLUMN due_at INTEGER');
+    if (!(this.db.prepare('PRAGMA table_info(inputs)').all() as {name:string}[]).some(c => c.name === 'native_input_id'))
+      this.db.exec('ALTER TABLE inputs ADD COLUMN native_input_id TEXT; ALTER TABLE inputs ADD COLUMN scope_blocked INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS chat_deadlines ON group_background(agent_id,conversation_id,due_at) WHERE cancelled=0;
+      CREATE INDEX IF NOT EXISTS chat_batch_members ON inputs(native_input_id) WHERE native_input_id IS NOT NULL`);
+    if (!(this.db.prepare('PRAGMA table_info(input_lifecycles)').all() as {name:string}[]).some(c => c.name === 'scope_cancelled'))
+      this.db.exec('ALTER TABLE input_lifecycles ADD COLUMN scope_cancelled INTEGER NOT NULL DEFAULT 0');
+    if(migrateInputs)this.db.exec("INSERT OR IGNORE INTO input_lifecycles(agent_id,message_id,revision) SELECT s.agent_id,json_extract(i.payload,'$.message.id'),coalesce(json_extract(i.payload,'$.lifecycle_revision'),1) FROM inputs i JOIN sessions s USING(session_id)");
+    if(migrateInputs)this.db.exec("INSERT OR IGNORE INTO input_lifecycles(agent_id,message_id,revision) SELECT agent_id,json_extract(payload,'$.message.id'),coalesce(json_extract(payload,'$.lifecycle_revision'),1) FROM group_background");
+  }
+
+  private installRecoveryHeads(): void {
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_recovery'").get()) return;
+    // Maintain missing receipts in the same transaction as their source facts.
+    // The one-time backfill is the only global walk over terminal deliveries.
+    this.db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE session_recovery(session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,generation TEXT);
+      CREATE TABLE recovery_delivery_inputs(input_id TEXT PRIMARY KEY REFERENCES inputs(input_id) ON DELETE CASCADE, session_id TEXT NOT NULL, turn INTEGER NOT NULL);
+      CREATE INDEX recovery_delivery_session ON recovery_delivery_inputs(session_id,turn);
+      CREATE INDEX recovery_active_deliveries ON deliveries(session_id) WHERE ${activeDelivery};
+      CREATE INDEX recovery_receipt_identity ON inputs(${receiptIdentity}) WHERE turn IS NOT NULL;
+      CREATE INDEX recovery_stop ON control_intents(json_extract(intent,'$.binding.sessionId'))
+        WHERE json_extract(intent,'$.action')='task-stop' AND coalesce(json_extract(intent,'$.text'),'')='';
+      CREATE VIEW unresolved_delivery_inputs AS
+        SELECT i.input_id,i.session_id,i.turn,${inputReceiptIdentity} AS receipt_id FROM inputs i
+        WHERE i.turn IS NOT NULL AND i.terminal IS NOT '{"kind":"cancelled_by_disable"}'
+        AND NOT EXISTS(
+          SELECT 1 FROM sessions s JOIN agent_lifecycle l USING(agent_id) WHERE s.session_id=i.session_id
+          AND coalesce(json_extract(i.payload,'$.lifecycle_revision'),1) <= coalesce(json_extract(l.state,'$.disabled_through_revision'),0)
+        )
+        AND NOT EXISTS(
+          SELECT 1 FROM deliveries d LEFT JOIN input_receipts r ON r.input_id=${inputReceiptIdentity}
+          WHERE d.session_id=i.session_id AND d.turn=i.turn AND (d.state='cancelled_by_disable' OR
+            r.status=CASE WHEN d.state IN ('confirmed','withheld') THEN 'completed' WHEN d.state IN ('failed','unknown') THEN 'failed' END)
+        );
+      INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs;
+      CREATE TRIGGER recovery_input_insert AFTER INSERT ON inputs WHEN NEW.turn IS NOT NULL BEGIN
+        INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs WHERE input_id=NEW.input_id;
+      END;
+      CREATE TRIGGER recovery_input_update AFTER UPDATE OF turn,terminal ON inputs
+        WHEN NEW.turn IS NOT OLD.turn OR NEW.terminal IS NOT OLD.terminal BEGIN
+        DELETE FROM recovery_delivery_inputs WHERE input_id=NEW.input_id;
+        INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs WHERE input_id=NEW.input_id;
+      END;
+      CREATE TRIGGER recovery_delivery_update AFTER UPDATE OF state ON deliveries WHEN NEW.state IS NOT OLD.state BEGIN
+        DELETE FROM recovery_delivery_inputs WHERE session_id=NEW.session_id AND turn=NEW.turn;
+        INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs WHERE session_id=NEW.session_id AND turn=NEW.turn;
+      END;
+      CREATE TRIGGER recovery_receipt_insert AFTER INSERT ON input_receipts BEGIN
+        DELETE FROM recovery_delivery_inputs WHERE input_id IN (SELECT input_id FROM inputs WHERE turn IS NOT NULL AND ${receiptIdentity}=NEW.input_id);
+        INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs WHERE receipt_id=NEW.input_id;
+      END;
+      CREATE TRIGGER recovery_receipt_update AFTER UPDATE OF status ON input_receipts WHEN NEW.status IS NOT OLD.status BEGIN
+        DELETE FROM recovery_delivery_inputs WHERE input_id IN (SELECT input_id FROM inputs WHERE turn IS NOT NULL AND ${receiptIdentity}=NEW.input_id);
+        INSERT INTO recovery_delivery_inputs SELECT input_id,session_id,turn FROM unresolved_delivery_inputs WHERE receipt_id=NEW.input_id;
+      END;
+      COMMIT;
+    `);
+  }
+
+  /** Record the current runtime instance before a bound root can become writable. */
+  markSessionWritable(sessionId: string, generation: string): void {
+    this.db.prepare('INSERT INTO session_recovery VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation')
+      .run(sessionId,generation);
+  }
+
+  /** Close an absent or retired marker only if admission has not replaced it. */
+  confirmColdSession(sessionId: string, generation: string | null | undefined): void {
+    if (generation === undefined) this.db.prepare('INSERT OR IGNORE INTO session_recovery VALUES(?,NULL)').run(sessionId);
+    else if (generation !== null) this.db.prepare('UPDATE session_recovery SET generation=NULL WHERE session_id=? AND generation=?').run(sessionId,generation);
+  }
+
+  /** Find root bindings with unverified native history or local delivery obligations. */
+  recoveryCandidates(agentIds: string[]): RecoveryCandidate[] {
+    return (this.db.prepare(`
+      SELECT s.binding,r.generation,r.session_id AS marked FROM sessions s LEFT JOIN session_recovery r USING(session_id)
+      WHERE s.agent_id IN (SELECT value FROM json_each(?))
+      AND (r.session_id IS NULL OR r.generation IS NOT NULL OR ${this.localRecoveryWork('s.session_id')})
+      ORDER BY s.rowid
+    `).all(JSON.stringify(agentIds)) as {binding:string;generation:string|null;marked:string|null}[])
+      .map(row => ({binding: JSON.parse(row.binding) as SessionBinding,generation: row.marked === null ? undefined : row.generation}));
+  }
+
+  private localRecoveryWork(session: string): string {
+    return `EXISTS(SELECT 1 FROM inputs WHERE session_id=${session} AND evidence_final=0)
+      OR EXISTS(SELECT 1 FROM deliveries WHERE session_id=${session} AND ${activeDelivery})
+      OR EXISTS(SELECT 1 FROM recovery_delivery_inputs WHERE session_id=${session})`;
+  }
+
+  /** Check current durable obligations again after an asynchronous native probe. */
+  hasRecoveryWork(sessionId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM sessions s WHERE s.session_id=? AND (${this.localRecoveryWork('s.session_id')})`).get(sessionId);
+  }
+
+  /** A pending human stop remains authoritative until the host confirms it. */
+  recoveryStopped(sessionId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM control_intents WHERE json_extract(intent,'$.binding.sessionId')=?
+      AND json_extract(intent,'$.action')='task-stop' AND coalesce(json_extract(intent,'$.text'),'')='' LIMIT 1`).get(sessionId);
   }
 
   /** Preserve the original epoch even when transport retries omit their admission metadata. */
@@ -119,11 +246,11 @@ export class NodeStore {
     const previous=this.db.prepare('SELECT revision FROM input_lifecycles WHERE agent_id=? AND message_id=?').get(input.agent_id,input.message.id) as {revision:number}|undefined;
     const revision=previous?.revision ?? input.lifecycle_revision ?? this.lifecycle.assert(input.agent_id);
     this.lifecycle.assert(input.agent_id,revision);
-    this.db.prepare('INSERT OR IGNORE INTO input_lifecycles VALUES(?,?,?)').run(input.agent_id,input.message.id,revision);
+    this.db.prepare('INSERT OR IGNORE INTO input_lifecycles(agent_id,message_id,revision) VALUES(?,?,?)').run(input.agent_id,input.message.id,revision);
     return {...input,lifecycle_revision:revision};
   }
   /** Stamp outgoing requests at their actual dispatch boundary using the admitted epoch. */
-  executionPayload(payload: Record<string,unknown>): Record<string,unknown> {
+  executionPayload<T extends Record<string,unknown>>(payload: T): T {
     const context=this.lifecycle.current();
     if(!context)return payload;
     const revision=this.lifecycle.assert(context.agentId,typeof payload.lifecycle_revision==='number'?payload.lifecycle_revision:context.revision);
@@ -131,15 +258,41 @@ export class NodeStore {
   }
   /** Cancel execution obligations while retaining raw input and delivery evidence. */
   cancelAgent(agentId: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare("UPDATE inputs SET terminal=?,evidence_final=1 WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND evidence_final=0")
         .run(JSON.stringify({kind:'cancelled_by_disable'}),agentId);
       this.db.prepare("UPDATE deliveries SET state=CASE WHEN state IN ('sending','completing') THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND state IN ('prepared','sending','completing')").run(agentId);
+      this.db.prepare('DELETE FROM recovery_delivery_inputs WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)').run(agentId);
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=?').run(agentId);
       this.db.prepare("UPDATE control_intents SET intent=json_set(intent,'$.delivered',json('true'),'$.text','cancelled_by_disable') WHERE json_extract(intent,'$.binding.agentId')=? AND coalesce(json_extract(intent,'$.delivered'),0)=0").run(agentId);
-      this.db.exec('COMMIT');
-    } catch(error) {this.db.exec('ROLLBACK');throw error;}
+      this.db.prepare('UPDATE proactive_state SET last_reviewed_seq=last_activity_seq,last_nightly_seq=last_activity_seq WHERE agent_id=?').run(agentId);
+    });
+  }
+
+  /** Drop target-owned execution rows after native purge and Work receipt. */
+  purgeAgent(agentId: string, sessionIds: readonly string[]): void {
+    writeTransaction(this.db, () => {
+      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
+        this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get())
+        this.db.prepare('DELETE FROM schedule_runs WHERE agent_id=?').run(agentId);
+      this.db.prepare("DELETE FROM control_intents WHERE json_extract(intent,'$.binding.agentId')=?").run(agentId);
+      this.db.prepare("DELETE FROM schedule_deletions WHERE json_extract(intent,'$.agentId')=?").run(agentId);
+      this.db.prepare('DELETE FROM input_receipts WHERE input_id IN (SELECT input_id FROM inputs WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?))').run(agentId);
+      this.db.prepare('DELETE FROM delivery_events WHERE operation_id IN (SELECT operation_id FROM deliveries WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?))').run(agentId);
+      for (const table of ['inputs','runtime_events','deliveries']) this.db.prepare(
+        `DELETE FROM ${table} WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)`).run(agentId);
+      this.db.prepare('DELETE FROM tool_references WHERE agent_id=?').run(agentId);
+      this.threadDelegations.purgeAgent(agentId);
+      // Older /new and /stop receipts contain plain text. Ownership is in the key.
+      this.db.prepare("DELETE FROM command_results WHERE (id GLOB ? AND instr(substr(id,?),':')=0) OR id GLOB ?")
+        .run(`${agentId}:*`,agentId.length+2,`${agentId}:external:${agentId}:*`);
+      const sessionCommands=this.db.prepare(`DELETE FROM command_results
+        WHERE id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ?`);
+      for (const id of sessionIds) sessionCommands.run(`published:${id}:*`,`interactive-delivered:${id}:*`,
+        `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
+      this.db.prepare('DELETE FROM sessions WHERE agent_id=?').run(agentId);
+    });
   }
 
   /** Read the account timezone cached for offline external input and Heartbeat. */
@@ -149,6 +302,49 @@ export class NodeStore {
   /** Cache an IM-confirmed owner timezone without changing message snapshots. */
   setOwnerTimezone(timezone: string): void {
     this.db.prepare('INSERT INTO owner_timezone VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET timezone=excluded.timezone WHERE timezone!=excluded.timezone').run(this.ownerId, timezone);
+  }
+  /** Read the highest doing_wake revision already consumed for one owned Task node. */
+  doingWatermark(agentId: string, graphId: string, nodeId: string): number {
+    return (this.db.prepare('SELECT revision FROM task_doing_watermarks WHERE agent_id=? AND graph_id=? AND node_id=?')
+      .get(agentId, graphId, nodeId) as { revision: number } | undefined)?.revision ?? 0;
+  }
+  /** Advance the consumed doing_wake revision monotonically after self-start or completed wake turn. */
+  advanceDoingWatermark(agentId: string, graphId: string, nodeId: string, revision: number): void {
+    if (!Number.isSafeInteger(revision) || revision <= 0) return;
+    this.db.prepare(`INSERT INTO task_doing_watermarks(agent_id,graph_id,node_id,revision) VALUES(?,?,?,?)
+      ON CONFLICT(agent_id,graph_id,node_id) DO UPDATE SET revision=max(revision,excluded.revision)`).run(agentId, graphId, nodeId, revision);
+  }
+  /** Read durable three-watermark proactive coordination state for one PA. */
+  proactiveState(agentId: string): ProactiveStateRecord {
+    const row = this.db.prepare(`SELECT last_activity_seq AS lastActivitySeq, last_activity_at AS lastActivityAt,
+      last_reviewed_seq AS lastReviewedSeq, last_nightly_seq AS lastNightlySeq, last_nightly_cycle AS lastNightlyCycle
+      FROM proactive_state WHERE agent_id=?`).get(agentId) as ProactiveStateRecord | undefined;
+    return row ?? { lastActivitySeq: 0, lastActivityAt: 0, lastReviewedSeq: 0, lastNightlySeq: 0, lastNightlyCycle: null };
+  }
+  /** Advance proactive activity watermark when a human owner DM or admitted owner-relevant observation arrives. */
+  recordProactiveActivity(agentId: string, atMs: number): number {
+    const stamp = Math.max(0, Math.trunc(atMs));
+    this.db.prepare(`INSERT INTO proactive_state(agent_id,last_activity_seq,last_activity_at,last_reviewed_seq,last_nightly_seq,last_nightly_cycle)
+      VALUES(?,1,?,0,0,NULL)
+      ON CONFLICT(agent_id) DO UPDATE SET
+        last_activity_seq=proactive_state.last_activity_seq+1,
+        last_activity_at=max(proactive_state.last_activity_at,excluded.last_activity_at)`).run(agentId, stamp);
+    return this.proactiveState(agentId).lastActivitySeq;
+  }
+  /** Advance lightweight review watermark once the root session admits proactive_review. */
+  advanceProactiveReviewed(agentId: string, seq: number): void {
+    this.db.prepare(`INSERT INTO proactive_state(agent_id,last_activity_seq,last_activity_at,last_reviewed_seq,last_nightly_seq,last_nightly_cycle)
+      VALUES(?,?,0,?,0,NULL)
+      ON CONFLICT(agent_id) DO UPDATE SET last_reviewed_seq=max(proactive_state.last_reviewed_seq,excluded.last_reviewed_seq)`).run(agentId, seq, seq);
+  }
+  /** Record completed admission of nightly deep planning for the current 03:00 cycle slot. */
+  advanceProactiveNightly(agentId: string, seq: number, cycleKey: string): void {
+    this.db.prepare(`INSERT INTO proactive_state(agent_id,last_activity_seq,last_activity_at,last_reviewed_seq,last_nightly_seq,last_nightly_cycle)
+      VALUES(?,?,0,?,?,?)
+      ON CONFLICT(agent_id) DO UPDATE SET
+        last_reviewed_seq=max(proactive_state.last_reviewed_seq,excluded.last_reviewed_seq),
+        last_nightly_seq=max(proactive_state.last_nightly_seq,excluded.last_nightly_seq),
+        last_nightly_cycle=excluded.last_nightly_cycle`).run(agentId, seq, seq, seq, cycleKey);
   }
   /** Preserve the old relay deduplication window without replaying retired execution. */
   priorRelay(key: string): boolean { return !!this.db.prepare('SELECT 1 FROM migration_relay_keys WHERE idempotency_key=? AND expires_at>?').get(key, Date.now()/1000); }
@@ -163,6 +359,7 @@ export class NodeStore {
   }
   aliasConversation(agentId: string, alias: string, canonical: string): void {
     this.db.prepare('INSERT INTO conversation_aliases VALUES(?,?,?) ON CONFLICT(agent_id,alias) DO UPDATE SET canonical=excluded.canonical').run(agentId, alias, canonical);
+    this.db.prepare('UPDATE group_background SET conversation_id=? WHERE agent_id=? AND conversation_id=?').run(canonical, agentId, alias);
   }
   /** Resolve a real IM conversation without inventing an external shadow.
    *
@@ -203,8 +400,10 @@ export class NodeStore {
     const row = this.db.prepare('SELECT binding FROM sessions WHERE session_id=?').get(sessionId) as { binding: string } | undefined;
     return row ? JSON.parse(row.binding) as SessionBinding : undefined;
   }
-  bindings(): SessionBinding[] {
-    return (this.db.prepare('SELECT binding FROM sessions').all() as { binding: string }[]).map(row => JSON.parse(row.binding) as SessionBinding);
+  bindings(agentId?: string): SessionBinding[] {
+    const rows = agentId === undefined ? this.db.prepare('SELECT binding FROM sessions').all()
+      : this.db.prepare('SELECT binding FROM sessions WHERE agent_id=?').all(agentId);
+    return (rows as { binding: string }[]).map(row => JSON.parse(row.binding) as SessionBinding);
   }
 
   canonical(agentId: string): SessionBinding | undefined {
@@ -227,8 +426,18 @@ export class NodeStore {
 
   /** Read only deletion-operation facts, never a substitute Schedule catalog. */
   scheduleDeletions():ScheduleDeletionIntent[]{return (this.db.prepare('SELECT intent FROM schedule_deletions ORDER BY rowid').all() as {intent:string}[]).map(row=>JSON.parse(row.intent));}
+  scheduleDeletion(operationId:string):ScheduleDeletionIntent|undefined {
+    const row=this.db.prepare('SELECT intent FROM schedule_deletions WHERE operation_id=?').get(operationId) as {intent:string}|undefined;
+    return row && JSON.parse(row.intent);
+  }
+  /** Reserve an operation before allowing separate Agent recovery queues to advance. */
+  createScheduleDeletion(intent:ScheduleDeletionIntent):boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO schedule_deletions VALUES(?,?)').run(intent.operationId,JSON.stringify(intent)).changes!==0;
+  }
   /** Persist an intent or independent notification receipt before proceeding. */
   saveScheduleDeletion(intent:ScheduleDeletionIntent):void{this.db.prepare('INSERT INTO schedule_deletions VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET intent=excluded.intent').run(intent.operationId,JSON.stringify(intent));}
+  /** Remove an uncommitted deletion intent after an optimistic-concurrency conflict. */
+  deleteScheduleDeletion(operationId:string):void{this.db.prepare('DELETE FROM schedule_deletions WHERE operation_id=?').run(operationId);}
   control(id: string): ControlIntent | undefined {
     const row = this.db.prepare('SELECT intent FROM control_intents WHERE id=?').get(id) as { intent: string } | undefined; return row ? JSON.parse(row.intent) : undefined;
   }
@@ -246,42 +455,144 @@ export class NodeStore {
   forgetCommand(id:string):void { this.db.prepare('DELETE FROM command_results WHERE id=?').run(id); }
   /** Replace only the active lookup; historical sessions retain their delivery target. */
   reset(binding: SessionBinding, next: SessionBinding, commandId: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.db.prepare('UPDATE sessions SET conversation_id=? WHERE session_id=?').run(`history:${binding.sessionId}`, binding.sessionId);
+      this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=? AND conversation_id=?').run(binding.agentId, binding.conversationId);
       this.bind(next);
       this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(next.sessionId, binding.agentId, binding.sessionId);
-      this.saveCommand(commandId, '已开始新会话。'); this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.saveCommand(commandId, '已开始新会话。');
+    });
   }
 
-  bufferGroup(input: RelayInput): void {
-    input=this.admitInput(input);
+  /** Park the original without starting its session. Only live messages carry a deadline. */
+  bufferGroup(input: RelayInput, dueAt: number | null = null): void {
+    input = this.admitInput(input);
     const id = `${input.agent_id}:${input.message.id}`;
-    this.db.prepare('INSERT OR IGNORE INTO group_background(input_id,agent_id,conversation_id,payload) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM inputs WHERE input_id=?)').run(id, input.agent_id, input.conversation_id, JSON.stringify(input), id);
+    const conversationId = this.canonicalConversation(input.agent_id, input.conversation_id);
+    this.db.prepare(`INSERT INTO group_background(input_id,agent_id,conversation_id,payload,due_at)
+      SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM inputs WHERE input_id=?)
+      ON CONFLICT(input_id) DO UPDATE SET due_at=excluded.due_at,payload=excluded.payload
+      WHERE group_background.cancelled=0 AND group_background.due_at IS NULL AND excluded.due_at IS NOT NULL`)
+      .run(id, input.agent_id, conversationId, JSON.stringify(input), dueAt, id);
   }
-  /** Transfer parked context into the durable handoff before dropping its buffer row. */
-  takeGroup(binding: SessionBinding): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const rows = this.db.prepare('SELECT payload FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0 ORDER BY rowid').all(binding.agentId, binding.conversationId) as { payload: string }[];
-      for (const row of rows) {
-        const input = JSON.parse(row.payload) as RelayInput;
-        this.receive(binding.sessionId, { ...input, metadata: { ...input.metadata, context_only: true } });
+  /** Earliest live deadlines, including chats with no session yet. */
+  groupDeadlines(agentId: string, conversationId?: string) {
+    return this.db.prepare(`SELECT conversation_id AS conversationId,min(due_at) AS dueAt FROM group_background
+      WHERE cancelled=0 AND agent_id=? AND due_at IS NOT NULL ${conversationId === undefined ? '' : 'AND conversation_id=?'} GROUP BY conversation_id`).all(agentId,...(conversationId === undefined ? [] : [conversationId])) as {conversationId:string;dueAt:number}[];
+  }
+  /** Freeze the trigger and its parked originals to one recoverable native input. */
+  takeGroup(binding: SessionBinding, trigger?: RelayInput): void {
+    writeTransaction(this.db, () => {
+      const idOf = (input: RelayInput) => `${input.agent_id}:${input.message.id}`;
+      const duplicate = trigger && (this.db.prepare('SELECT 1 FROM inputs WHERE input_id=?').get(idOf(trigger)) ||
+        this.db.prepare('SELECT 1 FROM group_background WHERE input_id=? AND cancelled=1').get(idOf(trigger)));
+      if (!duplicate) {
+        const rows = this.db.prepare(`SELECT payload,due_at FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0 ORDER BY rowid`)
+          .all(binding.agentId, binding.conversationId) as {payload:string;due_at:number|null}[];
+        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null}));
+        let carrier = trigger;
+        if (!carrier) {
+          let latest = -Infinity;
+          for (const {input,live} of members) {
+            const sent = sourceInstant(input) ?? -Infinity;
+            if (live && sent >= latest) { latest = sent; carrier = input; }
+          }
+        }
+        if (carrier) {
+          const nativeId = idOf(carrier);
+          for (const {input} of members) {
+            if (idOf(input) === nativeId) continue;
+            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true}}, nativeId);
+          }
+          this.receive(binding.sessionId, {...carrier, metadata:{...carrier.metadata, chat_batch:trigger ? 'high' : 'deadline'}}, nativeId);
+          this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
+        }
       }
-      this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
+  }
+
+  /** Retain the transport identity of a skipped message across retries and scope widening. */
+  skipChat(input:RelayInput):void {
+    this.db.prepare('UPDATE input_lifecycles SET scope_cancelled=1 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
+  }
+  skippedChat(input:RelayInput):boolean {
+    return !!this.db.prepare('SELECT 1 FROM input_lifecycles WHERE agent_id=? AND message_id=? AND scope_cancelled=1').get(input.agent_id,input.message.id);
+  }
+  /** Clear stale `owner_internal` metadata on parked/unresolved inputs when an external member joins a group. */
+  markConversationExternal(agentId:string, conversationId:string):void {
+    const canonical = this.canonicalConversation(agentId, conversationId);
+    const parked = this.db.prepare('SELECT input_id,payload FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0')
+      .all(agentId, canonical) as {input_id:string;payload:string}[];
+    for (const row of parked) {
+      const parsed = JSON.parse(row.payload) as RelayInput;
+      if (parsed.metadata?.owner_internal === true) {
+        parsed.metadata.owner_internal = false;
+        this.db.prepare('UPDATE group_background SET payload=? WHERE input_id=?').run(JSON.stringify(parsed), row.input_id);
+      }
+    }
+    const inputs = this.db.prepare(`SELECT i.input_id,i.payload FROM inputs i JOIN sessions s USING(session_id)
+      WHERE s.agent_id=? AND i.evidence_final=0 AND json_extract(i.payload,'$.conversation_id') IN (?,?)`)
+      .all(agentId, conversationId, canonical) as {input_id:string;payload:string}[];
+    for (const row of inputs) {
+      const parsed = JSON.parse(row.payload) as RelayInput;
+      if (parsed.metadata?.owner_internal === true) {
+        parsed.metadata.owner_internal = false;
+        this.db.prepare('UPDATE inputs SET payload=? WHERE input_id=?').run(JSON.stringify(parsed), row.input_id);
+      }
+    }
+  }
+
+  /** Block local submission while the runtime determines which requests have reached a provider. */
+  restrictChat(agentId: string, blocked: (input: RelayInput) => boolean) {
+    const parked = this.db.prepare('SELECT input_id,payload FROM group_background WHERE agent_id=? AND cancelled=0')
+      .all(agentId) as {input_id:string;payload:string}[];
+    for (const row of parked) {
+      const input = JSON.parse(row.payload) as RelayInput;
+      if (!blocked(input)) continue;
+      this.skipChat(input);
+      this.db.prepare('UPDATE group_background SET cancelled=1 WHERE input_id=?').run(row.input_id);
+    }
+    const rows = this.db.prepare(`SELECT i.input_id,i.session_id,coalesce(i.native_input_id,i.input_id) AS native_id,i.payload FROM inputs i
+      JOIN sessions s USING(session_id) WHERE s.agent_id=? AND i.evidence_final=0`).all(agentId) as {input_id:string;session_id:string;native_id:string;payload:string}[];
+    const keys = new Map<string,{sessionId:string;inputId:string}>();
+    for (const row of rows) {
+      const original = JSON.parse(row.payload) as RelayInput;
+      if (!blocked(original)) continue;
+      this.skipChat(original);
+      this.db.prepare('UPDATE inputs SET scope_blocked=1 WHERE input_id=?').run(row.input_id);
+      keys.set(row.native_id,{sessionId:row.session_id,inputId:row.native_id});
+    }
+    return [...keys.values()];
+  }
+  restrictControls(agentId:string, blocked:(input:RelayInput)=>boolean):void {
+    for (const control of this.pendingControls(agentId)) {
+      if (control.action !== 'task-stop' && blocked(control.input)) {
+        this.skipChat(control.input);
+        this.saveControl({...control,delivered:true,text:'cancelled_by_scope'});
+      }
+    }
+  }
+  /** Close only carriers the runtime actually withdrew (including never-submitted inputs). */
+  closeRestricted(sessionId:string, inputId:string):void {
+    this.db.prepare(`UPDATE inputs SET turn=NULL,terminal='{"kind":"cancelled_by_scope"}',evidence_final=1
+      WHERE session_id=? AND scope_blocked=1 AND (native_input_id=? OR input_id=?)`).run(sessionId,inputId,inputId);
+  }
+  chatBlocked(inputId:string):boolean {
+    return !!this.db.prepare('SELECT 1 FROM inputs WHERE input_id=? AND scope_blocked=1').get(inputId);
+  }
+  batchInputs(sessionId:string, nativeId:string):RelayInput[] {
+    return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? ORDER BY rowid')
+      .all(sessionId,nativeId) as {payload:string}[]).map(row=>JSON.parse(row.payload));
   }
 
   /** Persist before runtime submission; duplicate transport messages share one input. */
-  receive(sessionId: string, input: RelayInput): string {
+  receive(sessionId: string, input: RelayInput, nativeInputId: string | null = null): string {
     input=this.admitInput(input);
     const id = `${input.agent_id}:${input.message.id}`;
-    this.db.prepare('INSERT OR IGNORE INTO inputs(input_id,session_id,relay_id,payload) VALUES(?,?,?,?)').run(id, sessionId, input.relay_task_id, JSON.stringify(input));
+    this.db.prepare('INSERT OR IGNORE INTO inputs(input_id,session_id,relay_id,payload,native_input_id) VALUES(?,?,?,?,?)').run(id, sessionId, input.relay_task_id, JSON.stringify(input), nativeInputId);
     return id;
   }
-  accepted(inputId: string): void { this.db.prepare('UPDATE inputs SET accepted=1 WHERE input_id=?').run(inputId); }
+  accepted(inputId: string): void { this.db.prepare('UPDATE inputs SET accepted=1 WHERE input_id=? OR native_input_id=?').run(inputId,inputId); }
   /** Persist lookup evidence atomically with its logical finality.
    *
    * Args:
@@ -290,8 +601,8 @@ export class NodeStore {
    *   final: Whether logical completion was established; defaults to unresolved.
    */
   inputEvidence(inputId: string, evidence: { accepted: boolean; turn?: number; terminal?: unknown }, final = false): void {
-    this.db.prepare('UPDATE inputs SET accepted=?,turn=coalesce(?,turn),terminal=?,evidence_final=? WHERE input_id=? AND terminal IS NOT ?').run(
-      Number(evidence.accepted), evidence.turn ?? null, evidence.terminal === undefined ? null : JSON.stringify(evidence.terminal), Number(final), inputId, JSON.stringify({kind:'cancelled_by_disable'}),
+    this.db.prepare('UPDATE inputs SET accepted=?,turn=coalesce(?,turn),terminal=?,evidence_final=? WHERE (input_id=? OR native_input_id=?) AND terminal IS NOT ? AND terminal IS NOT ?').run(
+      Number(evidence.accepted), evidence.turn ?? null, evidence.terminal === undefined ? null : JSON.stringify(evidence.terminal), Number(final), inputId, inputId, JSON.stringify({kind:'cancelled_by_disable'}), JSON.stringify({kind:'cancelled_by_scope'}),
     );
   }
   /** Select unresolved input identities without loading completed history payloads.
@@ -302,7 +613,7 @@ export class NodeStore {
    *   Input IDs in admission order, including legacy rows not yet verified.
    */
   lookupInputIds(sessionId: string): string[] {
-    return (this.db.prepare('SELECT input_id FROM inputs WHERE session_id=? AND evidence_final=0 ORDER BY rowid').all(sessionId) as { input_id: string }[]).map(row => row.input_id);
+    return (this.db.prepare('SELECT input_id FROM inputs WHERE session_id=? AND evidence_final=0 AND (native_input_id IS NULL OR native_input_id=input_id) ORDER BY rowid').all(sessionId) as { input_id: string }[]).map(row => row.input_id);
   }
   /** Check for group inputs across turns, including those preceding a system wake. */
   hasGroupInput(sessionId: string): boolean {
@@ -331,7 +642,7 @@ export class NodeStore {
 
   /** Read only unsubmitted inputs in durable admission order. */
   pendingInputs(sessionId: string) {
-    return (this.db.prepare("SELECT input_id,payload,accepted,turn,terminal FROM inputs WHERE session_id=? AND accepted=0 AND (terminal IS NULL OR terminal='') ORDER BY rowid")
+    return (this.db.prepare("SELECT input_id,payload,accepted,turn,terminal FROM inputs WHERE session_id=? AND accepted=0 AND scope_blocked=0 AND (native_input_id IS NULL OR native_input_id=input_id) AND (terminal IS NULL OR terminal='') ORDER BY rowid")
       .all(sessionId) as InputRow[]).map(decodeInput);
   }
   /** Check one input receipt without decoding unrelated input bodies. */
@@ -347,32 +658,19 @@ export class NodeStore {
    */
   deliveryInputs(sessionId: string, noticeTurns: number[]) {
     const rows = this.db.prepare(`
-      SELECT i.input_id,i.payload,i.accepted,i.turn,i.terminal FROM inputs i
-      WHERE i.session_id=? AND i.turn IS NOT NULL AND (
-        i.turn IN (SELECT value FROM json_each(?)) OR NOT EXISTS (
-          SELECT 1 FROM deliveries d JOIN input_receipts r
-            ON r.input_id=coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)
-          WHERE d.session_id=i.session_id AND d.turn=i.turn AND r.status=CASE
-            WHEN d.state IN ('confirmed','withheld') THEN 'completed'
-            WHEN d.state IN ('failed','unknown') THEN 'failed' END
-        )
+      SELECT i.input_id,i.payload,i.accepted,i.turn,i.terminal FROM inputs i WHERE i.input_id IN (
+        SELECT input_id FROM recovery_delivery_inputs WHERE session_id=?
+        UNION
+        SELECT input_id FROM inputs WHERE session_id=? AND turn IN (SELECT value FROM json_each(?))
       ) ORDER BY i.rowid
-    `).all(sessionId, JSON.stringify(noticeTurns)) as InputRow[];
+    `).all(sessionId, sessionId, JSON.stringify(noticeTurns)) as InputRow[];
     return rows.map(decodeInput);
   }
   inputForTurn(sessionId: string, turn: number) { return this.inputs(sessionId, turn)[0]; }
 
-  prepareScheduleRun(inputId: string, agentId: string, scheduleId: string, sessionId: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO schedule_runs VALUES(?,?,?,?,?)').run(inputId, agentId, scheduleId, sessionId, new Date().toISOString());
-  }
-  scheduleRuns(agentId: string, scheduleId: string, sessionId: string) {
-    return this.db.prepare('SELECT input_id AS messageId,requested_at AS deliveredAt FROM schedule_runs WHERE agent_id=? AND schedule_id=? AND session_id=? ORDER BY requested_at DESC LIMIT 20').all(agentId, scheduleId, sessionId) as { messageId: string; deliveredAt: string }[];
-  }
-
   /** Checkpoint only events returned by the runtime's persistence-barrier read. */
   recordEvents(sessionId: string, events: RuntimeEvent[]): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       for (const event of events) {
         this.db.prepare('INSERT OR IGNORE INTO runtime_events VALUES(?,?,?)').run(sessionId, event.seq, JSON.stringify(event));
         const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted as RuntimeInput[]
@@ -381,14 +679,13 @@ export class NodeStore {
         // A delayed physical attempt end cannot replace a final logical lookup.
         if (event.type === 'turn/end') this.db.prepare('UPDATE inputs SET terminal=? WHERE session_id=? AND turn=? AND evidence_final=0').run(JSON.stringify(event.data.reason), sessionId, Number(event.data.turn));
       }
-      this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    });
   }
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','task-execution','task-change'].includes(String(source.channel)))) return;
-    const binding = this.bindings().find(binding => binding.sessionId === sessionId)!;
+    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','task-execution','task-change','external_event'].includes(String(source.channel)))) return;
+    const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp
     // the same message through public Inbox.replace. Do not bind that transient
     // unversioned representation to epoch 1 after a stop/enable transition.
@@ -396,8 +693,13 @@ export class NodeStore {
     const input: RelayInput = {
       relay_task_id: `runtime:${sessionId}:${message.id}`, idempotency_key: message.id,
       agent_id: binding.agentId, conversation_id: binding.conversationId,lifecycle_revision:source.lifecycle_revision??1,
-      metadata: { runtime_input_id: message.id, ...(source.kind==='nano-system'&&source.channel==='task-change'?{context_only:true}:{}), origin: source.kind === 'schedule' ? 'schedule' : ['task-execution','task-change'].includes(String(source.channel))?'task_execution':'heartbeat',
-        ...(binding.conversationId.startsWith('external:') ? { external_reply: `runtime:${message.id}`, channel: 'feishu' } : {}),
+      metadata: { runtime_input_id: message.id, ...(source.kind==='nano-system'&&source.channel==='task-change'?{context_only:true}:{}), origin: source.kind === 'schedule' ? 'schedule' : ['task-execution','task-change'].includes(String(source.channel))?'task_execution':source.channel==='external_event'?'external_event':'heartbeat',
+        ...(binding.conversationId.startsWith('external:')
+          ? {
+            external_reply: `runtime:${message.id}`,
+            channel: binding.conversationId.startsWith(`external:${binding.agentId}:wechat:`) ? 'wechat' : 'feishu',
+          }
+          : {}),
       },
       message: { id: message.id, content: message.content.filter(part => part.type === 'text').map(part => part.text ?? '').join(''),
         sender_user_id: binding.agentId, sender_type: 'system', attachments: [] },
@@ -406,6 +708,13 @@ export class NodeStore {
   }
   events(sessionId: string, afterSeq = -1, throughSeq = Number.MAX_SAFE_INTEGER): RuntimeEvent[] {
     return (this.db.prepare('SELECT event FROM runtime_events WHERE session_id=? AND seq>? AND seq<=? ORDER BY seq').all(sessionId,afterSeq,throughSeq) as { event: string }[]).map(row => JSON.parse(row.event) as RuntimeEvent);
+  }
+  /** Read the durable tool call by its Session and call identity. */
+  toolCall(sessionId: string, callId: string): RuntimeEvent | undefined {
+    const row = this.db.prepare(`SELECT event FROM runtime_events
+      WHERE session_id=? AND json_extract(event,'$.type')='tool/call'
+        AND json_extract(event,'$.data.callId')=? ORDER BY seq LIMIT 1`).get(sessionId,callId) as {event:string}|undefined;
+    return row ? JSON.parse(row.event) as RuntimeEvent : undefined;
   }
   cursor(sessionId: string): number {
     return (this.db.prepare('SELECT coalesce(max(seq),-1) AS seq FROM runtime_events WHERE session_id=?').get(sessionId) as { seq: number }).seq;
@@ -425,13 +734,20 @@ export class NodeStore {
   updateDelivery(operationId: string, state: DeliveryState, messageId: string | null, content: string): void {
     this.db.prepare('UPDATE deliveries SET state=?,message_id=?,content=? WHERE operation_id=?').run(state, messageId, content, operationId);
   }
+  /** Reproject the turn's process history into its confirmed topic successor after discarding the old row. */
+  advanceTopicDelivery(operationId: string, marker: string): void {
+    writeTransaction(this.db, () => {
+      this.saveCommand(marker,'replaced');
+      this.db.prepare('DELETE FROM delivery_events WHERE operation_id=?').run(operationId);
+      this.updateDelivery(operationId,'prepared',null,'');
+    });
+  }
   /** Retire the failed placeholder and reserve a distinct backup bubble atomically. */
   advanceFallbackDelivery(operationId: string, noticeId: string, marker: string): void {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    writeTransaction(this.db, () => {
       this.saveCommand(noticeId, 'delivered'); this.saveCommand(marker, 'converted-to-failure');
-      this.updateDelivery(operationId, 'prepared', null, ''); this.db.exec('COMMIT');
-    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+      this.updateDelivery(operationId, 'prepared', null, '');
+    });
   }
   eventDelivered(operationId: string, seq: number): boolean {
     return !!this.db.prepare('SELECT 1 FROM delivery_events WHERE operation_id=? AND seq=?').get(operationId, seq);
@@ -448,5 +764,12 @@ export class NodeStore {
   close(): void { this.db.close(); }
 }
 export interface Delivery { operationId: string; state: DeliveryState; messageId: string | null; content: string }
+export interface ProactiveStateRecord {
+  lastActivitySeq: number;
+  lastActivityAt: number;
+  lastReviewedSeq: number;
+  lastNightlySeq: number;
+  lastNightlyCycle: string | null;
+}
 
 interface RuntimeInput { id: string; content: { type: string; text?: string }[]; source?: { kind: string; channel?: string; lifecycle_revision?:number } }

@@ -8,18 +8,25 @@ struct NanoIMApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if !model.ready { ProgressView(L("恢复登录…", "Restoring session…")) }
+                // `ready` now means "the local start finished", not "the network answered":
+                // the launch spinner is only the pre-bootstrap frame and carries no wording
+                // that could be mistaken for restoring a login.
+                if !model.ready { ProgressView() }
                 else if let user = model.user {
-                    if user.accountEnabled {
-                        RootTabs(client: model.client, user: user, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
+                    if user.accountEnabled, let chat = model.chat, let avatarImages = model.avatarImages {
+                        RootTabs(client: model.client, user: user, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
                             .id("\(model.client.baseURL)-\(user.id)")
-                    } else { MembershipView(model: model, user: user) }
+                    } else {
+                        MembershipView(model: model, user: user)
+                            .environment(\.avatarDirectory, AvatarDirectory(user: user))
+                            .environment(\.avatarImageStore, model.avatarImages)
+                    }
                 } else { AuthView(model: model) }
             }
             .scrollContentBackground(.hidden).background(NanoTheme.canvas)
             .tint(NanoTheme.accent)
-            .environment(\.locale, Locale(identifier: locale == "zh" ? "zh-Hans" : "en"))
-            .task { await model.restore() }
+            .environment(\.locale, Locale(identifier: locale.hasPrefix("zh") ? "zh-Hans" : "en"))
+            .task { await model.start() }
         }
     }
 }
@@ -31,9 +38,27 @@ final class AppModel {
     var ready = false
     var error: String?
     var busy = false
+    var authConfig: IMAuthConfig?
+    var authConfigLoading = false
+    var authConfigError: String?
+    private(set) var needsLocalRecovery = false
     var retryUntil: Date?
-    private var observation: Task<Void, Never>?
-    init() {
+    /// The only owner of the local chat partition. Replaced together with `client`, because a
+    /// partition identity is `(origin, userID)` and a new origin must never reuse the old one.
+    var storage: ChatStorageController
+    /// View reconstruction must not create or attach a second store to this account.
+    private(set) var chat: ChatStore?
+    private(set) var avatarImages: AvatarImageStore?
+    @ObservationIgnored private var chatPartition: ChatPartition?
+    @ObservationIgnored private var avatarPartition: ChatPartition?
+    @ObservationIgnored private var observation: Task<Void, Never>?
+    @ObservationIgnored private var clientGeneration = 0
+    init(client: IMClient? = nil, storage: ChatStorageController? = nil) {
+        if let client {
+            self.client = client
+            self.storage = storage ?? ChatStorageController(client: client)
+            return
+        }
         let saved = UserDefaults.standard.string(forKey: "nano.server") ?? "https://im.nanoim.win"
         #if DEBUG
         let input = ProcessInfo.processInfo.environment["NANO_IM_BASE_URL"] ?? saved
@@ -41,59 +66,308 @@ final class AppModel {
         #else
         let origin = (try? ServerOrigin.parse(saved)) ?? URL(string: "https://im.nanoim.win")!
         #endif
-        client = IMClient(baseURL: origin)
+        let client = IMClient(baseURL: origin)
+        self.client = client
+        self.storage = storage ?? ChatStorageController(client: client)
     }
     private func observe() {
         observation?.cancel()
         let current = client
+        let generation = clientGeneration
         observation = Task { [weak self] in
             for await user in await current.session.updates() {
-                guard !Task.isCancelled, let self else { return }
-                self.user = user
-                if let user { UserDefaults.standard.set(user.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale") }
+                guard !Task.isCancelled, let self, self.clientGeneration == generation else { return }
+                await self.apply(user, from: current)
             }
         }
     }
-    func restore() async {
-        guard !ready else { return }
-        observe()
-        do { user = try await client.session.restore(); error = nil }
-        catch { self.error = error.localizedDescription }
-        ready = true
+
+    /// Turns one session publish into screen state. The partition is registered *before*
+    /// `user` is assigned so `RootTabs` can never attach a store to the previous account's
+    /// repository; deletion is only ever decided by `ChatStorageController`.
+    private func apply(_ user: AuthUser?, from client: IMClient) async {
+        guard client === self.client else { return }
+        let revision = await client.session.revision()
+        let actual = await client.session.currentUser()
+        // Stream entries carry values, not authority. A queued old nil/disabled publish must
+        // not tear down a newer login that already replaced it in Session.
+        guard actual?.id == user?.id, actual?.accountEnabled == user?.accountEnabled else { return }
+        guard let user else {
+            let termination = await client.session.termination
+            guard client === self.client, revision == (await client.session.revision()),
+                  await client.session.currentUser() == nil else { return }
+            self.user = nil
+            clearChat()
+            await storage.purge(reason: termination == .credentials ? .credentials : .signedOut)
+            return
+        }
+        if user.accountEnabled {
+            await storage.activate(ChatPartition(origin: client.baseURL, userID: user.id))
+        } else {
+            clearChat()
+            await storage.purge(reason: .deactivated, partition: ChatPartition(origin: client.baseURL, userID: user.id))
+        }
+        guard client === self.client, revision == (await client.session.revision()),
+              (await client.session.currentUser())?.id == user.id else { return }
+        if user.accountEnabled {
+            installChat(user)
+        } else {
+            _ = ensureAvatarImages(for: user)
+        }
+        self.user = user
+        UserDefaults.standard.set(user.locale.hasPrefix("zh") ? "zh" : "en", forKey: "nano.locale")
     }
-    func retryRestore() async { ready = false; await restore() }
-    func authenticate(server: String, username: String, password: String, displayName: String?) async {
-        guard !busy else { return }; busy = true; error = nil
+
+    func ensureAvatarImages(for user: AuthUser) -> AvatarImageStore {
+        let partition = ChatPartition(origin: client.baseURL, userID: user.id)
+        if let avatarImages, avatarPartition == partition {
+            return avatarImages
+        }
+        avatarImages?.clear()
+        let next = AvatarImageStore(client: client)
+        avatarPartition = partition
+        avatarImages = next
+        return next
+    }
+
+    private func installChat(_ user: AuthUser) {
+        let partition = ChatPartition(origin: client.baseURL, userID: user.id)
+        _ = ensureAvatarImages(for: user)
+        guard chat == nil || chatPartition != partition else { return }
+        chat?.resetProjection()
+        chatPartition = partition
+        chat = ChatStore(client: client, user: user, controller: storage)
+    }
+
+    private func clearChat() {
+        avatarImages?.clear()
+        avatarImages = nil
+        avatarPartition = nil
+        chat?.resetProjection()
+        chat = nil
+        chatPartition = nil
+    }
+
+    /// Two phases on purpose: the local start must not wait for any network round trip, and a
+    /// network failure must not be reported as a missing login.
+    func start() async {
+        guard !ready else { return }
+        await bootstrapLocal()
+        await correctSession()
+    }
+
+    /// The complete network-free stage: when `ready` is published the stable UI store already
+    /// contains its cached seed, rather than scheduling another read from a View initializer.
+    func bootstrapLocal() async {
+        guard !ready else { return }
+        needsLocalRecovery = false
+        observe()
+        let current = client
+        let revision = await current.session.revision()
+        defer { if current === client { ready = true } }
+        do {
+            let stored = try await current.session.storedUser()
+            if let stored, stored.accountEnabled {
+                await storage.activate(ChatPartition(origin: current.baseURL, userID: stored.id))
+                guard current === client, revision == (await current.session.revision()),
+                      (await current.session.currentUser())?.id == stored.id else { return }
+                installChat(stored)
+            } else {
+                clearChat()
+                if let stored {
+                    await storage.purge(reason: .deactivated, partition: ChatPartition(origin: current.baseURL, userID: stored.id))
+                    _ = ensureAvatarImages(for: stored)
+                }
+            }
+            guard current === client, revision == (await current.session.revision()) else { return }
+            user = stored
+        } catch {
+            needsLocalRecovery = true
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func correctSession() async {
+        let current = client
+        do {
+            if let user = try await current.session.restore() { await apply(user, from: current) }
+        } catch is CancellationError {
+        } catch {
+            // Keep the local content and let `ChatStore.run()` report the connection: a
+            // transport failure says nothing about whether these credentials are valid.
+        }
+    }
+    func retryRestore() async { ready = false; error = nil; await start() }
+
+    private func parseOrigin(_ server: String) throws -> URL {
+        #if DEBUG
+        return try ServerOrigin.parse(server, allowLoopback: true)
+        #else
+        return try ServerOrigin.parse(server)
+        #endif
+    }
+
+    private func switchOriginIfNeeded(_ origin: URL) async throws {
+        guard origin != client.baseURL else { return }
+        observation?.cancel()
+        clearChat()
+        self.user = nil
+        _ = await client.session.signOut()
+        // Switching destinations removes the previous origin's partition, not just
+        // its credentials: old content must not be readable under the new server.
+        guard await storage.purge(reason: .signedOut) else {
+            observe()
+            throw ChatRepositoryError.databaseUnavailable(L("本机聊天内容尚未清理，请重试后切换服务。", "Local chat cleanup is incomplete. Retry before switching servers."))
+        }
+        clientGeneration += 1
+        let next = IMClient(baseURL: origin)
+        client = next
+        storage = ChatStorageController(client: next)
+        observe()
+    }
+
+    private func clientForServer(_ server: String) throws -> IMClient {
+        let origin = try parseOrigin(server)
+        return origin == client.baseURL ? client : IMClient(baseURL: origin)
+    }
+
+    func loadAuthConfig(server: String) async {
+        authConfigLoading = true
+        authConfigError = nil
+        defer { authConfigLoading = false }
+        do {
+            let target = try clientForServer(server)
+            authConfig = try await target.authConfig()
+        } catch is CancellationError {
+        } catch let api as APIError where api.status == 404 {
+            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
+            authConfig = IMAuthConfig(
+                registration_mode: "open",
+                email_enabled: false,
+                email_verification_required: false,
+                password_reset_mode: "admin",
+                oauth_providers: []
+            )
+        } catch {
+            authConfig = nil
+            authConfigError = error.localizedDescription
+        }
+    }
+
+    func sendEmailCode(server: String, purpose: String, email: String, inviteCode: String? = nil, locale: String) async throws -> Int {
+        let target = try clientForServer(server)
+        let receipt = try await target.sendEmailCode(purpose: purpose, email: email, inviteCode: inviteCode, locale: locale)
+        return receipt.cooldown_seconds
+    }
+
+    func confirmPasswordReset(server: String, email: String, code: String, newPassword: String) async throws {
+        let target = try clientForServer(server)
+        try await target.confirmPasswordReset(email: email, code: code, newPassword: newPassword)
+    }
+
+    private func recordAuthError(_ error: Error) {
+        switch (error as? APIError)?.status {
+        case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
+        case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
+        default: self.error = error.localizedDescription
+        }
+        if let e = error as? APIError, e.retryAfter > 0 { retryUntil = Date().addingTimeInterval(e.retryAfter) }
+    }
+
+    func authenticate(
+        server: String,
+        username: String,
+        password: String,
+        displayName: String?,
+        register: Bool? = nil,
+        email: String? = nil,
+        emailCode: String? = nil,
+        inviteCode: String? = nil
+    ) async {
+        guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
         defer { busy = false }
         do {
-            #if DEBUG
-            let origin = try ServerOrigin.parse(server, allowLoopback: true)
-            #else
-            let origin = try ServerOrigin.parse(server)
-            #endif
-            if origin != client.baseURL {
-                observation?.cancel(); _ = await client.session.signOut()
-                client = IMClient(baseURL: origin); observe()
-            }
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
             UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
-            user = try await client.session.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password,
-                displayName: displayName, locale: UserDefaults.standard.string(forKey: "nano.locale") ?? "zh")
-        } catch {
-            switch (error as? APIError)?.status {
-            case 429: self.error = L("请求过于频繁，请稍后重试。", "Too many requests. Wait before retrying.")
-            case 503: self.error = L("服务暂时不可用，请稍后重试。", "The service is temporarily unavailable. Please retry.")
-            default: self.error = error.localizedDescription
+            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let isRegister = register ?? (displayName != nil)
+            let user: AuthUser
+            if isRegister {
+                user = try await client.session.register(
+                    username: username,
+                    email: email,
+                    emailCode: emailCode,
+                    inviteCode: inviteCode,
+                    password: password,
+                    displayName: displayName,
+                    locale: locale
+                )
+            } else {
+                user = try await client.session.login(
+                    username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                    password: password,
+                    displayName: nil,
+                    locale: locale
+                )
             }
-            if let e = error as? APIError, e.retryAfter > 0 { retryUntil = Date().addingTimeInterval(e.retryAfter) }
+            // Both this path and the session observer use the same idempotent owner setup.
+            await apply(user, from: client)
+        } catch {
+            recordAuthError(error)
+        }
+    }
+
+    func authenticateOAuth(server: String, provider: String, inviteCode: String? = nil, locale: String) async {
+        guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
+        defer { busy = false }
+        do {
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            var components = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+            components?.path = "/im/v1/auth/oauth/\(provider)/start"
+            var items = [
+                URLQueryItem(name: "client", value: "ios"),
+                URLQueryItem(name: "locale", value: locale),
+            ]
+            if let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedInvite.isEmpty {
+                items.append(URLQueryItem(name: "invite_code", value: trimmedInvite))
+            }
+            components?.queryItems = items
+            guard let startURL = components?.url else { throw URLError(.badURL) }
+            let webSession = OAuthWebSession()
+            let callbackURL = try await webSession.run(url: startURL)
+            switch try OAuthCallbackParser.parse(callbackURL) {
+            case .loginCode(let code):
+                let exchanged = try await client.session.exchangeOAuth(code: code)
+                await apply(exchanged.user, from: client)
+            case .failed(let errorCode, _):
+                self.error = APIError(status: 400, detail: errorCode, code: errorCode).localizedDescription
+            case .linked:
+                self.error = OAuthSessionError.invalidCallback.localizedDescription
+            }
+        } catch OAuthSessionError.cancelled {
+            // User explicitly dismissed the system auth sheet; keep the form quiet.
+        } catch {
+            recordAuthError(error)
         }
     }
     func refreshUser() async {
-        do { user = try await client.session.updateUser(); error = nil }
+        let current = client
+        do { await apply(try await current.session.updateUser(), from: current); error = nil }
         catch { self.error = error.localizedDescription }
     }
     func signOut() async {
+        needsLocalRecovery = false
+        error = nil
+        let current = client
         user = nil
-        let revoked = await client.session.signOut()
+        clearChat()
+        let revocation = Task { await current.session.signOut() }
+        await storage.purge(reason: .signedOut)
+        let revoked = await revocation.value
+        guard current === client else { return }
         if !revoked { error = L("已退出本机；服务器登录撤销尚未确认。", "Signed out locally; server revocation could not be confirmed.") }
     }
 }
@@ -101,98 +375,525 @@ final class AppModel {
 private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
+    let chat: ChatStore
+    let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
     let signOut: () -> Void
-    @State private var chat: ChatStore
+    @State private var avatarContacts: [String:Contact] = [:]
     @State private var selectedTab = 0
-    @State private var chatPath: [String] = []
-    @State private var taskLink: NativeTaskLink?
-    @State private var taskNavigationID = UUID()
-    @State private var agentLink: Contact?
-    @Environment(\.scenePhase) private var scenePhase
-    init(client: IMClient, user: AuthUser, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
-        self.client = client; self.user = user; self.accountUpdated = accountUpdated; self.signOut = signOut
-        _chat = State(initialValue: ChatStore(client: client, user: user))
+    private struct ChatRoute: Hashable {
+        let conversationID: String
+        let requestID: UUID?
     }
+    @State private var chatPath: [ChatRoute] = []
+    @State private var activeLinkSheet: InAppLinkSheet?
+    @State private var taskNavigationID = UUID()
+    @State private var agentLinkTask: Task<Void, Never>?
+    @State private var sheetPresentationTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
+    init(client: IMClient, user: AuthUser, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
+        self.client = client; self.user = user; self.chat = chat; self.avatarImages = avatarImages
+        self.accountUpdated = accountUpdated; self.signOut = signOut
+    }
+    private var avatarDirectory: AvatarDirectory {
+        let conversations = chat.conversations + (chat.inspectedConversation.map { [$0] } ?? [])
+        let directory = AvatarDirectory(user:user, conversations:conversations, contacts:Array(avatarContacts.values))
+        guard let id = chat.selectedID, !chat.checkingAccess.contains(id), !chat.revokedChats.contains(id) else { return directory }
+        return directory.includingHistory(chat.timelines[id]?.compactMap(\.message) ?? [])
+    }
+
+    private var inAppLinkDirectory: InAppLinkDirectory {
+        var conversations: [String: String] = [:]
+        for item in chat.conversations {
+            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty { conversations[item.id] = title }
+        }
+        if let inspected = chat.inspectedConversation {
+            let title = inspected.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty, conversations[inspected.id] == nil {
+                conversations[inspected.id] = title
+            }
+        }
+        var agents: [String: String] = [:]
+        for contact in avatarContacts.values where contact.kind == "agent" {
+            let name = contact.display_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            if let agentID = contact.agent_id, !agentID.isEmpty {
+                agents[agentID] = name
+            }
+            agents[contact.user_id] = name
+        }
+        for item in chat.conversations {
+            for participant in item.participants where participant.type == "agent" {
+                if let name = participant.display_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !name.isEmpty, agents[participant.id] == nil {
+                    agents[participant.id] = name
+                }
+            }
+        }
+        return InAppLinkDirectory(conversationTitles: conversations, agentNames: agents)
+    }
+
+    private var inAppOpenURL: OpenURLAction {
+        OpenURLAction { url in handleInAppURL(url) }
+    }
+
     var body: some View {
         TabView(selection: $selectedTab) {
             NavigationStack(path: $chatPath) {
                 ChatListView(store: chat, open: openChat)
-                    .navigationDestination(for: String.self) { id in ConversationView(store: chat, conversationID: id, openChat: openChat) }
-            }.tabItem { Label(L("聊天", "Chats"), systemImage: "bubble.left.and.bubble.right") }.tag(0)
-                .badge(chat.conversations.reduce(0) { $0 + $1.unread_count })
+                    .navigationDestination(for: ChatRoute.self) { route in
+                        ConversationView(store: chat, conversationID: route.conversationID, openChat: openChat, openInbox: { chatPath = [] })
+                    }
+            }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
+                .badge(Conversation.totalUnreadBadge(chat.conversations))
             NavigationStack { TasksView(client: client, onReference: reference) }.id(taskNavigationID)
-                .tabItem { Label(L("任务", "Tasks"), systemImage: "point.3.connected.trianglepath.dotted") }.tag(1)
+                .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
-                .tabItem { Label("Agent", systemImage: "person.crop.square") }.tag(2)
-            NavigationStack { MeView(client: client, user: user, onAccountUpdated: accountUpdated, onSignOut: signOut) }
-                .tabItem { Label(L("我的", "Me"), systemImage: "person.crop.circle") }.tag(3)
+                .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
+            NavigationStack { MeView(client: client, user: user, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut) }
+                .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
+        .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
         .onChange(of: chat.composeRequest?.id) { _, _ in
             if let request = chat.composeRequest { openChat(request.target) }
         }
-        .environment(\.openTaskOverview, { taskLink = nil; taskNavigationID = UUID(); selectedTab = 1 })
-        .environment(\.openURL, OpenURLAction { url in
-            guard ServerOrigin.same(client.baseURL, url) else {
-                return ["http", "https", "mailto", "tel"].contains(url.scheme ?? "") ? .systemAction : .discarded
-            }
-            let parts = url.path.split(separator: "/").map(String.init)
-            if parts.count == 2, parts[0] == "chat" { openChat(parts[1]); return .handled }
-            if parts.count == 2, parts[0] == "tasks" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                taskLink = NativeTaskLink(id: parts[1], scope: query.first { $0.name == "scope" }?.value, node: query.first { $0.name == "node" }?.value)
-                return .handled
-            }
-            if parts.count == 3, parts[0] == "settings", parts[1] == "agents" {
-                Task {
-                    do { let contacts = try await client.contacts(kind: "agent"); agentLink = contacts.first { $0.agent_id == parts[2] } }
-                    catch { chat.listError = error.localizedDescription }
-                }
-                return .handled
-            }
-            return .systemAction
+        .environment(\.openTaskOverview, {
+            dismissPresentedSheets()
+            taskNavigationID = UUID()
+            selectedTab = 1
         })
-        .sheet(item: $taskLink) { link in
-            NavigationStack {
-                TaskGraphView(client: client, graphID: link.id, scopeID: link.scope, initialNodeID: link.node, onReference: { id, text in taskLink = nil; reference(id, text) })
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { taskLink = nil } } }
+        .environment(\.openURL, inAppOpenURL)
+        .environment(\.inAppLinkDirectory, inAppLinkDirectory)
+        .sheet(item: $activeLinkSheet, onDismiss: {
+            if activeLinkSheet == nil {
+                agentLinkTask?.cancel()
+                agentLinkTask = nil
             }
-        }
-        .sheet(item: $agentLink) { contact in
-            NavigationStack {
-                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: { id in agentLink = nil; openChat(id) })
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { agentLink = nil } } }
-            }
+        }) { sheet in
+            linkSheetContent(sheet)
+                .environment(\.openURL, inAppOpenURL)
+                .environment(\.inAppLinkDirectory, inAppLinkDirectory)
+                .environment(\.avatarDirectory, avatarDirectory)
+                .environment(\.avatarImageStore, avatarImages)
+                .environment(\.localMediaImageStore, chat.localMediaImages)
+                .environment(\.openTaskOverview, {
+                    dismissPresentedSheets()
+                    taskNavigationID = UUID()
+                    selectedTab = 1
+                })
         }
         .overlay(alignment: .top) {
             if let banner = chat.banner {
-                Button { chat.banner = nil; openChat(banner.conversationID) } label: {
-                    HStack(spacing: 10) {
-                        if let conversation = chat.conversations.first(where: { $0.id == banner.conversationID }) {
-                            AvatarView(name: conversation.avatarName(selfID: user.id), kind: conversation.type == "group" ? "group" : conversation.category == "agent" ? "agent" : "person", size: 32)
-                            Text(conversation.title).font(.callout.weight(.semibold)).lineLimit(1)
+                Button {
+                    chat.banner = nil
+                    switch banner.destination {
+                    case .conversation(let id, let threadRootID):
+                        if let rootID = threadRootID, !rootID.isEmpty {
+                            chat.pendingThreadTarget = .init(conversationID: id, rootMessageID: rootID)
+                        } else {
+                            chat.pendingThreadTarget = nil
                         }
-                        Text(L("新消息", "New message")).font(.caption).foregroundStyle(NanoTheme.muted)
-                    }.padding(12).background(.regularMaterial, in: Capsule())
+                        openChat(id)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        if let cid = banner.conversationID,
+                           let conversation = chat.conversations.first(where: { $0.id == cid }) {
+                            AvatarView(id: .conversation(conversation, selfID: user.id), size: 32)
+                            Text(conversation.title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
+                        } else if let title = banner.fallbackTitle, !title.isEmpty {
+                            Text(title)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                                .lineLimit(1)
+                        }
+                        Text(banner.summaryLabel)
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(NanoTheme.border.opacity(0.6), lineWidth: 0.75) }
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                 }
-                    .padding(.top, 8).task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { chat.banner = nil } }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    if value.translation.height < -16 { withAnimation(.easeOut(duration: 0.18)) { chat.banner = nil } }
+                })
+                .task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { withAnimation(.easeOut(duration: 0.2)) { chat.banner = nil } } }
             }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
+        .environment(\.avatarDirectory, avatarDirectory)
+        .environment(\.avatarImageStore, avatarImages)
+        .environment(\.localMediaImageStore, chat.localMediaImages)
+        .onReceive(NotificationCenter.default.publisher(for: ContactDirectoryUpdate.notification)) { event in
+            guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? ContactDirectoryUpdate,
+                  update.userID == user.id else { return }
+            avatarImages.resetFailures()
+            update.apply(to: &avatarContacts)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserProfileUpdate.notification)) { event in
+            guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? UserProfileUpdate,
+                  update.viewerUserID == user.id else { return }
+            avatarImages.evict(userID: update.userID, keepingVersion: update.hasAvatarVersion ? update.avatarVersion : nil)
+            if var existing = avatarContacts[update.userID] {
+                if let nextName = update.displayName { existing.display_name = nextName }
+                if update.hasAvatarVersion { existing.avatar_version = update.avatarVersion }
+                avatarContacts[update.userID] = existing
+            }
+            if update.userID == user.id { accountUpdated() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactsInvalidated)) { event in
+            guard event.object as? IMClient === client else { return }
+            avatarContacts.removeAll()
+            avatarImages.resetFailures()
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
-        .onChange(of: scenePhase) { _, value in if value != .active { chat.stop() } }
-        .onDisappear { chat.clear() }
+        .onChange(of: scenePhase) { _, value in
+            guard value != .active else { return }
+            // Backgrounding is a draft flush point: the process may not get another turn.
+            Task { await chat.flushDrafts() }
+            chat.stop()
+        }
+        .onDisappear {
+            agentLinkTask?.cancel()
+            agentLinkTask = nil
+            sheetPresentationTask?.cancel()
+            sheetPresentationTask = nil
+            chat.stop()
+        }
         .onOpenURL { url in
-            guard ServerOrigin.same(client.baseURL, url) else { return }
-            let parts = url.path.split(separator: "/")
-            if parts.count == 2, parts[0] == "chat" { openChat(String(parts[1])) }
+            _ = handleInAppURL(url)
         }
     }
-    private func openChat(_ id: String) { selectedTab = 0; chatPath = [id] }
-    private func reference(_ id: String, _ text: String) {
-        chat.drafts[id] = [chat.drafts[id] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+
+    @ViewBuilder
+    private func linkSheetContent(_ sheet: InAppLinkSheet) -> some View {
+        switch sheet {
+        case .task(let id, let scope, let node):
+            NavigationStack {
+                TaskGraphView(client: client, graphID: id, scopeID: scope, initialNodeID: node, onReference: { chatID, text, threadRootID in
+                    activeLinkSheet = nil
+                    reference(chatID, text, threadRootID)
+                })
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .agentCreate(let nodeID):
+            NavigationStack {
+                // AgentCreateView supplies its own Cancel/Close and Create toolbar actions.
+                AgentCreateView(client: client, nodeID: nodeID)
+            }
+
+        case .agentDetail(let state):
+            NavigationStack {
+                switch state.phase {
+                case .loading:
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text(L("正在加载助手…", "Loading assistant…"))
+                            .font(.subheadline)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(NanoTheme.surface)
+                    .navigationTitle(L("助手", "Assistant"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L("关闭", "Close")) {
+                                agentLinkTask?.cancel()
+                                agentLinkTask = nil
+                                activeLinkSheet = nil
+                            }
+                        }
+                    }
+
+                case .failed(let message):
+                    ContentUnavailableView {
+                        Label(L("无法打开助手", "Could not open assistant"), systemImage: "exclamationmark.circle")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button(L("重试", "Retry")) {
+                            openAgentDetail(id: state.agentID, requestedTab: state.requestedTab)
+                        }
+                        .buttonStyle(.crewdenSecondary)
+                    }
+                    .background(NanoTheme.surface)
+                    .navigationTitle(L("助手", "Assistant"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L("关闭", "Close")) { activeLinkSheet = nil }
+                        }
+                    }
+
+                case .loaded(let contact, let tab, let canManage):
+                    let resolvedAgentID = contact.agent_id ?? contact.user_id
+                    switch tab {
+                    case .profile:
+                        AgentProfileView(client: client, user: user, contact: contact, onOpenChat: { chatID in
+                            activeLinkSheet = nil
+                            openChat(chatID)
+                        })
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .work:
+                        AgentWorkView(client: client, agentID: resolvedAgentID, canManage: canManage, onOpenChat: { chatID in
+                            activeLinkSheet = nil
+                            openChat(chatID)
+                        }, displayName: contact.display_name)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .events:
+                        AgentEventSourcesView(client: client, agentID: resolvedAgentID)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .channels:
+                        AgentChannelsView(client: client, agentID: resolvedAgentID)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+                    }
+                }
+            }
+
+        case .settingsNodes:
+            NavigationStack {
+                SettingsNodesView(client: client, user: user, accountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsModels:
+            NavigationStack {
+                ModelServicesNodesView(client: client, ownerID: user.owner_id)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsCompany:
+            NavigationStack {
+                SettingsCompanyView(client: client, user: user, onAccountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsPolicies:
+            NavigationStack {
+                SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsAccount:
+            NavigationStack {
+                SettingsAccountView(client: client, onAccountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
+            }
+        }
+    }
+
+    private func handleInAppURL(_ url: URL) -> OpenURLAction.Result {
+        guard let route = InAppIMRoute.parse(url, origin: client.baseURL) else {
+            let scheme = url.scheme?.lowercased() ?? ""
+            if ServerOrigin.same(client.baseURL, url) {
+                return ["http", "https"].contains(scheme) ? .systemAction : .discarded
+            }
+            return ["http", "https", "mailto", "tel"].contains(scheme) ? .systemAction : .discarded
+        }
+
+        switch route {
+        case .chatList:
+            dismissPresentedSheets()
+            chat.messageLocation = nil
+            chat.pendingThreadTarget = nil
+            chatPath = []
+            selectedTab = 0
+
+        case .chat(let convID, _, let threadRootID):
+            dismissPresentedSheets()
+            let location = route.chatMessageLocation
+            if location == nil, let rootID = threadRootID, !rootID.isEmpty {
+                let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
+                    ? chat.pendingThreadTarget?.fallbackDraft
+                    : nil
+                chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
+            } else {
+                chat.pendingThreadTarget = nil
+            }
+            chat.messageLocation = location
+            openChat(convID)
+
+        case .taskOverview:
+            dismissPresentedSheets()
+            taskNavigationID = UUID()
+            selectedTab = 1
+
+        case .task(let id, let scope, let node):
+            presentLinkSheet(.task(id: id, scope: scope, node: node))
+
+        case .agentsList:
+            dismissPresentedSheets()
+            selectedTab = 2
+
+        case .agentCreate(let nodeID):
+            presentLinkSheet(.agentCreate(nodeID: nodeID))
+
+        case .agentDetail(let id, let requestedTab):
+            openAgentDetail(id: id, requestedTab: requestedTab)
+
+        case .settingsNodes:
+            presentLinkSheet(.settingsNodes)
+
+        case .settingsModels:
+            presentLinkSheet(.settingsModels)
+
+        case .settingsCompany:
+            presentLinkSheet(.settingsCompany)
+
+        case .settingsPolicies:
+            presentLinkSheet(.settingsPolicies)
+
+        case .settingsAccount:
+            presentLinkSheet(.settingsAccount)
+        }
+        return .handled
+    }
+
+    private func dismissPresentedSheets() {
+        agentLinkTask?.cancel()
+        agentLinkTask = nil
+        sheetPresentationTask?.cancel()
+        sheetPresentationTask = nil
+        activeLinkSheet = nil
+        NotificationCenter.default.post(name: .nanoDismissPresentedSheets, object: client)
+    }
+
+    private func presentLinkSheet(_ sheet: InAppLinkSheet, onPresented: (() -> Void)? = nil) {
+        let hadTopSheet = activeLinkSheet != nil
+        dismissPresentedSheets()
+        // Yield to the next main-actor turn so UIKit finishes tearing down any existing modal
+        // (including subview-owned local `.sheet`s) before presenting the replacement sheet.
+        sheetPresentationTask = Task { @MainActor in
+            await Task.yield()
+            if hadTopSheet {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+            activeLinkSheet = sheet
+            onPresented?()
+        }
+    }
+
+    private func openAgentDetail(id agentID: String, requestedTab: AgentDetailTab) {
+        let requestID = UUID()
+        let initial = InAppLinkSheet.agentDetail(
+            AgentLinkSheetState(id: requestID, agentID: agentID, requestedTab: requestedTab, phase: .loading)
+        )
+        presentLinkSheet(initial) {
+            agentLinkTask?.cancel()
+            agentLinkTask = Task { @MainActor in
+                do {
+                    guard let contact = try await client.agentContact(id: agentID) else {
+                        guard !Task.isCancelled else { return }
+                        guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                        activeLinkSheet = .agentDetail(
+                            AgentLinkSheetState(
+                                id: requestID,
+                                agentID: agentID,
+                                requestedTab: requestedTab,
+                                phase: .failed(L("未找到该助手或无权访问。", "Assistant not found or inaccessible."))
+                            )
+                        )
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                    let resolvedTab = InAppIMRoute.effectiveAgentTab(requested: requestedTab, contact: contact, user: user)
+                    let canManage = InAppIMRoute.canManageAgent(contact, user: user)
+                    activeLinkSheet = .agentDetail(
+                        AgentLinkSheetState(
+                            id: requestID,
+                            agentID: agentID,
+                            requestedTab: requestedTab,
+                            phase: .loaded(contact: contact, tab: resolvedTab, canManage: canManage)
+                        )
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                    activeLinkSheet = .agentDetail(
+                        AgentLinkSheetState(
+                            id: requestID,
+                            agentID: agentID,
+                            requestedTab: requestedTab,
+                            phase: .failed(error.localizedDescription)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private func openChat(_ id: String) {
+        dismissPresentedSheets()
+        selectedTab = 0
+        let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
+        // Use a fresh route requestID when re-entering the same chat from nested pushed views (e.g. ChatInfoView -> Tasks)
+        // so NavigationStack reliably pops back to the conversation timeline.
+        if chatPath.last?.conversationID == id && requestID == nil {
+            chatPath = [ChatRoute(conversationID: id, requestID: UUID())]
+        } else {
+            chatPath = [ChatRoute(conversationID: id, requestID: requestID)]
+        }
+    }
+    private func reference(_ id: String, _ text: String, _ threadRootID: String? = nil) {
+        chat.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
         openChat(id)
     }
 }
 
-private struct NativeTaskLink: Identifiable { let id: String; let scope: String?; let node: String? }
+private struct AgentLinkSheetState: Identifiable {
+    enum Phase {
+        case loading
+        case failed(String)
+        case loaded(contact: Contact, tab: AgentDetailTab, canManage: Bool)
+    }
+    let id: UUID
+    let agentID: String
+    let requestedTab: AgentDetailTab
+    var phase: Phase
+}
+
+private enum InAppLinkSheet: Identifiable {
+    case task(id: String, scope: String?, node: String?)
+    case agentCreate(nodeID: String?)
+    case agentDetail(AgentLinkSheetState)
+    case settingsNodes
+    case settingsModels
+    case settingsCompany
+    case settingsPolicies
+    case settingsAccount
+
+    var id: String {
+        switch self {
+        case .task(let id, let scope, let node): return "task:\(id):\(scope ?? ""):\(node ?? "")"
+        case .agentCreate(let nodeID): return "agentCreate:\(nodeID ?? "")"
+        case .agentDetail(let state): return "agentDetail:\(state.id.uuidString)"
+        case .settingsNodes: return "settingsNodes"
+        case .settingsModels: return "settingsModels"
+        case .settingsCompany: return "settingsCompany"
+        case .settingsPolicies: return "settingsPolicies"
+        case .settingsAccount: return "settingsAccount"
+        }
+    }
+}

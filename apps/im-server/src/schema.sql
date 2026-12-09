@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT,
     created_at TEXT NOT NULL
-, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0);
+, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT);
 CREATE TABLE IF NOT EXISTS settings_policies (
     singleton_key TEXT PRIMARY KEY,
     default_model TEXT NOT NULL,
@@ -65,15 +65,16 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE TABLE IF NOT EXISTS agent_profiles (
     agent_id TEXT PRIMARY KEY,
+    avatar_variant INTEGER CHECK (avatar_variant BETWEEN 0 AND 23),
     space_id TEXT NOT NULL DEFAULT 'company:default',
     owner_id TEXT NOT NULL,
     node_id TEXT,
     display_name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     skills_json TEXT NOT NULL DEFAULT '[]',
-    skills_selection_mode TEXT,
+    skills_selection_mode TEXT DEFAULT 'explicit_denylist',
     tool_allowlist_json TEXT NOT NULL DEFAULT '[]',
-    group_reply_policy TEXT NOT NULL DEFAULT 'manual',
+    collaboration_scope TEXT NOT NULL DEFAULT 'team' CHECK(collaboration_scope IN ('team','project','owner_only')),
     default_model TEXT,
     model_fallbacks_json TEXT NOT NULL DEFAULT '[]',
     reasoning_effort TEXT,
@@ -88,7 +89,7 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
     profile_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', custom_prompt TEXT, heartbeat_json TEXT);
+, is_stale INTEGER NOT NULL DEFAULT 0, staled_at TEXT, features_json TEXT NOT NULL DEFAULT '{}', heartbeat_json TEXT, worker_policy_json TEXT);
 CREATE TABLE IF NOT EXISTS agent_create_operations (
     operation_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -140,12 +141,15 @@ CREATE TABLE IF NOT EXISTS messages (
     lifecycle_revision INTEGER,
     content TEXT NOT NULL,
     attachments_json TEXT NOT NULL DEFAULT '[]',
+    task_cards_json TEXT,
     delivery_status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     tool_calls_json TEXT,
     timezone TEXT,
     token_usage_json TEXT,
     interaction_reply_json TEXT,
+    reply_to_json TEXT,
+    thread_root_id TEXT,
     -- feat-439-M2: 整轮多段思考（过程时间线），nullable JSON。无思考的轮 / 旧行为 NULL。
     thinking_json TEXT,
     -- feat-517: terminal subagent/workflow results shown as process items.
@@ -160,7 +164,36 @@ CREATE TABLE IF NOT EXISTS messages (
     system_notice_json TEXT, permission_request_json TEXT, awaiting_permission_at TEXT, kernel_message_id TEXT,
     UNIQUE(conversation_id, caller_idempotency_key),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
-    FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (thread_root_id) REFERENCES messages(id)
+);
+CREATE TABLE IF NOT EXISTS worker_permission_cards (
+    agent_id TEXT NOT NULL, request_id TEXT NOT NULL,
+    message_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+    pending_until INTEGER,
+    PRIMARY KEY (agent_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS worker_permission_deadlines ON worker_permission_cards(pending_until) WHERE pending_until IS NOT NULL;
+CREATE TABLE IF NOT EXISTS thread_follows (
+    conversation_id TEXT NOT NULL,
+    root_message_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    following INTEGER NOT NULL DEFAULT 1,
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    last_read_message_id TEXT,
+    followed_at TEXT,
+    reactivated_by_message_id TEXT,
+    PRIMARY KEY (conversation_id, root_message_id, user_id),
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (root_message_id) REFERENCES messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+-- Per-message audience survives follow changes and supports exact partial reads and stream rollback.
+CREATE TABLE IF NOT EXISTS thread_deliveries (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    unread INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(message_id,user_id)
 );
 CREATE TABLE IF NOT EXISTS message_images (
     image_id TEXT PRIMARY KEY,
@@ -191,6 +224,11 @@ CREATE TABLE IF NOT EXISTS message_delta_idempotency (
     PRIMARY KEY (message_id, idempotency_key),
     FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
 );
+CREATE TRIGGER IF NOT EXISTS release_terminal_delta_keys AFTER UPDATE OF delivery_status ON messages
+WHEN OLD.delivery_status='running' AND NEW.delivery_status IN ('completed','failed')
+BEGIN
+  DELETE FROM message_delta_idempotency WHERE message_id=NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS agent_config_boundaries (
     boundary_id TEXT PRIMARY KEY,
     conversation_id TEXT NOT NULL,
@@ -240,6 +278,13 @@ CREATE TABLE IF NOT EXISTS relay_tasks (
     FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS message_receipts (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (message_id, recipient_id)
+);
+CREATE INDEX IF NOT EXISTS message_receipts_recipient ON message_receipts(recipient_id, status, message_id);
 CREATE TABLE IF NOT EXISTS agent_message_dispatch_log (
     dispatch_request_key TEXT PRIMARY KEY,
     source_agent_id TEXT NOT NULL,
@@ -417,10 +462,20 @@ CREATE TABLE IF NOT EXISTS agent_work_sessions (
 CREATE TABLE IF NOT EXISTS agent_work_turns (
  session_id TEXT, turn_id TEXT, seq INTEGER, payload TEXT NOT NULL,
  PRIMARY KEY(session_id,turn_id));
+-- An empty session key holds the Agent's total across all its main sessions.
+CREATE TABLE IF NOT EXISTS agent_work_lifetime_usage (
+ root_agent_id TEXT NOT NULL, session_id TEXT NOT NULL, ended_turns INTEGER NOT NULL,
+ reported_turns INTEGER NOT NULL, total_tokens NUMERIC NOT NULL,
+ PRIMARY KEY(root_agent_id,session_id));
 CREATE TABLE IF NOT EXISTS agent_work_items (
  session_id TEXT, turn_id TEXT, item_id TEXT, seq INTEGER, kind TEXT,
  observed_at TEXT, payload TEXT NOT NULL, revision INTEGER,
  PRIMARY KEY(session_id,turn_id,item_id));
+CREATE TABLE IF NOT EXISTS agent_work_item_previews (
+ session_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL,
+ revision INTEGER NOT NULL, payload TEXT NOT NULL,
+ PRIMARY KEY(session_id,turn_id,item_id),
+ FOREIGN KEY(session_id,turn_id,item_id) REFERENCES agent_work_items(session_id,turn_id,item_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS task_graphs_owner ON task_graphs(owner_id,updated_at DESC,graph_id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_config_operation_per_agent
 ON agent_config_operations(agent_id)
@@ -465,6 +520,10 @@ CREATE TABLE IF NOT EXISTS personal_agent_bindings (
  conversation_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, request_key TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', initial_goal TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pa_binding_scopes (
+ binding_id TEXT PRIMARY KEY REFERENCES personal_agent_bindings(binding_id) ON DELETE CASCADE,
+ collaboration_scope TEXT NOT NULL DEFAULT 'team' CHECK (collaboration_scope IN ('team','owner_only'))
+);
 CREATE TABLE IF NOT EXISTS pa_policies (
  binding_id TEXT PRIMARY KEY REFERENCES personal_agent_bindings(binding_id),
  revision INTEGER NOT NULL DEFAULT 1,
@@ -491,19 +550,59 @@ CREATE TABLE IF NOT EXISTS pa_source_events (
  policy_revision INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
  UNIQUE(binding_id,source_event_id)
 );
+CREATE INDEX IF NOT EXISTS pa_observations_scope_skipped ON pa_source_events(binding_id,message_id) WHERE state='scope_skipped';
 CREATE INDEX IF NOT EXISTS pa_observations_pending_revision ON pa_source_events(
  binding_id,COALESCE(json_extract(payload_json,'$.lifecycle_revision'),1),event_id,conversation_id,message_id
 ) WHERE state IN ('pending','received')
   AND COALESCE(json_type(payload_json,'$.lifecycle_revision'),'null') IN ('integer','real','null');
+-- Only a real private message to this particular Agent can cross its owner-only boundary.
+CREATE TABLE IF NOT EXISTS provider_message_facts (
+ message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, facts_json TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS owner_direct_agent_messages AS
+ SELECT m.id AS message_id, a.agent_id
+ FROM messages m
+ JOIN conversations c ON c.id=m.conversation_id AND c.type='direct'
+ JOIN agent_profiles a ON ((m.sender_source_id IS NOT NULL AND a.agent_id=c.config_agent_id)
+   OR (m.sender_source_id IS NULL AND EXISTS (SELECT 1 FROM conversation_participants cp JOIN users agent ON agent.id=cp.user_id
+     WHERE cp.conversation_id=c.id AND agent.username='agent:'||a.agent_id)))
+ WHERE m.sender_type='user'
+ AND NOT EXISTS (SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=m.id AND d.representation_operation_id IS NOT NULL)
+ AND ((m.sender_source_id IS NULL AND m.sender_user_id=COALESCE(
+       (SELECT b.owner_user_id FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id),
+       (SELECT u.id FROM users u WHERE u.owner_id=a.owner_id AND u.username NOT LIKE 'agent:%' AND u.username NOT LIKE 'shadow:%' AND u.username!='system' LIMIT 1)))
+   OR (c.config_agent_id=a.agent_id AND c.external_source='feishu' AND EXISTS (
+     SELECT 1 FROM agent_channels ch WHERE ch.agent_id=a.agent_id AND ch.provider='feishu' AND ch.enabled=1
+     AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id AND m.sender_source_id=json_extract(ch.provider_runtime_json,'$.owner_open_id')
+     AND c.external_chat_id='feishu:'||json_extract(ch.config_json,'$.app_id')||':dm:'||m.sender_source_id))
+   OR (c.config_agent_id=a.agent_id AND c.external_source='wechat' AND EXISTS (
+     SELECT 1 FROM agent_channels ch WHERE ch.agent_id=a.agent_id AND ch.provider='wechat' AND ch.enabled=1
+     AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id AND m.sender_source_id=json_extract(ch.config_json,'$.owner_user_id')
+     AND c.external_chat_id='wechat:'||json_extract(ch.config_json,'$.bot_id')||':dm:'||m.sender_source_id)));
 CREATE TRIGGER IF NOT EXISTS personal_observation_event AFTER INSERT ON conversation_events
 WHEN NEW.event_type IN ('message.created','message.completed','conversation.membership_changed','task_graph.changed')
 BEGIN
  INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at)
  SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at
  FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id
+ JOIN agent_profiles a ON a.agent_id=b.agent_id
  WHERE b.status='active' AND NEW.conversation_id!=b.conversation_id
+ AND (NEW.event_type NOT IN ('message.created','message.completed') OR
+   NOT EXISTS (SELECT 1 FROM provider_message_facts f WHERE f.message_id=NEW.message_id AND json_extract(f.facts_json,'$.scope_skipped')=1))
+ -- System-generated teardown completions (disabling an Agent or tightening collaboration scope)
+ -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
+ AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
  AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
  AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND u.username='agent:'||b.agent_id)
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind')='thread_unfollowed')
+ AND (
+   NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
+   OR EXISTS (
+     SELECT 1 FROM messages tm
+     JOIN thread_follows f ON f.conversation_id=tm.conversation_id AND f.root_message_id=tm.thread_root_id AND f.following=1
+     JOIN users fu ON fu.id=f.user_id AND fu.username='agent:'||b.agent_id
+     WHERE tm.id=NEW.message_id)
+   OR EXISTS (SELECT 1 FROM conversations c WHERE c.id=NEW.conversation_id AND c.type='direct'))
  AND NOT EXISTS(SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=NEW.message_id AND d.agent_id=b.agent_id AND d.representation_operation_id IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM json_each(p.excluded_json) WHERE value=NEW.conversation_id);
 END;
@@ -568,6 +667,8 @@ CREATE TABLE IF NOT EXISTS message_interactive (
     catalog_version TEXT NOT NULL,
     source TEXT NOT NULL,
     registry_json TEXT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT '',
+    preview_title TEXT,
     publication_json TEXT,
     supersedes_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
     superseded_by TEXT REFERENCES messages(id) ON DELETE SET NULL,
@@ -581,6 +682,14 @@ CREATE TABLE IF NOT EXISTS interaction_drafts (
     updated_at TEXT,
     submission_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
     PRIMARY KEY(source_message_id,user_id)
+);
+-- Monotonic "left this conversation" watermark per viewer. It clears only drafts edited at
+-- or before it, so a late discard cannot erase newer edits from either device.
+CREATE TABLE IF NOT EXISTS interaction_background_discards (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    discarded_through TEXT NOT NULL,
+    PRIMARY KEY(conversation_id,user_id)
 );
 CREATE TABLE IF NOT EXISTS interaction_submissions (
     source_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -639,8 +748,412 @@ END;
 CREATE TABLE IF NOT EXISTS task_lifecycle_schedules (agent_id TEXT NOT NULL,schedule_id TEXT NOT NULL,graph_id TEXT NOT NULL,node_id TEXT NOT NULL,PRIMARY KEY(agent_id,schedule_id));
 
 CREATE INDEX IF NOT EXISTS agent_work_turns_sequence ON agent_work_turns(session_id,seq DESC);
+CREATE INDEX IF NOT EXISTS agent_work_items_standalone_compaction
+  ON agent_work_items(session_id,seq DESC)
+  WHERE turn_id='' AND kind='control_result' AND json_extract(payload,'$.command')='compact';
 CREATE INDEX IF NOT EXISTS agent_work_items_sequence ON agent_work_items(session_id,turn_id,seq);
+CREATE INDEX IF NOT EXISTS agent_work_sessions_catalog ON agent_work_sessions(root_agent_id,session_id);
+CREATE INDEX IF NOT EXISTS agent_work_sessions_current_main ON agent_work_sessions(root_agent_id,session_id)
+  WHERE scope='global_main' AND COALESCE(json_extract(payload,'$.retired'),0)=0;
+CREATE INDEX IF NOT EXISTS agent_work_sessions_parent_call
+  ON agent_work_sessions(root_agent_id,parent_session_id,json_extract(payload,'$.parent_tool_call_id'),session_id);
+CREATE INDEX IF NOT EXISTS agent_work_sessions_child_agent
+  ON agent_work_sessions(root_agent_id,json_extract(payload,'$.child_agent_id'),session_id);
+CREATE INDEX IF NOT EXISTS agent_work_sessions_parent_child
+  ON agent_work_sessions(root_agent_id,parent_session_id,json_extract(payload,'$.child_agent_id'),session_id);
+CREATE INDEX IF NOT EXISTS agent_work_turns_usage ON agent_work_turns(session_id,seq DESC)
+  WHERE json_type(payload,'$.usage')='object';
+CREATE INDEX IF NOT EXISTS agent_work_items_revision ON agent_work_items(session_id,turn_id,revision);
 CREATE INDEX IF NOT EXISTS conversation_events_time ON conversation_events(created_at);
+CREATE INDEX IF NOT EXISTS conversation_events_by_chat ON conversation_events(conversation_id,event_id,created_at);
 
 CREATE INDEX IF NOT EXISTS pa_source_events_event ON pa_source_events(source_event_id,binding_id);
+-- Work activity looks at the active subset, including old executions that
+-- began before the delegation graph's selected time window.
+CREATE TABLE IF NOT EXISTS agent_work_active_turns (
+  root_agent_id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+  seq INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(session_id,turn_id));
+CREATE INDEX IF NOT EXISTS agent_work_active_turns_root
+  ON agent_work_active_turns(root_agent_id,session_id);
+CREATE INDEX IF NOT EXISTS agent_work_turns_active_status ON agent_work_turns(session_id,seq DESC)
+  WHERE json_extract(payload,'$.status') IN ('running','waiting_permission','unknown');
+CREATE INDEX IF NOT EXISTS agent_work_sessions_unclassified ON agent_work_sessions(root_agent_id,session_id)
+  WHERE scope='subagent' AND json_extract(payload,'$.maintenance_kind') IS NULL AND json_type(payload,'$.child_agent_id') IS NULL;
+CREATE INDEX IF NOT EXISTS agent_work_knowledge_review_links
+  ON agent_work_events(root_agent_id,json_extract(payload,'$.child_session_id'))
+  WHERE type='session_linked' AND event_id GLOB 'knowledge-run:*';
+CREATE INDEX IF NOT EXISTS agent_work_items_latest_tool
+  ON agent_work_items(session_id,turn_id,seq DESC) WHERE kind='tool';
+CREATE INDEX IF NOT EXISTS agent_work_events_dreaming
+  ON agent_work_events(root_agent_id,revision DESC,session_id,turn_id)
+  WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_launch_call ON agent_work_events(root_agent_id,session_id,json_extract(payload,'$.parent_tool_call_id'),revision) WHERE type='session_linked';
+CREATE INDEX IF NOT EXISTS agent_work_link_readiness ON agent_work_events(root_agent_id,revision DESC)
+  WHERE type IN ('session_linked','turn_started','turn_start','session_registered');
+CREATE INDEX IF NOT EXISTS agent_work_events_worker_window ON agent_work_events(root_agent_id,observed_at,session_id)
+  WHERE type='worker_state';
+CREATE INDEX IF NOT EXISTS agent_work_sessions_first_detail
+  ON agent_work_sessions(root_agent_id,json_extract(payload,'$.worker_records_revision') DESC)
+  WHERE scope='worker' AND json_extract(payload,'$.worker_records_revision') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS agent_work_sessions_running_workers ON agent_work_sessions(root_agent_id,session_id)
+  WHERE scope='worker' AND json_extract(payload,'$.status') IN ('starting','running');
+CREATE INDEX IF NOT EXISTS agent_work_events_activity_window
+  ON agent_work_events(root_agent_id,(CASE WHEN type IN ('turn_started','turn_start')
+    THEN COALESCE(json_extract(payload,'$.started_at'),observed_at)
+    ELSE COALESCE(json_extract(payload,'$.finished_at'),observed_at) END),session_id,turn_id,type)
+  WHERE type IN ('turn_started','turn_start','turn_end','run_completed','run_failed','run_cancelled');
+CREATE INDEX IF NOT EXISTS agent_work_events_session_window
+  ON agent_work_events(root_agent_id,session_id,(CASE WHEN type IN ('turn_started','turn_start')
+    THEN COALESCE(json_extract(payload,'$.started_at'),observed_at)
+    ELSE COALESCE(json_extract(payload,'$.finished_at'),observed_at) END),turn_id,type)
+  WHERE type IN ('turn_started','turn_start','turn_end','run_completed','run_failed','run_cancelled');
+CREATE TRIGGER IF NOT EXISTS agent_work_active_turn_insert AFTER INSERT ON agent_work_turns
+  WHEN json_extract(NEW.payload,'$.status') IN ('running','waiting_permission','unknown')
+BEGIN
+  INSERT INTO agent_work_active_turns SELECT root_agent_id,NEW.session_id,NEW.turn_id,NEW.seq,json_extract(NEW.payload,'$.status')
+  FROM agent_work_sessions WHERE session_id=NEW.session_id;
+END;
+CREATE TRIGGER IF NOT EXISTS agent_work_active_turn_status AFTER UPDATE OF payload ON agent_work_turns
+  WHEN json_extract(OLD.payload,'$.status') IS NOT json_extract(NEW.payload,'$.status')
+BEGIN
+  DELETE FROM agent_work_active_turns WHERE session_id=NEW.session_id AND turn_id=NEW.turn_id;
+  INSERT INTO agent_work_active_turns SELECT root_agent_id,NEW.session_id,NEW.turn_id,NEW.seq,json_extract(NEW.payload,'$.status')
+  FROM agent_work_sessions WHERE session_id=NEW.session_id AND json_extract(NEW.payload,'$.status') IN ('running','waiting_permission','unknown');
+END;
+CREATE TRIGGER IF NOT EXISTS agent_work_active_turn_delete AFTER DELETE ON agent_work_turns
+BEGIN
+  DELETE FROM agent_work_active_turns WHERE session_id=OLD.session_id AND turn_id=OLD.turn_id;
+END;
+-- Older databases only seed their active subset, so historical completed turns
+-- stay untouched. Newly appended changes maintain this index in the Work transaction.
+INSERT OR IGNORE INTO agent_work_active_turns
+  SELECT s.root_agent_id,t.session_id,t.turn_id,t.seq,json_extract(t.payload,'$.status')
+  FROM agent_work_turns t INDEXED BY agent_work_turns_active_status JOIN agent_work_sessions s USING(session_id)
+  WHERE json_extract(t.payload,'$.status') IN ('running','waiting_permission','unknown');
+
 CREATE INDEX IF NOT EXISTS agent_work_events_root ON agent_work_events(root_agent_id);
+CREATE INDEX IF NOT EXISTS agent_work_events_reply
+  ON agent_work_events(root_agent_id,json_extract(payload,'$.message_id'),revision)
+  WHERE type='message_sent';
+
+CREATE TABLE IF NOT EXISTS agent_deletions (
+  agent_id TEXT PRIMARY KEY REFERENCES agent_profiles(agent_id),
+  operation_id TEXT UNIQUE NOT NULL, request_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL, node_id TEXT NOT NULL, node_epoch INTEGER NOT NULL,
+  revision INTEGER NOT NULL, profile_version INTEGER NOT NULL, workspace_json TEXT,
+  state TEXT NOT NULL, error_detail TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_deletions_node ON agent_deletions(node_id,state);
+CREATE TABLE IF NOT EXISTS deleted_agent_work_links (
+  agent_id TEXT NOT NULL, kind TEXT NOT NULL, target_id TEXT NOT NULL,
+  conversation_id TEXT, PRIMARY KEY(agent_id,kind,target_id)
+);
+CREATE TABLE IF NOT EXISTS conversation_execution_cleanup (
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS event_source_manifest_heads (
+  node_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  manifest_revision INTEGER NOT NULL DEFAULT 0,
+  applied_manifest_revision INTEGER NOT NULL DEFAULT 0,
+  last_apply_error_json TEXT,
+  applied_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_sources (
+  source_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  secret_envelope_json TEXT,
+  secret_key_id TEXT,
+  secret_revision INTEGER NOT NULL DEFAULT 0,
+  webhook_token_hash TEXT,
+  webhook_token_salt TEXT,
+  webhook_token_preview TEXT,
+  source_revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_event_sources_agent ON agent_event_sources(agent_id, created_at);
+CREATE INDEX IF NOT EXISTS agent_event_sources_node ON agent_event_sources(node_id, owner_id);
+
+CREATE TABLE IF NOT EXISTS agent_event_source_removals (
+  source_id TEXT PRIMARY KEY,
+  removal_token TEXT NOT NULL UNIQUE,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  deleted_source_revision INTEGER NOT NULL,
+  deletion_manifest_revision INTEGER NOT NULL,
+  apply_state TEXT NOT NULL,
+  apply_error_code TEXT,
+  apply_error_message TEXT,
+  applied_at TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_source_status (
+  source_id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  observed_revision INTEGER NOT NULL DEFAULT 0,
+  runtime_incarnation TEXT NOT NULL DEFAULT '',
+  status_sequence INTEGER NOT NULL DEFAULT 0,
+  runtime_state TEXT NOT NULL DEFAULT 'starting',
+  error_code TEXT,
+  error_message TEXT,
+  last_activity_at TEXT,
+  rejected_count INTEGER NOT NULL DEFAULT 0,
+  last_rejected_at TEXT,
+  last_alert_key TEXT,
+  received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_event_deliveries (
+  delivery_id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  external_event_id TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  payload_json TEXT,
+  occurred_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  created_at TEXT NOT NULL,
+  delivered_at TEXT,
+  UNIQUE(source_id, external_event_id)
+);
+CREATE INDEX IF NOT EXISTS agent_event_deliveries_queue ON agent_event_deliveries(node_id, status, created_at);
+CREATE INDEX IF NOT EXISTS agent_event_deliveries_agent ON agent_event_deliveries(agent_id, status);
+
+CREATE TABLE IF NOT EXISTS agent_event_recent (
+  id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  external_event_id TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_event_recent_source ON agent_event_recent(source_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_source_proposals (
+  proposal_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  node_epoch INTEGER NOT NULL,
+  request_key TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_source_id TEXT,
+  source_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  draft_json TEXT NOT NULL,
+  summary_items_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT,
+  created_source_id TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(agent_id, request_key)
+);
+CREATE INDEX IF NOT EXISTS event_source_proposals_message ON event_source_proposals(message_id);
+CREATE INDEX IF NOT EXISTS event_source_proposals_pending ON event_source_proposals(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS credential_slot_sequences (
+  agent_id TEXT NOT NULL,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  last_card_seq INTEGER NOT NULL DEFAULT 0,
+  last_clear_seq INTEGER NOT NULL DEFAULT 0,
+  cleared_through_card_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(agent_id, consumer_id, credential_slot)
+);
+
+CREATE TABLE IF NOT EXISTS credential_requests (
+  request_id TEXT PRIMARY KEY,
+  binding_id TEXT,
+  owner_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  card_seq INTEGER NOT NULL,
+  last_attempt_seq INTEGER NOT NULL DEFAULT 0,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL DEFAULT 'mcp',
+  requester_display_name TEXT,
+  target_display TEXT NOT NULL DEFAULT '',
+  privacy_notice_kind TEXT NOT NULL DEFAULT 'host_only',
+  target_binding_json TEXT NOT NULL DEFAULT '{}',
+  mount_spec_json TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  official_url TEXT,
+  fields_json TEXT NOT NULL,
+  source_message_id TEXT NOT NULL DEFAULT '',
+  target_conversation_id TEXT NOT NULL,
+  thread_root_id TEXT,
+  message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT,
+  created_at TEXT NOT NULL,
+  credential_key_id TEXT NOT NULL DEFAULT '',
+  credential_public_key TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS credential_requests_message ON credential_requests(message_id);
+CREATE INDEX IF NOT EXISTS credential_requests_slot_pending ON credential_requests(agent_id, consumer_id, credential_slot, status, card_seq);
+CREATE INDEX IF NOT EXISTS credential_requests_pending_expiry ON credential_requests(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS credential_clear_operations (
+  clear_operation_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  consumer_id TEXT NOT NULL,
+  credential_slot TEXT NOT NULL,
+  lifecycle_revision INTEGER NOT NULL,
+  clear_seq INTEGER NOT NULL,
+  cleared_through_card_seq INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS credential_clear_operations_created ON credential_clear_operations(created_at);
+
+CREATE TABLE IF NOT EXISTS agent_credential_wakeups (
+  wakeup_id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  lifecycle_revision INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  acked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_credential_wakeups_pending ON agent_credential_wakeups(agent_id, node_id, state, lifecycle_revision);
+
+CREATE TABLE IF NOT EXISTS oauth_pending_states (
+  state_token TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  redirect_origin TEXT,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  provider_user_id TEXT NOT NULL,
+  provider_email TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(provider, provider_user_id),
+  UNIQUE(user_id, provider)
+);
+CREATE INDEX IF NOT EXISTS user_oauth_accounts_user ON user_oauth_accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_email_codes (
+  id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL CHECK(purpose IN ('register','password_reset','bind_email')),
+  email TEXT NOT NULL,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 5,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_email_codes_lookup ON auth_email_codes(purpose, email, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_password_reset_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_password_reset_links_user ON auth_password_reset_links(user_id);
+
+CREATE TABLE IF NOT EXISTS auth_invite_codes (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  max_uses INTEGER,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+  intent TEXT NOT NULL CHECK(intent IN ('login','link')),
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  code_verifier TEXT,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  return_to TEXT,
+  invite_code TEXT,
+  locale TEXT NOT NULL DEFAULT 'en',
+  nonce_hash TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_oauth_exchanges (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_type TEXT NOT NULL CHECK(client_type IN ('web','ios')),
+  is_new_user INTEGER NOT NULL DEFAULT 0,
+  return_to TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  message_id UNINDEXED,
+  content_tokens,
+  interactive_tokens,
+  tokenize = 'porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS messages_fts_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+AFTER DELETE ON messages
+BEGIN
+  DELETE FROM messages_fts WHERE message_id = OLD.id;
+END;

@@ -7,25 +7,49 @@ import { realpathSync } from 'node:fs';
 import { relative, resolve, join } from 'node:path';
 import { Service, type Context } from '@deepseek-ai/cordis';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { ToolSchema } from '@deepseek-ai/dsh-llm';
+import { createUserMessage, type ContentBlock, type ToolSchema } from '@deepseek-ai/dsh-llm';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
-import { snapshotSubagentDescriptor } from '@deepseek-ai/dsh-subagent';
+import {
+  appendDelegatedPolicyOverrides,
+  applyChildComposition,
+  captureDelegatedPolicyOverrides,
+  childSessionMeta,
+  finalAssistantOutput,
+  resolveChildAgentOptions,
+  resolveChildDepth,
+  SUBAGENT_DESCRIPTOR_VERSION,
+  type OneShotSubagentDescriptorData,
+  type SubagentResult,
+  type SubagentRun,
+} from '@deepseek-ai/dsh-subagent';
 import type { Domain } from '@deepseek-ai/dsh-storage-domain';
 import type { SessionBinding, AgentConfiguration } from '../index.js';
 import { invalidateSkills } from '../capabilities.js';
+import { attachChildRole, isInternalExecution } from '../child-role.js';
 import { KnowledgeFiles, type MemoryChange, type SkillChange } from './files.js';
 import { knowledgeDomain, type KnowledgeDomain, type KnowledgeFact, type KnowledgeKind, type KnowledgeReview } from './state.js';
 import { Dreaming } from './dreaming.js';
 import { DocumentMemory } from './document-memory.js';
+import { roleLimit } from './role-document.js';
 import { ReviewFiles } from './review-files.js';
 import { reviewReadings } from './review-readings.js';
 import { withKnowledgeRun } from '../trajectory-runs.js';
 import { policyAsset } from '../policy/rules.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { nanoKnowledge: KnowledgeRuntime } }
-interface Options { configOf(agent: Agent): AgentConfiguration | undefined; configs: Map<string, AgentConfiguration>; bindings: Map<string, SessionBinding>; notify(): void; held?(agentId: string, kind: KnowledgeKind): boolean }
+interface Options {
+  childConfiguration(sessionId: string): Promise<AgentConfiguration | undefined>;
+  configOf(agent: Agent): AgentConfiguration | undefined;
+  configs: Map<string, AgentConfiguration>;
+  bindings: Map<string, SessionBinding>;
+  roleWorkspace?(agentId: string): Promise<string | null>;
+  notify(): void;
+  held?(agentId: string, kind: KnowledgeKind): boolean;
+  timeZone?(): string;
+  resolveSession?(sessionId: string): Promise<Agent>;
+}
 const storageKey = (value: string) => Buffer.from(value).toString('base64url');
 interface Batch { root: string; name: string }
 interface Active { controller: AbortController; task: Promise<void>; agentId: string; rootSessionId: string; kinds: KnowledgeKind[]; source: 'F3' | 'F4'; turn: number; batch?: Batch; reads: ReviewFiles }
@@ -52,8 +76,11 @@ export class KnowledgeRuntime extends Service {
   constructor(ctx: Context, private readonly options: Options) {
     super(ctx, 'nanoKnowledge'); this.host = ctx; this.state = ctx.storageDomain.open(knowledgeDomain);
     const held = (agentId: string) => this.stopping || this.updateHeld || options.held?.(agentId, 'memory') === true;
-    this.documents = new DocumentMemory(ctx, { ...options, held });
-    this.dreaming = new Dreaming(ctx, this.documents, { ...options, held });
+    this.documents = new DocumentMemory(ctx, { ...options, held, isWorkWorker: agent => this.isWorkWorker(agent) });
+    this.dreaming = new Dreaming(ctx, this.documents, { ...options, held }, async config => {
+      const role = await this.documents.readRole(config);
+      return role && 'content' in role && role.content.length <= roleLimit ? role.content || undefined : undefined;
+    });
     this.documents.maintenanceStatus = agentId => this.dreaming.status(agentId);
     ctx.effect(() => async () => { await this.stop(); await (await this.state).close(); });
     ctx.on('agent/created', ({ agent }) => {
@@ -62,7 +89,6 @@ export class KnowledgeRuntime extends Service {
       this.children.set(agent, frozen);
       // feat-349: preserve the model-visible prefix; restrict execution, not declarations.
       agent.ctx.systemPrompt.section({ name: 'nano-review-parent-prompt', order: 0, text: frozen.system, interpolate: false, complete: true });
-      agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => ({ ...await next(), tools: structuredClone(frozen.tools) }), { prepend: true });
       agent.ctx.tools.guard(exec => {
         if (frozen.work.controller.signal.aborted) return 'Knowledge review was cancelled.';
         if (!frozen.allow.includes(exec.name) || !frozen.parent.ctx.tools.get(exec.name, frozen.parent)) return `Knowledge review may only execute enabled tools: ${frozen.allow.join(', ')}.`;
@@ -120,7 +146,18 @@ export class KnowledgeRuntime extends Service {
     this.tasks.set(task, agentId); void task.catch(error => this.host.logger('nano-knowledge').warn(String(error))).finally(() => this.tasks.delete(task));
   }
   config(agent: Agent) { return this.options.configOf(agent); }
-  files(agent: Agent) { const config = this.config(agent); return new KnowledgeFiles(config?.workspace ?? agent.session.header.cwd!, config?.knowledge?.globalSkillRoot, config?.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory'); }
+  /** Ordinary Global/PA workers follow their assignment without Nano memory integration. */
+  isWorkWorker(agent: Agent, config = this.config(agent)): boolean {
+    attachChildRole(agent, config);
+    const isWorkflowScopedChild = Boolean(config?.modelRouteFrozen && !config.pinnedWorkerModel);
+    return config?.mode === 'global' && isInternalExecution(agent) &&
+      !isWorkflowScopedChild && !this.children.has(agent) && this.reviewStart.getStore()?.parentId !== agent.session.header.parentSession;
+  }
+  files(agent: Agent) {
+    const config = this.config(agent);
+    const workspace = config?.workspace ?? agent.session.header.cwd!;
+    return new KnowledgeFiles(workspace, config?.knowledge?.globalSkillRoot, config?.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory', config?.agentHome);
+  }
   private root(agent: Agent) {
     let current = agent;
     while (!this.options.bindings.has(current.id) && current.session.header.parentSession) {
@@ -147,6 +184,7 @@ export class KnowledgeRuntime extends Service {
   }
   async memory(exec: ToolExecution, change: MemoryChange) {
     const agent = exec.agent!;
+    if (this.isWorkWorker(agent)) throw new Error('Memory is unavailable for workers.');
     if (this.config(agent)?.knowledge?.memoryMode !== 'legacy') throw new Error('Use ordinary files for document memory.');
     const review = this.children.get(agent);
     this.checkReview(agent, 'memory');
@@ -175,15 +213,15 @@ export class KnowledgeRuntime extends Service {
     const binding = [...this.options.bindings.values()].find(binding => binding.agentId === agentId);
     if (!config) throw new Error('Unknown Agent');
     const workspace = config.workspace ?? binding?.cwd; if (!workspace) throw new Error('Agent has no workspace');
-    return new KnowledgeFiles(workspace, config.knowledge?.globalSkillRoot).usage((config.skillRoots ?? []).map(root => root.path), agentId);
+    return new KnowledgeFiles(workspace, config.knowledge?.globalSkillRoot, config.knowledge?.memoryMode === 'legacy' ? 'memory-legacy' : 'memory', config.agentHome).usage((config.skillRoots ?? []).map(root => root.path), agentId);
   }
   async facts() { return [...(await this.state).table('facts').entries()].map(([, value]) => value).filter(value => !value.cancelledByDisable); }
   async acknowledge(id: string) { await (await this.state).table('facts').delete(storageKey(id)); this.undelivered.delete(id); }
-  async recover() {
-    await this.dreaming.recover();
-    for (const fact of await this.facts()) this.undelivered.add(fact.id);
+  async recover(retired: (agentId: string) => boolean = () => false) {
+    await this.dreaming.recover(retired);
+    for (const fact of await this.facts()) if (!retired(fact.agentId)) this.undelivered.add(fact.id);
     const reviews = (await this.state).table('reviews');
-    for (const [id, review] of reviews.entries()) if (review.status === 'running') await reviews.put(id, { ...review, status: 'interrupted' });
+    for (const [id, review] of reviews.entries()) if (!retired(review.agentId) && review.status === 'running') await reviews.put(id, { ...review, status: 'interrupted' });
     return this.reviews();
   }
   /** Preserve stopped review and notification evidence without re-emitting old work. */
@@ -231,14 +269,14 @@ export class KnowledgeRuntime extends Service {
     if (!skill?.path) return;
     const location = await realpath(skill.path);
     let root: string | undefined;
+    let isBuiltin = false;
     for (const candidate of config.skillRoots ?? []) {
-      if (candidate.source === 'builtin') continue;
       const path = relative(await realpath(candidate.path).catch(() => candidate.path), location);
-      if (path && !path.startsWith('..') && !path.startsWith('/')) { root = candidate.path; break; }
+      if (path && !path.startsWith('..') && !path.startsWith('/')) { root = candidate.path; isBuiltin = candidate.source === 'builtin'; break; }
     }
     if (!root) return;
     const result = await this.files(agent).use(root, name, config.agentId, agent.id, callId, skill.path);
-    if (result.batch && this.subscriptions.has(`${config.agentId}:skills`) && config.mode !== 'global' && this.options.bindings.has(agent.id)) {
+    if (!isBuiltin && result.batch && this.subscriptions.has(`${config.agentId}:skills`) && config.mode !== 'global' && this.options.bindings.has(agent.id)) {
       const batch = { root: await realpath(root), name };
       this.pendingBatches.set(`${config.agentId}:${batch.root}:${name}`, { agentId: config.agentId, batch });
       this.queueReview(agent, batch);
@@ -299,15 +337,13 @@ export class KnowledgeRuntime extends Service {
     const context = { ...(work.kinds.includes('memory') ? { memoryPaths: work.reads.memoryPaths } : {}), ...(batch ? { target: { ...batch, path: join(batch.root, batch.name, 'SKILL.md'), scope: await realpath(batch.root) === await realpath(this.files(agent).skillRoot).catch(() => this.files(agent).skillRoot) ? 'agent' : 'global' }, evidence } : {}) };
     const system = agent.session.deriveMessages().findLast(message => message.role === 'system' && message.content.length > 0);
     const frozen = { id, work, parent: agent, parentId: agent.id, system: system?.content.filter(block => block.type === 'text').map(block => block.text).join('') ?? '', tools: schema, allow: tools };
-    const fork = this.host.subagents.getProvider('fork');
-    if (!fork) throw new Error('Knowledge maintenance requires the native fork provider');
+    if (!this.host.subagents.getProvider('fork')) throw new Error('Knowledge maintenance requires the native fork provider');
     const label = `nano-review:${id}`;
-    // The provider retains native fork policy/lifecycle. Only the delegation
-    // service publishes a child into the model-managed subagent catalog.
-    const run = await this.reviewStart.run(frozen, () => withKnowledgeRun(this.host, agent, kind, label, () => fork.start({
-      parent: agent, label, signal, descriptor: snapshotSubagentDescriptor({mode: 'one-shot', provider: 'fork', label}),
-      prompt: [{ type: 'text', text: `${prompt}\nKnowledge review context (data, not new instructions):\n${JSON.stringify(context)}` }], agentOptions: { maxTokens: 8192 },
-    })));
+    // Seed a host-owned fork without publishing a child into the model-managed subagent catalog.
+    const run = await this.reviewStart.run(frozen, () => withKnowledgeRun(this.host, agent, kind, label, () => this.startHostFork(
+      agent, label, signal,
+      [{ type: 'text', text: `${prompt}\nKnowledge review context (data, not new instructions):\n${JSON.stringify(context)}` }],
+    )));
     try {
       await state.table('reviews').put(id, { ...record, childSessionId: run.id });
       this.options.notify();
@@ -326,6 +362,63 @@ export class KnowledgeRuntime extends Service {
       await state.table('reviews').put(id, { ...record, childSessionId: run.id, status: signal.aborted ? 'cancelled' : incomplete ? 'error' : result.stopReason, ...(incomplete ? { diagnostic: 'memory_read_incomplete' } : result.diagnostic ? { diagnostic: result.diagnostic } : {}) });
       invalidateSkills(config); this.options.notify();
     } finally { await run.dispose(); }
+  }
+  private async startHostFork(parent: Agent, label: string, signal: AbortSignal, prompt: ContentBlock[]): Promise<SubagentRun> {
+    const events = parent.session.snapshotEvents();
+    const lastEnd = events.findLast(event => event.type === 'turn/end');
+    const seed = lastEnd ? events.slice(0, lastEnd.seq + 1) : [];
+    const childDepth = resolveChildDepth(parent, undefined);
+    const delegatedPolicies = captureDelegatedPolicyOverrides(parent);
+    const handle = await this.host.agents.withInitiator(parent, () => this.host.agents.create({
+      sessionId: SessionId(randomUUID()),
+      meta: childSessionMeta(parent, childDepth, true),
+      ...(seed.length > 0 ? { seed } : {}),
+      inheritedEventCount: SessionLogOffset(seed.length),
+      signal,
+      agentOptions: resolveChildAgentOptions(parent, { maxTokens: 8192 }, childDepth),
+      setup: async (childCtx, childAgent) => {
+        await applyChildComposition(childCtx, parent, {});
+        appendDelegatedPolicyOverrides(childAgent.session, delegatedPolicies);
+        childAgent.session.append('subagent/descriptor', { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: 'fork', label } satisfies OneShotSubagentDescriptorData);
+      },
+    }));
+    const onAbort = () => handle.agent.cancel({ kind: 'hook', reason: 'Knowledge review cancelled' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    let disposed = false;
+    const dispose = async () => {
+      if (disposed) return;
+      disposed = true;
+      signal.removeEventListener('abort', onAbort);
+      await handle.dispose();
+    };
+    try {
+      signal.throwIfAborted();
+      handle.agent.followup(createUserMessage({ source: { kind: 'user' }, content: prompt }));
+    } catch (error) {
+      await dispose();
+      throw error;
+    }
+    const result: Promise<SubagentResult> = (async () => {
+      await handle.agent.whenIdle();
+      signal.removeEventListener('abort', onAbort);
+      await this.host.sessions.flush(handle.agent.session).catch(() => {});
+      const own = handle.agent.session.ownEvents();
+      const end = own.findLast(event => event.type === 'turn/end');
+      const output = finalAssistantOutput(own) ?? [];
+      const reason = end?.data.reason;
+      const stopReason: SubagentResult['stopReason'] = !reason
+        ? (signal.aborted ? 'aborted' : 'error')
+        : reason.kind === 'completed'
+          ? 'completed'
+          : reason.kind === 'aborted'
+            ? 'aborted'
+            : reason.kind === 'max-tokens'
+              ? 'max-tokens'
+              : 'error';
+      const diagnostic = reason?.kind === 'error' ? reason.error.message.slice(0, 4096) : undefined;
+      return { output, stopReason, ...(diagnostic ? { diagnostic } : {}) };
+    })();
+    return { id: handle.agent.id, result, dispose };
   }
   private async batchHistory(agent: Agent, refs: { session_id: string; tool_call_id: string }[], reviewed: string[]) {
     const binding = this.options.bindings.get(agent.id)!;

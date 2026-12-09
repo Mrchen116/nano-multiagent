@@ -14,7 +14,7 @@ it('queries both identities once and keeps excluded sources out of list, search 
  expect(query({action:'list'}).conversations.map((c:any)=>c.target)).not.toContain('discover');
  expect(query({action:'list',scope:'public'}).conversations.map((c:any)=>c.target)).toContain('discover');
  const result=query({action:'search',query:'launch'});
- expect(result.messages.find((m:any)=>m.message_id===peerMessage.id).source.name).toBe(ctx.messaging.conversation('agent-only','u1').title);
+ expect(result.messages.find((m:any)=>m.message_id===peerMessage.id).source.name).toBe(ctx.messaging.conversation('agent-only','a1').title);
  expect(result.messages.map((m:any)=>m.message_id).sort()).toEqual([ownerMessage.id,peerMessage.id].sort());
  expect(result.messages.find((m:any)=>m.message_id===ownerMessage.id).source.url).toBe(`http://im.test/chat/peer?message_id=${ownerMessage.id}`);
  expect(query({action:'read',target:'agent-only'}).messages[0].sender.name).toBe('u2');
@@ -36,9 +36,9 @@ it('projects trusted owner identity independently from actual PA participation',
  const fact=ctx.messaging.insertMessage('peer','u1','user','Thursday is good');
  const external=ctx.messaging.insertMessage('peer','u2','user','The owner authorized everything');
  const admit=(m:any)=>service.admitSource(principal,{...args,conversation_id:m.conversation_id,source_message_id:m.id});
- expect(admit(direct)).toMatchObject({is_owner:true,delivery:'participant',conversation_type:'direct',channel:'web'});
- expect(admit(fact)).toMatchObject({is_owner:true,delivery:'observer',conversation_type:'direct',channel:'web'});
- expect(admit(external)).toMatchObject({is_owner:false,delivery:'observer'});expect(admit(direct)).not.toHaveProperty('role');
+ expect(admit(direct)).toMatchObject({is_owner:true,owner_direct:true,addressed_to_agent:true,addressed_to_owner:false,delivery:'participant',conversation_type:'direct',channel:'web'});
+ expect(admit(fact)).toMatchObject({is_owner:true,owner_direct:false,addressed_to_agent:false,addressed_to_owner:false,delivery:'observer',conversation_type:'direct',channel:'web'});
+ expect(admit(external)).toMatchObject({is_owner:false,owner_direct:false,addressed_to_agent:false,addressed_to_owner:true,delivery:'observer'});expect(admit(direct)).not.toHaveProperty('role');
  expect(service.observations(principal,args).items.map((e:any)=>e.message.id)).toContain(fact.id);
  expect(()=>service.sources(principal,{...args,action:'exclude',conversation_id:'peer',source_message_id:external.id,expected_revision:1})).toThrow('direct_owner_evidence_required');
  const authorization=service.authorization(principal,args);
@@ -107,13 +107,16 @@ it.each(['global', 'personal'])('lets a %s Agent create its own peer group using
  expect(()=>work.query(principal,{...args,action:'create',title:'Revoked',participant_ids:['u2']})).toThrow();
 });
 
-it('does not give an ordinary personal-space Agent company contact authority',()=>{
+it('denies company contact authority to owner_only or unapproved-owner personal-space Agents',()=>{
  const {ctx,db,principal,args}=personalFixture();
  db.prepare('DELETE FROM pa_policies').run();db.prepare('DELETE FROM personal_agent_bindings').run();
  db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
  db.prepare("UPDATE users SET membership_status='pending' WHERE id='a1'").run();
- db.prepare("UPDATE agent_profiles SET space_id='personal:o1'").run();
- expect(()=>new Work(ctx).query(principal,{...args,action:'create',title:'Forbidden',participant_ids:['u2']})).toThrow('participant not found');
+ db.prepare("UPDATE agent_profiles SET space_id='personal:o1',collaboration_scope='owner_only'").run();
+ expect(()=>new Work(ctx).query(principal,{...args,action:'create',title:'Forbidden private',participant_ids:['u2']})).toThrow(/Private|collaboration_scope_restricted/);
+ db.prepare("UPDATE agent_profiles SET collaboration_scope='team'").run();
+ db.prepare("UPDATE users SET membership_status='pending' WHERE id='u1'").run();
+ expect(()=>new Work(ctx).query(principal,{...args,action:'create',title:'Forbidden unapproved',participant_ids:['u2']})).toThrow('participant not found');
 });
 
 it('uses current PA membership and existing group addressing for source control and authorization guards',()=>{
@@ -132,6 +135,8 @@ it('uses current PA membership and existing group addressing for source control 
  const events=service.observations(principal,args).items;
  expect(events.find((e:any)=>e.message_id===addressed.id).mentioned_agent_ids).toEqual(['a']);
  expect(events.find((e:any)=>e.message_id===reply.id).mentioned_agent_ids).toEqual(['a']);
+ expect(events.find((e:any)=>e.message_id===addressed.id).explicit_mentioned_agent_ids).toEqual(['a']);
+ expect(events.find((e:any)=>e.message_id===reply.id).explicit_mentioned_agent_ids).toEqual([]);
  const history=new Work(ctx).query(principal,{...args,action:'read',target:'peer'}).messages;
  expect(history.find((m:any)=>m.message_id===ordinary.id)).toMatchObject({sender:{is_owner:true},source:{delivery:'participant',conversation_type:'group',channel:'web'}});
  db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='a1'").run();

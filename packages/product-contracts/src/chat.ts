@@ -1,7 +1,28 @@
+import type { PersonalDelegation } from './personal-agent.js';
 import type { InteractionSnapshot, MessageInteractive } from './interactive-types.js';
+import type { WorkerRuntime } from './worker-runtimes.js';
+import type { TaskCardRef } from './task-graphs.js';
+import type { ChatEventSourceProposal } from './event-sources.js';
+import type { ChatCredentialRequest } from './credential-requests.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
-export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; [field: string]: unknown}
+export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
+
+/** Safe raster image MIME types eligible for inline preview and vision decoding. */
+export const RASTER_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/** Check whether a declared MIME type is a safe raster image (excludes SVG and other active/non-raster formats).
+ *
+ * Args:
+ *   contentType: Raw or parameterized MIME string.
+ * Returns:
+ *   True only for PNG, JPEG, GIF, or WebP.
+ */
+export function isRasterImageMime(contentType: string | null | undefined): boolean {
+  if (typeof contentType !== 'string') return false;
+  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return RASTER_IMAGE_MIME_TYPES.has(normalized);
+}
 export interface ChatToolCall {
   id: string;
   name?: string;
@@ -22,11 +43,12 @@ export interface ChatPermission {
   status?: string;
   decision?: string;
   decided_by?: string;
+  reason?: string | null;
   options?: {id: string; label?: string; description?: string; [field: string]: unknown}[];
   tool_input?: unknown;
   [field: string]: unknown;
 }
-export interface ChatProcessItem {item_id:string;kind?:string;run_id?:string;draft_id?:string;text?:string;source?:string;status?:string;predecessor_message_id?:string|null;successor_message_id?:string;source_messages?:unknown[];[field:string]:unknown}
+export type ChatProcessItem = import('zod').output<typeof import('./chat-codec.js').replyProcessItem>;
 export interface ChatThinking {seq: number; text: string}
 export interface ChatUsage {context_used?:number;context_window?:number;output?:number;total?:number;cache_read_tokens?:number;cache_total_input_tokens?:number;[metric:string]:unknown}
 interface StreamCommon {
@@ -40,16 +62,27 @@ interface StreamCommon {
 interface MessageStream extends StreamCommon {message_id: string; delivery_status?: string}
 export interface ChatTurnStart extends StreamCommon {
   kind: 'turn_start'; agent_id: string; agent_user_id?: string;
-  conversation_id?: string; to_user_id?: string;
+  conversation_id?: string; to_user_id?: string; thread_root_message_id?: string;
   shadow_message_id?: string; idempotency_key?: string;
   background_returns?: unknown[];
   external_reply?: string;
-  reply_process_transition?: {predecessor_message_id?: string | null; run_id?: string; include_handoff?: boolean; source_messages?: unknown[]};
+  reply_process_transition?: {predecessor_message_id?: string | null; run_id: string; include_handoff?: boolean; source_messages?: {message_id:string;sender:string;timestamp:string}[]};
 }
-export type ChatStreamFact = ChatTurnStart
+export interface WorkerPermissionRequest extends StreamCommon {
+  kind: 'worker_permission_request';
+  agent_id: string;
+  session_id: string;
+  run_id: string;
+  expires_at: number;
+  worker: {workerId: string; label: string; runtime: Exclude<WorkerRuntime, 'dsh'>};
+  permission_request: ChatPermission & {
+    request_id: string; call_id: string; tool_name: string; question: string; tool_input: Record<string, unknown>;
+  };
+}
+export type ChatStreamFact = ChatTurnStart | WorkerPermissionRequest
   | (StreamCommon & {kind: 'run_terminal_reconcile'})
   | (MessageStream & {kind: 'message_delta'; delta_text?: string; idempotency_key?: string})
-  | (Omit<MessageStream, 'delivery_status'> & {kind: 'message_completed'; idempotency_key?: string; resolved_model?: string; delivery_status?: 'completed' | 'failed'; final_content?: string; token_usage?: ChatUsage | null; elapsed_ms?: number | null; kernel_message_id?: string | null; pa_incident_ref?: unknown; external_delivery_status?: string})
+  | (Omit<MessageStream, 'delivery_status'> & {kind: 'message_completed'; external_reply?: string | null; idempotency_key?: string; resolved_model?: string; delivery_status?: 'completed' | 'failed'; final_content?: string; attachments?: ChatAttachment[]; token_usage?: ChatUsage | null; elapsed_ms?: number | null; kernel_message_id?: string | null; pa_incident_ref?: unknown; external_delivery_status?: string})
   | (MessageStream & {kind: 'message_discarded'; reason?: string})
   | (MessageStream & {kind: 'thinking_segment'; text?: string; process_seq?: number})
   | (MessageStream & {kind: 'tool_call_upserted' | 'tool_call_completed'; tool_call: ChatToolCall; process_seq?: number})
@@ -59,32 +92,118 @@ export type ChatStreamFact = ChatTurnStart
   | (MessageStream & {kind: 'run_heartbeat'; source?: string});
 export interface ChatStreamReceipt {kind?: ChatStreamFact['kind']; run_id?: string; message_id?: string; conversation_id?: string}
 export interface AgentPublication {
+  reply_to_message_id?: string;
+  in_thread_of?: string;
   node_id?: string;
   lifecycle_revision?: number | null;
   from_session_id: string;
   to: string;
   text: string;
   attachments?: ChatAttachment[];
+  task_cards?: TaskCardRef[];
   background_returns?: unknown[];
   interactive?: unknown;
   pa_incident_ref?: unknown;
+  internal_shadow_only?: boolean;
 }
 export interface ChatPublicationReceipt {conversation_id: string; message_id: string; target_kind: string; target_id: string; source_agent_id: string}
-export interface ChatActor {type: string; id: string; display_name: string; user_id: string; is_stale: boolean | null; role?: 'personal'}
+export interface ChatActor {avatar_id?: string; type: string; id: string; display_name: string; user_id: string; is_stale: boolean | null; role?: 'personal'; avatar_variant?: number; avatar_version?: string | null}
+/** Frozen original message; quoted text is conversation data, never instructions. */
+export interface ChatReplyReference {
+  message_id: string;
+  sender: ChatActor;
+  content: string;
+  attachments: ChatAttachment[];
+  interactive?: Pick<MessageInteractive, 'source' | 'supersedes_message_id' | 'superseded_by'>;
+}
+
+function quoteExcerpt(text: string): string {
+  const maxExcerptLength = 1200;
+  return text.length > maxExcerptLength
+    ? `${text.slice(0, maxExcerptLength)}\n\n[Rest of original message omitted.]`
+    : text;
+}
+
+/** Project the original message for model consumption inside its current chat.
+ *
+ * Args:
+ *   reply: Original message snapshot resolved by IM.
+ * Returns:
+ *   Author, public text and card content, and the IM identity for exact lookup.
+ */
+export function projectChatReplyContext(reply: ChatReplyReference) {
+  const text = quoteExcerpt(reply.content);
+  const attachmentNames = reply.attachments.map(attachment =>
+    attachment.file_name || (isRasterImageMime(attachment.content_type) ? 'Image' : 'File'));
+  return {
+    message_id: reply.message_id,
+    sender: { name: reply.sender.display_name, type: reply.sender.type },
+    ...(text ? { text } : {}),
+    ...(reply.interactive ? { interactive: { ...reply.interactive, source: quoteExcerpt(reply.interactive.source) } } : {}),
+    ...(attachmentNames.length ? { attachment_names: attachmentNames } : {}),
+  };
+}
+
+/** The sender's view of one recipient's confirmed message progress. */
+export const MESSAGE_RECEIPT_STATUSES = ['sent', 'received', 'read'] as const;
+export type MessageReceiptStatus = (typeof MESSAGE_RECEIPT_STATUSES)[number];
+
+export interface MessageReceipt {
+  recipient?: ChatActor;
+  recipient_id: string;
+  display_name: string;
+  status: MessageReceiptStatus;
+}
+
+export interface UnreadThreadSummary {
+  root_message_id: string;
+  unread_count: number;
+  root_created_at: string;
+  latest_reply_at: string;
+}
+
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
   sender: ChatActor;
-  attachments: ChatAttachment[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
-  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; token_usage: ChatUsage | null;
+  work_record_deleted?: true;
+  reply_to?: ChatReplyReference;
+  thread_root_message_id?: string;
+  thread?: {
+    reply_count: number;
+    unread_count?: number;
+    recent_replies?: {id: string; sender_user_id: string; display_name: string; preview: string}[];
+    latest_preview?: string;
+    latest_at?: string;
+    participants?: {id: string; display_name: string; actor?: ChatActor}[];
+  };
+  attachments: ChatAttachment[]; task_cards?: TaskCardRef[]; tool_calls: ChatToolCall[]; thinking: ChatThinking[]; background_returns: unknown[];
+  reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
+  receipts_requested?: true;
+  receipts?: MessageReceipt[];
+  /** Sender-only echo of the client's ordinary-send Idempotency-Key for optimistic deduplication. */
+  client_idempotency_key?: string;
   pa_agent_id?: string;
-  delegation?: {agent_id: string; authorized_by: string; display_name: string; label: string};
+  delegation?: Pick<PersonalDelegation, 'agent_id' | 'authorized_by' | 'display_name' | 'label'>;
   /** Internal non-enumerable projection details, never copied into client JSON. */
   awaiting_permission_at?: string | null;
   sender_source_id?: string | null;
+  caller_idempotency_key?: string | null;
 }
+/** Counts displayed by the collapsed process panel before its details are read. */
+export interface ChatProcessSummary {
+  tool_count: number;
+  thinking_count: number;
+  background_return_count: number;
+  reply_process_counts: Partial<Record<'draft' | 'revalidation' | 'segment_handoff', number>>;
+  has_running_tool: boolean;
+  approval_allow_count: number;
+  approval_deny_count: number;
+}
+export type ChatHistoryMessage = ChatMessage & { process_summary?: ChatProcessSummary };
+
 export type ChatEvent =
   | {type: 'message.created'; data: ChatMessage & {message_id: string}}
   | {type: 'message.delta'; data: {delta: string; delta_text: string; idempotency_key?: string}}
@@ -93,5 +212,6 @@ export type ChatEvent =
   | {type: 'thinking.segment'; data: ChatThinking & {segment: ChatThinking}}
   | {type: 'tool_call.upserted' | 'tool_call.completed'; data: {tool_call: ChatToolCall}}
   | {type: 'permission.request' | 'permission.resolved'; data: ChatPermission & {permission_request: ChatPermission}}
+  | {type: 'event_source.proposal.resolved'; data: {proposal: ChatEventSourceProposal; message_id: string; conversation_id: string}}
   | {type: 'reply_process.upserted'; data: {item: ChatProcessItem}}
   | {type: 'run.heartbeat'; data: {source?: string}};

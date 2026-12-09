@@ -1,11 +1,12 @@
 import {afterEach, expect, it, vi} from 'vitest';
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {NodeRpc} from '../src/node-rpc.js';
 
 afterEach(() => vi.useRealTimers());
 function fixture() {
   const connection = {};
   const sent: {type:string; payload:object}[] = [];
-  const transport = {current: () => connection, updating: () => false, send: (_node:string, frame:{type:string;payload:object}) => {sent.push(frame); return true;}};
+  const transport = {windows: () => false, current: () => connection, updating: () => false, send: (_node:string, frame:{type:string;payload:object}) => {sent.push(frame); return true;}};
   const rpc = new NodeRpc(transport);
   return {connection, sent, transport, rpc};
 }
@@ -14,7 +15,7 @@ it('correlates by command and connection and preserves receipt metadata', async 
   const {rpc, connection, sent} = fixture();
   const result = rpc.request('node', 'agent.config.apply', {request_id:'request',operation_id:'operation',candidate_fingerprint:'fingerprint',expected_previous_fingerprint:'previous',agent:{agent_id:'agent'}});
   expect(sent[0]).toMatchObject({type:'agent.config.apply',payload:{request_id:'request',operation_id:'operation'}});
-  const receipt = {request_id:'request',operation_id:'operation',candidate_fingerprint:'fingerprint',status:'applied',agent:{agent_id:'agent',custom_prompt:'职责'},extension:{future:true}};
+  const receipt = {request_id:'request',operation_id:'operation',candidate_fingerprint:'fingerprint',status:'applied',agent:{agent_id:'agent',display_name:'职责'},extension:{future:true}};
   expect(rpc.accept({}, 'agent.config.apply.result', receipt)).toBe(false);
   expect(rpc.accept(connection, 'agent.created', receipt)).toBe(false);
   expect(rpc.accept(connection, 'agent.config.apply.result', receipt)).toBe(true);
@@ -29,9 +30,13 @@ it('rejects malformed consumed fields but accepts old partial configuration snap
   const failed = expect(invalid).rejects.toMatchObject({statusCode:502});
   expect(rpc.accept(connection,'agent.config.apply.result',{request_id:'bad',status:'applied',agent:{skills:42}})).toBe(true);
   await failed;
+  const unmigrated = rpc.request('node','agent.config.get',{request_id:'unmigrated',agent_id:'agent'});
+  const unmigratedFailed = expect(unmigrated).rejects.toMatchObject({statusCode:502});
+  expect(rpc.accept(connection,'agent.config',{request_id:'unmigrated',agent:{skills:['old-skill']}})).toBe(true);
+  await unmigratedFailed;
   const old = rpc.request('node','agent.config.get',{request_id:'old',agent_id:'agent'});
-  rpc.accept(connection,'agent.config',{request_id:'old',agent:{skills:['old-skill']}});
-  expect(await old).toMatchObject({agent:{skills:['old-skill']}});
+  rpc.accept(connection,'agent.config',{request_id:'old',agent:{skills:['old-skill'],skills_selection_mode:'explicit_denylist'}});
+  expect(await old).toMatchObject({agent:{skills:['old-skill'],skills_selection_mode:'explicit_denylist'}});
   rpc.close();
 });
 
@@ -88,4 +93,29 @@ it('maps inspection error codes and cancels active inspections on disconnect and
   const stopped=expect(rpc.request('node','node.capabilities.resolve',{request_id:'closed'})).rejects.toThrow('server stopped');
   rpc.close();await stopped;
   expect(sent.at(-1)).toEqual({type:'node.request.cancel',payload:{target_request_id:'closed'}});
+});
+
+it('waits for a cold Windows catalog beyond the ordinary nine-second deadline and attaches 60s deadline_at to Windows mutations',async()=>{
+  vi.useFakeTimers();
+  const {rpc,transport,connection,sent}=fixture();
+  transport.windows=()=>true;
+  const result=rpc.request('node','node.capabilities.resolve',{request_id:'windows-catalog'});
+  expect(sent[0]).toMatchObject({payload:{deadline_at:Date.now()+inspectionTimeouts(true).rpcMs}});
+  await vi.advanceTimersByTimeAsync(135_000);
+  expect(sent).toHaveLength(1);
+  expect(rpc.accept(connection,'node.capabilities',{request_id:'windows-catalog',capabilities:{tools:[]}})).toBe(true);
+  expect(await result).toMatchObject({capabilities:{tools:[]}});
+
+  const create=rpc.request('node','agent.create',{
+    request_id:'win-create',
+    operation_id:'op-win',
+    candidate_fingerprint:'fp-win',
+    expected_previous_fingerprint:null,
+    agent:{agent_id:'pa_1'},
+  });
+  expect(sent[1]).toMatchObject({type:'agent.create',payload:{request_id:'win-create',deadline_at:Date.now()+60_000}});
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(rpc.accept(connection,'agent.created',{request_id:'win-create',operation_id:'op-win',status:'applied'})).toBe(true);
+  expect(await create).toMatchObject({status:'applied'});
+  rpc.close();
 });

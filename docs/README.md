@@ -6,12 +6,15 @@
 
 | 任务 | 先读 |
 |---|---|
+| 回收测试服务、模拟器、浏览器会话和临时产物 | [测试资源回收](development/worktree-runtime.md#测试资源回收) |
 | 第一次了解项目 | [`../README.md`](../README.md) → [`../SPEC.md`](../SPEC.md) → 相关包的 [`specs/`](specs/README.md) |
 | 理解组织级平台、个人 PA、专业数字员工及长期主动工作方向 | [`product/vision.md`](product/vision.md) → [`product/`](product/README.md) |
 | 修改跨包职责、依赖方向或部署拓扑 | [`../SPEC.md`](../SPEC.md) |
 | 修改用户或外部消费者可观察行为 | 相关包的 [`specs/`](specs/README.md) → [`development/change-workflow.md`](development/change-workflow.md) |
 | 构建与使用原生 iPhone 客户端 | [`../src/IM/ios/README.md`](../src/IM/ios/README.md) → [`specs/im/ios-client.md`](specs/im/ios-client.md) |
+| 交付 Nano IM 的 iPhone IPA 或通过 Mac mini 无线安装 | [`nano-ios-install`](../.agents/skills/nano-ios-install/SKILL.md) |
 | 查看双方 Agent owner 对协作私聊的只读观察权限 | [`specs/im/auth-tenancy.md`](specs/im/auth-tenancy.md) → [`specs/im/conversations-messages.md`](specs/im/conversations-messages.md)；Web 入口见 [`specs/im/web-chat-ux.md`](specs/im/web-chat-ux.md) |
+| 查看 PA 与普通/全局 Agent 多档协作权限统一矩阵 | [`specs/im/auth-tenancy.md`](specs/im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核) |
 | 理解全局 Agent 的跨聊天工作、原生轨迹与父子执行范围导航 | [`specs/gateway/global-agent.md`](specs/gateway/global-agent.md) → [`specs/im/agent-work.md`](specs/im/agent-work.md) |
 | 理解每个人的 PA、双身份聊天访问、原聊天协助与聊天创建独立 Agent | [`specs/im/personal-agent.md`](specs/im/personal-agent.md) → [`specs/gateway/personal-agent.md`](specs/gateway/personal-agent.md) |
 | 理解角色化文档记忆、增量 Dreaming、来源失效与旧库回退 | [`specs/gateway/agent-capabilities.md`](specs/gateway/agent-capabilities.md)；配置入口见 [`specs/im/agents-nodes.md`](specs/im/agents-nodes.md)，整理记录见 [`specs/im/agent-work.md`](specs/im/agent-work.md) |
@@ -25,24 +28,27 @@
 | 更新已安装的电脑端、处理一次性旧版过渡或失败恢复 | [`operations/gateway.md`](operations/gateway.md#更新已安装的电脑端) |
 | 查看任务图、持续推进、一小时内等待复查与固定聊天反馈 | [`specs/im/task-graphs.md`](specs/im/task-graphs.md) → [`specs/gateway/task-graphs.md`](specs/gateway/task-graphs.md) |
 | 编写或归并行为契约 | [`specs/CONTRIBUTING.md`](specs/CONTRIBUTING.md) → [`specs/README.md`](specs/README.md) |
+| 查询默认开发基线与 PR 目标 | [分支规则](development/change-workflow.md#开发基线与-pr-目标) |
 | 判断是否建立 unit、选择生命周期或实施方式、查看阶段和门禁 | [`development/change-workflow.md`](development/change-workflow.md) |
 | 查 change unit 的目录、命名、文件归属或归档位置 | [`changes/README.md`](changes/README.md) |
 | 编写或执行 unit 的一次性部署迁移提示词 | [`deployment-prompt.md` 约定](changes/README.md#一次性部署提示词) → [部署检查与执行](../.claude/skills/prod-fleet-deploy/references/runbook.md#unit-部署提示词) |
+| 按需求选择能力、组合执行并统一收口 | [流程与能力组合](development/skill-composition.md) |
 | 提报 GitHub Issue、分诊和维护标签 | [`development/issues.md`](development/issues.md) |
 | 查已放弃或拆分接手的 change unit | [退役索引](changes/retired/README.md)（含 feat-625 审核重试、feat-665 通用 PA 的接手范围与后续去向） |
 | 配置开发环境、运行测试或开发 Node/前端 | [`development/`](development/README.md) |
 | 在 Air/Mini 切换开发、定位本机模型入口与能力 | [本机开发配置](development/local-development.md#本机开发配置) |
-| 判断前端信息主次、文案删留、阅读路径和状态反馈 | [共同体验标准](../.claude/skills/change-design-author/references/prototype-and-runbook.md) → [真实纠正案例](../.claude/skills/change-design-author/references/ui-decision-gotchas.md) |
+| 判断前端信息主次、文案删留、阅读路径和状态反馈 | [共同体验标准](development/frontend-experience.md) → [真实纠正案例](development/frontend-experience-cases.md) |
 | 设计或审查 Agent 实际消费的 Prompt、Skill、工具、消息、Memory 与历史链路 | [`development/agent-context-engineering.md`](development/agent-context-engineering.md) |
 | 判断测试、CI、截图、runtime 或 LLM 日志能证明什么 | [`development/evidence.md`](development/evidence.md) |
-| 按指定场景或核心能力真实试用，检查用户体验、后台执行并归因 | [`product-tryout`](../.claude/skills/product-tryout/SKILL.md) |
+| 按指定场景或核心能力真实试用，检查用户体验、后台执行并归因 | [Nano 场景与归因参考](development/product-tryout.md) |
 | 设计、移动或退役长期文档 | [`development/documentation-system.md`](development/documentation-system.md) |
 | 启动、调试或恢复服务 | [`operations/`](operations/README.md) |
 | 生产 Tunnel HTTP2/IPv6 出口、健康恢复与部署门禁 | [`operations/prod-fleet.md`](operations/prod-fleet.md#源站与隧道) → [`../scripts/prod_tunnel.py`](../scripts/prod_tunnel.py) |
 | 配置两机普通公网代理与本地直连 | [生产出口](operations/prod-fleet.md#公网代理出口)；执行 [部署操作单](../.claude/skills/prod-fleet-deploy/references/runbook.md#公网代理) |
-| 逐 Agent 选择 CC/Codex 自动审批 | [`specs/gateway/agent-capabilities.md`](specs/gateway/agent-capabilities.md)；界面契约见 [`specs/im/agents-nodes.md`](specs/im/agents-nodes.md) |
-| 查看审核只读调查、原话保留、消息级准入与模型恢复 | [`gateway/agent-capabilities`](specs/gateway/agent-capabilities.md) → [`gateway/personal-agent`](specs/gateway/personal-agent.md) |
+| 逐 Agent 选择 CC/Codex 自动审批 | [`specs/gateway/tool-approval.md`](specs/gateway/tool-approval.md)；界面契约见 [`specs/im/agents-nodes.md`](specs/im/agents-nodes.md) |
+| 查看审核只读调查、原话保留、消息级准入与模型恢复 | [`gateway/tool-approval`](specs/gateway/tool-approval.md) → [`gateway/personal-agent`](specs/gateway/personal-agent.md) |
 | 配置、升级或回退 Auto 权限规则 | [`operations/auto-permissions.md`](operations/auto-permissions.md) |
+| 在真实网络下验证当前需求 | [跨机预览](development/worktree-runtime.md#跨机预览) |
 | 在 worktree 内运行真实服务或关键路径 E2E | [`development/worktree-runtime.md`](development/worktree-runtime.md) → [`development/e2e-critical-paths.md`](development/e2e-critical-paths.md) |
 | 复用固定 P/E/Q + PA 阵容、模型与审核规则验收新需求 | [固定日常验收模板](development/worktree-runtime.md#固定日常验收模板) |
 | 旧 Python 节点迁移到 DSH | [`operations/dsh-migration.md`](operations/dsh-migration.md) |
@@ -53,6 +59,7 @@
 | 评测 Memory 版本的效果与冷上下文隔离 | [`../evals/memory/`](../evals/memory/README.md) |
 | 理解 LongMemEval 官方基线、业界接入方法及分数可比性 | [LongMemEval 评测方法记录](../evals/memory/longmemeval-methods.md) |
 | 研究后续 PA 行动与专家经验评测，尚未接入执行 | feat-677 的 [DolphinBench](changes/archive/feat-677-memory-evaluation/dolphinbench-methods.md) 与 [FrontierMemory](changes/archive/feat-677-memory-evaluation/frontiermemory-methods.md) 方法研究 |
+| 查 PM-Bench 前瞻性记忆基准拆解与不适用于 Nano PA 的裁决记录 | [PM-Bench 评估研究](research/studies/pmbench-proactive-eval-assessment-2026-12-08/README.md) |
 | 查看公共评测页面与 Intelligent UI case | [`../evals/ui/`](../evals/ui/README.md) → [`../evals/intelligent-ui/`](../evals/intelligent-ui/README.md) |
 | 查看 Open Intelligent UI 接入与公共评测页的交付记录 | [UI 接入与诊断](changes/archive/bugfix-699-openui-native-visuals/design.md) → [公共评测基础](changes/archive/feat-700-capability-evaluations/design.md) |
 | 构建或运行 Agent 评测集 | [`../evals/`](../evals/README.md) |
@@ -67,20 +74,21 @@
 | 产品定位、目标用户和跨版本体验原则是什么 | [`product/`](product/README.md) | vision 维护组织级愿景、长期职责、主动性、并行与记忆；current 能力另查 specs |
 | 顶层包如何分工、允许怎样依赖、如何部署 | [`../SPEC.md`](../SPEC.md) | 跨包架构与不变量 |
 | 单包当前应该表现为什么 | [`specs/<package>/`](specs/README.md) | current 行为契约 |
-| 长青 spec 如何编写、delta-spec 如何归并 | [`specs/CONTRIBUTING.md`](specs/CONTRIBUTING.md) | 契约层内容规则 |
-| change unit 如何选择、推进，如何选择实施方式，经过哪些角色和门禁 | [`development/change-workflow.md`](development/change-workflow.md) | 当前开发变更生命周期 |
-| change unit 如何命名，文件放在哪里、由谁维护和归档 | [`changes/README.md`](changes/README.md) | unit 存储与文件归属 |
+| 长青 spec 如何编写、delta-spec 如何归并 | [`specs/CONTRIBUTING.md`](specs/CONTRIBUTING.md) | Nano 契约目录与检查规则；链接通用写法 |
+| change unit 如何选择、推进，如何选择实施方式，经过哪些角色和门禁 | [`development/change-workflow.md`](development/change-workflow.md) | Nano 分支、CI 与清理规则；链接通用生命周期 |
+| 流程如何选择、组合能力并接收判断 | [`development/skill-composition.md`](development/skill-composition.md) | Nano 项目入口与通用能力组合 |
+| change unit 如何命名，文件放在哪里、由谁维护和归档 | [`changes/README.md`](changes/README.md) | Nano 编号、部署提示词与历史；链接通用文件归属 |
 | 开发流程、环境、测试和联调文档如何进入 | [`development/`](development/README.md) | 开发任务地图 |
 | 本地环境、本机路径/能力、常用命令和提交格式是什么 | [`development/local-development.md`](development/local-development.md) | 开发者本地入口 |
 | worktree 内如何隔离启动真实服务并完成清理 | [`development/worktree-runtime.md`](development/worktree-runtime.md) | 临时端口、config、进程、数据和绑定隔离 |
 | 测试如何分层、什么值得进入长期测试 | [`development/testing.md`](development/testing.md) | 测试规范 |
-| 一次验证如何形成可复查证据、结果保存和归并到哪里 | [`development/evidence.md`](development/evidence.md) | Evidence 能力边界与流转 |
+| 一次验证如何形成可复查证据、结果保存和归并到哪里 | [`development/evidence.md`](development/evidence.md) | Nano 证据入口与保存约束；链接通用证据方法 |
 | 哪些真实用户旅程必须长期守护 | [`development/e2e-critical-paths.md`](development/e2e-critical-paths.md) | 确定性关键路径与 E2E 对账 |
 | 服务如何启动、观察、恢复和排障 | [`operations/`](operations/README.md) | 开发主链路、公网 HTTPS/Tunnel 生产舰队、Gateway 或排障 |
 | 首次升级 PA workspace/global home 目录 | [`operations/pa-workspace-layout-migration.md`](operations/pa-workspace-layout-migration.md) | 两机一次性、无覆盖的人工迁移 prompt |
 | LLM provider、本地代理与交互日志如何联调 | [`development/llm-integration.md`](development/llm-integration.md) | 模型与代理入口 |
 | 仓库代码应遵守哪些编写规范 | [`development/coding-guidelines.md`](development/coding-guidelines.md) | 跨模块通用编码规范；当前包含注释与 docstring |
-| 模型可见 Context 如何设计及验证 | [`development/agent-context-engineering.md`](development/agent-context-engineering.md) | 跨 Surface 的唯一通用设计方法；审查程序在 agent-context-review，观测操作在 llm-integration |
+| 模型可见 Context 如何设计及验证 | [`development/agent-context-engineering.md`](development/agent-context-engineering.md) | Nano 运行时落点与场景；链接通用设计方法、审查 Skill 和本机取证入口 |
 | Agent 开始任务前必须知道什么 | [`../AGENTS.md`](../AGENTS.md) | 仓库级指令、关键入口与运行约束 |
 | Agent-Native 仓库知识体系如何设计和维护 | [`development/documentation-system.md`](development/documentation-system.md) | 已经本仓迁移与真实 Agent 任务验证；证据来源见 research |
 | 长期 Agent 评测资产、物化方法和实验协议放在哪里 | [`../evals/`](../evals/README.md) | 与产品测试和 change unit 分离；候选仓不包含控制资产 |
@@ -115,6 +123,7 @@
 | [`research/brainstorms/`](research/brainstorms/README.md) | 脑暴与阶段性方案材料 |
 | [`research/architecture-reviews/`](research/architecture-reviews/README.md) | 带 commit 和 working-tree 状态的架构审查快照 |
 | [`research/studies/`](research/studies/README.md) | 带来源记录与结论文章的主体研究包 |
+| [PA Context 来源与微信获取边界](research/studies/personal-agent-context-sources-2026-11-26/README.md) | Linger、Muse、Instinct、Persona 的用户 Context 渠道对比与微信获取风控边界实证 |
 | [Intelligent UI 开源选型](research/studies/intelligent-ui-open-source-2026-10-19/README.md) | feat-617 通用交互回复的选型证据、边界与实施验收入口 |
 | [2026-09-13 Skills 精简审计](research/studies/skills-gpt6-audit-2026-09-13/README.md) | Skill 触发、渐进披露与约束保留的改写记录 |
 | [`archive/`](archive/README.md) | 已退役独立文档和旧开发记录的索引 |
@@ -134,3 +143,5 @@
 累计五次自动拉黑与恢复通知的已验收变更见 [bugfix-678](changes/archive/bugfix-678-pa-permission-boundaries/incident.md)；当前行为以 [Gateway PA 契约](specs/gateway/personal-agent.md) 为准，归档不表示已部署。
 
 原生轨迹补历史恢复初始上下文的已验收修复见 [bugfix-712](changes/archive/bugfix-712-trajectory-history-prepend/acceptance.md)，随 feat-711 的 PR #466 一起交付。
+
+聊天回复 View Work 的已验收定位修复见 [bugfix-728](changes/archive/bugfix-728-view-work-wake/review.md)；当前完整列表与展开导航契约见 [Agent Work](specs/im/agent-work.md)。

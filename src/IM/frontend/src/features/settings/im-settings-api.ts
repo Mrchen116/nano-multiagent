@@ -1,8 +1,17 @@
+import { mediaHttp } from '@nano/product-contracts/im-media-http';
+import { settingsHttp, nodeUpdateHttp } from '@nano/product-contracts/im-settings-http';
+import { controlHttp } from '@nano/product-contracts/im-control-http';
+import { onboardingHttp } from '@nano/product-contracts/im-onboarding-http';
+import type {
+  DesktopBrowserActionInput,
+  DesktopBrowserActionResponse,
+} from "@nano/product-contracts/desktop-local";
 import { authFetch } from "../auth/auth-fetch";
+import { readHttpError } from "../auth/http-error";
 
 export interface NodeUpdateView {
   installation: 'managed' | 'legacy' | 'source';
-  current: {version: string} | null;
+  current: {version: string; platform?: string} | null;
   target: {version: string; sha256: string; release_notes?: string} | null;
   available: boolean;
   reason: string;
@@ -30,6 +39,7 @@ export interface AccountProfile {
   user_id: string;
   username: string;
   display_name: string;
+  avatar_version?: string | null;
   owner_id: string;
   owned_node_ids: string[];
   default_entry_node_id: string | null;
@@ -52,89 +62,118 @@ export interface PolicyProfile {
   rate_limit_per_min: number;
 }
 
-class SettingsRequestError extends Error {
+export class SettingsRequestError extends Error {
   status: number;
   detail: string;
+  code?: string;
 
-  constructor(input: { status: number; detail: string; method: string; path: string }) {
+  constructor(input: { status: number; detail: string; method: string; path: string; code?: string }) {
     super(`${input.method} ${input.path} failed: ${input.status} (${input.detail})`);
     this.name = "SettingsRequestError";
     this.status = input.status;
     this.detail = input.detail;
+    this.code = input.code;
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson(path: string, init?: RequestInit): Promise<unknown> {
   const response = await authFetch(path, init);
   if (!response.ok) {
     const method = init?.method ?? "GET";
     let detail = response.statusText || "request failed";
+    let code: string | undefined;
     const rawBody = await response.text();
     if (rawBody) {
       try {
-        const parsed = JSON.parse(rawBody) as { detail?: string };
-        detail = typeof parsed.detail === "string" && parsed.detail.length > 0 ? parsed.detail : rawBody;
+        const parsed = JSON.parse(rawBody) as {
+          detail?: string | { code?: string; message?: string };
+        };
+        if (typeof parsed.detail === "string" && parsed.detail.length > 0) {
+          detail = parsed.detail;
+        } else if (parsed.detail && typeof parsed.detail === "object") {
+          code = typeof parsed.detail.code === "string" ? parsed.detail.code : undefined;
+          detail =
+            typeof parsed.detail.message === "string" && parsed.detail.message.length > 0
+              ? parsed.detail.message
+              : rawBody;
+        } else {
+          detail = rawBody;
+        }
       } catch {
         detail = rawBody;
       }
     }
-    throw new SettingsRequestError({ status: response.status, detail, method, path });
+    throw new SettingsRequestError({ status: response.status, detail, method, path, code });
   }
-  return (await response.json()) as T;
+  return response.json() as Promise<unknown>;
 }
 
-export async function listNodes() {
-  return requestJson<NodeSettingsProfile[]>("/im/v1/nodes");
+async function sendSettings<T>(request: { path:string; init:RequestInit; decode(value:unknown):T }): Promise<T> {
+  return request.decode(await requestJson(request.path,request.init));
+}
+
+export class NodeBrowserRequestError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string | null) {
+    super(message);
+    this.name = "NodeBrowserRequestError";
+    this.status = status;
+    this.code = code ?? undefined;
+  }
+}
+
+export async function manageNodeBrowser(
+  nodeId: string,
+  input: DesktopBrowserActionInput,
+): Promise<DesktopBrowserActionResponse> {
+  const request = onboardingHttp.browser.request({params: {node_id: nodeId}, body: input});
+  const response = await authFetch(request.path, request.init);
+  if (!response.ok) {
+    const err = await readHttpError(response);
+    throw new NodeBrowserRequestError(response.status, err.detail, err.code);
+  }
+  return request.decode(await response.json());
+}
+
+export async function listNodes(signal?: AbortSignal) {
+  const request = controlHttp.nodes.request({});
+  return sendSettings({...request, init: {...request.init, signal}});
 }
 
 export function startNodeUpdate(nodeId: string, input: {request_id: string; version: string; sha256: string}) {
-  return requestJson(`/im/v1/nodes/${encodeURIComponent(nodeId)}/update`, {method:'POST', body:JSON.stringify(input)});
+  return sendSettings(nodeUpdateHttp.begin.request({params:{node_id:nodeId},body:input}));
 }
 export function cancelNodeUpdate(nodeId: string, operationId: string) {
-  return requestJson(`/im/v1/nodes/${encodeURIComponent(nodeId)}/update/cancel`, {method:'POST', body:JSON.stringify({operation_id:operationId})});
+  return sendSettings(nodeUpdateHttp.cancel.request({params:{node_id:nodeId},body:{operation_id:operationId}}));
 }
 
-export async function confirmBindToken(bindToken: string) {
-  return requestJson<{ node_id: string }>("/im/v1/bind", {
-    method: "POST",
-    body: JSON.stringify({ action: "confirm", bind_token: bindToken })
-  });
-}
-
-export async function updateNode(
-  nodeId: string,
-  patch: Pick<NodeSettingsProfile, "alias" | "relay_enabled" | "reporting_enabled">
-) {
-  return requestJson<NodeSettingsProfile>(`/im/v1/nodes/${nodeId}/config`, {
-    method: "PATCH",
-    body: JSON.stringify(patch)
-  });
+export async function updateNode(nodeId: string, patch: Pick<NodeSettingsProfile, "alias" | "relay_enabled" | "reporting_enabled">) {
+  return sendSettings(settingsHttp.nodeConfig.request({params:{node_id:nodeId},body:patch}));
 }
 
 export async function getAccount() {
-  // owner_id is derived from the Bearer token server-side; no query parameter needed.
-  return requestJson<AccountProfile>(`/im/v1/me`);
+  return sendSettings(settingsHttp.account.request({}));
 }
 
 export async function updateAccount(next: UpdateAccountInput) {
-  const body: Record<string, unknown> = {
-    display_name: next.display_name,
-    default_entry_node_id: next.default_entry_node_id
-  };
-  if (next.locale !== undefined) body.locale = next.locale;
-  return requestJson<AccountProfile>(`/im/v1/me`, {
-    method: "PATCH",
-    body: JSON.stringify(body)
-  });
+  return sendSettings(settingsHttp.updateAccount.request({body:next}));
+}
+
+export async function uploadAccountAvatar(blob: Blob): Promise<AccountProfile> {
+  const request = mediaHttp.setAvatar.request({body:blob, contentType:blob.type || 'image/webp'});
+  return sendSettings(request);
+}
+
+export async function deleteAccountAvatar(): Promise<AccountProfile> {
+  const request = mediaHttp.deleteAvatar.request({});
+  return sendSettings(request);
 }
 
 export async function getPolicies() {
-  return requestJson<PolicyProfile>("/im/v1/policies");
+  return sendSettings(settingsHttp.policies.request({}));
 }
 
 export async function updatePolicies(next: PolicyProfile) {
-  return requestJson<PolicyProfile>("/im/v1/policies", {
-    method: "PATCH",
-    body: JSON.stringify(next)
-  });
+  return sendSettings(settingsHttp.updatePolicies.request({body:next}));
 }

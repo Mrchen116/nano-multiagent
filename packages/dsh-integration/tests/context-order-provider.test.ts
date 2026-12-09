@@ -1,4 +1,6 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,15 +38,9 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     requests.push({ raw: Buffer.concat(chunks).toString('utf8'), method: req.method, path: req.url,
       root: String(req.headers['x-session-id']), session: String(req.headers['x-agent-session-id']) });
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(
-      `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-    emit('message_start', { message: { id: 'wire-fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    emit('content_block_start', { index: 0, content_block: { type: 'text', text: `WIRE_ANSWER_${requests.length}` } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 4 } });
-    emit('message_stop', {});
-    res.end();
+    const reply = beginAnthropicReply(res, 'wire-fixture');
+    reply.text(`WIRE_ANSWER_${requests.length}`);
+    reply.finish('end_turn', 4);
   });
   let client: RuntimeClient | undefined;
   let logs = '';
@@ -53,9 +49,9 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
   const config = {
     agentId: 'wire-agent', displayName: 'P · 产品与体验', revision: '1', workspace: home,
     knowledge: { memoryMode: 'legacy' }, provider: 'wire', model: 'fixture',
-    systemPrompt: 'WIRE_SYSTEM_REVISION_ONE', toolAllowlist: ['skill'],
+    toolAllowlist: ['skill'],
     features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false, heartbeat: false },
-    skillRoots: [{ path: skills, source: 'workspace' }], skillSelection: { mode: 'explicit_allowlist', names: ['selected'] },
+    skillRoots: [{ path: skills, source: 'workspace' }], skillSelection: { mode: 'explicit_denylist', names: ['replacement'] },
     approval: { enabled: false },
   };
   // Retain the native header/preset identity when initializing with a new revision.
@@ -64,16 +60,15 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'local-fixture-only' }, onLog: value => { logs += value; } });
     // These are intentional no-op product hosts, not MethodNotFound fallbacks.
     client.rpc.handle('product.task_context.prepare', () => { prepareCalls++; return { messages: [], revoked: [] }; });
-    client.rpc.handle('product.task_context.commit', () => { commitCalls++; return { committed: true }; });
-    client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [], repair_task_ids: [] }));
+    client.rpc.handle('product.task_context.commit', () => { commitCalls++; return { confirmed: [] }; });
+    client.rpc.handle('product.task_execution.snapshot', () => ({ kind: 'quiescent', tasks: [] }));
     await client.rpc.request('initialize', { protocol: 1, agents: [current], bindings: [binding] });
     await client.rpc.request('session.ensure', binding);
   };
   const observe = async () => (await client!.rpc.request('session.observe', { sessionId: binding.sessionId }) as { events: Event[] }).events;
   const submit = async (inputId: string, value: string) => {
     const count = requests.length;
-    await client!.rpc.request('session.submit', { sessionId: binding.sessionId, inputId, mode: 'followup', content: [{ type: 'text', text: value }],
-      source: { kind: 'human', actorId: 'owner', channel: 'test', messageId: inputId } });
+    await submitOwnerText(client!, binding.sessionId, inputId, value);
     await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId }) as { terminal?: unknown }).terminal, { timeout: 10_000 }).toBeTruthy();
     expect(requests).toHaveLength(count + 1);
     return requests[count]!;
@@ -101,7 +96,7 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(text(invocation!)).toContain('WIRE_SELECTED_SKILL_BODY');
     expect(invocation!.id).not.toMatch(/^nano-skill:/);
     expect(firstUsers.find(message => message.id === 'first-human')).toMatchObject({ source: { kind: 'user', actorId: 'owner', channel: 'test', messageId: 'first-human' } });
-    expect(JSON.stringify(body(first).system)).toContain(config.systemPrompt);
+    expect(JSON.stringify(body(first).system)).toContain(config.displayName);
     expect(JSON.stringify(body(first).system)).toContain(config.displayName);
     expect(JSON.stringify(body(first).system)).toContain(config.agentId);
     expect(text(runtime!)).not.toContain('Agent name:');
@@ -127,8 +122,8 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(wireMessages(restored).slice(0, wireMessages(normal).length)).toEqual(wireMessages(normal));
     expect(position(restored, text(runtime!))).toBeLessThan(position(restored, 'WIRE_RESTORED_HUMAN'));
 
-    const updated = { ...config, displayName: 'Renamed product Agent', revision: '2', systemPrompt: 'WIRE_SYSTEM_REVISION_TWO',
-      skillSelection: { mode: 'explicit_allowlist', names: ['replacement'] }, approval: { ...config.approval, enabled: true } };
+    const updated = { ...config, displayName: 'Renamed product Agent', revision: '2',
+      skillSelection: { mode: 'explicit_denylist', names: ['selected'] }, approval: { ...config.approval, enabled: true } };
     expect(await client!.rpc.request('configuration.apply', updated)).toMatchObject({ effective: true, revision: '2' });
     await client!.shutdown(); client = undefined;
     await start(updated);
@@ -151,10 +146,10 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
     expect(position(changed, text(nextCatalog))).toBeLessThan(position(changed, 'WIRE_UPDATED_HUMAN'));
     expect(position(changed, 'WIRE_UPDATED_HUMAN')).toBeLessThan(position(changed, text(nextInvocation)));
     expect(text(nextInvocation)).toContain('WIRE_REPLACEMENT_SKILL_BODY');
-    expect(JSON.stringify(body(changed).system)).toContain(updated.systemPrompt);
+    expect(JSON.stringify(body(changed).system)).toContain(updated.displayName);
     expect(JSON.stringify(body(changed).system)).toContain(updated.displayName);
     expect(JSON.stringify(body(changed).system)).not.toContain(config.displayName);
-    expect(JSON.stringify(body(changed).system)).not.toContain(config.systemPrompt);
+    expect(JSON.stringify(body(changed).system)).not.toContain(config.displayName);
     expect(changedUsers.slice(0, restoredUsers.length)).toEqual(restoredUsers);
     expect(wireMessages(changed).slice(0, wireMessages(restored).length)).toEqual(wireMessages(restored));
     for (const message of changedUsers) expect(changedUsers.filter(other => other.id === message.id)).toHaveLength(1);
@@ -162,7 +157,8 @@ it('orders native environment updates on Anthropic HTTP wire without rewriting r
       expect(request).toMatchObject({ method: 'POST', path: expect.stringMatching(new RegExp('^/v1/messages(?:[?]|$)')), root: binding.sessionId, session: binding.sessionId });
       expect(body(request).model).toBe('fixture');
     }
-    expect(prepareCalls).toBeGreaterThanOrEqual(4); expect(commitCalls).toBeGreaterThanOrEqual(4);
+    expect(prepareCalls).toBeGreaterThanOrEqual(4);
+    expect(commitCalls).toBe(0);
     expect(logs).not.toContain('Method not found');
   } catch (error) {
     throw new Error(String(error) + '\n' + logs + '\nHTTP requests: ' + JSON.stringify(requests.map(request => ({ ...request, raw: JSON.stringify({ ...body(request), tools: undefined }) }))), { cause: error });

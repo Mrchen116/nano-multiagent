@@ -1,0 +1,1028 @@
+import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
+import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
+import { randomUuid } from "../../../random-uuid";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { authFetchJson } from "../../auth/auth-fetch";
+import { createMessage } from "../chat-api";
+import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
+import { useUploadRetryClock } from "../attachments/composer-attachment-card";
+import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
+import {
+  composerStoreFor,
+  editComposerDraft,
+  EMPTY_COMPOSER_SNAPSHOT,
+  useComposerDraft,
+  threadDraftKey,
+  writeComposerSnapshot,
+  type ComposerSnapshot,
+  type ComposerUpload,
+} from "./composer-draft-store";
+import { formatHM } from "../message-time";
+import type { InteractionReplyInput } from "../interactive/types";
+import { reconstructWireContent } from "./mention-parser";
+import {
+  deleteOptimisticSend,
+  enqueueOptimisticSend,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  retryOptimisticSend,
+  useOptimisticSends,
+  visualMessageKey,
+} from "../optimistic-send-store";
+import {
+  OptimisticFailedContextMenu,
+  OptimisticMessageRow,
+  ReeditConflictDialog,
+  optimisticItemToMessage,
+  useOptimisticReedit,
+} from "./optimistic-send-bubble";
+import { AvatarIdentities } from "./avatar";
+import { ChatComposer } from "./chat-composer";
+import {
+  canReplyMessage,
+  MessageActionList,
+  useMessageActionTriggers,
+  type MessageMenuRequestPayload,
+} from "./message-actions";
+import {
+  buildReplacedInteractiveIds,
+  MessageDeliveryStatus,
+  MessageUpdateWaitNotice,
+  timelineTimeDividers,
+} from "./message-status-meta";
+import type { SlashCommandCandidate, SlashSkillCandidate } from "./slash-candidates";
+
+interface ThreadPage {
+  root: Message;
+  following: boolean;
+  next_before?: string | null;
+  items: { message: Message }[];
+}
+
+const EMPTY_UPLOADS: ComposerUpload[] = [];
+
+export interface ThreadBodyRenderContext {
+  bodyRef?: Ref<HTMLDivElement>;
+  onCopyCode?: (codeElement: HTMLElement) => void;
+  availableMessageIds: ReadonlySet<string>;
+  replacedIds: ReadonlySet<string>;
+}
+
+interface ThreadColumnProps {
+  conversation: Conversation;
+  rootId: string;
+  composerStore?: Map<string, ComposerSnapshot>;
+  targetId?: string | null;
+  selfUserId?: string | null;
+  mentionCandidates: MentionCandidate[];
+  slashSkills?: SlashSkillCandidate[];
+  slashCommands?: SlashCommandCandidate[];
+  uploadAttachment?(file: File): Promise<Attachment>;
+  isMobile: boolean;
+  /** Gate remote thread fetches until auth and conversation detail are ready (defaults to true). */
+  remoteEnabled?: boolean;
+  /** Allow Desktop read-history fallback rows before online replies arrive (defaults to true). */
+  allowSavedHistory?: boolean;
+  /** Explicit offline signal so pending threads only show offline copy when actually offline. */
+  isOffline?: boolean;
+  readOnlyNotice?: ReactNode;
+  threadInputRef?: RefObject<HTMLTextAreaElement | null>;
+  activeMenuMessageId?: string | null;
+  onDismissMenu?(): void;
+  onRead?(id: string): void;
+  onSent(message: Message): void;
+  onClose(): void;
+  onPickerOpenChange?(open: boolean): void;
+  workHrefFor?(message: Message): string | undefined;
+  onCopyRequest?(payload: {
+    conversationId: string;
+    messageId: string;
+    bodyElement?: HTMLElement;
+    codeElement?: HTMLElement;
+  }): void;
+  onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message) => void }): void;
+  renderAvatar(message: Message): ReactNode;
+  renderBody(
+    message: Message,
+    sendCard: (input: InteractionReplyInput, key: string) => Promise<Message>,
+    submissionId: string | undefined,
+    locate: (id: string) => void,
+    context?: ThreadBodyRenderContext,
+  ): ReactNode;
+  renderSystemNotice?(message: Message): ReactNode;
+  renderReceipt?(message: Message): ReactNode;
+  renderQuote(reference: ReplyReference): ReactNode;
+}
+
+function ThreadMessageRow({
+  conversationId,
+  message,
+  selfUserId,
+  canWrite,
+  highlighted,
+  workHref,
+  avatar,
+  receipt,
+  quote,
+  availableMessageIds,
+  replacedIds,
+  onReply,
+  onCopyRequest,
+  onMenuRequest,
+  renderBody,
+}: {
+  conversationId: string;
+  message: Message;
+  selfUserId?: string | null;
+  canWrite: boolean;
+  highlighted: boolean;
+  workHref?: string;
+  avatar: ReactNode;
+  receipt: ReactNode;
+  quote: ReactNode;
+  availableMessageIds: ReadonlySet<string>;
+  replacedIds: ReadonlySet<string>;
+  onReply?: () => void;
+  onCopyRequest?: ThreadColumnProps["onCopyRequest"];
+  onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
+  renderBody: (context: ThreadBodyRenderContext) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const sender = message.sender;
+  const name = sender.display_name || sender.id;
+  const isHuman = sender.type === "user";
+  const isUser = isHuman && Boolean(selfUserId) && (sender.id === selfUserId || message.sender_user_id === selfUserId);
+  const isAgent = sender.type === "agent";
+  const hasCopyableBody = Boolean(message.content) && Boolean(onCopyRequest);
+  const replyAvailable = canWrite && Boolean(onReply) && canReplyMessage(message);
+  const hasMessageActions = hasCopyableBody || replyAvailable || Boolean(workHref);
+
+  const { cardRef, cardProps } = useMessageActionTriggers({
+    messageId: message.id,
+    bodyRef,
+    hasMessageActions,
+    onMenuRequest,
+  });
+
+  const handleCopy = useCallback(() => {
+    if (!onCopyRequest || !bodyRef.current) return;
+    onCopyRequest({ conversationId, messageId: message.id, bodyElement: bodyRef.current });
+  }, [conversationId, message.id, onCopyRequest]);
+
+  const handleCopyCode = useCallback(
+    (codeElement: HTMLElement) => {
+      onCopyRequest?.({ conversationId, messageId: message.id, codeElement });
+    },
+    [conversationId, message.id, onCopyRequest],
+  );
+
+  return (
+    <div
+      id={`thread-message-${message.id}`}
+      data-message-id={message.id}
+      tabIndex={-1}
+      className={`chat-thread-message${highlighted ? " im-work-message-target" : ""}`}
+    >
+      {avatar}
+      <div className="chat-thread-message-body">
+        <div className="chat-thread-byline">
+          <strong>{name}</strong>
+          {message.pa_agent_id && <span>{t("pa.sentOnBehalf")}</span>}
+          {message.delegation && <span>{message.delegation.label}</span>}
+          <time dateTime={message.created_at}>{formatHM(message.created_at)}</time>
+          {receipt}
+        </div>
+        <div ref={cardRef} className="chat-bubble-card" {...cardProps}>
+          {quote}
+          {renderBody({
+            bodyRef,
+            onCopyCode: onCopyRequest ? handleCopyCode : undefined,
+            availableMessageIds,
+            replacedIds,
+          })}
+          {hasMessageActions && (
+            <div
+              className="chat-message-toolbar"
+              role="toolbar"
+              aria-label={t("chat.messagePane.messageActions")}
+            >
+              <MessageActionList
+                message={message}
+                copyAvailable={hasCopyableBody}
+                readOnly={!canWrite}
+                allowFork={false}
+                surface="toolbar"
+                testIdPrefix="thread-"
+                workHref={workHref}
+                onReply={replyAvailable ? onReply : undefined}
+                onCopy={handleCopy}
+              />
+            </div>
+          )}
+        </div>
+        <MessageUpdateWaitNotice message={message} />
+        <div className="chat-thread-status">
+          <MessageDeliveryStatus
+            message={message}
+            isUser={isUser}
+            isAgent={isAgent}
+            testIdPrefix="thread-"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A reader and composer scoped to one root, including its own scroll and draft state. */
+export function ThreadColumn({
+  conversation,
+  rootId,
+  targetId,
+  selfUserId,
+  composerStore,
+  mentionCandidates,
+  slashSkills = [],
+  slashCommands = [],
+  uploadAttachment,
+  isMobile,
+  remoteEnabled = true,
+  allowSavedHistory = true,
+  isOffline = false,
+  readOnlyNotice,
+  threadInputRef,
+  activeMenuMessageId,
+  onDismissMenu,
+  onRead,
+  onSent,
+  onClose,
+  onPickerOpenChange,
+  workHrefFor,
+  onCopyRequest,
+  onMenuRequest,
+  renderAvatar,
+  renderBody,
+  renderSystemNotice,
+  renderQuote,
+  renderReceipt,
+}: ThreadColumnProps) {
+  const { t, i18n } = useTranslation();
+  const { session: desktopHistory } = useDesktopHistory();
+  const queryClient = useQueryClient();
+  const key = ["chat", "thread", conversation.id, rootId, selfUserId];
+  const params = { conversation_id: conversation.id, root_id: rootId };
+  const [cursors, setCursors] = useState<string[]>([]);
+  async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
+    const op = chatRelayHttp.thread.request({ params, query: { limit: lower ? 50 : 15, before, from_cursor: lower } });
+    return op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+  }
+  const retry = (count: number, error: Error) => ![403, 404, 422].includes((error as { status?: number }).status ?? 0) && count < 3;
+  const latest = useQuery({
+    queryKey: key,
+    enabled: remoteEnabled,
+    gcTime: 0,
+    retry,
+    queryFn: async ({ signal }) => {
+      const lower = cursors[0];
+      const page = await readPage(signal, undefined, lower);
+      if (!lower) return page;
+      let before = page.next_before;
+      const batches = [page.items];
+      while (before) {
+        const chunk = await readPage(signal, before, lower);
+        batches.push(chunk.items);
+        before = chunk.next_before;
+      }
+      return { ...page, items: batches.reverse().flat(), next_before: lower };
+    },
+  });
+  const older = useQueries({
+    queries: cursors.map((before) => ({
+      queryKey: [...key, before],
+      enabled: remoteEnabled,
+      gcTime: 0,
+      retry,
+      queryFn: ({ signal }: { signal: AbortSignal }) => readPage(signal, before),
+    })),
+  });
+  const pageCount = older.filter((q) => q.data).length;
+  const pages = older.flatMap((query) => (query.data ? [query.data] : []));
+  const oldest = pages.at(-1) ?? latest.data;
+  const nextCursor = oldest?.next_before;
+  const olderError = older.find((query) => query.isError);
+  const pausedOlder = older.some((query) => query.isPending && query.fetchStatus === "paused");
+  const fetchingOlder = pausedOlder || older.some((query) => query.isPending && query.isFetching);
+  const needsConnection = desktopHistory && (!remoteEnabled ? isOffline : (latest.fetchStatus === "paused" || !navigator.onLine || latest.isError));
+  const rejectedPage = [latest, ...older].find((query) => {
+    const status = (query.error as { status?: number } | null)?.status;
+    return status === 403 || status === 404 || (status === 422 && query.error?.message.endsWith("thread root is not available"));
+  });
+  const accessError = rejectedPage?.error;
+  const status = (accessError as { status?: number } | null)?.status;
+  const goneRoot =
+    (status === 404 && accessError?.message.endsWith("thread root not found")) ||
+    (status === 422 && accessError?.message.endsWith("thread root is not available"));
+  const denied = goneRoot || status === 403 || status === 404;
+  const data = (() => {
+    if (denied || !latest.data) return undefined;
+    const byId = new Map<string, ThreadPage["items"][number]>();
+    for (const page of [...pages].reverse().concat(latest.data)) {
+      for (const item of page.items) byId.set(item.message.id, item);
+    }
+    return { ...latest.data, items: [...byId.values()] };
+  })();
+  function updateLatest(update: (page: ThreadPage) => ThreadPage) {
+    queryClient.setQueryData<ThreadPage>(key, (page) => page && update(page));
+  }
+  useEffect(() => {
+    if (!denied || !desktopHistory) return;
+    void desktopHistory
+      .invalidate({ action: "forget", conversation_id: conversation.id, ...(goneRoot ? { message_id: rootId } : {}) })
+      .catch(() => {});
+  }, [denied, goneRoot, desktopHistory, conversation.id, rootId]);
+
+  const store = composerStore ?? composerStoreFor(selfUserId ?? null);
+  const draftKey = threadDraftKey(conversation.id, rootId);
+  const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
+  const { draft, draftMentions: mentions, replyTo, slashDismissed = false } = snapshot;
+  const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
+  const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
+  const optimisticOwner = selfUserId ?? "";
+  const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id, rootId);
+  const confirmedThreadKeys = new Set<string>();
+  for (const item of data?.items ?? []) {
+    confirmedThreadKeys.add(item.message.id);
+    if (item.message.client_idempotency_key) confirmedThreadKeys.add(item.message.client_idempotency_key);
+  }
+  const tailOptimistic = optimisticItems.filter((item) => !confirmedThreadKeys.has(item.key));
+  const retryClock = useUploadRetryClock(uploads);
+
+  const save = useCallback(
+    (patch: Partial<ComposerSnapshot>) => {
+      editComposerDraft(store, draftKey, patch, conversation.id);
+    },
+    [conversation.id, draftKey, store],
+  );
+
+  const [updatingFollow, setUpdatingFollow] = useState(false);
+  const [error, setError] = useState("");
+  const [highlight, setHighlight] = useState<string>();
+  const highlightTimerRef = useRef<number | null>(null);
+  const fallbackInputRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = threadInputRef ?? fallbackInputRef;
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const locatedRef = useRef<string | null>(null);
+  const [quoteTarget, setQuoteTarget] = useState<{ id: string; route?: string | null } | null>(null);
+  const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
+  const anchor = useRef<{ id: string; top: number; pageCount: number } | null>(null);
+  const readRef = useRef<string | undefined>(undefined);
+  const onSentRef = useRef(onSent);
+  onSentRef.current = onSent;
+  const refetchLatestRef = useRef(() => {
+    void latest.refetch();
+  });
+  refetchLatestRef.current = () => {
+    void latest.refetch();
+  };
+
+  const lastId = data?.items.at(-1)?.message.id;
+  useEffect(() => {
+    if (!activeMenuMessageId) return;
+    const present =
+      Boolean(data) &&
+      !denied &&
+      (data!.root.id === activeMenuMessageId ||
+        data!.items.some((item) => item.message.id === activeMenuMessageId));
+    if (!present) onDismissMenu?.();
+  }, [activeMenuMessageId, data, denied, onDismissMenu]);
+
+  const canWrite = conversation.can_write !== false && !conversation.dissolved_at;
+  const isGroup = conversation.type === "group";
+
+  useEffect(() => {
+    if (!data?.items.length) return;
+    reconcileConfirmedMessages(optimisticOwner, data.items.map((item) => item.message));
+  }, [optimisticOwner, data?.items]);
+
+  useEffect(() => {
+    return registerOptimisticCallbacks(optimisticOwner, {
+      onConfirmed: (created) => {
+        if (created.conversation_id !== conversation.id || created.thread_root_message_id !== rootId) return;
+        stickRef.current = true;
+        queryClient.setQueryData<ThreadPage>(key, (page) =>
+          page && {
+            ...page,
+            following: true,
+            items: page.items.some((item) => item.message.id === created.id)
+              ? page.items
+              : [...page.items, { message: created }],
+          },
+        );
+        onSentRef.current(created);
+      },
+      onThreadUnavailable: (cid, unavailableRootId) => {
+        if (cid === conversation.id && unavailableRootId === rootId) {
+          refetchLatestRef.current();
+        }
+      },
+    });
+  }, [optimisticOwner, conversation.id, rootId, queryClient]);
+
+  const composerVisible = Boolean(canWrite && !denied);
+  useLayoutEffect(() => {
+    if (composerVisible && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
+  }, [composerVisible, isMobile, targetId, inputRef]);
+
+  function markVisibleTail() {
+    if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
+      readRef.current = lastId;
+      onRead?.(lastId);
+    }
+  }
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  function locate(id: string) {
+    const element = document.getElementById(`thread-message-${id}`);
+    if (!element) return false;
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    setHighlight(id);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlight((current) => (current === id ? undefined : current));
+      highlightTimerRef.current = null;
+    }, 1800);
+    element.scrollIntoView?.({ block: "center" });
+    element.focus({ preventScroll: true });
+    trackScroll();
+    return true;
+  }
+  function trackScroll() {
+    const node = scrollerRef.current;
+    if (!node) return;
+    stickRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+    markVisibleTail();
+  }
+  function loadOlder() {
+    if (!nextCursor || fetchingOlder || cursors.includes(nextCursor)) return;
+    if (
+      !cursors.length &&
+      (queryClient.getQueryState(key)?.fetchStatus === "fetching" ||
+        queryClient.getQueryData<ThreadPage>(key)?.next_before !== nextCursor)
+    )
+      return;
+    const pane = scrollerRef.current;
+    const rows = pane?.querySelectorAll<HTMLElement>(".chat-thread-message[id], .chat-bubble-system[id]");
+    const first =
+      rows &&
+      Array.from(rows).find(
+        (row) => row.id !== `thread-message-${rootId}` && row.getBoundingClientRect().bottom >= pane!.getBoundingClientRect().top,
+      );
+    if (first) anchor.current = { id: first.id, top: first.getBoundingClientRect().top, pageCount };
+    stickRef.current = false;
+    setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
+  }
+  useLayoutEffect(() => {
+    if (!data) {
+      const node = scrollerRef.current;
+      if (node && tailOptimistic.length > 0 && stickRef.current) {
+        node.scrollTop = node.scrollHeight;
+      }
+      return;
+    }
+    if (pendingTarget && pendingTarget !== locatedRef.current) {
+      if (locate(pendingTarget)) {
+        locatedRef.current = targetId ?? null;
+        if (quoteTarget) setQuoteTarget(null);
+        anchor.current = null;
+        return;
+      }
+      if (nextCursor && !olderError) {
+        if (!fetchingOlder && !cursors.includes(nextCursor)) loadOlder();
+        return;
+      }
+    }
+    const previous = anchor.current;
+    if (previous && previous.pageCount !== pageCount) {
+      anchor.current = null;
+      const row = document.getElementById(previous.id);
+      if (row && scrollerRef.current) scrollerRef.current.scrollTop += row.getBoundingClientRect().top - previous.top;
+      return;
+    }
+    const node = scrollerRef.current;
+    if (node && !targetId && restoreDesktopReadingAnchor(desktopHistory, node, conversation.id, rootId, true)) {
+      trackScroll();
+      return;
+    }
+    if (node && stickRef.current) {
+      node.scrollTop = node.scrollHeight;
+      markVisibleTail();
+    }
+  }, [latest.data, pageCount, pendingTarget, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
+  useLayoutEffect(() => {
+    document.addEventListener("visibilitychange", markVisibleTail);
+    return () => document.removeEventListener("visibilitychange", markVisibleTail);
+  }, [lastId, onRead]);
+
+  // Unified attachment state machine matching MessagePane: project ready uploads into pending and count deduplicated total.
+  function projectUploads(nextUploads: ComposerUpload[], basePending: ComposerSnapshot["pending"]) {
+    const existingUrls = new Set(basePending.map((att) => att.url));
+    const added = nextUploads.flatMap((u) => (u.attachment && !existingUrls.has(u.attachment.url) ? [u.attachment] : []));
+    return { uploads: nextUploads, pending: [...basePending, ...added] };
+  }
+
+  async function upload(item: ComposerUpload) {
+    const update = (patch: Partial<ComposerUpload>) => {
+      const current = readDraft();
+      const currentUploads = current.uploads ?? [];
+      if (!currentUploads.some((file) => file.id === item.id)) return;
+      const nextUploads = currentUploads.map((file) => (file.id === item.id ? { ...file, ...patch } : file));
+      save(projectUploads(nextUploads, current.pending));
+    };
+    update({ status: "uploading" });
+    try {
+      const uploaded = uploadAttachment
+        ? await uploadAttachment(item.file)
+        : await uploadOneAttachment(item.file, conversation.id);
+      update({ status: "ready", attachment: uploaded });
+    } catch (cause) {
+      update({
+        status: "failed",
+        code: cause instanceof AttachmentUploadError ? cause.code : "network",
+        retryAt: cause instanceof AttachmentUploadError ? cause.retryAt : undefined,
+      });
+    }
+  }
+
+  function addFiles(files: File[]) {
+    if (!files.length) return;
+    const current = readDraft();
+    const currentUploads = current.uploads ?? [];
+    const uploadUrls = new Set(currentUploads.flatMap((u) => (u.attachment ? [u.attachment.url] : [])));
+    const standalonePendingCount = current.pending.filter((att) => !uploadUrls.has(att.url)).length;
+    if (files.length + currentUploads.length + standalonePendingCount > 5) {
+      setError(t("chat.messagePane.threadFileLimit"));
+      return;
+    }
+    setError("");
+    const items: ComposerUpload[] = files.map((file) => ({ id: randomUuid(), file, status: "queued" }));
+    save({ uploads: [...currentUploads, ...items] });
+    items.forEach((item) => void upload(item));
+  }
+
+  function removePending(url: string) {
+    const current = readDraft();
+    save({ pending: current.pending.filter((att) => att.url !== url) });
+  }
+
+  function removeUpload(item: ComposerUpload) {
+    const current = readDraft();
+    const nextUploads = (current.uploads ?? []).filter((file) => file.id !== item.id);
+    const nextPending = item.attachment
+      ? current.pending.filter((att) => att.url !== item.attachment!.url)
+      : current.pending;
+    save({ uploads: nextUploads, pending: nextPending });
+  }
+
+  function appendReply(created: Message) {
+    stickRef.current = true;
+    updateLatest((page) => ({
+      ...page,
+      following: true,
+      items: page.items.some((item) => item.message.id === created.id) ? page.items : [...page.items, { message: created }],
+    }));
+    onSent(created);
+  }
+  async function sendCard(input: InteractionReplyInput, idempotencyKey: string) {
+    const created = await createMessage({
+      conversationId: conversation.id,
+      threadRootMessageId: rootId,
+      content: "",
+      interactionReply: input,
+      idempotencyKey,
+    });
+    appendReply(created);
+    return created;
+  }
+  const submissions = new Map(
+    data?.items
+      .map((item) => item.message)
+      .filter((m) => m.sender_user_id === selfUserId && m.interaction_reply)
+      .map((m) => [m.interaction_reply!.source_message_id, m.id]),
+  );
+
+  function send(onlyText = false) {
+    if (!canWrite) return;
+    const submitted = readDraft();
+    const files = submitted.uploads ?? [];
+    if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
+      return;
+    }
+    const text = reconstructWireContent(submitted.draft.trim(), submitted.draftMentions);
+    const submittedAttachments = onlyText ? [] : submitted.pending;
+    if (!text && !submittedAttachments.length) return;
+    setError("");
+    stickRef.current = true;
+    const submittedUrls = new Set(submittedAttachments.map((item) => item.url));
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: conversation.id,
+      threadRootMessageId: rootId,
+      isDirectChat: conversation.type === "direct",
+      text,
+      displayDraft: submitted.draft.trim(),
+      draftMentions: submitted.draftMentions,
+      attachments: submittedAttachments,
+      replyTo: submitted.replyTo,
+      draftSnapshot: submitted,
+    });
+    // Preserve unsubmitted failed uploads when explicitly sending text only (web-chat-ux.md).
+    writeComposerSnapshot(
+      store,
+      draftKey,
+      {
+        ...submitted,
+        replyTo: undefined,
+        draft: "",
+        draftMentions: [],
+        slashDismissed: false,
+        revision: randomUuid(),
+        pending: submitted.pending.filter((item) => !submittedUrls.has(item.url)),
+        uploads: submitted.uploads?.filter((item) => !item.attachment || !submittedUrls.has(item.attachment.url)),
+      },
+      conversation.id,
+    );
+  }
+
+  const writeSnapshotFull = useCallback(
+    (next: ComposerSnapshot) => {
+      writeComposerSnapshot(store, draftKey, next, conversation.id);
+    },
+    [conversation.id, draftKey, store],
+  );
+  const focusThreadInput = useCallback(() => {
+    inputRef.current?.focus();
+  }, [inputRef]);
+
+  const { handleReedit, pendingReeditKey, confirmReedit, cancelReedit } = useOptimisticReedit({
+    optimisticOwner,
+    readDraft,
+    writeSnapshot: writeSnapshotFull,
+    focusInput: focusThreadInput,
+  });
+
+  const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+
+  async function toggleFollow() {
+    if (!data || updatingFollow) return;
+    setUpdatingFollow(true);
+    setError("");
+    try {
+      const following = !data.following;
+      const op = chatRelayHttp.follow.request({ params, body: { following } });
+      const result = op.decode(await authFetchJson(op.path, op.init, "followThread"));
+      updateLatest((page) => ({ ...page, following: result.following }));
+      void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+    } catch {
+      setError(t("chat.messagePane.threadFollowError"));
+    } finally {
+      setUpdatingFollow(false);
+    }
+  }
+
+  const threadMessages = useMemo(
+    () => (data ? [data.root, ...data.items.map((item) => item.message)] : []),
+    [data],
+  );
+  const availableMessageIds = useMemo(
+    () => new Set(threadMessages.map((m) => m.id)),
+    [threadMessages],
+  );
+  const replacedIds = useMemo(
+    () => buildReplacedInteractiveIds(threadMessages),
+    [threadMessages],
+  );
+  // Date/time dividers apply to replies (data.items) only, leaving pinned root clean.
+  const replyTimeDividers = useMemo(() => {
+    if (!data?.items.length) return new Map<string, string>();
+    const items: TimelineItem[] = data.items.map((entry) => ({ type: "message", message: entry.message }));
+    return timelineTimeDividers(items, i18n.language || "zh-CN");
+  }, [data?.items, i18n.language]);
+
+  const replyToThreadMessage = useCallback(
+    (message: Message) => {
+      if (!canWrite) return;
+      save({
+        replyTo: {
+          message_id: message.id,
+          sender: message.sender,
+          content: message.content,
+          attachments: message.attachments,
+        },
+      });
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [canWrite, inputRef, save],
+  );
+
+  function bubble(message: Message) {
+    const renderKey = visualMessageKey(optimisticOwner, message);
+    if (message.system_notice) {
+      return (
+        <div
+          key={renderKey}
+          id={`thread-message-${message.id}`}
+          data-message-id={message.id}
+          tabIndex={-1}
+          className={`chat-bubble-system${highlight === message.id ? " im-work-message-target" : ""}`}
+        >
+          {renderSystemNotice ? renderSystemNotice(message) : message.content}
+        </div>
+      );
+    }
+    const quote = message.reply_to ? (
+      <button
+        type="button"
+        className="chat-message-quote"
+        onClick={() => {
+          const id = message.reply_to!.message_id;
+          if (!locate(id)) {
+            locatedRef.current = null;
+            setQuoteTarget({ id, route: targetId });
+          }
+        }}
+      >
+        <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
+        <span>{renderQuote(message.reply_to)}</span>
+      </button>
+    ) : null;
+
+    return (
+      <ThreadMessageRow
+        key={renderKey}
+        conversationId={conversation.id}
+        message={message}
+        selfUserId={selfUserId}
+        canWrite={canWrite}
+        highlighted={highlight === message.id}
+        workHref={workHrefFor?.(message)}
+        avatar={renderAvatar(message)}
+        receipt={renderReceipt?.(message)}
+        quote={quote}
+        availableMessageIds={availableMessageIds}
+        replacedIds={replacedIds}
+        onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
+        onCopyRequest={onCopyRequest}
+        onMenuRequest={
+          onMenuRequest
+            ? (payload) =>
+                onMenuRequest({
+                  ...payload,
+                  message,
+                  onReply: canWrite && canReplyMessage(message) ? replyToThreadMessage : undefined,
+                })
+            : undefined
+        }
+        renderBody={(context) => renderBody(message, sendCard, submissions.get(message.id), locate, context)}
+      />
+    );
+  }
+
+  const selfParticipant = conversation.participants.find(
+    (p) => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId),
+  );
+  const renderOptimisticRow = (item: (typeof tailOptimistic)[number]) => {
+    const projected = optimisticItemToMessage(item, selfParticipant);
+    return (
+      <OptimisticMessageRow
+        key={item.key}
+        variant="thread"
+        item={item}
+        projected={projected}
+        avatar={renderAvatar(projected)}
+        quote={
+          projected.reply_to ? (
+            <button
+              type="button"
+              className="chat-message-quote"
+              onClick={() => {
+                const id = projected.reply_to!.message_id;
+                if (!locate(id)) {
+                  locatedRef.current = null;
+                  setQuoteTarget({ id, route: targetId });
+                }
+              }}
+            >
+              <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+              <span>{renderQuote(projected.reply_to)}</span>
+            </button>
+          ) : undefined
+        }
+        body={renderBody(projected, sendCard, undefined, locate, {
+          availableMessageIds,
+          replacedIds,
+          onCopyCode: onCopyRequest
+            ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
+            : undefined,
+        })}
+        onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
+        onReedit={() => handleReedit(item.key)}
+        onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
+      />
+    );
+  };
+  const actors = data
+    ? [data.root, ...data.items.map((item) => item.message)].map((message) => ({
+        ...message.sender,
+        user_id: message.sender_user_id,
+      }))
+    : [];
+
+  return (
+    <AvatarIdentities actors={actors}>
+      <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
+        <header className="chat-pane-header">
+          {isMobile && (
+            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
+              <ArrowLeft size={20} />
+            </button>
+          )}
+          <div className="chat-pane-header-body">
+            <h2 className="chat-pane-title">
+              <PanelRight size={14} aria-hidden="true" />
+              {t("chat.messagePane.threadTitle")}
+            </h2>
+            {isMobile && <span className="chat-thread-source">{conversation.title}</span>}
+          </div>
+          {isGroup && canWrite && data && (
+            <button
+              type="button"
+              className="chat-thread-follow"
+              aria-label={t("chat.messagePane.follow")}
+              title={t(data.following ? "chat.messagePane.unfollowThread" : "chat.messagePane.follow")}
+              disabled={updatingFollow}
+              aria-pressed={data.following}
+              onClick={() => void toggleFollow()}
+            >
+              {data.following ? <BellRing size={17} /> : <Bell size={17} />}
+            </button>
+          )}
+          {!isMobile && (
+            <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.close", "Close")}>
+              <X size={18} />
+            </button>
+          )}
+        </header>
+        <div ref={scrollerRef} className="chat-pane-messages" onScroll={trackScroll}>
+          <div className="chat-pane-message-list">
+            {data && (
+              <>
+                {bubble(data.root)}
+                {(() => {
+                  const replyCount =
+                    data.root.thread?.reply_count ?? data.items.filter((item) => !item.message.system_notice).length;
+                  return (
+                    <div className="chat-thread-replies" role="separator">
+                      {t("chat.messagePane.threadCount", { n: replyCount, count: replyCount })}
+                    </div>
+                  );
+                })()}
+                {nextCursor && !olderError && (
+                  <button
+                    type="button"
+                    className="tasks-button"
+                    disabled={fetchingOlder || (!cursors.length && latest.isFetching)}
+                    onClick={loadOlder}
+                  >
+                    {t(pausedOlder ? "chat.messagePane.savedMiss" : fetchingOlder ? "common.loading" : "chat.messagePane.olderReplies")}
+                  </button>
+                )}
+                <DesktopHistoryRows
+                  id={conversation.id}
+                  root={rootId}
+                  onlineIds={new Set(data.items.map((item) => item.message.id))}
+                  participants={conversation.participants}
+                  selfUserId={selfUserId}
+                  showSender
+                />
+                {data.items.map((item) => {
+                  const divider = replyTimeDividers.get(item.message.id);
+                  return (
+                    <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
+                      {divider && (
+                        <time
+                          dateTime={item.message.created_at}
+                          data-testid="thread-time-divider"
+                          className="block my-3 text-center text-xs text-[var(--im-text-muted)]"
+                        >
+                          {divider}
+                        </time>
+                      )}
+                      {bubble(item.message)}
+                    </React.Fragment>
+                  );
+                })}
+                {tailOptimistic.map(renderOptimisticRow)}
+              </>
+            )}
+            {!data && !denied && allowSavedHistory && (
+              <DesktopHistoryRows
+                id={conversation.id}
+                onlyId={rootId}
+                participants={conversation.participants}
+                selfUserId={selfUserId}
+                showSender
+              />
+            )}
+            {!data && !denied && allowSavedHistory && (
+              <DesktopHistoryRows
+                id={conversation.id}
+                root={rootId}
+                participants={conversation.participants}
+                selfUserId={selfUserId}
+                showSender
+                empty={
+                  needsConnection ? (
+                    <p role="status">{t("chat.messagePane.savedMiss")}</p>
+                  ) : (
+                    remoteEnabled && !latest.isError && <p role="status">{t("common.loading")}</p>
+                  )
+                }
+              />
+            )}
+            {!data && !denied && tailOptimistic.map(renderOptimisticRow)}
+            {(latest.isError || olderError) && (
+              <button className="tasks-button" onClick={() => void (rejectedPage ?? olderError ?? latest).refetch()}>
+                {t("chat.messagePane.threadRetry")}
+              </button>
+            )}
+          </div>
+        </div>
+        {error && (
+          <p role="alert" className="tasks-notice">
+            {error}
+          </p>
+        )}
+        {!canWrite && Boolean(data) && !denied && readOnlyNotice}
+        {composerVisible && (
+          <ChatComposer
+            isGroup={isGroup}
+            isMobile={isMobile}
+            visible={composerVisible}
+            placeholder={t("chat.messagePane.threadPlaceholder")}
+            title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
+            inputAriaLabel={t("chat.messagePane.threadTitle")}
+            cancelReplyLabel={t("common.cancel")}
+            sendAriaLabel={t("chat.messagePane.send", "Send")}
+            inputRef={inputRef}
+            draft={draft}
+            draftMentions={mentions}
+            replyTo={replyTo}
+            pending={pending}
+            uploads={uploads}
+            retryClock={retryClock}
+            slashDismissed={slashDismissed}
+            mentionCandidates={mentionCandidates}
+            slashSkills={slashSkills}
+            slashCommands={slashCommands}
+            renderReplyPreview={renderQuote}
+            onDraftPatch={save}
+            onAddFiles={addFiles}
+            onRemovePending={removePending}
+            onRemoveUpload={removeUpload}
+            onRetryUpload={(item) => void upload(item)}
+            onSubmit={send}
+            onPickerOpenChange={onPickerOpenChange}
+          />
+        )}
+        {optimisticMenu &&
+          (() => {
+            const menuItem = tailOptimistic.find((candidate) => candidate.key === optimisticMenu.key);
+            if (!menuItem) return null;
+            return (
+              <OptimisticFailedContextMenu
+                item={menuItem}
+                anchor={optimisticMenu.anchor}
+                onRetry={() => retryOptimisticSend(optimisticOwner, menuItem.key)}
+                onReedit={() => handleReedit(menuItem.key)}
+                onCancelSend={() => deleteOptimisticSend(optimisticOwner, menuItem.key)}
+                onClose={() => setOptimisticMenu(null)}
+              />
+            );
+          })()}
+        <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
+      </aside>
+    </AvatarIdentities>
+  );
+}

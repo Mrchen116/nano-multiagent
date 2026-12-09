@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - External Channels Specification
 
-> 对齐: bugfix-621
+> 对齐: refactor-881
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -13,39 +13,44 @@
 
 ### Requirement: 飞书 channel 消息收发
 
-Gateway 通过飞书 SDK WebSocket 长连接收发消息。1:1 私聊直接响应；群聊按 agent 的群聊回复策略决定是否响应。MENTION 策略下仅真实 @Bot 触发响应，未 @ 的群聊消息进入该 agent 的群背景上下文，待后续触发时一并带入；ALWAYS 策略下普通群消息也触发响应。Bot 收到待响应的消息后先在飞书消息上显示 THINKING 反应，回复发送后移除该反应。
+Gateway 通过飞书 SDK WebSocket 长连接收发消息。先依 Agent 协作范围决定收件；下述「团队公开」（`team`）场景中，私聊、实际 @Bot 或回复 Bot 的消息及时提醒，普通群动态按批次提供。普通 Global Agent 的 Bot 在应响应的消息持久入箱后添加「泣不成声」（`CRY`），完整读取后换成「了解」（`Get`）。其他模式的 Bot 使用待响应时添加、回复后移除的 THINKING 反应。
 
 #### Scenario: 用户在飞书 1:1 私聊中发消息并收到回复
-- **GIVEN** Gateway 配置了某个 Agent 对应的飞书 Bot
+- **GIVEN** Gateway 配置了某个处于「团队公开」或已绑定该发送者为主人的 Agent 对应的飞书 Bot
 - **WHEN** 用户在该飞书 Bot 的 1:1 对话窗口中发送一条文本消息
 - **THEN** Bot 在合理时间内把 Agent 回复发回同一个 1:1 对话窗口
 
 #### Scenario: 群聊中 @Bot 触发回复
-- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群
+- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群且对应 Agent 处于「团队公开」
 - **WHEN** 用户在群里 @Bot 并发送消息
 - **THEN** Bot 在群里回复该消息
 
-#### Scenario: 群聊中未 @Bot 的消息不触发回复但作为上下文
-- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群
+#### Scenario: 群聊中普通群消息先作为背景
+- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群且对应 Agent 处于「团队公开」
 - **WHEN** 用户在群里发消息但未 @Bot
-- **THEN** Bot 不在群里回复
+- **THEN** Bot 不因该条普通消息立即运行
 - **AND** 当用户随后 @Bot 提问时，Bot 回复能引用之前未 @ 的群聊消息作为上下文
 
 #### Scenario: @所有人 不算 @Bot
 - **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群
 - **WHEN** 用户在群里 @所有人 发消息，但没有单独 @Bot
-- **THEN** Bot 不在群里回复
+- **THEN** Bot 不因该条普通消息立即运行
 - **AND** 该消息按普通未 @ 群消息进入群背景上下文
 
-#### Scenario: ALWAYS 策略下普通群消息也触发回复
-- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群，且该 agent 的群聊回复策略为 ALWAYS
+#### Scenario: 普通消息持续十分钟合并提醒
+- **GIVEN** Gateway 配置的飞书 Bot 已加入某飞书群，该 Agent 处于「团队公开」
 - **WHEN** 用户在群里发送普通消息且没有 @Bot
-- **THEN** Bot 也在该群里回复该消息
+- **THEN** 有新增积压时到期合并提醒，Agent 可以保持静默
 
-#### Scenario: Bot 对即将响应的消息显示 THINKING 反应并在回复后移除
-- **GIVEN** Gateway 配置的飞书 Bot 收到一条需要响应的消息
+#### Scenario: 其他模式的 Bot 对即将响应的消息显示 THINKING 反应并在回复后移除
+- **GIVEN** Gateway 配置的非普通 Global Agent 飞书 Bot 收到一条需要响应的消息
 - **WHEN** Bot 开始处理并随后发出回复
 - **THEN** 用户在飞书里看到该消息先出现 THINKING 反应，回复发出后该反应消失
+
+#### Scenario: 普通 Global Agent 的 Bot 展示收件和已读
+- **WHEN** 应响应的消息持久入箱，然后由 Agent 完整读取
+- **THEN** Bot 在原消息上的反应从「泣不成声」更新为「了解」
+- **AND** 回执反馈可稍后更新，Agent 的读取和任务执行可独立推进
 
 ### Requirement: 飞书富文本与图片在飞书、内部 IM 和模型输入间保持语义
 
@@ -206,7 +211,9 @@ Gateway 默认不在外部 channel 回复中暴露运行信息。启用全局设
 
 ### Requirement: 外部 channel 用户可见控制与后台文本投递
 
-飞书触发或绑定的用户可见事件必须回到原飞书 chat，并同步到内部 IM 影子会话；内部 IM 影子会话触发的同类事件只留在内部 IM。用户可见事件包括 assistant 文本、`/stop`、`/new`、`/compact` 及 `/compact <关注点>` 的控制确认、因主模型不可用改用备用时的轻量说明、预处理失败、后台 agent 文本、权限审批卡片和审批完成状态。含非空真实更新对象的 `self_evolution_review` system notice 遵守同一触发源规则：飞书触发时在原 chat 显示简短 Bot 更新通知并在 shadow IM 保留结构化 system notice，内部 IM 触发时不回写飞书。外部控制确认的 session/context outcome 与可恢复 delivery intent 必须先同次持久化；该 intent 幂等物化为 shadow output 后才向飞书发送，重放同一 provider message 复用首次控制结果，不重复改变会话或上下文。Gateway 启动和 IM reconnect 必须扫描未物化或未 hand-off 的 intent。若进程恰在 provider 已接受发送、但 hand-off 状态尚未来得及持久化时退出，飞书沿既有 at-least-once outbound 语义可能收到一次重复确认；本系统不伪造跨 provider exactly-once 保证，IM shadow 仍以同一 durable output 收敛。其他系统通知、thinking、工具遥测和调试状态不作为飞书普通聊天消息外发。该轻量说明与压缩控制确认同一投递形态，不是运行信息页脚。
+本条的渠道权限审批限定为原生工具。由外部 Worker 提出的提权及其终态仅投递该 Agent 的主人 Nano IM 私聊，即使派工由飞书触发也不投递到飞书或其影子会话。
+
+聊天控制先通过协作范围检查。飞书触发或绑定的用户可见事件必须回到原飞书 chat，并同步到内部 IM 影子会话；内部 IM 影子会话触发的同类事件只留在内部 IM。用户可见事件包括 assistant 文本、`/stop`、`/new`、`/compact` 及 `/compact <关注点>` 的控制确认、因主模型不可用改用备用时的轻量说明、预处理失败、后台 agent 文本、权限审批卡片和审批完成状态。含非空真实更新对象的 `self_evolution_review` system notice 遵守同一触发源规则：飞书触发时在原 chat 显示简短 Bot 更新通知并在 shadow IM 保留结构化 system notice，内部 IM 触发时不回写飞书。外部控制确认的 session/context outcome 与可恢复 delivery intent 必须先同次持久化；该 intent 幂等物化为 shadow output 后才向飞书发送，重放同一 provider message 复用首次控制结果，不重复改变会话或上下文。Gateway 启动和 IM reconnect 必须扫描未物化或未 hand-off 的 intent。若进程恰在 provider 已接受发送、但 hand-off 状态尚未来得及持久化时退出，飞书沿既有 at-least-once outbound 语义可能收到一次重复确认；本系统不伪造跨 provider exactly-once 保证，IM shadow 仍以同一 durable output 收敛。其他系统通知、thinking、工具遥测和调试状态不作为飞书普通聊天消息外发。该轻量说明与压缩控制确认同一投递形态，不是运行信息页脚。
 
 #### Scenario: 飞书 /stop 成功后用户在飞书看到确认
 - **GIVEN** 用户在飞书 1:1 对话中触发了一个正在运行的 agent run
@@ -228,7 +235,7 @@ Gateway 默认不在外部 channel 回复中暴露运行信息。启用全局设
 - **AND** IM shadow conversation 显示同一命令与结果，并继续映射该飞书聊天的后续 Agent 工作
 
 #### Scenario: 群聊新控制命令要求明确 @Bot
-- **GIVEN** 飞书群有该 Bot 的共同上下文，且其 group reply policy 为 MENTION
+- **GIVEN** 飞书群有该 Bot 的共同上下文，且其协作范围为团队协作
 - **WHEN** 用户发送未明确指向 Bot 的 `/new` 或 `/compact`
 - **THEN** Gateway 只按既有群背景/触发规则处理，不切换或压缩共同会话
 - **WHEN** 用户发送 `@Bot /new` 或 `@Bot /compact <关注点>`
@@ -306,16 +313,16 @@ Gateway 默认不在外部 channel 回复中暴露运行信息。启用全局设
 
 ### Requirement: 飞书群聊背景上下文等价内部 IM 群聊
 
-飞书群聊复用内部 IM 群聊的 group-context 语义：未触发回复的普通群消息也进入对应 agent 的群背景上下文；后续 @Bot、纯 @Bot 或 ALWAYS 策略触发时，这些背景消息进入本轮模型上下文。`@Bot` 既是用户可见消息内容，也是触发信号；Gateway 不得为了 mention gate 从 IM 展示或模型输入中删除 @ 内容。
+「团队公开」（`team`）下，飞书群动态纳入对应 Agent 的批次。Global 的任一聊天有高优消息时，同时列出积压；单会话仅在同一聊天遇到高优时带入该聊天背景。均受十分钟截止约束。「项目级」（`project`）与「私有」（`owner_only`）时照常镜像，Agent 不接收该飞书群背景。`@Bot` 既是用户可见消息内容，也是触发信号；Gateway 不得为了 mention gate 从 IM 展示或模型输入中删除 @ 内容。
 
 #### Scenario: 未 @ 背景被纯 @Bot 触发使用
-- **GIVEN** 用户在飞书群里发送“你会数学吗”且没有 @nano
+- **GIVEN** 「团队公开」下，用户在飞书群里发送“你会数学吗”且没有 @nano
 - **WHEN** 用户随后只发送 `@nano`
 - **THEN** nano 的回复能针对“你会数学吗”作答，而不是把 `@nano` 当成无上下文测试消息
 - **AND** 两条用户消息都同步显示在内部 IM 影子群聊
 
 #### Scenario: 普通群消息投递能力缺失时不能验收为支持背景上下文
-- **GIVEN** Gateway 配置了飞书群聊 channel
+- **GIVEN** Gateway 为「团队公开」Agent 配置了飞书群聊 channel
 - **WHEN** 用户在飞书群发送不 @Bot 的消息
 - **THEN** Gateway 必须能收到该事件并写入 IM 影子群聊和群背景上下文
 - **AND** 如果飞书平台或 app 权限只投递 @Bot 事件，该配置不得被验收为支持飞书群聊背景上下文
@@ -328,14 +335,14 @@ Gateway 默认不在外部 channel 回复中暴露运行信息。启用全局设
 
 ### Requirement: 飞书原生工具权限审批
 
-飞书触发的 agent run 产生工具权限审批时，Gateway 在内部 IM 影子会话保留现有审批卡，同时在飞书原对话发送原生 interactive approval card。飞书卡片用同一套通用字段布局展示工具输入，不按具体工具硬编码卡片：1:1 对话的短值在灰底分组中直接显示 label、物理行数与 value；长单行或多行值使用默认收起的飞书原生折叠面板，header 显示 label、总行数和最多两行紧凑摘要，原生展开后在同一面板显示完整值。默认卡片不得把 Markdown fence、`↵`、raw JSON 或整墙正文作为 values 的主要呈现。群聊保留字段名但统一隐藏 values，并提示到内部 IM 查看完整输入，避免全群读取 owner 的敏感工具参数。超出平台完整值预算时可以明确截断，但不得退化为只展示参数数量或整段难以扫描的 JSON。原生折叠交互不提交审批决策；内部 IM 与飞书两端审批 first-wins：任一端先完成决策后，另一端后续重复点击不得再次改变该请求。飞书群聊中，非 owner 成员不能代表 owner 审批工具权限。
+需要人工审批的工具操作在原飞书对话与内部 IM 影子会话呈现同一请求。私聊可按字段检查实际输入，长值支持展开；超过平台预算时明确标出截断。群聊仅显示字段名和安全提示，完整输入由 owner 在内部 IM 查看。查看或展开参数不会批准操作。两端以第一个有效决定为准，重复点击不再改变结果；群成员不能代 owner 审批。
 
 #### Scenario: 飞书触发的工具审批可在飞书中完成
 - **GIVEN** 用户在飞书 1:1 对话中发送一条会触发受控工具的消息
 - **WHEN** agent 请求工具权限
 - **THEN** 飞书原对话出现 interactive approval card
 - **AND** 卡片逐字段显示本次工具调用的输入 label 与 value，用户无需切换到内部 IM 即可判断将执行的操作
-- **AND** 短值直接显示在灰底分组中；长值默认只显示 label、总行数与有界摘要，用户可用原生折叠面板展开完整值并再次收起
+- **AND** 短值直接可读；长值先显示字段名、总行数和摘要，可展开查看平台可提供的内容并再次收起
 - **AND** 展开或收起输入值不等于 Allow、Deny 或 Allow for session，也不改变待审批状态
 - **AND** 内部 IM 影子会话也出现同一审批请求
 - **WHEN** 用户在飞书 approval card 中点击允许
@@ -370,7 +377,7 @@ Gateway 默认不在外部 channel 回复中暴露运行信息。启用全局设
 
 ### Requirement: 飞书对话同步到内部 IM
 
-Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查找对应影子会话，并将用户消息写入该会话；agent 回复和用户可见控制/后台文本同步到同一影子会话。1:1 私聊的影子会话名为 `agent名 · feishu`；群聊影子会话名为 `agent名 · 群名 · feishu`。外部群聊消息携带原发送者显示名；IM owner 自己从外部 channel 发送的消息显示为「你」。未 @ 且不应触发回复的群聊消息也同步到 IM 并写入群背景上下文，但不分配新 run、不发送 agent 回复。
+Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查找对应影子会话，并将用户消息写入该会话；agent 回复和用户可见控制/后台文本同步到同一影子会话。1:1 私聊的影子会话名为 `agent名 · feishu`；群聊影子会话名为 `agent名 · 群名 · feishu`。外部群聊消息携带原发送者显示名；IM owner 自己从外部 channel 发送的消息显示为「你」。普通群消息继续镜像；Agent 是否接收及何时提醒遵循协作范围与工作模式。「项目级」（`project`）与「私有」（`owner_only`）时不进入该 Agent 的收件箱或待处理上下文（已绑定主人本人的飞书单聊除外）。
 
 #### Scenario: 飞书私聊用户消息和回复出现在内部 IM
 - **GIVEN** 用户在飞书与某 Bot 1:1 对话
@@ -385,10 +392,10 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 - **AND** 群成员消息显示原发送者名字，Bot 回复也出现在同一会话中
 
 #### Scenario: 未 @ 的群聊上下文消息同步到内部 IM
-- **GIVEN** plato 的群聊回复策略为 MENTION，Alice 在飞书群发了未 @plato 的消息
+- **GIVEN** plato 采用「团队公开」，Alice 在飞书群发了未 @plato 的消息
 - **WHEN** Gateway 收到该消息
 - **THEN** 该消息作为普通用户消息同步到内部 IM 的 `plato · 群名 · feishu` group 会话中
-- **AND** Gateway 不因此启动 agent run 或发送 agent 回复
+- **AND** Gateway 不因这条普通消息立即启动 Agent，后续按批次处理
 
 ### Requirement: IM 离线时飞书对话不阻塞
 
@@ -423,13 +430,13 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 
 ### Requirement: IM 托管的外部 channel 可热调和并离线自治
 
-用户经 IM 通道页保存的完整 desired manifest 是托管 external channel 的权威配置。Gateway 在 register 成功后接收完整 manifest，由唯一 ChannelManager 幂等执行新增、替换、启停、重连和删除；不要求改本地 `config.yaml` 或重启 Gateway。Gateway 只在内存中解封节点公钥 envelope，并把同一密文 manifest 原子缓存到本机；因此 IM 暂时不可达或 Gateway 重启时，已应用 channel 仍可启动和收发。内置 `web_relay` 不进入该 managed manifest。旧 standalone YAML、历史 backup 或 legacy export 不属于本契约。
+用户经 IM 通道页保存的完整 desired manifest 是托管 external channel 的权威配置。Gateway 在 register 成功后接收完整 manifest，由唯一 ChannelManager 幂等执行新增、替换、启停、重连和删除；不要求改本地 `config.yaml` 或重启 Gateway。Gateway 只在内存中解封节点公钥 envelope，并把同一密文 manifest 原子缓存到本机；因此 IM 暂时不可达或 Gateway 重启时，已应用 channel 仍可启动和收发。同一 Agent 可按 provider 同时托管独立的 `feishu:<agent_id>` 与 `wechat:<agent_id>` 实例，每个实例严格维持单一活动长连接/长轮询（替换、重连、停用或删除时均异步等待在途旧轮询完全退出后再进入下一步，防止双轮询互抢消息）。当微信上游明确返回连接凭据已失效或已在别处重新绑定时，Gateway 立即停止该微信轮询、清理本地受保护会话游标与引用缓存，并上报可操作的失效重绑状态，不无限退避重试。内置 `web_relay` 不进入该 managed manifest。旧 standalone YAML、历史 backup 或 legacy export 不属于本契约。
 
 #### Scenario: 在线保存后热连接且凭据不落普通配置
-- **GIVEN** 节点在线且 IM 下发一个有效飞书 desired item
+- **GIVEN** 节点在线且 IM 下发一个有效飞书或微信 desired item
 - **WHEN** Gateway 调和该 manifest
-- **THEN** ChannelManager 无需进程重启即启动 `feishu:<agent_id>` runtime，并上报 connecting 后的真实终态
-- **AND** App Secret 不写入 `config.yaml`、日志、状态 payload 或 HTTP 响应
+- **THEN** ChannelManager 无需进程重启即启动对应 `<provider>:<agent_id>` runtime，并上报 connecting 后的真实终态
+- **AND** App Secret 或微信连接令牌不写入 `config.yaml`、日志、状态 payload 或浏览器可读响应
 
 #### Scenario: 离线期间继续从密文 cache 启动
 - **GIVEN** 某 managed channel 已成功应用并写入节点绑定的密文 cache
@@ -438,14 +445,14 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 - **AND** IM 恢复并下发更高 manifest 后，runtime 自动收敛到最新 desired state
 
 #### Scenario: disable/delete 真实停止且删除不清历史
-- **WHEN** manifest 停用或删除某 channel
-- **THEN** Gateway 先从出站 registry 摘除该 runtime，再有界停止 worker；失败回报可重试原因，不伪造 applied
-- **AND** 成功删除只清 runtime/cache identity，不删除 IM 影子会话或消息历史
+- **WHEN** manifest 停用或删除某 channel（含先停用或失效后再删除）
+- **THEN** Gateway 先从出站 registry 摘除该 runtime，再异步有界停止 worker/poller；失败回报可重试原因，不伪造 applied
+- **AND** 成功删除彻底清理该通道的 runtime/cache identity 与本地动态游标及引用缓存，不影响同一 Agent 的其他 provider 通道，也不删除 IM 影子会话或消息历史
 
 #### Scenario: 重复和失败后的同 revision manifest 可安全重放
 - **GIVEN** Gateway 已成功应用 manifest N，或上次应用 N 时发生可重试失败
 - **WHEN** IM 再次下发 N
-- **THEN** 已成功项不重复启动 listener，失败项继续重试未完成动作并回报真实 result
+- **THEN** 已成功项不重复启动 listener/poller，失败项继续重试未完成动作并回报真实 result
 - **AND** 旧于当前已见 revision 的 manifest 不覆盖较新 runtime
 
 #### Scenario: removal result 确认丢失后继续重放
@@ -455,20 +462,25 @@ Gateway 收到来自飞书的用户消息后，尽力在内部 IM 创建或查�
 - **AND** IM 返回 accepted、already applied 或 applied-head 等价终态后才清除该 token
 
 #### Scenario: managed 更新保持稳定 channel 身份与 Agent 能力
-- **GIVEN** `feishu:<agent_id>` 已产生会话，且 Agent 使用显式非空 skill allowlist
+- **GIVEN** `feishu:<agent_id>` 已产生会话，且 Agent 已保存 Skill 禁用名单
 - **WHEN** 用户经 IM 新建或更新该飞书 channel
-- **THEN** 控制面 UUID 不改变 runtime channel name 或会话连续性，并幂等启用完整 Lark skill bundle
+- **THEN** 控制面 UUID 不改变 runtime channel name 或会话连续性；Agent 按单一禁用名单语义发现未被禁用的完整 Lark skill bundle，且既有禁用名单不被改写
 - **AND** 停用/删除不自动移除用户已有 skill
 
-#### Scenario: 更换 App ID 后不继承旧应用身份
-- **GIVEN** channel 已记录旧 App 的 Bot/owner metadata
-- **WHEN** manifest 换为新 App ID
-- **THEN** 旧 runtime 停止，旧 metadata 与迟到 patch 被拒；新 App 重新 probe Bot 并由首个合法 owner 消息绑定 owner
+#### Scenario: 更换 App ID 或重新扫码更换微信绑定后不继承旧身份状态
+- **GIVEN** channel 已记录旧飞书 App 的 Bot/owner metadata 或旧微信绑定的本地游标与引用缓存
+- **WHEN** manifest 换为新飞书 App ID 或重新扫码后的新微信绑定身份
+- **THEN** 旧 runtime 先异步完整停止，旧 metadata、旧上下文令牌与本地引用缓存清除且迟到 patch 被拒；新实例以全新绑定身份启动
 
-#### Scenario: 同节点多个 Bot 生命周期隔离
-- **GIVEN** 同一 Gateway 上不同 Agent 各有一个 managed 飞书 Bot
-- **WHEN** 其中一个 Bot 重连、停用、替换或失败
-- **THEN** 其他 Bot 的收发与 listener 生命周期不受影响
+#### Scenario: 微信凭据被撤销或异地重扫顶替时立即停止轮询并上报重绑提示
+- **GIVEN** `wechat:<agent_id>` 正在运行长轮询
+- **WHEN** 微信上游明确返回连接凭据已失效或已在别处重新绑定
+- **THEN** Gateway 立即终止该通道轮询并清理本地上下文令牌与引用索引，向 IM 上报 `failed` 及需重新扫码绑定的明确状态信息，不在后台无限循环重试
+
+#### Scenario: 同节点多个 Bot 与同一 Agent 多 provider 生命周期隔离
+- **GIVEN** 同一 Gateway 上不同 Agent 各有外部 Bot，或同一 Agent 同时启用了飞书与微信两个外部通道
+- **WHEN** 其中一个通道重连、停用、替换或失败
+- **THEN** 其他 Agent 及同一 Agent 另一 provider 通道的收发与连接生命周期不受影响
 
 ### Requirement: 托管飞书 listener 不得脱离 Gateway 存活
 
@@ -522,23 +534,69 @@ Gateway 启动的每个托管飞书 listener 与创建它的 Gateway 共享退�
 ### Requirement: 自动获取消息附件不访问任意网络目标
 
 #### Scenario: 正常 Web 和渠道附件
-- **WHEN** Web IM 发送受保护图片，或飞书发送原生图片/Post 附件
-- **THEN** Agent 仍可按既有图文顺序理解内容，IM 展示及正常渠道回复保持；自动获取使用受保护 IM 资源或已验证 provider 资源。
+- **WHEN** Web IM 发送受保护图片/文件，飞书发送原生图片/Post 附件，或微信发送受控加密 CDN 图片、语音、文件与视频媒体
+- **THEN** Agent 仍可按既有图文与附件语义理解内容，IM 展示及正常渠道回复保持；自动获取仅使用受保护 IM 资源或经校验的官方渠道媒体源（如受控微信官方媒体域名，且禁止跨域重定向）。
 
 #### Scenario: 伪造目标与越权资源
-- **WHEN** 消息图片或自动转发引用内网、loopback、任意外部 URL、跳转到非许可来源或未授权会话附件
-- **THEN** 不因消息处理自动抓取目标或转发凭据；大小/类型/超时限制在实际读取时生效，不先无限下载再检查。
-- **AND** 错误反馈能区分附件不可用且不泄漏令牌、内部地址细节或完整敏感 URL；普通链接不被自动当图片抓取。
+- **WHEN** 消息图片、分享卡片链接或自动转发引用非受控内网/loopback、任意外部网页 URL、跳转到非许可来源或未授权会话附件
+- **THEN** 通道预处理与出站渲染均不自动抓取该外部网页或非许可目标，也不转发内部凭据；大小、类型与超时限制在实际流式读取时生效，不先无限下载再检查。
+- **AND** 错误反馈能区分附件不可用且不泄漏令牌、内部地址细节或完整敏感 URL；普通网页链接与公众号文章链接保持为文本/卡片元数据交由 Agent 受控工具按需读取，不被通道层自动抓取。
 
 ### Requirement: PA 飞书主人私聊身份与交付
 
-PA 复用首个发送者持久绑定的主人身份。已绑定主人与 PA 的飞书单聊具有与 Web 主人私聊相同的交办权限；主人回复和定时提醒送到该单聊不经过对外披露审查。群聊与其他私聊不取得该豁免。普通工具权限保持有效。
+飞书在各协作范围下都以该渠道首个实时发送者为主人并保存其 `open_id`；个人微信以扫码绑定确认的微信用户标识作为唯一主人。「项目级」（`project`）与「私有」（`owner_only`）时仅递送已绑定主人与 Agent 的外部私聊，跳过群消息和其他私聊。已绑定主人与 PA 的飞书单聊及微信单聊均具有与 Web 主人私聊相同的交办权限；主人回复和定时提醒送到对应外部单聊并同步至内部 IM 影子会话。群聊与其他私聊不取得主人豁免。普通工具权限保持有效。
 
 #### Scenario: 主人单聊收发和提醒
-- WHEN 已绑定主人通过飞书单聊交办并安排提醒
-- THEN PA 在原单聊回复并在到时发送提醒，依据平台回执确认送达
+- **WHEN** 已绑定主人通过飞书单聊或微信单聊向 PA 交办并安排提醒
+- **THEN** PA 在原外部单聊回复并在到时向该单聊发送提醒，依据平台回执确认送达，同时同步至对应内部 IM 影子会话
+
+#### Scenario: 非团队公开档位下向非主人外部渠道会话主动发消息被前置拦截
+- **GIVEN** PA 处于「私有」（`owner_only`），或普通/全局 Agent 处于「私有」（`owner_only`）或「项目级」（`project`）
+- **WHEN** 该助手通过产品工具（如 `send_message` 或 `send_user_message`）尝试向飞书群聊或非绑定主人的外部单聊发送消息
+- **THEN** Gateway 在向外部渠道实际发信及写入内部 IM 影子占位消息之前拒绝该请求，外部渠道与影子会话均不产生对外消息，并向模型返回明确的协作范围限制说明
 
 #### Scenario: 失败输出与新输入隔离
-- GIVEN 旧输出投影失败
-- WHEN 新飞书消息到达
-- THEN 新输入继续持久化和接入，重放不造成重复执行
+- **GIVEN** 旧输出投影失败
+- **WHEN** 新飞书或微信消息到达
+- **THEN** 新输入继续持久化和接入，重放不造成重复执行
+
+### Requirement: 个人微信 channel 扫码连接、仅本人准入与富内容收发
+
+Gateway 支持通过个人微信官方机器人通道（`wechat:<agent_id>`）收发 1:1 私聊消息，不要求用户在第三方开放平台预先手动创建应用。节点受控执行二维码获取、长轮询状态确认、受控官方域名切换与手机数字验证码校验；确认后仅接收扫码绑定者本人的私聊消息，非绑定微信账号发来的消息仅返回受频控拒绝提示，不进入内部 IM 影子会话、Agent 上下文或长期记忆。
+
+微信入站消息自动同步至内部 IM 独立影子会话 `<agent名> · wechat`（沿用外部通道影子会话命名规则），遵循既有触发源决定回复去向、可见回复镜像、运行信息页脚（微信在开启运行信息页脚时以最终回复末尾的紧凑纯文本信息区呈现模型显示名与 context 占用百分比）及 `/new`、`/stop`、`/compact` 跨端会话控制契约。目标 Agent 为 Personal Agent 时，已绑定主人的微信私聊具有与主人内部 IM 私聊及飞书主人单聊相同的本人私聊身份、交办权限与定时提醒投递语义。
+
+入站与出站内容保持如下可观察保证：
+- **文章链接、分享卡片与合并聊天记录**：直接发送的链接及微信送达的分享卡片提取可读标题、摘要与来源链接；微信送达的合并转发聊天记录递归展开子消息的发送者、时间、正文及内嵌媒体/链接/嵌套记录说明，以明确的被转发引用结构呈现且不泄漏原始标记结构；遇到未携带可解析正文的特殊微信条目时，向微信与影子会话同步返回明确可读提示与替代发送建议，绝不静默丢弃。
+- **双层语音、原图、通用文件、视频与引用还原**：语音在微信侧附带现成转写文本时直接呈现转写文本供日常对话理解，并在语音媒体存在时同步保留转码后的原声附件（`voice-raw.wav`/`voice-raw.mp3`）及按需下载说明，供需要处理原始音频文件的场景通过 `download_attachment` 取用（原声拉取异常不阻断已有转写文本）；缺失转写时自动下载解密并还原音频附件（`voice.wav`/`voice.mp3`）交给 Agent 处理（无法直接识别音频时给出明确可读反馈）；16 MiB 以内原图/截图经方向归一化与合规尺寸收敛后在影子会话直接展示为图片附件且不插入多余 `[图片]` 文本；合规通用文件与视频附件同步至影子会话并可供 Agent 在受控目录读取，超限或获取失败双向给出明确原因；全文引用与局部选中文字引用自动还原被引用原文片段或媒体摘要，本地引用索引仅限本机当前绑定可读且随解绑/删除一并清除。
+- **正在输入状态、格式净化、长文切分与图片出站**：运行期间维持微信“正在输入…”状态并在完成、中止或报错后停止；出站文本清理微信不支持的排版标记，超长文本按单条上限安全分段且不截断代码块围栏；Agent 回复或显式发送附带的受控图片加密上传后作为原生微信图片消息发出，并在内部 IM 影子会话同步保留。
+
+#### Scenario: 绑定者微信私聊同步影子会话并拦截非绑定者消息
+- **GIVEN** Gateway 已连接绑定某微信主人的 `wechat:<agent_id>` 通道（普通 Agent 或 Personal Agent）
+- **WHEN** 绑定者本人在微信发送消息并获得回复，同时另一非绑定微信用户向该机器人发送消息
+- **THEN** 绑定者的消息与 Agent 回复同步呈现在微信原对话与内部 IM `<agent名> · wechat` 影子会话中（Personal Agent 按本人私聊身份处理）
+- **AND** 非绑定用户的消息仅收到受频控提示，不进入内部 IM 影子会话或触发 Agent 执行
+
+#### Scenario: 分享卡片、合并转发记录与不支持特殊卡片分别可读或明确提示
+- **WHEN** 绑定者在微信发送公开文章链接/分享卡片、微信已送达记录负载的合并转发聊天记录，或无有效负载的表情包/特殊卡片
+- **THEN** 分享卡片展示标题、摘要与链接并由 Agent 通过受控网页工具按需读取正文；合并转发记录展开各条子消息发言人、时间、文字与内嵌附件说明且与绑定者本轮直接指令分层区分；不支持的特殊条目在微信与影子会话均返回明确提示而不静默丢弃
+
+#### Scenario: 语音双层兜底、原图/文件/视频入站、引用还原与图文分段出站
+- **WHEN** 绑定者在微信发送带转写或无转写的语音、16 MiB 内原图、合规文档/视频附件，或对历史消息做全文/局部文字引用提问，且 Agent 生成含代码块的长回复与图片
+- **THEN** 有转写语音日常直接按文本理解且同步保留原声附件供需要原音频的任务按需下载，无转写语音自动还原音频附件处理或给出明确说明；原图直接作为图片附件展示并进入多模态输入；文件/视频可在受控目录读取（超限明确报错）；引用上下文准确还原；长回复分段不破代码块且图片作为微信图片消息送达并在影子会话同步可见
+
+### Requirement: 个人微信文本工具权限审批与内部 IM 互斥同步
+
+由于个人微信官方机器人通道不提供交互式按钮卡片，当微信触发的单会话（`single_thread`）运行产生需要人工确认的工具权限请求时，Gateway 同时在内部 IM 影子会话呈现标准审批卡片，并在微信私聊发送包含工具名、原因、关键参数摘要及简短文本回复口令（允许 / 拒绝及可选拒绝原因）的可读提示；全局模式（`global`）与 Personal Agent 继续遵循各自的既有对话内确认语义，不额外生成审批卡片。微信纯文本审批口令与内部 IM 审批卡片共享同一权限请求状态机，以先到达的有效决定为准，后到达的重复回复或点击不再重复提交或篡改结果；运行被 `/stop`、`/new`、停用或异常终结时，未决外部审批提示同步失效，不拦截后续正常消息。
+
+#### Scenario: 在微信通过文本回复完成工具审批并同步内部 IM 卡片
+- **GIVEN** 绑定者在微信触发的单会话运行进入待人工审批状态，微信已收到文本审批指引且内部 IM 影子会话已显示审批卡片
+- **WHEN** 绑定者在微信直接发送纯文本允许口令（或带原因的拒绝口令）
+- **THEN** 该审批决定立即生效（拒绝原因同步传入 Agent），微信收到简短处理确认，且内部 IM 影子会话中的审批卡片同步更新为已处理状态
+
+#### Scenario: 内部 IM 先完成审批或运行中止后微信消息不误触发审批
+- **GIVEN** 微信触发的单会话运行同时在内部 IM 影子会话与微信私聊处于待审批状态
+- **WHEN** 绑定者先在内部 IM 点击批准或拒绝，随后又在微信回复允许或拒绝口令
+- **THEN** 内部 IM 的首次决定立即生效并向微信同步已完成提示；随后的微信重复审批口令仅提示该审批已处理，不第二次提交权限决策或误触发无关模型执行
+- **WHEN** 待审批运行因 `/stop`、`/new` 或停用而提前结束，绑定者随后在微信发送包含“1”或“同意”的普通对话消息
+- **THEN** 旧审批随运行结束一并失效，后续普通消息按正常对话处理而不报错吞消息

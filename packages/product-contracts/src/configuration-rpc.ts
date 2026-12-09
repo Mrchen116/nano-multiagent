@@ -1,4 +1,7 @@
+import type {CapabilityBlock} from './capabilities.js';
+import { isCollaborationScope, type CollaborationScope } from './collaboration.js';
 import type { PersonalAgentIdentity } from './personal-agent.js';
+import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-runtimes.js';
 
 /** Public configuration fields carried by the existing node configuration protocol.
  *
@@ -9,26 +12,29 @@ export type AgentConfigurationFields = {
   agent_id?: string;
   display_name?: string | null;
   skills?: string[] | null;
-  skills_selection_mode?: string | null;
+  skills_selection_mode?: 'explicit_denylist' | null;
   tool_allowlist?: string[];
-  group_reply_policy?: string | null;
+  collaboration_scope?: CollaborationScope;
   default_model?: string | null;
   model_fallbacks?: string[];
   reasoning_effort?: string | null;
   approval_mode?: 'cc' | 'codex' | null;
   work_mode?: string;
+  worker_policy?: AgentWorkerPolicy | null;
   workspace_root?: string | null;
   features?: Record<string, boolean>;
-  custom_prompt?: string | null;
   heartbeat_json?: string | null;
   personal_agent?: PersonalAgentIdentity;
   workspace_is_default?: boolean | null;
   confirm_existing_workspace?: boolean;
+  confirm_scope_widen?: boolean;
   create_operation_id?: string;
 };
 
 /** Durable intent identity is separate from the transport request identity. */
 export interface ConfigurationIntent {
+  /** One-time creation input, never a saved Agent configuration field. */
+  initial_role?: string;
   operation_id: string;
   candidate_fingerprint: string;
   expected_previous_fingerprint: string | null;
@@ -43,7 +49,7 @@ export interface ConfigurationResult {
   agent?: AgentConfigurationFields | null;
   error_code?: string;
   message?: string;
-  blocks?: unknown[];
+  blocks?: CapabilityBlock[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -63,16 +69,37 @@ function record(value: unknown): Record<string, unknown> {
 export function parseAgentConfigurationFields(value: unknown): AgentConfigurationFields {
   const p = record(value);
   for (const key of ['agent_id','work_mode','create_operation_id'] as const) field(p, key, text);
-  for (const key of ['display_name','skills_selection_mode','group_reply_policy','default_model','reasoning_effort','workspace_root','custom_prompt','heartbeat_json'] as const) field(p, key, nullableText);
+  for (const key of ['display_name','default_model','reasoning_effort','workspace_root','heartbeat_json'] as const) field(p, key, nullableText);
+  field(p, 'skills_selection_mode', value => value === null || value === 'explicit_denylist');
   for (const key of ['tool_allowlist','model_fallbacks'] as const) field(p, key, strings);
+  field(p, 'collaboration_scope', isCollaborationScope);
   field(p, 'skills', value => value === null || strings(value));
+  if (Array.isArray(p.skills) && p.skills.length > 0 && p.skills_selection_mode !== 'explicit_denylist') {
+    throw new Error('Invalid configuration field: skills_selection_mode');
+  }
   field(p, 'approval_mode', value => value === null || value === 'cc' || value === 'codex');
+  field(p, 'worker_policy', value => {
+    try { normalizeAgentWorkerPolicy(value); return true; } catch { return false; }
+  });
   field(p, 'features', value => isRecord(value) && Object.values(value).every(boolean));
   field(p, 'workspace_is_default', value => value === null || boolean(value));
   field(p, 'confirm_existing_workspace', boolean);
+  field(p, 'confirm_scope_widen', boolean);
   field(p, 'personal_agent', value => isRecord(value) && text(value.bindingId) && text(value.ownerId)
     && text(value.conversationId) && Number.isSafeInteger(value.epoch) && Number(value.epoch) > 0);
   // The assertion follows checks for every field in the public projection. Extra
   // node metadata remains on the original object for durable receipt fidelity.
   return p as AgentConfigurationFields;
+}
+
+// A managed Windows worker loads the installed DSH and Nano bundles before it can mount a candidate.
+const windowsInspectionStartupMs = 30 * 60_000;
+
+/** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
+export function inspectionTimeouts(windows: boolean) {
+  if (!windows) return {startupMs: 0, managedWorkerMs: 7_000, workerMs: 7_000, cleanupMs: 500, nodeMs: 8_000, rpcMs: 9_000};
+  const managedWorkerMs = 12 * 60_000, workerMs = 120_000, cleanupMs = 30_000;
+  // A retry may wait for its cancelled predecessor to release, then reclaim its own worker.
+  const nodeMs = windowsInspectionStartupMs + managedWorkerMs + 2 * cleanupMs + 5_000;
+  return {startupMs: windowsInspectionStartupMs, managedWorkerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 5_000};
 }

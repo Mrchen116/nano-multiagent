@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""Determine affected CI jobs from Git changes with fail-safe full fallback."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+SCOPE_KEYS = (
+    "repo_contracts",
+    "backend_tests",
+    "eval_tests",
+    "frontend",
+    "desktop",
+    "ios_test",
+    "ios_archive",
+)
+
+FULL_TRIGGER_FILES = frozenset(
+    {
+        ".github/workflows/ci.yml",
+        "scripts/ci_change_scope.py",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "tsconfig.base.json",
+        "scripts/generate-client-contracts.ts",
+        "scripts/generate-desktop-http.ts",
+        "scripts/generate-interactive-ui.ts",
+        "scripts/generate-ios-interactive.ts",
+        "scripts/render-desktop-local.ts",
+        "scripts/render-window-bridge.ts",
+        "scripts/render-windows-host-contract.ts",
+        "scripts/build-node-release.mjs",
+    }
+)
+FULL_TRIGGER_PREFIXES = (
+    "packages/product-contracts/",
+    "src/IM/shared/",
+    "scripts/contract-inventory/",
+)
+
+DOCS_AND_META_FILES = frozenset(
+    {
+        "LICENSE",
+        "CONTRIBUTING.md",
+        ".gitignore",
+        ".gitattributes",
+        ".github/pull_request_template.md",
+        ".github/labels.json",
+        ".github/workflows/issue-triage.yml",
+        ".github/workflows/desktop-candidate.yml",
+        ".github/workflows/node-release.yml",
+        ".github/workflows/windows-candidate.yml",
+    }
+)
+DOCS_AND_META_PREFIXES = (
+    "docs/",
+    ".github/ISSUE_TEMPLATE/",
+    ".agents/",
+    ".claude/",
+    ".codex/",
+    ".vscode/",
+)
+
+PURE_PYTHON_FILES = frozenset(
+    {
+        "pyproject.toml",
+        "tests/conftest.py",
+        "tests/__init__.py",
+        "scripts/docs-check",
+        "scripts/fixtures/README.md",
+    }
+)
+NODE_CONTRACT_TESTS = frozenset(
+    {
+        "tests/contract/test_runtime_dependency_contract.py",
+        "tests/contract/test_trajectory_fork_materialization.py",
+        "tests/contract/test_client_contract_parity.py",
+        "tests/unit/test_desktop_packaging.py",
+    }
+)
+
+# Markdown paths that are runtime assets or test fixtures rather than plain docs.
+NON_DOC_MARKDOWN_PREFIXES = (
+    "tests/",
+    "evals/spec_design_alignment/base_repo/",
+    "evals/spec_design_alignment/cases/",
+    "evals/agent_coordination/cases/",
+)
+
+# `evals/` paths directly or transitively imported/invoked by `packages/` or `apps/` tests.
+EVAL_BACKEND_FILES = frozenset(
+    {
+        "evals/memory/nano-product.ts",
+        "evals/owner-chat-product.ts",
+        "evals/memory/dataset.ts",
+        "evals/eval_common.py",
+        "evals/pa-eval-rig.ts",
+    }
+)
+EVAL_BACKEND_PREFIXES = (
+    "evals/halo/",
+    "evals/dolphinbench/",
+)
+
+# Strict fail-safe allowlist of `evals/` files verified covered exclusively by `tooling` (pytest/ruff).
+EVAL_TOOLING_ONLY_FILES = frozenset(
+    {
+        "evals/prospective/dataset.py",
+        "evals/prospective/mcp_server.py",
+        "evals/prospective/run.py",
+        "evals/prospective/scorer.py",
+        "evals/triggerbench/dataset.py",
+        "evals/triggerbench/judge.py",
+        "evals/triggerbench/run.py",
+        "evals/spec_design_alignment/validate_dataset.py",
+        "evals/spec_design_alignment/source-roots.json",
+    }
+)
+EVAL_TOOLING_ONLY_PREFIXES = (
+    "evals/prospective/data/",
+    "evals/spec_design_alignment/schema/",
+    "evals/spec_design_alignment/templates/",
+    "evals/spec_design_alignment/receipts/",
+    "evals/spec_design_alignment/diagnostics/",
+)
+EVAL_TOOLING_ONLY_TOP_PY_DIRS = (
+    "evals/agent_coordination/",
+    "evals/pa_disclosure_review/",
+)
+
+# Core frontend auth/cache/i18n modules transitively imported by backend HTTP
+# contract tests, Desktop local-wire fixture, and iOS interactive WKWebView bundle.
+FRONTEND_CORE_SHARED_PREFIXES = (
+    "src/IM/frontend/src/features/auth/",
+    "src/IM/frontend/src/i18n/",
+)
+FRONTEND_CORE_SHARED_FILES = frozenset(
+    {
+        "src/IM/frontend/src/desktop/desktop-context.ts",
+        "src/IM/frontend/src/features/chat/chat-list-cache.ts",
+        "src/IM/frontend/src/features/chat/chat-local-db.ts",
+        "src/IM/frontend/package.json",
+        "src/IM/frontend/package-lock.json",
+    }
+)
+
+FRONTEND_SHARED_BACKEND_PREFIXES = (
+    *FRONTEND_CORE_SHARED_PREFIXES,
+    "src/IM/frontend/src/features/settings/",
+)
+FRONTEND_SHARED_BACKEND_FILES = FRONTEND_CORE_SHARED_FILES
+
+FRONTEND_DESKTOP_PREFIXES = (
+    *FRONTEND_CORE_SHARED_PREFIXES,
+    "src/IM/frontend/src/desktop/",
+)
+FRONTEND_DESKTOP_FILES = FRONTEND_CORE_SHARED_FILES
+
+FRONTEND_IOS_PREFIXES = (
+    *FRONTEND_CORE_SHARED_PREFIXES,
+    "src/IM/frontend/src/ios-interactive/",
+    "src/IM/frontend/src/features/chat/interactive/open-intelligent-ui/",
+)
+FRONTEND_IOS_FILES = FRONTEND_CORE_SHARED_FILES | frozenset(
+    {
+        "src/IM/frontend/src/features/chat/interactive/renderer-library.ts",
+        "src/IM/frontend/vite.ios.config.ts",
+    }
+)
+FRONTEND_IOS_ARCHIVE_FILES = frozenset(
+    {
+        "src/IM/frontend/vite.ios.config.ts",
+        "src/IM/frontend/package.json",
+        "src/IM/frontend/package-lock.json",
+    }
+)
+
+IOS_ARCHIVE_PREFIXES = (
+    "src/IM/ios/NanoIM.xcodeproj/",
+    "src/IM/ios/scripts/",
+    "src/IM/ios/Config/",
+    "src/IM/ios/Runtime/",
+)
+IOS_ARCHIVE_SUFFIXES = (".plist", ".xcconfig", ".entitlements")
+
+
+@dataclass(frozen=True)
+class ScopeDecision:
+    """Computed CI scope switches and human-readable reasons."""
+
+    repo_contracts: bool
+    backend_tests: bool
+    eval_tests: bool
+    frontend: bool
+    desktop: bool
+    ios_test: bool
+    ios_archive: bool
+    reasons: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, bool]:
+        """Return boolean switch mapping for all 7 CI scopes."""
+        return {
+            "repo_contracts": self.repo_contracts,
+            "backend_tests": self.backend_tests,
+            "eval_tests": self.eval_tests,
+            "frontend": self.frontend,
+            "desktop": self.desktop,
+            "ios_test": self.ios_test,
+            "ios_archive": self.ios_archive,
+        }
+
+
+def _all_true(reason: str) -> ScopeDecision:
+    return ScopeDecision(True, True, True, True, True, True, True, (reason,))
+
+
+def _all_false(reason: str) -> ScopeDecision:
+    return ScopeDecision(False, False, False, False, False, False, False, (reason,))
+
+
+def _is_frontend_tsconfig(path: str) -> bool:
+    return (
+        path.startswith("src/IM/frontend/tsconfig")
+        and "/" not in path[len("src/IM/frontend/") :]
+        and path.endswith(".json")
+    )
+
+
+def _is_pure_local_script(path: str) -> bool:
+    """Match only the 6 script classes confirmed skipped by inventory:contracts and vitest."""
+    if path in {"scripts/docs-check", "scripts/fixtures/README.md"}:
+        return True
+    if not path.startswith("scripts/"):
+        return False
+    name = Path(path).name
+    if path.startswith("scripts/fixtures/") and path.endswith(".py"):
+        return True
+    if "/" not in path[len("scripts/") :]:
+        if name.startswith(("e2e-", "e2e_")) and name.endswith((".sh", ".py")):
+            return True
+        if name in {
+            "verify_pa_proactivity_24h.py",
+            "verify_global_agent_proactivity_24h.py",
+        }:
+            return True
+    return False
+
+
+def _is_runtime_asset_path(path: str) -> bool:
+    parts = Path(path).parts
+    return len(parts) >= 3 and parts[0] in {"packages", "apps"} and parts[2] == "assets"
+
+
+def _is_non_runtime_markdown(path: str) -> bool:
+    if not path.endswith(".md"):
+        return False
+    if _is_runtime_asset_path(path):
+        return False
+    return not any(path.startswith(prefix) for prefix in NON_DOC_MARKDOWN_PREFIXES)
+
+
+def _is_docs_or_meta(path: str) -> bool:
+    if path in DOCS_AND_META_FILES:
+        return True
+    if _is_non_runtime_markdown(path):
+        return True
+    return any(path.startswith(prefix) for prefix in DOCS_AND_META_PREFIXES)
+
+
+def _is_eval_tooling_only(path: str) -> bool:
+    if path in EVAL_TOOLING_ONLY_FILES:
+        return True
+    if any(path.startswith(prefix) for prefix in EVAL_TOOLING_ONLY_PREFIXES):
+        return True
+    for prefix in EVAL_TOOLING_ONLY_TOP_PY_DIRS:
+        if (
+            path.startswith(prefix)
+            and "/" not in path[len(prefix) :]
+            and path.endswith(".py")
+        ):
+            return True
+    return False
+
+
+def _is_pure_python_tooling(path: str) -> bool:
+    if path in PURE_PYTHON_FILES:
+        return True
+    if path in NODE_CONTRACT_TESTS:
+        return False
+    if path.startswith("tests/unit/") and path.endswith(".py"):
+        return True
+    if path.startswith("tests/integration/") and path.endswith(".py"):
+        return True
+    if path.startswith("tests/contract/") and path.endswith(".py"):
+        return True
+    return _is_pure_local_script(path)
+
+
+def classify_changed_paths(
+    changed_paths: list[str], *, event_name: str = "pull_request"
+) -> ScopeDecision:
+    """Compute CI job triggers from changed repository paths.
+
+    Args:
+        changed_paths: POSIX relative paths touched in the diff (including both
+            source and destination paths for renames/copies).
+        event_name: GitHub Actions event name (`pull_request`, `push`, `merge_group`).
+
+    Returns:
+        ScopeDecision with the 7 boolean triggers and diagnostic reasons.
+    """
+    if event_name != "pull_request":
+        return _all_true(f"non-PR event ({event_name}) -> full run")
+    if not changed_paths:
+        return _all_false("empty diff -> skip heavy jobs")
+
+    flags = {key: False for key in SCOPE_KEYS}
+    reasons: list[str] = []
+
+    for raw_path in changed_paths:
+        path = raw_path.strip()
+        while path.startswith("./"):
+            path = path[2:]
+        if not path:
+            continue
+
+        if path in FULL_TRIGGER_FILES or any(
+            path.startswith(prefix) for prefix in FULL_TRIGGER_PREFIXES
+        ):
+            return _all_true(f"shared/infrastructure change ({path}) -> full run")
+
+        if _is_docs_or_meta(path):
+            reasons.append(f"docs/meta ({path}) -> tooling only")
+            continue
+
+        if _is_pure_python_tooling(path):
+            reasons.append(f"pure python tooling ({path}) -> tooling only")
+            continue
+
+        matched = False
+
+        if path in NODE_CONTRACT_TESTS:
+            flags["repo_contracts"] = True
+            matched = True
+
+        elif path == "tests/integration/windows-worker-launch.test.mjs":
+            flags["repo_contracts"] = True
+            flags["desktop"] = True
+            matched = True
+
+        elif path == "vitest.config.ts":
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            matched = True
+
+        elif path.startswith("config/"):
+            flags["backend_tests"] = True
+            matched = True
+
+        elif path.startswith("apps/im-server/"):
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            flags["frontend"] = True
+            flags["desktop"] = True
+            flags["ios_test"] = True
+            matched = True
+
+        elif path.startswith("apps/node/"):
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            flags["desktop"] = True
+            matched = True
+
+        elif path.startswith("apps/desktop/"):
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            flags["desktop"] = True
+            matched = True
+
+        elif path.startswith("packages/"):
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            flags["desktop"] = True
+            if path.startswith(
+                (
+                    "packages/dsh-integration/assets/interactive-ui/",
+                    "packages/personal-assistant/assets/skills/nano-interactive-ui/",
+                )
+            ):
+                flags["frontend"] = True
+            matched = True
+
+        elif path.startswith("evals/"):
+            if path in EVAL_BACKEND_FILES or any(
+                path.startswith(prefix) for prefix in EVAL_BACKEND_PREFIXES
+            ):
+                flags["repo_contracts"] = True
+                flags["backend_tests"] = True
+                matched = True
+            elif _is_eval_tooling_only(path):
+                reasons.append(f"eval python/data tooling ({path}) -> tooling only")
+                continue
+            else:
+                flags["repo_contracts"] = True
+                flags["eval_tests"] = True
+                matched = True
+
+        elif path.startswith("packaging/windows-host/") or path.startswith(
+            "packaging/desktop/windows/"
+        ):
+            flags["repo_contracts"] = True
+            flags["backend_tests"] = True
+            flags["desktop"] = True
+            matched = True
+
+        elif path.startswith("packaging/desktop/"):
+            flags["repo_contracts"] = True
+            flags["desktop"] = True
+            matched = True
+
+        elif path.startswith("src/IM/frontend/"):
+            flags["repo_contracts"] = True
+            flags["frontend"] = True
+            if path in FRONTEND_SHARED_BACKEND_FILES or any(
+                path.startswith(prefix) for prefix in FRONTEND_SHARED_BACKEND_PREFIXES
+            ):
+                flags["backend_tests"] = True
+            if (
+                path in FRONTEND_DESKTOP_FILES
+                or _is_frontend_tsconfig(path)
+                or any(path.startswith(prefix) for prefix in FRONTEND_DESKTOP_PREFIXES)
+            ):
+                flags["desktop"] = True
+            if (
+                path in FRONTEND_IOS_FILES
+                or _is_frontend_tsconfig(path)
+                or any(path.startswith(prefix) for prefix in FRONTEND_IOS_PREFIXES)
+            ):
+                flags["ios_test"] = True
+            if path in FRONTEND_IOS_ARCHIVE_FILES:
+                flags["ios_archive"] = True
+            matched = True
+
+        elif path.startswith("src/IM/ios/"):
+            flags["repo_contracts"] = True
+            flags["ios_test"] = True
+            if path.startswith("src/IM/ios/Runtime/"):
+                flags["backend_tests"] = True
+            if any(path.startswith(prefix) for prefix in IOS_ARCHIVE_PREFIXES) or (
+                path.endswith(IOS_ARCHIVE_SUFFIXES)
+            ):
+                flags["ios_archive"] = True
+            matched = True
+
+        elif path.startswith("scripts/"):
+            flags["repo_contracts"] = True
+            if path == "scripts/migrate_model_delivery_receipts.py" or path.endswith(
+                (".ts", ".mjs", ".js")
+            ):
+                flags["backend_tests"] = True
+            matched = True
+
+        if not matched:
+            return _all_true(f"unclassified path ({path}) -> fail-safe full run")
+
+        enabled = [k for k in SCOPE_KEYS if flags[k]]
+        reasons.append(f"{path} -> {', '.join(enabled)}")
+
+    return ScopeDecision(
+        repo_contracts=flags["repo_contracts"],
+        backend_tests=flags["backend_tests"],
+        eval_tests=flags["eval_tests"],
+        frontend=flags["frontend"],
+        desktop=flags["desktop"],
+        ios_test=flags["ios_test"],
+        ios_archive=flags["ios_archive"],
+        reasons=tuple(reasons),
+    )
+
+
+def _resolve_base_ref(repo_root: Path, raw_base_ref: str) -> str:
+    base_ref = raw_base_ref.strip() or "origin/develop"
+    candidates: list[str] = []
+    if not base_ref.startswith("origin/"):
+        candidates.append(f"origin/{base_ref}")
+    candidates.append(base_ref)
+    for candidate in candidates:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
+            cwd=repo_root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0:
+            return candidate
+    raise RuntimeError(f"Unable to resolve base git ref {base_ref!r} in {repo_root}")
+
+
+def _git_touched_paths(repo_root: Path, base_ref: str, head_sha: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "diff", "--name-status", "-z", f"{base_ref}...{head_sha}"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git diff --name-status failed: {stderr}")
+
+    tokens = [token.decode("utf-8") for token in proc.stdout.split(b"\x00")]
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    paths: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")):
+            paths.append(tokens[idx])
+            paths.append(tokens[idx + 1])
+            idx += 2
+        else:
+            paths.append(tokens[idx])
+            idx += 1
+    return paths
+
+
+def _write_github_output(output_path: Path, decision: ScopeDecision) -> None:
+    lines = [
+        f"{key}={'true' if value else 'false'}\n"
+        for key, value in decision.as_dict().items()
+    ]
+    with output_path.open("a", encoding="utf-8") as handle:
+        handle.writelines(lines)
+
+
+def _write_step_summary(summary_path: Path, decision: ScopeDecision) -> None:
+    rows = [
+        "### CI Change Scope\n\n",
+        "| Scope | Run |\n|---|---|\n",
+    ]
+    for key, value in decision.as_dict().items():
+        rows.append(f"| `{key}` | `{'true' if value else 'false'}` |\n")
+    if decision.reasons:
+        rows.append("\n- " + "\n- ".join(decision.reasons[:25]) + "\n")
+    with summary_path.open("a", encoding="utf-8") as handle:
+        handle.writelines(rows)
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", type=Path, default=None)
+    parser.add_argument(
+        "--event-name", default=os.environ.get("GITHUB_EVENT_NAME", "pull_request")
+    )
+    parser.add_argument("--base-ref", default=os.environ.get("GITHUB_BASE_REF", ""))
+    parser.add_argument("--head-sha", default="HEAD")
+    parser.add_argument("--changed-files", nargs="*", default=None)
+    parser.add_argument("--github-output", default=os.environ.get("GITHUB_OUTPUT", ""))
+    parser.add_argument(
+        "--step-summary", default=os.environ.get("GITHUB_STEP_SUMMARY", "")
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Compute CI scopes and write optional GitHub Actions outputs."""
+    args = _parse_args(argv)
+    repo_root = (args.repo_root or Path.cwd()).resolve()
+
+    if args.event_name != "pull_request":
+        decision = classify_changed_paths([], event_name=args.event_name)
+    elif args.changed_files is not None:
+        decision = classify_changed_paths(
+            args.changed_files, event_name=args.event_name
+        )
+    else:
+        try:
+            resolved_base = _resolve_base_ref(repo_root, args.base_ref)
+            paths = _git_touched_paths(repo_root, resolved_base, args.head_sha)
+            decision = classify_changed_paths(paths, event_name=args.event_name)
+        except RuntimeError as exc:
+            print(f"[fail-safe] {exc}", file=sys.stderr)
+            decision = _all_true(f"git diff unavailable ({exc}) -> fail-safe full run")
+
+    if args.github_output:
+        _write_github_output(Path(args.github_output), decision)
+    if args.step_summary:
+        _write_step_summary(Path(args.step_summary), decision)
+
+    print(
+        json.dumps(
+            {**decision.as_dict(), "reasons": list(decision.reasons)},
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -8,6 +8,8 @@
 
 | 主题 | 状态与用途 |
 |---|---|
+| [PM-Bench 前瞻性记忆评测拆解与 Nano 适用性裁决](pmbench-proactive-eval-assessment-2026-12-08/README.md) | 拆解 `genglinliu/PMBench@e1093c47` 的 Virtual Week 模拟协议与原始形态，记录不接入 Nano 的裁决依据，并指向 `feat-889` 沉淀的通用评测基础设施 |
+| [PA 用户 Context 来源与微信获取边界](personal-agent-context-sources-2026-11-26/README.md) | 对比 Linger、Muse、Instinct、Persona 的七类用户 Context 来源，并记录微信 iLink、CUA、虚拟机与本地 WCDB 解密的风控实证边界 |
 | [Intelligent UI 开源选型](intelligent-ui-open-source-2026-10-19/README.md) | OpenUI、json-render 等候选的维护证据、交互机制与 feat-617 选型快照；已补实施验收入口 |
 | [`claude-code-auto-mode-classifier-2026-08-13/`](claude-code-auto-mode-classifier-2026-08-13/README.md) | 核验 Nano 旧 Auto Mode prompt 的 Claude Code 来源，并以 installed 2.1.227 runtime trace 记录当前两阶段 Security Monitor classifier |
 | [`llm-user-simulator-agent-evaluation-2026-08-10/`](llm-user-simulator-agent-evaluation-2026-08-10/README.md) | 研究交互式 Agent 评测中的模拟用户、渐进披露与 sim-to-real 风险，并推导 feat-532 的受控 Owner Proxy |

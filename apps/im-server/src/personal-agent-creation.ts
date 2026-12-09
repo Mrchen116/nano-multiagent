@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
-import {featureClosure, featureDependencies} from '@nano/product-contracts/capabilities';
+import {definitionsForRole, featureClosure, sanitizeStaticToolAllowlist} from '@nano/product-contracts/capabilities';
 import {all, one, fail, now, type Row} from './context.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {createAgent, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
@@ -10,15 +10,16 @@ import {requireSettingsNodeOnline} from './agent-settings.js';
 
 const fields = {
   agent_id:'Required stable unique Agent ID. Keep it unchanged while recovering this request.',
-  display_name:'Required visible name.',description:'Short purpose description.',custom_prompt:'Complete agreed responsibilities and instructions; do not copy unrelated private history.',
+  display_name:'Required visible name.',description:'Short purpose description.',initial_role:'Optional initial ROLE.md agreement (at most 2,000 UTF-16 code units), saved once at creation. Follow the nano-role-agreement standard: focus positively on target outcomes, recurring workflows, proactive follow-up, and division of work; keep boundaries brief and relevant, and omit it if the owner prefers to define responsibilities later with the new Agent.',
   work_mode:'single_thread (separate chat contexts) or global (one continuous cross-chat Agent). Omit to use global.',
   default_model:'A model name from capabilities.models, or null to inherit platform_default_model.',
   model_fallbacks:'Ordered model names, excluding the primary model.',reasoning_effort:'A level declared by the chosen model, or null for its default.',
   approval_mode:'cc, codex, or null to follow the target computer.',
-  skills:'Skill names from the target catalog.',skills_selection_mode:'explicit_allowlist, explicit_denylist, or default_discovery.',
+  worker_policy:'Optional worker runtime/model policy for global agents, or null to inherit the target computer enabled runtimes.',
+  skills:'Disabled skill names (denylist). Leave [] to enable all discovered skills; do NOT populate from capabilities.skills[].default_on—only list skills you want to disable.',skills_selection_mode:'Always "explicit_denylist".',
   tool_allowlist:'Tool names from the target catalog. Enabled Features require their declared dependencies.',
-  features:'Boolean settings by capabilities.features[].key. Include required Features, tools and Skills together.',
-  group_reply_policy:'manual, mention_only or always.',
+  features:'Boolean settings by capabilities.features[].key. Include required Features and tools together, and do NOT put required Skills into configuration.skills (skills is a denylist).',
+  collaboration_scope:"team (default: visible to team colleagues for direct and group collaboration), project (project-scoped: visible, direct-messageable, and Work-transparent only to team members currently sharing an active private group with this Agent), or owner_only (private: hidden from colleagues; communicates only with the owner and the owner's own Agents).",
   workspace_root:'null uses the target computer default; custom paths are validated by that computer.',
   confirm_existing_workspace:'true only after the owner explicitly confirms using the specified existing directory; never overwrite its contents.',
 };
@@ -43,27 +44,38 @@ export class PersonalAgentCreation {
       const nodes=all(ctx.db,'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? ORDER BY node_id',binding.owner_id);
       const capabilities=await readNodeCreationCapabilities(ctx,id,binding.owner_id);
       // Recommend a valid dependency closure, using this computer's actual catalog.
-      const features=featureClosure(Object.fromEntries(featureDependencies.map(feature=>{
+      const roleFeatures=definitionsForRole(false, undefined, 'global');
+      const features=featureClosure(Object.fromEntries(roleFeatures.map(feature=>{
         const available=capabilities.features.find((entry:Row)=>entry.key===feature.key);
         return [feature.key,!!available?.default_on && available.available!==false];
-      })));
-      const dependencies=featureDependencies.filter(feature=>features[feature.key]);
-      const defaults={work_mode:'global',group_reply_policy:'mention_only',default_model:null,
-        model_fallbacks:[],reasoning_effort:null,approval_mode:null,workspace_root:null,features,
-        skills_selection_mode:'explicit_allowlist',
-        skills:[...new Set([...capabilities.skills.filter((s:Row)=>s.default_on).map((s:Row)=>s.name),...dependencies.flatMap(feature=>feature.requires.skills)])],
-        tool_allowlist:[...new Set([...capabilities.tools.filter((t:Row)=>t.default_on).map((t:Row)=>t.name),...dependencies.flatMap(feature=>feature.requires.tools)])]};
+      })), roleFeatures);
+      const dependencies=roleFeatures.filter(feature=>features[feature.key]);
+      const defaults={work_mode:'global',collaboration_scope:'team',default_model:null,
+        model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
+        skills_selection_mode:'explicit_denylist' as const,
+        skills:[] as string[],
+        tool_allowlist:sanitizeStaticToolAllowlist(
+          [...capabilities.tools.filter((t:Row)=>t.default_on && t.source_group!=='workspace').map((t:Row)=>t.name),...dependencies.flatMap(feature=>feature.requires.tools)],
+          'global',
+          'root',
+          capabilities.tools.filter((t:Row)=>t.source_group==='workspace').map((t:Row)=>t.name),
+        )};
       return {node_id:id,recommended_node_id:binding.node_id,nodes,capabilities,configuration_fields:fields,defaults};
     }
     if(!['create','status'].includes(args.action))fail(422,'invalid_creation_action');
     if(typeof args.request_key!=='string'||!args.request_key.trim())fail(422,'request_key is required');
     let record=one(ctx.db,'SELECT * FROM pa_agent_creations WHERE binding_id=? AND request_key=?',binding.binding_id,args.request_key);
     if(args.action==='status'&&!record)return {status:'not_started',request_key:args.request_key};
+    if(record && one(ctx.db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND state='deleted'",record.agent_id)) {
+      if(args.action==='create') this.pa.ownerMessage(binding,args.source_message_id);
+      return {status:'deleted',request_key:args.request_key};
+    }
     if(args.action==='create') {
       this.pa.ownerMessage(binding,args.source_message_id);
       const node=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,node,binding.owner_id);
       const configuration=parseConfigurationInput(args.configuration,true);
+      if(one(ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',configuration.agent_id)) fail(409,'agent_id already exists');
       const frozen=sortedJsonUtf8(configuration);
       if(record) {
         if(record.node_id!==node||record.configuration_json!==frozen)fail(409,'creation_request_key_conflict');

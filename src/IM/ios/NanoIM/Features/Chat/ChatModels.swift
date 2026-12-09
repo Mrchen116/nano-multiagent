@@ -1,5 +1,90 @@
 import Foundation
 
+struct ChatCardPreview: Codable, Sendable, Hashable {
+    var title: String?
+}
+
+/// Only task notices have the server-generated actor prefix and task link.
+struct ChatPreviewNotice: Codable, Sendable, Hashable {
+    let kind: String?
+    let graph_id: String?
+    let change_kinds: [String]?
+
+    func summary(content: String?) -> String? {
+        guard kind == "task_graph" else { return nil }
+        let changes = change_kinds ?? []
+        let action: String
+        if changes.contains("created") { action = L("新建任务", "Task created") }
+        else if changes.contains("deleted") { action = L("任务已删除", "Task deleted") }
+        else if changes.contains("assignment") { action = L("任务分配更新", "Task assignment updated") }
+        else if changes.contains("status") { action = L("任务状态更新", "Task status updated") }
+        else { action = L("任务更新", "Task updated") }
+        // The server caps previews at 120 characters. Require a link to this graph
+        // before using its label, as the truncated content alone is ambiguous.
+        guard let graph_id, !graph_id.isEmpty, let content, let start = content.range(of: "：["),
+              let end = content.range(of: "](/tasks/" + graph_id, range: start.upperBound..<content.endIndex) else { return action }
+        let title = MarkdownContent.copy(String(content[start.upperBound..<end.lowerBound]))
+        return title.isEmpty ? action : action + " · " + title
+    }
+}
+
+struct ConversationUnreadSegments: Equatable, Sendable {
+    var main: Int
+    var threads: Int
+}
+
+enum UnreadThreadJumpDirection: String, Equatable, Sendable {
+    case above
+    case below
+}
+
+struct UnreadThreadJumpTarget: Equatable, Sendable {
+    var direction: UnreadThreadJumpDirection
+    var targetRootID: String
+    var totalUnreadThreads: Int
+}
+
+enum UnreadThreadJumpSelector {
+    static func select(
+        unreadThreadIDs: [String],
+        loadedRootIDs: [String],
+        visibleRootIDs: Set<String>
+    ) -> UnreadThreadJumpTarget? {
+        let total = unreadThreadIDs.count
+        guard total > 0 else { return nil }
+
+        var indexByID: [String: Int] = [:]
+        indexByID.reserveCapacity(loadedRootIDs.count)
+        for (idx, id) in loadedRootIDs.enumerated() {
+            indexByID[id] = idx
+        }
+
+        var lastVisibleIdx = -1
+        for (idx, id) in loadedRootIDs.enumerated() where visibleRootIDs.contains(id) {
+            lastVisibleIdx = idx
+        }
+
+        var above: [String] = []
+        var below: [String] = []
+        for rootID in unreadThreadIDs {
+            if visibleRootIDs.contains(rootID) { continue }
+            if let loadedIdx = indexByID[rootID], lastVisibleIdx != -1, loadedIdx > lastVisibleIdx {
+                below.append(rootID)
+            } else {
+                above.append(rootID)
+            }
+        }
+
+        if let firstBelow = below.first {
+            return UnreadThreadJumpTarget(direction: .below, targetRootID: firstBelow, totalUnreadThreads: total)
+        }
+        if let firstAbove = above.first {
+            return UnreadThreadJumpTarget(direction: .above, targetRootID: firstAbove, totalUnreadThreads: total)
+        }
+        return nil
+    }
+}
+
 struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var id: String
     var title: String
@@ -12,7 +97,12 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var is_pinned: Bool
     var is_muted: Bool
     var unread_count: Int
+    var main_unread_count: Int? = nil
+    var unread_thread_count: Int? = nil
     var last_message_preview: String?
+    var last_message_sender_name: String?
+    var last_message_card: ChatCardPreview?
+    var last_message_system_notice: ChatPreviewNotice?
     var last_message_at: String?
     var created_at: String
     var run_state: String?
@@ -24,16 +114,44 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var dissolved_at: String?
     var is_member: Bool?
     var can_write: Bool?
+    var write_blocked_reason: String? = nil
     var is_observer: Bool?
     var can_change_visibility: Bool?
+    var execution_cleanup_revision: Int?
     var category: String {
+        if is_observer == true { return "network" }
         if type == "direct" { if direct_kind == "agent-agent" { return "network" }; return ["user-user", "user"].contains(direct_kind ?? "") ? "people" : "agent" }
         return !participants.isEmpty && participants.allSatisfy { $0.type == "agent" } ? "network" : "group"
     }
-    func avatarName(selfID: String) -> String {
-        guard type != "group" else { return title }
-        let peer = participants.first { category == "agent" ? $0.type == "agent" : $0.type == "user" && ($0.user_id ?? $0.id) != selfID }
-        return peer?.display_name ?? peer?.id ?? title
+    var peerAgent: ActorRef? { type == "direct" ? participants.first { $0.type == "agent" } : nil }
+    var directActivityAgentID: String? {
+        guard type == "direct", is_observer != true, direct_kind != "agent-agent" else { return nil }
+        return participants.first(where: { $0.type == "agent" })?.id
+    }
+
+    func rowUnreadBadge(localUnseen: Bool = false) -> Int {
+        let base = max(0, unread_count)
+        return localUnseen ? max(1, base) : base
+    }
+
+    func unreadSegments(localUnseen: Bool = false) -> ConversationUnreadSegments {
+        let total = rowUnreadBadge(localUnseen: localUnseen)
+        if main_unread_count == nil && unread_thread_count == nil {
+            return ConversationUnreadSegments(main: total, threads: 0)
+        }
+        let main = max(0, main_unread_count ?? 0)
+        let threads = max(0, unread_thread_count ?? 0)
+        if main == 0 && threads == 0 && total > 0 {
+            return ConversationUnreadSegments(main: total, threads: 0)
+        }
+        return ConversationUnreadSegments(main: main, threads: threads)
+    }
+
+    static func totalUnreadBadge(_ conversations: [Conversation], localUnseenIDs: Set<String> = []) -> Int {
+        conversations.reduce(0) { sum, item in
+            guard !item.is_muted, item.is_observer != true else { return sum }
+            return sum + item.rowUnreadBadge(localUnseen: localUnseenIDs.contains(item.id))
+        }
     }
 }
 struct ChatAttachment: Codable, Sendable, Hashable, Identifiable {
@@ -41,6 +159,28 @@ struct ChatAttachment: Codable, Sendable, Hashable, Identifiable {
     var content_type: String?
     var file_name: String?
     var id: String { url }
+
+    /// True when the MIME type is a raster image decodable natively by UIImage (excludes SVG/vector files).
+    var isRenderableRasterImage: Bool {
+        guard let raw = content_type else { return false }
+        let normalized = raw.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return ChatMediaRoute.isRaster(normalized) || normalized == "image/heic" || normalized == "image/heif"
+    }
+}
+struct DraftPhoto: Identifiable, Sendable, Equatable {
+    let id: UUID
+    let data: Data
+    let fileName: String
+    let contentType: String
+    var uploaded: ChatAttachment?
+
+    init(id: UUID = UUID(), data: Data, fileName: String, contentType: String, uploaded: ChatAttachment? = nil) {
+        self.id = id
+        self.data = data
+        self.fileName = fileName
+        self.contentType = contentType
+        self.uploaded = uploaded
+    }
 }
 struct AttachmentUpload: Identifiable, Sendable {
     let id = UUID()
@@ -78,9 +218,43 @@ struct ChatPermission: Codable, Sendable, Identifiable {
     var status: String
     var decided_by: String?
     var decision: String?
+    var reason: String?
     var agent_id: String?
     var id: String { request_id }
 }
+struct MessageReceipt: Codable, Sendable, Identifiable {
+    enum Status: String, Codable, Sendable { case sent, received, read }
+    var recipient: ActorRef?
+    var recipient_id: String
+    var display_name: String
+    var status: Status
+    var id: String { recipient_id }
+}
+
+struct ChatReply: Codable, Sendable, Equatable {
+    let message_id: String
+    let sender: ActorRef
+    let content: String
+    let attachments: [ChatAttachment]
+
+    func preview(participants: [ActorRef]) -> String {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
+        let names = attachments.map { file in
+            file.file_name ?? (file.content_type?.hasPrefix("image/") == true ? L("图片", "Image") : L("文件", "File"))
+        }
+        return names.isEmpty ? L("消息", "Message") : names.joined(separator: " · ")
+    }
+}
+
+struct ChatProcessCounts: Codable, Sendable {
+    let tool_count: Int
+    let thinking_count: Int
+    let background_return_count: Int
+    let reply_process_counts: [String: Int]
+    var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
+}
+
 struct ChatMessage: Codable, Sendable, Identifiable {
     var id: String
     var conversation_id: String
@@ -92,10 +266,19 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var delivery_status: String
     var created_at: String
     var tool_calls: [ChatToolCall]?
+    var process_summary: ChatProcessCounts?
     var thinking: [ChatThinking]?
     var background_returns: [JSONValue]?
     var reply_process: [JSONValue]?
+    var reply_to: ChatReply?
+    var work_record_deleted: Bool?
+    var availableReply: ChatReply? {
+        guard ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
+        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
+    }
     var permission_requests: [ChatPermission]?
+    var event_source_proposals: [ChatEventSourceProposal]?
+    var credential_requests: [ChatCredentialRequest]?
     var token_usage: JSONValue?
     var elapsed_ms: Double?
     var kernel_message_id: String?
@@ -103,8 +286,85 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var interactive: MessageInteractive?
     var interaction_reply: JSONValue?
     var pa_agent_id: String?
+    var receipts_requested: Bool?
+    var receipts: [MessageReceipt]?
     var delegation: JSONValue?
+    var task_cards: [TaskCardRef]? = nil
+    var thread_root_message_id: String?
+    var thread: ThreadSummary?
+    /// Sender-only echo of the client Idempotency-Key for zero-flicker optimistic reconciliation.
+    var client_idempotency_key: String? = nil
+    var canStartThread: Bool {
+        thread_root_message_id == nil && ["agent", "user"].contains(sender_type) && ["completed", "sent", "pending"].contains(delivery_status)
+    }
 }
+struct ThreadParticipant: Codable, Sendable { var actor: ActorRef?; var id: String; var display_name: String }
+struct ChatEventSourceProposalItem: Codable, Sendable { var label: String; var value: String }
+struct ChatEventSourceProposal: Codable, Sendable, Identifiable {
+    var proposal_id: String
+    var agent_id: String
+    var action: String
+    var target_source_id: String?
+    var source_type: String
+    var display_name: String
+    var summary_items: [ChatEventSourceProposalItem]
+    var status: String
+    var expires_at: String
+    var resolved_at: String?
+    var created_source_id: String?
+    var id: String { proposal_id }
+}
+struct ChatCredentialFieldDescriptor: Codable, Sendable, Identifiable, Hashable {
+    var key: String
+    var label: String
+    var placeholder: String?
+    var secret: Bool
+    var required: Bool? = nil
+    var id: String { key }
+}
+struct ChatCredentialRequest: Codable, Sendable, Identifiable, Hashable {
+    var request_id: String
+    var owner_id: String
+    var agent_id: String
+    var node_id: String
+    var consumer_id: String
+    var credential_slot: String
+    var delivery_mode: String? = nil
+    var requester_display_name: String? = nil
+    var target_display: String? = nil
+    var privacy_notice_kind: String? = nil
+    var title: String
+    var description: String
+    var official_url: String?
+    var fields: [ChatCredentialFieldDescriptor]
+    var status: String
+    var expires_at: String
+    var resolved_at: String?
+    var credential_key_id: String
+    var credential_public_key: String
+    var id: String { request_id }
+}
+struct CredentialHandoffAad: Codable, Sendable, Hashable {
+    var agent_id: String
+    var consumer_id: String
+    var credential_slot: String
+    var node_id: String
+    var owner_id: String
+    var request_id: String
+}
+struct CredentialHandoffEnvelope: Codable, Sendable, Hashable {
+    var version: Int
+    var algorithm: String
+    var ephemeral_public_key: String
+    var salt: String
+    var nonce: String
+    var ciphertext: String
+}
+struct ChatCredentialRequestReply: Decodable, Sendable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.chatSubmitCredentialRequest, .chatCancelCredentialRequest]
+    var credential_request: ChatCredentialRequest
+}
+struct ThreadSummary: Codable, Sendable { var reply_count: Int; var unread_count: Int? = nil; var latest_preview: String?; var latest_at: String?; var participants: [ThreadParticipant]? }
 struct TimelineItem: Codable, Sendable, Identifiable {
     var type: String
     var message: ChatMessage?
@@ -116,11 +376,24 @@ struct TimelineItem: Codable, Sendable, Identifiable {
     var id: String { message?.id ?? boundaryID ?? "" }
     enum CodingKeys: String, CodingKey { case type, message, boundaryID = "id", conversation_id, agent_id, before_message_id, applied_at }
 }
+struct ThreadPage: Codable, Sendable {
+    let root: ChatMessage
+    let following: Bool
+    let items: [TimelineItem]
+    let next_before: String?
+    var replies: [ChatMessage] { items.compactMap(\.message) }
+}
 struct MessagePage: Codable, Sendable {
     var items: [TimelineItem]
+    var unread_threads: [UnreadThreadSummary]? = nil
     var next_before_message_id: String?
+    var execution_cleanup_revision: Int?
 }
-struct SyncSnapshot: Decodable, Sendable { var items: [Conversation]; var max_event_id: Int }
+struct SyncSnapshot: Decodable, Sendable {
+    var items: [Conversation]
+    var max_event_id: Int
+    var execution_cleanup_revisions: [String: Int]?
+}
 struct ChatCommandSet: Codable, Sendable, Identifiable {
     var agent_id: String; var display_name: String; var status: String
     var skills: [Skill]; var commands: [Command]
@@ -131,18 +404,83 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
-    let attachments: [ChatAttachment]
+    var attachments: [ChatAttachment]
     var requestBody: Data?
+    var reply: ChatReply?
+    var threadRootMessageID: String? = nil
+    var createdAt: String? = nil
+    var failureKind: String? = nil
+    var lastError: String? = nil
+    var errorCode: String? = nil
+}
+
+enum OptimisticSendState: String, Sendable, Equatable {
+    case queued
+    case sending
+    case recovering
+    case failedRetryable = "failed_retryable"
+    case failedNonRetryable = "failed_non_retryable"
+
+    var isInFlight: Bool { self == .queued || self == .sending || self == .recovering }
+    var isFailed: Bool { self == .failedRetryable || self == .failedNonRetryable }
+}
+
+struct OptimisticMessage: Identifiable, Sendable {
+    let conversationID: String
+    var draft: PendingSend
+    var state: OptimisticSendState
+    var startedAt: Date
+    var hasPosted: Bool
+    var needsCardFlush: Bool
+    var isDirectChat: Bool
+    var errorMessage: String?
+    var errorCode: String?
+    var errorDetail: String?
+    /// Local photos captured at enqueue time for instant bubble rendering and Phase 1 upload.
+    var pendingPhotos: [DraftPhoto] = []
+    var uploadingPhotoIDs: Set<UUID> = []
+    var failedPhotoIDs: Set<UUID> = []
+
+    var id: String { draft.key }
+    var key: String { draft.key }
+    var threadRootMessageID: String? { draft.threadRootMessageID }
+    var hasUnuploadedPhotos: Bool { pendingPhotos.contains { $0.uploaded == nil } }
+    var canCancelUpload: Bool { !hasPosted || state.isFailed }
+
+    func projectedMessage(selfUser: AuthUser) -> ChatMessage {
+        let sender = ActorRef(
+            type: "user",
+            id: selfUser.id,
+            display_name: selfUser.display_name,
+            user_id: selfUser.id,
+            avatar_version: selfUser.avatar_version
+        )
+        return ChatMessage(
+            id: draft.key,
+            conversation_id: conversationID,
+            sender: sender,
+            sender_user_id: selfUser.id,
+            sender_type: "user",
+            content: draft.content,
+            attachments: draft.attachments,
+            delivery_status: state.isFailed ? "failed" : "pending",
+            created_at: draft.createdAt ?? ISO8601DateFormatter().string(from: startedAt),
+            reply_to: draft.reply,
+            thread_root_message_id: draft.threadRootMessageID,
+            client_idempotency_key: draft.key
+        )
+    }
 }
 
 enum ChatTimelinePresentation {
     /// Group nearby messages, retaining a time marker when the local date changes.
     static func timestampMessageIDs(in items: [TimelineItem], calendar: Calendar = .current) -> Set<String> {
+        var dates = NanoDateParser()
         var result = Set<String>()
         var previous: Date?
         for item in items {
             guard let message = item.message, message.system_notice == nil,
-                  let date = nanoDate(message.created_at) else { continue }
+                  let date = dates.date(from: message.created_at) else { continue }
             if let previous {
                 if !calendar.isDate(date, inSameDayAs: previous) || date.timeIntervalSince(previous) >= 300 { result.insert(message.id) }
             } else {
@@ -157,7 +495,13 @@ enum ChatTimelinePresentation {
 /// Merge authoritative pages by stable identity; replay never appends a delta twice.
 enum TimelineMerge {
     static func merge(current: [TimelineItem], page: [TimelineItem], older: Bool, discarded: Set<String>) -> [TimelineItem] {
-        let byID = Dictionary((current + page).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let byID = Dictionary((current + page).map { ($0.id, $0) }, uniquingKeysWith: { first, last in
+            var merged = last
+            if merged.message?.task_cards == nil, let existing = first.message?.task_cards {
+                merged.message?.task_cards = existing
+            }
+            return merged
+        })
         let retained = byID.values.filter { !discarded.contains($0.id) }
         let messages = retained.filter { $0.message != nil }.sorted {
             ($0.message?.created_at ?? "", $0.id) < ($1.message?.created_at ?? "", $1.id)

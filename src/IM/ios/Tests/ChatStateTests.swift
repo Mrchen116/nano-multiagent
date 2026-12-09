@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import NanoIM
 
@@ -14,57 +15,89 @@ final class ChatStateTests: XCTestCase {
 
     private let user = AuthUser(id: "user", username: "user", display_name: "User", owner_id: "user", locale: "en", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
 
+    private func authenticatedStore(_ transport: any HTTPTransport) async throws -> ChatStore {
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
+                              credentials: DiscardingCredentials(), sendAttempts: attemptStore)
+        _ = try await session.login(username: "user", password: "test")
+        return ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+    }
+
+    func testDeliveryConfirmationRetriesWithoutASecondStreamEvent() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(), bridge: Data())
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+        let event = Data(#"{"op":"event","event_type":"message.created","event_id":1,"data":{"conversation_id":"chat","message_id":"message","sender_user_id":"peer","receipts_requested":true}}"#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: event))
+        for _ in 0..<120 {
+            if await transport.receiptBatches.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let batches = await transport.receiptBatches
+        XCTAssertEqual(batches, [["message"], ["message"]])
+    }
+
     func testForegroundRemindersHandleHumanSentWithoutRepeatingCreation() async throws {
         let key = "nano.foregroundReminders"
         let previous = UserDefaults.standard.object(forKey: key)
         UserDefaults.standard.set(true, forKey: key)
         defer { if let previous { UserDefaults.standard.set(previous, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let store = try await makeStore(list: list)
         await store.loadConversations()
-        func event(_ type: String, _ id: Int, sender: String = "peer", kind: String = "user", pa: String? = nil) throws -> UserEvent {
+        func event(_ type: String, _ id: Int, sender: String = "peer", kind: String = "user", pa: String? = nil, threadRecipients: [String]? = nil) throws -> UserEvent {
             var payload: [String: Any] = ["conversation_id": "chat", "message_id": "message", "sender_user_id": sender, "sender_type": kind]
             if let pa { payload["pa_agent_id"] = pa }
+            if let threadRecipients {
+                payload["thread_root_message_id"] = "root"
+                payload["thread_notify_user_ids"] = threadRecipients
+            }
             let data: [String: Any] = ["op": "event", "event_type": type, "event_id": id, "data": payload]
             return try JSONDecoder().decode(UserEvent.self, from: JSONSerialization.data(withJSONObject: data))
         }
-        store.consume(try event("message.sent", 1))
+        await store.consume(try event("message.sent", 1))
         XCTAssertEqual(store.banner?.conversationID, "chat")
         store.banner = nil
-        store.consume(try event("message.created", 2))
+        await store.consume(try event("message.created", 2))
         XCTAssertNil(store.banner)
-        store.consume(try event("message.created", 3, kind: "agent"))
+        await store.consume(try event("message.created", 3, kind: "agent"))
         XCTAssertEqual(store.banner?.conversationID, "chat")
         store.banner = nil
-        store.consume(try event("message.sent", 4, kind: "agent"))
-        store.consume(try event("message.sent", 5, sender: "user"))
+        await store.consume(try event("message.sent", 4, kind: "agent"))
+        await store.consume(try event("message.sent", 5, sender: "user"))
         XCTAssertNil(store.banner)
         store.conversations[0].is_muted = true
-        store.consume(try event("message.sent", 6))
+        await store.consume(try event("message.sent", 6))
         XCTAssertNil(store.banner)
         store.conversations[0].is_muted = false; store.selectedID = "chat"
-        store.consume(try event("message.sent", 7))
+        await store.consume(try event("message.sent", 7))
         XCTAssertNil(store.banner)
         store.selectedID = nil
-        store.consume(try event("message.sent", 7))
+        await store.consume(try event("message.sent", 7))
         XCTAssertNil(store.banner)
-        store.consume(try event("message.created", 8, pa: "actual-pa"))
+        await store.consume(try event("message.created", 8, pa: "actual-pa"))
         XCTAssertEqual(store.banner?.conversationID, "chat")
         store.banner = nil
-        store.consume(try event("message.created", 9, sender: "user", pa: "own-pa"))
+        await store.consume(try event("message.created", 9, sender: "user", pa: "own-pa"))
         XCTAssertNil(store.banner)
-        store.clear()
+        await store.consume(try event("message.sent", 10, threadRecipients: ["other"]))
+        XCTAssertNil(store.banner)
+        await store.consume(try event("message.sent", 11, threadRecipients: ["user"]))
+        XCTAssertEqual(store.banner?.conversationID, "chat")
+        store.resetProjection()
     }
 
     func testMembershipControlWithoutCursorRemovesCachedContentAndDraft() async throws {
-        let store = try await makeStore()
+        // The cursor-free frame cannot tell a rename from a removal, so the detail response is
+        // the only authority: it says 404 here.
+        let store = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
         store.timelines["chat"] = [try message(1)]
         store.drafts["chat"] = "private draft"
         store.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/private")]
         store.uploadDrafts["chat"] = [AttachmentUpload(data: Data("private".utf8), fileName: "private.txt", contentType: "text/plain", error: "failed")]
         store.pending["chat"] = PendingSend(content: "unsent", attachments: [])
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
-        store.consume(event)
+        await store.consume(event)
         XCTAssertNil(store.timelines["chat"])
         await store.loadConversations()
         XCTAssertNil(store.timelines["chat"])
@@ -72,37 +105,36 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNil(store.attachments["chat"])
         XCTAssertNil(store.uploadDrafts["chat"])
         XCTAssertNil(store.pending["chat"])
-        store.clear()
+        store.resetProjection()
     }
 
     func testMembershipRenameKeepsDraftAndRestoresAuthorizedConversation() async throws {
-        let list = Data(#"{"items":[{"id":"chat","title":"Renamed","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let store = try await makeStore(list: list)
+        let list = Data(#"{"items":[{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let detail = Data(#"{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
+        let store = try await makeStore(list: list, detail: detail)
         store.timelines["chat"] = [try message(1)]
         store.drafts["chat"] = "keep this draft"
         store.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/own")]
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
-        store.consume(event)
+        await store.consume(event)
         await store.loadConversations()
         XCTAssertEqual(store.drafts["chat"], "keep this draft")
         XCTAssertEqual(store.attachments["chat"]?.count, 1)
         XCTAssertEqual(store.conversations.first?.title, "Renamed")
         await store.loadChat("chat")
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
-        store.clear()
+        store.resetProjection()
     }
 
     func testPublicVisitorAndDissolvedHistorySurviveSidebarRefreshUntilAccessIsRevoked() async throws {
         for dissolved in [false, true] {
             let json = """
-            {"id":"chat","title":"History","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","visibility":"public","is_member":false,"can_write":false,"dissolved_at":\(dissolved ? "\"now\"" : "null")}
+            {"id":"chat","title":"History","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","visibility":"public","is_member":false,"can_write":false,"dissolved_at":\(dissolved ? "\"now\"" : "null")}
             """
             let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-            let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
-            let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page, detail: Data(json.utf8))
-            let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-            _ = try await session.login(username: "user", password: "test")
-            let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+            let page = try wireFixture(MessagePage(items: [try message(1)]))
+            let transport = HistoryTransport(pair: try pair.responseFixture(), latest: page, bridge: page, detail: Data(json.utf8))
+            let store = try await authenticatedStore(transport)
             store.selectedID = "chat"
             await store.loadConversations(); await store.loadChat("chat")
             XCTAssertTrue(store.conversations.isEmpty)
@@ -112,12 +144,12 @@ final class ChatStateTests: XCTestCase {
             await store.loadConversations()
             XCTAssertNil(store.inspectedConversation)
             XCTAssertNil(store.timelines["chat"])
-            store.clear()
+            store.resetProjection()
         }
     }
 
     func testOwnerObservationDecodesAsNetworkAndCannotSend() async throws {
-        let data = Data(#"{"id":"chat","title":"Atlas ↔ Scout","participants":[{"type":"agent","id":"atlas"},{"type":"agent","id":"scout"}],"participant_ids":["atlas","scout"],"type":"direct","direct_kind":"agent-agent","owner_id":"other","creator_id":"atlas","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","is_observer":true,"is_member":false,"can_write":false}"#.utf8)
+        let data = Data(#"{"id":"chat","title":"Atlas ↔ Scout","participants":[{"type":"agent","id":"atlas"},{"type":"agent","id":"scout"}],"last_message_preview":null,"last_message_at":null,"participant_ids":["atlas","scout"],"type":"direct","direct_kind":"agent-agent","owner_id":"other","creator_id":"atlas","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","is_observer":true,"is_member":false,"can_write":false}"#.utf8)
         let chat = try JSONDecoder().decode(Conversation.self, from: data)
         XCTAssertEqual(chat.is_observer, true)
         XCTAssertEqual(chat.category, "network")
@@ -128,26 +160,132 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNil(store.pending["chat"])
         XCTAssertNil(store.timelines["chat"])
         XCTAssertEqual(store.drafts["chat"], "must not send")
-        store.clear()
+        store.resetProjection()
     }
 
-    private func makeStore(list: Data = Data(#"{"items":[]}"#.utf8)) async throws -> ChatStore {
+    private func makeStore(list: Data = Data(#"{"items":[]}"#.utf8), detail: Data? = nil,
+                           detailStatus: Int = 200) async throws -> ChatStore {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let page = try JSONEncoder().encode(MessagePage(items: [try message(1)]))
-        let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: page, bridge: page, list: list)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
+        let page = try wireFixture(MessagePage(items: [try message(1)]))
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: page, bridge: page,
+                                         list: list, detail: detail, detailStatus: detailStatus)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
         _ = try await session.login(username: "user", password: "test")
         return ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+    }
+
+    func testLocatorReadsOneContextWindowAndKeepsLiveHistoryAndAccessSeparate() async throws {
+        let (store, transport) = try await locatorFixture()
+        let target = ChatMessageLocation(conversationID: "chat", messageID: "m220")
+        store.timelines["chat"] = [try message(1000)]
+        store.before["chat"] = "m1000"
+        store.messageLocation = target
+        guard case .history(var page) = try await store.locate(target) else { return XCTFail("Expected an anchored history window") }
+        XCTAssertEqual(page.items.map(\.id), ["m219", "m220", "m221"])
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1000"])
+        XCTAssertEqual(store.before["chat"], "m1000")
+        let reads = await transport.locationReads
+        XCTAssertEqual(reads, ["m220/context?direction=around"])
+        let older = try await store.readMessageContext("chat", cursor: XCTUnwrap(page.previous_cursor), direction: .before)
+        page.extend(with: older, direction: .before)
+        XCTAssertEqual(page.items.map(\.id), ["m218", "m219", "m220", "m221"])
+        XCTAssertEqual(page.next_cursor, "m221")
+        let newer = try await store.readMessageContext("chat", cursor: XCTUnwrap(page.next_cursor), direction: .after)
+        page.extend(with: newer, direction: .after)
+        XCTAssertEqual(page.items.last?.id, "m222")
+        XCTAssertNil(page.previous_cursor)
+        XCTAssertNil(page.next_cursor)
+        let live = ChatMessageLocation(conversationID: "chat", messageID: "m1000")
+        store.messageLocation = live
+        guard case .live = try await store.locate(live) else { return XCTFail("An already loaded message stays in the live timeline") }
+        let historyCursors = await transport.cursors
+        XCTAssertTrue(historyCursors.isEmpty)
+        await transport.revokeDetail()
+        do { _ = try await store.locate(live); XCTFail("Cached content cannot bypass revoked access") }
+        catch let error as APIError { XCTAssertEqual(error.status, 403) }
+        XCTAssertNil(store.visibleContext(page, in: "chat"))
+        XCTAssertNil(store.timelines["chat"])
+        store.resetProjection()
+    }
+
+    func testLocatorRetiresLateContextWhenTargetChanges() async throws {
+        let (store, transport) = try await locatorFixture()
+        let target = ChatMessageLocation(conversationID: "chat", messageID: "m220")
+        store.messageLocation = target
+        let started = expectation(description: "context request in flight")
+        await transport.holdContext { started.fulfill() }
+        let loading = Task { try await store.locate(target) }
+        await fulfillment(of: [started], timeout: 5)
+        store.messageLocation = nil
+        await transport.releaseContext()
+        do { _ = try await loading.value; XCTFail("A retired location must not scroll") }
+        catch is CancellationError {}
+        store.resetProjection()
+    }
+
+    func testLocatorOpensSearchAndWorkLinksInTheReplyThread() async throws {
+        let (store, transport) = try await locatorFixture()
+        let origin = URL(string: "https://im.example.test")!
+        for path in ["/chat/chat?thread=m1&message_id=m42", "/chat/chat?message_id=m42"] {
+            let target = try XCTUnwrap(ChatMessageLocation.from(URL(string: path, relativeTo: origin)!.absoluteURL, origin: origin))
+            store.messageLocation = target
+            guard case .thread(let root) = try await store.locate(target) else { return XCTFail("A reply must open its thread") }
+            XCTAssertEqual(root.id, "m1")
+            XCTAssertEqual(target.messageID, "m42")
+        }
+        let reads = await transport.locationReads
+        XCTAssertEqual(reads, ["m1", "m42", "m1"])
+        let pages = await transport.cursors
+        XCTAssertTrue(pages.isEmpty)
+        store.resetProjection()
+    }
+
+    func testLocatorWorkActionsPreserveSenderAndDelegationPermissions() throws {
+        let work = ChatWorkNavigation()
+        let contact = Contact(user_id: "agent-user", kind: "agent", display_name: "Helper", agent_id: "agent", owner_id: user.id)
+        var reply = try XCTUnwrap(try message(42).message)
+        reply.thread_root_message_id = "m1"
+        work.activityAction(for: reply, contact: contact)?()
+        XCTAssertEqual(work.activity, contact)
+        work.workAction(for: reply, contact: contact, user: user)?()
+        XCTAssertEqual(work.destination?.messageID, reply.id)
+        XCTAssertEqual(work.destination?.canManage, true)
+        reply.delegation = .object(["authorized_by": .string("someone-else")])
+        XCTAssertNil(work.workAction(for: reply, contact: contact, user: user))
+        reply.work_record_deleted = true
+        XCTAssertNil(work.activityAction(for: reply, contact: contact))
+    }
+
+    private func locatorFixture() async throws -> (ChatStore, HistoryTransport) {
+        let detail = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(), bridge: Data(), detail: detail)
+        func context(_ numbers: [Int], previous: String? = nil, next: String? = nil) throws -> Data {
+            let items = try numbers.map { try JSONSerialization.jsonObject(with: wireFixture(try message($0))) }
+            return try JSONSerialization.data(withJSONObject: ["items": items, "execution_cleanup_revision": 0,
+                                                               "previous_cursor": previous as Any? ?? NSNull(), "next_cursor": next as Any? ?? NSNull()])
+        }
+        var reply = try XCTUnwrap(try message(42).message)
+        reply.thread_root_message_id = "m1"
+        func envelope(_ item: ChatMessage) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["message": JSONSerialization.jsonObject(with: wireFixture(item)), "execution_cleanup_revision": 0])
+        }
+        await transport.setLocationResponses(try [
+            "m220/context?direction=around": context([219, 220, 221], previous: "m219", next: "m221"),
+            "m219/context?direction=before": context([218], next: "m218"),
+            "m221/context?direction=after": context([222], previous: "m222"),
+            "m42": envelope(reply),
+            "m1": envelope(XCTUnwrap(message(1).message))
+        ])
+        return (try await authenticatedStore(transport), transport)
     }
 
     func testReconnectFillsMoreThanOnePageGapBeforeKeepingOlderCursor() async throws {
         let latest = try (62...121).map { try message($0) }
         let bridge = try (2...61).map { try message($0) }
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
-        let transport = HistoryTransport(pair: try JSONEncoder().encode(pair), latest: try JSONEncoder().encode(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try JSONEncoder().encode(MessagePage(items: bridge, next_before_message_id: "m2")))
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: try wireFixture(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try wireFixture(MessagePage(items: bridge, next_before_message_id: "m2")))
+        let store = try await authenticatedStore(transport)
         store.timelines["chat"] = try (1...60).map { try message($0) }
         store.before["chat"] = "m1"
         await store.loadChat("chat")
@@ -155,25 +293,71 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(store.before["chat"], "m1")
         let cursors = await transport.cursors
         XCTAssertEqual(cursors, [nil, "m62"])
-        store.clear()
+        store.resetProjection()
+    }
+
+    func testLiveProcessEventsRefreshTheSelectedChatFromTheIMSnapshot() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let latest = Data(#"{"items":[{"type":"message","message":{"id":"m1","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"","attachments":[],"delivery_status":"running","created_at":"now","permission_requests":[],"thinking":[{"seq":7,"text":"Observed thought"}],"reply_process":[{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"},{"item_id":"handoff","kind":"segment_handoff","run_id":"next","successor_message_id":"m2"},{"item_id":"revalidation","kind":"revalidation","run_id":"next","source_messages":[],"predecessor_message_id":"m1","status":"running"}]}}],"next_before_message_id":null}"#.utf8)
+        let transport = HistoryTransport(pair: pair, latest: latest, bridge: latest, list: list)
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: DiscardingCredentials(), sendAttempts: attemptStore)
+        _ = try await session.login(username: "user", password: "test")
+        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        defer { store.stop() }
+        store.selectedID = "chat"
+        let thought = Data(#"{"op":"event","event_id":10,"event_type":"thinking.segment","data":{"conversation_id":"chat","message_id":"m1","segment":{"seq":7,"text":"Observed thought"}}}"#.utf8)
+        let draft = Data(#"{"op":"event","event_id":11,"event_type":"reply_process.upserted","data":{"conversation_id":"chat","message_id":"m1","item":{"item_id":"draft-wire","kind":"draft","run_id":"run","text":"Unpublished draft"}}}"#.utf8)
+        for frame in [thought, draft] { await store.consume(try JSONDecoder().decode(UserEvent.self, from: frame)) }
+        for _ in 0..<120 {
+            if store.timelines["chat"]?.first?.message?.reply_process?.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let message = try XCTUnwrap(store.timelines["chat"]?.first?.message)
+        XCTAssertEqual(message.thinking?.first?.text, "Observed thought")
+        XCTAssertEqual(message.reply_process?.compactMap { $0["kind"].stringValue }, ["draft", "segment_handoff", "revalidation"])
+    }
+
+    func testExecutionCleanupOnReconnectDiscardsOldPagesAndRestoresReadingPosition() async throws {
+        let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","execution_cleanup_revision":2}]}"#.utf8)
+        let latest = try wireFixture(MessagePage(items: [message(2)], next_before_message_id: "m2", execution_cleanup_revision: 2))
+        let older = try wireFixture(MessagePage(items: [message(1)], execution_cleanup_revision: 2))
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: latest, bridge: older, list: list)
+        let store = try await authenticatedStore(transport)
+        var prior = try message(1)
+        prior.message?.thinking = [ChatThinking(seq: 1, text: "old execution details")]
+        store.timelines["chat"] = [prior]
+        store.before["chat"] = "old"
+        store.recordReadingPosition("m1", in: "chat")
+
+        await store.loadConversations()
+        XCTAssertNil(store.timelines["chat"])
+        XCTAssertNil(store.before["chat"])
+        await store.loadChat("chat")
+
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2"])
+        XCTAssertNil(store.timelines["chat"]?.first?.message?.thinking)
+        XCTAssertEqual(store.timelines["chat"]?.first?.message?.content, prior.message?.content)
+        XCTAssertEqual(store.restoreReadingPositions["chat"], "m1")
+        store.resetProjection()
     }
 
     func testLostSendResponseRequiresExplicitRetryWithSameKeyAndNoDuplicateHistory() async throws {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
         let received = try message(1)
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let transport = LostSendTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(received.message!), page: try JSONEncoder().encode(MessagePage(items: [received])), list: list)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let transport = LostSendTransport(pair: try pair.responseFixture(), message: try wireFixture(received.message!), page: try wireFixture(MessagePage(items: [received])), list: list)
+        let store = try await authenticatedStore(transport)
         store.drafts["chat"] = "message 1"
         await store.send("chat")
         XCTAssertNotNil(store.pending["chat"])
         XCTAssertNotNil(store.errors["chat"])
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        XCTAssertEqual(store.optimisticTail(conversationID: "chat").count, 1)
 
         // History recovery and the normal send action must not silently resend.
         await store.loadChat("chat")
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
         await store.send("chat")
         let initialKeys = await transport.keys
         let timezones = await transport.timezones
@@ -187,7 +371,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNil(store.pending["chat"])
         XCTAssertEqual(store.drafts["chat"], "a newer draft")
         XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
-        store.clear()
+        store.resetProjection()
     }
 
     func testFailedUploadBlocksNormalSendAndTextOnlyKeepsEveryAttachment() async throws {
@@ -212,7 +396,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(store.attachments["chat"]?.count, 2)
         let bytes = await transport.uploadBodies
         XCTAssertEqual(bytes, [Data("retry me".utf8), Data("retry me".utf8)])
-        store.clear()
+        store.resetProjection()
     }
 
     func testUploadRetryWaitsForRetryAfterThenKeepsFileUntilSuccess() async throws {
@@ -230,14 +414,14 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(retried.count, 2)
         XCTAssertTrue(store.uploadDrafts["chat"]?.isEmpty == true)
         XCTAssertEqual(store.attachments["chat"]?.count, 1)
-        store.clear()
+        store.resetProjection()
     }
 
     func testUploadFinishedAfterStoreClearCannotRestorePrivateDraft() async throws {
         let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
         let task = Task { await store.addUpload("chat", data: Data("private".utf8), name: "private.txt", type: "text/plain") }
         await transport.waitForUpload()
-        store.clear()
+        store.resetProjection()
         await transport.releaseUpload()
         await task.value
         XCTAssertTrue(store.attachments.isEmpty)
@@ -260,17 +444,296 @@ final class ChatStateTests: XCTestCase {
                 XCTAssertEqual(store.uploadDrafts["chat"]?.first?.uploading, false)
                 XCTAssertNotNil(store.uploadDrafts["chat"]?.first?.error)
             }
-            store.clear()
+            store.resetProjection()
         }
     }
 
-    private func makeUploadStore(statuses: [Int], gated: Bool = false) async throws -> (ChatStore, UploadTransport) {
+    func testTaskReferenceThreadDraftFallbackAndLifecycleCleanup() async throws {
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let transport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+
+        // 1. Live thread root already in timeline keeps reference draft in threadDrafts.
+        store.timelines["chat"] = [try message(1)]
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task A](/tasks/tg_1)", threadRootID: "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+        let resolvedLive = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertEqual(resolvedLive?.id, "m1")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+
+        // 2. Stale/deleted thread root fails to resolve and gracefully falls back to main composer draft.
+        store.prepareTaskReference(conversationID: "chat", text: "Ref [Task B](/tasks/tg_2)", threadRootID: "deleted_root")
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "Ref [Task B](/tasks/tg_2)")
+        let resolvedStale = await store.resolvePendingThreadRoot(conversationID: "chat")
+        XCTAssertNil(resolvedStale)
+        XCTAssertNil(store.pendingThreadTarget)
+        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "")
+        XCTAssertEqual(store.drafts["chat"], "Ref [Task B](/tasks/tg_2)")
+
+        // 3. resetProjection clears threadDrafts as well as main drafts (R2-R1).
+        store.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Keep before reset")
+        store.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Other chat thread draft")
+        store.resetProjection()
+        XCTAssertTrue(store.threadDrafts.isEmpty)
+        XCTAssertTrue(store.drafts.isEmpty)
+
+        // 4. Revoked conversation membership clears only that conversation's threadDrafts (R2-R1).
+        let revokedStore = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
+        revokedStore.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Private thread draft")
+        revokedStore.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
+        let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
+        await revokedStore.consume(event)
+        await revokedStore.loadConversations()
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
+        XCTAssertEqual(revokedStore.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
+        revokedStore.resetProjection()
+
+        // 5. In-flight resolvePendingThreadRoot cancelled by SwiftUI .task restart keeps target and thread draft intact (F1).
+        let cancelTransport = HistoryTransport(pair: pair, latest: Data(#"{"items":[],"has_more":false}"#.utf8), bridge: Data(#"{"items":[],"has_more":false}"#.utf8))
+        let cancelStore = try await authenticatedStore(cancelTransport)
+        defer { cancelStore.stop() }
+        var startedCancel = false
+        await cancelTransport.holdContext { startedCancel = true }
+        cancelStore.prepareTaskReference(conversationID: "chat", text: "Ref [Task C](/tasks/tg_3)", threadRootID: "remote_root")
+        let inFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedCancel { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedCancel)
+        inFlight.cancel()
+        await cancelTransport.releaseContext()
+        let cancelledResult = await inFlight.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertEqual(cancelStore.pendingThreadTarget?.rootMessageID, "remote_root")
+        XCTAssertEqual(cancelStore.threadDraft(conversationID: "chat", rootMessageID: "remote_root"), "Ref [Task C](/tasks/tg_3)")
+        XCTAssertEqual(cancelStore.drafts["chat"] ?? "", "")
+
+        // 6. resetProjection() during an in-flight stale root lookup never leaks fallbackDraft into fresh state (F1).
+        var startedReset = false
+        await cancelTransport.holdContext { startedReset = true }
+        let resetInFlight = Task { await cancelStore.resolvePendingThreadRoot(conversationID: "chat") }
+        for _ in 0..<40 where !startedReset { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(startedReset)
+        cancelStore.resetProjection()
+        await cancelTransport.releaseContext()
+        _ = await resetInFlight.value
+        XCTAssertNil(cancelStore.pendingThreadTarget)
+        XCTAssertTrue(cancelStore.drafts.isEmpty)
+        XCTAssertTrue(cancelStore.threadDrafts.isEmpty)
+    }
+
+    func testInvalidatedPermissionRequestDecodesReasonAndPassesNativeHTTPValidation() throws {
+        let payload = Data(#"{"items":[{"type":"message","message":{"id":"m-inv","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent-user","sender_type":"agent","content":"interrupted","attachments":[],"delivery_status":"failed","created_at":"2026-12-05T15:21:15.556Z","permission_requests":[{"request_id":"req-1","tool_name":"bash","tool_input":{"command":"ls"},"question":"Allow bash?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"invalidated","reason":"agent_disabled"},{"request_id":"req-2","tool_name":"bash","tool_input":{"command":"pwd"},"question":"Allow pwd?","options":[{"id":"allow_once","label":"Allow once","description":"Allow"}],"status":"submitted","decision":"allow_once","decided_by":"u1","reason":null}]}}],"next_before_message_id":null}"#.utf8)
+        XCTAssertTrue(IMNativeValidator.shared.accepts(payload, operation: .chatListMessages, reply: true, status: 200))
+        let page = try JSONDecoder().decode(MessagePage.self, from: payload)
+        let permissions = try XCTUnwrap(page.items.first?.message?.permission_requests)
+        XCTAssertEqual(permissions.count, 2)
+        XCTAssertEqual(permissions[0].status, "invalidated")
+        XCTAssertEqual(permissions[0].reason, "agent_disabled")
+        XCTAssertEqual(permissions[1].status, "submitted")
+        XCTAssertNil(permissions[1].reason)
+    }
+
+    func testDraftPhotoOptimisticSendUploadsInBubbleAndCachesLocalImage() async throws {
+        let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
+        defer { store.resetProjection() }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
+        let jpeg = try XCTUnwrap(renderer.image { ctx in
+            UIColor.systemPurple.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }.jpegData(compressionQuality: 0.9))
+
+        let photoID = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "photo-1.jpg", contentType: "image/jpeg"))
+        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [photoID])
+        XCTAssertTrue(store.hasMainDraftConflict("chat"))
+        XCTAssertTrue(store.hasComposeConflict("chat", text: "other"))
+
+        await transport.waitForUpload()
+        store.drafts["chat"] = "看看这张图"
+        // Sending while pre-upload is still in flight releases the composer at 0ms and moves photo into the bubble.
+        let key = try XCTUnwrap(store.enqueueSend("chat"))
+        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertNil(store.draftPhotos["chat"])
+        let bubble = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        XCTAssertEqual(bubble.pendingPhotos.map(\.id), [photoID])
+        XCTAssertNil(bubble.draft.requestBody)
+
+        await transport.releaseUpload()
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles.count, 1)
+        XCTAssertEqual(sentFiles.first?.count, 1)
+        let uploadedURL = try XCTUnwrap(sentFiles.first?.first)
+        XCTAssertNotNil(store.localMediaImages.image(for: uploadedURL))
+    }
+
+    func testFailedDraftPhotoPreservesUploadedSiblingSurvivesReloadAndRetries() async throws {
+        // First upload succeeds (quiet pre-upload for photo 1), second fails (503 during pre-upload + 503 on send),
+        // then succeeds on bubble retry.
+        let (store, transport) = try await makeUploadStore(statuses: [200, 503, 503, 200])
+        defer { store.resetProjection() }
+        let jpeg = Data("fake-jpeg-bytes".utf8)
+
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        // Wait for photo 1 quiet pre-upload to settle.
+        for _ in 0..<60 where store.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let p2 = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p2.jpg", contentType: "image/jpeg"))
+        // Wait for photo 2 quiet pre-upload to fail silently (must NOT set errors["chat"] or drop photo 2).
+        for _ in 0..<60 {
+            let count = await transport.uploadBodies.count
+            if count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(store.errors["chat"])
+        XCTAssertEqual(store.draftPhotos["chat"]?.count, 2)
+
+        // Send now: photo 1 already uploaded, photo 2 fails 503 in Phase 1 -> bubble becomes failedRetryable with requestBody == nil.
+        let key = try XCTUnwrap(store.enqueueSend("chat"))
+        for _ in 0..<80 where store.optimisticMessages.first(where: { $0.key == key })?.state != .failedRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let failed = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        XCTAssertEqual(failed.state, .failedRetryable)
+        XCTAssertNil(failed.draft.requestBody)
+        XCTAssertEqual(failed.failedPhotoIDs, [p2])
+        XCTAssertEqual(failed.pendingPhotos.first?.uploaded?.url, "/im/v1/uploads/new")
+
+        // recoverPending / reloadPending must preserve unpersisted failed photo bubbles without wiping them.
+        await store.recoverPending("chat")
+        XCTAssertEqual(store.optimisticMessages.first(where: { $0.key == key })?.state, .failedRetryable)
+
+        // Retry only uploads photo 2 (4 total upload calls: p1 ok, p2 pre-upload fail, p2 send fail, p2 retry ok)
+        // and delivers both attachments in order.
+        store.retryOptimistic(key)
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let uploadCount = await transport.uploadBodies.count
+        XCTAssertEqual(uploadCount, 4)
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles, [["/im/v1/uploads/new", "/im/v1/uploads/new"]])
+    }
+
+    func testCancelOptimisticPhotoUploadDoesNotStallQueuedFollowUpMessage() async throws {
+        let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
+        defer { store.resetProjection() }
+        let jpeg = Data("photo-bytes".utf8)
+
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        await transport.waitForUpload()
+        let photoKey = try XCTUnwrap(store.enqueueSend("chat"))
+
+        // Queue a second plain-text message behind the uploading photo bubble.
+        store.drafts["chat"] = "follow up text"
+        let followUpKey = try XCTUnwrap(store.enqueueSend("chat"))
+
+        // Cancel the uploading photo bubble; follow-up message must drain cleanly.
+        store.cancelOptimistic(photoKey)
+        await transport.releaseUpload()
+        XCTAssertFalse(store.optimisticMessages.contains(where: { $0.key == photoKey }))
+
+        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == followUpKey }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sentFiles = await transport.sentFiles
+        XCTAssertEqual(sentFiles, [[]])
+    }
+
+    func testTextOnlySendPreservesDraftPhotosAndRevocationClearsCache() async throws {
+        let (store, _) = try await makeUploadStore(statuses: [503, 403])
+        defer { store.resetProjection() }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        let img = renderer.image { _ in }
+        store.localMediaImages.store(img, for: "/im/v1/uploads/cached", conversationID: "chat")
+
+        let pid = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img".utf8), fileName: "p.jpg", contentType: "image/jpeg"))
+        store.drafts["chat"] = "just text"
+        await store.send("chat", textOnly: true)
+        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [pid])
+
+        store.removeDraftPhoto("chat", photoID: pid)
+        XCTAssertNil(store.draftPhotos["chat"])
+        XCTAssertNotNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+
+        // Trigger a real 403 upload response so ChatStore revokes the conversation and evicts cached images.
+        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img2".utf8), fileName: "p2.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where store.localMediaImages.image(for: "/im/v1/uploads/cached") != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(store.draftPhotos["chat"])
+        XCTAssertNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+        XCTAssertNotNil(store.errors["chat"])
+    }
+
+    func testReeditAfterPhase2NonRetryableFailureDeduplicatesPhotosAndResetsExpiredResourceURLs() async throws {
+        // Case A: reply_target_not_found in Phase 2 keeps PDF in attachments and photo ONLY in draftPhotos (no duplicate on resend).
+        let (storeA, transportA) = try await makeUploadStore(
+            statuses: [200],
+            messageOutcomes: [(404, Data(#"{"detail":"reply target not found"}"#.utf8))]
+        )
+        defer { storeA.resetProjection() }
+        let pdf = ChatAttachment(url: "/im/v1/uploads/doc.pdf", content_type: "application/pdf", file_name: "doc.pdf")
+        storeA.attachments["chat"] = [pdf]
+        storeA.setReply("chat", ChatReply(
+            message_id: "gone-msg",
+            sender: ActorRef(type: "user", id: "user", display_name: "User"),
+            content: "old quote",
+            attachments: []
+        ))
+        _ = try XCTUnwrap(storeA.addDraftPhoto("chat", data: Data("photo-a".utf8), fileName: "a.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where storeA.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        storeA.drafts["chat"] = "with pdf and photo"
+        let keyA = try XCTUnwrap(storeA.enqueueSend("chat"))
+        for _ in 0..<80 where storeA.optimisticMessages.first(where: { $0.key == keyA })?.state != .failedNonRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        storeA.applyReeditToMainComposer(keyA)
+        XCTAssertEqual(storeA.attachments["chat"]?.map(\.url), ["/im/v1/uploads/doc.pdf"])
+        XCTAssertEqual(storeA.draftPhotos["chat"]?.count, 1)
+        XCTAssertEqual(storeA.draftPhotos["chat"]?.first?.uploaded?.url, "/im/v1/uploads/new")
+        XCTAssertNil(storeA.replies["chat"])
+        // Resend must send [pdf, photo] once (2 attachments, NOT 3).
+        await storeA.send("chat")
+        let sentA = await transportA.sentFiles
+        XCTAssertEqual(sentA.last, ["/im/v1/uploads/doc.pdf", "/im/v1/uploads/new"])
+
+        // Case B: resource_not_found in Phase 2 resets uploaded receipt to nil and re-uploads local photo bytes on resend.
+        let (storeB, transportB) = try await makeUploadStore(
+            statuses: [200, 200],
+            messageOutcomes: [(404, Data(#"{"detail":"resource not found"}"#.utf8))]
+        )
+        defer { storeB.resetProjection() }
+        _ = try XCTUnwrap(storeB.addDraftPhoto("chat", data: Data("photo-b".utf8), fileName: "b.jpg", contentType: "image/jpeg"))
+        for _ in 0..<60 where storeB.draftPhotos["chat"]?.first?.uploaded == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let keyB = try XCTUnwrap(storeB.enqueueSend("chat"))
+        for _ in 0..<80 where storeB.optimisticMessages.first(where: { $0.key == keyB })?.state != .failedNonRetryable {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        storeB.applyReeditToMainComposer(keyB)
+        XCTAssertTrue(storeB.attachments["chat"]?.isEmpty ?? true)
+        XCTAssertEqual(storeB.draftPhotos["chat"]?.count, 1)
+        // Fresh re-upload should run automatically or on resend, bringing total uploadBodies to 2.
+        await storeB.send("chat")
+        let uploadsB = await transportB.uploadBodies.count
+        XCTAssertEqual(uploadsB, 2)
+        let sentB = await transportB.sentFiles
+        XCTAssertEqual(sentB.last, ["/im/v1/uploads/new"])
+    }
+
+    private func makeUploadStore(statuses: [Int], gated: Bool = false, messageOutcomes: [(Int, Data)] = []) async throws -> (ChatStore, UploadTransport) {
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
-        let transport = UploadTransport(pair: try JSONEncoder().encode(pair), message: try JSONEncoder().encode(message(1).message!), list: list, statuses: statuses, gated: gated)
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: ChatTestCredentials(), sendAttempts: attemptStore)
-        _ = try await session.login(username: "user", password: "test")
-        let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let transport = UploadTransport(pair: try pair.responseFixture(), message: try wireFixture(message(1).message!), list: list, statuses: statuses, gated: gated, messageOutcomes: messageOutcomes)
+        let store = try await authenticatedStore(transport)
         await store.loadConversations()
         return (store, transport)
     }
@@ -285,14 +748,15 @@ final class ChatStateTests: XCTestCase {
 private actor UploadTransport: HTTPTransport {
     let pair: Data; let message: Data; let list: Data
     var statuses: [Int]
+    var messageOutcomes: [(Int, Data)]
     let gated: Bool
     var uploadBodies: [Data] = []
     var sentFiles: [[String]] = []
     private var started = false
     private var startWaiter: CheckedContinuation<Void, Never>?
     private var release: CheckedContinuation<Void, Never>?
-    init(pair: Data, message: Data, list: Data, statuses: [Int], gated: Bool) {
-        self.pair = pair; self.message = message; self.list = list; self.statuses = statuses; self.gated = gated
+    init(pair: Data, message: Data, list: Data, statuses: [Int], gated: Bool, messageOutcomes: [(Int, Data)] = []) {
+        self.pair = pair; self.message = message; self.list = list; self.statuses = statuses; self.gated = gated; self.messageOutcomes = messageOutcomes
     }
     func waitForUpload() async {
         if !started { await withCheckedContinuation { startWaiter = $0 } }
@@ -311,7 +775,13 @@ private actor UploadTransport: HTTPTransport {
         } else if request.httpMethod == "POST", url.path.hasSuffix("/messages") {
             let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             sentFiles.append((payload["attachments"] as! [[String: Any]]).map { $0["url"] as! String })
-            body = message
+            if !messageOutcomes.isEmpty {
+                let outcome = messageOutcomes.removeFirst()
+                status = outcome.0
+                body = outcome.1
+            } else {
+                body = message
+            }
         } else { body = list }
         return (body, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: status == 429 ? ["Retry-After":"20"] : [:])!)
     }
@@ -340,25 +810,48 @@ private actor LostSendTransport: HTTPTransport {
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }
 }
-private struct ChatTestCredentials: CredentialStore {
-    func load() throws -> StoredSession? { nil }
-    func save(_ value: StoredSession) throws {}
-    func remove() throws {}
-}
 private actor HistoryTransport: HTTPTransport {
     let pair: Data; let latest: Data; let bridge: Data; let list: Data
     var cursors: [String?] = []
+    var receiptBatches: [[String]] = []
     var detail: Data?
     var detailStatus = 200
+    var locationReads: [String] = []
+    private var locationResponses: [String: Data] = [:]
+    func setLocationResponses(_ values: [String: Data]) { locationResponses = values }
+    private var onContext: (@Sendable () -> Void)?
+    private var heldPage: CheckedContinuation<Void, Never>?
+    func holdContext(_ started: @escaping @Sendable () -> Void) { onContext = started }
+    func releaseContext() { heldPage?.resume(); heldPage = nil }
     func revokeDetail() { detailStatus = 404 }
-    init(pair: Data, latest: Data, bridge: Data, list: Data = Data(#"{"items":[]}"#.utf8), detail: Data? = nil) { self.pair = pair; self.latest = latest; self.bridge = bridge; self.list = list; self.detail = detail }
+    init(pair: Data, latest: Data, bridge: Data, list: Data = Data(#"{"items":[]}"#.utf8), detail: Data? = nil,
+         detailStatus: Int = 200) {
+        self.pair = pair; self.latest = latest; self.bridge = bridge; self.list = list
+        self.detail = detail; self.detailStatus = detailStatus
+    }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
         let body: Data
         if url.path.contains("/auth/") { body = pair }
         else if url.path == "/im/v1/conversations" { body = list }
+        else if url.path == "/im/v1/message-receipts" {
+            let payload = try JSONDecoder().decode([String: [String]].self, from: request.httpBody ?? Data())
+            receiptBatches.append(payload["message_ids"] ?? [])
+            let status = receiptBatches.count == 1 ? 503 : 200
+            return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!)
+        }
         else if url.path == "/im/v1/conversations/chat", let detail {
             return (detailStatus == 200 ? detail : Data(#"{"detail":"not found"}"#.utf8), HTTPURLResponse(url: url, statusCode: detailStatus, httpVersion: nil, headerFields: [:])!)
+        }
+        else if url.path.hasPrefix("/im/v1/conversations/chat/messages/") {
+            let key = String(url.path.dropFirst("/im/v1/conversations/chat/messages/".count)) + (url.query.map { "?" + $0 } ?? "")
+            locationReads.append(key)
+            if let started = onContext {
+                onContext = nil
+                await withCheckedContinuation { heldPage = $0; started() }
+            }
+            guard let response = locationResponses[key] else { throw URLError(.badURL) }
+            body = response
         }
         else {
             let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value

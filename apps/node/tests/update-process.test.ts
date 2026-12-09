@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { gatewayState, processBirth } from '../src/lifecycle.js';
+import { installedDesktopUpdate } from './desktop-update-fixture.js';
 import type { NodeUpdateOperation, ReleaseManifest } from '@nano/product-contracts';
 const exec = promisify(execFile);
 const moduleUrl = (name: string) => JSON.stringify(pathToFileURL(resolve(`apps/node/lib/${name}.js`)).href);
@@ -79,4 +80,42 @@ else if(action==='start'){
     expect(after.release?.sha256).toBe(fail?oldManifest.sha256:target.sha256);
     expect(phases).toContain('switching');expect(phases).toContain(fail?'rolling_back':'verifying');
   } finally { await runCli('stop').catch(()=>{});server.close();await rm(home,{recursive:true,force:true}); }
+}, 40000);
+
+it.each([false, true])('updates desktop-darwin-arm64 split archives, reuses cached runtime, updates .desktop-active.json, and rolls back on failure (%s)', async (fail) => {
+  if (process.platform !== 'darwin') return;
+  const oldSha = '1'.repeat(64);
+  const fixture = await installedDesktopUpdate({
+    installed: { version: '2.0.0', ui: 'old-ui', sha: oldSha },
+    next: { version: '2.0.1', ui: 'new-ui-2.0.1' }, failStart: fail,
+  });
+  await fixture.start();
+  await fixture.runWorker();
+
+  const { config, operation, descSha, runtimeDownloads } = fixture;
+  expect(runtimeDownloads).toBe(0);
+  expect(operation.state).toBe(fail ? 'rolled_back' : 'succeeded');
+  const activePointer = JSON.parse(await readFile(join(dirname(config), '.desktop-active.json'), 'utf8'));
+  expect(activePointer.sha256).toBe(fail ? oldSha : descSha);
+  expect(await readFile(join(activePointer.ui_root, 'index.html'), 'utf8')).toBe(fail ? 'old-ui' : 'new-ui-2.0.1');
+}, 40000);
+
+it('updates desktop-darwin-arm64 from a trusted private-HTTP self-hosted release base with --max-redirs 0', async () => {
+  if (process.platform !== 'darwin') return;
+  const fixture = await installedDesktopUpdate({
+    installed: { version: '2.0.9', ui: 'old-private-ui', sha: '5'.repeat(64) },
+    next: { version: '2.1.0', ui: 'new-private-ui-2.1.0' },
+    privateReleaseBase: 'http://10.24.8.15:9000/releases',
+  });
+  await fixture.start();
+  await fixture.runWorker();
+
+  const { config, operation, descSha, argsLogPath } = fixture;
+  const loggedLines = (await readFile(argsLogPath, 'utf8')).trim().split('\n');
+  const curlInvocations = loggedLines.map(line => JSON.parse(line));
+  expect(curlInvocations.length).toBe(2);
+  expect(operation.state).toBe('succeeded');
+  const activePointer = JSON.parse(await readFile(join(dirname(config), '.desktop-active.json'), 'utf8'));
+  expect(activePointer.sha256).toBe(descSha);
+  expect(await readFile(join(activePointer.ui_root, 'index.html'), 'utf8')).toBe('new-private-ui-2.1.0');
 }, 40000);

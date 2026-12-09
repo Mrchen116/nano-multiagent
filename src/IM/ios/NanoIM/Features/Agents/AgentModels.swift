@@ -1,37 +1,90 @@
 import Foundation
 
+struct WorkerRuntimeModelPolicy: Codable, Sendable, Equatable {
+    var default_model: String? = nil
+    var allowed_models: [String]? = nil
+    var reasoning_effort: String? = nil
+}
+
+struct AgentWorkerPolicy: Codable, Sendable, Equatable {
+    var allowed_runtimes: [String]
+    var default_runtime: String
+    var runtime_models: [String: WorkerRuntimeModelPolicy]? = nil
+}
+
+struct NodeRuntimeSettingsDraft: Equatable, Sendable {
+    var worker_runtimes: [String] = ["dsh"]
+    var tool_approval_model: String = ""
+
+    var validationError: String? {
+        if worker_runtimes.isEmpty {
+            return L("至少需要保留 1 个后台执行引擎。", "Keep at least one background execution engine enabled.")
+        }
+        return nil
+    }
+
+    func payload() -> [String: JSONValue] {
+        let ordered = WorkerRuntimeOrder.all.filter { worker_runtimes.contains($0) }
+        let trimmedApproval = tool_approval_model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "worker_runtimes": .array(ordered.map(JSONValue.string)),
+            "tool_approval_model": trimmedApproval.isEmpty ? .null : .string(trimmedApproval),
+        ]
+    }
+}
+
+enum WorkerRuntimeOrder {
+    static let all = ["dsh", "codex", "claude", "antigravity"]
+    static func defaultRuntime(for allowed: [String]) -> String {
+        if allowed.contains("dsh") { return "dsh" }
+        return allowed.first ?? "dsh"
+    }
+    static func displayName(_ runtime: String) -> String {
+        switch runtime {
+        case "dsh": return L("内置默认引擎", "Built-in default engine")
+        case "codex": return "Codex CLI"
+        case "claude": return "Claude Code"
+        case "antigravity": return "Antigravity CLI"
+        default: return runtime
+        }
+    }
+}
+
 /// Wire contracts for owner configuration and Gateway-reported capabilities.
 struct AgentConfig: Codable, Sendable, Equatable {
+    var avatar_variant: Int?
     var agent_id: String
     var owner_id: String
     var node_id: String?
     var display_name: String
     var description: String
-    var skills: [String]
+    var skills: [String]?
     var skills_selection_mode: String?
     var tool_allowlist: [String]
-    var group_reply_policy: String
+    var collaboration_scope: String
     var default_model: String?
     var model_fallbacks: [String]
     var reasoning_effort: String?
+    var approval_mode: String?
     var work_mode: String
+    var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root: String?
     var workspace_is_default: Bool?
     var profile_version: Int
     var features: [String: Bool]
-    var custom_prompt: String?
     var heartbeat_json: String?
 
     var draft: AgentDraft {
         var value = AgentDraft()
         value.agent_id = agent_id; value.display_name = display_name; value.description = description
-        value.skills = skills
-        value.skills_selection_mode = skills_selection_mode ?? (skills.isEmpty ? "default_discovery" : "explicit_allowlist")
-        value.tool_allowlist = tool_allowlist; value.group_reply_policy = group_reply_policy
+        value.skills = skills ?? []
+        value.skills_selection_mode = "explicit_denylist"
+        value.tool_allowlist = tool_allowlist; value.collaboration_scope = collaboration_scope
         value.default_model = default_model ?? ""; value.model_fallbacks = model_fallbacks
         value.reasoning_effort = reasoning_effort ?? ""; value.work_mode = work_mode
+        value.approval_mode = approval_mode ?? ""
+        value.worker_policy = work_mode == "single_thread" ? nil : worker_policy
         value.workspace_root = workspace_root ?? ""; value.features = features
-        value.custom_prompt = custom_prompt ?? ""
         if let data = heartbeat_json?.data(using: .utf8), let heartbeat = try? JSONDecoder().decode(AgentHeartbeat.self, from: data) {
             value.heartbeat = heartbeat
         }
@@ -56,38 +109,60 @@ struct AgentDraft: Equatable, Sendable {
     var default_model = ""
     var model_fallbacks: [String] = []
     var reasoning_effort = ""
+    var approval_mode = ""
     var work_mode = "global"
+    var worker_policy: AgentWorkerPolicy? = nil
     var workspace_root = ""
     var skills: [String] = []
     var skills_selection_mode = "explicit_denylist"
     var fixed_tools: [String] = []
     var tool_allowlist: [String] = []
     var features: [String: Bool] = [:]
-    var custom_prompt = ""
-    var group_reply_policy = "manual"
+    var initial_role = ""
+    var initialRoleIsValid: Bool { initial_role.utf16.count <= 2000 }
+    var collaboration_scope = "team"
     var heartbeat = AgentHeartbeat()
 
     func enabledSkills(candidates: [String]) -> [String] {
-        if skills_selection_mode == "explicit_denylist" { return candidates.filter { !skills.contains($0) } }
-        return skills_selection_mode == "default_discovery" ? candidates : skills
+        candidates.filter { !skills.contains($0) }
+    }
+    func isFeatureEnabled(_ feature: AgentFeature) -> Bool {
+        if let explicit = features[feature.key] { return explicit }
+        if feature.key == "proactive_planning" && (features["task_graph"] == false || (!tool_allowlist.isEmpty && !effectiveTools.contains("task_graph"))) {
+            return false
+        }
+        return feature.default_on
     }
     var effectiveTools: [String] {
-        Array(Set(tool_allowlist + fixed_tools + (work_mode == "global" ? ["inbox", "conversations", "send_message", "subagent"] : []))).sorted()
+        effectiveTools(capabilities: nil, personal: false)
     }
-    func payload(version: Int? = nil, creating: Bool = false, customWorkspace: Bool = false, confirmed: Bool = false) -> [String: JSONValue] {
+    func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
+        Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
+    }
+    func payload(version: Int? = nil, creating: Bool = false, customWorkspace: Bool = false, confirmed: Bool = false, confirmScopeWiden: Bool = false, personal: Bool = false, capabilities: AgentCapabilities? = nil) -> [String: JSONValue] {
         var body: [String: JSONValue] = [
             "display_name": .string(display_name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "description": .string(description), "default_model": default_model.isEmpty ? .null : .string(default_model),
             "model_fallbacks": .array(model_fallbacks.map(JSONValue.string)),
             "reasoning_effort": reasoning_effort.isEmpty ? .null : .string(reasoning_effort),
+            "approval_mode": approval_mode.isEmpty ? .null : .string(approval_mode),
             "skills": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode),
-            "tool_allowlist": .array(effectiveTools.map(JSONValue.string)),
-            "features": .object(features.mapValues(JSONValue.bool)), "custom_prompt": .string(custom_prompt),
-            "group_reply_policy": .string(group_reply_policy)
+            "tool_allowlist": .array(sanitizeStaticTools(personal: personal, capabilities: capabilities).map(JSONValue.string)),
+            "features": .object(features.mapValues(JSONValue.bool)),
+            "collaboration_scope": .string(collaboration_scope)
         ]
+        if work_mode != "single_thread" || personal {
+            if let worker_policy, let data = try? JSONEncoder().encode(worker_policy), let encoded = try? JSONDecoder().decode(JSONValue.self, from: data) {
+                body["worker_policy"] = encoded
+            } else {
+                body["worker_policy"] = .null
+            }
+        }
+        if confirmScopeWiden { body["confirm_scope_widen"] = .bool(true) }
         if let version { body["profile_version"] = .number(Double(version)) }
         if let data = try? JSONEncoder().encode(heartbeat), let value = try? JSONDecoder().decode(JSONValue.self, from: data) { body["heartbeat"] = value }
         if creating {
+            if !initial_role.isEmpty { body["initial_role"] = .string(initial_role) }
             body["agent_id"] = .string(agent_id.trimmingCharacters(in: .whitespacesAndNewlines))
             body["work_mode"] = .string(work_mode)
             body["workspace_root"] = customWorkspace ? .string(workspace_root.trimmingCharacters(in: .whitespacesAndNewlines)) : .null
@@ -95,11 +170,71 @@ struct AgentDraft: Equatable, Sendable {
         }
         return body
     }
-    func previewPayload(capabilities: AgentCapabilities?, creating: Bool, customWorkspace: Bool) -> [String: JSONValue] {
-        let skillIDs = skills_selection_mode == "default_discovery" ? capabilities?.skills.map(\.name) ?? [] : skills
-        var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(features.mapValues(JSONValue.bool)), "custom_prompt": .string(custom_prompt), "tool_ids": .array(effectiveTools.map(JSONValue.string)), "skill_ids": .array(skillIDs.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode), "work_mode": .string(work_mode)]
-        body["heartbeat_enabled"] = .bool(features["heartbeat"] ?? false)
-        body["cron_enabled"] = .bool(features["cron_scheduling"] ?? false)
+
+    func revokedWorkerRuntimes(capabilities: AgentCapabilities?, serverRevoked: [String] = []) -> [String] {
+        guard let policy = worker_policy else { return [] }
+        let catalog = capabilities?.worker_runtimes ?? []
+        if !catalog.isEmpty {
+            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            return policy.allowed_runtimes.filter { !enabled.contains($0) }
+        }
+        if !serverRevoked.isEmpty {
+            let revokedSet = Set(serverRevoked)
+            return policy.allowed_runtimes.filter { revokedSet.contains($0) }
+        }
+        return []
+    }
+
+    func workerPolicyValidationError(capabilities: AgentCapabilities?, personal: Bool = false, serverRevoked: [String] = []) -> String? {
+        if work_mode == "single_thread" && !personal { return nil }
+        guard let policy = worker_policy else { return nil }
+        if policy.allowed_runtimes.isEmpty {
+            return L("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.")
+        }
+        let revoked = revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevoked)
+        if !revoked.isEmpty {
+            let names = revoked.map(WorkerRuntimeOrder.displayName).joined(separator: L("、", ", "))
+            return L("以下引擎已被节点停用：\(names)。请先移除已停用引擎后再保存。", "Disabled on node: \(names). Remove them before saving.")
+        }
+        if !policy.allowed_runtimes.contains(policy.default_runtime) {
+            return L("默认执行引擎必须在已勾选的引擎范围内。", "Default engine must be one of the enabled engines.")
+        }
+        let catalog = capabilities?.worker_runtimes ?? []
+        for rt in policy.allowed_runtimes {
+            guard let mp = policy.runtime_models?[rt] else { continue }
+            let catalogEntry = catalog.first(where: { $0.runtime == rt })
+            let agentBaseDshDefault = default_model.isEmpty ? capabilities?.platform_default_model : default_model
+            let entryDefault = rt == "dsh"
+                ? (agentBaseDshDefault ?? catalogEntry?.default_model)
+                : catalogEntry?.default_model
+            let effectiveDefault = mp.default_model ?? entryDefault
+            if let whitelist = mp.allowed_models {
+                if whitelist.isEmpty {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; select at least one allowed model.")
+                }
+                if let explicit = mp.default_model, !whitelist.contains(explicit) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")
+                }
+                if effectiveDefault == nil || !whitelist.contains(effectiveDefault!) {
+                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(WorkerRuntimeOrder.displayName(rt)) allowlist excludes the engine default; pick a default model from the allowlist.")
+                }
+            }
+            if let effort = mp.reasoning_effort, !effort.isEmpty,
+               let catalogEntry, catalogEntry.model_probe_status == "ready" || catalogEntry.model_probe_status == "cached",
+               let effectiveDefault,
+               let targetOpt = catalogEntry.models.first(where: { $0.id == effectiveDefault }),
+               let supported = targetOpt.reasoning_efforts, !supported.isEmpty,
+               !supported.contains(effort) {
+                return L("\(WorkerRuntimeOrder.displayName(rt)) 的推理强度「\(effort)」不被当前模型支持。", "\(WorkerRuntimeOrder.displayName(rt)) reasoning effort \"\(effort)\" is not supported by the selected model.")
+            }
+        }
+        return nil
+    }
+    func previewPayload(capabilities: AgentCapabilities?, creating: Bool, customWorkspace: Bool, personal: Bool = false) -> [String: JSONValue] {
+        let resolvedFeatures = effectiveFeatures(capabilities: capabilities, personal: personal)
+        var body: [String: JSONValue] = ["scenario": .string("direct"), "features": .object(resolvedFeatures.mapValues(JSONValue.bool)), "tool_ids": .array(effectiveTools(capabilities: capabilities, personal: personal).map(JSONValue.string)), "skill_ids": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string("explicit_denylist"), "work_mode": .string(work_mode)]
+        body["heartbeat_enabled"] = .bool(resolvedFeatures["heartbeat"] ?? false)
+        body["cron_enabled"] = .bool(resolvedFeatures["cron_scheduling"] ?? false)
         if creating {
             body["agent_id_hint"] = .string(agent_id)
             body["workspace_mode"] = .string(customWorkspace ? "custom" : "default")
@@ -115,8 +250,28 @@ struct AgentNode: Codable, Identifiable, Sendable {
     var name: String { alias.flatMap { $0.isEmpty ? nil : $0 } ?? node_name }
 }
 struct AgentOption: Codable, Identifiable, Sendable {
-    var name: String; var description: String?; var default_on: Bool?; var location: String?; var source_group: String?
+    var name: String; var description: String?; var default_on: Bool?; var enabled: Bool?; var location: String?; var source_group: String?
+    var plugin_bundle: String?; var plugin_title: JSONValue?
     var id: String { location ?? name }
+    var localizedPluginTitle: String? {
+        if let plugin_title {
+            if let string = plugin_title.stringValue, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return string }
+            if let values = plugin_title.objectValue {
+                let candidate = values[L("zh", "en")]?.stringValue ?? values[L("zh-CN", "en-US")]?.stringValue ?? values["en"]?.stringValue ?? values.sorted { $0.key < $1.key }.first?.value.stringValue
+                if let candidate, !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return candidate }
+            }
+        }
+        if let plugin_bundle, !plugin_bundle.isEmpty { return plugin_bundle }
+        return nil
+    }
+    func skillGroup(workspaceRoot: String) -> String {
+        if let source_group { return source_group }
+        let path = (location ?? "").replacingOccurrences(of: "\\", with: "/")
+        let root = workspaceRoot.replacingOccurrences(of: "\\", with: "/")
+        if !root.isEmpty, path.hasPrefix(root.hasSuffix("/") ? root : root + "/") { return "workspace" }
+        if default_on == true || path.contains("/.agents/skills/") || path.contains("/.nanoassistant/builtin-skills/") || path.contains("/.nanoassistant/skills/") { return "global" }
+        return "compatibility"
+    }
 }
 struct AgentModelOption: Codable, Identifiable, Sendable {
     var name: String; var provider: String?; var reasoning: Reasoning?
@@ -129,7 +284,7 @@ struct AgentModelOption: Codable, Identifiable, Sendable {
     struct Reasoning: Codable, Sendable { var kind: String; var `default`: String?; var levels: [String]? }
 }
 struct AgentFeature: Codable, Identifiable, Sendable {
-    var key: String; var label_i18n: String; var help_i18n: String; var default_on: Bool; var available: Bool; var requires: Requirements
+    var key: String; var roles: [String]? = nil; var modes: [String]? = nil; var label_i18n: String; var help_i18n: String; var default_on: Bool; var available: Bool; var requires: Requirements
     struct Requirements: Codable, Sendable {
         var features: [String]; var tools: [String]; var skills: [String]
         func values(for kind: String) -> [String] { kind == "feature" ? features : kind == "tool" ? tools : skills }
@@ -137,16 +292,26 @@ struct AgentFeature: Codable, Identifiable, Sendable {
     var id: String { key }
 }
 struct AgentCapabilities: Codable, Sendable {
+    var inherited_approval_rules: String? = nil
     var fixed_tools: [String]? = nil
     var node_id: String; var models: [AgentModelOption]; var skills: [AgentOption]; var tools: [AgentOption]
-    var platform_default_model: String?; var default_workspace_template: String?; var features: [AgentFeature]
+    var platform_default_model: String?; var tool_approval_model: String? = nil; var default_workspace_template: String?; var features: [AgentFeature]
+    var worker_runtimes: [WorkerRuntimeCatalogItem]? = nil
+    func featuresForMode(mode: String, personal: Bool = false) -> [AgentFeature] {
+        let role = personal ? "personal" : "root"
+        let effectiveMode = personal ? "global" : (mode == "single_thread" ? "single_thread" : "global")
+        return features.filter { feature in
+            let roleMatch = feature.roles.map { $0.contains(role) } ?? true
+            let modeMatch = feature.modes.map { $0.contains(effectiveMode) } ?? (personal || effectiveMode == "global" || feature.key != "proactive_planning")
+            return roleMatch && modeMatch
+        }
+    }
 }
-struct AgentContactPage: Decodable, Sendable { var items: [Contact]; var next_cursor: String? }
 struct AgentPrompt: Decodable, Sendable { var prompt: String }
 struct AgentChatCreated: Decodable, Sendable { var id: String }
 struct AgentHeartbeatDocument: Decodable, Sendable { var content: String; var node_online: Bool }
 struct AgentCronJob: Decodable, Sendable, Identifiable {
-    var id: String; var name: String; var schedule: [String: JSONValue]; var instruction: String; var enabled: Bool; var delete_after_run: Bool
+    var id: String; var name: String; var schedule: [String: JSONValue]; var instruction: String; var status: String; var enabled: Bool; var delete_after_run: Bool
 }
 struct AgentSkillUsage: Decodable, Sendable {
     var agent_id: String; var node_id: String?; var node_online: Bool; var skills: [Skill]; var heatmap_data: [Int]; var health: Health

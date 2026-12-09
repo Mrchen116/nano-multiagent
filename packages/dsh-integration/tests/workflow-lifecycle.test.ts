@@ -1,7 +1,7 @@
-import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile, readFile, rm, access } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { nativeRuntimeHome } from "./helpers/native-runtime-home.js";
 import { prepareProfile, RuntimeClient } from "../lib/client.js";
 import { registerNoopTaskHosts } from "./helpers/noop-task-hosts.js";
 
@@ -9,7 +9,7 @@ const until = (fn: () => unknown, options = {}) =>
   expect.poll(fn, { timeout: 10000, ...options });
 
 it("controls real PTC and child lifetimes through pause, restart, stop, nested calls and cold interruption", async () => {
-  const home = await mkdtemp(join(tmpdir(), "nano-workflow-lifecycle-"));
+  const { home, startClient, removeHome } = await nativeRuntimeHome("nano-workflow-lifecycle-");
   let client: RuntimeClient | undefined;
   let logs = "";
   try {
@@ -44,9 +44,7 @@ export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async functi
       cwd: home,
     };
     const init = async (bindings: unknown[]) => {
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         env: { NANO_OWNER_CONFIG_ROOT: join(home, "owner") },
         onLog: (t) => (logs += t),
       });
@@ -103,6 +101,8 @@ export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async functi
       });
     await init([]);
     await client!.rpc.request("session.ensure", binding);
+    expect(await client!.rpc.request('session.status', {sessionId:binding.sessionId})).toEqual({status:'idle'});
+    expect(await client!.rpc.request('workflow.catalog', {sessionId:binding.sessionId})).toEqual(expect.any(Array));
     const first = await launch(
       "restart",
       `const a=await agent('CHILD:BLOCK');return [a,await agent('CHILD:NEXT')];`,
@@ -200,10 +200,6 @@ export function apply(ctx){const seen=new Set();ctx.on('llm/stream',async functi
   } catch (error) {
     throw new Error(String(error) + "\n" + logs, { cause: error });
   } finally {
-    if (client) {
-      client.process.kill("SIGKILL");
-      await client.exited;
-    }
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'SIGKILL');
   }
 }, 40000);

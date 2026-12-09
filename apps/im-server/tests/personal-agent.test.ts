@@ -177,29 +177,121 @@ it('creates one private PA through the existing configuration operation and reco
   expect(response.statusCode,response.body).toBe(201);
   const state=response.json();expect(state.binding.status).toBe('active');
   expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?').get(state.binding.conversation_id)).toEqual({n:0});
-  expect(candidates[0].tool_allowlist).toEqual(expect.arrayContaining(['read','task_graph','send_message','personal_sources','agent_creation']));
+  expect(candidates[0].tool_allowlist).toEqual(expect.arrayContaining(['read','task_graph','agent_creation','plugin_manager','cordis_inspect_list','cordis_inspect_query']));
+  expect(candidates[0].tool_allowlist).not.toContain('personal_sources');
+  expect(candidates[0].tool_allowlist).not.toContain('send_message');
+  expect(candidates[0].features.plugin_management).toBe(true);
   expect(candidates[0].features.skill_creation).toBeUndefined();
   expect(candidates[0].features.dreaming).toBe(true);
-  expect(candidates[0].custom_prompt).toContain("nano-ongoing-work");
-  expect(candidates[0].skills_selection_mode).toBe("default_discovery");
+  expect(candidates[0]).not.toHaveProperty('custom_prompt');
+  expect(candidates[0].skills_selection_mode).toBe("explicit_denylist");
   expect(candidates[0].personal_agent.bindingId).toBe(state.binding.binding_id);
   expect(ctx.messaging.conversation(state.binding.conversation_id,'u1').space_id).toBe('personal:o1');
   expect(ctx.messaging.createConversation(ctx.identity.user('u1')!,{title:'Own PA',type:'direct',participants:[{type:'agent',id:state.binding.agent_id}]}).id).toBe(state.binding.conversation_id);
   expect(ctx.messaging.resolveTarget(state.binding.agent_id,'user:u1')).toBe(state.binding.conversation_id);
   expect(()=>ctx.messaging.conversation(state.binding.conversation_id,'u2')).toThrow();
-  db.prepare('UPDATE agent_profiles SET custom_prompt=? WHERE agent_id=?').run('请简短回复，保留我的偏好',state.binding.agent_id);
   expect((await app.inject({method:'POST',url:'/im/v1/personal-agent',payload})).json().binding.binding_id).toBe(state.binding.binding_id);
-  expect(db.prepare('SELECT custom_prompt FROM agent_profiles WHERE agent_id=?').get(state.binding.agent_id)).toEqual({custom_prompt:'请简短回复，保留我的偏好'});
   expect(candidates).toHaveLength(1);
   expect(ctx.gateway.relayMessage).not.toHaveBeenCalled();
   expect((await app.inject({url:'/im/v1/personal-agent',headers:{'x-user':'u2'}})).json().binding).toBeNull();
  }finally{await app.close();}
 });
 
-it('recovers a delayed PA configuration rename across profile, binding and canonical chat',async()=>{
+it('reuses warmed CatalogReads without a second cold resolve and maps pre-persistence offline/timeout errors cleanly', async () => {
+ const {default: Fastify} = await import('fastify');
+ const {Gateway} = await import('../src/gateway.js');
+ const {registerPersonalAgentRoutes} = await import('../src/personal-agent.js');
+ const {registerControlRoutes} = await import('../src/control-routes.js');
+ const {connectFixtureGateway} = await import('./control-fixture.js');
+ const {ctx, db} = fixture();
+ const connection = connectFixtureGateway({ctx, db});
+ const gateway = new Gateway(ctx);
+ gateway.nodes.set('n', connection);
+ ctx.messaging = new Messaging(ctx);
+ ctx.personal = new PersonalAgents(ctx);
+ let capResolveCalls = 0;
+ ctx.gateway.request = async (_node, method, payload) => {
+   if (method === 'node.capabilities.resolve') {
+     capResolveCalls++;
+     return {capabilities: {tools: [{name: 'read', default_on: true}], skills: [{name: 'memo', default_on: true}]}};
+   }
+   return {status: 'applied', operation_id: payload.operation_id, candidate_fingerprint: payload.candidate_fingerprint, agent: {...payload.agent, workspace_root: '/private/pa', workspace_is_default: true}};
+ };
+ const app = Fastify();
+ app.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.detail ?? error.message}));
+ registerControlRoutes(app, ctx);
+ registerPersonalAgentRoutes(app, ctx);
+ await app.ready();
+ try {
+   // Simulate background warmup via node.capabilities.changed, then create PA + ordinary agent with omitted skills:
+   // ALL THREE must share the single CatalogReads cache entry (1 resolve call total!).
+   await (gateway as any).handleFrame(connection, 'node.capabilities.changed', {node_id: 'n'});
+   await new Promise(resolve => setImmediate(resolve));
+   expect(capResolveCalls).toBe(1);
+
+   const paRes = await app.inject({method: 'POST', url: '/im/v1/personal-agent', payload: {request_key: 'warm-pa', node_id: 'n', display_name: '小暖'}});
+   expect(paRes.statusCode, paRes.body).toBe(201);
+   expect(capResolveCalls).toBe(1);
+
+   const agentRes = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'warm-helper', display_name: '助手'}});
+   expect(agentRes.statusCode, agentRes.body).toBe(201);
+   expect(agentRes.json()).toMatchObject({skills: [], skills_selection_mode: 'explicit_denylist'});
+   expect(capResolveCalls).toBe(1);
+
+   // Online node capability inspection failure (`catalog_failed` -> 503 on NodeRpc) must NOT be misreported as `node_offline`,
+   // nor silently drop default_on skills on ordinary agent creation.
+   db.prepare('DELETE FROM pa_policies').run();
+   db.prepare('DELETE FROM pa_binding_scopes').run();
+   db.prepare('DELETE FROM personal_agent_bindings').run();
+   await (gateway as any).handleFrame(connection, 'node.capabilities.changed', {node_id: 'n'});
+   ctx.gateway.request = async (_node, method) => {
+     if (method === 'node.capabilities.resolve') {
+       throw Object.assign(new Error('Catalog inspection unavailable'), {statusCode: 503, code: 'catalog_failed'});
+     }
+     return {status: 'pending'};
+   };
+   const capFailPaRes = await app.inject({method: 'POST', url: '/im/v1/personal-agent', payload: {request_key: 'cap-fail-pa', node_id: 'n', display_name: '小检'}});
+   expect(capFailPaRes.statusCode).toBe(502);
+   expect(capFailPaRes.json().detail).toMatchObject({code: 'node_capabilities_unavailable'});
+
+   const capFailAgentRes = await app.inject({method: 'POST', url: '/im/v1/nodes/n/agents', payload: {agent_id: 'cap-fail-agent', display_name: '防漏挂'}});
+   expect(capFailAgentRes.statusCode).toBe(503);
+   expect(db.prepare("SELECT COUNT(*) AS n FROM agent_profiles WHERE agent_id='cap-fail-agent'").get()).toEqual({n: 0});
+ } finally {
+   await app.close();
+ }
+
+ // Verify pre-persistence structured error codes (503 node_offline & 504 node_capabilities_timeout) leave no partial binding row.
+ const {ctx: ctx2, db: db2} = fixture();
+ ctx2.messaging = new Messaging(ctx2);
+ ctx2.personal = new PersonalAgents(ctx2);
+ db2.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('n','o1',1)").run();
+ const app2 = Fastify();
+ app2.setErrorHandler((error: any, _req, reply) => reply.code(error.statusCode ?? 500).send({detail: error.detail ?? error.message}));
+ registerPersonalAgentRoutes(app2, ctx2);
+ await app2.ready();
+ try {
+   ctx2.gateway.request = async () => { throw Object.assign(new Error('node offline'), {statusCode: 503}); };
+   const offlineRes = await app2.inject({method: 'POST', url: '/im/v1/personal-agent', payload: {request_key: 'rk-1', node_id: 'n', display_name: '小航'}});
+   expect(offlineRes.statusCode).toBe(503);
+   expect(offlineRes.json().detail).toMatchObject({code: 'node_offline'});
+   expect(db2.prepare('SELECT COUNT(*) AS n FROM personal_agent_bindings').get()).toEqual({n: 0});
+
+   ctx2.gateway.request = async () => { throw Object.assign(new Error('node response timeout'), {statusCode: 504}); };
+   const timeoutRes = await app2.inject({method: 'POST', url: '/im/v1/personal-agent', payload: {request_key: 'rk-1', node_id: 'n', display_name: '小航'}});
+   expect(timeoutRes.statusCode).toBe(504);
+   expect(timeoutRes.json().detail).toMatchObject({code: 'node_capabilities_timeout'});
+   expect(db2.prepare('SELECT COUNT(*) AS n FROM personal_agent_bindings').get()).toEqual({n: 0});
+ } finally {
+   await app2.close();
+ }
+});
+
+it.each([false,true])('recovers a delayed PA rename while preserving a custom chat title (%s)',async(customTitle)=>{
  const {ConfigOperations,profileResponse}=await import('../src/control.js');
  const {ctx,db}=personalFixture();
  const ops=new ConfigOperations(configurationDependencies(ctx));
+ if(customTitle) db.prepare("UPDATE conversations SET title='My project',title_is_custom=1 WHERE id='chat'").run();
  const profile=db.prepare("SELECT * FROM agent_profiles WHERE agent_id='a'").get()!;
  let applied:any;
  ctx.gateway.request=async(_node,method,payload)=>{
@@ -214,7 +306,7 @@ it('recovers a delayed PA configuration rename across profile, binding and canon
  await ops.recover('a','o1');
  expect(db.prepare("SELECT display_name FROM agent_profiles WHERE agent_id='a'").get()).toEqual({display_name:'Renamed PA'});
  expect(db.prepare("SELECT display_name FROM personal_agent_bindings WHERE agent_id='a'").get()).toEqual({display_name:'Renamed PA'});
- expect(db.prepare("SELECT title FROM conversations WHERE id='chat'").get()).toEqual({title:'Renamed PA'});
+ expect(db.prepare("SELECT title FROM conversations WHERE id='chat'").get()).toEqual({title:customTitle?'My project':'Renamed PA'});
 });
 
 it('lets colleagues contact the public PA identity while keeping owner history inaccessible and blocking unreviewed streams',()=>{
@@ -433,4 +525,29 @@ it('lists active blocks with readable evidence and lets only the owner unblock w
   db.prepare("DELETE FROM personal_agent_bindings WHERE binding_id='binding'").run();
   expect(conversationAccess(db,'peer','u1')).toBeUndefined();
  }finally{await app.close();}
+});
+
+it('reports PA membership and write access accurately for PA 1:1 DMs where the owner is an observer', async () => {
+  const { ctx, db, principal, args } = personalFixture();
+  const { Work } = await import('../src/work.js');
+  const { conversationAccess } = await import('../src/conversation-access.js');
+  db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='u1'").run();
+  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const work = new Work(ctx);
+  work.register(args.agent_id, 'root-pa', principal.node_id, { scope: 'global_main' });
+
+  // Owner remains an observer (not writable member) on PA's 1:1 DM with u2.
+  expect(conversationAccess(db, 'peer', 'u1')).toMatchObject({ is_observer: true, is_member: false, can_write: false });
+
+  // PA itself queries conversations(list/info) and must see its own true membership & write access.
+  const listed = work.query(principal, { ...args, session_id: 'root-pa', action: 'list', scope: 'joined' }) as {
+    conversations: Array<{ target: string; is_member: boolean; can_write: boolean }>;
+  };
+  expect(listed.conversations.find(c => c.target === 'peer')).toMatchObject({ is_member: true, can_write: true });
+
+  const info = work.query(principal, { ...args, session_id: 'root-pa', action: 'info', target: 'peer' }) as {
+    is_member: boolean;
+    can_write: boolean;
+  };
+  expect(info).toMatchObject({ is_member: true, can_write: true });
 });

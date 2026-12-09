@@ -31,8 +31,13 @@ final class InteractiveRuntimeTests: XCTestCase {
         runtime.leave()
     }
 
-    func testConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
+    func testGroupConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
         let (runtime, transport) = try await makeRuntime()
+        runtime.chat.conversations = [Conversation(
+            id: "chat", title: "Chat", participants: [], participant_ids: ["viewer"], type: "group",
+            owner_id: "viewer", creator_id: "viewer", is_pinned: false, is_muted: false,
+            unread_count: 0, created_at: "now"
+        )]
         await runtime.load()
         await transport.setConflict(true)
         runtime.edit(try XCTUnwrap(find("Input", runtime.root)), form: nil, value: .string("45"))
@@ -44,6 +49,9 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertEqual(puts, 1)
         await transport.setConflict(false)
         await runtime.load()
+        XCTAssertEqual(runtime.state["$minutes"], .string("45"), "Generic reload must not discard a conflicting local edit")
+        _ = try await runtime.describeConflict()
+        await runtime.adoptRemote()
         XCTAssertFalse(runtime.conflict)
         XCTAssertEqual(runtime.state["$minutes"], .string("20"))
         runtime.leave()
@@ -144,6 +152,24 @@ final class InteractiveRuntimeTests: XCTestCase {
         }
     }
 
+    func testWebKitRejectsUnknownOperationAndMalformedHeight() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Title("Bridge")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        let (view, coordinator, window) = mount(runtime)
+        defer { window.isHidden = true; InteractiveWebContent.stop(view); runtime.leave(); _ = coordinator }
+        try await waitFor(view, "document.body.innerText.includes('Bridge')")
+        let outcome = try await view.callAsyncJavaScript("""
+            const bridge = window.webkit.messageHandlers.intelligentUI;
+            const ready = await bridge.postMessage({type:'ready'});
+            let rejected = 0;
+            for (const packet of [{type:'nonexistent-operation'}, {type:'height', height:'100'}]) {
+                try { await bridge.postMessage(packet); } catch { rejected++; }
+            }
+            return ready.source.includes('Bridge') && rejected === 2;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(outcome as? Bool, true)
+    }
+
     func testIntelligentUIWebKitMeetingEditsRestoreAndExplicitlyContinue() async throws {
         let source = """
         $slot = "周二 10:00"
@@ -158,7 +184,6 @@ final class InteractiveRuntimeTests: XCTestCase {
         try await waitFor(view, "document.querySelector('[role=radio][aria-checked=true]')?.textContent === '周三 14:00'")
         for _ in 0..<100 where runtime.state["$slot"] != .string("周三 14:00") { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(runtime.state["$slot"], .string("周三 14:00"))
-        XCTAssertEqual(runtime.chat.interactionSelections["card"]?.state["$slot"], .string("周三 14:00"))
         await runtime.flush()
         var sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
@@ -185,7 +210,7 @@ final class InteractiveRuntimeTests: XCTestCase {
     }
 
     private func mount(_ runtime: InteractiveRuntime) -> (WKWebView, InteractiveWebContent.Coordinator, UIWindow) {
-        let coordinator = InteractiveWebContent.Coordinator(runtime: runtime, height: .constant(800))
+        let coordinator = InteractiveWebContent.Coordinator(runtime: runtime) { _ in }
         let view = coordinator.makeWebView()
         view.isOpaque = true; view.backgroundColor = .white
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
@@ -217,6 +242,70 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertTrue(sends.isEmpty)
     }
 
+    func testIntelligentUICardReadsOnlyItsOwnProtectedAttachment() async throws {
+        let path = "/im/v1/conversations/chat/images/first"
+        let attachments = [
+            ChatAttachment(url: path, content_type: "image/png", file_name: "before.png"),
+            ChatAttachment(url: "/im/v1/conversations/other/images/foreign", content_type: "image/png"),
+        ]
+        let (runtime, transport) = try await makeRuntime(readOnly: true,
+            source: "root = Col([AttachmentImage(1, \"Before\")])", catalog: "nano-iui-1", attachments: attachments)
+        await runtime.load()
+        let generation = runtime.webID
+        func fetch(_ index: Double) async throws -> JSONValue {
+            try await runtime.webRequest(.object(["type": .string("attachment-image"), "index": .number(index)]), generation: generation)
+        }
+
+        let image = try await fetch(1)
+        XCTAssertEqual(image["mime"], .string("image/png"))
+        XCTAssertNotNil(image["data"].stringValue.flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) })
+        for index in [0, 1.5, 2, 3, Double.greatestFiniteMagnitude] {
+            do { _ = try await fetch(index); XCTFail("Unexpected attachment index accepted: \(index)") } catch {}
+        }
+        let requests = await transport.imageRequests
+        XCTAssertEqual(requests, [path + "?view=thumbnail"])
+
+        runtime.leave()
+        do { _ = try await fetch(1); XCTFail("Detached card could still fetch an attachment") } catch {}
+    }
+
+    func testIntelligentUIWebKitOpensHistoryImageAndKeepsFailedAttachmentFallback() async throws {
+        let before = ChatAttachment(url: "/im/v1/conversations/chat/images/first", content_type: "image/png", file_name: "before.png")
+        let after = ChatAttachment(url: "/im/v1/conversations/chat/images/unavailable", content_type: "image/png", file_name: "after.png")
+        let source = """
+        root = Col([AttachmentImage(1, "Before"), AttachmentImage(2, "After"), Button("Continue", @SendToChat("Continue"))])
+        """
+        let (runtime, transport) = try await makeRuntime(readOnly: true, source: source, catalog: "nano-iui-1", attachments: [before, after, before])
+        await runtime.load()
+        let (view, coordinator, window) = mount(runtime)
+        defer {
+            window.isHidden = true
+            view.configuration.userContentController.removeScriptMessageHandler(forName: "intelligentUI", contentWorld: .page)
+            runtime.leave()
+        }
+        try await waitFor(view, """
+        document.querySelector('img[alt="Before"]')?.naturalWidth === 2 &&
+        document.querySelector('[role="img"][aria-label="After"]') !== null &&
+        document.querySelector('fieldset').disabled && !document.querySelector('fieldset').inert
+        """)
+        for _ in 0..<100 where runtime.fallbackAttachmentIndexes != [1] { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(runtime.fallbackAttachmentIndexes, [1], "Hide repeated tiles for the visible image and keep the failed image entry")
+        XCTAssertNil(runtime.error, "An unavailable image should not invalidate the entire card")
+
+        _ = try await view.evaluateJavaScript("document.querySelector('[data-attachment-preview]').click()")
+        for _ in 0..<100 where runtime.attachmentPreview == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(runtime.attachmentPreview?.size.width, 2)
+        let images = await transport.imageRequests
+        XCTAssertTrue(images.contains(before.url + "?view=thumbnail"))
+        XCTAssertEqual(images.filter { $0 == before.url }.count, 1)
+        let sends = await transport.sends
+        XCTAssertTrue(sends.isEmpty)
+
+        coordinator.webViewWebContentProcessDidTerminate(view)
+        XCTAssertEqual(runtime.fallbackAttachmentIndexes, [0, 1, 2])
+        XCTAssertNil(runtime.attachmentPreview)
+    }
+
     func testIntelligentUIConnectedToolsAndComposeStayInNativeSession() async throws {
         let (runtime, transport) = try await makeRuntime(source: "root = Col([Text(\"Tools\")])", catalog: "nano-iui-1")
         await runtime.load()
@@ -245,7 +334,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         await transport.setCanInteract(true)
         await runtime.load()
         XCTAssertFalse(runtime.readOnly)
-        let oldCoordinator = InteractiveWebContent.Coordinator(runtime: runtime, height: .constant(100))
+        let oldCoordinator = InteractiveWebContent.Coordinator(runtime: runtime) { _ in }
         let oldView = oldCoordinator.makeWebView()
         await runtime.load()
         oldCoordinator.webViewWebContentProcessDidTerminate(oldView)
@@ -278,16 +367,231 @@ final class InteractiveRuntimeTests: XCTestCase {
         for _ in 0..<100 where webView(controller.view) == nil { try await Task.sleep(for: .milliseconds(20)) }
         let view = try XCTUnwrap(webView(controller.view))
         try await waitFor(view, "document.body.innerText.includes('确认安排')")
-        let measured = try await view.evaluateJavaScript("document.getElementById('root').getBoundingClientRect().height") as? Double
-        let contentHeight = try XCTUnwrap(measured)
-        for _ in 0..<100 where abs(view.bounds.height - contentHeight) > 2 { try await Task.sleep(for: .milliseconds(20)) }
+        // WebKit can reflow text after the first DOM read when the native
+        // width settles. Compare the native frame against the current DOM.
+        var contentHeight = 0.0
+        var matchedPreviousRead = false
+        var matchedStableHeight = false
+        for _ in 0..<100 {
+            let measured = try await view.evaluateJavaScript("document.getElementById('root').getBoundingClientRect().height") as? Double
+            contentHeight = try XCTUnwrap(measured)
+            let matches = contentHeight > 0 && abs(view.bounds.height - contentHeight) <= 2
+            matchedStableHeight = matches && matchedPreviousRead
+            if matchedStableHeight { break }
+            matchedPreviousRead = matches
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertEqual(view.bounds.width, 361, accuracy: 1)
-        XCTAssertEqual(view.bounds.height, contentHeight, accuracy: 2, "The whole card must fit the native scroll flow")
+        XCTAssertTrue(matchedStableHeight, "The whole card must fit the native scroll flow (native \(view.bounds.height), DOM \(contentHeight))")
         // UIKit's CPU snapshot omits WebKit's separately composited surface.
         let image = try await view.takeSnapshot(configuration: nil)
         let attachment = XCTAttachment(image: try XCTUnwrap(image)); attachment.name = "iOS-native-chat-meeting-body"; attachment.lifetime = .keepAlways; add(attachment)
         controller.rootView = content(true)
         try await waitFor(view, "document.querySelector('fieldset').disabled")
+    }
+
+    func testManagedCardReattachesTheSamePageAndDraft() async throws {
+        let (runtime, transport) = try await makeRuntime(source: #"root = Col([Title("Warm card"), Text("Reuse")])"#, catalog: "nano-iui-1")
+        let cache = InteractiveCardPresentations()
+        let entry = InteractiveCardPresentation(identity: .init(runtime.message), runtime: runtime, cache: cache)
+        entry.visible = true
+        entry.activate()
+        for _ in 0..<100 where !runtime.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(runtime.loaded)
+        let first = try XCTUnwrap(entry.webView())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        first.frame = CGRect(x: 0, y: 0, width: 360, height: 320)
+        controller.view.addSubview(first)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; cache.clear() }
+
+        try await waitFor(first, "document.getElementById('root')?.textContent.includes('Warm card')")
+        for _ in 0..<150 where !entry.ready { try await Task.sleep(for: .milliseconds(20)) }
+        guard entry.ready else {
+            XCTFail(runtime.error ?? "The rendered card did not publish its first height to the native bridge")
+            return
+        }
+        let generation = runtime.webID
+        let firstLease = runtime.presentationLease
+        XCTAssertTrue(runtime.acceptsPresentation(generation))
+        entry.detach()
+        XCTAssertNil(first.superview, "A cached WebKit document must leave the native hierarchy when offscreen")
+        XCTAssertFalse(runtime.acceptsPresentation(generation))
+        entry.visible = true
+        entry.activate()
+        XCTAssertTrue(first === entry.webView())
+        XCTAssertNotEqual(runtime.presentationLease, firstLease)
+        let reads = await transport.draftReads
+        XCTAssertEqual(reads, 1)
+        runtime.chat.checkingAccess.insert(runtime.message.conversation_id)
+        XCTAssertFalse(runtime.acceptsPresentation(generation))
+        XCTAssertNil(entry.webView())
+        cache.clear()
+        XCTAssertFalse(entry.admitted)
+    }
+
+    func testProvisionalCardOnlyRemountsAfterTheBridgeIsAttached() async throws {
+        let (runtime, transport) = try await makeRuntime(source: #"root = Text("Warm card")"#, catalog: "nano-iui-1")
+        let cache = InteractiveCardPresentations()
+        let entry = InteractiveCardPresentation(identity: .init(runtime.message), runtime: runtime, cache: cache)
+        defer { cache.clear() }
+        entry.visible = true
+        entry.activate()
+        for _ in 0..<100 where !runtime.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(runtime.loaded)
+        let provisional = try XCTUnwrap(entry.webView())
+        XCTAssertFalse(entry.ready)
+        entry.detach()
+        entry.visible = true
+        XCTAssertNil(entry.webView(), "Layout alone cannot launch a page before it has a lease")
+        entry.activate()
+        let replacement = try XCTUnwrap(entry.webView())
+        XCTAssertFalse(provisional === replacement)
+        XCTAssertTrue(runtime.acceptsPresentation(runtime.webID))
+        let reads = await transport.draftReads
+        XCTAssertEqual(reads, 1, "Discarding a provisional page does not discard the draft")
+    }
+
+    func testCardPresentationReclaimsOffscreenPagesWithoutBlockingVisibleCards() async throws {
+        let (fixture, _) = try await makeRuntime(catalog: "nano-iui-1")
+        let cache = InteractiveCardPresentations()
+        let entries = (0..<5).map { index in
+            var message = fixture.message
+            message.id = "card-\(index)"
+            let runtime = InteractiveRuntime(client: fixture.client, message: message, chat: fixture.chat, readOnly: false)
+            let entry = InteractiveCardPresentation(identity: .init(message), runtime: runtime, cache: cache)
+            entry.visible = true
+            return entry
+        }
+        defer { cache.clear() }
+        for entry in entries.prefix(4) { entry.activate() }
+        entries[0].detach()
+        entries[4].activate()
+        XCTAssertFalse(entries[0].admitted)
+        XCTAssertEqual(entries.filter(\.admitted).count, 4)
+
+        entries[0].visible = true
+        entries[0].activate()
+        XCTAssertTrue(entries.allSatisfy(\.attached))
+
+        entries[1].detach()
+        XCTAssertFalse(entries[1].admitted)
+        XCTAssertEqual(entries.filter(\.admitted).count, 4)
+    }
+
+    func testReplacingCardSourceDoesNotDisplaceUnresolvedDraft() async throws {
+        let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
+        await initial.load()
+        let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
+                                       "state": .object(["choice": .string("local")])])
+        _ = try await initial.webRequest(edit, generation: initial.webID)
+        await transport.failDraftWrites(true)
+        var changed = initial.message
+        changed.interactive = MessageInteractive(format: "openui", catalog_version: "nano-iui-1", source: #"root = Text("Updated")"#)
+        let replacement = InteractiveRuntime(client: initial.client, message: changed, chat: initial.chat, readOnly: false)
+        await replacement.load()
+        XCTAssertFalse(replacement.loaded)
+        let coordinator = initial.chat.interactionDrafts
+        XCTAssertTrue(coordinator.runtime(changed.conversation_id, messageID: changed.id) === initial)
+        XCTAssertTrue(initial.hasUnresolvedEdits)
+        await transport.failDraftWrites(false)
+        await replacement.load()
+        XCTAssertTrue(replacement.loaded)
+        XCTAssertFalse(initial.hasUnresolvedEdits)
+        XCTAssertEqual(replacement.state["choice"], .string("local"))
+    }
+
+    func testWarmDraftCheckOnlyReplacesAPageForANewRemoteRevision() async throws {
+        let (runtime, transport) = try await makeRuntime(catalog: "nano-iui-1")
+        await runtime.load()
+        let original = runtime.webID
+        await runtime.refreshPresentationDraft()
+        XCTAssertEqual(runtime.webID, original)
+        await transport.replaceRemoteDraft(.object(["choice": .string("other device")]))
+        await runtime.refreshPresentationDraft()
+        XCTAssertNotEqual(runtime.webID, original)
+        XCTAssertEqual(runtime.state["choice"], .string("other device"))
+    }
+
+    func testReplacingAGroupCardKeepsTheConflictOnTheOriginalDraft() async throws {
+        let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
+        await initial.chat.inspectConversation("chat")
+        var group = try XCTUnwrap(initial.chat.inspectedConversation)
+        group.type = "group"
+        initial.chat.inspectedConversation = group
+        await initial.load()
+        let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
+                                       "state": .object(["choice": .string("local")])])
+        _ = try await initial.webRequest(edit, generation: initial.webID)
+        await transport.setConflict(true)
+        var changed = initial.message
+        changed.interactive = MessageInteractive(format: "openui", catalog_version: "nano-iui-1", source: #"root = Text("Updated")"#)
+        let replacement = InteractiveRuntime(client: initial.client, message: changed, chat: initial.chat, readOnly: false)
+        await replacement.load()
+        XCTAssertFalse(replacement.loaded)
+        let drafts = initial.chat.interactionDrafts
+        XCTAssertTrue(drafts.runtime("chat", messageID: "card") === initial)
+        XCTAssertEqual(drafts.failure("chat", messageID: "card")?.reason, .conflict)
+        _ = try await initial.describeConflict()
+        let adopted = await initial.adoptRemote()
+        XCTAssertTrue(adopted)
+        await replacement.load()
+        XCTAssertTrue(replacement.loaded)
+        XCTAssertNil(drafts.failure("chat", messageID: "card"))
+    }
+
+    func testOpenURLSupportsSafeRelativeIMPathsAndRejectsUnsafeSchemes() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Text("Links")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        var opened: [URL] = []
+        runtime.openURL = { opened.append($0) }
+        let generation = runtime.webID
+
+        _ = try await runtime.webRequest(
+            .object([
+                "type": .string("action"),
+                "event": .object([
+                    "type": .string("open_url"),
+                    "params": .object(["url": .string("/chat/c_a3lezz?message_id=m1")])
+                ])
+            ]),
+            generation: generation
+        )
+        _ = try await runtime.webRequest(
+            .object([
+                "type": .string("action"),
+                "event": .object([
+                    "type": .string("open_url"),
+                    "params": .object(["url": .string("https://example.com/docs")])
+                ])
+            ]),
+            generation: generation
+        )
+        XCTAssertEqual(opened.map(\.absoluteString), [
+            "https://im.example.test/chat/c_a3lezz?message_id=m1",
+            "https://example.com/docs",
+        ])
+
+        for unsafe in ["//evil.test/chat/c1", "javascript:alert(1)", "file:///etc/passwd"] {
+            do {
+                _ = try await runtime.webRequest(
+                    .object([
+                        "type": .string("action"),
+                        "event": .object([
+                            "type": .string("open_url"),
+                            "params": .object(["url": .string(unsafe)])
+                        ])
+                    ]),
+                    generation: generation
+                )
+                XCTFail("Expected unsafe URL to be rejected: \(unsafe)")
+            } catch {}
+        }
+        runtime.leave()
     }
 
     private func waitFor(_ view: WKWebView, _ expression: String) async throws {
@@ -306,33 +610,30 @@ final class InteractiveRuntimeTests: XCTestCase {
         }
         return nil
     }
-    private func makeRuntime(readOnly: Bool = false, source override: String? = nil, catalog: String = "nano-1") async throws -> (InteractiveRuntime, InteractiveTestTransport) {
+    private func makeRuntime(readOnly: Bool = false, source override: String? = nil, catalog: String = "nano-1", attachments: [ChatAttachment] = []) async throws -> (InteractiveRuntime, InteractiveTestTransport) {
         let user = AuthUser(id: "viewer", username: "viewer", display_name: "Viewer", owner_id: "viewer", locale: "zh", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
-        let transport = InteractiveTestTransport(pair: try JSONEncoder().encode(pair))
+        let transport = InteractiveTestTransport(pair: try pair.responseFixture())
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: InteractiveTestCredentials(), sendAttempts: SendAttemptStore(directory: directory))
+        let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
         _ = try await session.login(username: "viewer", password: "test")
         let client = IMClient(baseURL: session.baseURL, session: session)
         let chat = ChatStore(client: client, user: user)
         var message = try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"id":"card","conversation_id":"chat","sender":{"type":"agent","id":"agent"},"sender_user_id":"agent","sender_type":"agent","content":"阅读安排","attachments":[],"delivery_status":"completed","created_at":"now"}"#.utf8))
+        message.attachments = attachments
         message.interactive = MessageInteractive(format: "openui", catalog_version: catalog, source: override ?? source)
         return (InteractiveRuntime(client: client, message: message, chat: chat, readOnly: readOnly), transport)
     }
-}
-
-private final class InteractiveTestCredentials: CredentialStore, @unchecked Sendable {
-    private var value: StoredSession?
-    func load() throws -> StoredSession? { value }
-    func save(_ value: StoredSession) throws { self.value = value }
-    func remove() throws { value = nil }
 }
 
 private actor InteractiveTestTransport: HTTPTransport {
     let pair: Data
     var puts = 0
     var sends: [JSONValue] = []
+    var imageRequests: [String] = []
+    private(set) var draftReads = 0
+    private var draftWritesUnavailable = false
     private var conflict = false
     private var canInteract = true
     private var targetWritable = true
@@ -342,26 +643,35 @@ private actor InteractiveTestTransport: HTTPTransport {
     func setCanInteract(_ value: Bool) { canInteract = value }
     func setTargetWritable(_ value: Bool) { targetWritable = value }
     func setConflict(_ value: Bool) { conflict = value }
+    func failDraftWrites(_ disabled: Bool) { draftWritesUnavailable = disabled }
+    func replaceRemoteDraft(_ state: JSONValue) { revision += 1; self.state = state }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
         var status = 200, data = Data("{}".utf8)
         if path.hasSuffix("/login") || path.hasSuffix("/refresh") { data = pair }
+        else if path.contains("/images/") {
+            imageRequests.append(path + (request.url?.query.map { "?" + $0 } ?? ""))
+            let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==")!
+            let status = path.hasSuffix("/unavailable") ? 404 : request.value(forHTTPHeaderField: "Authorization") == "Bearer test" ? 200 : 401
+            return (png, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!)
+        }
         else if path.hasSuffix("/interaction-state") {
             if request.httpMethod == "PUT" {
                 puts += 1
-                if conflict { status = 409; data = Data(#"{"detail":{"code":"interaction_draft_conflict","message":"Draft changed"}}"#.utf8) }
+                if draftWritesUnavailable { status = 503 }
+                else if conflict { status = 409; data = Data(#"{"detail":{"code":"interaction_draft_conflict","message":"Draft changed"}}"#.utf8) }
                 else { revision += 1; state = try JSONDecoder().decode(JSONValue.self, from: request.httpBody!)["state"] }
-            }
+            } else if request.httpMethod == "GET" { draftReads += 1 }
             if status == 200 { data = try JSONEncoder().encode(JSONValue.object(["draft_revision": .number(Double(revision)), "state": state, "submission_message_id": .null, "can_interact": .bool(canInteract)])) }
         } else if path.hasSuffix("/messages") && request.httpMethod == "POST" {
             sends.append(try JSONDecoder().decode(JSONValue.self, from: request.httpBody!))
             revision += 1
-            data = Data(#"{"id":"submitted","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排阅读","attachments":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
+            data = Data(#"{"id":"submitted","conversation_id":"chat","sender":{"type":"user","id":"viewer"},"sender_user_id":"viewer","sender_type":"user","content":"安排阅读","attachments":[],"permission_requests":[],"delivery_status":"pending","created_at":"now"}"#.utf8)
         } else if path.hasSuffix("/messages") {
-            data = Data(#"{"items":[],"next_cursor":null}"#.utf8)
+            data = Data(#"{"items":[],"next_before_message_id":null}"#.utf8)
         } else if path.hasSuffix("/conversations/chat") {
             if !targetWritable { return (Data(#"{"detail":"No write permission"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!) }
-            data = Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
+            data = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["viewer"],"type":"direct","owner_id":"viewer","creator_id":"viewer","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
         } else if path.contains("message-attempts") { status = 404 }
         return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }

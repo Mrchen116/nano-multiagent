@@ -1,11 +1,14 @@
 import { decodeChatStream, type ChatEvent, type ChatStreamFact, type ChatStreamReceipt } from '@nano/product-contracts';
+import type { WorkerPermissionCards } from './worker-permission-cards.js';
 import type { DatabaseSync } from 'node:sqlite';
-import { MessageRecords, withHumanApproval, type MessageEventFrame } from './message-records.js';
+import { MessageRecords, withHumanApproval, type MessageEventFrame, type StreamMessageIdentity } from './message-records.js';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
+import { threadRootOrFail } from './threads.js';
 import { fail, transaction } from './context.js';
 
 export interface ChatConnection {node_id:string; owner_id:string; node_epoch:number}
 interface Ports<C extends ChatConnection> {
+  workerPermissions: Pick<WorkerPermissionCards, 'create' | 'finish'>;
   requireAgent(connection:C,id:string):{agent_id:string;work_mode?:string};
   requirePersonalConversation(agentId:string,conversationId:string):void;
   agentUserId(agentId:string):string;
@@ -26,6 +29,11 @@ export class ChatStreaming<C extends ChatConnection> {
   }
   private apply(c:C,p:ChatStreamFact):ChatStreamReceipt {
     const records=this.records,ports=this.ports;
+    if(p.kind==='worker_permission_request') {
+      ports.requireAgent(c,p.agent_id);
+      requireLifecycle(this.db,p.agent_id,p.lifecycle_revision);
+      return ports.workerPermissions.create(c,p);
+    }
     if(p.kind==='turn_start') {
       const agent=ports.requireAgent(c,p.agent_id);
       requireLifecycle(this.db,agent.agent_id,p.lifecycle_revision);
@@ -37,7 +45,8 @@ export class ChatStreaming<C extends ChatConnection> {
         const previous=records.message(transition.predecessor_message_id);
         if(previous.conversation_id!==cid||previous.sender.id!==agent.agent_id)fail(403,'reply process predecessor must belong to source Agent');
       }
-      const message=records.insert(cid,ports.agentUserId(agent.agent_id),'agent','',[],p.shadow_message_id??p.idempotency_key??null,'running');
+      if(p.thread_root_message_id)threadRootOrFail(this.db,cid,p.thread_root_message_id);
+      const message=records.insert(cid,ports.agentUserId(agent.agent_id),'agent','',[],p.shadow_message_id??p.idempotency_key??null,'running',p.thread_root_message_id?{thread_root_id:p.thread_root_message_id}:{});
       if(p.background_returns)records.background(message.id,p.background_returns);
       if(transition) {
         if(transition.predecessor_message_id&&transition.include_handoff)this.apply(c,{kind:'reply_process',lifecycle_revision:p.lifecycle_revision,message_id:transition.predecessor_message_id,item:{item_id:`handoff:${transition.run_id}:${message.id}`,kind:'segment_handoff',run_id:transition.run_id,successor_message_id:message.id}});
@@ -46,19 +55,31 @@ export class ChatStreaming<C extends ChatConnection> {
       return {kind:p.kind,run_id:p.run_id,message_id:message.id,conversation_id:cid};
     }
     if(p.kind==='run_terminal_reconcile')return {kind:p.kind,run_id:p.run_id};
-    // Deltas never load tool/permission/history JSON. Other facts reuse their one public projection.
-    const view=p.kind==='message_delta'?undefined:records.message(p.message_id);
-    const identity=view??records.streamIdentity(p.message_id);
-    if(identity.sender_type!=='agent')fail(403,'streaming message must belong to an Agent');
-    ports.requireAgent(c,identity.sender.id);
-    requireLifecycle(this.db,identity.sender.id,p.lifecycle_revision);requireLifecycle(this.db,identity.sender.id,identity.lifecycle_revision);
-    ports.requirePersonalConversation(identity.sender.id,identity.conversation_id);ports.access(c,identity.conversation_id,identity.sender.id);
     if(p.kind==='message_delta') {
-      if(!records.appendDelta(identity,p.delta_text??'',p.idempotency_key))return {message_id:identity.id};
-      records.chatEvent(identity.conversation_id,identity.id,{type:'message.delta',data:{delta:p.delta_text??'',delta_text:p.delta_text??'',idempotency_key:p.idempotency_key}},p.delivery_status??identity.delivery_status);
-      return {kind:p.kind,run_id:p.run_id,message_id:identity.id};
+      const frame=transaction(this.db,()=>{
+        // Authorize against the same snapshot that receives the retry key and text.
+        const identity=records.streamIdentity(p.message_id);
+        this.requireStreamWriter(c,identity,p.lifecycle_revision);
+        const text=p.delta_text??'';
+        if(identity.delivery_status!=='running' || !records.appendDelta(identity.id,text,p.idempotency_key))return;
+        return records.chatEvent(identity.conversation_id,identity.id,{
+          type:'message.delta',data:{delta:text,delta_text:text,idempotency_key:p.idempotency_key},
+        },p.delivery_status??identity.delivery_status,false);
+      });
+      if(!frame)return {message_id:p.message_id};
+      ports.publishCommitted(frame);
+      return {kind:p.kind,run_id:p.run_id,message_id:p.message_id};
     }
-    const m=view!;
+    const m=records.message(p.message_id);
+    this.requireStreamWriter(c,m,p.lifecycle_revision);
+    const workerCard=m.permission_requests[0];
+    if(workerCard?.worker) {
+      if(p.kind!=='permission_resolved' || p.permission_request?.request_id!==workerCard.request_id ||
+        p.session_id!==workerCard.session_id || p.run_id!==workerCard.run_id || p.agent_id!==workerCard.agent_id ||
+        c.node_epoch!==workerCard.node_epoch || !p.decision) fail(409,'worker_request_identity_conflict');
+      ports.workerPermissions.finish(m,p.decision);
+      return {kind:p.kind,run_id:p.run_id,message_id:m.id};
+    }
     let event:ChatEvent;
     switch(p.kind) {
       case 'message_completed':
@@ -69,7 +90,7 @@ export class ChatStreaming<C extends ChatConnection> {
         // so a rolled-back discard is never announced.
         const tombstone=transaction(this.db,()=>{
           records.discard(m.id);
-          return records.chatEvent(m.conversation_id,null,{type:'message.discarded',data:{message_id:m.id,reason:p.reason}},'completed',false);
+          return records.chatEvent(m.conversation_id,null,{type:'message.discarded',data:{message_id:m.id,reason:p.reason,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}},'completed',false);
         });
         ports.publishCommitted(tombstone);
         return {message_id:m.id};
@@ -109,5 +130,14 @@ export class ChatStreaming<C extends ChatConnection> {
     records.chatEvent(m.conversation_id,m.id,event,p.delivery_status??(p.kind==='message_completed'?'completed':m.delivery_status));
     if(p.kind==='message_completed')ports.groupReply(m.id);
     return {kind:p.kind,run_id:p.run_id,message_id:m.id};
+  }
+
+  private requireStreamWriter(c:C,message:StreamMessageIdentity,revision:unknown):void {
+    if(message.sender_type!=='agent')fail(403,'streaming message must belong to an Agent');
+    const agentId=message.sender.id;
+    this.ports.requireAgent(c,agentId);
+    requireLifecycle(this.db,agentId,revision,message.lifecycle_revision);
+    this.ports.requirePersonalConversation(agentId,message.conversation_id);
+    this.ports.access(c,message.conversation_id,agentId);
   }
 }

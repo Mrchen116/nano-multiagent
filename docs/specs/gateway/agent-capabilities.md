@@ -1,30 +1,79 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-705
+> 对齐: feat-910
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
 
 ## Purpose
 
-网页模型接入与真实验证、agent 模型选择、工具白名单、Skill 选择与发现、上下文窗口和内置 skills 自举的 Gateway 契约。
+网页模型接入与真实验证、agent 模型选择、工具白名单、Skill 选择与发现、上下文窗口和内置 skills 自举的 Gateway 契约。自动审批策略与审核证据见[工具审批](tool-approval.md)。
 
 ## Requirements
 
-### Requirement: 携程问道 Skill 随安装版本仅向 PA 默认提供
+### Requirement: 可选的宿主浏览器与桌面控制
 
-#### Scenario: 默认配置的 PA 使用旅行查询指导
-- **WHEN** PA 使用默认 Skill 发现配置
-- **THEN** 可发现并按需加载随包携程问道 Skill，无需另行安装，能力配置默认标记为开启
-- **AND** 显式 Skill 选择及实际工具权限继续生效
+#### Scenario: 按需选择
+- **WHEN** 用户关闭「电脑操作」运行特性（`computer_use` Feature：普通 Global / SingleThread 助手默认关闭，新建个人助手 PA 在节点支持时默认开启）
+- **THEN** 对应工具（`computer_use`）与专属内置指导 Skill（`nano-computer-use`）自动联动关闭，普通会话与全部新旧委派 Worker 立即不获得该入口及专属 Skill；开启该特性时向主会话以及全部由主人直接授权触发的允许 Worker（包括内置 DSH Worker 与外部 Codex / Claude / Antigravity CLI Worker）自动激活公开简短工具入口与专属指导 Skill，无需主 Agent 在派工或续派时手工传递授权引用参数，后续多轮主人跟进与纯内部回报续派保持与当前 Agent 配置一致，按需发现动作与输入，并在需要交互网页、复用日常登录态或操作原生窗口的任务中主动使用
+- **AND** 若派工或续派由外部事件、无人值守定时/心跳或非主人消息触发，即使 Agent 已开启 `computer_use`，宿主仍自动 fail-closed 拦截且不放行电脑操作（不影响普通非电脑操作 Worker 的正常派发）；同一主 Agent 或同一运行时宿主分区内多个已授权席位并发发起同一表面（浏览器或桌面）操作时，宿主按有序互斥保护避免无序抢占或状态错乱，释放后后续操作可正常继续
+- **AND** 存量已通过工具白名单启用 `computer_use` 且未显式保存该特性开关的助手配置（且未在 Skill 禁用名单中显式禁用 `nano-computer-use`），升级后自动兼容识别为「电脑操作」特性开启，无需手工重新配置；新建普通 Global / SingleThread 助手默认关闭该特性，新建个人助手（PA）在目标节点具备必需工具与专属 Skill 时默认开启（缺失时不阻断创建并保持关闭）
+- **AND** 关闭「电脑操作」特性后，高阶用户若在工具列表中单独重新勾选 `computer_use` 工具，不反向开启「电脑操作」特性，也不恢复 `nano-computer-use` 专属 Skill
 
-#### Scenario: 其他 Agent 不默认启用
-- **WHEN** Agent 没有 PA 身份，包括其他 Global Agent
-- **THEN** 不默认装配本次随包携程 Skill，用户已有自建 Skill 配置保持
+#### Scenario: 两种浏览器身份
+- **WHEN** 任务在日常 Chrome 中浏览或明确选择隔离环境（`isolated`）
+- **THEN** 日常轨使用节点本机已配对的 Chrome Profile，每个任务独占后台标签页并在后台完成观察、输入与点击，不抢占用户前台窗口焦点；连接或配对不可用时说明原因与恢复入口，且明确要求隔离环境的任务不会回退到日常身份。隔离轨使用独立临时环境。截图同时返回工作区私有图片路径以便按既有发送规则回传聊天；任务结束或关闭最后一页后释放其资源并保留用户日常浏览器。
 
-#### Scenario: 沿用原版凭证配置
-- **WHEN** 用户按携程问道 Skill 发起查询
-- **THEN** 凭证配置和缺少凭证时的提示遵循随包原版说明，不提供共享的内置凭证或新增授权界面
+#### Scenario: 目标窗口失效与同名多窗口消歧
+- **WHEN** 任务操作原生桌面窗口，且同应用存在多个窗口但未明确目标，或运行中目标窗口失效、焦点冲突或系统权限不足
+- **THEN** 返回明确原因并停止向该目标输入，不自动抢占前台焦点；用户或任务确认唯一目标窗口后可继续。
+
+#### Scenario: 复制和粘贴
+- **WHEN** 已认证的节点主人在当前交办中明确请求读取刚复制的内容
+- **THEN** 主会话或承接该交办的绑定 Worker（内置 DSH 或外部 CLI）可直接读取一次系统剪贴板，消费后并发调用、重试、协作者或网页正文均不能再次读取系统剪贴板；普通浏览器复制粘贴仅使用当前任务自己的内存剪贴板。
+
+### Requirement: PA 与普通 Agent 通用安全凭据交接、动态 MCP 按需挂载与受控 CLI 凭据交付
+
+Gateway SHALL 为 PA 与普通 Agent 根会话提供统一的通用安全凭据交接、动态 MCP 挂载与受控 CLI 凭据交付能力（不向外部或内部子 Worker 暴露）：
+1. **按 Agent 与目标严格隔离**：即使多个普通 Agent 共享同一运行宿主，凭据存储、清理栅栏与动态 MCP 挂载均按 Agent 严格隔离，并锁定用户确认的不可变目标绑定（MCP 规范化端点/命令、CLI 命令与固定脚本前缀、预留 SSH 契约），禁止未绑定目标或跨 Agent 使用；Agent 永久删除时同步卸载动态 MCP 并清除全部凭据。
+2. **动态按需挂载、跨重启复用与干净卸载**：按单个 Agent 作用域按需连接、无落盘探活、热挂载与卸载 Streamable HTTP / stdio 官方 MCP；校验失败不保存凭据；验通后可在当前对话与后续新会话/节点重启后静默复用，撤销或卸载后立即移除。
+3. **受控 CLI 凭据交付**：通过单次受控命令执行按声明注入临时环境变量或私有临时文件（命令退出立即删除），禁止裸绑定通用解释器/Shell/跳板命令绕过目标限制，且不污染普通 `bash` 环境。
+4. **全出口精确值防回流脱敏与路径守卫**：节点在所有运行分区阻止通过常规文件/附件读取凭据库与节点私钥，并对所有已解析凭据的原文及 URL 编码在工具正常返回、错误消息、展示卡片、溢出存储与代码执行输出中执行精确脱敏。
+5. **外部通道安全引导**：PA 在飞书/微信等外部通道遇到缺凭据任务时，不在外部通道索要明文，而是引导用户经不携密链接回到 Crewden 主人私聊填写同一受保护卡片，验通后自动续办回发原外部会话。
+
+#### Scenario: 动态挂载官方 MCP、隔离同宿主普通 Agent、重启静默复用并在撤销后干净卸载
+- **GIVEN** 同一节点上存在 Agent A 与 Agent B（可为同宿主的两个普通 Agent 或 PA 与普通 Agent）
+- **WHEN** Agent A 经主人确认受保护卡片验证并动态挂载某官方 MCP（如高德官方 MCP）
+- **THEN** Agent A 在原对话自动续办并直接调用官方原生工具完成查询，在后续对话或节点重启后可静默复用而无需重新弹卡
+- **AND** Agent B 及任何子 Agent/Worker 均看不到该动态挂载的 MCP 工具、也无法访问 Agent A 的凭据；Agent A 撤销该凭据后立即卸载对应 MCP 工具
+
+#### Scenario: CLI 受控凭据交付不污染普通 Shell 且全出口回显凭据自动脱敏
+- **GIVEN** Agent 已通过统一受保护卡片取得某受控 CLI 目标的凭据
+- **WHEN** Agent 执行该受控 CLI 命令，且该命令或某已挂载 MCP 工具在正常输出、错误消息或长输出中回显了凭据原文或其 URL 编码形式
+- **THEN** 返回给模型上下文、聊天工具展示卡片与持久化溢出记录的内容均已将该凭据替换为脱敏占位
+- **AND** 临时凭据文件在命令退出后立即删除，后续无关普通 `bash` 命令无法获取该凭据
+
+### Requirement: PA 默认提供单一轻量国内生活生态入口 Skill，按需分层披露并按官方原生方式执行
+
+Gateway SHALL 随安装版本仅向 PA 根会话默认提供单一轻量国内生活生态入口 Skill（`nano-pa-ecosystem`）：
+- **零预装与作用域隔离**：默认仅提供极轻主目录索引与首批六项国内官方入口（高德地图、飞猪 FlyAI、携程问道、抖音官方 CLI、滴滴、美团跑腿）的按需分层披露指引；不预装任何第三方组件、不预挂载外部 MCP、不预置共享凭据，也不在 Nano 运行时封装第三方业务转发工具；非 PA 普通 Agent 与全部 Worker（DSH Worker 及外部 CLI Worker）均不默认启用或可见，用户已有自建 Skill 配置保持不变；PA 主人显式禁用名单继续生效。
+- **官方原生执行与底座复用**：命中单家能力时仅加载该家指引并按官方原生协议执行（高德/滴滴等官方 MCP 经通用安全凭据交接与动态 MCP 挂载底座按需接入；飞猪/携程/抖音/美团跑腿等按官方 CLI/官方端点原生执行，携程缺失凭据复用受控 CLI 凭据交付且优先安全复用本机已有有效个人凭证不回显明文；旅行场景飞猪与携程按需择一；已就绪能力静默复用不重复引导）。
+- **诚实边界与安全底线**：如实区分目录可发现、本节点支持或受限、已安装配置、已授权与已验证可用五类状态；抖音官方 CLI 仅承接本人作品/收藏与指定作品文本查询（不支持全站关键词搜索，避免误导安装），扫码前必告个人账号、1 天有效期、Linux arm64 限制、较宽权限与不下载视频边界，且单条公开抖音链接仍由既有 `nano-social-tools` 独立承接；美团跑腿明确不冒充通用外卖或点评；官方支持下单即在既有工具审批边界内沿用官方流程，未经主人明确授权绝不产生真实扣款或履约订单；未覆盖领域不私自安装非官方社区包。
+
+#### Scenario: PA 根会话默认具备单一轻量目录且零预装，非 PA 与 Worker 不可见，显式禁用生效
+- **WHEN** PA 使用默认 Skill 配置启动，或非 PA 普通 Agent / PA 派出的 Worker 运行
+- **THEN** PA 根会话默认发现单一 `nano-pa-ecosystem` 入口 Skill，且节点不预装六家第三方程序、不预挂载外部 MCP、不预置共享凭据，普通日常对话不受打扰
+- **AND** 非 PA 普通 Agent 不默认启用该 Skill（用户已有自建 Skill 配置保持），所有 DSH 与外部 CLI Worker 均不可见该 Skill；PA 主人显式禁用后不再触发该入口
+
+#### Scenario: 命中单家入口按需分层披露并走官方原生执行，已就绪静默复用且携程优先安全复用既有本地凭证
+- **WHEN** 主人在 PA 对话中提出生活需求（如高德查天气路线、飞猪查景点、携程查行程）
+- **THEN** PA 仅按需加载命中的单家指引并按官方原生方式执行（高德经通用底座动态挂载官方 MCP、飞猪直接运行官方 CLI、携程经受控固定官方端点调用），不经过自定义业务转发层，旅行场景飞猪与携程按需择一
+- **AND** 已就绪能力直接静默复用不重复引导；若节点已有有效个人携程本地凭证，PA 优先安全复用而不将明文读入上下文
+
+#### Scenario: 诚实区分五类就绪状态、保留抖音单链工具、严守未覆盖领域与未授权不履约边界
+- **WHEN** 主人查询某入口就绪状态、触发抖音个人作品/收藏/全站搜索/单链读取、美团跑腿、含下单能力的官方入口，或提出无官方个人接入的诉求
+- **THEN** PA 如实反馈五类就绪阶段；抖音对不支持的全站关键词搜索如实说明且不误导安装，扫码前完整告知平台与权限限制，单条公开抖音链接继续由 `nano-social-tools` 独立承接；美团跑腿不冒充通用外卖或点评
+- **AND** 对无官方个人接入诉求不安装非官方社区包；在未经主人明确授权的任何自动化或回归验证中绝不产生真实下单、扣款或履约行为
 
 ### Requirement: 直接真人输入保留原生执行语义与可信来源
 
@@ -52,11 +101,19 @@
 - **AND** 未启用的 Skill 不因显式调用而重新获得访问权，重启或重复提交已消费输入不重复加载
 
 
+### Requirement: 写盘失败后由下一次正常激活恢复执行
+
+#### Scenario: 磁盘空间恢复后处理新一轮
+- **GIVEN** Agent 因本地记录写入失败暂时无法正常执行，之后本地存储恢复可写
+- **WHEN** 用户发送触发 Agent 的新消息，或符合既有调度条件的 Heartbeat 到期
+- **THEN** Agent 在同一运行进程内正常处理本轮，先前未落盘的记录可继续写入
+- **AND** 空闲期间不发起专门的磁盘恢复检查或补跑失败的轮次。Inbox 待读和 Heartbeat 调度沿用原有规则。
+
 ### Requirement: 主模型因可用性失败时按有序备用链换模型，本轮继续回复
 
 两种模式均保持下述候选链、可重试条件、持久 Session 粘性与配置重置规则。以下按聊天隔离、失败气泡、切换说明自动出站和 `/new` 重置的 Scenario 适用于 `single_thread`；global 的粘性归主 Session，改模型配置可重置，失败/切换记录归工作轮次，正式聊天仍显式发言，`/new` 不改变其状态。
 
-Gateway 在每次新回复开始时先组链：有该 Kernel session 的备用粘性则第一次就用粘性模型，否则以 Agent 保存的 `default_model`（空则产品默认）为链头，再加上有序 `model_fallbacks`。本轮候选因欠费/额度、过载/5xx、超时、限流或认证失败而无法完成时，用户先看到带该模型名的失败提示；若该 run 没有产出非失败气泡的真实正文或工具时间线，Gateway 按列表顺序改用下一个候选并继续本轮，用户不必再发消息。明确不可重试的错误（如无效密钥 / 401）很快投下该提示，不对同一模型空转；网络抖动与限流才按既有预算同模型重试。上下文太长不换模型。没配备用或整条链耗尽时，每个失败候选留下带模型名的失败提示，不改用其它 Agent 的模型，也不把未配置的平台默认塞进备用链。自动切换不写回保存的 `default_model`。切到备用时使用该备用模型自己的默认推理档，不沿用主模型保存的强度，也不沿用会话 `/effort`。
+Gateway 在每次新回复开始时先组链：有该 Kernel session 的备用粘性则第一次就用粘性模型，否则以 Agent 保存的 `default_model`（空则产品默认）为链头，再加上有序 `model_fallbacks`。本轮候选因欠费/额度、过载/5xx、超时、限流或认证失败而无法完成时，用户先看到带该模型名的失败提示；若该 run 没有产出非失败气泡的真实正文或工具时间线，Gateway 按列表顺序改用下一个候选并继续本轮，用户不必再发消息。明确不可重试的错误（如无效密钥 / 401）很快投下该提示，不对同一模型空转；网络抖动与限流才按既有预算同模型重试。上下文太长不换模型。没配备用或整条链耗尽时，模型连接恢复等待场景中的故障保留当前任务等待恢复；其余失败候选留下带模型名的失败提示，不改用其它 Agent 的模型，也不把未配置的平台默认塞进备用链。自动切换不写回保存的 `default_model`。切到备用时使用该备用模型自己的默认推理档，不沿用主模型保存的强度，也不沿用会话 `/effort`。
 
 同一 Kernel session 在成功改用备用后粘在该备用上，直到该聊天 `/new` 或用户保存该 Agent 的主模型/备用列表。另一聊天各自从链头试起。首次因切换而成功回复时，先投递一句轻量说明「已改用 {model}，因为主模型不可用。」再投递该备用模型的普通助手正文；粘住后不再每条重复。说明走与压缩控制确认相同的出站形态，正文不进这条控制消息。Web IM 上该正文带 token 用量。
 
@@ -179,13 +236,19 @@ Gateway 对 model、PromptSlots、skills、tools 与内核 features 使用同一
 
 ### Requirement: 每模型推理能力由 Gateway 配置声明并安全上报
 
-运维者可在 Gateway config 的 `llm.providers[].models[]` 条目配置 `reasoning: fixed`，或配置含 `default` 与 `levels` 的可调能力。Gateway 只向 IM 上报可调档位、推荐 default 或 fixed 状态；不上传静态请求 body。错误的 reasoning 配置使 Gateway 在启动期拒绝运行。
+运维者可在 Gateway config 的 `llm.providers[].models[]` 条目配置 `reasoning: fixed`、含 `default` 与 `levels` 的 `reasoning` 可调能力，或在自定义 API 模型中通过 `reasoning_efforts` 字典声明各档位及其上游 API 参数值（`off` 为 `null` 表示关闭思考；`google-generative-ai` 协议仅接受 `minimal`、`low`、`medium`、`high` 四档且参数值与档位名相同）。对于未显式覆写推理配置的内置服务商模型（`native: true`），Gateway 通过 DSH 公开目录解析自动继承该模型内置支持的推理档位与默认项，不在下发给运行时适配器时覆写其原生参数映射，并在配置应用与运行时同样校验 `reasoning_effort` 合法性。Gateway 向 IM 统一上报可调档位（含规范顺序 `levels` 与合法 `default`，同时反映到 `/effort` 命令与 DSH worker 候选目录）、`fixed` 状态或未声明状态，不上传静态请求 body 或凭据。错误的 reasoning / `reasoning_efforts` 配置使 Gateway 在启动期或模型保存校验时拒绝生效。
 
 #### Scenario: 配置新增或调整模型档位后 IM 无需发布即可使用
-- **GIVEN** 运维者更新某节点模型的 reasoning 配置并重启 Gateway
-- **WHEN** Gateway 上线且 IM 查询该节点能力
-- **THEN** IM 看到该节点当前声明的可选档位、推荐项或 fixed 状态
+- **GIVEN** 运维者或节点 owner 通过配置文件或模型服务设置更新某节点模型的 `reasoning` / `reasoning_efforts` 配置
+- **WHEN** Gateway 上线或完成配置应用且 IM 查询该节点能力
+- **THEN** IM 看到该节点当前声明的可选档位（含 `off`、`minimal` 等合法档位）、推荐 default 或 fixed 状态，且 `/effort` 列表与 DSH worker 模型目录同步反映最新档位
 - **AND** 其他节点仍只上报自己的配置
+
+#### Scenario: 内置服务商模型自动继承 DSH 目录推理能力
+- **GIVEN** 节点通过内置服务商配置了一个内置目录中支持可调推理的模型（未手工编写 `reasoning`）
+- **WHEN** Gateway 完成验证保存或提供节点能力目录
+- **THEN** Gateway 自动上报该内置模型支持的可调推理档位与推荐 default，且运行时保留内置目录原生推理参数映射，在配置同步期同样校验非法 `reasoning_effort`
+- **AND** 内置目录中不支持推理的模型不伪造可选推理档位
 
 #### Scenario: fixed 模型不接受独立推理强度
 - **GIVEN** 某模型配置为 `reasoning: fixed`
@@ -229,40 +292,6 @@ Gateway 对 `agent.create` 与 `agent.config.apply` 接收稳定 operation id �
 - **WHEN** Gateway 重启
 - **THEN** 该 agent 仍在、其模型仍是 B,继续用 B 对话
 
-### Requirement: Gateway 可统一选择自动工具权限分类模型
-
-运维者可在 PA 顶层 LLM 配置中选择一个已注册模型,供当前 Gateway 内所有 Agent 与运行来源
-的自动工具权限分类统一使用。该字段可省略,修改随 Gateway 重启生效。
-
-#### Scenario: 不同 Agent 共用统一分类模型
-- **GIVEN** 两个 Agent 分别使用模型 A 和 B,Gateway 配置选择已注册模型 C 作为自动工具权限分类模型
-- **WHEN** 两个 Agent 从任一 PA 运行来源触发自动分类
-- **THEN** 两次分类都使用 C
-- **AND** 两个 Agent 的正常回复与工具后续运行仍分别使用 A 和 B
-
-#### Scenario: 省略字段时保持按 Agent 复用
-- **GIVEN** Gateway 配置未选择自动工具权限分类模型,两个 Agent 分别使用模型 A 和 B
-- **WHEN** 两个 Agent 分别触发自动分类
-- **THEN** 分类分别使用 A 和 B,Gateway 正常运行
-
-#### Scenario: 配置未注册模型时拒绝启动
-- **GIVEN** Gateway 配置选择的自动工具权限分类模型不在 `llm.providers` 中
-- **WHEN** 运维者启动 Gateway
-- **THEN** Gateway 拒绝启动并明确指出该字段的模型无效
-
-#### Scenario: 专用分类模型失败时不改用 Agent 模型
-- **GIVEN** Agent 使用模型 A,Gateway 选择模型 C 进行自动工具权限分类
-- **WHEN** C 的分类调用在同一模型的既有重试后仍超时、失败或返回不可解析结果
-- **THEN** Gateway 不改用 A 或其他模型重新分类
-- **AND** 有人值守时进入既有显式审批,无人值守时遵守既有 unattended fallback
-
-#### Scenario: 修改选择后重启才生效
-- **GIVEN** 当前 Gateway 以模型 C 进行自动工具权限分类
-- **WHEN** 运维者把配置文件中的选择改为 D,但尚未重启 Gateway
-- **THEN** 当前进程继续使用 C
-- **WHEN** 运维者重启 Gateway
-- **THEN** 后续自动分类使用 D
-
 ### Requirement: PA 产品说明书按需回答产品问题
 
 PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、Gateway、Agent 配置、模型、skills、tools、memory、heartbeat、cron、外部渠道、启动和常见故障处理。入口经 `skill` 按需加载，再由默认启用的 `read` 只读取当前问题所需的随包专题资料；普通任务不因其启用而加载。用户显式关闭 `read` 后，产品不保证详细手册可读。退役 Coding CLI、DSH 内部和开发流程不属于该手册。
@@ -297,7 +326,16 @@ PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、G
 
 ### Requirement: PA 内置 skill 启动自举
 
-Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包完整刷新运行态全局 skill root 中所有随包内置名称的目录；这些名称是 PA 托管资源，本地修改和旧版本额外文件不保留。名称不属于当前随包内置集合的用户 skill 不受影响。资源刷新不改变 Agent 的 skills 选择。绑定 Feishu channel 的 Agent 按其 selection mode 发现可用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。Agent 的 `skills_selection_mode` 是判断是否物化 allowlist 的权威；历史缺席 mode 时仅在读取时按“非空 names 为 explicit、空 names 为 default”兼容。
+Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 根会话专属 `nano-pa-ecosystem`，仅 PA 根会话可见、对所有 Worker 与非 PA Agent 隐藏）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件（含旧随包 `tripai-skill`）不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `nano-pa-ecosystem`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
+
+#### Scenario: 内置 Computer Use Skill
+
+- **WHEN** Gateway 完成内置 Skill 刷新，且某 Agent 的「电脑操作」运行特性处于关闭状态（含新建普通 Global / SingleThread 助手、未启用电脑操作的存量配置及手动关闭后的 PA）
+- **THEN** 随包托管目录不再包含旧的 `cua-driver` 文档包，取而代之的是位于独立托管分区 `computer/` 的精简专属内置 Skill `nano-computer-use`
+- **AND** 主 Agent、内置 DSH Worker 与全部外部 CLI Worker（含 Claude 目录挂载）均不会发现、挂载或加载 `nano-computer-use`（无额外禁用提示词噪音），且工作区或用户全局的同名目录不能遮蔽该内置 Skill
+- **AND** 节点启动不再主动向通用命令搜索路径注入本机桌面驱动应用内部目录，受控电脑操作工具仍可通过固定应用路径正常调用本机桌面驱动
+- **WHEN** 该 Agent 开启「电脑操作」运行特性（含新建 PA 默认开启态与存量兼容推导为开启的配置）
+- **THEN** 主 Agent 与全部运行时 Worker 均可发现并按需加载随包的 `nano-computer-use` Skill，获得覆盖日常/隔离浏览器、配对恢复引导、本机桌面窗口消歧、剪贴板边界及高频动作速查的统一指导
 
 #### Scenario: 新安装发现产品说明书与完整 Lark bundle
 
@@ -336,40 +374,17 @@ Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill
 - **THEN** 两次完整 bundle 刷新按顺序执行，不逐 skill 交错
 - **AND** 先成功的刷新不被另一失败刷新回滚，Agent 不会发现混合版本 bundle
 
-#### Scenario: 显式 skill allowlist 不因资源刷新改变
+#### Scenario: 禁用名单不因资源刷新或飞书渠道调和改变
 
-- **GIVEN** 某 Agent 已保存 `explicit_allowlist` 并关闭部分内置 skills
-- **WHEN** Gateway 刷新资源、连接或重连 IM
-- **THEN** 该 Agent 的启用和关闭选择保持不变
+- **GIVEN** 某普通 Agent 或绑定飞书渠道的 Agent 已保存禁用名单（关闭了部分或全部内置 / Lark skills）
+- **WHEN** Gateway 刷新内置资源、连接或重连 IM，或启动/调和静态与托管的飞书渠道
+- **THEN** 该 Agent 已保存的禁用名单保持不变，不会重置为空，也不会被物化为白名单
 
-#### Scenario: 显式非空 allowlist 的飞书 Agent 获得完整 bundle
+#### Scenario: 绑定飞书渠道的 Agent 默认发现完整 Lark bundle
 
-- **GIVEN** 飞书绑定 Agent 的 mode 为 `explicit_allowlist`，且本地 skills names 非空并缺少一个或多个 Lark skill
-- **WHEN** Gateway 启动静态 `config.channels` 中的该飞书 channel，或调和 IM 托管的该飞书 channel
-- **THEN** Gateway 保留已有条目与 `explicit_allowlist` mode，并将完整 Lark skill bundle 加入 allowlist
-- **AND** 重复调和不会重复写入或重复列出 bundle skill
-
-#### Scenario: 默认发现的飞书 Agent 不物化 bundle
-
-- **GIVEN** 飞书绑定 Agent 的有效 mode 为 `default_discovery`
+- **GIVEN** 绑定飞书渠道的 Agent 未禁用 Lark bundle 技能
 - **WHEN** Gateway 启动或调和该飞书 channel
-- **THEN** Gateway 不将完整 bundle 物化写入该 allowlist
-- **AND** 该 Agent 仍按默认全局 skill discovery 发现内置 skills
-
-#### Scenario: 显式空 allowlist 不因飞书 channel 调和扩宽
-
-- **GIVEN** 飞书绑定 Agent 的 mode 为 `explicit_allowlist`，且 skills names 为空
-- **WHEN** Gateway 启动或调和该飞书 channel
-- **THEN** Gateway 保留显式空选择，不自动加入 Lark bundle
-- **AND** 该 Agent 的下一轮不因 channel 调和重新获得 Skill
-
-#### Scenario: 静态 Feishu Agent 的 IM profile ingress 保留完整 bundle
-
-- **GIVEN** Gateway 的静态 `config.channels` 绑定了一个 `explicit_allowlist` names 非空的 Feishu Agent
-- **AND** IM 中该 Agent 已存在一个尚未包含完整 Lark skill bundle 的 mirror profile
-- **WHEN** Gateway 连接、重连 IM，或接收该 Agent 的 `config.sync` profile 更新
-- **THEN** Gateway 将完整 Lark skill bundle 补齐到该 Agent 的显式 profile 后再应用到本地运行态
-- **AND** 该 Agent 后续会话仍可发现完整 Lark skill bundle，mode 仍为 `explicit_allowlist`
+- **THEN** 该 Agent 按单一禁用名单语义直接发现完整 Lark skill bundle，无需物化额外启用名单
 
 #### Scenario: 用户明确请求独立 Lark 事件监听
 
@@ -377,9 +392,20 @@ Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill
 - **THEN** Agent 可使用内置 Lark event skill 建立独立监听
 - **AND** 普通 Gateway Feishu 对话的入站与回复所有权不转交给该独立监听
 
+#### Scenario: 升级自动收敛旧随包携程 Skill 且不残留重复入口
+- **GIVEN** 节点托管目录 `~/.nanoassistant/builtin-skills/personal/` 中遗留旧版随包 `tripai-skill`
+- **WHEN** 新版本 Gateway 启动完成内置 Skill 刷新
+- **THEN** 托管目录 `personal/` 仅保留 `nano-pa-ecosystem`，旧随包 `tripai-skill` 自动清除，用户全局 `~/.agents/skills/` 中的自建 Skill 保持不变
+
+#### Scenario: 7 个管家类内置 Skill 与 PA 专属生态入口均自动对所有 Worker 隐藏且独立目录可执行脚本
+- **GIVEN** 一个 Global 主 Agent（含 PA）以及由其派出的 DSH 或外部 CLI Worker
+- **WHEN** 检查主 Agent 与 Worker 可见的内置 Skills，并在 Worker 中读取内置共享 Skill 的参考文档或执行其脚本
+- **THEN** `builtin-skills/root/` 下的 7 个管家类内置 Skill 对所有 Worker 均不可见，`builtin-skills/personal/` 下的 PA 专属 `nano-pa-ecosystem` 仅对 PA 根会话可见、对所有 Worker 与非 PA Agent 均不可见；`builtin-skills/shared/` 对主 Agent 与所有 Worker 均可见
+- **AND** 不再向 `~/.nanoassistant/skills/` 或 `~/.agents/skills/` 写入任何随包内置 Skill 副本，脚本可从 `~/.nanoassistant/builtin-skills/` 直接执行
+
 ### Requirement: PA Agent 从有序的工作区与用户级兼容根发现 Skill
 
-PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `skill` 时，按该 Agent 的真实 Workspace 依次搜索 `<workspace>/.nanoassistant/skills/`、`<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`，再依次搜索 `~/.nanoassistant/skills/`、`~/.agents/skills/`、`~/.claude/skills/`、`~/.codex/skills/`。`~/.agents/skills/` 是用户级兼容来源，不新增 `<workspace>/.agents/skills/`。同名 Skill 只采用最先命中的版本；缺失或空的可选兼容目录不影响其他来源。
+PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `skill` 时，按该 Agent 的真实 Workspace 依次搜索 `<workspace>/.agents/skills/`（主标准）、`<workspace>/.claude/skills/`、`<workspace>/.codex/skills/`，再依次搜索用户全局 `~/.agents/skills/`（主标准）、`~/.claude/skills/`、`~/.codex/skills/`，最后搜索独立托管的 `~/.nanoassistant/builtin-skills/` 适用子目录。不再扫描 `<workspace>/.nanoassistant/skills/` 或 `~/.nanoassistant/skills/`，也不设立单独的 Agent 私有 Skill 目录。同名 Skill 只采用最先命中的版本；缺失或空的可选兼容目录不影响其他来源；Skill 运行态统计与维护元数据全部外置至 `~/.nanoassistant/agents/<agentId>/maintenance/skill-state/`，保持 `.agents/skills/` 目录纯净。
 
 #### Scenario: 工作区 Claude/Codex Skill 出现在 Agent capability 中
 - **GIVEN** 某 Agent 的真实 Workspace 下 `.claude/skills/` 或 `.codex/skills/` 含有效 Skill
@@ -404,7 +430,13 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 - **THEN** 返回的候选只来自 PA 的共享全局 roots
 - **AND** repo root 或其他未绑定 Workspace 中的 Skill 不作为新 Agent 可选择项
 
-### Requirement: self-evolution 创建的 Skill 跨前台 terminal 仍完成配置调和
+#### Scenario: 发现并写入标准 `.agents/skills/` 且目录无运行态脏文件
+- **GIVEN** 工作区存在 `<workspace>/.agents/skills/<proj-skill>/SKILL.md`，全局存在 `~/.agents/skills/<global-skill>/SKILL.md`
+- **WHEN** Agent 刷新能力目录、加载 Skill 或通过 `skill_manage` 写入 `project` / `global` Skill
+- **THEN** 正常发现并写入对应 `.agents/skills/` 目录，不再扫描 `<workspace>/.nanoassistant/skills/`
+- **AND** `.agents/skills/` 中不产生 `.usage.json`、`.curator_state.json` 或 `.archive/` 文件
+
+### Requirement: 历史自进化创建的 Skill 在前台轮次结束前后均按原结果调和
 
 历史已成功的知识更新事实保持 session 级消费，重放不重复调和、不修改禁用选择。后台 Skill 自进化及 combined 触发暂停，历史成功事实不被抹掉。显式文件 legacy 回退中的 Memory review 继续父前缀/快照和完成后计数规则；默认 document 使用当前入口和版本失效机制，Dreaming 用独立受限会话、持久源流进度，不继承父 prompt。
 
@@ -459,16 +491,16 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 #### Scenario: 新建全局 Agent 时保留正常执行能力
 - **WHEN** 用户新建全局 Agent
-- **THEN** 除读取收件箱、查阅聊天、显式发言及委派的固定基础工具外，仍默认拥有现有创建流程提供的工具
+- **THEN** 除读取收件箱、查阅聊天、显式发言、委派、Worker 只读观测及通用凭据/动态 MCP 的固定基础工具外，仍默认拥有现有创建流程提供的工具
 - **AND** 不因选择全局模式变成只能统筹、不能正常查询或执行的空工具 Agent
 
 #### Scenario: 固定基础工具与可配置工具区分
-- **GIVEN** 用户创建或编辑全局 Agent
+- **GIVEN** 用户创建或编辑 Global（含 PA）或 `single_thread` 主 Agent
 - **WHEN** 查看和调整工具配置
-- **THEN** `inbox`、`conversations`、`send_message`、`subagent` 作为固定基础工具，不可关闭
-- **AND** Personal Global 另外固定 personal_sources；其他工具继续按默认选择及依赖规则配置，single_thread 和子 Agent 不继承 Global 根会话固定项
+- **THEN** `external_credential` 与 `dynamic_mcp` 作为全部根主会话（Global / PA 与 `single_thread`）的固定基础设施工具不可关闭，且对所有子 Agent 与 Worker 不可见
+- **AND** Global 继续固定 `inbox`、`conversations`、`read_messages`、`search_messages`、`threads`、`send_message`、`download_attachment`、`delegate_worker`、`read_worker`（Personal Global 另外固定 `personal_sources` 与 `send_user_message`），Global / PA 根主 Agent 运行时隐藏原生 `subagent`、`list_agents` 与 `interrupt_agent`；其他工具继续按默认选择及依赖规则配置，`single_thread` 和子 Agent 仍不继承 Global 根会话专属协调固定项
 
-### Requirement: 自进化技能自动启用不打断既有会话提示词
+### Requirement: 恢复历史后台创建的 Skill 时保留既有会话提示词
 
 #### Scenario: 后台新增技能保持当前上下文缓存前缀
 - **GIVEN** Agent 的历史后台自进化已成功创建技能
@@ -476,7 +508,7 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 - **THEN** 技能可由工具读取，但不因该自动增量重建提示词目录或生成配置分界线
 - **AND** 新会话及压缩等既有重建边界可吸收新目录；该保护以当前进程内会话快照为界，重启不保留旧快照
 
-#### Scenario: 手动取消及重新启用技能仍立即生效
+#### Scenario: 手动取消或重新启用技能后，下一轮采用显式选择
 - **GIVEN** 技能曾由后台自动新增并启用
 - **WHEN** 用户手动取消，或取消后重新启用该技能
 - **THEN** 下一轮按显式配置更新目录并保留既有配置分界行为
@@ -498,121 +530,13 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 ### Requirement: 自建工具支持节点全局与workspace两层
 
 #### Scenario: 共享、局部及同名覆盖
-- **GIVEN** 本节点owner共享工具和workspace A的同名工具，另有workspace B
-- **WHEN** A或B的主会话及被允许的子任务使用工具
-- **THEN** A优先使用局部版本，B使用共享版本；A的私有工具不出现在B，工具名单继续限制可用能力。
+- **GIVEN** 本节点共享插件（`~/.nanoassistant/plugins/plugins.json`）与 Agent A 私有插件（`~/.nanoassistant/agents/<agentA>/plugins/`）的同名工具，另有 Agent B（即使与 A 共用同一 workspace）
+- **WHEN** A 或 B 的主会话及被允许的 Worker（DSH 与外部 CLI）使用工具
+- **THEN** A 优先使用自身私有版本，B 使用节点共享版本；A 的私有工具不出现在 B，工具名单继续限制可用能力。
 
-#### Scenario: 重启和同workspace多会话
-- **WHEN** 同一workspace建立多个会话或服务重启
-- **THEN** 按该workspace的同一份持久扩展声明装配，局部工具不因为包已安装而自动全局启用。
-
-### Requirement: Auto默认采用Codex规则且可配置为CC或DSH规则
-
-#### Scenario: 默认审核规则
-- **WHEN** 用户未选择其他Auto规则
-- **THEN** 工具权限审核采用 Codex 规则，保留可信来源、拒绝计数、人工审批和无人值守分流；已有显式 CC 或 DSH 配置保持有效。
-
-#### Scenario: CC与DSH审核使用去重后的指令和来源明确的历史
-- **GIVEN** 当前使用 CC 或 DSH 审核规则
-- **WHEN** Agent 在含运行快照、已加载 Skill 或多轮消息的会话中请求执行受审工具
-- **THEN** 审核将已加载的项目指令放在独立区，按原生指令更新顺序解释替换与移除；同一指令正文只保留最后一次出现，不重复序列化其 source 元数据。
-- **AND** 历史沿用原生有效上下文，省略运行快照和 Skill 正文；保留用户原话及简短来源、工具调用和执行状态，最后一条是完整待审核动作。全局 Agent 私稿不视为已向用户提出的提议。
-- **AND** Inbox 结果单独保留宿主提供的发送者、目标、消息标识、分页/部分内容及已有回复关系；只有本进程真实观察的消息具备 live 来源，恢复或继承后失去该来源的内容只作为历史背景。不会根据正文自称身份或补造回复关系。
-- **AND** send_message 的结果保留实际状态和投递标识；只有 sent 证明提议已发送，accepted、held_for_revalidation、unknown 或错误不能替代送达。短确认必须结合原发送者与真实聊天理解。
-- **AND** 通过 run_code 执行的 Inbox/发送子调用按公开执行事件恢复对应结果；已被原生压缩移出有效历史的调用不会因此重新进入审核。
-
-#### Scenario: CC与DSH审核请求预计超过独立模型窗口
-- **GIVEN** 当前使用 CC 或 DSH 审核规则
-- **WHEN** 完整审核输入的原生估算值加本阶段输出预留超过审核模型声明的窗口
-- **THEN** 不提交该次模型请求，记录为审核不可用并走既有人值守/无人值守分流；不计为安全拒绝，不裁掉授权或待审参数，不切换审核模型。
-- **AND** 估算不是供应商精确分词；供应商实际返回的超限或其它错误仍按原失败路径处理。
-
-#### Scenario: 子 Agent 统一采用委派权限
-- **WHEN** 普通 subagent、Workflow child 或后台知识维护子任务执行工具
-- **THEN** 使用原生 `approval=never`；Auto 放行才可执行，不放行时返回阻断原因交回父 Agent，不发起子 Agent人工审批卡，也不借无人值守 fallback 扩权。
-- **AND** 既有工具范围、Auto 规则和父级指令来源继续生效；父级补充指令后的重试仍需重新判定。
-
-#### Scenario: 配置切换规则
-- **WHEN** 运维者选择DSH默认规则并重启节点完成生效
-- **THEN** 后续工具权限判定使用DSH规则；独立审核模型选择仍按既有契约，不能改用另一条并行审批链或绕开产品来源规则。
-- **AND** 配置生效前已发出的审批仍对应原请求，迟答不复活取消调用。
-
-#### Scenario: 规则切换不改变审核模型失败处理
-- **GIVEN** 节点配置了独立审核模型
-- **WHEN** 该模型在已有重试后仍失败或无有效判定
-- **THEN** 不自动换回执行Agent模型复审；有人值守/无人值守分别走既有分流。
-
-#### Scenario: 逐Agent选择与节点继承
-- **WHEN** 用户为 Agent 明确选择 CC 或 Codex，或清空选择回到节点继承
-- **THEN** 明确选择优先于节点规则；空值沿用节点既有 Codex/CC/DSH 规则，节点未配置时采用 Codex，不改变 Auto 开关、工具权限、审核模型或其他 Agent。
-- **AND** Codex 的证据保留和预算恢复遵循“Codex Auto 按风险与授权进行独立、有界的审查”，不沿用 CC/DSH 的不裁剪超窗处理。
-
-#### Scenario: 下一轮切换保持进行中请求
-- **WHEN** 新策略经所属节点成功应用
-- **THEN** 既有聊天的下一轮新回复使用该策略并保留历史；正在执行的整轮与已发出的人工审批仍保持原策略和原动作关联。
-
-
-### Requirement: CC Auto 对普通工作区文件编辑直接放行
-
-#### Scenario: 普通 Write/Edit
-- **GIVEN** CC Auto 已开启，工具自身约束允许
-- **WHEN** Agent 在实际工作区创建或编辑普通文件
-- **THEN** 无需分类模型审查即可执行，工具的读取与并发修改约束仍有效。
-
-#### Scenario: 越界与受保护路径
-- **WHEN** 路径在工作区外、真实目标越界、目标受保护或不能确认归属
-- **THEN** 不获得工作区文件免审；目录外或符号链接不会绕过权限约束。
-
-### Requirement: 普通工具审批遵守当前有效执行上下文
-
-#### Scenario: PA 长期跨聊天历史
-- **GIVEN** PA 的消息库含长期、跨聊天历史，当前有效执行上下文和待审动作能够容纳在审核窗口内
-- **WHEN** PA 请求执行需自动审核的普通工具动作
-- **THEN** 审核不另行读取全库授权或聊天历史，不因库内记录规模使该动作审核输入膨胀。
-- **AND** 真实身份、Inbox 原话和实际发送回执按所选策略投影；用户选择的规则、模型和工具约束继续生效。
-
-#### Scenario: 主会话压缩后延续
-- **WHEN** 主会话压缩后继续发起工具动作
-- **THEN** CC/DSH 继续依据当前有效历史及必要宿主事实，不从消息库重放被压缩移除的原文；Codex 额外使用有界原始指令保留层，仅补送该层保留且实际缺失的完整单元，不重放全部消息库。
-- **AND** CC 保持既有省略普通工具正文和超窗分流；Codex 按固定策略保留与选择证据，并明确遗漏；证据不足不伪造授权，摘要和助手转述不替代原话。
-
-#### Scenario: PA 消息安全保持独立
-- **WHEN** PA 接收外部直接请求或向非主人私聊受众发送内容
-- **THEN** 继续执行各自的独立消息检查；普通工具审批结果不替代它们，也不因此附加其全量消息证据。
-
-### Requirement: Codex Auto 按风险与授权进行独立、有界的审查
-
-#### Scenario: 现场事实与可信来源
-- **WHEN** Agent 请求审查操作
-- **THEN** 审查结合精确动作、用户授权、必要的历史工具结果与约束；可只读检查本地事实，但不能修改用户状态、联网发送或另发人工审批。
-- **AND** 工具正文、私稿和历史恢复内容不伪造新授权；真实 Inbox、用户和已送达回复保留其来源语义。原始人类授权在委派和后续轮次中仍按原范围有效；父级不能创造人类权限或覆盖人类限制，限制按实际对象、数据与副作用解释。
-
-#### Scenario: 连续、并发与预算恢复
-- **WHEN** 连续或同时发起审查，或历史/配置/预算发生变化
-- **THEN** 审查上下文可复用并按必要变化恢复，每个结果只对应它自己的动作；明确标记缺失证据，不将旧判定作为新授权。
-
-#### Scenario: 判定与失败
-- **WHEN** 审查完成或失败
-- **THEN** 有效判定按既有策略的风险和授权规则决定放行/阻断；缺少单独明确授权本身不构成低／中风险默认放行的例外，拒绝需说明适用策略及具体禁止的影响。无有效判定进入既有失败分流，不冒充 allow，不计为安全拒绝。
-- **AND** 审计区分所选策略、快速放行、模型判定与不可用，并记录可获得的耗时和模型用量；缓存命中不作保证。
-
-### Requirement: Nano Auto 的指定查询与会话计划记录不依赖分类审核
-
-#### Scenario: 查询已有工作与记录当前会话计划
-- **GIVEN** Agent 使用已开启的 Nano Auto，且工具自身权限与作用域允许调用
-- **WHEN** 用户要求查看已有 Skill 列表、任务图、提醒及其执行历史、Workflow 定义或运行记录、当前 goal，或者记录当前会话计划
-- **THEN** `skill_manage list`、`task_graph list/get`、`schedule_list`、`schedule_history`、`workflow list/read`、`get_goal` 与 `todo_write` 不请求分类模型，并按原工具语义执行
-- **AND** 工具可用性、确定性拒绝、作用域、ACL 与参数/执行约束保持有效；记录计划不会自动启动工作
-
-#### Scenario: 相邻动作继续审核
-- **GIVEN** Agent 使用已开启的 Nano Auto，且没有其它既有显式放行
-- **WHEN** Agent 发起上述工具的其它写入、调度、编排或 goal 生命周期动作，或者执行 Bash/公开消息发送
-- **THEN** 不因该工具具有查询功能而获得本批豁免，继续既有审批路径
-- **AND** 缺席 action 的 Workflow 默认启动不属于查询
-
-#### Scenario: Auto 关闭与 DSH 规则保持原路径
-- **WHEN** 运维者关闭 Auto，或者选择 DSH 规则
-- **THEN** 上述调用不继承本批新增豁免；Auto 关闭时保持原人工审批路径，DSH 规则下保持原审核路径
+#### Scenario: 重启和同 Agent 多会话
+- **WHEN** 同一 Agent 建立多个会话或服务重启
+- **THEN** 按该 Agent 私有目录与节点共享目录的持久扩展声明装配，私有工具不因包已安装而自动全局启用，也不写入代码仓
 
 ### Requirement: Feature可独立启停并撤销其后续影响
 
@@ -644,10 +568,15 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 - **WHEN** 用户给不同服务配置相同上游模型 ID
 - **THEN** 助手可以明确选择其中一个，调用使用所选服务的连接与该上游 ID，原有模型引用保持有效。
 
+#### Scenario: 自定义 API 支持四类协议、逐模型推理等级与上游模型发现
+- **WHEN** 节点收到自定义 API 的保存请求（协议为 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`，模型可携带 `reasoning_efforts`），或收到只读上游模型发现请求
+- **THEN** 保存前校验地址、协议、`google-generative-ai` 新建与编辑均须具备有效密钥（不注入本地占位密钥）及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值），验证通过后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
+- **AND** 只读模型发现请求通过节点本机调用上游列表接口，仅在编辑已有服务且本次 `base_url` 与原服务同源时才自动复用已存凭据（不同源绝不跨源发送旧密钥），返回候选模型列表或脱敏错误，不修改既有配置与凭据
+
 #### Scenario: 成功编辑与失败恢复
-- **WHEN** 用户修改连接地址、凭据或模型并保存
+- **WHEN** 用户修改连接地址、凭据、协议或模型能力并保存
 - **THEN** 候选连接实际测试成功后才替换原配置；既有助手保持引用并在后续调用使用更新连接，刷新及节点重启后保持。
-- **AND** 验证失败或提交前取消不会使原来可用的连接变成失败候选。
+- **AND** 验证失败时返回闭集脱敏诊断错误码及安全标量信息（区分鉴权失败、路径错误、Anthropic 末尾误带 `/v1`、模型不可用、限流/额度、上游 5xx、网络不可达、超时与空响应），绝不包含 API Key、认证头或原始上游响应正文；失败或提交前取消不会使原来可用的连接变成失败候选。
 
 #### Scenario: 拒绝旧版本与在用引用移除
 - **WHEN** 提交基于旧版本的模型配置，或移除当前主模型、备用模型、默认模型隐式依赖或审批模型引用
@@ -659,7 +588,7 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 ### Requirement: Workspace 和全局 Skill 使用禁用名单
 
-Agent 使用 `skills_selection_mode=explicit_denylist`，`skills` 保存禁用名称。配置界面仍以勾选表示启用；保存的是取消项，暂时缺失的禁用名称保留。工具白名单不受影响。
+Agent 统一采用单一禁用名单（`skills_selection_mode=explicit_denylist`），`skills` 保存禁用名称，空列表即表示默认发现并启用全部可用 Skill。配置界面仍以勾选表示启用；保存的是取消项，暂时缺失的禁用名称保留。不再支持 `explicit_allowlist`、`default_discovery` 或运行时在线自动迁移；存量历史旧模式配置通过一次性部署迁移转换，持久化读取遇到缺失或非 `explicit_denylist` 模式以及输入携带非空 `skills` 但省略模式时，运行时均显式报错拒绝。工具白名单不受影响。
 
 #### Scenario: 新建或复制导入的技能默认可用
 - **WHEN** 在 Agent 可发现的 Workspace 或共享全局 roots 新增有效 Skill
@@ -671,33 +600,28 @@ Agent 使用 `skills_selection_mode=explicit_denylist`，`skills` 保存禁用�
 - **THEN** 后续回复的目录、按名加载、显式命令、preview、distillation readiness 和 SlashPicker 一致排除该名称
 - **AND** 重启、重新扫描或同名技能重新创建不会自动启用；旧回复沿配置安全边界收口
 
-#### Scenario: 旧配置升级保留已有选择
-- **WHEN** 节点连接 IM 后迁移旧 default-discovery 或 explicit-allowlist 配置
-- **THEN** default 转为空禁用名单；allowlist 以该 Agent 迁移时的完整候选集合减去旧已选名称形成禁用名单，包括旧显式空名单
-- **AND** 经已有版本化配置操作同时提交 Node YAML、runtime 与 IM profile；离线不猜候选，已经迁移的配置不重复转换
-- **AND** 迁移后新增名称默认可用；旧配置没有记录候选历史，迁移只保证迁移当时已有候选的选择状态
-
 #### Scenario: 创建事实不覆盖用户禁用
 - **WHEN** 前台或后台成功创建 Skill 并产生知识更新事实
 - **THEN** 继续记录真实来源与通知，但不追加任何 Agent 的启用配置；是否可用由发现及禁用名单共同决定
 
 #### Scenario: 禁用蒸馏技能时明确不可用
-- **GIVEN** Agent 禁用了会话蒸馏 Skill，或离线旧模式的显式 allowlist 不包含它
+- **GIVEN** Agent 在禁用名单中禁用了会话蒸馏 Skill
 - **WHEN** 用户请求生成或蒸馏 Skill
 - **THEN** 返回明确的 distiller unavailable 结果，不因文件存在而放行
 
-#### Scenario: 离线历史配置保持原模式
-- **GIVEN** 节点尚未完成认证迁移
-- **WHEN** 节点离线工作或旧模式会话继续执行
-- **THEN** 历史 default discovery 保持发现行为，显式 allowlist 包括空名单仍按原选择限制；不凭缺失候选推断禁用名单
+#### Scenario: 一次性部署迁移历史旧模式并拒绝运行时旧模式
+- **GIVEN** 存量环境中存在旧的 `explicit_allowlist`、`default_discovery` 或缺失 mode 的配置
+- **WHEN** 经升级配套的一次性部署迁移转换为 `explicit_denylist` 后启动新版本；或若跳过迁移直接向新版本传入/载入旧模式（含持久化缺失 mode 或非空 `skills` 省略 mode）
+- **THEN** 经迁移后的 Agent 保持原有启用与关闭选择，此后新增 Skill 默认可用，且不再触发运行时在线迁移请求
+- **AND** 未迁移的旧模式存储记录或非法输入被新版本明确拒绝报错，绝不静默按黑名单反转执行
 
 ### Requirement: Agent 可在 workspace 自助安装原生工具
 
-Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创建标准 DSH bundle（包括工具、提示词和其他适用 workspace scope 的插件贡献），安装、启用、停用和移除。新增且不与既有工具名冲突的 workspace 工具自动并入该 Agent 的有效集合，不要求人工修改白名单。静态工具选择和禁用保持；关闭管理能力或显式空工具集不自动获得这些工具。子任务保留既有继承与角色限制。bundle 的启停由管理入口控制。
+Agent 启用 `plugin_manager`（含通过默认开启的 `plugin_management`「插件开发与管理」运行特性启用，或独立勾选该工具）后，可在工作区编写真实源码包后，通过 `plugin_manager` 将标准 DSH bundle 安装、启用、停用和移除至当前 Agent 专属私有目录 `~/.nanoassistant/agents/<agentId>/plugins/`（不在代码仓创建 `.nanoassistant/dsh-plugins/`，也不影响共享同一 workspace 的其他 Agent）。宿主只读运行时检查工具（`cordis_inspect_list`、`cordis_inspect_query`）作为默认开启的标准可选工具随 `plugin_management` 特性联动启用，也可在特性关闭后按静态工具选择单独启用或停用，用于查询宿主已注册的服务、事件、配置 Schema 与当前可见工具声明。新增且不与既有工具名冲突的已启用 workspace 插件工具自动并入该 Agent 的有效集合，并在能力目录中携带 `source_group="workspace"` 及所属插件包的标识与显示标题，不要求人工修改静态白名单。静态工具选择和禁用保持；关闭 `plugin_manager` 或显式空工具集不自动获得自装 workspace 业务工具；升级前已保存配置按既有 `plugin_manager` 权限平滑承接特性与只读检查工具状态。子任务保留既有继承与角色限制。bundle 的启停由管理入口控制。
 
 #### Scenario: 安装后既有聊天立即使用
 - **WHEN** Agent 成功安装并启用 workspace 工具
-- **THEN** 同 workspace 既有及新聊天可使用它，不需重启；其他 workspace 不可发现或执行
+- **THEN** 当前 Agent 既有及新聊天（含后续派出的 DSH 与外部 CLI Worker）可使用它，不需重启；其他 Agent（即使共享同一 workspace）不可发现或执行
 
 #### Scenario: 失败不声称已启用
 - **WHEN** 包安装或实际加载失败
@@ -705,7 +629,7 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 
 #### Scenario: 重启和撤销
 - **WHEN** 节点重启或 Agent 停用/移除已安装 bundle
-- **THEN** 重启保留持久选择，停用/移除后后续调用不可执行对应工具
+- **THEN** 重启保留持久选择，停用/移除后后续调用不可执行对应工具，且已停用或移除插件的工具从当前运行时能力目录中移除
 
 #### Scenario: 保留其他工具选择
 - **GIVEN** 已有禁用工具或显式空集
@@ -714,12 +638,12 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 
 #### Scenario: 非工具插件及整体停用
 - **WHEN** Agent 安装不注册工具的提示词插件，随后用户停用或重新启用
-- **THEN** 当前 workspace 的提示词贡献生效、撤销或恢复，其他 workspace 不受影响；DSH 生命周期管理的资源一并回收
+- **THEN** 当前 Agent 的提示词贡献生效、撤销或恢复，其他 Agent（含共仓 Agent）不受影响；DSH 生命周期管理的资源一并回收
 
 #### Scenario: 网页与聊天管理同一原生插件状态
 - **WHEN** 已认证的所属用户从 Agent 设置管理插件
-- **THEN** Node 从可信 Agent 配置解析 workspace，网页与聊天操作同一份持久安装和启用状态，不修改宿主全局 profile
-- **AND** 忙碌时网页操作等待 workspace 执行空闲，状态查询仍可用，并发管理明确返回忙碌而不死锁；未完成操作不报成功
+- **THEN** Node 从可信 Agent 配置解析 `agentHome/plugins/`，网页与聊天操作同一份持久安装和启用状态，不修改宿主全局 profile
+- **AND** 忙碌时网页操作仅等待当前 Agent 执行空闲（不阻塞共仓其他 Agent），状态查询仍可用，并发管理明确返回忙碌而不死锁；未完成操作不报成功
 
 #### Scenario: 停用状态在更新时保留
 - **GIVEN** 已安装包处于停用
@@ -728,8 +652,19 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 
 #### Scenario: 第三方插件的宿主依赖与 workspace 配置
 - **WHEN** Agent 安装声明兼容当前 DSH 的第三方 bundle，并通过 workspace 原生 user overlay 配置其服务作用域
-- **THEN** 插件可复用宿主公开依赖，配置在该 workspace 热应用；不要求复制运行时、修改宿主 profile 或静态工具白名单
-- **AND** 该 preset 提供压缩引擎时，自动与人工压缩由该引擎负责；停用后恢复默认引擎，其他 workspace 保持原有行为
+- **THEN** 插件可复用宿主公开依赖，配置在该 Agent 私有 profile 热应用；不要求复制运行时、修改宿主 profile 或静态工具白名单
+- **AND** 该 preset 提供压缩引擎时，自动与人工压缩由该引擎负责；停用后恢复默认引擎，其他 Agent（含共仓 Agent）保持原有行为
+
+#### Scenario: 只读运行时检查与插件开发管理特性联动并支持独立选择
+- **WHEN** Agent 开启 `plugin_management` 运行特性，或在关闭该特性后单独在工具选择中启用 `cordis_inspect_list` 或 `cordis_inspect_query`，且当前会话属于拥有可信 workspace 的根会话或显式 `subagent_fork`
+- **THEN** 模型可调用被选中的只读运行时检查工具读取宿主服务、事件、插件配置 Schema 与可见工具契约，不因此开放动态代码定义或运行能力，单独启用检查工具也不反向开启 `plugin_management` 或 `plugin_manager`
+- **WHEN** Agent 未选中对应检查工具（含在线撤回后），或当前会话属于无 workspace、普通子 Agent 或 Global 一级执行者
+- **THEN** 模型下发工具集不含对应检查工具，直接调用被拒绝
+
+#### Scenario: 存量配置平滑承接插件管理权限
+- **GIVEN** 升级前已保存且未显式记录 `plugin_management` 特性的存量 Agent 配置
+- **WHEN** 节点启动校验、上报能力或创建会话
+- **THEN** 原先允许使用 `plugin_manager` 的配置自动具备 `cordis_inspect_list` 与 `cordis_inspect_query` 有效权限（`nano-plugin-development` 仍处于有效选择且所需能力可用时 `plugin_management` 特性按开启解释），不因新增伴随工具触发依赖缺失阻断；原先显式工具白名单不含 `plugin_manager` 的受限配置保持 `plugin_management` 关闭且不扩宽可用工具集
 
 ### Requirement: Agent 获得适用版本的 workspace 插件开发指导
 
@@ -763,9 +698,18 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 - **WHEN** 用户提出知识讲解、条件探索、方案比较、草稿修改或信息提醒
 - **THEN** Agent 能组合适合的交互形式，并理解用户实际选择；不要求进入专用业务页面。
 
+#### Scenario: 用 UI 表达答复
+- **WHEN** Agent 选择用交互 UI 回答
+- **THEN** Agent 按内容选择便于读者理解的结构、图形或交互方式；普通、Global 与 PA 均可单独发送有效 UI。
+- **AND** 接收 Agent 的上下文将公开 UI 标为发送方的消息内容，提供源码和适用的消息替换引用，省略渲染协议元数据；无 UI、无正文的空回复仍被拒绝，既有权限、审核与回执语义不变。
+
+#### Scenario: 群内纯 UI 回复可投递
+- **WHEN** Agent 向群聊发布正文为空的有效 UI 回复
+- **THEN** 其他群内 Agent 按既有接收与提醒策略获得这条公开 UI，不因没有摘要而漏送；空白流式占位消息仍不作为回复转发。
+
 #### Scenario: 不支持交互的渠道
-- **WHEN** Agent 向其他客户端或外部 channel 交付包含交互的内容
-- **THEN** 用户得到可读文字摘要，原始界面源码不作为回复泄露。
+- **WHEN** Agent 向不支持交互的外部 channel 交付
+- **THEN** 使用可读文字答复；没有文字时明确拒绝，不把 UI 静默丢弃后发送空内容，也不泄露界面源码。
 
 ### Requirement: Intelligent UI Feature 可配置
 
@@ -778,7 +722,7 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 - **GIVEN** Intelligent UI Feature 关闭，send_message 仍为固定或独立启用
 - **WHEN** 普通、Global 或 Personal Agent 使用显式合法 interactive 参数发布
 - **THEN** 不因 Feature 关闭而拒绝新卡片，仍执行既有 schema、身份权限、审批和交付检查；不反向恢复额外交互生成指导
-- **AND** 不支持交互的渠道保留文字摘要降级，历史卡片权限与提交行为不变
+- **AND** 不支持交互的外部渠道使用文字答复；支持交互的聊天不要求独立摘要，历史卡片权限与提交行为不变
 
 ### Requirement: 普通提问能主动获得适用交互表达
 
@@ -794,12 +738,17 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 ### Requirement: Agent 按用户话语理解交互背景
 
 #### Scenario: 指代、换题与授权
-- **WHEN** 私聊自然消息有可用的发问时交互背景
-- **THEN** Agent根据用户原话判断是否使用，换题可忽略，指代不明时可澄清；背景数据不替代正文、不构成业务授权。
+- **WHEN** 私聊自然消息携带了发问时的卡片改动
+- **THEN** Agent 只把这条消息实际携带的每张卡片最新状态当作可参考的私人背景，各自保留来源，不混合不同卡片字段，根据用户原话判断是否使用，换题可忽略，指代不明时可澄清
+- **AND** 背景数据不替代正文、不构成业务授权；由 IM 判定这次是否携带以及范围，Agent 不据此推断其他卡片状态，也不索要更多未提交内容
+
+#### Scenario: 未携带背景的追问
+- **WHEN** 用户上一条消息曾携带卡片改动，本条普通消息没有携带
+- **THEN** Agent 不把上次的卡片状态当作本条消息的背景，需要时按用户原话澄清或请用户再说明
 
 #### Scenario: 群聊不读取私人操作
 - **WHEN** 用户在群聊操作卡片后正常发言
-- **THEN** 所有Agent均不取得未提交状态；明确提交后按公开消息读取已提交快照。
+- **THEN** 所有 Agent 均不取得未提交状态；明确提交后按公开消息读取已提交快照。
 
 ### Requirement: 所有 Agent 默认使用无摘要换窗并支持显式回退
 
@@ -809,9 +758,9 @@ Agent 启用 `plugin_manager` 后，可以在可信配置确定的 workspace 创
 - **AND** 不扩大业务操作权限
 
 #### Scenario: 用户显式停用后重启
-- **GIVEN** 用户通过现有 workspace 插件入口停用了该能力
-- **WHEN** 节点重启或该 workspace 创建新 Agent
-- **THEN** 保持停用并使用原摘要压缩，直至用户重新启用；其他 workspace 的选择不改变
+- **GIVEN** 用户通过当前 Agent 的插件入口停用了该能力
+- **WHEN** 节点重启
+- **THEN** 该 Agent 保持停用并使用原摘要压缩，直至用户重新启用；同 workspace 的其他 Agent 与新建 Agent 不受影响
 
 ### Requirement: 上下文恢复引用简短且稳定
 
@@ -929,7 +878,7 @@ Gateway 的文档记忆保存长期理解，Skill 保存成熟可复用方法；
 
 ### Requirement: Skill 维护工具按单次操作报告实际结果
 
-Skill 维护 SHALL 保留受控的 agent/global 写入范围。局部 patch 只修改唯一匹配的主文档文本，edit 替换完整主文档。多个调用不构成共同事务，后续失败不表示前序成功操作被撤销。
+Skill 维护 SHALL 保留受控的 `project`（`<workspace>/.agents/skills/`）与 `global`（`~/.agents/skills/`）写入范围（运行期兼容历史调用传入 `agent` 映射至 `project`），并将统计与维护状态外置至 `~/.nanoassistant/agents/<agentId>/maintenance/skill-state/`。局部 patch 只修改唯一匹配的主文档文本，edit 替换完整主文档。多个调用不构成共同事务，后续失败不表示前序成功操作被撤销。
 
 #### Scenario: 多步维护部分成功
 - **WHEN** 一次维护的前序写入成功，后续调用失败
@@ -942,39 +891,38 @@ Skill 维护 SHALL 保留受控的 agent/global 写入范围。局部 patch 只�
 
 ### Requirement: Agent 工具集 SHALL 按工具选择兑现，Feature 保证完整依赖
 
-本条的静态工具选择规则适用于 `single_thread` 及 Global／PA 主会话的可配置工具；Global／PA 普通内部执行者遵循本 area 的分层工作能力条目，不套用主会话的普通工具名单。主 Agent 启用 `plugin_manager` 时，不与既有工具名冲突的 workspace 自建工具按本 area 的“Agent 可在 workspace 自助安装原生工具”有限并入有效集合；不扩大业务工具或子任务的数据权限。默认上下文机制启用时，所有 Agent（含子 Agent）固定保留 `notes/history/new_context/get_context_remaining` 四个仅管理当前执行会话的工具；停用机制即撤销其注册。global 主 Agent 的有效集为配置集合与固定基础四项的并集；其他工具仍按配置限制，能力特性联动规则不变。固定项及创建默认值以本 area 的“全局主 Agent 保留默认工具并具备固定基础能力”为准；子工具继续既有继承和角色限制，不因主工具固定而扩大数据权限。
+本条的静态工具选择规则适用于 `single_thread` 及 Global／PA 主会话的可配置工具；Global／PA 普通内部执行者遵循本 area 的分层工作能力条目，不套用主会话的普通工具名单。主 Agent 启用 `plugin_manager` 时，不与既有工具名冲突的已启用 workspace 自建工具按本 area 的“Agent 可在 workspace 自助安装原生工具”有限并入有效集合；不扩大业务工具或子任务的数据权限。当前根 Agent 已授权动态挂载的官方 MCP 工具自动并入该根 Agent 的有效工具集（卸载即移出），不扩大其他 Agent、子 Agent 或 Worker 的工具权限。默认上下文机制（`dsh-agent-context` 插件）启用时，所有 Agent（含子 Agent）固定保留 `notes/history/new_context/get_context_remaining` 四个仅管理当前执行会话的工具；停用该插件即从运行时撤销其注册并从 `fixed_tools` 与能力目录移除。根主 Agent 的有效集为配置集合、对应角色固定基础项（含全模式根固定项 `external_credential` 与 `dynamic_mcp`）及当前根 Agent 已授权动态 MCP 工具的并集；其他工具（含 `cordis_inspect_list` 与 `cordis_inspect_query`）仍按配置限制，能力特性联动规则不变。固定项及创建默认值以本 area 的“全局主 Agent 保留默认工具并具备固定基础能力”为准；子工具继续既有继承和角色限制，不因主工具固定或根动态 MCP 挂载而扩大数据权限。
 
-Feature 关闭不额外否决已选择工具，任务图、记忆、Skill 管理和定时工具均遵守同一规则。工具自己的操作、授权与必要服务保留；Feature 专属指导、主动注入、后台复盘或自动续跑不随单工具启用。
+Feature 关闭不额外否决已选择工具，插件开发与管理、任务图、记忆、Skill 管理和定时工具均遵守同一规则。工具自己的操作、授权与必要服务保留；Feature 专属指导、主动注入、后台复盘或自动续跑不随单工具启用。
 
-Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `tool_allowlist` 为白名单单一来源：除上述四个上下文内部工具和 workspace 自建工具的有限增量外，非空时 Agent 静态业务工具集**恰为**列出的这些（列表外的默认工具不提供，即默认文件/web 工具可被用户禁用）；**显式为空时该 Agent 没有可选业务工具，但启用中的上下文内部工具仍可用**。会话执行层按同一白名单强制：名单外工具调用（含模型未按声明自由发挥的调用）被拒且不产生副作用，调用方收到含工具名与「未在本会话启用」语义的错误结果。能力特性启用时，完整 `requires` 中的工具经界面依赖展开已落在该 Agent 的 `tool_allowlist` 里，Gateway 不在运行时另行注入——业务工具集按配置侧存储的 `tool_allowlist` 兑现；四个上下文内部工具按机制启停，预览、下发和实际执行保持一致。
+Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `tool_allowlist` 为静态白名单单一来源（升级前未显式记录 `plugin_management` 且包含 `plugin_manager` 的存量配置按承接规则隐式包含 `cordis_inspect_list` 与 `cordis_inspect_query`）：除已启用上下文插件的四个内部工具、全模式根固定项 `external_credential`/`dynamic_mcp`、当前根 Agent 已授权动态挂载的官方 MCP 工具以及启用 `plugin_manager` 时的已启用 workspace 自建工具增量外，非空时 Agent 静态业务工具集**恰为**有效选中的这些（列表外的默认工具不提供，即默认文件/web/只读自省工具均可被用户禁用）；**显式为空时该 Agent 没有可选业务工具，但启用中的上下文内部工具、根固定基础设施工具 `external_credential`/`dynamic_mcp` 及已授权动态挂载的官方 MCP 工具仍可用**。会话执行层按同一有效集强制：名单外工具调用（含模型未按声明自由发挥的调用）被拒且不产生副作用，调用方收到含工具名与「未在本会话启用」语义的错误结果。能力特性启用时，完整 `requires` 中的工具经界面依赖展开已落在该 Agent 的 `tool_allowlist` 里，Gateway 不在运行时另行注入——业务工具集按配置侧存储的 `tool_allowlist` 兑现；四个上下文内部工具按插件启停状态挂载或卸载，预览、下发和实际执行保持一致。
 
 #### Scenario: 用户禁用某默认工具后该工具不再提供
 - **GIVEN** 某 Agent 的合法 `tool_allowlist` 被设为不含某默认工具的非空显式集，且没有开启的 Feature 需要该工具
 - **WHEN** Gateway 为该 Agent 构建会话
 - **THEN** 该 Agent 工具集不含被禁的默认工具（下发给模型的工具列表里没有它）
 
-#### Scenario: 显式空名单拒绝业务工具但保留上下文内部操作
+#### Scenario: 显式空名单拒绝业务工具但保留上下文内部操作与根基础设施工具
 - **GIVEN** single_thread Agent 的 `tool_allowlist` 显式为空，所有依赖业务工具的 Feature 均关闭
-- **WHEN** 用户与该 Agent 会话，模型尝试调用业务工具
-- **THEN** 业务工具不执行，用户在会话中看到含工具名与未启用语义的明确反馈
-- **AND** 已启用的上下文机制仍可调用四个内部工具；停用后它们也不可调用
+- **WHEN** 用户与该 Agent 会话，模型尝试调用可选业务工具
+- **THEN** 可选业务工具不执行，用户在会话中看到含工具名与未启用语义的明确反馈
+- **AND** 已启用的上下文机制仍可调用四个内部工具（停用后它们也不可调用）；根固定工具 `external_credential` / `dynamic_mcp` 与当前根 Agent 已授权动态挂载的官方 MCP 工具仍可用
 
 #### Scenario: 显式工具白名单不被默认集合自动扩宽
-- **GIVEN** single_thread PA agent 已持久化合法非空 `tool_allowlist`
+- **GIVEN** single_thread PA agent 已持久化显式记录了 `features.plugin_management` 的合法非空 `tool_allowlist`
 - **WHEN** Gateway 为该 agent 创建新 session
-- **THEN** session 的静态业务工具只启用该白名单列出的工具；除四个上下文内部工具外，仅在启用 `plugin_manager` 时按已安装 workspace 工具集合增加独立工具名
-- **AND** 若白名单不含 `skill`,session 不启用 `skill`
+- **THEN** session 的静态业务工具只启用该白名单列出的工具；除已启用上下文插件的四个内部工具、根固定工具 `external_credential`/`dynamic_mcp` 及当前根 Agent 已授权动态挂载的官方 MCP 工具外，仅在启用 `plugin_manager` 时按当前已启用 workspace 插件集合增加不冲突的自建工具名
+- **AND** 若白名单不含 `skill`、`apply_patch` 或 `cordis_inspect_list`，session 不启用未列出的对应工具
 
 #### Scenario: 启用 Cron 能力提供允许的原生调度工具
 - **GIVEN** 某 Agent 启用了 Cron Feature 并已将其全部依赖工具保存到 `tool_allowlist`
 - **WHEN** Gateway 为该 Agent 构建会话
-- **THEN** 该 Agent 工具集包含 schedule_create/list/update/delete/run/history 六项；合法关闭 Cron 后按最终工具选择提供，用户单独重新启用的工具不因 Feature 关闭而拒用
+- **THEN** 该 Agent 工具集包含 `schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit` 四项（不再提供已下线的 `schedule_run`/`schedule_history`）；合法关闭 Cron 后按最终工具选择提供，用户单独重新启用的工具不因 Feature 关闭而拒用
 
 #### Scenario: Gateway 上报能力时标记 skill 默认开启
 - **WHEN** Gateway 向 IM 上报当前节点可配置工具
-- **THEN** 工具列表包含 `skill`
-- **AND** `skill` 的 `default_on` 为 true
-
+- **THEN** 工具列表包含 `skill`、`cordis_inspect_list` 与 `cordis_inspect_query`
+- **AND** 上述工具的 `default_on` 均为 true
 
 #### Scenario: Auto 关闭不阻断会话内部上下文管理
 - **GIVEN** 当前 Agent 启用了默认上下文机制，自动审批关闭
@@ -982,11 +930,17 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **THEN** 仅作用当前执行会话的四工具无需额外审批即可执行，明确的底层拒绝仍保留
 - **AND** 其他业务工具继续遵守原审批、选择与发送重验规则；恢复内容不生成新的授权
 
+#### Scenario: 动态挂载的官方 MCP 工具自动并入当前根 Agent 有效工具集且不外泄给子 Agent
+- **GIVEN** 某主 Agent 配置了显式 `tool_allowlist`（含空名单或非空名单）
+- **WHEN** 该根 Agent 通过宿主按需挂载一个已授权官方 MCP 服务
+- **THEN** 该 MCP 暴露的原生工具立即可被当前根 Agent 调用，无需手工将其加入静态 `tool_allowlist`
+- **AND** 同节点上的其他 Agent、以及该 Agent 派出的任何子 Agent、Worker 或嵌套子会话均不会自动获得该动态 MCP 工具或其服务端指令；卸载后该工具立即从当前根 Agent 有效工具集移除
+
 ### Requirement: Feature SHALL 保证完整依赖并与独立工具行为分离
 
 #### Scenario: 开启 Feature 展开完整依赖
 - **WHEN** 用户开启 Feature 或创建采用默认 Feature 的 Agent
-- **THEN** 交互式回复需要 send_message、skill 和 nano-interactive-ui；Task 需要 task_graph 与 Cron Feature；skill-creator 是固定内置指导，不再属于可选 Feature 或 Skill 名单，其实际操作遵守工具权限；Cron 需要 schedule_create/list/update/delete/run/history；Heartbeat 需要 read。
+- **THEN** 交互式回复需要 `send_message`、`skill` 和 `nano-interactive-ui`；插件开发与管理（`plugin_management`，默认开启）需要 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query` 和 `nano-plugin-development`；电脑操作（`computer_use`，普通助手默认关闭、新建个人助手 PA 在节点支持时默认开启）需要 `computer_use` 工具和 `nano-computer-use` Skill；Task 需要 `task_graph` 与 Cron Feature；`skill-creator` 是固定内置指导，不再属于可选 Feature 或 Skill 名单，其实际操作遵守工具权限；Cron 需要 `schedule_create/list/view/edit`；Heartbeat 需要 `read`。
 - **AND** 内置 document 消费不依赖旧 memory 条目工具；主 Agent/普通 child 对正式记忆只读，文件工具不能直接修改正式库。Dreaming 使用自己的受限维护工具集，不暗中开启父业务工具；缺少可运行所需资源须显示不可用，不能假报运行。
 - **AND** 默认开启 Task 的初始配置同时开启 Cron；依赖缺失时显式启用动作失败，已关闭 Skill 不冒充可加载。
 
@@ -997,8 +951,8 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: 独立工具不恢复 Feature 行为
 - **GIVEN** Feature 关闭而工具仍被合法独立选中
-- **WHEN** Agent 调用 task_graph、skill_manage、schedule 工具，或 legacy 模式下可用的 memory
-- **THEN** 操作按原授权与业务前置条件执行，不恢复 Feature 额外行为；document 不提供旧 memory 条目工具，Skill 工具不恢复自动 fork。
+- **WHEN** Agent 调用 `plugin_manager`、`cordis_inspect_list`、`cordis_inspect_query`、`computer_use`、`task_graph`、`skill_manage`、`schedule_*` 工具，或 legacy 模式下可用的 memory
+- **THEN** 操作按原授权与业务前置条件执行，不恢复 Feature 额外行为或已关闭的依赖 Skill（如 `nano-computer-use`）；document 不提供旧 memory 条目工具，Skill 工具不恢复自动 fork。
 
 ### Requirement: 能力配置 SHALL 在保存边界保护真实需要者
 
@@ -1017,13 +971,6 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **WHEN** 配置关闭与新 Task 责任或新定时安排并发到达
 - **THEN** 先建立的有效责任使关闭被拒；先被接受的关闭使冲突的新责任或安排被拒，不出现双方都成功而能力缺失
 - **AND** 使用状态不可确认时明确失败，不把读取失败当作空闲；重试和断联恢复沿既有配置 operation 保持一致
-
-### Requirement: 审核请求 SHALL 使用原审核模型声明的推理能力
-
-#### Scenario: 原模型不支持 low
-- **WHEN** 所选审核模型声明可调推理能力
-- **THEN** 支持 low 时使用 low，否则使用该模型声明的默认档位或首个支持档位；未声明可调能力时不强设 low。
-- **AND** 保留同一审核 provider/model、完整适用证据、判定规则及失败分流，不通过换模型或删证据放行。
 
 ### Requirement: 通用交互说明区分本地采用与发送请求
 
@@ -1064,30 +1011,17 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **WHEN** 深度为 2 的执行者继续尝试创建第三级
 - **THEN** 按原生深度上限拒绝；增加一层不改变并发上限、工具选择或授权范围。
 
-### Requirement: Codex 独立审核通过原生只读工具调查
-
-#### Scenario: 文件后段与关联证据
-- **WHEN** 独立审核需要核实待审动作
-- **THEN** 可使用 read/read_image/glob/grep 的原生读取、图像和查找能力，不受专用调查器仅文件开头或固定目录首批限制。
-- **AND** 无 bash、网络、写入或委派权限；需要命令调查而无法得到的事实保持未知。
-
-### Requirement: Codex 审核保留原始指令及完整性边界
-
-#### Scenario: 长会话、委派与重建
-- **WHEN** 审核经历长历史、子 Agent 委派、fork 或上下文重建
-- **THEN** 独立保留有界的完整真人原话与必要问答/回复背景、可信来源及顺序；对照实际模型可见上下文补送缺失单元，后续限制/撤回同样适用。
-- **AND** 父 Agent 转述、历史摘要、记忆和旧 allow 不产生新真人授权。
-
-#### Scenario: 不完整原话
-- **WHEN** 原始指令无法在预算内完整提供或来源不全
-- **THEN** 明示缺失及剩余证据非完整授权；不截掉限制留下半条许可，不保证无限保留历史。
-
 ### Requirement: 所有模型调用具备匹配入口的技术恢复
 
 #### Scenario: 各用途临时失败
 - **WHEN** 主/子 Agent、审核、输入分类、摘要压缩、记忆知识处理、网页提炼或模型连接验证遇到可恢复技术错误
-- **THEN** 已有 Agent 请求保持 DSH 原生恢复；当前未覆盖的独立请求通过一个共享组件补齐，按适用策略重试、支持取消并记录尝试；同一请求只由其中一条恢复路径负责，业务层和供应商不叠加重复重试额度。默认恢复有界；普通执行的用户显式 provider 策略保留，审核额外上限仍生效。
+- **THEN** 已有 Agent 请求保持 DSH 原生恢复；当前未覆盖的独立请求通过一个共享组件补齐，按适用策略重试、支持取消并记录尝试；同一请求只由其中一条恢复路径负责，业务层和供应商不叠加重复重试额度。普通恢复默认有界；普通执行的用户显式 provider 策略保留，审核额外上限仍生效。
 - **AND** 后续审核尝试仍获得正常判断预算；有效拒绝和永久配置错误不重试至允许。
+
+#### Scenario: 模型连接恢复后继续原轮次
+- **WHEN** Gateway 和 DSH 仍存活，主 Agent、各级工作子 Agent 或 Dreaming 提炼／整合 Agent 的模型请求遇到建连失败（含代理明确报告的上游建连失败）、本地流空闲超时或可识别的网络传输断开，包括合盖休眠和开盖联网过程
+- **THEN** 保留原轮次和已完成的工具结果，等待期间独立退避并记录尝试，无需真人输入或重新派工，连接恢复后自动继续原步骤。
+- **AND** 用户可取消等待。本地流空闲超时且仍可安全使用已配置备用模型时，沿用既有备用链继续同一逻辑任务；备用耗尽或已有工具执行／已发布内容时保留当前原生轮次等待恢复。无法核实出站发布状态时继续等待，包括已进入备用切换后的再次检查；查询挂起和退避等待均可取消。持续等待中的故障交替发生或重复超过普通重试额度不会结束任务，也不消耗普通重试额度。明确的供应商错误、缺少完成标记等协议错误和独立审核沿用各自策略。进程退出后的原任务沿[主及子会话恢复](global-agent.md#scenario-主及各级子会话在进程恢复后自动继续)处理。
 
 #### Scenario: 部分输出与耗尽
 - **WHEN** 模型流已输出一部分后失败，或恢复耗尽/被取消
@@ -1097,29 +1031,45 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: PA 与独立专家
 - **WHEN** 长期 Agent 处理跨聊天相关事项
-- **THEN** PA 使用主人相关背景，独立专家按实际人物、项目和专业职责使用知识，内部执行者仍属于原长期主体；不串用不同人的偏好。
-- **AND** 当前信息充分时可直接回答，检索不足、部分读取和未知项如实说明；旧记忆、观察和第三方材料不增加业务授权。
+- **THEN** PA 使用主人相关背景，独立专家按实际人物、项目和专业职责使用知识，工作 worker 只获任务材料，Nano 不注入记忆正文、目录、记忆 Skill 或读写指引。文件访问服从普通工作区权限；其他内部角色仍属于原长期主体；不串用不同人的偏好。
+- **AND** 前台记忆提示精准区分权限边界：无本轮用户指令的后台自发场景下，历史记忆、观察与第三方材料不构成自行对外行动或绕过运行时工具审批的授权；当用户在当前对话中明确下达执行指令时，记忆中已记录的偏好、立场、决策与联系信息即直接落地的依据，仅在存在会实质改变动作结果的重大歧义或缺失必要硬信息时做最小必要澄清。前台按角色（PA、全局独立专家、单会话专家）通过极简能力地图获知自身对应目录与 `MEMORY.md`、磁盘按需 `_index.md`、`read_messages`/`search_messages` 各自承载的信息（单会话专家不含主动性专区与观察池说明），并遵循自主判断原则（记忆已清楚时直接应用、不无谓翻查；需要打开子页核实细节时读完整相关章节/页面，原文精确措辞/数字/时间线或冲突可能改变结论或缺线索时再直读或搜索原文），不强加繁琐多步查证流程。
+- **AND** 核心记忆首页 `MEMORY.md`（总上限 `8,000` UTF-16 码元）按清晰模块组织，避免动态工作流挤占常驻偏好与规范：PA 分为「主动性与介入偏好」「主人背景与常驻偏好」「沟通、输出与协作规范」「当前重点事项」「核心记忆导航」（独立专家对称分为「主动性与介入偏好」［仅全局独立专家］、「职责边界与环境约束」「交付、协作与沟通规范」「当前项目焦点」「核心记忆导航」；无内容模块可省略）。其中全局模式主体的「主动性与介入偏好」（或对等英文标题 `Proactive & Intervention Preferences`）维持独立硬配额 `<= 2,000` 个 UTF-16 码元与四档固定 H3 桶（复杂主动细则下沉 `knowledge/proactivity-policy.md`［上限 `6,000` 码元］），同时动态事项区（「当前重点事项」/「当前项目焦点」及对等英文标题）受独立预算上限 `<= 2,500` 个 UTF-16 码元约束，确保稳定偏好与规范区恒定保有独立空间；被动业务规范与回复格式显式保留适用范围（Scope），未经用户明确废止不得以窄场景特例覆盖通用规则，极低频偏好精简下沉时写入独立偏好短页并保留首页直链与目录别名。
+- **AND** 宿主机在记忆库根下 0-LLM 确定性维护按需读取的目录索引 `_index.md`（按类列出全部活跃主题页路径、frontmatter `aliases` 与简介并单列 `completed/` 已完结事项，严格排除 `timeline/`、`work-history/` 与后台私有 `knowledge/proactivity-signals.md`）；`_index.md` 不自动注入前台日常常驻上下文，前台保持零新增专用 `search_memory` 工具，通过既有原生文件读取与活跃目录查找发现长尾实体、消除孤岛。单次未满阈值的隐式反馈观察专档 `knowledge/proactivity-signals.md` 仍仅由后台 `Dreaming` 维护，不注入常驻上下文，且宿主文件工具守卫拒绝前台全局主会话或工作子会话读取、通过命令行访问或在检索结果中暴露该观察池文件。
 
-#### Scenario: 当前文件持续可读
-- **WHEN** 收到新消息、增加聊天、首次同步来源或 Dreaming 更新记忆
-- **THEN** 下一请求直接使用当前 MEMORY.md，普通来源变化和后台整理 checkpoint 不使前台整份记忆不可用；详细页变化后，后续相关判断重读变化部分。
-- **AND** 内容保存与 Git 版本记录分别报告，正式内容仍只由 Dreaming 更新；未完成的持久更新不能声称已经保存。
+#### Scenario: 关键记忆按上下文窗口加载
+- **WHEN** 前台主 Agent 发出初始窗口或成功换窗后新窗口的第一个模型请求
+- **THEN** 加载当时的 `MEMORY.md`。同窗后续请求复用该首页快照，包括 Dreaming 改写文件或运行时重启后的请求。
+- **AND** 正式记忆文件及宿主机维护的 `_index.md` 可按需读取最新内容。普通来源变化和后台整理 checkpoint 不使前台整份记忆不可用，详情页与 `_index.md` 变化不注入提醒或追加常驻上下文快照；Agent 按任务需要读取目录索引与详情页。成功换窗后的请求只携带一份当前记忆首页与角色上下文，当前上下文统一提供窗口标识，检查点仅保留换窗原因和恢复提示。
+- **AND** 内容保存与 Git 版本记录分别报告，正式内容仍只由 Dreaming 更新（`_index.md` 由宿主机在整理通过后自动生成提交）；未完成的持久更新不能声称已经保存。
+
+#### Scenario: 主 Agent 加载超长首页
+- **WHEN** 主 Agent 为新上下文窗口读取其私有目录 `~/.nanoassistant/agents/<agentId>/memory/MEMORY.md`
+- **THEN** 在 8,000 个 UTF-16 码元以内载入全文。超限时，从开头按原顺序保留预算内的完整 Markdown 块或列表项，并告知后续内容已省略，给出完整文件路径供按需读取。
+- **AND** 当开头没有能完整容纳的正文时只给出读取提示。该预览仅用于主 Agent 请求，磁盘上的首页原文保留。
+
+#### Scenario: 记忆仓与维护态归入 Agent 私有 Home，零污染代码仓且共仓隔离
+- **GIVEN** 两个 Agent 共用同一个干净的 Git 代码仓作为 workspace
+- **WHEN** 两者分别初始化、读写正式记忆并运行 Dreaming 维护
+- **THEN** 各自的 `memory/`（含独立 `.git`）、`memory-backups/` 与 `maintenance/` 均落在 `~/.nanoassistant/agents/<agentId>/` 下互不冲突
+- **AND** 宿主 Git 仓库内不生成 `.nanoassistant/`，`.git/info/exclude` 不被修改，`git status` 保持干净
 
 ### Requirement: Dreaming 处理持续历史的合格增量并保持安静
 
-#### Scenario: 跨窗口且主体仍持续工作
-- **WHEN** 自动 Dreaming 已开启、到期且存在合格增量
-- **THEN** 可整理当前和旧窗口已完整保存的经历，不要求根会话结束、不截断正在进行的模型/工具；无增量不调用模型，资源不足保留积压。
-- **AND** 去重重复消息、继承历史与报告，区分观察、自述与实际结果；不消费主 Inbox、不扫描未授权源、不执行业务动作或发布 Skill。
+#### Scenario: 统一凌晨自然日锚点、最小有效增量攒批、合盖唤醒补跑不漂移与主体持续工作共存
+- **WHEN** 自动 Dreaming 已开启（未在节点本地文件显式覆盖固定滚动 `intervalMs` 时），到达节点同步的管理者有效时区（未同步时回退宿主系统时区）每日凌晨锚点（默认 `03:00`）且该自然日周期尚未完成、主体无条件满足距最近活动安静时长门禁（默认 30 分钟）且无前台在途模型请求
+- **THEN** 所有类型 Agent（含 PA、Global 与单会话 Agent，包括进程重启后尚未收到新消息的已持久根会话）统一按同一夜间自然日规则评估：存在待处理的仓库卫生异常、待导入备份、待整合子任务复盘、人类触发的任务面板拍板反馈或首次空白记忆建档需求（记忆仓仍处于无二级页面的角色初始模板态），或存在待整理合格增量且其累积实质源材料达到最小增量门槛（默认 `2,000` 估算 tokens，可配置 `minSourceTokens`，设为 `0` 关闭增量延后），或存在待整理合格增量且距上次完成巩固或无积压周期已满最长延后天数上限（默认 `3` 天，可配置 `maxDeferDays`）时，启动整合并处理当前和旧窗口已完整保存的经历，不要求根会话结束、不截断正在进行的模型/工具；白天新建的主体从下一次凌晨锚点开始自动周期（不在创建首日白天误触发）；无合格增量（同步推进无积压基准周期），或仅存在未满最小增量门槛、无人类任务拍板信号且未达最长延后天数的低信息量普通对话时，不调用模型、保留未整理源流游标供后续合并，并将当夜检查槽位标为已完成以防定时空转或阻塞当夜主动筹划，资源不足保留积压
+- **AND** 若节点因半夜合盖休眠或离线错过了凌晨窗口，恢复运行后在同一周期内满足空闲安静条件时自动补跑一次评估，且完成后下一自动周期仍严格锁定回次日凌晨锚点（不因白天补跑而滑坡漂移到白天时段）
+- **AND** 保留实际发生的重复读取与回报，不对轨迹中的消息去重；区分继承背景、消息作者与工具实际结果；不消费主 Inbox、不扫描未授权源、不执行业务动作或发布 Skill
 
 #### Scenario: 失败、冲突、输入分批与重启
 - **WHEN** 整理只完成部分材料或部分保存，或保存期间到达新交流/来源撤销
-- **THEN** 保留真实成功结果，不恢复已整合的过期结论或已撤销内容；本轮冻结后收到的普通纠正进入后续批次，不冒称已处理；仅确认本批已实际提供给整理者并完成应用的 Global 连续范围及已整合的任务摘要版本；任务摘要的取材省略不冒充完整历史审计，剩余材料可继续，恢复不重复追加同一记录。
-- **AND** 已有工作视图显示实际处理范围、变更、延期和未完成结果；普通成功不发聊天通知，模型正常停止不等于全部完成。
+- **THEN** 保留真实成功结果，不恢复已整合的过期结论或已撤销内容；本轮冻结后收到的普通纠正进入后续批次，不冒称已处理；仅确认本批已实际提供给整理者并完成应用的 Global 连续范围及已整合的任务摘要版本；任务摘要的取材省略不冒充完整历史审计，剩余材料可继续，恢复不重复追加同一记录
+- **AND** 已有工作视图显示实际处理范围、变更、延期和未完成结果；普通成功不发聊天通知，模型正常停止不等于全部完成
 
 #### Scenario: 关闭与手动整理
 - **WHEN** 用户关闭 Dreaming 或明确请求手动整理
-- **THEN** 关闭阻止自动运行，保留已有记忆读取和当前对话响应，长期记忆暂停自动更新；手动整理仍由唯一 Dreaming 写者执行，可不等自动周期，仍遵守主体停用、权限、输入容量与并发限制。
+- **THEN** 关闭阻止自动运行，保留已有记忆读取和当前对话响应，长期记忆暂停自动更新；手动整理仍由唯一 Dreaming 写者执行，不受自动最小增量门槛限制，可不等夜间自动周期随时触发，仍遵守主体停用、权限、输入容量与并发限制
+- **AND** 单会话 Agent 可将消息头里的 8 位 IM 消息引用直接传给 `memory_maintenance(run).request_ref`，运行时按当前会话中的实际人类输入核验。
 
 ### Requirement: 旧记忆可备份导入，临时旧模式仅经文件选择
 
@@ -1150,48 +1100,88 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 
 #### Scenario: 新建、已有和旧配置升级
 - **WHEN** 普通长期 Agent 开始任务、恢复或升级配置
-- **THEN** 固定获得 skill-creator 的发现入口与简短学习触发指导，按需加载全文；旧 skill_creation=false 或 allowlist/denylist 不关闭这一个产品资产，不使旧合法配置无法启动。
+- **THEN** 固定获得 skill-creator 的发现入口与简短学习触发指导，按需加载全文；旧 `skill_creation=false` 或 Skill 禁用名单不关闭这一个产品资产，不使合法配置无法启动。
 - **AND** 其他 Skill 选择和底层工具权限保留；禁用真实操作工具时如实说明限制，Dreaming 不获得创建能力。
 
 ### Requirement: Dreaming 按交流与任务经历组织记忆
 
+本条中轨迹提炼及下属摘要仅适用于仍符合来源资格的执行。Global 和 PA 的工作 worker（包括旧会话及其后代）不再是合格来源；旧摘要不进入新的整合或历史回查。父级真实收到的工作汇报属于父级自身材料。
+
 #### Scenario: Global 原文与第一层任务复盘
-- **WHEN** 同一主体的 Global 跨聊天、跨窗口持续交流，第一层子执行开展具体任务
-- **THEN** Global 合格交流保留原文、按连续范围分批进入后台整理；第一层子执行形成会话级任务复盘，与已有记忆一起由一个整理者更新同一文档库。
-- **AND** 整理时按可信角色选择反思关注：PA 保留用户目标、处境、关系和帮助效果；专家关注领域与项目变化、已确认决定、环境条件、真实成败与多人协作，区分合作者偏好、任务要求与项目决定。共同的证据、适用范围与主动沟通偏好规则保持，按 PA/专家现有实体、知识、事项/项目、历史和短入口维护，不新增互相隔离的知识库；更深层结果经所属任务归纳，不独立逐层摘要。
+- **WHEN** 同一主体的 Global 跨聊天、跨窗口持续交流，存在其他合格的子执行来源或任务变更上下文
+- **THEN** Global 合格交流（含已记录在主会话中的 `task-context` 任务状态变更事件，以及全局模式主体在本轮整理开始前从中心同步准入但尚未被主会话步骤消费的合格 `task-context` 事件；面向模型呈现的任务事件正文统一将所属会话与人类操作者标识投影为该主体的 `<= 8` 位短引用以对齐聊天与角色背景，同时保留内部原始消息与会话标识按消息唯一标识去重，保证同一任务操作跨周期精确整合一次、推进对应批次时间截点且不因预取而额外唤醒主会话；系统注入的 `task-recovery` 换窗任务清单不进入人类对话轨迹）保留原文、按连续范围分批进入后台整理；第一层子执行形成会话级任务复盘，与已有记忆一起由一个整理者更新同一文档库。
+- **AND** 整理时按可信角色选择反思关注：PA 保留用户目标、处境、关系、帮助效果以及四档主动性校准；独立专家关注领域与项目变化、已确认决定、环境条件、真实成败与多人协作，区分合作者偏好、任务要求与项目决定，并在全局模式下结合宿主提供的绑定管理者身份维护分层主动性校准。共同的证据、适用范围与主动沟通偏好规则保持，按 PA/专家现有实体、知识、事项/项目、历史和短入口维护，不新增互相隔离的知识库；更深层结果经所属任务归纳，不独立逐层摘要；提炼与整合正文只直接陈述有证据支撑的事实、适用条件与真实不确定性，略去无依据猜测，不在记忆条目中重复附加“不代表发送/预订/付款/部署授权”等通用运行时权限免责套话，也不将已拍板硬规则软写成“提醒主人”。
+- **AND** 对 PA 与全局模式独立专家的主动性偏好统一采用快慢双速、冷热隔离、归因解耦与多人作用域隔离规则：
+  - **冷热隔离与清晰触发句式**：`MEMORY.md` 的「主动性与介入偏好」严格只记录跨事项、可复用的长期主动策略、禁区与触达节奏，**严禁**将一次性（one-off）具体待跟进事项、单次日期提醒或单次条件盯梢写入该分区（此类热意图由 `task_graph` 等待态承载并在完成后退役）；在「积极盯紧与提前备料」与「低打扰挂卡与静默跟进」两栏中清晰分离触发条件与介入方式（采用「`<触发条件/适用范围> → <介入动作或档位>`（详情/依据链接）」表达），减少仅凭关键词相关便误触发的风险。
+  - **快慢双速与多人作用域隔离**：PA 主人或独立专家绑定管理者针对整体职责明确说出的长期主动介入规矩直接写入 `MEMORY.md` 对应分栏（复杂巡检或早报组织细则下沉至 `knowledge/proactivity-policy.md`）；单个普通协作者在私聊或针对提给自己的候选卡明确提出的个人边界直接写入带该协作者或该会话范围限定的单行规则并把详细沟通/交付偏好沉淀至 `entities/`（或对应 `projects/`）页面，不越权封杀独立专家对其他团队成员或业务群的正常岗位职责；被动业务执行清单与常规回复排版风格归入 `MEMORY.md` 稳定规范区与二级知识/人物页而不占用主动介入专区；仅采信人类（`actor.type === "user"`）针对单张 `待拍板`（`proposed`）提议卡的拍板操作（批准、先存着、未采纳关闭或删除）或对自发提醒的单次隐式反应，以顶层列表项（保留协作者与会话作用域）记入 `knowledge/proactivity-signals.md` 观察池，同类同向在同一适用作用域内跨事项或跨天累积满两次及以上才提炼晋升入 `MEMORY.md`（单个协作者的点卡信号晋升为该协作者/会话范围边界，跨项目多方一致印证的岗位经验方可提炼为岗位通用准则）并移出待观察项，超期未复现的孤立样本自动清理；严格区分内容本身的业务评价、触达时间点抱怨（仅调时段与汇总方式，不封杀事项）、常规 `todo`/`doing` 任务的正常完结关闭、Agent 自身收起过期提议卡以及系统/Agent 自动收口过期 `waiting` 条件等待的维护操作。
+
+#### Scenario: 从任务材料形成可复用的理解
+- **WHEN** 一份任务复盘包含可复用结论、当时的任务要求和已被替代的尝试
+- **THEN** 整合按当前角色判断长期价值，主题页保存有来源的现行认识和适用条件，历史页保留有助于理解或回查的关键经过。
+- **AND** 保留任务要求的原适用范围，详细经历仍可通过合格来源回查；`knowledge/*.md` 中的通用经验与方法论页保持去案例化，只记录可复用的抽象准则、适用条件与例外，将一次性任务经过与原始工具/定时回执留在 `timeline/daily/`（独立专家为 `work-history/`）或 `completed/` 并以相对 Markdown 链接溯源，同时保留确立长期事实、偏好或决定的邮箱及显式消息引用等硬锚点。
+
+#### Scenario: 按主题重组已有知识、区分拆页与完结归档并回归 `timeline/daily/` 定位
+- **WHEN** 一次整合有足够依据更新与本批相关的已有主题或沉淀当日进展
+- **THEN** 默认仅对本批新信息触及的段落做局部增量编辑，避免无故重写无关旧段落造成精确限定词磨损；合并重复、原地修订过时结论为当前有效状态、保留仍适用的例外、规则适用范围（Scope）与关键决策指针，并为页面 frontmatter `aliases` 补充常见品类与同义检索线索。
+- **AND** 活跃有效内容本身超出主题页单页硬上限（`16,000` 个 UTF-16 码元）时，在所属活跃目录（`entities/`、`knowledge/`、`workstreams/`、`projects/`）内按子主题拆页并互相链接，不靠删除有效事实压字数，也不再将主题页超限历史倾倒进 `timeline/daily/`；仅彻底结项的工作流或项目移入同类别下的完结子目录（PA 为 `workstreams/completed/`，独立专家为 `projects/completed/`，适用 `32,000` 码元安全上限），不新增泛化的一级 `archive/` 目录；人物页状态变更原地更新，知识偏好/事实原地更新，被推翻的重大决定原地标注已替代并指向新决定，均不做跨目录归档搬家。
+- **AND** PA 的 `timeline/daily/YYYY-MM-DD.md` 回归按自然日横切的高层次概览与跨渠道全景目录（维持 `32,000` 码元宽松安全上限，允许与主题页适度简要重叠），按需沉淀当日概览（2–5 句主线与状态）、按主题简述的推进与拍板及跨渠道/非 IM 有效产出、当日状态变动的已解决/未决与明日关注项、可选跨日节奏观察及少量参考来源；不复述逐轮对话草稿、大段日志或铺满屏哈希；纯寒暄无实质进展的安静日子不创建文件。
+- **AND** 日常请求中直接装入的 `MEMORY.md` 按 5 模块维护且对首页更新保持温和克制引导（仅更新子页详情且首页仍准确时保持原样，涉及常驻偏好、规范或重点事项变化时正常更新）；全局模式主体保持「主动性与介入偏好」`<= 2,000` 码元，所有主体动态事项区（「当前重点事项」/「当前项目焦点」）保持 `<= 2,500` 码元，项目进展细节、被动业务细则与复杂主动策略下沉至二级页面。跨页迁移的有效内容在接收页保存前仍可从原页读取。
 
 #### Scenario: 旧子会话续做
-- **WHEN** 已提炼的子会话继续产生合格历史
+- **WHEN** 仍属于合格来源的子会话继续产生合格历史
 - **THEN** 重新从该会话截至本批边界的合格历史按预算选择材料，生成新摘要替换同一会话旧摘要；无更新复用，不生成增量阶段复盘链。
 - **AND** 来源与省略清楚，不声称完整重读全部历史；其后无新增 Global 消息也能处理更新。
 
 #### Scenario: fork 继承背景用于理解
 - **WHEN** 子任务自身指令或结果依赖继承的父会话条件
-- **THEN** 合格继承历史与自身经历一起按现有过滤和输入容量选材，标明背景及原作者、时间、来源；背景曾被整理不代表必须删除，子续做后仍重新提炼并替换摘要。
+- **THEN** 合格继承历史与自身经历一起按输入容量选材，标明背景及原作者、时间、来源；背景曾被整理不代表必须删除，子续做后仍重新提炼并替换摘要。
 - **AND** 继承内容不计为 child 新经历，同源引用不算多份独立证据；缺失或未提供的条件保留未知，不新增背景摘要阶段或平行 fork 存储，不突破当前来源资格与允许历史范围。
 
-#### Scenario: 两阶段正常完成后由宿主保存
+#### Scenario: 保真轨迹与 History 定位
+- **WHEN** 提炼或整合消费经过资格筛选的轨迹
+- **THEN** 共享可读格式，保留真实角色、工具名、参数、结果、call id、Inbox 读取过程及 IM 发送者和目标；按实际 session/window 分组并使用可读时间，不显示内部 events 分段、不编造主题或把工具结果改为真人直接输入。
+- **AND** 两阶段先裁剪可按来源定位回查的普通单条工具结果，再按整批预算选材，标记省略并保留工具身份及原始定位。Inbox／Conversations 返回正文原样呈现，不按会话来源删消息、不去重、不重排 JSON、不拼接多次读取的片段。原始历史回查保留未做批次裁剪的证据，实际 IM 补查仍执行宿主权限。
+- **AND** 来源使用短标签；子会话的原始委派输入及真实发送者为主 Agent 的消息标记 `[main agent]`，真人输入、任务上下文变更（`[task context]`）、其他 Agent 消息、助手文本和工具调用／结果分别区分，不添加 `evidence` 权限解释。只有实际取材遗漏时才显示简短说明。
+- **AND** History 指针来自实际可读 item，以 session_id/window_id/item_id 定位；独立 tool/call 不能假充可读 item。缺失定位只保留原工具身份，不生成假引用。
+- **AND** 子轨迹仍优先输入及 Inbox/conversations 结果，再助手文本，再其他工具；同层最近优先、调用结果成组，呈现恢复源顺序并区分继承背景和自身经历。
+
+#### Scenario: 固定规则与批次材料分离
+- **WHEN** Dreaming 开始整合批次
+- **THEN** system message 只放固定职责与工具/证据规则，动态 user message 放角色背景（全局独立专家同步携带可信绑定管理者身份引用）、当前短首页（全局模式主体若已存在合规长度内的 `knowledge/proactivity-policy.md` 主动策略细则或 `knowledge/proactivity-signals.md` 观察池，同步内联其当前正文供本批对照修订、跨天计数与超期清理，并一并计入首轮预算；超限异常文件仅提供路径修复提示）、宿主机维护的全库目录索引 `_index.md` 有界概览（硬上限 `4,000` 码元，超限按行截断并附磁盘路径，磁盘缺文件时内存即时生成，减少目录摸索轮次并避免重名建页）、实际目录与来源资格截点。
+- **AND** 首轮用户消息直接包含入选的主轨迹（及适用的未消费任务上下文更新）和子任务摘要，标明新增、替换或无信号。换窗后可恢复原始维护输入；详情页按需读，原始业务依据按需用 source_history/conversations 回查。提炼阶段也直接输入选定轨迹。
+
+#### Scenario: 原生维护工具与单写者
+- **WHEN** 整合 Agent 编辑或提交记忆
+- **THEN** 使用普通文件工具和原生 Bash，正式记忆仓作为 cwd 与写入目标；来源材料只读，工具沿用部署 sandbox，普通主 Agent 禁写正式记忆不变；宿主机禁止整合 Agent 通过 `write`/`edit` 直接修改宿主机派生的 `_index.md`。
+- **AND** Dreaming scope 禁止 Bash 后台启动及超时转后台；超时/取消停止对应命令后再结束本批，普通 Agent 后台能力不变。删除和重命名可用于正常重组，同一正式仓保持唯一维护写者。
+- **AND** 整合正常结束后若仓库仍有问题，宿主在同一会话最多反馈三次。仍无法完成时尝试恢复该批开始时的 Git 提交，撤销本批新增的未跟踪文件，恢复已跟踪文件至起始提交内容。因模型错误、取消或来源失效而提前结束时，保留实际文件和 Git 历史。
+
+#### Scenario: 提炼输出、宿主机防丢校验与整合批次 Git 提交
 - **WHEN** 任务提炼或记忆整理执行结束
-- **THEN** 两阶段均不提供私有 `finish` 工具；提炼从最终 JSON 读取并校验 `rollout_summary`、`rollout_slug`，两者为空表示无信号；整理在原生正常完成后由宿主核对暂存文件、生成应用计划并保存，无变化也可成功。
-- **AND** 模型失败、取消、输出结构错误或文件核对失败不冒充成功，不推进对应进度；正常模型结束仍不等于正式文件已经保存，最终状态依据宿主回执。
+- **THEN** 两阶段均不提供私有 `finish` 工具。提炼从最终 JSON 读取并校验 `rollout_summary`、`rollout_slug`，两者为空表示无信号。整合 Agent 直接编辑正式记忆仓并通过原生 Bash 执行 Git 提交；宿主观察、校验并记录实际文件及 Git 结果，不使用暂存发布计划或专用 git_commit 工具。没有改动时可以直接结束。
+- **AND** 每次整合正常结束后，宿主先清理/忽略工作区中对宿主机派生文件 `_index.md` 的意外改动，再检查正式仓物理与结构卫生（校验阶段跳过 `_index.md` 避免搬迁/删页死锁；含仓库干净、根目录有符合 `8,000` 码元上限的常规 `MEMORY.md`、一级子目录符合角色规范、库中只保留受支持的 Markdown 页面且仓内相对 `.md` 链接经安全解码后指向真实存在的页面并放行合法外部协议与应用内 `/tasks/`、`/im/v1/` 路由、全局模式主体［含 PA 与 `work_mode === "global"` 独立专家］的 `MEMORY.md` 包含唯一合规四档「主动性与介入偏好」章节且该章节不超过 `2,000` 码元并禁止引用 `proactivity-signals.md`、本批新建或修改的 `MEMORY.md` 动态事项区不超过 `2,500` 码元且不使用旧笼统 `## Topics`、`knowledge/proactivity-policy.md` 仅在全局模式主体记忆库允许存在且满足 `6,000` 码元上限、`knowledge/proactivity-signals.md` 仅在全局模式主体记忆库允许存在且以顶层列表项表达待观察信号并满足长度与条数上限、本批新增或修改的二级活跃主题页与历史/完结事项页［`timeline/`、`work-history/`、`workstreams/completed/`、`projects/completed/`］分别满足 `16,000` 与 `32,000` 码元单页上限、本批触及的既有活跃主题页未在全仓现存合法活跃主题页及完结事项页均不再保留且无明确撤回/纠偏说明的情况下静默删除邮箱等硬锚点或显式消息证据指针、本批变更内容与 Git 版本一致且来源仍获准）；同一整合 Agent 收到可修复的问题并继续修复，全部通过后宿主 0-LLM 确定性刷新并提交 `_index.md`（若内容有变；宿主刷新失败按基础设施错误中止且不推回模型修复），随后记录成功并推进对应来源与已整合的任务上下文去重标识。
+- **AND** 模型失败、取消、输出结构错误、文件核对失败或仓库状态无法确认时不推进对应进度。最终状态依据宿主回执。
+- **AND** 即使没有新增来源，正式仓的物理问题（含未提交改动、不受支持文件及缺失或超长的 `MEMORY.md`）也能触发整合；存量尚未补齐 5 模块或「主动性与介入偏好」章节的正常 `MEMORY.md` 或历史遗留未触及的超长旧主题页不在无新增来源时单独触发空整合。仅来源资格变更或仓内已有页面出现新的有效 Git 提交，不触发全库逐页验证。
 
 #### Scenario: 按模型容量联合安排材料
 - **WHEN** Dreaming 对积压交流和任务经历选材
-- **THEN** 两阶段各自以实际模型声明上下文的 70% 为首轮完整输入估算上限，并保留输出容量；系统提示、工具、记忆入口、来源说明与材料合并计算。默认不再固定 24K；显式材料上限仍可缩小批次，模型容量未知时如实不可用。
-- **AND** Global 连续原文和对应截止时间内的任务摘要共享预算，装不下的完整摘要在继续推进下一段 Global 前补批处理；正文成功保存后才推进实际已纳入的来源/摘要版本，未来材料、失败与取消不被误标完成。
+- **THEN** 两阶段各自以实际模型声明上下文的 70% 为首轮完整输入估算上限，并保留输出容量；系统提示、工具、记忆入口、目录索引概览与来源说明计入首轮请求；入选的轨迹与摘要正文计入预算，并为固定输入保留容量。默认不再固定 24K；显式材料上限仍可缩小批次，模型容量未知时如实不可用。
+- **AND** Global 连续原文和对应截止时间内的任务摘要共享预算，装不下的完整摘要在继续推进下一段 Global 前补批处理；正式仓干净且核对成功后才推进实际已纳入的来源/摘要版本，未来材料、失败与取消不被误标完成。
 
 #### Scenario: 连续批次和独立进度
 - **WHEN** Global 积压超出一批预算，或任务提炼成功而整理失败
-- **THEN** 成功保存后推进对应 Global 范围及已整合摘要版本，正常情况下继续本次冻结目标，无 Dreaming 专属累计时长/步数限制；真实失败终止本次并保留已保存进度，后续运行核对应用回执后按当时最新上界重新冻结，旧轮次清单不成为准入条件；已提炼但未整合且版本匹配的有效摘要可复用。
+- **THEN** 成功保存后推进对应 Global 范围及已整合摘要版本，正常情况下继续本次冻结目标，无 Dreaming 专属累计时长/步数限制；真实失败终止本次并保留已保存进度，后续运行根据实际正式工作区保留已保存的变更，并按当时最新上界重新冻结，旧轮次清单不成为准入条件；已提炼但未整合且版本匹配的有效摘要可复用。
 - **AND** Global 未读交流因预算延后而不丢弃；不把窗口、LLM step 或每次 child 唤起当作独立记忆事项，不向模型要求逐 step 覆盖清单。
-- **AND** 业务任务未完成或执行失败仍可总结经历，无信号正常结束；真实提炼故障停止本次并重试，不承诺永久故障时仍绕过推进。旧批次不提前纳入未来 child 结果，当前对话采用较新纠正，后续批次再持久化；来源撤销立即限制消费。
+- **AND** 业务任务未完成或执行失败仍可总结经历，无信号正常结束；真实提炼故障停止本次并重试，不承诺永久故障时仍绕过推进。旧批次不提前纳入未来 child 结果，当前对话采用较新纠正，后续批次再持久化；来源资格变更使正在处理的旧 generation 批次失效，实时 IM 补查受当前权限限制；已经记录的执行轨迹不按会话来源删改。
 
 ### Requirement: Dreaming 原始依据回查与自身上下文恢复互不混淆
 
+即使持有旧批次的摘要，也不能通过 source_history 回看工作 worker 或其后代。
+
 #### Scenario: 核实业务原文与缺口
 - **WHEN** 后台整理需要核实摘要或交流省略的条件
-- **THEN** 可按需查找、分页读取获准来源当前或旧窗口的持久原文，保留实际作者、时间、原始定位和未完成范围；当前来源资格与本批时间边界始终生效。
-- **AND** 缺失、撤销、越界或未完整读取如实呈现，不以无关记录替代，不因此推进增量处理位置。
+- **THEN** 可按需查找、分页读取获准来源当前或旧窗口的持久原文，保留实际作者、时间、原始定位和未完成范围；执行会话范围与本批时间边界始终生效；来源 generation 变化中止旧批次，实时 IM 补查另执行当前权限。
+- **AND** 缺失、实时 IM 访问撤销、越界或未完整读取如实呈现，不以无关记录替代，不因此推进增量处理位置。
 
 #### Scenario: 维护执行自己换窗
 - **WHEN** Dreaming 自身发生上下文换窗并继续整理
@@ -1201,6 +1191,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: IM 只读补查
 - **WHEN** 整理者围绕本轮相关人物、事项或来源补读获准 IM 上下文
 - **THEN** 复用 conversations 的只读 info/read/search，按当前主体资格和本批允许历史范围返回实际消息及来源；未具备该读取能力时如实说明。
+- **AND** `conversations(read).message_id` 接受整理材料中出现的 8 位消息引用，按所属 Agent 的映射定位同一条原消息。
 - **AND** 不消费 Inbox 或改变未读状态，不发送或变更群聊，不推进 Global/child 处理进度；重复消息去重，未来或无法证明历史版本的内容不当作本批证据。
 
 ### Requirement: Agent Context SHALL 保留完整信息并区分稳定指导与本轮输入
@@ -1218,13 +1209,13 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 ### Requirement: 用户删除 Schedule 后 SHALL 通知所属 Agent
 
 #### Scenario: 用户删除独立或 Task 关联的 Schedule
-- WHEN 用户通过设置页成功删除一个 Schedule
-- THEN 所属 Agent 获得明确的 Schedule 删除 reminder，包含可识别标题、唯一 ID 及删除事实；即使没有关联 Task 也要通知。
-- AND 如果仍有 waiting Task 失去有效关联安排，另外按 Task 契约提醒具体任务；两类事实不能相互替代。
+- **WHEN** 用户通过设置页成功删除一个 Schedule
+- **THEN** 所属 Agent 获得明确的 Schedule 删除 reminder，包含可识别标题、唯一 ID 及删除事实；即使没有关联 Task 也要通知
+- **AND** 若该 Schedule 曾被某个 `waiting` Task 选填绑定，任务详情查询如实反映该关联定时器已失效，系统不再为此另行派发自动修复催促唤醒
 
 #### Scenario: 重试、恢复和停止边界
-- WHEN 删除结果或通知投递在重试／重启后恢复，或 Agent 当前处于停止／禁用边界
-- THEN 仅确认成功后表述删除，尚未消费的通知可恢复，同一删除不重复呈现已消费提醒；通知不解除停止、恢复 paused 或增加行动权限。
+- **WHEN** 删除结果或通知投递在重试／重启后恢复，或 Agent 当前处于停止／禁用边界
+- **THEN** 仅确认成功后表述删除，尚未消费的通知可恢复，同一删除不重复呈现已消费提醒；通知不解除停止、恢复 `paused` 或增加行动权限
 
 ### Requirement: 产品身份与关键记忆具有明确来源
 
@@ -1280,12 +1271,27 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **THEN** 继续使用对应可信配置与 Workspace 的真实能力来源；临时 Session 不写入持久聊天 home
 - **AND** 成功、失败和取消后释放临时执行资源；异常退出的专属临时资源可在下次节点启动回收
 
+#### Scenario: 取消预热后立即创建助手
+- **WHEN** 模型保存后的能力预热已取消，创建助手马上请求相同的能力目录
+- **THEN** 请求等待旧检查释放，再取得新的真实检查结果。同一候选的并发重试共享新检查
+- **AND** 清理未能确认时保留临时租约。没有活动检查时，后续请求重新核实租约和进程身份，已退出的工作者可以回收
+
+#### Scenario: 托管 Windows 电脑的冷启动进度与本地扩展
+- **WHEN** 固定安装配置的 Windows 工作进程需要长时间加载真实能力
+- **THEN** 启动受绝对截止时间与无加载进展期限约束，随后独立限制能力目录和预览。开始挂载所有者或 Workspace 的可执行扩展前收紧执行期限
+
+#### Scenario: POSIX 父检查器退出
+- **WHEN** 启动临时能力检查的父进程退出，检查进程仍在独立进程组内
+- **THEN** 即使插件阻塞主事件循环，也终止该检查进程组，无需启动新检查器；持久执行和其他检查不受影响
+
 #### Scenario: 检查卡住或并发超限
 - **WHEN** 临时检查超过 deadline、取消或达到并发预算
 - **THEN** 调用有界失败，已有聊天和其他 Agent 执行进程不因该检查而重启；释放后允许新检查成功
 - **AND** 保存使用新检查验证真实候选，不以陈旧展示缓存扩大工具或 Skill 权限
 
 ### Requirement: Global 的一级执行者获得独立工作能力，二级沿用原生子 agent
+
+以下原生工具及子角色装配规则适用于 DSH 框架。外部 worker 使用本机 CLI 的账号、默认模型和原生 helper，消费委派内容与角色指引，只通过原 Global 对外沟通。
 
 #### Scenario: 主会话工具选择不缩减完整事项执行能力
 - **GIVEN** Global／PA 主会话的工具选择满足其日常和协调需要
@@ -1310,6 +1316,11 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **AND** 一级只获得委派来源的最小授权边界和准备交互产物后回传父级的说明，不复制主会话的 Inbox／聊天交互操作流程；详细 UI 用法按需加载。Heartbeat 协议仅由已启用 Feature 向主会话提供，不进入内部执行者。 历史恢复不产生新授权的通用提醒由上下文组件在换窗时提供，主会话和一级不重复常驻注入。 Cron 也不追加通用的定时授权／交付常驻段，沿用原生提醒与各 Schedule 工具的操作说明。 Skill 常驻仅提示修正已验证错漏、提议保存可靠可复用方法及不固化一次性细节／临时故障／未验证变通方案；编写细则按需加载 skill-creator。
 - **AND** PA 的记忆修改指引按当前已生效的记忆模式选择，仅提供该模式的操作要求；模式切换后的新上下文不继续携带另一模式分支，来源策略及即时停止使用的要求保持。
 
+#### Scenario: DSH 与外部 CLI Worker 产品能力完全对称且主 Agent 专属工具统一硬隔离
+- **GIVEN** 当前 Agent 已启用某 Nano 插件工具，存在项目/全局 `.agents/skills/` 与 `~/.nanoassistant/builtin-skills/shared/` 中的 Skill，且主 Agent 拥有 IM 聊天、正式记忆与高权管理等专属工具
+- **WHEN** 主 Agent 将任务分别派给 `dsh`、`codex`、`claude` 或 `antigravity` 一级 Worker
+- **THEN** 所有 runtime 的 Worker 在 Agent 开启 `computer_use` 且由主人授权触发时均由宿主自动激活 `computer_use`（无需主 Agent 在派工参数中手工开关）、均能调用当前 Agent 已启用的 Nano 插件工具（不含 `dsh-agent-context` 上下文工具）并走宿主审批、均能发现与读取项目/全局标准 Skill 与 `builtin-skills/shared/` 内置共享 Skill（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界），并均获得对等的通用端到端闭环职责引导（自行方案、执行、核验与按需组织自身内部帮手/独立复核，不写入针对单一沙箱报错的特化补丁）
+- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*` 以及通用根工具 `external_credential`/`dynamic_mcp`）、7 个 `root_only` 内置 Skill 与 PA 根会话专属的 `builtin-skills/personal/` 对所有 Worker 统一不可见且不可通过派工参数开启
 
 ### Requirement: 主会话 fork 默认关闭，可按现有工具规则开启
 
@@ -1338,3 +1349,136 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: 已有显式选择不改写
 - **WHEN** 加载、更新或恢复已有显式工具名单
 - **THEN** 保留其 `exit_plan_mode` 选择；新默认值不覆盖已保存的开启或关闭，不迁移历史配置。
+
+### Requirement: 用户确认的角色约定独立于正式记忆
+
+#### Scenario: 用主 Agent 的完整角色背景选择记忆
+- **WHEN** Dreaming 开始一批长期记忆整合
+- **THEN** 使用主 Agent 当前组装出的产品身份、Global／PA 系统角色定义，以及已确认 ROLE，理解该 Agent 的长期工作、服务对象、协作方式和职责；据此选择未来可能需要的信息、确定重点并组织记忆。
+- **AND** 系统角色定义复用主 Agent 的现有提示段落，不另写一套副本；ROLE 未设置时仍提供系统角色背景。
+- **AND** 这些背景在每批开始时固定，计入输入预算，并可随原始整合输入恢复；它们描述记忆所属的主 Agent，不使 Dreaming 接管聊天、派工或其他业务行动。经历中的事实、条件和结论仍须以原始证据为据，不将角色定义复制为记忆。
+
+
+#### Scenario: 尚无约定
+- **WHEN** 使用文档记忆的 PA 或独立 Agent 尚无用户确认的约定
+- **THEN** 主 Agent 在与确认人的私聊中邀请建立一项有用的长期约定。PA 从主人的背景、目标或困扰了解长期帮助方式；独立 Agent 与绑定管理者讨论职责、结果和分工。每次只澄清一个关键问题，已有足够信息就拟稿。用户有当前任务或选择稍后时先处理当前意图，不反复追问，也不向普通联系人请求定义职责。
+- **AND** 临时任务和未获同意的建议不写入角色约定。
+- **AND** 主 Agent 可用时加载内置 `nano-role-agreement`。遇到宽泛目标，围绕一个真实情境逐步澄清长期工作选择。已有足够明确的约定时可直接拟稿。
+
+#### Scenario: 首次确认或修改约定
+- **WHEN** 首次对齐，或用户要求调整、主 Agent 识别到调整需要并向 PA 主人或独立 Agent 的绑定管理者提出修改建议，确认人在实际提议所在交流中明确同意拟写入的文本，且普通文件工具保存成功
+- **THEN** 主 Agent 保存到自身私有目录 `~/.nanoassistant/agents/<agentId>/ROLE.md`，后续主 Agent 请求及新开始的 Dreaming 整合消费同一份已保存约定（即使与其他 Agent 共享同一 workspace 也互不干扰）。
+- **AND** 主 Agent 的当前角色提示用 `<role_content>` 展示 Markdown 原文。主动询问的提示只在尚未设置时注入。
+- **AND** Dreaming 只将其作为组织记忆的角色背景，权限与事实来源保持各自依据。角色约定可由管理者直接维护，也可由主 Agent 在对话确认后更新。
+
+#### Scenario: 未确认或未保存
+- **WHEN** 适用的用户尚未确认该提议，或确认后文件工具不可用、拒绝或保存失败
+- **THEN** 主 Agent 与 Dreaming 继续使用原约定或占位状态。确认后保存失败时，主 Agent 如实告知用户未保存。
+
+#### Scenario: 已有角色文件超限或读取失败
+- **WHEN** 主 Agent 组装请求时发现自身私有目录的角色文件超过 2,000 个 UTF-16 码元或读取失败
+- **THEN** 主 Agent 在继续当前工作前先检查 `~/.nanoassistant/agents/<agentId>/ROLE.md`，当轮通过可用的私聊向有权维护的用户报告检查结果及恢复办法。无法完成检查时也说明原因。没有私下送达路径时，在之后能私下联系维护者时报告。
+- **AND** 能完整读取超限文件时，主 Agent 主动拟出保留原意且符合长度上限的 Markdown，与维护者在私聊核对。维护者明确确认拟写文本后，主 Agent 保存并回读确认可用，再报告修复成功。 读取工具无法取得完整原文时，先私下向维护者补齐缺失原文。
+- **AND** 异常正文不进入常驻角色背景。仅确认未设置时主动询问长期角色，已保存文件的变更仍须用户确认。
+
+#### Scenario: 管理者直接保存角色约定
+- **WHEN** 管理者通过配置页成功保存新的角色约定或清空约定
+- **THEN** 后续主 Agent 请求和新开始的 Dreaming 整合使用该 Agent 私有目录同一份最新角色文件，清空后采用未设置状态。
+- **AND** 当前整合批次继续使用其已有快照，权限与事实来源各自维持原有依据。
+
+### Requirement: 全局模式主动筹划 Feature 与任务图依赖联动
+
+`proactive_planning`（主动筹划）面向所有全局工作模式（`work_mode === "global"`，含个人助手 PA 与普通全局数字员工）的运行特性提供并默认开启；单会话模式（`work_mode === "single_thread"`）Agent 不暴露、不默认启用也不受该特性依赖约束，且缺省默认不在未提交配置的持久快照中改写存量配置指纹。
+
+#### Scenario: 工作模式隔离、依赖联动与存量指纹兼容
+- **WHEN** 用户创建全局模式 Agent（PA 或普通全局数字员工）、升级已有全局模式 Agent、在配置中切换其 `proactive_planning` 特性并保存，或创建与编辑单会话模式 Agent
+- **THEN** 满足 `task_graph` 能力前提的全局模式 Agent 在有效特性层默认启用 `proactive_planning` 并联动要求 `task_graph` 特性与工具；未显式写入 `proactive_planning` 键的存量配置保持原持久配置指纹不变，若存量配置已显式关闭 `task_graph` 或工具白名单不含 `task_graph` 则有效 `proactive_planning` 自动降级视为关闭而不阻断启动或无关编辑；单会话模式 Agent 的候选能力、新建提交与编辑保存均不包含 `proactive_planning`，关闭 `task_graph` 或 `cron_scheduling` 不受其阻断
+- **AND** 关闭任一全局模式 Agent 的 `proactive_planning` 后立即清理待执行队列并取消纯主动唤醒轮次（`proactive_review` 与 `proactive_nightly`），停止后续自动静默记账与提议立卡，保留已有目标图、正式记忆、长期角色约定、明确交办任务的推进以及显式设置的 Cron/Heartbeat 安排；重新开启后按最新状态恢复
+
+### Requirement: apply_patch 作为默认文件修改能力提供且保持工作区与白名单边界
+
+宿主默认启用原生 `apply_patch` 文件补丁能力，与 `write`、`edit` 一同组成标准文件修改工具集，同时不开放模型侧切换会话目录的 `working_directory` 工具、原生 `AgentTeam` 共享任务板工具及单次实验性 `subagent_oar`。
+
+#### Scenario: 新建与未固定白名单的助手及一级原生执行者默认可用
+- **WHEN** IM 查询节点可选工具，或新建 Agent、运行未显式配置 `tool_allowlist` 的 Agent 及 Global/PA 一级原生工作 subagent
+- **THEN** `apply_patch` 出现在可选工具目录中且 `default_on` 为 `true`，上述执行会话默认可调用 `apply_patch` 在单次补丁中完成多文件新增、更新、删除或移动
+- **AND** 任意会话均不暴露 `working_directory`、原生团队任务板工具与 `subagent_oar`，会话工作区身份保持创建时绑定的目录且不吸入工作区外指令文件
+
+#### Scenario: 既有显式工具白名单不被静默扩宽
+- **GIVEN** 存量 Agent 已持久化非空或空的显式 `tool_allowlist` 且未包含 `apply_patch`
+- **WHEN** 节点升级运行时后创建或恢复该 Agent 的主会话
+- **THEN** 主会话仍严格按已保存的 `tool_allowlist` 提供静态业务工具，用户可在设置页按需勾选或取消 `apply_patch`
+
+### Requirement: 网页搜索在缺少独立搜索源时脱敏复用官方 DeepSeek 凭据
+
+#### Scenario: 显式搜索源优先级保持不变
+- **GIVEN** 节点已配置 `DSH_WEB_SEARCH_PROVIDER`、`SEARXNG_URL` 或 `BRAVE_API_KEY`
+- **WHEN** Agent 调用 `web_search`
+- **THEN** 按显式指定提供方、`searxng`、`brave` 的既有优先级执行搜索
+
+#### Scenario: 未配独立搜索源时安全复用官方 DeepSeek 凭据且不外发对话原文
+- **GIVEN** 节点未设置 `DSH_WEB_SEARCH_PROVIDER`、`SEARXNG_URL` 与 `BRAVE_API_KEY`，但存在可用的官方 DeepSeek 凭据（含原生 DeepSeek 凭据或指向官方 DeepSeek API 域名的节点模型服务密钥）
+- **WHEN** Agent 调用 `web_search`
+- **THEN** 通过原生 DeepSeek 搜索返回带来源链接的结果摘要，发往搜索端点的请求仅携带查询参数而不附带用户原始对话消息文本
+- **AND** 指向非官方第三方代理的模型密钥不被转发至官方 DeepSeek 搜索端点
+
+#### Scenario: 无专用搜索与官方凭据时回退公共搜索
+- **GIVEN** 节点未配置上述独立搜索源，也无可用的官方 DeepSeek 凭据
+- **WHEN** Agent 调用 `web_search`
+- **THEN** 回退使用 `duckduckgo`，遇到网络失败或人机验证拦截时返回明确可读的原因说明
+
+### Requirement: 长对话与模型切换具备工具输出修剪、超限图片卸载及小窗预压缩保护
+
+#### Scenario: 超大工具输出与超限历史图片自动收敛后继续对话
+- **GIVEN** 会话中累计了超过单条阈值的历史工具输出，或历史图片数量触发当前模型的图片预算上限
+- **WHEN** 用户继续发起新请求，并在后续要求核对早先轮次的完整输出
+- **THEN** 运行时在不额外消耗摘要模型调用的情况下裁剪过长旧工具输出，或在超限时将最早历史图片替换为带附件标识的只读占位后重试完成回复
+- **AND** 已被换窗归档的早期完整记录仍可通过当前会话的 `history` 工具分页回查
+
+#### Scenario: 切换至较小上下文窗口模型时平稳过渡
+- **GIVEN** 既有会话已积累多轮历史，用户将模型切换为上下文窗口更小的目标模型
+- **WHEN** 用户在该会话发送下一条消息
+- **THEN** 运行时在请求发出前按目标模型窗口完成必要的上下文换窗或预压缩，不因沿用旧模型窗口估算而直接超限失败，既有备用模型链与粘性规则保持不变
+
+### Requirement: 节点多选开放后台执行引擎，并支持零 Token 动态发现与缓存自愈刷新
+
+执行节点通过 `gateway.worker_runtimes` 多选配置决定向本节点 Global / PA Agent 开放的后台执行引擎集合（兼容存量单选 `gateway.worker_runtime`），在 POSIX 平台统一使用包含标准系统目录与常见用户级 CLI 目录（如 `~/.local/bin`）的服务搜索路径执行发现与实际 Worker 调度；通过各外部 CLI 原生协议执行零 Token 消耗的动态模型发现并由常驻节点唯一持久化至 `<ownerRoot>/worker-models-cache.json`；常规能力读取（`node.capabilities.resolve` / `agent.capabilities.resolve`）与本机桥接只读快照（`local.workers.snapshot`）零阻塞秒回缓存快照，启动后在后台异步对已缓存或未探测的可用外部 CLI 执行一次单飞自愈刷新并在目录相对启动快照变化时广播 `node.capabilities.changed`，显式刷新通过独立节点 RPC `node.workers.refresh`（直返最新目录并由 IM 即时失效节点能力缓存）与本机桥接 `local.workers.refresh`（广播 `node.capabilities.changed` 失效能力缓存）单飞执行。
+
+#### Scenario: 多选开放与存量单选配置平滑兼容
+- **GIVEN** 执行节点配置了多个合法执行引擎，或升级自仅含历史单选 `gateway.worker_runtime` 的节点配置
+- **WHEN** 节点启动加载配置、校验保存或向 IM 上报节点能力
+- **THEN** 节点拒绝保存零开放引擎或含非法引擎名的配置；存量单选节点自动读取为仅开放原单一引擎，不静默扩大开放集合
+- **AND** POSIX 平台下服务启动环境、探测路径与实际外部 CLI Worker 启动路径共用同一服务搜索路径（含常见用户级 CLI 目录且保留用户显式 `gateway.environment.PATH` 最高优先级）
+- **AND** `node.capabilities.resolve`、`agent.capabilities.resolve` 与本机桥接 `local.workers.snapshot` 均零阻塞返回全部受支持引擎的开放状态、本机可执行探测状态、模型探测状态、默认模型与可用模型快照
+
+#### Scenario: 零 Token 动态发现、本地快照缓存、启动后台自愈与独立单飞刷新
+- **GIVEN** 节点已配置内置引擎且本机安装了一个或多个外部 CLI 引擎
+- **WHEN** 节点启动后在后台执行首次自愈刷新、用户经 Desktop 或 Agent 配置页触发独立刷新通道，或真实外部 Worker 会话在任一分区握手观察到新模型
+- **THEN** 内置 DSH 直接投影节点已注册模型及各模型支持的推理强度档位；Codex（`model/list` 含 `supportedReasoningEfforts`）、Claude Code（本地控制面 `initialize` 含 `supportedEffortLevels`）与 Antigravity（独立临时目录 `session/new` 读取 `configOptions` 中 `model` 与 `thought_level`）均在不发送真实对话请求、零 Token 消耗前提下获取最新可用模型与支持的推理强度并由节点唯一原子写入本地快照缓存，单飞防重入、单引擎超时隔离且扇出全部活跃运行时分区
+- **AND** 冷启动或常规读取立即秒回上次成功缓存结果避免空白，同时启动后对全部本机可用外部 CLI 异步执行一次非阻塞后台刷新，若刷新后的目录相对启动快照发生变化则主动广播 `node.capabilities.changed` 失效 IM 能力缓存；新模型只要被本机 CLI 报出即直接透传可用，不依赖客户端发版硬编码
+- **AND** 某外部引擎因未登录或超时未能返回完整模型列表时标记明确状态并保留已有可用缓存不清空，不阻塞不填模型的常规派发
+
+### Requirement: Global / PA Agent 支持动态跟随或显式定制执行引擎与单引擎模型策略，SingleThread 不变
+
+Global / PA Agent 配置支持可选的 `worker_policy`：缺省（`null`）表示动态跟随所属节点当前已开放的全部引擎（默认首选优先 DSH，否则取节点开放列表首项，各引擎默认沿用其默认模型且开放全部可用模型，且在双端共享规范化下保持存量配置 fingerprint 兼容）；显式定制时可缩减为节点开放集合的非空子集、指定默认首选，并按单个引擎覆盖默认模型或收紧允许模型白名单；实时节点边界校验由节点权威执行，SingleThread 模式不受影响。
+
+#### Scenario: 未定制的新建与存量 Global / PA Agent 动态跟随节点开放引擎
+- **GIVEN** 某 Global / PA Agent 未单独定制执行引擎策略（`worker_policy` 为 `null`）
+- **WHEN** 所属节点后续新勾选开放了额外的执行引擎
+- **THEN** 该 Agent 自动获得新开放的执行引擎且默认首选优先保持为内置 DSH（未开放 DSH 时取节点开放列表首项），IM 与 Node 双端共享同一规范化逻辑，存量 Agent 的配置 fingerprint 不因升级发生破坏性变化
+
+#### Scenario: 显式定制 Agent 引擎子集、默认首选与单引擎模型策略并严格校验
+- **GIVEN** 用户为某 Global / PA Agent 提交显式 `worker_policy`
+- **WHEN** IM 执行静态语法/模式校验与在线门禁并由节点执行权威配置校验与持久化
+- **THEN** 节点验证 `allowed_runtimes` 非空且为节点当前已开放引擎的子集、`default_runtime` 属于 `allowed_runtimes`；当某引擎配置非空 `allowed_models` 白名单时，若 `default_model` 已设置则必须属于 `allowed_models`，若 `default_model` 留空则仅在该引擎已知默认模型明确属于 `allowed_models` 时放行，否则拒绝并要求显式指定属于白名单的默认模型；内置 DSH 指定的模型必须属于节点已注册模型；当配置了单引擎默认 `reasoning_effort` 且目标模型已声明支持的强度集合时须属于该集合
+- **AND** 节点随后新开放引擎不会自动扩大已显式定制 Agent 的允许集合；SingleThread 模式提交非空 `worker_policy` 被拒绝，原有聊天与子代理行为保持不变
+
+### Requirement: 在线节点支持免重启热更新开放执行引擎集合与工具审批模型
+
+执行节点常规能力读取（`node.capabilities.resolve` / `agent.capabilities.resolve`）除返回引擎探测快照外，一并返回当前节点工具审批模型（`tool_approval_model`，未配置时为 `null`，表示跟随各助手自身模型）；在线节点支持经远端控制面或 Desktop 本机桥接对 `worker_runtimes` 与 `tool_approval_model` 执行权威校验、串行原子落盘与免重启热生效，将最新开放引擎目录、活跃会话委派配置与审批模型路由实时生效至全部活跃分区及待启分区投影，并通知 IM 刷新能力缓存，不中断运行中的 Agent 与既有 Worker。
+
+#### Scenario: 在线节点免重启热更新开放引擎集合与工具审批模型
+- **GIVEN** 执行节点在线、未处于版本升级切换或恢复拦截态，且存在活跃或待启运行时分区及已绑定 Agent
+- **WHEN** 节点拥有者经远端控制面或 Desktop 本机桥接更新 `worker_runtimes`（至少保留 1 个合法引擎）或更新/清除 `tool_approval_model`（非空时须属于节点当前已注册模型）
+- **THEN** 节点在共享串行写队列内完成校验与原子落盘，无需重启守护进程即可将最新引擎目录、分区内存 Agent 配置投影与审批模型路由实时生效（若新开放了未探测的外部 CLI，则立即返回当前快照并异步触发单飞探测刷新后再次广播），同时通知 IM 失效能力缓存
+- **AND** 即使并发触发模型服务保存/删除，串行写队列与权威字段保留机制确保 `tool_approval_model` 不被旧草稿静默覆盖；若提交零引擎、非法引擎名或未注册审批模型，节点拒绝写入并返回明确错误码，不破坏既有配置

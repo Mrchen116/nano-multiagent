@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import http.server
 import json
 import os
@@ -10,49 +11,8 @@ import re
 import sys
 import threading
 
-from anthropic_sse_compaction_recording import (
-    _frames_bytes,
-    _message_start,
-    _message_end,
-    _sse_text,
-)
-
-
-def _tool(call_id: str, name: str, arguments: dict) -> bytes:
-    return _frames_bytes(
-        [
-            _message_start(100),
-            {
-                "event": "content_block_start",
-                "data": {
-                    "type": "content_block_start",
-                    "index": 0,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name,
-                        "input": {},
-                    },
-                },
-            },
-            {
-                "event": "content_block_delta",
-                "data": {
-                    "type": "content_block_delta",
-                    "index": 0,
-                    "delta": {
-                        "type": "input_json_delta",
-                        "partial_json": json.dumps(arguments),
-                    },
-                },
-            },
-            {
-                "event": "content_block_stop",
-                "data": {"type": "content_block_stop", "index": 0},
-            },
-            *_message_end("tool_use"),
-        ]
-    )
+from anthropic_sse_compaction_recording import _sse_text, _tool
+from anthropic_sse_http import RecordingHandler, append_record
 
 
 def _text(message: dict) -> str:
@@ -74,8 +34,14 @@ def _results(body: dict) -> dict[str, dict]:
     }
 
 
+def _system_text(body: dict) -> str:
+    return _text({"content": body.get("system", [])})
+
+
 def _response(body: dict, scenario: str) -> bytes:
-    if any(tool["name"].startswith("guardian_") for tool in body.get("tools", [])):
+    if _system_text(body).startswith(
+        "You are judging one planned coding-agent action."
+    ) or any(tool["name"].startswith("guardian_") for tool in body.get("tools", [])):
         return _sse_text('{"outcome":"allow"}', input_tokens=100)
     if not body.get("tools"):
         return _sse_text("<block>no</block>", input_tokens=100)
@@ -85,7 +51,9 @@ def _response(body: dict, scenario: str) -> bytes:
         for message in messages
         if message["role"] == "user"
         and _text(message)
-        and not _text(message).startswith("Current runtime context.")
+        and not _text(message).startswith(
+            ("Current runtime context.", "<system-reminder>")
+        )
     ]
     latest = user_texts[-1]
     results = _results(body)
@@ -127,13 +95,16 @@ def _response(body: dict, scenario: str) -> bytes:
         if "EVENTS-SCHEDULE-FIRED" in latest and "EVENTS-REGISTER" not in latest:
             return _sse_text("SCHEDULE-DELIVERED", input_tokens=100)
         if "event-schedule" not in results:
+            fire_at = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime(
+                "%Y%m%dT%H%M%SZ"
+            )
             return _tool(
                 "event-schedule",
                 "schedule_create",
                 {
                     "title": "Deterministic one-shot",
                     "prompt": "EVENTS-SCHEDULE-FIRED",
-                    "after_seconds": 2,
+                    "rrule": f"DTSTART:{fire_at}\nRRULE:FREQ=DAILY;COUNT=1",
                 },
             )
         if results["event-schedule"].get("is_error"):
@@ -145,28 +116,21 @@ def _response(body: dict, scenario: str) -> bytes:
     raise ValueError(f"unknown scenario: {scenario}")
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
+class Handler(RecordingHandler):
     lock = threading.Lock()
     record_path = os.environ["NANO_FIXTURE_RECORD_PATH"]
     scenario = os.environ["NANO_FIXTURE_SCENARIO"]
 
     def do_POST(self) -> None:  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with self.lock, open(self.record_path, "a", encoding="utf-8") as output:
-            output.write(json.dumps(body, ensure_ascii=False) + "\n")
+        body = self.read_json()
+        with self.lock:
+            append_record(self.record_path, body)
         try:
             response = _response(body, self.scenario)
         except (ValueError, KeyError, StopIteration) as error:
             self.send_error(422, str(error))
             return
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.end_headers()
-        self.wfile.write(response)
-        self.wfile.flush()
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
+        self.send_sse(response)
 
 
 if __name__ == "__main__":

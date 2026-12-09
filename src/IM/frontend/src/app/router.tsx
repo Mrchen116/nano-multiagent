@@ -1,14 +1,21 @@
-import { createBrowserRouter, Navigate, RouteObject } from "react-router-dom";
-import {lazy, Suspense} from 'react';
+import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
+import { Suspense } from "react";
 
 import { App } from "./App";
+import { isLegacyBrowserLookbehindError, lazyWithChunkRecovery } from "./lazy-chunk-recovery";
+import { AppRouteError } from "./route-error-fallback";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
+import { InitialSetupPage } from "../features/auth/initial-setup-page";
 import { RegisterPage } from "../features/auth/register-page";
+import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
+import { ResetPasswordPage } from "../features/auth/reset-password-page";
+import { OAuthCompletePage } from "../features/auth/oauth-complete-page";
 import { MembershipPage } from "../features/auth/membership-page";
 import { CompanyMembersPage } from "../features/settings/company/company-members-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { MePage } from "../features/me/me-page";
+import { PeopleDirectoryPage } from "../features/people/people-directory-page";
 import { AccountPage } from "../features/settings/account/account-page";
 import { AgentCreatePage } from "../features/settings/agents/agent-create-page";
 import { AgentProfilePage } from "../features/settings/agents/agent-profile-page";
@@ -16,30 +23,68 @@ import { AgentsListPage } from "../features/settings/agents/agents-list-page";
 import { NodesPage } from "../features/settings/nodes/nodes-page";
 import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
+import { PublicHomePage } from '../features/home/public-home-page';
+import { PublicBlogPage } from '../features/home/public-blog-page';
+import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
+import { useIsMobile } from "../hooks/use-is-mobile";
+import { useTranslation } from "../i18n";
 
 // Agent pages should not download the chat editor and task graph renderer.
-const ModelsPage=lazy(()=>import('../features/settings/models/models-page').then(m=>({default:m.ModelsPage})));
-const OnboardingPage=lazy(()=>import('../features/onboarding/onboarding-page').then(m=>({default:m.OnboardingPage})));
-const TaskGraphsPage=lazy(()=>import('../features/tasks/task-graphs-page').then(m=>({default:m.TaskGraphsPage})));
-const ChatWorkspacePage=lazy(()=>import('../features/chat/chat-workspace-page').then(m=>({default:m.ChatWorkspacePage})));
+const ModelsPage = lazyWithChunkRecovery(() => import('../features/settings/models/models-page').then(m => ({ default: m.ModelsPage })));
+const OnboardingPage = lazyWithChunkRecovery(() => import('../features/onboarding/onboarding-page').then(m => ({ default: m.OnboardingPage })));
+const TaskGraphsPage = lazyWithChunkRecovery(() => import('../features/tasks/task-graphs-page').then(m => ({ default: m.TaskGraphsPage })));
+const ChatWorkspacePage = lazyWithChunkRecovery(() => import('../features/chat/chat-workspace-page').then(m => ({ default: m.ChatWorkspacePage })));
+
+function ChatRouteError() {
+  const error = useRouteError();
+  const isMobile = useIsMobile();
+  const conversationMatch = useMatch("/chat/:conversationId");
+  const { t } = useTranslation();
+  if (!isLegacyBrowserLookbehindError(error)) {
+    return <AppRouteError />;
+  }
+
+  return (
+    <section role="alert" className="mx-auto flex w-full max-w-md flex-col gap-3 px-6 py-12 text-center">
+      <h1 className="text-lg font-semibold">{t("chat.browserVersion.title")}</h1>
+      <p className="text-sm text-im-text-muted">{t("chat.browserVersion.description")}</p>
+      {isMobile && conversationMatch && (
+        <Link to="/chat" className="im-btn im-btn-muted mx-auto">{t("chat.browserVersion.backToChats")}</Link>
+      )}
+    </section>
+  );
+}
 
 export const appRoutes: RouteObject[] = [
+  {
+    element: <DesktopRouteAttentionLayout />,
+    errorElement: <AppRouteError />,
+    children: [
+  { path: "/", element: <PublicHomePage restoreSession /> },
+  { path: "/about", element: <PublicHomePage /> },
+  { path: "/blog", element: <PublicBlogPage /> },
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
+  { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
   { path: "/membership", element: <MembershipPage /> },
+  { path: "/setup", element: <InitialSetupPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
+  { path: "/forgot-password", element: <ForgotPasswordPage /> },
+  { path: "/reset-password", element: <ResetPasswordPage /> },
+  { path: "/auth/oauth/complete", element: <OAuthCompletePage /> },
   {
-    path: "/",
     element: (
       <RequireAuth>
         <App />
       </RequireAuth>
     ),
     children: [
-      { index: true, element: <Navigate to="/chat" replace /> },
-      { path: "bind/confirm", element: <BindConfirmPage /> },
-      { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense> },
-      { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense> },
+      {
+        errorElement: <AppRouteError />,
+        children: [
+      { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
+      { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
+      { path: "people", element: <PeopleDirectoryPage /> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
       { path: "tasks/:graphId", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
@@ -93,6 +138,10 @@ export const appRoutes: RouteObject[] = [
           }
         ]
       }
+        ]
+      }
+    ]
+  }
     ]
   }
 ];

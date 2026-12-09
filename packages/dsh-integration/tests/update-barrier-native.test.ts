@@ -1,18 +1,15 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('holds true idle, fences admissions and preserves native Cron jobs through release', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-update-barrier-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-update-barrier-');
   let client: RuntimeClient | undefined;
   let logs = '';
   try {
-    await writeFile(join(home, 'model.mjs'), `export const name='update-model'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(){yield {type:'block-end',index:0,block:{type:'text',text:'Done'}};yield {type:'finish',reason:{kind:'stop'}};});}`);
-    await prepareProfile(home, [{ insert: [{ id: 'update-model', name: join(home, 'model.mjs') }] }]);
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+    await installTestPlugin('update-model', 'model.mjs', `export const name='update-model'; export const inject=['llm']; export function apply(ctx){ctx.on('llm/stream',async function*(){yield {type:'block-end',index:0,block:{type:'text',text:'Done'}};yield {type:'finish',reason:{kind:'stop'}};});}`);
+    client = startClient({ onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const scheduled: string[] = [];
     client.rpc.onNotification((method, value) => {
@@ -23,7 +20,8 @@ it('holds true idle, fences admissions and preserves native Cron jobs through re
     const binding = { sessionId: 's', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
     await client.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [] });
     await client.rpc.request('session.ensure', binding);
-    const schedule = await client.rpc.request('schedule.command', { agentId: 'a', sessionId: 's', action: 'create', args: { title: 'Due during hold', prompt: 'check', after_seconds: 1 } }) as { id: string };
+    const fireAt = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    const schedule = await client.rpc.request('schedule.command', { agentId: 'a', sessionId: 's', action: 'create', args: { title: 'Due during hold', prompt: 'check', rrule: `DTSTART:${fireAt}\nRRULE:FREQ=DAILY;COUNT=1` } }) as { id: string };
     expect(await client.rpc.request('update.prepare', { operationId: 'one' })).toEqual({ ready: true });
     expect(await client.rpc.request('update.prepare', { operationId: 'one' })).toEqual({ ready: true });
     expect(await client.rpc.request('update.prepare', { operationId: 'other' })).toEqual({ ready: false });
@@ -47,17 +45,17 @@ it('holds true idle, fences admissions and preserves native Cron jobs through re
     // shutdown must release maintenance before native whenIdle() can finish.
     await client.shutdown(); client = undefined;
   } catch (error) { throw new Error(`${String(error)}\n${logs}`, { cause: error }); }
-  finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+  finally { await removeHome(client, 'SIGKILL'); }
 }, 30000);
 
 it('refuses an idle-looking native queued input, including before cold PA recovery', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-update-inbox-'));
+  const { home, startClient, removeHome } = await nativeRuntimeHome('nano-update-inbox-');
   let client: RuntimeClient | undefined;
   const binding = { sessionId: 's', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
   const config = { protocol: 1, agents: [{ agentId: 'a', revision: '1', provider: 'deepseek-official', model: 'deepseek-flash' }], bindings: [binding] };
   try {
     await prepareProfile(home);
-    client = new RuntimeClient({ home, cwd: home });
+    client = startClient();
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', config);
     await client.rpc.request('session.ensure', binding);
@@ -66,11 +64,11 @@ it('refuses an idle-looking native queued input, including before cold PA recove
     expect(await client.rpc.request('update.prepare', { operationId: 'one' })).toEqual({ ready: false });
     expect(await client.rpc.request('session.lookup', { sessionId: 's', inputId: 'pending' })).toMatchObject({ accepted: true, pending: true });
     client.process.kill('SIGKILL'); await client.exited;
-    client = new RuntimeClient({ home, cwd: home });
+    client = startClient();
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', config);
     expect(await client.rpc.request('update.prepare', { operationId: 'cold' })).toEqual({ ready: false });
     expect(await client.rpc.request('session.lookup', { sessionId: 's', inputId: 'pending' })).toMatchObject({ accepted: true, pending: true });
     await client.shutdown(); client = undefined;
-  } finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
+  } finally { await removeHome(client, 'SIGKILL'); }
 }, 30000);

@@ -1,3 +1,4 @@
+import {checkGatewayReply} from '@nano/product-contracts/im-chat-http';
 import { expect, it, vi } from 'vitest';
 import { fixture } from './control-fixture.js';
 import { personalFixture, recordOwnerNotice } from './personal-fixture.js';
@@ -34,7 +35,7 @@ it('requires a frozen independent verdict, prevents stale audiences while allowi
  const verdict=service.actions.review(principal,{...args,proposal_ref:first.proposal_ref,payload_digest:first.payload_digest,evidence_digest:first.evidence_digest,verdict:{decision:'allow'}});
  const sent=service.actions.commit(principal,{...args,proposal_ref:first.proposal_ref,verdict_ref:verdict.verdict_ref});
  expect(ctx.messaging.message(sent.message_id)).toMatchObject({sender_user_id:'u1',pa_agent_id:'a'});
- expect(ctx.gateway.broadcast).toHaveBeenCalledWith(expect.any(Array),expect.objectContaining({event_type:'message.created',data:expect.objectContaining({message_id:sent.message_id,pa_agent_id:'a'})}));
+ expect(ctx.gateway.broadcast).toHaveBeenCalledWith('conversation-readers',expect.objectContaining({event_type:'message.created',data:expect.objectContaining({message_id:sent.message_id,pa_agent_id:'a'})}));
  expect(ctx.messaging.members('peer').map(x=>x.id)).toEqual(['u1','u2']);
  expect(service.actions.commit(principal,{...args,proposal_ref:first.proposal_ref,verdict_ref:verdict.verdict_ref})).toEqual(sent);
  const parallelVerdict=service.actions.review(principal,{...args,proposal_ref:parallel.proposal_ref,payload_digest:parallel.payload_digest,evidence_digest:parallel.evidence_digest,verdict:{decision:'allow'}});
@@ -65,11 +66,14 @@ it('claims a frozen external delivery once and requires an actual provider recei
  expect(proposal.evidence.recipient_ids).toEqual(['feishu:app:dm:sender']);
  const verdict=service.actions.review(principal,{...args,proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict:{decision:'allow'}});
  const claim=service.actions.commit(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:verdict.verdict_ref});
+ checkGatewayReply('pa.action.commit',{type:'pa.action.commit.result',payload:{ok:true,result:claim}},args);
  expect(claim).toMatchObject({state:'sending',payload:{content:'Wednesday?',transport:{destination:{chat_id:'oc_123'}}}});
  expect(service.actions.commit(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:verdict.verdict_ref}).state).toBe('unknown');
  expect(db.prepare("SELECT count(*) n FROM messages WHERE conversation_id='peer'").get()).toEqual({n:0});
  expect(()=>service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed'})).toThrow('provider_receipt_required');
- expect(service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed',provider_message_id:'om_actual'})).toEqual({state:'confirmed',provider_message_id:'om_actual'});
+ const settled=service.actions.complete(principal,{...args,proposal_ref:proposal.proposal_ref,state:'confirmed',provider_message_id:'om_actual'});
+ checkGatewayReply('pa.action.complete',{type:'pa.action.complete.result',payload:{ok:true,result:settled}},args);
+ expect(settled).toEqual({state:'confirmed',provider_message_id:'om_actual'});
  const nextArgs={...args,request_key:'next-external',conversation_id:'peer',content:'Still Wednesday?',transport:{kind:'feishu',destination:{app_id:'app',source_id:'feishu:app:dm:sender',chat_id:'oc_123'}}};
  const next=service.actions.prepare(principal,nextArgs),allowed=service.actions.review(principal,{...args,proposal_ref:next.proposal_ref,payload_digest:next.payload_digest,evidence_digest:next.evidence_digest,verdict:{decision:'allow'}});
  db.prepare("INSERT INTO pa_contact_blocks VALUES('binding','external:peer:sender')").run();
@@ -372,4 +376,127 @@ it('checks native waiting evidence after PA review and before committing the fro
  inspect.mockResolvedValue({valid:true,owner_agent_id:'a',session_id:'main',next_check_at:new Date(Date.now()+60000).toISOString(),checked_at:new Date().toISOString()} as any);
  expect(await service.actions.commitChecked(principal,commit)).toMatchObject({state:'confirmed',result:{revision:2}});
  expect(ctx.gateway.tasks.execute({kind:'user',id:'u1'},'get',{graph_id:task.graph_id,view:'all'}).nodes[0]).toMatchObject({status:'waiting',wait:{session_id:'main'}});
+});
+
+it('freezes quoted original content in the independent PA review and delivers the approved quote',()=>{
+ const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+ ctx.messaging.insertMessage('chat','u1','user','请回应 Bob 刚才在群里的那条安排');
+ const original=ctx.messaging.insertMessage('peer','u2','user','周三下午讨论方案');
+ const proposal=service.actions.prepare(principal,{...args,request_key:'quote',conversation_id:'peer',content:'收到，周三下午讨论。',reply_to_message_id:original.id});
+ expect(proposal.evidence.payload.reply_to).toMatchObject({message_id:original.id,content:original.content,sender:{id:'u2'}});
+ const verdict=service.actions.review(principal,{...args,proposal_ref:proposal.proposal_ref,payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict:{decision:'allow'}});
+ const sent=service.actions.commit(principal,{...args,proposal_ref:proposal.proposal_ref,verdict_ref:verdict.verdict_ref});
+ expect(ctx.messaging.message(sent.message_id)).toMatchObject({sender_type:'agent',reply_to:proposal.evidence.payload.reply_to});
+ const privateMessage=ctx.messaging.insertMessage('chat','u1','user','私聊内容');
+ expect(()=>service.actions.prepare(principal,{...args,request_key:'cross',conversation_id:'peer',content:'不应发送',reply_to_message_id:privateMessage.id})).toThrow('reply target not found');
+});
+
+it('reuses the frozen quoted card when the original is superseded between retries',()=>{
+ const {ctx,db,service,principal,args}=personalFixture();
+ db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+ const interactive={format:'openui',catalog_version:'nano-iui-1',source:'root = Title("Original")'};
+ const card=ctx.messaging.insertMessage('peer','a1','agent','',[],null,'completed',{interactive});
+ const request={...args,request_key:'quoted-card',conversation_id:'peer',content:'收到',reply_to_message_id:card.id};
+ const proposal=service.actions.prepare(principal,request);
+ const replacement=ctx.messaging.insertMessage('peer','a1','agent','',[],null,'completed',{
+   interactive:{...interactive,source:'root = Title("Updated")',supersedes_message_id:card.id},
+ });
+ expect(ctx.messaging.message(card.id).interactive?.superseded_by).toBe(replacement.id);
+ const retry=service.actions.prepare(principal,request);
+ expect(retry.proposal_ref).toBe(proposal.proposal_ref);
+ expect(retry.payload_digest).toBe(proposal.payload_digest);
+ expect(retry.evidence.payload.reply_to).toEqual(proposal.evidence.payload.reply_to);
+ expect(()=>service.actions.prepare(principal,{...request,reply_to_message_id:replacement.id})).toThrow('operation_key_content_conflict');
+});
+
+it('allows reviewed strict UTF-8 text attachments inline, admits binary/oversized/SVG files as unreadable snapshots, and fails closed on corrupt raster images', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { createHash } = await import('node:crypto');
+  const { ctx, db, service, principal, args } = personalFixture();
+  ctx.gateway.groupReply = vi.fn();
+  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const folder = mkdtempSync(join(tmpdir(), 'pa-generic-files-'));
+  ctx.dbPath = join(folder, 'im.db');
+  mkdirSync(join(folder, 'message-images'));
+  try {
+    const install = (id: string, mime: string, name: string, bytes: Buffer) => {
+      writeFileSync(join(folder, 'message-images', id), bytes);
+      db.prepare('INSERT OR REPLACE INTO message_images VALUES(?,?,?,?,?,?,?,?)')
+        .run(id, 'chat', 'upload', createHash('sha256').update(bytes).digest('hex'), mime, name, bytes.length, id);
+      return `/im/v1/conversations/chat/attachments/${id}`;
+    };
+
+    // Valid UTF-8 CSV (<= 256 KiB) passes review and copies to peer conversation without image flag.
+    const csvBytes = Buffer.from('metric,value\nlatency_ms,42\n', 'utf8');
+    const csvUrl = install('good-csv', 'text/csv', 'metrics.csv', csvBytes);
+    const csvProposal = await service.actions.prepareChecked(principal, {
+      ...args, request_key: 'csv-send', representation: 'owner', conversation_id: 'peer',
+      content: 'Sharing public metrics', attachments: [{ url: csvUrl }],
+    });
+    expect(csvProposal.evidence.payload.attachment_snapshots[0]).toMatchObject({
+      file_name: 'metrics.csv', content_type: 'text/csv', text: 'metric,value\nlatency_ms,42\n',
+    });
+    expect(csvProposal.evidence.payload.attachment_snapshots[0]).not.toHaveProperty('base64');
+    const verdict = service.actions.review(principal, {
+      ...args, proposal_ref: csvProposal.proposal_ref,
+      payload_digest: csvProposal.payload_digest, evidence_digest: csvProposal.evidence_digest,
+      verdict: { decision: 'allow' },
+    });
+    const sent = await service.actions.commitChecked(principal, {
+      ...args, proposal_ref: csvProposal.proposal_ref, verdict_ref: verdict.verdict_ref,
+    });
+    expect(sent.state).toBe('confirmed');
+    const storedMsg = ctx.messaging.message(sent.message_id);
+    expect(storedMsg.attachments[0]?.url).toMatch(/^\/im\/v1\/conversations\/peer\/attachments\//);
+
+    // Non-inline non-raster attachments are admitted into action review with content_review='unreadable'.
+    const unreadableCases = [
+      ['bad-utf8', 'text/csv', 'bad.csv', Buffer.from([0x61, 0xff, 0xfe, 0x0a])],
+      ['nul-csv', 'text/csv', 'nul.csv', Buffer.from('a,b\x00c\n', 'utf8')],
+      ['big-yaml', 'text/yaml', 'big.yaml', Buffer.alloc(256 * 1024 + 1, 0x61)],
+      ['zip-bin', 'application/zip', 'archive.zip', Buffer.from([0x50, 0x4b, 0x03, 0x04])],
+      ['svg-xml', 'image/svg+xml', 'icon.svg', Buffer.from('<svg></svg>', 'utf8')],
+    ] as const;
+    for (const [id, mime, name, bytes] of unreadableCases) {
+      const url = install(id, mime, name, bytes);
+      const prop = await service.actions.prepareChecked(principal, {
+        ...args, request_key: `unreadable-${id}`, representation: 'owner', conversation_id: 'peer',
+        content: 'Attempt', attachments: [{ url }],
+      });
+      expect(prop.evidence.payload.attachment_snapshots[0]).toMatchObject({
+        file: true,
+        content_review: 'unreadable',
+        file_name: name,
+        content_type: mime,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+    }
+
+    // Corrupt raster image still fails closed (422) on non-owner destination.
+    const corruptPngUrl = install('corrupt-png', 'image/png', 'broken.png', Buffer.from('not-a-valid-png'));
+    await expect(service.actions.prepareChecked(principal, {
+      ...args, request_key: 'corrupt-png-send', representation: 'owner', conversation_id: 'peer',
+      content: 'Attempt', attachments: [{ url: corruptPngUrl }],
+    })).rejects.toMatchObject({ statusCode: 422 });
+
+    // Owner DM allows binary files without 409 and marks them as { file: true } (not image: true).
+    const zipUrl = install('owner-zip', 'application/zip', 'backup.zip', Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const ownerProposal = await service.actions.prepareChecked(principal, {
+      ...args, request_key: 'owner-zip-send', conversation_id: 'chat', content: 'Your backup',
+      attachments: [{ url: zipUrl }],
+    });
+    expect(ownerProposal).toMatchObject({ state: 'prepared' });
+    expect(ownerProposal.evidence.payload.attachment_snapshots[0]).toMatchObject({ file: true, file_name: 'backup.zip' });
+    expect(ownerProposal.evidence.payload.attachment_snapshots[0]).not.toHaveProperty('image');
+
+    // prepare_attachment preflight gate works symmetrically with prepare_screenshot.
+    expect(await service.handle(principal, 'pa.action.status', {
+      ...args, conversation_id: 'peer', request_key: 'file-preflight', prepare_attachment: true,
+    })).toEqual({ found: false });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

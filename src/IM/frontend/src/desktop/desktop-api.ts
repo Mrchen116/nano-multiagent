@@ -1,0 +1,209 @@
+import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply } from '@nano/product-contracts/desktop-http';
+import type {
+  DesktopBrowserActionInput,
+  DesktopLocalConfigInput,
+  DesktopUpdaterDismissInput,
+  DesktopUpdaterPreferencesInput,
+} from "@nano/product-contracts/desktop-local";
+import { authFetch } from "../features/auth/auth-fetch";
+import { useAuthStore } from "../features/auth/auth-store";
+import { readHttpError } from "../features/auth/http-error";
+
+export type DesktopHostContextResponse = DesktopReply<'context'>;
+export type DesktopConnectResponse = DesktopReply<'localConnect'>;
+export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
+
+export class DesktopTransferRequiredError extends Error {
+  readonly nodeName?: string;
+  constructor(message: string, nodeName?: string) {
+    super(message);
+    this.name = "DesktopTransferRequiredError";
+    this.nodeName = nodeName;
+  }
+}
+
+export class DesktopApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = "DesktopApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type HostRequest<Result> = {path: string; init: RequestInit; response: {parse(value: unknown): Result}};
+
+async function hostFetchJson<Result>({path, init, response}: HostRequest<Result>, options?: Pick<RequestInit, "cache">): Promise<Result> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    ...options,
+    credentials: "include",
+  });
+  if (!res.ok) {
+    const err = await readHttpError(res);
+    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
+  }
+  return response.parse(await res.json());
+}
+
+async function authedDesktopJson<Result>({path, init, response}: HostRequest<Result>): Promise<Result> {
+  const res = await authFetch(path, init);
+  if (!res.ok) {
+    const err = await readHttpError(res);
+    if (res.status === 409 && (err.code === "transfer_confirmation_required" || err.detail.includes("transfer_confirmation_required"))) {
+      throw new DesktopTransferRequiredError(err.detail || "Transfer confirmation required");
+    }
+    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
+  }
+  return response.parse(await res.json());
+}
+
+/** Read current loopback host context (`im_origin`, `context_epoch`, `platform`). */
+export function getDesktopContext(): Promise<DesktopHostContextResponse> {
+  return hostFetchJson(desktopRequest('context'));
+}
+
+/** Switch active IM server origin on the Desktop host and increment `context_epoch`. */
+export function switchDesktopServer(imOrigin: string): Promise<DesktopHostContextResponse> {
+  return hostFetchJson(desktopRequest('switchServer', { im_origin: imOrigin.trim() }));
+}
+
+/** Dismiss a pending deep-link server switch or blocked deep-link error notice without switching servers. */
+export function dismissPendingDesktopServerSwitch() {
+  return hostFetchJson(desktopRequest('dismissPendingServer'));
+}
+
+/** Open an external `http(s)://` URL in the OS default browser without IM credentials. */
+export async function openDesktopExternal(url: string): Promise<void> {
+  await hostFetchJson(desktopRequest('openExternal', { url }));
+}
+
+/** Inspect local node ownership, live status, proxy/env config, workers, and logs. */
+export function inspectDesktopLocalNode(logQuery?: string) {
+  const request = desktopRequest('localInspect');
+  return authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
+}
+
+/** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */
+export function probeDesktopWorkers(extraPath?: string) {
+  return authedDesktopJson(desktopRequest('localProbeWorkers', { extra_path: extraPath }));
+}
+
+/** Refresh the local model catalog through the daemon when it is running. */
+export function refreshDesktopWorkers() {
+  return authedDesktopJson(desktopRequest('localRefreshWorkers', {}));
+}
+
+/** Inspect, open guided setup tabs, pair, or disconnect the local daily Chrome extension. */
+export function manageDesktopLocalBrowser(input: DesktopBrowserActionInput) {
+  return authedDesktopJson(desktopRequest('localBrowser', input));
+}
+
+/** Bind a fresh computer, smoothly take over a same-owner node, or confirm full-machine transfer. */
+export function connectDesktopLocalNode(input?: {
+  confirmTransfer?: boolean;
+  nodeName?: string;
+}): Promise<DesktopConnectResponse> {
+  return authedDesktopJson(desktopRequest('localConnect', {
+      confirm_transfer: Boolean(input?.confirmTransfer),
+      ...(input?.nodeName ? { node_name: input.nodeName } : {}),
+    }));
+}
+
+/** Run serialized local node lifecycle actions or non-interrupting login autostart toggle. */
+export function controlDesktopLocalNode(input: {
+  action: "start" | "stop" | "restart" | "autostart";
+  enabled?: boolean;
+}) {
+  return authedDesktopJson(desktopRequest('localLifecycle', input));
+}
+
+/** Validate, atomically persist, and hot-apply or restart (with automatic rollback on failure) local node config. */
+export function saveDesktopLocalNodeConfig(input: DesktopLocalConfigInput) {
+  return authedDesktopJson(desktopRequest('localConfig', input));
+}
+
+/** Open or reveal a verified workspace path in Finder / Explorer. */
+export function openDesktopWorkspacePath(input: {
+  agent_id: string;
+  path: string;
+  action: "open" | "reveal";
+}) {
+  return authedDesktopJson(desktopRequest('workspaceOpen', input));
+}
+
+async function optionalAuthDesktopJson<Result>(request: HostRequest<Result>): Promise<Result> {
+  const {path, init, response} = request;
+  if (useAuthStore.getState().accessToken) {
+    const res = await authFetch(path, init);
+    if (!res.ok) {
+      const err = await readHttpError(res);
+      throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
+    }
+    return response.parse(await res.json());
+  }
+  return hostFetchJson(request);
+}
+
+/** Report active route and unsaved form dirty state to the Desktop loopback host. */
+export function reportDesktopAttention(input: {
+  loaded_ui_sha?: string;
+  current_route: string;
+  has_unsaved_form: boolean;
+}) {
+  return hostFetchJson(desktopRequest('attention', input));
+}
+
+/** Read current Crewden Desktop updater state, preferences, and active bundle metadata. */
+export function getDesktopUpdaterSnapshot() {
+  return hostFetchJson(desktopRequest('updater'), { cache: "no-store" });
+}
+
+/** Trigger an immediate manual or post-switch Desktop update check against `im_origin`. */
+export function checkDesktopUpdates(manual = true) {
+  return hostFetchJson(desktopRequest('updaterCheck', { manual }));
+}
+
+/** Update persistent `auto_update` ("自动保持最新") preference on the Desktop host. */
+export function setDesktopAutoUpdatePreference(
+  input: DesktopUpdaterPreferencesInput,
+) {
+  return hostFetchJson(desktopRequest('updaterPreferences', input));
+}
+
+/** Apply a ready hot bundle switch (or begin downloading a native client installer). */
+export function applyDesktopUpdate() {
+  return optionalAuthDesktopJson(desktopRequest('updaterApply', {}));
+}
+
+/** Cancel an active download or cancel a pending task-draining node switch. */
+export function cancelDesktopUpdate() {
+  return optionalAuthDesktopJson(desktopRequest('updaterCancel', {}));
+}
+
+/** Re-verify SHA-256 and open/launch a downloaded Desktop platform installer (`.dmg` or `.exe`). */
+export function openDesktopUpdaterInstaller() {
+  return hostFetchJson(desktopRequest('updaterOpenInstaller', {}));
+}
+
+/** Dismiss the post-switch confirmation pill or collapse the floating capsule for the current target version. */
+export function dismissDesktopUpdaterNotice(
+  input: DesktopUpdaterDismissInput,
+) {
+  return hostFetchJson(desktopRequest('updaterDismiss', input));
+}
+
+/** Access the signed-in desktop profile through its offline-capable loopback session. */
+export const desktopHistoryApi = {
+  state: () => hostFetchJson(desktopRequest('readHistoryState'), {cache:'no-store'}),
+  read: (generation: string, conversation_id: string, root_id: string | null) =>
+    hostFetchJson(desktopRequest('readHistoryRead', {generation, conversation_id, root_id}), {cache:'no-store'}),
+  write: (input: DesktopHistoryWrite) => hostFetchJson(desktopRequest('readHistoryWrite', input), {cache:'no-store'}),
+};

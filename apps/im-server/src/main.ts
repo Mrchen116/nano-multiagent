@@ -10,9 +10,11 @@ const { values, positionals } = parseArgs({
     db: { type: "string" },
     "db-path": { type: "string" },
     username: { type: "string" },
+    email: { type: "string" },
     password: { type: "string" },
     "display-name": { type: "string" },
     locale: { type: "string" },
+    "public-url": { type: "string" },
     "node-id": { type: "string" },
     "public-key": { type: "string" },
     "key-id": { type: "string" },
@@ -20,12 +22,11 @@ const { values, positionals } = parseArgs({
 });
 async function main() {
   const command = positionals[0] ?? "serve";
-  if (["init-admin", "init_admin", "enroll-device", "enroll_device"].includes(command)) {
-    const db = openDatabase(
-      values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
-    );
+  if (["init-admin", "init_admin", "enroll-device", "enroll_device", "create-reset-link", "create_reset_link"].includes(command)) {
+    const dbPath = values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3";
+    const db = openDatabase(dbPath);
     try {
-      const identity = createIdentity(db, resolveSecret());
+      const identity = createIdentity(db, resolveSecret(dbPath));
       if (command === "init-admin" || command === "init_admin") {
         if (!values.username || !values.password || !values["display-name"])
           throw Error("--username, --password and --display-name required");
@@ -37,6 +38,12 @@ async function main() {
         );
         identity.initializeCompany(pair.user.id);
         console.log(`init_admin: created user ${pair.user.id} (owner_id=${pair.user.owner_id})`);
+      } else if (command === "create-reset-link" || command === "create_reset_link") {
+        const identifier = values.username ?? values.email;
+        if (!identifier) throw Error("--username or --email required");
+        const publicUrl = values["public-url"] ?? process.env.IM_PUBLIC_URL ?? "http://127.0.0.1:8011";
+        const link = identity.createPasswordResetLinkByIdentifier(identifier, "local_operator", publicUrl);
+        console.log(`reset_link (${link.username}, expires ${link.expires_at}): ${link.reset_url}`);
       } else {
         if (!values["node-id"] || !values["public-key"] || !values["key-id"])
           throw Error("--node-id, --public-key and --key-id required");
@@ -54,10 +61,18 @@ async function main() {
     process.env.IM_PUBLIC_MODE = "1";
     process.env.IM_TRUSTED_PROXY = "127.0.0.1";
   } else if (command !== "serve") throw Error("unknown command");
-  const app = await createServer({ dbPath: values.db ?? values["db-path"] });
+  const port = Number(values.port ?? process.env.IM_PORT ?? 8011);
+  const defaultPublicUrl =
+    command === "serve" && process.env.IM_PUBLIC_URL === undefined
+      ? `http://localhost:${port}`
+      : undefined;
+  const app = await createServer({
+    dbPath: values.db ?? values["db-path"],
+    ...(defaultPublicUrl ? { publicUrl: defaultPublicUrl } : {}),
+  });
   await app.listen({
-    host: command.startsWith("public") ? "127.0.0.1" : (values.host ?? "127.0.0.1"),
-    port: Number(values.port ?? process.env.IM_PORT ?? 8011),
+    host: command.startsWith("public") ? "127.0.0.1" : (values.host ?? process.env.IM_HOST ?? "127.0.0.1"),
+    port,
   });
   console.log(
     `IM listening on ${app.server.address() && typeof app.server.address() === "object" ? (app.server.address() as any).port : ""}`,

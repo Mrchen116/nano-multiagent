@@ -1,3 +1,5 @@
+import { workDescendants } from './helpers/work-history.js';
+import type { RuntimeWorkPage } from '@nano/product-contracts';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -18,6 +20,9 @@ it('clears cold durable inbox once per disable revision and preserves fresh post
   const start=async(lifecycle?:unknown)=>{client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding(home)],lifecycle:lifecycle?{a:lifecycle}:undefined});await client.rpc.request('session.ensure',binding(home));};
   try {
     await prepareProfile(home); await start();
+    await expect(client!.rpc.request('session.cancel', {sessionId: false})).rejects.toMatchObject({code: -32602});
+    await expect(client!.rpc.request('session.work.workers.confirm', {sessionId:'root',changes:[]})).resolves.toEqual({});
+    await expect(client!.rpc.request('session.inbox-delivered.confirm', {sessionId:'root',inputIds:[]})).resolves.toEqual({});
     const {sessionId, ...rest}=binding(home);
     await expect(client!.rpc.request('session.ensure',{...rest,sessionId})).resolves.toMatchObject({sessionId:'root'});
     await expect(client!.rpc.request('session.ensure',{...rest,sessionId,ownerId:'other'})).rejects.toThrow('binding conflict');
@@ -54,14 +59,14 @@ export function apply(ctx) {
   const started=new Set();
   ctx.on('agent/created',({agent})=>{if(!['root','root-b'].includes(agent.id)||started.has(agent.id))return;started.add(agent.id);setTimeout(async()=>{try {
     const home=process.env.DSH_HOME,id=agent.id;
-    const child=await ctx.subagents.start('spawn',{parent:agent,prompt:[{type:'text',text:'hold child'}],signal:new AbortController().signal});
-    const grandchild=await ctx.subagents.start('spawn',{parent:child.localAgent,prompt:[{type:'text',text:'hold grandchild'}],signal:new AbortController().signal});
-    const continued=await ctx.subagents.startContinuable({provider:'spawn',label:'persistent child',request:{parent:agent,prompt:[{type:'text',text:'hold continued'}]},signal:new AbortController().signal});
+    const child=await ctx.subagents.startActivation({provider:'spawn',label:'hold child',delivery:'caller',parent:agent,prompt:[{type:'text',text:'hold child'}],signal:new AbortController().signal});
+    const grandchild=await ctx.subagents.startActivation({provider:'spawn',label:'hold grandchild',delivery:'caller',parent:ctx.agents.get(child.childId),prompt:[{type:'text',text:'hold grandchild'}],signal:new AbortController().signal});
+    const continued=await ctx.subagents.startActivation({provider:'spawn',label:'persistent child',delivery:'parent',parent:agent,prompt:[{type:'text',text:'hold continued'}],signal:new AbortController().signal});
     const shell=ctx.subprocess.spawn({argv:['/bin/bash','-c',"trap '' TERM; (trap '' TERM; while true; do echo tick >> "+id+"-bash; sleep .03; done) & wait"],cwd:home,stdio:{stdin:'ignore',stdout:'ignore',stderr:'ignore'},graceMs:150});
-    const job=ctx.jobs.start({kind:'bash',label:'managed tree',owner:grandchild.id,run:()=>({cancel:()=>shell.terminate(),done:shell.done.then(()=>({status:'killed'}))})});
+    const job=ctx.jobs.start({kind:'bash',label:'managed tree',owner:grandchild.childId,run:()=>({cancel:()=>shell.terminate(),done:shell.done.then(()=>({status:'killed'}))})});
     const pty=await ctx.terminals.spawn(agent,{type:'shell',cwd:home});
     ctx.jobs.start({kind:'pty-send',label:'managed terminal',owner:agent.id,run:()=>{const send=ctx.terminals.startSend(agent,pty.sessionId,{text:'while true; do echo tick >> '+id+'-pty; sleep .03; done',submit:true});return {cancel:()=>send.cancel(),done:send.done.then(()=>({status:'killed'}))};}});
-    await writeFile(home+'/'+id+'-ready',JSON.stringify({child:child.id,grandchild:grandchild.id,continued:continued.childId,job}));
+    await writeFile(home+'/'+id+'-ready',JSON.stringify({child:child.childId,grandchild:grandchild.childId,continued:continued.childId,job}));
   }catch(error){await writeFile(process.env.DSH_HOME+'/error',String(error));}},0);});
 }`);
     const native = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'));
@@ -74,11 +79,13 @@ export function apply(ctx) {
       await expect.poll(()=>content(id+'-pty')).toContain('tick');
     }
     const before=await content('root-b-bash');
-    const stopped=await supervisor.disableAgent('a',2,{root:0});
+    const stopped=await supervisor.disableAgent('a',2);
     expect(stopped,logs).toMatchObject({confirmed:true,processInstanceId:instance});
-    expect(stopped.history).toHaveLength(4);
-    expect(stopped.history!.every(row=>row.rootSessionId==='root')).toBe(true);
-    expect(stopped.history!.some(row=>row.events.some(event=>event.type==='turn/end'))).toBe(true);
+    const cut=await supervisor.request('session.work.root',{sessionId:'root',stoppedRevision:2,afterSeq:0}) as RuntimeWorkPage;
+    const children=await workDescendants(supervisor,{sessionId:'root',stoppedRevision:2});
+    expect(children.filter(row=>row.kind==='child')).toHaveLength(3);
+    expect([cut,...children].some(row=>row.events.some(event=>event.type==='turn/end'))).toBe(true);
+    await expect(supervisor.request('session.work.root',{sessionId:'root',stoppedRevision:3})).rejects.toThrow('confirmed runtime stop');
     const bash=await content('root-bash'),pty=await content('root-pty');
     await new Promise(resolve=>setTimeout(resolve,200));
     expect(await content('root-bash')).toBe(bash);expect(await content('root-pty')).toBe(pty);
@@ -103,8 +110,8 @@ it('returns durable stop history for cold disabled roots after a Node restart wi
     await expect.poll(async()=>await client!.rpc.request('session.observe',{sessionId:'root'})).toMatchObject({status:'running'});
     await client.shutdown();
     client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding(home)],lifecycle:{a:{revision:2,disabled:true,disabledThroughRevision:2}}});
-    const result=await client.rpc.request('agent.disable',{agentId:'a',revision:2}) as {confirmed:boolean;history:{sessionId:string;events:{type:string}[]}[]};
-    expect(result).toMatchObject({confirmed:true,history:[{sessionId:'root',events:expect.arrayContaining([expect.objectContaining({type:'turn/end'})])}]});
+    expect(await client.rpc.request('agent.disable',{agentId:'a',revision:2})).toEqual({confirmed:true});
+    expect(await client.rpc.request('session.work.root',{sessionId:'root',stoppedRevision:2})).toMatchObject({durable:true,events:expect.arrayContaining([expect.objectContaining({type:'turn/end'})])});
     expect(await readFile(join(home,'created'),'utf8')).toBe('root\n');
   } finally {if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
 },15000);
@@ -135,19 +142,20 @@ it('reports unconfirmed when a managed owner cleanup throws even though Cordis d
 
 it('skips expired schedules before restore and stamps only new automatic inputs with the enabled revision', async () => {
   const home=await mkdtemp(join(tmpdir(),'nano-schedule-disable-'));let client:RuntimeClient|undefined;
-  const scheduled={...config,toolAllowlist:['schedule_create','schedule_run']};
+  const scheduled={...config,toolAllowlist:['schedule_create','schedule_edit']};
+  const onceAfter=(ms:number)=>{const iso=new Date(Date.now()+ms).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');return `DTSTART:${iso}\nRRULE:FREQ=DAILY;COUNT=1`;};
   const start=async(lifecycle?:unknown)=>{client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);await client.rpc.request('initialize',{protocol:1,agents:[scheduled],bindings:[binding(home)],lifecycle:lifecycle?{a:lifecycle}:undefined});await client.rpc.request('session.ensure',binding(home));};
   try {
     await writeFile(join(home,'model.mjs'), `export const inject=['llm'];export function apply(ctx){ctx.on('llm/stream',async function*(){yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};});}`);
     await prepareProfile(home,[{insert:[{id:'model',name:join(home,'model.mjs')}]}]);await start();
-    const expired=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'Missed',prompt:'must not catch up',after_seconds:1}}) as {id:string};
+    const expired=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'Missed',prompt:'must not catch up',rrule:onceAfter(1500)}}) as {id:string};
     client!.process.kill('SIGKILL');await client!.exited;
-    await new Promise(resolve=>setTimeout(resolve,1100));await start({revision:3,disabledThroughRevision:2});
-    expect(await client!.rpc.request('schedule.command',{agentId:'a',action:'catalog'})).toEqual(expect.arrayContaining([expect.objectContaining({id:expired.id,status:'inactive'})]));
+    await new Promise(resolve=>setTimeout(resolve,1800));await start({revision:3,disabledThroughRevision:2});
+    expect(await client!.rpc.request('schedule.command',{agentId:'a',action:'catalog'})).toEqual(expect.arrayContaining([expect.objectContaining({id:expired.id,status:'ended'})]));
     expect(await client!.rpc.request('schedule.evidence',{sessionId:'root'})).toEqual([]);
     await expect(client!.rpc.request('session.submit',{...input('stale'),lifecycle_revision:1})).rejects.toThrow('stale_lifecycle');
     await client!.rpc.request('session.submit',{...input('new-human'),mode:'followup'});
-    const future=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'New',prompt:'new schedule',after_seconds:1}}) as {id:string};
+    const future=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'New',prompt:'new schedule',rrule:onceAfter(1500)}}) as {id:string};
     await expect.poll(async()=>await client!.rpc.request('schedule.evidence',{sessionId:'root'}),{timeout:5000}).toEqual(expect.arrayContaining([expect.objectContaining({scheduleId:future.id,accepted:true})]));
     const view=await client!.rpc.request('session.observe',{sessionId:'root'}) as {events:{type:string;data:{id:string;source?:{kind:string;lifecycle_revision?:number}}}[]};
     expect(view.events.find(event=>event.type==='user/message'&&event.data.id==='new-human')?.data.source).toMatchObject({lifecycle_revision:3});

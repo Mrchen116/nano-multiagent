@@ -1,0 +1,100 @@
+{
+  "unread_segments_cases": [
+    {
+      "id": "legacy-server-only-unread-count",
+      "input": { "id": "c1", "unread_count": 4 },
+      "expected": { "main": 4, "threads": 0 }
+    },
+    {
+      "id": "main-only-explicit",
+      "input": { "id": "c2", "unread_count": 3, "main_unread_count": 3, "unread_thread_count": 0 },
+      "expected": { "main": 3, "threads": 0 }
+    },
+    {
+      "id": "threads-only-explicit",
+      "input": { "id": "c3", "unread_count": 5, "main_unread_count": 0, "unread_thread_count": 2 },
+      "expected": { "main": 0, "threads": 2 }
+    },
+    {
+      "id": "both-main-and-threads",
+      "input": { "id": "c4", "unread_count": 7, "main_unread_count": 3, "unread_thread_count": 2 },
+      "expected": { "main": 3, "threads": 2 }
+    },
+    {
+      "id": "all-read",
+      "input": { "id": "c5", "unread_count": 0, "main_unread_count": 0, "unread_thread_count": 0 },
+      "expected": { "main": 0, "threads": 0 }
+    },
+    {
+      "id": "torn-optimistic-total-only",
+      "input": { "id": "c6", "unread_count": 2, "main_unread_count": 0, "unread_thread_count": 0 },
+      "expected": { "main": 2, "threads": 0 }
+    },
+    {
+      "id": "torn-local-unseen-zero-segments",
+      "input": { "id": "c7", "unread_count": 0, "main_unread_count": 0, "unread_thread_count": 0, "local_unseen": true },
+      "expected": { "main": 1, "threads": 0 }
+    },
+    {
+      "id": "local-unseen-with-thread-unread-keeps-thread-only",
+      "input": { "id": "c8", "unread_count": 2, "main_unread_count": 0, "unread_thread_count": 1, "local_unseen": true },
+      "expected": { "main": 0, "threads": 1 }
+    },
+    {
+      "id": "negative-and-null-values-clamped",
+      "input": { "id": "c9", "unread_count": -2, "main_unread_count": -1, "unread_thread_count": null },
+      "expected": { "main": 0, "threads": 0 }
+    }
+  ],
+  "jump_target_cases": [
+    {
+      "id": "no-unread-threads",
+      "unread_thread_ids": [],
+      "loaded_root_ids": ["m1", "m2", "m3"],
+      "visible_root_ids": ["m2", "m3"],
+      "expected": null
+    },
+    {
+      "id": "all-unread-threads-visible",
+      "unread_thread_ids": ["m2"],
+      "loaded_root_ids": ["m1", "m2", "m3"],
+      "visible_root_ids": ["m2", "m3"],
+      "expected": null
+    },
+    {
+      "id": "single-unloaded-older-thread",
+      "unread_thread_ids": ["m0"],
+      "loaded_root_ids": ["m1", "m2", "m3"],
+      "visible_root_ids": ["m2", "m3"],
+      "expected": { "direction": "above", "target_root_id": "m0", "total_unread_threads": 1 }
+    },
+    {
+      "id": "multiple-above-picks-earliest",
+      "unread_thread_ids": ["m0", "m1"],
+      "loaded_root_ids": ["m1", "m2", "m3", "m4"],
+      "visible_root_ids": ["m3", "m4"],
+      "expected": { "direction": "above", "target_root_id": "m0", "total_unread_threads": 2 }
+    },
+    {
+      "id": "multiple-below-picks-nearest-below",
+      "unread_thread_ids": ["m4", "m5"],
+      "loaded_root_ids": ["m1", "m2", "m3", "m4", "m5"],
+      "visible_root_ids": ["m1", "m2"],
+      "expected": { "direction": "below", "target_root_id": "m4", "total_unread_threads": 2 }
+    },
+    {
+      "id": "both-above-and-below-prefers-below-with-total-count",
+      "unread_thread_ids": ["m0", "m2", "m4"],
+      "loaded_root_ids": ["m1", "m2", "m3", "m4", "m5"],
+      "visible_root_ids": ["m2", "m3"],
+      "expected": { "direction": "below", "target_root_id": "m4", "total_unread_threads": 3 }
+    },
+    {
+      "id": "empty-visible-set-treats-loaded-as-above",
+      "unread_thread_ids": ["m1", "m4"],
+      "loaded_root_ids": ["m1", "m2", "m3", "m4"],
+      "visible_root_ids": [],
+      "expected": { "direction": "above", "target_root_id": "m1", "total_unread_threads": 2 }
+    }
+  ]
+}

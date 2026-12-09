@@ -20,8 +20,8 @@ agents:
   - agent_id: e2e
     title: E2E Agent
     workspace_root: /tmp/nano-e2e-workspace/e2e
-    custom_prompt: You are the isolated E2E test agent. Reply concisely.
-    default_model: deepseek:deepseek-v4-flash
+    initial_role: You are the isolated E2E test agent. Reply concisely.
+    default_model: codexOAuth:gpt-6.2-sol
     work_mode: single_thread
     # Explicit tools survive registration/config sync; omitted lists canonicalize to [].
     tool_allowlist: &e2e_tools
@@ -37,10 +37,8 @@ agents:
       - skill_manage
       - schedule_create
       - schedule_list
-      - schedule_update
-      - schedule_delete
-      - schedule_run
-      - schedule_history
+      - schedule_view
+      - schedule_edit
       - send_message
       - inbox
       - conversations
@@ -56,9 +54,9 @@ agents:
   - agent_id: e2e-peer
     title: E2E Peer Agent
     workspace_root: /tmp/nano-e2e-workspace/e2e-peer
-    custom_prompt: You are the peer in isolated E2E group-chat tests. Reply concisely.
-    default_model: deepseek:deepseek-v4-flash
-    group_reply_policy: mention_only
+    initial_role: You are the peer in isolated E2E group-chat tests. Reply concisely.
+    default_model: codexOAuth:gpt-6.2-sol
+    collaboration_scope: team
     work_mode: single_thread
     tool_allowlist: *e2e_tools
     skills: []
@@ -73,10 +71,10 @@ agents:
   - agent_id: e2e-global
     title: E2E Global Agent
     workspace_root: /tmp/nano-e2e-workspace/e2e-global
-    custom_prompt: You are the isolated global E2E test agent. Reply concisely to the source conversation.
-    default_model: deepseek:deepseek-v4-flash
+    initial_role: You are the isolated global E2E test agent. Reply concisely to the source conversation.
+    default_model: codexOAuth:gpt-6.2-sol
     work_mode: global
-    group_reply_policy: mention_only
+    collaboration_scope: team
     tool_allowlist: *e2e_tools
     skills: []
     skills_selection_mode: explicit_denylist
@@ -99,7 +97,7 @@ channels:
     settings: {}
 
 llm:
-  default_model: deepseek:deepseek-v4-flash
+  default_model: codexOAuth:gpt-6.2-sol
   providers:
     - name: anthropic
       base_url: http://127.0.0.1:4000
@@ -109,6 +107,16 @@ llm:
           reasoning:
             default: high
             levels: [high, max]
+        - name: codexOAuth:gpt-6.2-sol
+          context_window: 475000
+          reasoning:
+            default: low
+            levels: [low, medium, high, xhigh, max]
+        - name: codexOAuth:gpt-6.2-astra
+          context_window: 258400
+          reasoning:
+            default: low
+            levels: [low, medium, high, xhigh, max]
         - name: codexOAuth:gpt-6.1-sol
           context_window: 258400
           reasoning:

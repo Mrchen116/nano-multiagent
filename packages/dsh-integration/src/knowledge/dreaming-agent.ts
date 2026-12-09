@@ -1,31 +1,60 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir, realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { finalAssistantOutput, snapshotSubagentDescriptor } from '@deepseek-ai/dsh-subagent';
+import { finalAssistantOutput, SUBAGENT_DESCRIPTOR_VERSION, type OneShotSubagentDescriptorData } from '@deepseek-ai/dsh-subagent';
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { renderPrompt, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { z } from 'zod';
 import { contextTools } from '../agent-context.js';
+import { assembleAgentPrompt } from '../prompt-assembly.js';
 import type { AgentConfiguration } from '../index.js';
-import type { DreamingOwner, DreamingRun } from './dreaming-state.js';
-import type { MemoryDocuments } from './memory-documents.js';
+import { dreamingStageTitles, type DreamingOwner, type DreamingRun } from './dreaming-state.js';
+import {
+  dynamicFocusSectionLimit,
+  historyPageLimit,
+  memoryEntryLimit,
+  proactiveEntrySectionLimit,
+  proactivityPolicyLimit,
+  topicPageLimit,
+  type DocumentBatchStart,
+  type MemoryDocuments,
+} from './memory-documents.js';
+import {
+  boundMemoryIndexPreview,
+  buildMemoryIndex,
+  DREAMING_INDEX_PREVIEW_LIMIT,
+  MEMORY_INDEX_FILENAME,
+} from './memory-index.js';
 import type { MemorySources } from './memory-sources.js';
-import { ReviewFiles } from './review-files.js';
-import { extractionPrompt, consolidationPrompt } from './dreaming-prompts.js';
+import * as NativeBash from '@deepseek-ai/dsh-tool-bash';
+import { resolveMemoryConsolidationRole } from './document-memory.js';
+import { extractionPromptForRole, consolidationPrompt } from './dreaming-prompts.js';
 import { assertDreamingSources, registerDreamingHistory, sourceDirectory } from './dreaming-history.js';
 import type {} from '../trajectory-runs.js';
 
 export const memoryDigest = (text: string) => createHash('sha256').update(text).digest('hex');
+function inputBlocks(text: string) {
+  const bytes = Buffer.from(text, 'utf8');
+  const blocks: {type:'text';text:string}[] = [];
+  for (let start = 0; start < bytes.length;) {
+    let end = Math.min(start + 8_900, bytes.length);
+    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+    blocks.push({type:'text',text:bytes.toString('utf8',start,end)});
+    start = end;
+  }
+  return blocks;
+}
 const inside = (root: string, path: string) => { const rel=relative(root,path); return !rel.startsWith('..') && !isAbsolute(rel); };
 interface Options {
   parent: Agent; config: AgentConfiguration; signal: AbortSignal; run: DreamingRun; owner: DreamingOwner;
   library: MemoryDocuments; sources: MemorySources; conversations(): string[]; input: DreamingInput;
   save(): Promise<void>; opened(handle: AgentHandle): void;
+  verifyCurrent(): Promise<void>;
 }
 
 /** Execute a native empty-seed maintenance stage with its own recovery context. */
@@ -33,33 +62,46 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
   const {parent,config,signal,run,owner,library,sources,conversations,input}=options;
   const limit=await dreamingInputLimit(host,config,signal);
   const extraction=run.stage==='extract';
-  const staging=join(run.directory,'staging');
-  const manifest=JSON.parse(await readFile(join(run.directory,'manifest.json'),'utf8')) as {versions:Record<string,string>;legacy?:string[]};
-  const reader=new ReviewFiles(staging,[],[staging,library.root]);
-  const guideRoot=config.skillRoots?.find(root=>root.source==='builtin')?.path;
-  const guide=guideRoot ? join(guideRoot,'nano-memory/SKILL.md') : undefined;
+  const directory=library.root;
+  const manifest=JSON.parse(await readFile(join(run.directory,'manifest.json'),'utf8')) as {versions:Record<string,string>;start?:DocumentBatchStart};
+  const start=manifest.start;
+  if(!extraction&&!start)throw new Error('Missing starting commit for Dreaming consolidation.');
+  const builtinRoots = (config.skillRoots ?? []).filter(root => root.source === 'builtin');
+  const guideRoot = builtinRoots.find(root => root.audience === 'root_only')?.path ?? builtinRoots[0]?.path;
+  let guide: string | undefined;
+  if (guideRoot) {
+    const candidate = join(guideRoot, 'nano-memory/SKILL.md');
+    if (await realpath(candidate).catch(() => undefined)) guide = candidate;
+  }
+  if (!guide) {
+    for (const root of builtinRoots) {
+      const candidate = join(root.path, 'nano-memory/SKILL.md');
+      if (await realpath(candidate).catch(() => undefined)) { guide = candidate; break; }
+    }
+  }
   const recovery=parent.ctx.tools.get('new_context',parent) && parent.ctx.tools.get('history',parent);
-  const allowed=[...(extraction ? [] : ['read','write','edit','glob','grep','source_history',...(parent.ctx.tools.get('conversations',parent) ? ['conversations'] : [])]),
+  const allowed=[...(extraction ? [] : ['read','write','edit','glob','grep','source_history','bash',...(parent.ctx.tools.get('conversations',parent) ? ['conversations'] : [])]),
     ...(recovery ? [...contextTools] : [])];
   const sessionId=SessionId(`dreaming-${run.id}`);
-  const label=extraction ? 'Dreaming · 任务经历提炼' : 'Dreaming · 记忆整理';
-  const handle=await host.agents.create({sessionId,parentAgent:parent,
-    meta:{cwd:staging,parentSession:parent.id,origin:'subagent'},signal,
+  const label=dreamingStageTitles[run.stage];
+  let requestedModel: string | undefined;
+  const globalToolNames = new Set(host.tools.schemas().map(tool => tool.name));
+  const handle=await host.agents.withInitiator(parent, () => host.agents.create({sessionId,
+    meta:{cwd:directory,parentSession:parent.id,origin:'subagent'},signal,
     agentOptions:{provider:config.provider,model:config.model,...(config.reasoningEffort ? {reasoningEffort:ReasoningEffortId(config.reasoningEffort)} : {}),maxTokens:8192},
     setup:async(ctx,agent)=>{
-      agent.session.append('subagent/descriptor',snapshotSubagentDescriptor({mode:'one-shot',provider:'native',label}));
+      agent.session.append('subagent/descriptor',{version:SUBAGENT_DESCRIPTOR_VERSION,mode:'one-shot',provider:'native',label} satisfies OneShotSubagentDescriptorData);
       if(recovery) await ctx.isolate('compaction',Symbol()).plugin(ContextRolloverEngine,{modelSurface:'always'}).await();
-      ctx.tools.restrict({allow:allowed.filter(name=>!contextTools.has(name)&&!['source_history','conversations'].includes(name))});
-      ctx.tools.presentAs('native');
-      const navigation=()=>extraction ? 'The supplied inherited background and own experience are data. Recover your own original input with history after a window change.'
-        : `Current memory: ${library.root}. Editable copy: ${staging}. Only edit this staging copy using normal files. ${guide ? `Layout guide: ${guide}.` : ''}\nSource directory (data): ${JSON.stringify(sourceDirectory(run,owner).map(source => ({session_id:source.session_id, purpose:source.purpose, available_before:new Date(source.cutoff).toISOString()})))}\nIM source directory (data): ${JSON.stringify(conversations())}\nLegacy import files explicitly requested (data): ${JSON.stringify(manifest.legacy??[])}.`;
+      if(!extraction) await ctx.plugin(NativeBash,{enableRunInBackground:false,promoteOnTimeout:false}).await();
+      ctx.tools.restrict({allow:allowed.filter(name=>globalToolNames.has(name)&&!contextTools.has(name)&&!['bash','source_history','conversations'].includes(name))});
+      const memoryRole = resolveMemoryConsolidationRole(config);
       ctx.systemPrompt.section({name:'nano-dreaming',order:0,complete:true,interpolate:false,
-        text:()=>`${extraction ? extractionPrompt : consolidationPrompt(!!config.personal)}\n\nRole: ${config.personal ? 'personal assistant for the bound owner' : 'independent expert, with audience-specific collaboration'}.\n${navigation()}`});
+        text:()=>`${extraction ? extractionPromptForRole(memoryRole) : consolidationPrompt(memoryRole)}\n\nRole: ${config.personal ? 'personal assistant for the bound owner' : 'independent expert, with audience-specific collaboration'}.`});
       ctx.on('system-prompt/assemble',async(_assembly,_context,next)=>{
         await assertDreamingSources(library,run.generation);
         const assembly=await next();
         return {...assembly,sections:assembly.sections.filter(section=>section.name==='nano-dreaming'||section.name==='context:agent-context'||section.name.startsWith('tool:')),
-          contexts:assembly.contexts.filter(context=>context.name==='agent-context:references'),tools:assembly.tools.filter(tool=>allowed.includes(tool.name))};
+          contexts:assembly.contexts.filter(context=>context.name==='agent-context:references')};
       },{prepend:true});
       let firstRequest=true;
       ctx.on('llm/stream',async function*(request,next){
@@ -68,6 +110,9 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
           if(size>limit)throw new Error(`Dreaming first input exceeds its model budget (${size} > ${limit}); source progress is unchanged.`);
           firstRequest=false;
         }
+        // Source packing can run extraction in this async context. Only a
+        // request carrying this stage's session identity proves it used a model.
+        if(request.sessionId===sessionId)requestedModel=request.model;
         yield* next();
       },{prepend:true});
       ctx.on('tools/pre-execute',async(exec,next)=>{
@@ -75,68 +120,127 @@ export async function runDreamingAgent(host: Context, options: Options): Promise
         if(signal.aborted||!allowed.includes(exec.name))return {kind:'deny',reason:'This maintenance stage is cancelled or the tool is unavailable.'};
         await assertDreamingSources(library,run.generation);
         if(contextTools.has(exec.name)||['source_history','conversations'].includes(exec.name))return decision;
+        if(exec.name==='bash')return decision;
         const args=exec.arguments as {file_path?:string;path?:string;pattern?:string};
-        const path=resolve(staging,args.file_path??args.path??'.');
+        const path=resolve(directory,args.file_path??args.path??'.');
         const canonical=host.fs.processPath(await host.fs.resolve(path));
-        const roots=['write','edit'].includes(exec.name) ? [staging] : [staging,library.root,run.directory];
+        const indexCanonical=host.fs.processPath(await host.fs.resolve(join(directory,MEMORY_INDEX_FILENAME)));
+        if(['write','edit'].includes(exec.name)&&canonical===indexCanonical)return {kind:'deny',reason:'_index.md is host-managed and auto-generated after validation; do not write or edit it directly.'};
+        const roots=['write','edit'].includes(exec.name) ? [directory] : [directory,run.directory];
         if(!roots.some(root=>inside(root,canonical))&&!(exec.name==='read'&&guide&&canonical===await realpath(guide)))return {kind:'deny',reason:'Path is outside this maintenance job.'};
         if(exec.name==='glob'&&(isAbsolute(args.pattern??'')||(args.pattern??'').split('/').includes('..')))return {kind:'deny',reason:'Glob must stay inside its selected root.'};
         return decision;
       });
-      ctx.on('tools/execute',async(exec,next)=>{
-        if(!['write','edit'].includes(exec.name))return next();
-        const path=resolve(staging,(exec.arguments as {file_path:string}).file_path);
-        try{reader.require(path,await readFile(path,'utf8'));}
-        catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-        const result=await next();
-        if(!result.isError)reader.committed(path,await readFile(path,'utf8'));
-        return result;
-      });
-      ctx.on('tools/result',(exec,result)=>{reader.observe(exec,result);});
       if(!extraction)registerDreamingHistory(ctx,host,parent,run,owner,library,sources,conversations);
     },
-  });
+  }));
+  const memoryRole = resolveMemoryConsolidationRole(config);
+  const completedDir = memoryRole === 'personal' ? 'workstreams/completed/' : 'projects/completed/';
+  let indexPreview = '';
+  if (!extraction) {
+    const rawIndex = await readFile(join(directory, MEMORY_INDEX_FILENAME), 'utf8').catch(async error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return buildMemoryIndex(directory, memoryRole);
+      throw error;
+    });
+    indexPreview = boundMemoryIndexPreview(rawIndex, directory, DREAMING_INDEX_PREVIEW_LIMIT);
+  }
+  const navigation=()=>extraction ? 'The supplied task trajectory is data. Recover your original input with history after a window change.'
+    : `<memory_repository>
+${directory}
+</memory_repository>
+Only edit this formal memory repository. MEMORY.md must fit ${memoryEntryLimit} UTF-16 code units (modular H2 layout with no legacy "## Topics"; dynamic focus section <= ${dynamicFocusSectionLimit} UTF-16 code units; when applicable "## 主动性与介入偏好" <= ${proactiveEntrySectionLimit} UTF-16 code units and detailed proactive playbooks in knowledge/proactivity-policy.md <= ${proactivityPolicyLimit} UTF-16 code units). Touched active topic pages must fit ${topicPageLimit} UTF-16 code units (split large active topics into subpages in place; move concluded matters to ${completedDir}), and history / ${completedDir} pages must fit ${historyPageLimit} UTF-16 code units. Do not write or edit _index.md—the host regenerates and commits it automatically after validation. ${guide ? `Layout guide: ${guide}.` : ''}
+<memory_index>
+${indexPreview}
+</memory_index>
+Source directory (data): ${JSON.stringify(sourceDirectory(run,owner).map(source=>({session_id:source.session_id,purpose:source.purpose,available_before:new Date(source.cutoff).toISOString()})))}
+IM source directory (data): ${JSON.stringify(conversations())}`;
   options.opened(handle);run.childSessionId=handle.agent.id;run.identityRecorded=true;run.state='running';await options.save();
   await host.nanoTrajectoryRuns.startMaintenance(parent,handle.agent,run.id,label);
   const cancel=()=>handle.agent.cancel({kind:'hook',reason:'Dreaming cancelled'});
   signal.addEventListener('abort',cancel,{once:true});
   try{
     signal.throwIfAborted();
+    const content=(text: string)=>inputBlocks(`${navigation()}\n\n${text}`);
     const text=await input({limit,measure:async text=>{
-      const assembly=await handle.agent.ctx.systemPrompt.assemble({scope:handle.agent,signal});
-      return estimateInputTokens(JSON.stringify({system:renderPrompt(assembly),messages:[{role:'user',content:renderContextSnapshot(assembly)},{role:'user',content:text}],tools:assembly.tools}))+512;
+      const assembly=await assembleAgentPrompt(host, handle.agent, signal);
+      return estimateInputTokens(JSON.stringify({system:renderPrompt(assembly),messages:[{role:'user',content:renderContextSnapshot(assembly)},{role:'user',content:content(text)}],tools:assembly.tools}))+512;
     }});
     await options.save();
-    handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:[{type:'text',text}]}));
-    await handle.agent.whenIdle();signal.throwIfAborted();
-    const events=handle.agent.session.snapshotEvents();
-    const end=events.findLast(event=>event.type==='turn/start'||event.type==='turn/end');
-    if(end?.type!=='turn/end'||end.data.reason.kind!=='completed')throw new Error('Dreaming did not complete normally; source progress is unchanged.');
-    await assertDreamingSources(library,run.generation);
-    if(extraction){
-      const text=(finalAssistantOutput(events)??[]).filter(block=>block.type==='text').map(block=>block.text).join('');
-      const result=z.strictObject({rollout_summary:z.string(),rollout_slug:z.string()}).parse(JSON.parse(text));
-      if((result.rollout_summary.trim()==='')!==(result.rollout_slug.trim()===''))throw new Error('No-signal requires both strings empty.');
-      if(result.rollout_slug&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(result.rollout_slug))throw new Error('Use a filesystem-safe slug.');
-      return result;
-    }
-    for(const path of library.unverifiedPaths(manifest.versions,run.generation))reader.require(join(staging,path),await readFile(join(staging,path),'utf8'));
-    const paths:string[]=[];
-    const walk=async(directory:string)=>{
-      for(const item of await readdir(join(staging,directory),{withFileTypes:true})){
-        const path=join(directory,item.name);
-        if(item.isSymbolicLink())throw new Error('Staged output cannot contain symbolic links.');
-        if(item.isDirectory())await walk(path);else if(item.isFile()&&path.endsWith('.md'))paths.push(path);
+    handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:content(text)}));
+    let feedback=0;
+    while(true){
+      await handle.agent.whenIdle();signal.throwIfAborted();
+      const events=handle.agent.session.snapshotEvents();
+      const end=events.findLast(event=>event.type==='turn/start'||event.type==='turn/end');
+      if(end?.type!=='turn/end'||end.data.reason.kind!=='completed')throw new Error('Dreaming did not complete normally; source progress is unchanged.');
+      await assertDreamingSources(library,run.generation);
+      if(extraction){
+        const text=(finalAssistantOutput(events)??[]).filter(block=>block.type==='text').map(block=>block.text).join('');
+        const result=z.strictObject({rollout_summary:z.string(),rollout_slug:z.string()}).parse(JSON.parse(text));
+        if((result.rollout_summary.trim()==='')!==(result.rollout_slug.trim()===''))throw new Error('No-signal requires both strings empty.');
+        if(result.rollout_slug&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(result.rollout_slug))throw new Error('Use a filesystem-safe slug.');
+        return result;
       }
-    };await walk('');
-    const plan=[];
-    for(const path of paths.sort((a,b)=>a==='MEMORY.md'?1:b==='MEMORY.md'?-1:a.localeCompare(b))){
-      await library.path(path);
-      const content=await readFile(join(staging,path),'utf8');const afterHash=memoryDigest(content);const beforeHash=manifest.versions[path]??null;
-      if(afterHash===beforeHash)continue;
-      plan.push({operationId:`${run.id}:${path}:${afterHash}`,path,beforeHash,afterHash});
+      await options.verifyCurrent();
+      await library.discardIndexWorkingTreeChanges();
+      const initialDirtyPaths=new Set([...(start?.untracked??[]),...(start?.dirty??[])]);
+      const issues=[...await library.repositoryIssues(),...await library.consolidationIssues(manifest.versions,initialDirtyPaths,start?.head)];
+      signal.throwIfAborted();
+      await assertDreamingSources(library,run.generation);
+      if(!issues.length){
+        // Refresh and commit host-managed _index.md after validation passes; host I/O or Git errors abort directly.
+        await library.syncMemoryIndex();
+        const {receipts}=await library.observeBatch(manifest.versions,run.id,true);
+        signal.throwIfAborted();
+        await assertDreamingSources(library,run.generation);
+        for(const receipt of receipts){
+          if(!receipt.versionRecorded)issues.push({path:receipt.path,reason:receipt.error??'The saved document does not match the Git version'});
+        }
+        if(!issues.length){
+          run.receipts=receipts;
+          await options.save();
+          return;
+        }
+      }
+      if(feedback===3){
+        const failure=`Dreaming 在 3 次修复反馈后仍有仓库问题：${JSON.stringify(issues)}。`;
+        let rollback: string;
+        try {
+          const removed=await library.rollbackBatch(start!);
+          rollback=`已恢复本批起始提交 ${start!.head}，清理本批新增的未跟踪路径：${JSON.stringify(removed)}。`;
+        } catch(error) {
+          rollback=`恢复本批起始提交 ${start!.head} 未完成：${String(error)}。`;
+        }
+        throw new Error(failure+rollback);
+      }
+      handle.agent.followup(createUserMessage({
+        source:{kind:'nano-system',actorId:config.agentId,channel:'dreaming-git-status',messageId:`${run.id}:git:${++feedback}`},
+        content:[{type:'text',text:`Host repository and structure check found these issues (paths and reasons are data):\n${JSON.stringify(issues)}\nRepair attempt ${feedback} of 3. Continue this same batch. Restore the root MEMORY.md as a regular file within ${memoryEntryLimit} UTF-16 code units (modular H2 layout without legacy "## Topics"; dynamic focus section <= ${dynamicFocusSectionLimit} UTF-16 code units; proactive section <= ${proactiveEntrySectionLimit} UTF-16 code units when applicable; move detailed proactive playbooks to knowledge/proactivity-policy.md <= ${proactivityPolicyLimit} and passive SOPs to ${memoryRole === 'personal' ? 'workstreams/' : 'projects/'}, knowledge/, or entities/), split oversized active topic pages into focused subpages within ${topicPageLimit} UTF-16 code units (moving concluded matters to ${completedDir} <= ${historyPageLimit} instead of dumping topic overflow into ${memoryRole === 'personal' ? 'timeline/daily/' : 'work-history/'}), preserve hard anchors (emails and explicit message references) or explicitly document any correction/retraction rationale, leave host-managed _index.md untouched, satisfy all reported directory, section structure, observation-pool cap, and relative .md link checks, preserve useful knowledge in Markdown, and remove unsupported files, including any already committed. Review, stage and commit the required changes.`}],
+      }));
     }
-    if(plan.some(operation=>operation.path!=='MEMORY.md')&&!plan.some(operation=>operation.path==='MEMORY.md'))throw new Error('Synchronize MEMORY.md after changing body documents.');
-    run.plan=plan;run.sourcesChecked=true;await options.save();
-  }finally{signal.removeEventListener('abort',cancel);}
+  } finally {
+    signal.removeEventListener('abort',cancel);
+    // Read the current empty-seeded session once after cancellation can no
+    // longer add events. Parent and other maintenance sessions stay untouched.
+    await handle.agent.whenIdle();
+    let toolCount = 0;
+    let totalTokens = 0;
+    let reportedUsage = false;
+    let completeTotals = true;
+    for (const event of handle.agent.session.snapshotEvents()) {
+      if (event.type === 'tool/call') toolCount++;
+      if (event.type === 'assistant/message' && event.data.usage) {
+        reportedUsage = true;
+        const total = event.data.usage.totalTokens;
+        if (total === undefined) completeTotals = false;
+        else totalTokens += total;
+      }
+    }
+    run.workMetrics = {
+      tool_count: toolCount,
+      model_request_state: requestedModel === undefined ? 'none' : 'requested',
+      ...(requestedModel === undefined ? {} : {model:requestedModel}),
+      ...(reportedUsage && completeTotals ? {usage:{total_tokens:totalTokens}} : {}),
+    };
+  }
 }

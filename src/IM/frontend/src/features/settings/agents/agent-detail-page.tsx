@@ -1,41 +1,55 @@
-import { formatSchedule } from "./schedule-display";
+import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
+import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import { useAuthStore } from '../../auth/auth-store';
 import "./agent-settings.css";
 import {AgentOverviewPanel, AgentSessionsPanel} from "./agent-summary-panels";
-import { capabilityCatalog, useCapabilityEditor } from "./capability-editor";
+import {
+  effectiveCapabilityFeatures,
+  effectiveSelectedTools,
+  type CapabilityCatalog,
+} from "@nano/product-contracts/capabilities";
+import { agentToolChoices, capabilityCatalog, useCapabilityEditor } from "./capability-editor";
 import { PersonalAgentSettings } from '../../personal-agent/personal-agent-settings';
-import { ApprovalModeField, type ApprovalMode } from "./approval-mode-field";
+import { AgentFeatureField, CollaborationScopeField } from "./agent-behavior-fields";
+import { PreviewDisclosure, PreviewText, schedulePromptPreview } from "./agent-preview";
+import { ApprovalModeField } from "./approval-mode-field";
 import { tr } from "./agent-work-text";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Label from "@radix-ui/react-label";
 import type { FocusEvent, FormEvent, MouseEvent, ReactNode } from "react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
+import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../../i18n";
 import { createConversation } from "../../chat/chat-api";
-import { Avatar, colorForAgent, initialsOf } from "../../chat/components/avatar";
+import { Avatar, agentAvatarId } from "../../chat/components/avatar";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
-  ModelReasoningField,
-  reasoningEffortAfterModelChange,
 } from "./model-reasoning-field";
-import { fallbacksAfterPrimaryChange, ModelFallbackField } from "./model-fallback-field";
+import { normalizedAgentFields } from "./agent-draft-fields";
+import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
+import { BrowserPairingSection } from "../nodes/browser-pairing-section";
+import { AgentRoleEditor, useAgentRoleEditor } from "./agent-role-editor";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
 import { AgentWorkPanel } from "./agent-work-panel";
 import { AgentChannelsPanel } from "./agent-channels-panel";
+import { AgentEventSourcesPanel } from "./agent-event-sources-panel";
 import { useAgentSettingsState } from "./use-agent-settings-state";
 import { SettingsReadNotice } from "./settings-read-notice";
+import { validateWorkerPolicyDraft, WorkerPolicyField } from "./worker-policy-field";
 import {
   AgentAllowlistOption,
   AgentConfig,
   AgentFeature,
+  type AgentDetailState,
+  type CapabilitySnapshot,
   CronJobSummary,
   ModelOption,
   SkillUsageItem,
@@ -49,41 +63,30 @@ import {
   deleteAgentCronJob,
   promptPreview,
   isConfigApplyPendingError,
+  refreshNodeWorkers,
   updateAgentConfig
 } from "./im-agent-config-api";
 
 type AgentConfigFormState = AgentConfig;
 
-function normalizeAllowlist(values: string[]) {
-  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-}
-
-function normalizeText(value: string) {
-  return value.trim();
-}
-
-function normalizeAgentConfig(
-  config: AgentConfigFormState,
-): AgentConfigFormState {
-  const defaultModel = normalizeText(config.default_model ?? "") || null;
+function normalizeAgentConfig(config: AgentConfigFormState, capabilities?: CapabilitySnapshot, personal = false): AgentConfigFormState {
   return {
     ...config,
-    display_name: normalizeText(config.display_name),
-    description: normalizeText(config.description),
-    custom_prompt: (config.custom_prompt ?? "").trim(),
-    features: config.features ?? {},
-    skills: normalizeAllowlist(config.skills),
-    tool_allowlist: normalizeAllowlist(config.tool_allowlist),
-    default_model: defaultModel,
-    model_fallbacks: fallbacksAfterPrimaryChange(config.model_fallbacks ?? [], defaultModel),
+    ...normalizedAgentFields(config, capabilities, personal),
     reasoning_effort: config.reasoning_effort,
+    worker_policy: config.work_mode === "single_thread" ? null : (config.worker_policy ?? null),
   };
 }
 
 // Presence, timestamps and server revisions never turn an untouched form into a draft.
-function sameEditableConfig(a: AgentConfig, b: AgentConfig): boolean {
+function sameEditableConfig(
+  a: AgentConfig,
+  b: AgentConfig,
+  capabilities?: CapabilitySnapshot,
+  personal = false,
+): boolean {
   const fields = (config: AgentConfig) => {
-    const {node_id, node_name, node_status, updated_at, profile_version, ...editable} = normalizeAgentConfig(config);
+    const {node_id, node_name, node_status, updated_at, profile_version, ...editable} = normalizeAgentConfig(config, capabilities, personal);
     return editable;
   };
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
@@ -95,17 +98,37 @@ function validateDraft(draft: AgentConfigFormState) {
   return errors;
 }
 
-// feat-379-M3: resolve effective feature values from draft + capabilities defaults.
-// Draft features take precedence; fall back to capability default_on when key absent.
+// feat-379-M3 / feat-791: resolve effective feature values from draft + capabilities defaults,
+// preserving pre-feat-791 plugin_manager restrictions without disk migration.
 function resolveEffectiveFeatures(
-  draftFeatures: Record<string, boolean> | undefined,
-  capabilityFeatures: AgentFeature[]
+  draft: AgentConfigFormState,
+  capabilityFeatures: AgentFeature[],
+  catalog?: CapabilityCatalog,
+  capabilitiesKnown = true,
 ): Record<string, boolean> {
-  const result: Record<string, boolean> = {};
-  for (const feat of capabilityFeatures) {
-    result[feat.key] = draftFeatures?.[feat.key] ?? feat.default_on;
+  if (!capabilitiesKnown) {
+    const result: Record<string, boolean> = {};
+    for (const feat of capabilityFeatures) {
+      result[feat.key] = draft.features?.[feat.key] ?? feat.default_on;
+    }
+    if (
+      result.proactive_planning &&
+      draft.features?.proactive_planning === undefined &&
+      (result.task_graph === false || (draft.tool_allowlist !== undefined && !draft.tool_allowlist.includes("task_graph")))
+    ) {
+      result.proactive_planning = false;
+    }
+    if (
+      capabilityFeatures.some(feat => feat.key === "computer_use") &&
+      draft.features?.computer_use === undefined &&
+      draft.tool_allowlist?.includes("computer_use") &&
+      (draft.skills_selection_mode !== "explicit_denylist" || !draft.skills?.includes("nano-computer-use"))
+    ) {
+      result.computer_use = true;
+    }
+    return result;
   }
-  return result;
+  return effectiveCapabilityFeatures(draft, capabilityFeatures, catalog);
 }
 
 function resolveModelOptions(modelOptions: ModelOption[] | undefined, currentModel: string | null, fallbacks: string[] = []): ModelOption[] {
@@ -130,36 +153,13 @@ function formatUpdatedAt(value?: string | null) {
   return new Date(value).toLocaleString();
 }
 
-// feat-379-M3: Behavior card — features checkbox group + custom_prompt textarea + collapsible preview.
-// Uses the same checkbox idiom as allowlist-selector.tsx (appearance:none + :checked → --im-accent)
-// and the same collapsible pattern as tool-calls-panel.tsx (aria-expanded + ▸/▾ + class toggle).
-interface BehaviorCardProps {
-  readOnly: boolean;
-  unknownFeatures?: string[];
-  capabilitiesKnown: boolean;
+function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOnly }: {
   agentId: string;
-  draft: AgentConfigFormState;
-  inheritedRules?: "nano" | "codex" | "dsh" | null;
-  capabilityFeatures: AgentFeature[];
-  onApprovalModeChange: (value: ApprovalMode) => void;
-  onCustomPromptChange: (value: string) => void;
-  onFeatureToggle: (key: string, value: boolean) => void;
-  onPolicyChange: (value: string) => void;
-}
-
-function BehaviorCard({
-  readOnly,
-  unknownFeatures = [],
-  capabilitiesKnown,
-  agentId,
-  draft,
-  capabilityFeatures,
-  inheritedRules,
-  onApprovalModeChange,
-  onCustomPromptChange,
-  onFeatureToggle,
-  onPolicyChange
-}: BehaviorCardProps) {
+  draft: AgentConfig;
+  catalog: CapabilityCatalog;
+  effectiveFeatures: Record<string, boolean>;
+  readOnly: boolean;
+}) {
   const { t } = useTranslation();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewText, setPreviewText] = useState<string | null>(null);
@@ -167,21 +167,10 @@ function BehaviorCard({
   const [previewStale, setPreviewStale] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  // Debounce handle for preview re-fetch on change
-  const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewAbort = useRef<AbortController | null>(null);
   useEffect(() => { if (readOnly) { previewAbort.current?.abort(); setPreviewLoading(false); setPreviewStale(true); } return () => previewAbort.current?.abort(); }, [readOnly]);
 
-  const effectiveFeatures = useMemo(
-    () => resolveEffectiveFeatures(draft.features, capabilityFeatures),
-    [draft.features, capabilityFeatures]
-  );
-
-  // Fetch preview when opened or when draft changes while open.
-  // feat-379-M9 (決策 14): tool_ids comes directly from draft.tool_allowlist; the old
-  // effectiveToolIds hack that injected capability-inferred tools is removed because
-  // _build_tool_names() now correctly includes all tools (R1 fix).
-  const fetchPreview = useCallback(async () => {
+  async function fetchPreview() {
     if (readOnly) return;
     previewAbort.current?.abort();
     const controller = new AbortController();
@@ -191,11 +180,10 @@ function BehaviorCard({
     try {
       const text = await promptPreview(agentId, {
         features: effectiveFeatures,
-        custom_prompt: draft.custom_prompt ?? "",
-        tool_ids: draft.tool_allowlist ?? [],
+        tool_ids: effectiveSelectedTools(draft, catalog),
         ...(draft.work_mode === "global" ? { work_mode: "global" as const } : {}),
         skill_ids: draft.skills,
-        skills_selection_mode: draft.skills_selection_mode
+        skills_selection_mode: "explicit_denylist"
       }, controller.signal);
       if (!controller.signal.aborted) { setPreviewText(text); setPreviewCapturedAt(new Date().toISOString()); setPreviewStale(false); }
     } catch (err) {
@@ -203,174 +191,36 @@ function BehaviorCard({
     } finally {
       setPreviewLoading(false);
     }
-  }, [readOnly, agentId, effectiveFeatures, draft.custom_prompt, draft.work_mode, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
-
-  // Debounce preview re-fetch when draft changes while preview is open.
-  useEffect(() => {
-    if (!previewOpen || readOnly) return;
-    if (previewTimer.current) clearTimeout(previewTimer.current);
-    previewTimer.current = setTimeout(() => { void fetchPreview(); }, 600);
-    return () => { if (previewTimer.current) clearTimeout(previewTimer.current); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly, previewOpen, draft.custom_prompt, draft.features, draft.work_mode, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
-
-  function handlePreviewToggle() {
-    if (!previewOpen) {
-      setPreviewOpen(true);
-      void fetchPreview();
-    } else {
-      setPreviewOpen(false);
-    }
   }
 
+  useEffect(() => {
+    if (previewOpen && !readOnly) return schedulePromptPreview(fetchPreview);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
+
   return (
-    <section className="im-agent-card">
-      <div>
-        <h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3>
-      </div>
-
-      {/* Custom Instructions are the only public per-agent prompt input. */}
-      <ApprovalModeField inheritedRules={inheritedRules} disabled={readOnly} value={draft.approval_mode} onChange={onApprovalModeChange} />
-
-      <div className="im-agent-field">
-        <Label.Root htmlFor="custom-instructions">{t("agents.form.behavior.customInstructions")}</Label.Root>
-        <textarea
-          disabled={readOnly}
-          id="custom-instructions"
-          className="im-agent-textarea"
-          value={draft.custom_prompt ?? ""}
-          placeholder={t("agents.form.behavior.customInstructionsPlaceholder")}
-
-          rows={4}
-          onChange={(e) => onCustomPromptChange(e.target.value)}
-        />
-      </div>
-
-      {!capabilitiesKnown && capabilityFeatures.length === 0 && <div className="im-agent-field" data-testid="features-section">
-        <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
-        <p className="im-agent-field-help">{t("agents.settings.featureUnknown")}</p>
-      </div>}
-      {/* Features use confirmed defaults only; unknown values stay indeterminate. */}
-      {capabilityFeatures.length > 0 && (
-        <div data-testid="features-section" className="im-agent-field">
-          <span className="text-[13px] font-semibold text-slate-900">{t("agents.form.behavior.features")}</span>
-          <div className="im-settings-features">
-            {capabilityFeatures.map((feat) => {
-              const checked = effectiveFeatures[feat.key] ?? feat.default_on;
-              return (
-                <label
-                  key={feat.key}
-                  className="im-settings-feature"
-                >
-                  <input
-                    type="checkbox"
-                    data-feature-key={feat.key}
-                    aria-labelledby={`feature-${feat.key}-label`}
-                    aria-describedby={`feature-${feat.key}-help${unknownFeatures.includes(feat.key) ? ` feature-${feat.key}-state` : ""}`}
-                    disabled={readOnly}
-                    ref={input => { if (input) input.indeterminate = unknownFeatures.includes(feat.key); }}
-                    checked={checked}
-                    className="im-feature-checkbox mt-[2px] shrink-0"
-                    onChange={(e) => onFeatureToggle(feat.key, e.target.checked)}
-                  />
-                  <div className="min-w-0">
-                    {/* label_i18n / help_i18n are i18n keys provided by the backend registry */}
-                    <p id={`feature-${feat.key}-label`} className="im-settings-feature-name">{t(feat.label_i18n, feat.key)}</p>
-                    <p id={`feature-${feat.key}-help`} className="im-settings-feature-help">{t(feat.help_i18n, "")}</p>
-                    {feat.key === "dreaming" && feat.missing_tools?.length ? <p className="im-settings-feature-help">{t("feature.dreaming.unavailable", {tools: feat.missing_tools.join(", ")})}</p> : null}
-                    {unknownFeatures.includes(feat.key) && <p id={`feature-${feat.key}-state`} className="im-settings-feature-state">{t("agents.settings.featureUnknown")}</p>}
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-        </div>
+    <PreviewDisclosure
+      title={t("agents.form.behavior.previewToggle")}
+      open={previewOpen}
+      setOpen={setPreviewOpen}
+      onOpen={fetchPreview}
+      disabled={readOnly && previewText === null}
+      loadingText={previewLoading ? t("agents.form.behavior.previewLoading") : undefined}
+    >
+      {!previewLoading && <SettingsReadNotice read={{
+        source: previewText === null ? "unavailable" : previewStale ? "last_known" : "current",
+        captured_at: previewCapturedAt, data: previewText,
+        error: previewError ? {code: "read_failed", message: previewError} : null,
+      }} />}
+      {!previewLoading && previewText !== null && (
+        <>
+          <PreviewText>{previewText}</PreviewText>
+          <p style={{ fontSize: "0.70rem", color: "var(--im-muted, oklch(0.55 0.01 240))", marginTop: 4, marginBottom: 0 }}>
+            {t("agents.form.behavior.previewHelp")}
+          </p>
+        </>
       )}
-
-      {/* Group reply policy — scene-mandatory, not a toggle */}
-      <div className="im-agent-field">
-        <Label.Root htmlFor="group-reply-policy">{t("agents.form.behavior.policy")}</Label.Root>
-        <select
-          disabled={readOnly}
-          id="group-reply-policy"
-          className="im-input"
-
-          value={draft.group_reply_policy}
-          onChange={(e) => onPolicyChange(e.target.value)}
-        >
-          <option value="MENTION">{t("agents.form.behavior.policyOptionMention")}</option>
-          <option value="ALWAYS">{t("agents.form.behavior.policyOptionAlways")}</option>
-          <option value="NO_REPLY">{t("agents.form.behavior.policyOptionNoReply")}</option>
-        </select>
-      </div>
-
-      {/* Collapsible preview — mirrors tool-calls-panel aria-expanded + ▸/▾ pattern */}
-      <div>
-        <button
-          type="button"
-          className={`im-behavior-preview-toggle ${previewOpen ? "im-behavior-preview-toggle--open" : ""}`}
-          disabled={readOnly && previewText === null}
-          onClick={handlePreviewToggle}
-          aria-expanded={previewOpen}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            background: "none",
-            border: "none",
-            padding: "6px 0",
-            cursor: "pointer",
-            fontSize: "0.8rem",
-            fontWeight: 600,
-            color: "var(--im-accent, oklch(0.55 0.18 180))"
-          }}
-        >
-          <span aria-hidden="true">{previewOpen ? "▾" : "▸"}</span>
-          <span>{t("agents.form.behavior.previewToggle")}</span>
-        </button>
-
-        {previewOpen && (
-          <div className="im-behavior-preview-panel im-behavior-preview-panel--open" style={{ marginTop: 8 }}>
-            {previewLoading && (
-              <p className="text-[11px] text-slate-500">{t("agents.form.behavior.previewLoading")}</p>
-            )}
-            {!previewLoading && <SettingsReadNotice read={{source: previewText === null ? "unavailable" : previewStale ? "last_known" : "current", captured_at: previewCapturedAt, data: previewText, error: previewError ? {code: "read_failed", message: previewError} : null}} />}
-            {!previewLoading && previewText !== null && (
-              <>
-                <pre
-                  style={{
-                    fontSize: "0.72rem",
-                    lineHeight: 1.5,
-                    color: "var(--im-muted, oklch(0.50 0.01 240))",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    background: "oklch(0.96 0.004 240)",
-                    border: "1px solid var(--im-border)",
-                    borderRadius: 8,
-                    padding: "10px 12px",
-                    maxHeight: 360,
-                    overflowY: "auto",
-                    margin: 0
-                  }}
-                >
-                  {previewText}
-                </pre>
-                <p
-                  style={{
-                    fontSize: "0.70rem",
-                    color: "var(--im-muted, oklch(0.55 0.01 240))",
-                    marginTop: 4,
-                    marginBottom: 0
-                  }}
-                >
-                  {t("agents.form.behavior.previewHelp")}
-                </p>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+    </PreviewDisclosure>
   );
 }
 
@@ -438,27 +288,22 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
   const hbAbort = useRef<AbortController | null>(null);
   useEffect(() => { if (readOnly) { hbAbort.current?.abort(); setHbMdLoading(false); setHbMdStale(true); } return () => hbAbort.current?.abort(); }, [readOnly]);
 
-  async function handleHbMdToggle() {
-    if (!hbMdOpen) {
-      setHbMdOpen(true);
-      if (readOnly) return;
-      hbAbort.current?.abort();
-      const controller = new AbortController();
-      hbAbort.current = controller;
-      setHbMdLoading(true);
-      setHbMdError(null);
-      try {
-        const resp = await getAgentHeartbeatMd(agentId, controller.signal);
-        if (controller.signal.aborted) return;
-        if (resp.node_online) { setHbMdContent(resp.content); setHbMdCapturedAt(new Date().toISOString()); setHbMdStale(false); }
-        else { setHbMdStale(true); setHbMdError({code: "offline", message: "offline"}); }
-      } catch (error) {
-        if (!controller.signal.aborted) { setHbMdStale(true); setHbMdError({code: "read_failed", message: String(error)}); }
-      } finally {
-        setHbMdLoading(false);
-      }
-    } else {
-      setHbMdOpen(false);
+  async function fetchHeartbeatMd() {
+    if (readOnly) return;
+    hbAbort.current?.abort();
+    const controller = new AbortController();
+    hbAbort.current = controller;
+    setHbMdLoading(true);
+    setHbMdError(null);
+    try {
+      const resp = await getAgentHeartbeatMd(agentId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (resp.node_online) { setHbMdContent(resp.content); setHbMdCapturedAt(new Date().toISOString()); setHbMdStale(false); }
+      else { setHbMdStale(true); setHbMdError({code: "offline", message: "offline"}); }
+    } catch (error) {
+      if (!controller.signal.aborted) { setHbMdStale(true); setHbMdError({code: "read_failed", message: String(error)}); }
+    } finally {
+      setHbMdLoading(false);
     }
   }
 
@@ -563,66 +408,22 @@ function HeartbeatCard({ readOnly, agentId, draft, onToggle, onEveryChange, onAc
             </p>
           </div>
 
-          {/* feat-394-M13: HEARTBEAT.md read-only preview — content fetched from gateway via RPC
-              so IM never directly reads gateway-side workspace files (Decision G). */}
-          <div>
-            <button
-              type="button"
-              className={`im-behavior-preview-toggle ${hbMdOpen ? "im-behavior-preview-toggle--open" : ""}`}
-              onClick={() => { void handleHbMdToggle(); }}
-              aria-expanded={hbMdOpen}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                background: "none",
-                border: "none",
-                padding: "6px 0",
-                cursor: "pointer",
-                fontSize: "0.8rem",
-                fontWeight: 600,
-                color: "var(--im-accent, oklch(0.55 0.18 180))"
-              }}
-            >
-              <span aria-hidden="true">{hbMdOpen ? "▾" : "▸"}</span>
-              <span>{t("agents.form.heartbeat.heartbeatMdToggle", "View HEARTBEAT.md")}</span>
-            </button>
-
-            {hbMdOpen && (
-              <div className="im-behavior-preview-panel im-behavior-preview-panel--open" style={{ marginTop: 8 }}>
-                {hbMdLoading && (
-                  <p className="text-[11px] text-slate-500">{t("agents.form.heartbeat.heartbeatMdLoading", "Loading...")}</p>
-                )}
-                {!hbMdLoading && <SettingsReadNotice read={{source: hbMdContent === null ? "unavailable" : hbMdStale ? "last_known" : "current", captured_at: hbMdCapturedAt, data: hbMdContent, error: hbMdError}} />}
-                {!hbMdLoading && hbMdContent !== null && hbMdContent === "" && (
-                  <p className="text-[11px] text-slate-400 italic">
-                    {t("agents.form.heartbeat.heartbeatMdEmpty", "HEARTBEAT.md not found")}
-                  </p>
-                )}
-                {!hbMdLoading && hbMdContent !== null && hbMdContent !== "" && (
-                  <pre
-                    style={{
-                      fontSize: "0.72rem",
-                      lineHeight: 1.5,
-                      color: "var(--im-muted, oklch(0.50 0.01 240))",
-                      whiteSpace: "pre-wrap",
-                      wordBreak: "break-word",
-                      background: "oklch(0.96 0.004 240)",
-                      border: "1px solid var(--im-border)",
-                      borderRadius: 8,
-                      padding: "10px 12px",
-                      maxHeight: 360,
-                      overflowY: "auto",
-                      margin: 0
-                    }}
-                  >
-                    {hbMdContent}
-                  </pre>
-                )}
-              </div>
+          <PreviewDisclosure
+            title={t("agents.form.heartbeat.heartbeatMdToggle", "View HEARTBEAT.md")}
+            open={hbMdOpen}
+            setOpen={setHbMdOpen}
+            onOpen={fetchHeartbeatMd}
+            loadingText={hbMdLoading ? t("agents.form.heartbeat.heartbeatMdLoading", "Loading...") : undefined}
+          >
+            {!hbMdLoading && <SettingsReadNotice read={{
+              source: hbMdContent === null ? "unavailable" : hbMdStale ? "last_known" : "current",
+              captured_at: hbMdCapturedAt, data: hbMdContent, error: hbMdError,
+            }} />}
+            {!hbMdLoading && hbMdContent === "" && (
+              <p className="text-[11px] text-slate-400 italic">{t("agents.form.heartbeat.heartbeatMdEmpty", "HEARTBEAT.md not found")}</p>
             )}
-          </div>
-
+            {!hbMdLoading && hbMdContent !== null && hbMdContent !== "" && <PreviewText>{hbMdContent}</PreviewText>}
+          </PreviewDisclosure>
         </>
       )}
     </section>
@@ -655,7 +456,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
   // When hideEnableToggle the card only renders when cron is on, so enabled||hideEnableToggle.
   const jobsQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "cron"],
-    queryFn: ({signal}) => getAgentSettingsSection<CronJobSummary[]>(agentId, "cron", signal),
+    queryFn: ({signal}) => getAgentSettingsSection(agentId, "cron", signal),
     enabled: enabled || hideEnableToggle,  // when controlled externally, always fetch
     staleTime: 30_000,
   });
@@ -671,7 +472,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
     },
   });
 
-  const jobs = (jobsQuery.data?.data ?? []).filter(job => job.enabled);
+  const jobs = (jobsQuery.data?.data ?? []).filter(job => isVisibleScheduleStatus(job.status));
 
   return (
     <section className="im-agent-card im-plans-section">
@@ -724,25 +525,42 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
             <ul className="im-plans-list" role="list" aria-label={t("agents.form.cron.jobsListLabel")}>
               {jobs.map((job: CronJobSummary) => {
                 const timing = formatSchedule(job.schedule, i18n.language, t);
-                const recurring = !["at", "after"].includes(String(job.schedule.kind));
-                return <li key={job.id} className="im-plan" data-testid={`cron-job-${job.id}`}>
+                const paused = !showsNextRun(job.status);
+                return <li key={job.id} className={`im-plan${paused ? " im-plan-paused" : ""}`} data-testid={`cron-job-${job.id}`} data-status={job.status}>
                   <div className="im-plan-main">
                     <span className="im-plan-icon"><ScheduleIcon /></span>
                     <div className="im-plan-content">
                       <div className="im-plan-title-row">
                         <h4>{job.name}</h4>
-                        <span className="im-plan-kind">{t(`agents.form.cron.${recurring ? "recurring" : "once"}`)}</span>
+                        <span className={`im-plan-status ${paused ? "im-plan-status-paused" : "im-plan-status-active"}`}>
+                          {t(`agents.form.cron.${paused ? "statusPaused" : "statusActive"}`)}
+                        </span>
+                        <span className="im-plan-kind">{t(`agents.form.cron.${timing.recurring ? "recurring" : "once"}`)}</span>
                       </div>
-                      {recurring && <p className="im-plan-rule">{timing.rule}</p>}
+                      {timing.recurring && <p className="im-plan-rule">{timing.rule}</p>}
                     </div>
-                      <p className="im-plan-next"><span>{t("agents.form.cron.nextLabel")}</span><time dateTime={String(job.schedule.scheduledAt)}>{timing.next}</time></p>
+                    {paused ? (
+                      <p className="im-plan-next im-plan-next-paused" data-testid={`cron-job-paused-note-${job.id}`}>
+                        <span>{t("agents.form.cron.pausedNote")}</span>
+                      </p>
+                    ) : (
+                      <p className="im-plan-next">
+                        <span>{t("agents.form.cron.nextLabel")}</span>
+                        <time dateTime={String(job.schedule.scheduledAt)}>{timing.next}</time>
+                      </p>
+                    )}
                   </div>
                   <details className="im-plan-details">
                     <summary>{t("agents.form.cron.details")}<span className="im-plan-chevron" aria-hidden="true">⌄</span></summary>
                     <div className="im-plan-detail-body">
                       <p className="im-plan-detail-label">{t("agents.form.cron.instructionLabel")}</p>
                       <p className="im-plan-instruction">{job.instruction}</p>
-                      {job.schedule.kind === "cron" && <p className="im-plan-rule">{t("agents.form.cron.rule")}: {String(job.schedule.expression)} · {String(job.schedule.timeZone)}</p>}
+                      {timing.rawRule && (
+                        <>
+                          <p className="im-plan-detail-label im-plan-detail-rule-label">{t("agents.form.cron.rule")}</p>
+                          <pre className="im-plan-raw-rule">{timing.rawRule}</pre>
+                        </>
+                      )}
                       <button type="button" data-testid={`cron-job-delete-${job.id}`} className="im-plan-cancel"
                         onClick={() => deleteMutation.mutate(job.id)}
                         disabled={operationReadOnly || jobsQuery.isFetching || jobsQuery.data?.source !== "current" || deleteMutation.isPending || deleteMutation.isError}
@@ -762,7 +580,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
 }
 
 type SkillsUsageView = "list" | "agent" | "health";
-type AgentDetailSection = "work" | "overview" | "config" | "channels" | "skills" | "plugins" | "sessions";
+type AgentDetailSection = "work" | "overview" | "config" | "channels" | "events" | "skills" | "plugins" | "sessions";
 
 const HEATMAP_DATA_DAYS = 30;
 const UNKNOWN_USAGE_BACKGROUND = "repeating-linear-gradient(45deg, #fafafa, #fafafa 3px, #cbd5e1 3px, #cbd5e1 4px)";
@@ -969,10 +787,10 @@ function SkillsListView({
                 <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                   <td className="px-2 py-3 font-semibold text-slate-900">{skill.name}<small className="block whitespace-nowrap text-[11px] font-normal text-slate-500">{statisticsLabel(skill.statistics_since)}</small></td>
                   <td className="px-2 py-3">
-                    <SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge>
+                    <SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge>
                   </td>
                   <td className="px-2 py-3">
-                    <SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge>
+                    <SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge>
                   </td>
                   <td className="px-2 py-3 font-semibold text-slate-900">{skill.use_count}</td>
                   <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.last_used_at)}</td>
@@ -1036,7 +854,7 @@ function AgentHeatmapCard({ usage }: { usage: SkillsUsageResponse }) {
         <div>
           <h3 className="im-agent-card-title">{tr("使用热力图")}</h3>
           <p className="text-xs text-slate-500">{statisticsLabel(usage.statistics_since)}</p>
-          <p className="text-sm font-semibold">{usage.skills.reduce((sum, skill) => sum + skill.use_count, 0).toLocaleString()} {tr("新累计调用")}</p>
+          <p className="text-sm font-semibold">{usage.skills.reduce((sum, skill) => sum + (skill.use_count ?? 0), 0).toLocaleString()} {tr("新累计调用")}</p>
         </div>
       </div>
       {usage.statistics_since && <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white px-5 py-4">
@@ -1113,7 +931,7 @@ function AgentHeatmapCard({ usage }: { usage: SkillsUsageResponse }) {
 }
 
 function AgentAutoSkillsCard({ usage }: { usage: SkillsUsageResponse }) {
-  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source));
+  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source ?? ""));
   return (
     <section className="im-agent-card">
       <div>
@@ -1136,9 +954,9 @@ function AgentAutoSkillsCard({ usage }: { usage: SkillsUsageResponse }) {
               {automatedSkills.map((skill) => (
                 <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                   <td className="px-2 py-[7px] font-semibold text-slate-900">{skill.name}</td>
-                  <td className="px-2 py-[7px]"><SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge></td>
+                  <td className="px-2 py-[7px]"><SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge></td>
                   <td className="px-2 py-[7px]">{skill.use_count}</td>
-                  <td className="px-2 py-[7px]"><SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge></td>
+                  <td className="px-2 py-[7px]"><SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge></td>
                 </tr>
               ))}
             </tbody>
@@ -1164,10 +982,10 @@ function HealthFunnelView({ usage }: { usage: SkillsUsageResponse }) {
     { label: tr("still active"), value: usage.health.active_auto_total },
     { label: tr("use_count > 0"), value: usage.health.used_auto_total },
   ];
-  const survivalRate = usage.health.created_auto_total > 0
+  const survivalRate = usage.health.created_auto_total !== undefined && usage.health.created_auto_total > 0 && usage.health.used_auto_total !== undefined
     ? `${usage.health.used_auto_total} / ${usage.health.created_auto_total} = ${Math.round((usage.health.used_auto_total / usage.health.created_auto_total) * 100)}%`
     : "0 / 0 = 0%";
-  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source));
+  const automatedSkills = usage.skills.filter((skill) => ["F3", "F4"].includes(skill.source ?? ""));
   return (
     <div className="grid gap-3">
       <section className="im-agent-card">
@@ -1212,11 +1030,11 @@ function HealthFunnelView({ usage }: { usage: SkillsUsageResponse }) {
                   return (
                     <tr key={skill.skill_id} className="border-b border-slate-100 last:border-0">
                       <td className="px-2 py-3 font-semibold text-slate-900">{skill.name}</td>
-                      <td className="px-2 py-3"><SkillBadge kind="source" value={skill.source}>{skillSourceLabel(skill.source)}</SkillBadge></td>
+                      <td className="px-2 py-3"><SkillBadge kind="source" value={skill.source ?? "unknown"}>{skillSourceLabel(skill.source ?? "unknown")}</SkillBadge></td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.created_at)}</td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(firstUsed)}</td>
                       <td className="px-2 py-3 font-mono text-[12px] text-slate-500">{formatSkillTimestamp(skill.last_used_at)}</td>
-                      <td className="px-2 py-3"><SkillBadge kind="state" value={skill.state}>{skill.state}</SkillBadge></td>
+                      <td className="px-2 py-3"><SkillBadge kind="state" value={skill.state ?? "unknown"}>{skill.state}</SkillBadge></td>
                     </tr>
                   );
                 })}
@@ -1235,7 +1053,7 @@ function AgentSkillsUsagePanel({ agentId }: { agentId: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const usageQuery = useQuery({
     queryKey: ["settings", "agents", agentId, "skills-usage"],
-    queryFn: ({signal}) => getAgentSettingsSection<SkillsUsageResponse>(agentId, "usage", signal),
+    queryFn: ({signal}) => getAgentSettingsSection(agentId, "usage", signal),
     staleTime: 30_000,
   });
 
@@ -1310,13 +1128,16 @@ export function AgentDetailPage({ personal = false, inactive = false }: { person
 function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: string; personal: boolean; inactive: boolean }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
+  const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AgentConfigFormState | null>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
   const baseConfig = useRef<AgentConfigFormState | null>(null);
   const [saved, setSaved] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const location = useLocation();
+  const [errorMessage, setErrorMessage] = useState<string | null>(() => location.state?.chatOpenFailed ? t("cooperation.chatOpenFailed") : null);
   const [applyPending, setApplyPending] = useState(false);
   const [hasAttemptedSave, setHasAttemptedSave] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -1333,36 +1154,41 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
 
   const lifecycle = useAgentLifecycle(agentId);
   const lifecycleState = lifecycle.query.data;
+  const closed = lifecycleState?.desired === "disabled" && lifecycleState.observed === "disabled"
+    && lifecycleState.applied_revision === lifecycleState.revision;
   const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
-    lifecycleState?.desired === "disabled" && (
-      lifecycleState.observed !== "disabled" || lifecycleState.applied_revision !== lifecycleState.revision
-    )
+    lifecycleState?.desired === "disabled" && !closed
   );
   const self = useAuthStore(s => s.user?.id);
   const settings = useAgentSettingsState(agentId);
+  const deletion = useAgentDeletion(agentId, closed && !personal && !!self && settings.query.data?.config.owner_id === self);
+  const currentDeletion = closed && deletion.query.data?.revision === lifecycleState?.revision;
+  const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
+  const canManageRole = !!self && detailQuery.data?.config.owner_id === self;
+  const roleEditor = useAgentRoleEditor(agentId, canManageRole && !inactive && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const confirmationPending = applyPending || !!detailQuery.data?.pendingOperation;
-  const readOnly = settings.readOnly || confirmationPending;
+  const readOnly = settings.readOnly || confirmationPending || deleting || roleEditor.saving;
   const settingsReason = confirmationPending && (!settings.reason || settings.reason === 'refreshingEditable') ? 'pending' : settings.reason;
 
+  const capabilities = detailQuery.data?.capabilities;
   useEffect(() => {
     const config = detailQuery.data?.config;
     if (!config) return;
     setDraft(current => {
-      if (current && baseConfig.current && !sameEditableConfig(current, baseConfig.current) && !sameEditableConfig(current, config)) return current;
+      if (current && baseConfig.current && !sameEditableConfig(current, baseConfig.current, capabilities, personal) && !sameEditableConfig(current, config, capabilities, personal)) return current;
       baseConfig.current = config;
       return config;
     });
-  }, [detailQuery.data?.config]);
+  }, [detailQuery.data?.config, capabilities, personal]);
 
-  const capabilities = detailQuery.data?.capabilities;
-  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId);
+  const capabilityEditor = useCapabilityEditor(draft, setDraft, capabilities, agentId, personal);
   const owningNode = detailQuery.data?.owningNode ?? null;
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
   const normalizedDraft = useMemo(
-    () => (draft ? normalizeAgentConfig(draft) : null),
-    [draft, modelOptions],
+    () => (draft ? normalizeAgentConfig(draft, capabilities, personal) : null),
+    [draft, capabilities, personal],
   );
   const availableModels = useMemo(
     () => resolveModelOptions(capabilities?.model_options, draft?.default_model ?? null, draft?.model_fallbacks),
@@ -1375,24 +1201,82 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     effectiveReasoningModel(draft?.default_model ?? null, platformDefaultModel),
     draft?.reasoning_effort ?? null,
   );
-  const fixedTools = capabilityCatalog(capabilities, draft?.work_mode).fixed_tools;
+  const catalog = useMemo(
+    () => capabilityCatalog(capabilities, draft?.work_mode, personal, draft),
+    [capabilities, draft, personal],
+  );
+  const fixedTools = catalog.fixed_tools;
   const absent = (names: string[], options: {name: string}[]) => names.filter(name => !options.some(option => option.name === name));
   const missingModels = absent([draft?.default_model, ...(draft?.model_fallbacks ?? [])].filter((name): name is string => !!name), modelOptions);
-  const missingTools = absent((draft?.tool_allowlist ?? []).filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
+  const sanitizedAllowlist = normalizedDraft?.tool_allowlist ?? [];
+  const missingTools = absent(sanitizedAllowlist.filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
+  const effectiveTools = useMemo(
+    () => (draft ? effectiveSelectedTools({ ...draft, tool_allowlist: sanitizedAllowlist }, catalog) : []),
+    [draft, sanitizedAllowlist, catalog],
+  );
   const missingSkills = absent(draft?.skills ?? [], capabilities?.skills ?? []);
-  const missingAllowedSkills = (draft?.skills_selection_mode ?? ((draft?.skills.length ?? 0) > 0 ? "explicit_allowlist" : "default_discovery")) === "explicit_allowlist" ? missingSkills : [];
   const catalogCurrent = detailQuery.data?.liveCapabilities === true && !readOnly;
-  const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0 || missingAllowedSkills.length > 0);
-  const isDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current));
-  const versionConflict = isDirty && baseConfig.current?.profile_version !== detailQuery.data?.config.profile_version;
+  const catalogInvalid = catalogCurrent && (missingModels.length > 0 || missingTools.length > 0);
+  const configDirty = !!(draft && baseConfig.current && !sameEditableConfig(draft, baseConfig.current, capabilities, personal));
+  const isDirty = configDirty || roleEditor.dirty;
+  useDesktopUnsavedForm(isDirty);
+  const versionConflict = configDirty && baseConfig.current?.profile_version !== detailQuery.data?.config.profile_version;
   const queryErrorDetail =
     detailQuery.error instanceof Error
       ? detailQuery.error.message.split(" failed: ").at(-1) ?? detailQuery.error.message
       : "Unable to load this agent.";
 
+  function markSaved() {
+    setSaved(true);
+    setHasAttemptedSave(false);
+    if (savedResetTimer.current) clearTimeout(savedResetTimer.current);
+    savedResetTimer.current = setTimeout(() => {
+      setSaved(false);
+      savedResetTimer.current = null;
+    }, 1800);
+  }
+
+  const [confirmingScopeWiden, setConfirmingScopeWiden] = useState(false);
+  const workerPolicyError = useMemo(
+    () =>
+      validateWorkerPolicyDraft(
+        draft?.worker_policy,
+        capabilities?.worker_runtimes ?? [],
+        draft?.work_mode,
+        zh,
+        detailQuery.data?.display.data?.revoked_runtimes,
+        draft?.default_model ?? platformDefaultModel,
+      ),
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel],
+  );
+  const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
+  const refreshWorkersMutation = useMutation({
+    mutationFn: () => refreshNodeWorkers(activeNodeIdForRefresh),
+    onSuccess: (res) => {
+      setRefreshWorkersError(null);
+      queryClient.setQueryData<AgentDetailState>(
+        ["settings", "agents", agentId, "detail-state"],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                capabilities: {
+                  ...prev.capabilities,
+                  worker_runtimes: res.worker_runtimes,
+                },
+              }
+            : prev,
+      );
+      void detailQuery.refetch();
+    },
+    onError: (err) => {
+      setRefreshWorkersError(err instanceof Error ? err.message : "Failed to refresh worker models");
+    },
+  });
+  const configSaveBlocked = readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
   const mutation = useMutation({
-    mutationFn: (next: AgentConfigFormState) => {
-      if (readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
+    mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean }) => {
+      if (settings.readOnly || confirmationPending || deleting || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict) throw new Error(t("agents.settings.refreshing"));
       const {
         updated_at: _updatedAt,
         owner_id: _ownerId,
@@ -1407,10 +1291,10 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       return updateAgentConfig(agentId, payload);
     },
     onSuccess: async (updated) => {
+      setConfirmingScopeWiden(false);
       setApplyPending(false);
       setErrorMessage(null);
-      setSaved(true);
-      setHasAttemptedSave(false);
+      markSaved();
       if (updated && capabilities) {
         const nextConfig = {
           ...updated,
@@ -1430,17 +1314,18 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       void queryClient.invalidateQueries({ queryKey: ["personal-agent"] });
       void queryClient.invalidateQueries({ queryKey: ["contacts"] });
       void queryClient.invalidateQueries({ queryKey: ["public-agents"] });
-      if (savedResetTimer.current) clearTimeout(savedResetTimer.current);
-      savedResetTimer.current = setTimeout(() => {
-        setSaved(false);
-        savedResetTimer.current = null;
-      }, 1800);
     },
     onError: (error) => {
       setSaved(false);
       if (isConfigApplyPendingError(error)) {
         setApplyPending(true);
         setErrorMessage(null);
+        return;
+      }
+      if (error instanceof AgentConfigRequestError && error.code === "scope_widen_confirmation_required") {
+        setApplyPending(false);
+        setErrorMessage(null);
+        setConfirmingScopeWiden(true);
         return;
       }
       setApplyPending(!(error instanceof AgentConfigRequestError));
@@ -1505,12 +1390,14 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   function selectAgent(nextID: string) {
-    if (nextID === agentId) return;
+    if (nextID === agentId || roleEditor.saving || mutation.isPending) return;
     if (isDirty) setPendingAgent(nextID);
     else navigate(`/settings/agents/${encodeURIComponent(nextID)}`);
   }
 
   function handleDiscard() {
+    roleEditor.discard();
+    setSaved(false);
     if (detailQuery.data?.config) {
       const config = !readOnly ? detailQuery.data.config : baseConfig.current;
       if (!config) return;
@@ -1603,23 +1490,50 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       : t("agents.form.errors.required");
   } else if (confirmationPending) {
     footerStatusText = t("agents.form.access.reasoning.applyPending");
-  } else if (mutation.isPending) {
+  } else if (mutation.isPending || roleEditor.saving) {
     footerStatusClass = "im-agent-footer-status";
     footerStatusText = t("agents.detail.saving");
-  } else if (saved) {
+  } else if (saved && !isDirty) {
     footerStatusClass = "im-agent-footer-status saved";
     footerStatusText = t("agents.detail.saved");
   } else if (isDirty) {
     footerStatusClass = "im-agent-footer-status dirty";
     footerStatusText = t("agents.detail.unsavedChanges");
   }
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  const saveBlocked = mutation.isPending || roleEditor.saving || applyPending || !isDirty
+    || (configDirty && configSaveBlocked)
+    || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setHasAttemptedSave(true);
     setErrorMessage(null);
-    if (readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || hasValidationErrors || hasStaleReasoning || applyPending || !isDirty || !normalizedDraft) return;
-    mutation.mutate(normalizedDraft);
+    if (saveBlocked || (configDirty && hasValidationErrors) || !normalizedDraft) return;
+    setSaved(false);
+    if (roleEditor.dirty) {
+      try { await roleEditor.save(); }
+      catch { return; } // The role field retains its draft and reports the failure.
+    }
+    const currentSavedScope = detailQuery.data?.config.collaboration_scope ?? "team";
+    if (configDirty && currentSavedScope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
+      setConfirmingScopeWiden(true);
+      return;
+    }
+    if (configDirty) mutation.mutate(normalizedDraft);
+    else markSaved();
   }
+
+  const features = (capabilities.features ?? []).filter(feature =>
+    personal || (feature.modes
+      ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
+      : draft.work_mode === "global" || feature.key !== "proactive_planning"),
+  );
+  const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
+  const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
+  const editDraft = (patch: Partial<AgentConfig>) => {
+    setSaved(false);
+    setErrorMessage(null);
+    setDraft({ ...draft, ...patch });
+  };
 
   const detailPanel = (
     <form
@@ -1652,12 +1566,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               ‹
             </button>
           )}
-          <Avatar
-            initials={initialsOf(draft.display_name)}
-            color={colorForAgent(draft)}
-            size={32}
-            status={displayedNodeStatus === "online" ? "online" : "offline"}
-          />
+          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={displayedNodeStatus === "online" ? "online" : "offline"} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="im-agent-panel-title-line">
               <h2 className="im-agent-panel-title">{draft.display_name || draft.agent_id}</h2>
@@ -1673,7 +1582,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             </p>
           </div>
           <div className="im-agent-header-actions">
-              <AgentLifecycleAction lifecycle={lifecycle} canManage={!!self && draft.owner_id === self} />
+              <AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && !!self && draft.owner_id === self} online={displayedNodeStatus === "online"} />
               <button
                 type="button"
                 className="im-settings-action"
@@ -1682,10 +1591,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               >
                 {openDirectChatMutation.isPending ? t("agents.detail.openChatPending") : t("agents.detail.openChat")}
               </button>
+              {currentDeletion && !personal && !!self && draft.owner_id === self && <AgentDeletionControls deletion={deletion} name={detailQuery.data?.config.display_name || agentId} online={displayedNodeStatus === "online"} active={!inactive} />}
               {activeSection === "config" && isDirty && <span className="im-settings-save-state">{t("agents.detail.unsavedChanges")}</span>}
             </div>
         </div>
         {showLifecycleNotice && <AgentLifecycleStatus lifecycle={lifecycle} online={displayedNodeStatus === "online"} />}
+        {!inactive && (currentDeletion || deleting) && !personal && !!self && draft.owner_id === self && <AgentDeletionStatus deletion={deletion} online={displayedNodeStatus === "online"} />}
         {errorMessage ? (
           <p
             data-testid={openDirectChatMutation.isError ? "open-chat-error" : "agent-save-error"}
@@ -1705,6 +1616,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             ["overview", t("agents.detail.sections.overview")],
             ["config", t("agents.detail.sections.config")],
             ["channels", t("agents.detail.sections.channels")],
+            ...(draft.work_mode === "global" ? [["events", t("agents.detail.sections.events")]] : []),
             ["skills", t("agents.detail.sections.skills")],
             ["plugins", t("agents.detail.sections.plugins")],
             ["sessions", t("agents.detail.sections.sessions")],
@@ -1730,7 +1642,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       </div>}
       <div className={`im-agent-panel-body im-agent-detail-body ${activeSection === "work" ? "im-agent-work-body" : activeSection === "config" ? "im-settings-config" : ""}`}>
         {activeSection === "work" && draft.work_mode === "global" ? (
-          <AgentWorkPanel agentId={agentId} />
+          <AgentWorkPanel agentId={agentId} agentName={draft.display_name} />
         ) : activeSection === "skills" ? (
           <AgentSkillsUsagePanel agentId={agentId} />
         ) : activeSection === "plugins" ? (
@@ -1739,6 +1651,8 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={() => setActiveSection("config")} />
         ) : activeSection === "channels" ? (
           <AgentChannelsPanel agentId={agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
+        ) : activeSection === "events" && draft.work_mode === "global" ? (
+          <AgentEventSourcesPanel agentId={agentId} agentName={detailQuery.data?.config.display_name || agentId} nodeStatus={displayedNodeStatusRaw} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "sessions" ? (
           <AgentSessionsPanel agentId={agentId} />
         ) : (
@@ -1764,11 +1678,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 aria-invalid={Boolean(shouldShowError("display_name"))}
 
                 onBlur={() => markTouched("display_name")}
-                onChange={(event) => {
-                  setSaved(false);
-                  setErrorMessage(null);
-                  setDraft({ ...draft, display_name: event.target.value });
-                }}
+                onChange={event => editDraft({ display_name: event.target.value })}
               />
               {shouldShowError("display_name") ? (
                 <p className="im-agent-field-error">{validationErrors.display_name}</p>
@@ -1783,125 +1693,93 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               className="im-input"
               value={draft.description ?? ""}
 
-              onChange={(event) => {
-                setSaved(false);
-                setErrorMessage(null);
-                setDraft({ ...draft, description: event.target.value });
-              }}
+              onChange={event => editDraft({ description: event.target.value })}
             />
           </div>
         </section>
 
         <section className="im-agent-card">
           <div><h3 className="im-agent-card-title">{t("agents.redesign.model")}</h3></div>
-          <div className="im-settings-model-fields">
-          <ModelFallbackField
-            label={t("agents.form.access.model")}
-            labelHtmlFor="default-model"
+          <AgentModelField
+            draft={draft}
             models={availableModels}
-            primary={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-            value={draft.model_fallbacks ?? []}
+            platformDefaultModel={platformDefaultModel}
+            reasoningModels={modelOptions}
             disabled={readOnly}
-            onChange={(modelFallbacks) => {
-              setSaved(false);
-              setErrorMessage(null);
-              setDraft({ ...draft, model_fallbacks: modelFallbacks });
+            reasoning={{
+              idPrefix: "detail-agent", applyPending, capabilitiesKnown: detailQuery.data?.liveCapabilities === true && !readOnly,
+              lastKnownValue: detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null,
             }}
+            catalogNotice={catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
+            onChange={editDraft}
           >
-            <select
-              id="default-model"
-              className="im-input"
-              value={draft.default_model ?? ""}
-
+            <WorkerPolicyField
+              workMode={draft.work_mode ?? "global"}
+              value={draft.worker_policy ?? null}
+              nodeCatalog={capabilities.worker_runtimes ?? []}
+              dshModelOptions={availableModels}
+              platformDefaultModel={platformDefaultModel}
+              agentDefaultModel={draft.default_model ?? null}
+              serverRevokedRuntimes={detailQuery.data?.display.data?.revoked_runtimes}
               disabled={readOnly}
-              onChange={(event) => {
+              offlineNotice={settings.nodeState === "offline"}
+              onChange={(workerPolicy) => {
                 setSaved(false);
                 setErrorMessage(null);
-                const defaultModel = event.target.value || null;
-                const effectiveModel = effectiveReasoningModel(defaultModel, platformDefaultModel);
-                setDraft({
-                  ...draft,
-                  default_model: defaultModel,
-                  model_fallbacks: fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], effectiveModel),
-                  reasoning_effort: reasoningEffortAfterModelChange(
-                    modelOptions,
-                    effectiveModel,
-                    draft.reasoning_effort,
-                  ),
-                });
+                setDraft({ ...draft, worker_policy: workerPolicy });
               }}
-            >
-              <option value="">
-                {platformDefaultModel
-                  ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
-                  : t("agents.form.access.modelPlatformDefaultPlain")}
-              </option>
-              {availableModels.map((model) => {
-                const providerName = model.provider_display_name || model.provider;
-                const providerSuffix = providerName ? ` · ${providerName}` : "";
-                const baseLabel = `${model.display_name || model.name}${providerSuffix}`;
-                return (
-                  <option key={model.name} value={model.name}>
-                    {model.name === platformDefaultModel
-                      ? `${baseLabel} ${t("agents.form.access.modelDefaultSuffix")}`
-                      : baseLabel}
-                  </option>
-                );
-              })}
-            </select>
-          </ModelFallbackField>
-          {catalogCurrent && missingModels.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingModels.join(", ")})}</p>}
-          <ModelReasoningField
-            idPrefix="detail-agent"
-            disabled={readOnly}
-            capabilitiesKnown={detailQuery.data?.liveCapabilities === true && !readOnly}
-            lastKnownValue={detailQuery.data?.display.data?.derived_current ? detailQuery.data.display.data.reasoning?.value : null}
-            modelOptions={modelOptions}
-            selectedModel={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
-            value={draft.reasoning_effort}
-            applyPending={applyPending}
-            onChange={(reasoningEffort) => {
-              setSaved(false);
-              setErrorMessage(null);
-              setDraft({ ...draft, reasoning_effort: reasoningEffort });
-            }}
-          />
-          </div>
+              onRefreshWorkers={activeNodeIdForRefresh ? () => refreshWorkersMutation.mutateAsync() : undefined}
+              refreshing={refreshWorkersMutation.isPending}
+              refreshError={refreshWorkersError}
+            />
+          </AgentModelField>
         </section>
 
         {personal && <PersonalAgentSettings agentId={agentId} readOnly={settings.connectionReadOnly} />}
 
-        {/* feat-379-M3: Behavior card replaced with BehaviorCard component */}
         {capabilityEditor.toast}
-        <BehaviorCard
-          agentId={agentId}
-          draft={draft}
-          inheritedRules={capabilities.inherited_approval_rules}
-          capabilityFeatures={capabilities.features ?? []}
-          capabilitiesKnown={detailQuery.data?.liveCapabilities === true}
-          readOnly={readOnly}
-          unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
-          onApprovalModeChange={(value) => {
-            setSaved(false);
-            setErrorMessage(null);
-            setDraft({ ...draft, approval_mode: value });
-          }}
-          onCustomPromptChange={(value) => {
-            setSaved(false);
-            setErrorMessage(null);
-            setDraft({ ...draft, custom_prompt: value });
-          }}
-          onFeatureToggle={(key, value) => {
-            setErrorMessage(null);
-            setSaved(false);
-            void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
-          }}
-          onPolicyChange={(value) => {
-            setSaved(false);
-            setErrorMessage(null);
-            setDraft({ ...draft, group_reply_policy: value as AgentConfig["group_reply_policy"] });
-          }}
-        />
+        <section className="im-agent-card">
+          <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
+          <ApprovalModeField
+            inheritedRules={capabilities.inherited_approval_rules}
+            disabled={readOnly}
+            value={draft.approval_mode}
+            onChange={approval_mode => editDraft({ approval_mode })}
+          />
+          {canManageRole && <AgentRoleEditor editor={roleEditor} />}
+          <AgentFeatureField
+            features={features}
+            enabled={effectiveFeatures}
+            personal={personal}
+            readOnly={readOnly}
+            capabilitiesKnown={capabilitiesKnown}
+            unknownFeatures={detailQuery.data?.display.data?.features.filter(feature => feature.enabled === null).map(feature => feature.key)}
+            onToggle={(key, value) => {
+              setErrorMessage(null);
+              setSaved(false);
+              void capabilityEditor.apply([{ kind: "feature", name: key, enabled: value }]);
+            }}
+          />
+          {displayedNodeId &&
+            (features.some(f => f.key === "computer_use")
+              ? effectiveFeatures.computer_use === true
+              : effectiveTools.includes("computer_use")) && (
+              <BrowserPairingSection
+                variant="agent-callout"
+                nodeId={displayedNodeId}
+                computerName={displayedNodeName || undefined}
+                online={displayedNodeStatus === "online"}
+              />
+            )}
+          <CollaborationScopeField
+            value={draft.collaboration_scope}
+            savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
+            personal={personal}
+            readOnly={readOnly}
+            onChange={collaboration_scope => editDraft({ collaboration_scope })}
+          />
+          <AgentPromptPreview agentId={agentId} draft={draft} catalog={catalog} effectiveFeatures={effectiveFeatures} readOnly={readOnly} />
+        </section>
 
         {/* feat-394 M9 R6: HeartbeatCard — show cadence/activeHours config panel.
             When heartbeat is in capabilityFeatures (M9+), enable is controlled by
@@ -1982,11 +1860,10 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               readOnly={readOnly}
               label={t("agents.form.access.skills")}
               selected={draft.skills}
-              selectionMode={
-                draft.skills_selection_mode ??
-                (draft.skills.length > 0 ? "explicit_allowlist" : "default_discovery")
-              }
-              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))]}
+              selectionMode="explicit_denylist"
+              options={[...capabilities.skills, ...missingSkills.map(name => ({name, description: ""}))].filter(
+                skill => skill.name !== "nano-computer-use" || effectiveFeatures.computer_use === true,
+              )}
               discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
               workspaceRoot={draft.workspace_root ?? ""}
               isLoading={detailQuery.isLoading}
@@ -1997,11 +1874,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                 capabilityEditor.skills(skills);
               }}
             />
-            {catalogCurrent && missingAllowedSkills.length > 0 && <p className="im-agent-field-error">{t("agents.settings.catalogUnavailable", {names: missingAllowedSkills.join(", ")})}</p>}
             {!detailQuery.data?.liveCapabilities && (!detailQuery.data?.display.data || !detailQuery.data.display.data.derived_current) && <p className="im-agent-field-help">{t("agents.settings.skillsUnknown")}</p>}
             <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
             <PillSelector
               testId="pill-selector-tools"
+              collapsible
+              defaultExpanded={false}
+              countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
               readOnly={readOnly}
               label={t("agents.form.access.tools")}
               labelAction={
@@ -2014,15 +1893,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
                   <span aria-hidden="true">→</span>
                 </button>
               }
-              selected={[...new Set([...draft.tool_allowlist, ...fixedTools])].filter(name => name !== 'memory')}
-              fixed={fixedTools}
-              options={[...capabilities.tools, ...[...missingTools, ...fixedTools.filter(name => !capabilities.tools.some(tool => tool.name === name))].map(name => ({name}))]}
+              {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
               isLoading={detailQuery.isLoading}
               errorMessage={detailQuery.isError ? queryErrorDetail : null}
               onRetry={() => void detailQuery.refetch()}
-              onChange={(toolAllowlist) => {
+              onToggleOption={(option, nextEnabled) => {
                 setSaved(false);
-                capabilityEditor.tools([...toolAllowlist, ...draft.tool_allowlist.filter(name => name === 'memory')]);
+                capabilityEditor.toggleTool(option.name, nextEnabled);
               }}
             />
           </div>
@@ -2084,7 +1961,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               <button
                 className="im-btn im-btn-muted"
                 type="button"
-                disabled={mutation.isPending || applyPending}
+                disabled={mutation.isPending || roleEditor.saving || applyPending}
                 onClick={handleDiscard}
               >
                 {t("agents.detail.discard")}
@@ -2093,13 +1970,53 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             <button
               className="im-btn im-btn-primary"
               type="submit"
-              disabled={readOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching || versionConflict || catalogInvalid || mutation.isPending || applyPending || hasStaleReasoning || !isDirty}
+              disabled={saveBlocked}
             >
-              {mutation.isPending ? t("agents.detail.saving") : t("agents.detail.saveAgent")}
+              {mutation.isPending || roleEditor.saving ? t("agents.detail.saving") : t("agents.detail.saveAgent")}
             </button>
           </div>
         </footer>
       ) : null}
+      {confirmingScopeWiden && normalizedDraft && (
+        <div className="chat-modal-backdrop" role="presentation">
+          <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-scope-widen-title">
+            <header className="chat-modal-header bg-white">
+              <h2 id="agent-scope-widen-title">{t("agents.form.behavior.widenScopeTitle")}</h2>
+            </header>
+            <div className="chat-modal-body">
+              <p className="m-0 text-sm text-slate-600">
+                {t(
+                  personal
+                    ? "agents.form.behavior.widenScopePaBody"
+                    : normalizedDraft.work_mode === "global"
+                      ? (normalizedDraft.collaboration_scope === "project"
+                        ? "agents.form.behavior.widenScopeGlobalToProjectBody"
+                        : "agents.form.behavior.widenScopeGlobalToTeamBody")
+                      : "agents.form.behavior.widenScopeThreadBody",
+                )}
+              </p>
+            </div>
+            <footer className="chat-modal-footer bg-white">
+              <button
+                className="chat-modal-btn-ghost"
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => setConfirmingScopeWiden(false)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                className="chat-modal-btn-primary"
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => mutation.mutate({ ...normalizedDraft, confirm_scope_widen: true })}
+              >
+                {t("agents.form.behavior.widenScopeConfirm")}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
       {pendingAgent && (
         <div className="chat-modal-backdrop" role="presentation">
           <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-detail-unsaved-title">
@@ -2107,7 +2024,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             <div className="chat-modal-body"><p className="m-0 text-sm text-slate-600">{t("agents.create.unsavedExitBody")}</p></div>
             <footer className="chat-modal-footer bg-white">
               <button className="chat-modal-btn-ghost" type="button" onClick={() => setPendingAgent(null)}>{t("agents.create.keepEditing")}</button>
-              <button className="chat-modal-btn-primary" type="button" onClick={() => navigate(`/settings/agents/${encodeURIComponent(pendingAgent)}`)}>{t("agents.create.leaveWithoutSaving")}</button>
+              <button className="chat-modal-btn-primary" type="button" disabled={roleEditor.saving || mutation.isPending} onClick={() => navigate(`/settings/agents/${encodeURIComponent(pendingAgent)}`)}>{t("agents.create.leaveWithoutSaving")}</button>
             </footer>
           </section>
         </div>

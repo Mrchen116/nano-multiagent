@@ -1,3 +1,4 @@
+import { completedMessage, messageCreatedEvent } from "../../test/chat-records";
 import { describe, expect, it } from "vitest";
 
 import { UserStreamRecoveryError } from "../../realtime/user-stream/user-stream-runtime";
@@ -10,18 +11,13 @@ import {
 import type { Message, WsEvent } from "./chat-types";
 
 function userMessage(id: string, content: string): Message {
-  return {
+  return completedMessage({
     id,
     conversation_id: "c1",
     sender: { type: "user", id: "user-1" },
     sender_user_id: "user:user-1",
-    sender_type: "user",
     content,
-    attachments: [],
-    delivery_status: "completed",
-    created_at: "2026-01-01T00:00:00Z",
-    permission_requests: []
-  };
+  });
 }
 
 describe("chat-stream-reducer", () => {
@@ -134,18 +130,13 @@ describe("chat-stream-reducer", () => {
 
   it("appends a new agent message on message.created", () => {
     const state: ConversationState = { ...emptyConversationState, messages: [userMessage("m1", "hello")] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "m2",
       sender_user_id: "agent:agent-a",
-      sender_type: "agent",
       content: "",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(2);
     expect(next.messages[1]!.id).toBe("m2");
@@ -281,6 +272,39 @@ describe("chat-stream-reducer", () => {
     expect(next.messages[0]!.delivery_status).toBe("failed");
   });
 
+  it("updates permission_requests to invalidated when message.completed arrives on Agent disable", () => {
+    const seed: Message = {
+      ...userMessage("m-inv", "partial"),
+      sender: { type: "agent", id: "agent-a" },
+      sender_type: "agent",
+      delivery_status: "running",
+      permission_requests: [{ request_id: "p1", tool_name: "bash", status: "pending", options: [{ id: "allow_once", label: "Allow" }] }],
+    };
+    const state: ConversationState = { ...emptyConversationState, messages: [seed] };
+    const next = applyWsEvent(state, {
+      type: "message.completed",
+      conversation_id: "c1",
+      message_id: "m-inv",
+      content: "partial",
+      token_usage: null,
+      delivery_status: "failed",
+      permission_requests: [{ request_id: "p1", tool_name: "bash", status: "invalidated", reason: "agent_disabled", options: [{ id: "allow_once", label: "Allow" }] }],
+    });
+    expect(next.messages[0]!.delivery_status).toBe("failed");
+    expect(next.messages[0]!.permission_requests).toMatchObject([{ request_id: "p1", status: "invalidated", reason: "agent_disabled" }]);
+
+    // A late permission.submitted event must not regress an invalidated terminal card.
+    const afterLateSubmit = applyWsEvent(next, {
+      type: "permission.submitted",
+      conversation_id: "c1",
+      message_id: "m-inv",
+      request_id: "p1",
+      decision: "allow_once",
+      decided_by: "u1",
+    });
+    expect(afterLateSubmit.messages[0]!.permission_requests).toMatchObject([{ request_id: "p1", status: "invalidated", reason: "agent_disabled" }]);
+  });
+
   it("upserts a running tool_call onto the in-flight message and updates it on completion", () => {
     const seed: Message = { ...userMessage("m2", ""), sender: { type: "agent", id: "agent-a" }, sender_type: "agent", delivery_status: "running" };
     const state: ConversationState = { ...emptyConversationState, messages: [seed] };
@@ -338,6 +362,20 @@ describe("chat-stream-reducer", () => {
     expect(tc.output).toBe("scanning…");
   });
 
+  it("applies the IM process envelopes and replaces a redelivered reply item in place",()=>{
+    const seed=userMessage("process","");
+    let state:ConversationState={...emptyConversationState,messages:[seed]};
+    const ids={conversation_id:"c1",message_id:"process"};
+    const thought=toChatWsEvent("thinking.segment",{...ids,segment:{seq:7,text:"Thought"},seq:7,text:"Thought"})!;
+    state=applyWsEvent(state,thought);
+    const draft={item_id:"draft",kind:"draft",run_id:"run",text:"Original"};
+    for(const text of ["Original","Revised"])
+      state=applyWsEvent(state,toChatWsEvent("reply_process.upserted",{...ids,item:{...draft,text}})!);
+    expect(state.messages[0]?.thinking).toEqual([{seq:7,text:"Thought"}]);
+    expect(state.messages[0]?.reply_process).toEqual([{...draft,text:"Revised"}]);
+    expect(()=>toChatWsEvent("reply_process.upserted",{...ids,item:{...draft,text:42}})).toThrow();
+  });
+
   it("feat-439-M2: appends thinking segments on thinking.segment in arrival order", () => {
     const seed: Message = { ...userMessage("m2", ""), sender: { type: "agent", id: "agent-a" }, sender_type: "agent", delivery_status: "running" };
     const state: ConversationState = { ...emptyConversationState, messages: [seed] };
@@ -345,13 +383,13 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 0, text: "先看 types.py" }
+      segment: { seq: 0, text: "先看 types.py" }
     });
     next = applyWsEvent(next, {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 1, text: "两家口径要归一" }
+      segment: { seq: 1, text: "两家口径要归一" }
     });
     expect(next.messages[0]!.thinking).toEqual([
       { seq: 0, text: "先看 types.py" },
@@ -368,7 +406,7 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 0, text: "想一下" }
+      segment: { seq: 0, text: "想一下" }
     };
     let next = applyWsEvent(state, ev);
     next = applyWsEvent(next, ev); // duplicate delivery
@@ -376,7 +414,7 @@ describe("chat-stream-reducer", () => {
       type: "thinking.segment",
       conversation_id: "c1",
       message_id: "m2",
-      thinking_segment: { seq: 2, text: "再想一下" }
+      segment: { seq: 2, text: "再想一下" }
     });
     expect(next.messages[0]!.thinking).toEqual([
       { seq: 0, text: "想一下" },
@@ -452,18 +490,13 @@ describe("chat-stream-reducer", () => {
 
   it("R8-2: populates sender.display_name on message.created via senders lookup", () => {
     const state: ConversationState = { ...emptyConversationState, conversation_id: "c1", messages: [] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "m-agent-1",
       sender_user_id: "11112222-3333-4444-5555-666677778888",
-      sender_type: "agent",
       content: "",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev, {
       sendersById: { "11112222-3333-4444-5555-666677778888": "Alpha" }
     });
@@ -514,18 +547,12 @@ describe("chat-stream-reducer", () => {
 
   it("R8-1: ignores message.created whose id contains :relay: (defensive against synthetic mirror)", () => {
     const state: ConversationState = { ...emptyConversationState, conversation_id: "c1", messages: [] };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "user-msg-1:relay:task-9",
       sender_user_id: "agent:alpha",
-      sender_type: "agent",
       content: "Hi",
-      tool_calls: [],
-      token_usage: null,
-      delivery_status: "completed",
-      created_at: "2026-01-01T00:00:01Z"
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(0);
   });
@@ -716,18 +743,13 @@ describe("chat-stream-reducer", () => {
     };
     const state: ConversationState = { conversation_id: "c1", messages: [userMsg] };
 
-    const agentEarlierEv: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const agentEarlierEv: WsEvent = messageCreatedEvent({
       message_id: "m-agent",
       sender_user_id: "agent:a",
-      sender_type: "agent",
       content: "hi",
-      tool_calls: [],
-      token_usage: null,
       delivery_status: "running",
-      created_at: "2026-01-01T00:00:01Z"   // earlier than user msg
-    };
+      created_at: "2026-01-01T00:00:01Z",
+    });
     const next = applyWsEvent(state, agentEarlierEv);
 
     expect(next.messages).toHaveLength(2);
@@ -742,18 +764,12 @@ describe("chat-stream-reducer", () => {
       conversation_id: "c1",
       messages: [userMessage("id-b", "b")]   // created_at = "2026-01-01T00:00:00Z"
     };
-    const ev: WsEvent = {
-      type: "message.created",
-      conversation_id: "c1",
+    const ev: WsEvent = messageCreatedEvent({
       message_id: "id-a",
       sender_user_id: "agent:a",
-      sender_type: "agent",
       content: "a",
-      tool_calls: [],
-      token_usage: null,
-      delivery_status: "completed",
-      created_at: "2026-01-01T00:00:00Z"   // same timestamp as id-b
-    };
+      created_at: "2026-01-01T00:00:00Z",
+    });
     const next = applyWsEvent(state, ev);
     expect(next.messages).toHaveLength(2);
     // "id-a" < "id-b" lexicographically → id-a first

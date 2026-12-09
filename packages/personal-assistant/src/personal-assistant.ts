@@ -1,25 +1,48 @@
+import type {PersonalAgentMethod} from '@nano/product-contracts';
+import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
 import { randomUUID } from 'node:crypto';
-import { interactiveResponse, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
+import { chatTaskCards, interactiveResponse, workObject, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import type { ProductCall } from './global-agent.js';
+import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
 import type { NodeStore } from './store.js';
 import type { InboxStore } from './inbox.js';
+import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 
 type Data = Record<string, unknown>;
 export interface AdmissionResult {kind:'admitted'|'rejected'|'source_unavailable'|'failed'|'in_progress';message_id:string;reason?:string;incident_id?:string;error_code?:string}
-interface Verdict { decision: 'allow' | 'deny' | 'needs_owner' | 'unavailable'; reason: string; incident?: {reason:string} }
+export interface BatchReviewSummary {
+  admitted: number;
+  rejected: RelayInput[];
+  failed: RelayInput[];
+  unavailable: RelayInput[];
+  sourceRevoked: string[];
+}
+type Verdict = import('@nano/product-contracts/runtime-rpc').RuntimeOutput<'pa.review'>;
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore; runtime: RuntimePort;
   relay: {request(type: string, payload: Data): Promise<ProtocolFrame>}; onError(error: unknown): void;
+  queryConversation(binding: SessionBinding, args: Data): Promise<ProtocolFrame>;
+  uploadScreenshot?: ScreenshotUploader;
+  stageExternalImage?: ScreenshotUploader;
+  uploadAttachment?: AttachmentUploader;
+  flushConversation?: (config: AgentConfiguration, binding: SessionBinding, conversationId?: string) => Promise<void>;
 }
+
+const MAX_REVIEW_BATCH = 20;
 
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
+  private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
   constructor(private readonly options: Options) {}
 
-  async request(config: AgentConfiguration, method: string, args: Data = {}): Promise<Data> {
+  get busy(): boolean {
+    return this.reviewBatches.size > 0;
+  }
+
+  async request(config: AgentConfiguration, method: PersonalAgentMethod, args: Data = {}): Promise<Data> {
     const identity = config.personal;
     if (!identity || identity.ownerId !== this.options.ownerId) throw new Error('Missing trusted personal binding');
     const response = await this.options.relay.request(method, { ...args, request_id: randomUUID(), node_id: this.options.nodeId,
@@ -30,25 +53,44 @@ export class PersonalAssistant {
 
   private async review(config: AgentConfiguration, kind: 'input'|'action', evidence: unknown, sessionId?:string, callId?:string): Promise<Verdict> {
     try {
-      const result = await this.options.runtime.request('pa.review', {agentId:config.agentId,kind,evidence,sessionId,callId}) as Verdict;
-      if (!result || !['allow','deny','needs_owner','unavailable'].includes(result.decision) || typeof result.reason !== 'string') throw new Error('Invalid independent verdict');
-      return result;
+      if (!workObject(evidence)) throw new Error('Independent review evidence is unavailable');
+      if (kind === 'input') return await this.options.runtime.request('pa.review', {agentId:config.agentId,kind,evidence});
+      if (!sessionId) throw new Error('Action review requires a session');
+      return await this.options.runtime.request('pa.review', {agentId:config.agentId,kind,evidence,sessionId,callId});
     } catch (error) { this.options.onError(error); return {decision:'unavailable',reason:'Independent review is temporarily unavailable'}; }
   }
 
   /** Refresh authenticated source facts without reviewing observed text as a request. */
   async source(config: AgentConfiguration, input: RelayInput): Promise<boolean> {
     const source=await this.request(config,'pa.source.admit',{source_message_id:input.message.id,conversation_id:input.conversation_id});
-    if(source.allowed!==true)return false;
+    if(source.allowed!==true){if(source.scope_skipped===true)input.metadata.scope_skipped=true;return false;}
     if (typeof source.is_owner !== 'boolean' || !['participant','observer'].includes(String(source.delivery))) throw new Error('Missing trusted personal source facts');
     delete input.metadata.personal_source_role;
+    delete input.metadata.personal_trusted_task_notice;
     input.metadata.personal_is_owner = source.is_owner;
+    if (source.trusted_owner_task_notice === true) input.metadata.personal_trusted_task_notice = true;
     input.metadata.personal_delivery = source.delivery;
     input.metadata.conversation_type = source.conversation_type;
     input.metadata.channel = source.channel;
+    for (const key of ['owner_direct', 'owner_internal', 'addressed_to_owner', 'addressed_to_agent'] as const) {
+      if (typeof source[key] === 'boolean') input.metadata[key] = source[key];
+    }
+    for (const key of ['thread_root_message_id','thread_root_sender','thread_root_excerpt','thread_earlier','thread_history_truncated','thread_follow_reactivated']) {
+      if (key in source) input.metadata[key] = source[key];
+    }
+    if('provider_source_time' in source)input.metadata.provider_source_time=source.provider_source_time;
+    if(typeof source.agent_user_id==='string'&&source.agent_user_id)input.metadata.agent_user_id=source.agent_user_id;
+    if(Array.isArray(source.explicit_mentioned_agent_ids))input.metadata.explicit_mentioned_agent_ids=source.explicit_mentioned_agent_ids;
+    if(typeof source.context_only==='boolean')input.metadata.context_only=source.context_only;
     // Only the authenticated server admission can set or clear this annotation.
     delete input.metadata.personal_actor_risk;
     if(source.actor_risk) input.metadata.personal_actor_risk = source.actor_risk;
+    delete input.metadata.personal_owner_can_read;
+    delete input.metadata.personal_conversation_url;
+    if (typeof source.owner_can_read === 'boolean') input.metadata.personal_owner_can_read = source.owner_can_read;
+    if (source.owner_can_read === true && typeof source.conversation_url === 'string' && source.conversation_url) {
+      input.metadata.personal_conversation_url = source.conversation_url;
+    }
     return true;
   }
 
@@ -72,7 +114,7 @@ export class PersonalAssistant {
       }
       // Save authenticated provenance before a crash; this does not itself admit the text.
       inbox.classify(input,false);
-      if(input.metadata.personal_is_owner!==true && input.metadata.personal_delivery==='participant') {
+      if(input.metadata.personal_is_owner!==true && input.metadata.personal_trusted_task_notice!==true && input.metadata.personal_delivery==='participant') {
         const context=await this.request(config,'pa.input.context',{source_message_id:input.message.id});
         const verdict=await this.review(config,'input',{...context,source:{conversation_id:input.conversation_id,message_id:input.message.id,
           actor:input.message.sender_user_id,kind:input.message.sender_type,actor_risk:input.metadata.personal_actor_risk}});
@@ -102,6 +144,233 @@ export class PersonalAssistant {
     const incident=await this.request(config,'pa.incident.report',{source_message_id:input.message.id,conversation_id:input.conversation_id,category:'prompt_injection',reason:review.reason});
     if(typeof incident.id!=='string')throw new Error('Security incident has no durable identity');
     this.options.inbox.reviews.incident(config.agentId,input.message.id,incident.id);
+  }
+
+  /** Settle an owner or observer input without calling the independent input reviewer. */
+  admitTrusted(config: AgentConfiguration, binding: SessionBinding, input: RelayInput): boolean {
+    const { inbox } = this.options;
+    const existing = inbox.reviews.get(config.agentId, input.message.id);
+    if (existing?.state === 'admitted') return true;
+    const generation = inbox.reviews.begin(config.agentId, input.message.id);
+    if (generation === undefined) return inbox.reviews.get(config.agentId, input.message.id)?.state === 'admitted';
+    if (!inbox.reviews.settle(config.agentId, input.message.id, generation, { state: 'admitted' })) return false;
+    this.options.store.receive(binding.sessionId, input);
+    return true;
+  }
+
+  /** Fail closed for an unprojectable non-owner attachment without poisoning sibling text inputs. */
+  failAttachmentInput(config: AgentConfiguration, input: RelayInput): boolean {
+    const { inbox } = this.options;
+    const generation = inbox.reviews.begin(config.agentId, input.message.id);
+    if (generation === undefined) return false;
+    const reason = 'Independent review unavailable: Error: Input review attachment projection is unavailable';
+    return inbox.reviews.settle(config.agentId, input.message.id, generation, { state: 'failed', reason, error_code: 'review_unavailable' });
+  }
+
+  /** Settle unavailable source admission on a pending unreviewed input. */
+  settleSourceUnavailable(config: AgentConfiguration, input: RelayInput): void {
+    const { inbox } = this.options;
+    const generation = inbox.reviews.begin(config.agentId, input.message.id);
+    if (generation !== undefined) {
+      inbox.reviews.settle(config.agentId, input.message.id, generation, {
+        state: 'rejected', reason: 'Source is no longer accessible', error_code: 'source_unavailable',
+      });
+    }
+  }
+
+  /** Flush staged pending participant reviews across one or all conversations. */
+  async flushReviews(
+    config: AgentConfiguration,
+    binding: SessionBinding,
+    conversationId: string | undefined,
+    classifyFlags: (input: RelayInput) => { attention: boolean; high: boolean },
+  ): Promise<BatchReviewSummary> {
+    const prefix = `${config.agentId}:`;
+    const inFlight = [...this.reviewBatches.keys()]
+      .filter(key => key.startsWith(prefix))
+      .map(key => key.slice(prefix.length));
+    const conversations = conversationId
+      ? [conversationId]
+      : [...new Set([...this.options.inbox.reviews.pendingConversations(config.agentId), ...inFlight])];
+    if (!conversations.length) {
+      return { admitted: 0, rejected: [], failed: [], unavailable: [], sourceRevoked: [] };
+    }
+    const parts = await Promise.all(conversations.map(cid => this.flushConversationReviews(config, binding, cid, classifyFlags)));
+    return {
+      admitted: parts.reduce((sum, item) => sum + item.admitted, 0),
+      rejected: parts.flatMap(item => item.rejected),
+      failed: parts.flatMap(item => item.failed),
+      unavailable: parts.flatMap(item => item.unavailable),
+      sourceRevoked: [...new Set(parts.flatMap(item => item.sourceRevoked))],
+    };
+  }
+
+  private flushConversationReviews(
+    config: AgentConfiguration,
+    binding: SessionBinding,
+    conversationId: string,
+    classifyFlags: (input: RelayInput) => { attention: boolean; high: boolean },
+  ): Promise<BatchReviewSummary> {
+    const key = `${config.agentId}:${conversationId}`;
+    const active = this.reviewBatches.get(key);
+    if (active) return active;
+    const task = this.drainConversationReviews(config, binding, conversationId, classifyFlags)
+      .finally(() => { if (this.reviewBatches.get(key) === task) this.reviewBatches.delete(key); });
+    this.reviewBatches.set(key, task);
+    return task;
+  }
+
+  private async drainConversationReviews(
+    config: AgentConfiguration,
+    binding: SessionBinding,
+    conversationId: string,
+    classifyFlags: (input: RelayInput) => { attention: boolean; high: boolean },
+  ): Promise<BatchReviewSummary> {
+    const { inbox } = this.options;
+    const summary: BatchReviewSummary = { admitted: 0, rejected: [], failed: [], unavailable: [], sourceRevoked: [] };
+    for (;;) {
+      const claimed = inbox.reviews.beginBatch(config.agentId, conversationId, MAX_REVIEW_BATCH);
+      if (!claimed.length) break;
+      const textBatch: typeof claimed = [];
+      for (const entry of claimed) {
+        if (entry.input.message.attachments.length > 0) {
+          const reason = 'Independent review unavailable: Error: Input review attachment projection is unavailable';
+          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
+            summary.failed.push(entry.input);
+          }
+        } else {
+          textBatch.push(entry);
+        }
+      }
+      if (textBatch.length) {
+        await this.reviewBatchSlice(config, binding, conversationId, textBatch, classifyFlags, summary);
+      }
+      if (summary.sourceRevoked.includes(conversationId)) break;
+    }
+    return summary;
+  }
+
+  private async reviewBatchSlice(
+    config: AgentConfiguration,
+    binding: SessionBinding,
+    conversationId: string,
+    slice: { input: RelayInput; generation: number; due_at: number | null }[],
+    classifyFlags: (input: RelayInput) => { attention: boolean; high: boolean },
+    summary: BatchReviewSummary,
+  ): Promise<void> {
+    const { inbox } = this.options;
+    let context: Data;
+    try {
+      context = await this.request(config, 'pa.input.context', {
+        conversation_id: conversationId,
+        source_message_ids: slice.map(entry => entry.input.message.id),
+      });
+    } catch (error) {
+      this.options.onError(error);
+      const reason = error instanceof Error ? error.message : String(error);
+      for (const entry of slice) {
+        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
+          summary.failed.push(entry.input);
+        }
+      }
+      return;
+    }
+
+    if (context.source_allowed === false) {
+      for (const entry of slice) {
+        inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
+          state: 'rejected', reason: 'Source is no longer accessible', error_code: 'source_unavailable',
+        });
+        summary.unavailable.push(entry.input);
+      }
+      summary.sourceRevoked.push(conversationId);
+      return;
+    }
+
+    const unavailableSet = new Set(Array.isArray(context.unavailable_message_ids) ? context.unavailable_message_ids as string[] : []);
+    const active = slice.filter(entry => {
+      if (!unavailableSet.has(entry.input.message.id)) return true;
+      if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
+        state: 'rejected', reason: 'Source message is no longer accessible', error_code: 'source_unavailable',
+      })) {
+        summary.unavailable.push(entry.input);
+      }
+      return false;
+    });
+    if (!active.length) return;
+
+    const evidence = Array.isArray(context.timeline)
+      ? context
+      : {
+          conversation: { id: conversationId, type: active[0]!.input.metadata.conversation_type ?? 'group', delivery: 'participant', channel: active[0]!.input.metadata.channel ?? 'web' },
+          previous: Array.isArray(context.previous) ? context.previous : [],
+          timeline: active.map(entry => ({
+            id: entry.input.message.id,
+            needs_decision: true,
+            sender: { id: entry.input.message.sender_user_id, type: entry.input.message.sender_type, is_owner: false },
+            ...(entry.input.metadata.personal_actor_risk ? { actor_risk: entry.input.metadata.personal_actor_risk } : {}),
+            content: entry.input.message.content,
+            created_at: entry.input.message.created_at ?? null,
+          })),
+          omissions: Array.isArray(context.omissions) ? context.omissions : [],
+        };
+
+    const verdict = await this.review(config, 'input', evidence);
+    if (verdict.decision === 'unavailable') {
+      if (verdict.error_code === 'context_overflow' && active.length > 1) {
+        const mid = Math.ceil(active.length / 2);
+        await this.reviewBatchSlice(config, binding, conversationId, active.slice(0, mid), classifyFlags, summary);
+        await this.reviewBatchSlice(config, binding, conversationId, active.slice(mid), classifyFlags, summary);
+        return;
+      }
+      for (const entry of active) {
+        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
+          state: 'failed', reason: verdict.reason, error_code: 'review_unavailable',
+        })) {
+          summary.failed.push(entry.input);
+        }
+      }
+      return;
+    }
+
+    const decisionMap = new Map<string, { decision: string; reason: string; incident?: { reason: string } }>();
+    if (Array.isArray(verdict.decisions)) {
+      for (const item of verdict.decisions) decisionMap.set(item.id, item);
+    } else {
+      for (const entry of active) {
+        decisionMap.set(entry.input.message.id, { decision: verdict.decision, reason: verdict.reason, incident: verdict.incident });
+      }
+    }
+
+    for (const entry of active) {
+      const itemVerdict = decisionMap.get(entry.input.message.id);
+      if (!itemVerdict || itemVerdict.decision === 'unavailable') {
+        const reason = itemVerdict?.reason ?? 'Independent review omitted decision for message';
+        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
+          summary.failed.push(entry.input);
+        }
+        continue;
+      }
+      if (itemVerdict.incident || itemVerdict.decision !== 'allow') {
+        const reason = itemVerdict.incident?.reason ?? itemVerdict.reason;
+        const settled = inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
+          state: 'rejected',
+          reason,
+          ...(!itemVerdict.incident && itemVerdict.decision === 'needs_owner' ? { error_code: 'needs_owner' } : {}),
+        });
+        if (settled) {
+          await this.reportInputIncident(config, entry.input).catch(this.options.onError);
+          summary.rejected.push(entry.input);
+        }
+        continue;
+      }
+      if (!inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' })) continue;
+      const latest = inbox.input(config.agentId, entry.input.message.id) ?? entry.input;
+      const { attention, high } = classifyFlags(latest);
+      this.options.store.receive(binding.sessionId, latest);
+      inbox.classify(latest, attention, high, entry.due_at);
+      summary.admitted++;
+    }
   }
 
   /** Apply source preferences directly; the server authenticates the owner's original instruction. */
@@ -142,21 +411,75 @@ export class PersonalAssistant {
     return {...await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref}),proposal_ref:proposal.proposal_ref};
   }
 
+  /** Read the receipt from the authority that committed this screenshot message. */
+  async screenshotReceipt(config: AgentConfiguration, binding: SessionBinding, target: string, operationId: string): Promise<Data> {
+    const base = this.options.store.toolReferences.splitResolvedTarget(config.agentId, target).base.replace(/^conversation:/, '');
+    const canonical = this.options.store.canonicalConversation(config.agentId, base);
+    if (canonical.startsWith('external:')) {
+      return (await this.options.relay.request('agent.message.status', { node_id: this.options.nodeId, agent_id: config.agentId, operation_id: operationId })).payload;
+    }
+    const conversation = await this.resolve(config, binding, base);
+    if (conversation === config.personal!.conversationId)
+      return (await this.options.relay.request('agent.message.status', {node_id:this.options.nodeId,agent_id:config.agentId,operation_id:operationId})).payload;
+    return this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation});
+  }
+
+  private isScopeRestricted(error: unknown): boolean {
+    const e = error as { code?: unknown; detail?: { code?: unknown }; message?: string } | undefined;
+    return e?.detail?.code === 'collaboration_scope_restricted'
+      || e?.code === 'collaboration_scope_restricted'
+      || (typeof e?.message === 'string' && e.message.includes('collaboration_scope_restricted'));
+  }
+
+  private scopeRestrictedResult(target: string): Data {
+    return {
+      status: 'not_sent',
+      target,
+      changed_reason: 'collaboration_scope_restricted',
+      message: 'This assistant is set to Private and cannot send messages or represent the owner in external conversations. Report to the owner in your private conversation instead.',
+    };
+  }
+
   /** Freeze, independently review, and commit one exact message with a durable receipt. */
-  async send(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+  async send(config: AgentConfiguration, binding: SessionBinding, call: ProductCall, signal = new AbortController().signal): Promise<unknown> {
     const {inbox} = this.options;
     const target = String(call.args.target ?? '');
+    const { base: targetBase, root: inThread } = this.options.store.toolReferences.splitResolvedTarget(config.agentId, target);
     const text = String(call.args.text ?? '');
-    if (!target || !text.trim()) throw new Error('Sending requires target and nonempty text');
     if(call.args.reply_draft!==undefined)throw new Error('reply_draft is retired; use an interactive ComposeMessage action');
     const interactive = interactiveResponse(call.args.interactive);
+    const taskCards = chatTaskCards(call.args.task_cards);
+    if (!target || !text.trim() && !interactive && !taskCards?.length) throw new Error('Sending requires a target and text, interactive content, or task_cards');
+    const paths = call.args.local_images as string[] | undefined;
+    const filePaths = call.args.local_files as string[] | undefined;
+    const hasLocalMedia = !!(paths?.length || filePaths?.length);
+    const replyTo=typeof call.args.reply_to_message_id==='string'?call.args.reply_to_message_id:undefined;
     const incident=typeof call.args.incident_ref==='string'?call.args.incident_ref:undefined;
-    if(incident&&(call.sessionId!==binding.sessionId||call.method!=='send_message'||interactive||(call.args.attachments as unknown[]|undefined)?.length))throw new Error('Incident communication belongs to the main PA and must be plain self-authored text');
+    if(incident&&(call.sessionId!==binding.sessionId||call.method!=='send_message'||interactive||(call.args.attachments as unknown[]|undefined)?.length||taskCards?.length))throw new Error('Incident communication belongs to the main PA and must be plain self-authored text');
     const representation=call.method==='send_user_message'?'owner':'self';
+    if (hasLocalMedia && (incident || representation !== 'self')) throw new Error('Local attachments require a regular self-authored message');
     if(representation==='owner' && (call.sessionId!==binding.sessionId || !config.personal))throw new Error('Only the bound main PA may represent its owner');
-    const deliveryTarget=this.options.store.canonicalConversation(config.agentId,target.replace(/^conversation:/,''));
+    const rawTarget = targetBase.replace(/^conversation:/, '');
+    const deliveryTarget = this.options.store.canonicalConversation(config.agentId, rawTarget);
+    const allowsExternalImages = (deliveryTarget.startsWith(`external:${config.agentId}:wechat:`) || deliveryTarget.startsWith(`external:${config.agentId}:feishu:`))
+      && deliveryTarget.includes(':dm:') && !filePaths?.length && !!this.options.stageExternalImage;
+    if (hasLocalMedia && deliveryTarget.startsWith('external:') && !allowsExternalImages) throw new Error('Local attachments require a writable Nano IM conversation');
     if(deliveryTarget.startsWith('external:')&&representation==='owner')throw new Error('Owner representation requires a native IM conversation');
-    const conversation = deliveryTarget.startsWith('external:')?target.replace(/^conversation:/,''):await this.resolve(config,target);
+    if((replyTo || inThread) && deliveryTarget.startsWith('external:'))throw new Error('Quotes and topics require a Nano IM destination');
+    const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
+    let conversation: string;
+    try {
+      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase);
+    } catch (error) {
+      if (this.isScopeRestricted(error)) {
+        const restricted = this.scopeRestrictedResult(target);
+        inbox.preparePublication(call.operationId, target, publicationBody, binding.agentId);
+        inbox.settlePublication(call.operationId, 'rejected', restricted);
+        return restricted;
+      }
+      throw error;
+    }
+    const reviewTarget = joinThreadTarget(conversation, inThread);
     if(incident) {
       const event=await this.request(config,'pa.incident.read',{incident_ref:incident,conversation_id:conversation});
       const receipt=conversation===config.personal!.conversationId?event.owner_notice_message_id:event.peer_notice_message_id;
@@ -164,7 +487,6 @@ export class PersonalAssistant {
     }
     const incidentKey=incident?`pa-incident:${incident}:${conversation===config.personal!.conversationId?'owner':'peer'}`:undefined;
     let operationId=incidentKey??call.operationId;
-    const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation});
     const incidentPrevious=incidentKey?inbox.incidentPublication(incidentKey):undefined;
     let previous = incidentPrevious??inbox.publication(operationId);
     if(incidentKey&&incidentPrevious&&previous) {
@@ -195,24 +517,120 @@ export class PersonalAssistant {
       if(incident&&conversation===config.personal!.conversationId&&result.message_id)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:result.message_id});
       return result;
     }
+    if (hasLocalMedia && previous && ['sending','unknown'].includes(previous.state)) {
+      const receipt = await this.screenshotReceipt(config, binding, target, operationId).catch(() => undefined);
+      if (receipt?.found !== true) return unknownScreenshotReceipt(target, operationId);
+      const result = {status:'sent', target, message_id:receipt.message_id, conversation_id:receipt.conversation_id};
+      inbox.settlePublication(operationId, 'confirmed', result);
+      return result;
+    }
     if(previous&&['sending','unknown'].includes(previous.state))return {status:'unknown',operation_id:operationId,message:incident?'Call send_message with the same incident_ref and target to check its receipt; this will not resend while unknown.':'Check the existing publication receipt; do not resend with another key.'};
     if(deliveryTarget.startsWith('external:')) {
       if(representation==='owner')throw new Error('Owner representation requires a native IM conversation');
-      const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${deliveryTarget}`,text,
-        ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
-      if(typeof response.payload.message_id!=='string')throw new Error('External provider has no delivery receipt');
-      return {status:'sent',target,message_id:response.payload.message_id};
+      const shadowId = this.options.store.imConversation(config.agentId, deliveryTarget);
+      await this.options.flushConversation?.(config, binding, shadowId);
+      if (shadowId && inbox.blocking(config.agentId, joinThreadTarget(shadowId, inThread))) {
+        return {status:'held_for_revalidation',target,message:'Read new messages in this conversation and reconsider this draft before sending.'};
+      }
+      const internalShadowOnly = !rawTarget.startsWith('external:')
+        && !!shadowId
+        && inbox.latestHumanTriggerIsInternalIm(config.agentId, shadowId, deliveryTarget);
+      inbox.preparePublication(operationId, target, publicationBody, binding.agentId);
+      try {
+        if ((config.collaborationScope ?? 'team') !== 'team' && shadowId) {
+          await this.request(config, 'pa.action.status', { request_key: operationId, conversation_id: shadowId, check_scope: true });
+        }
+        const extAttachments = hasLocalMedia
+          ? await prepareLocalAttachments(this.options.stageExternalImage, undefined, {
+              agentId: config.agentId, conversationId: deliveryTarget, operationId,
+              lifecycleRevision: this.options.store.lifecycle.assert(config.agentId), signal,
+            }, paths, undefined, call.args.attachments)
+          : undefined;
+        if (hasLocalMedia) {
+          signal.throwIfAborted();
+          await this.options.flushConversation?.(config, binding, shadowId);
+          if (shadowId && inbox.blocking(config.agentId, joinThreadTarget(shadowId, inThread))) {
+            const held = {status:'held_for_revalidation',target,message:'Read the new messages before sending this draft.'};
+            inbox.settlePublication(operationId, 'held', held);
+            return held;
+          }
+        }
+        const externalText = taskCards?.length ? await externalTaskCardText(this.options, config.agentId, text, taskCards) : text;
+        inbox.settlePublication(operationId, 'sending');
+        const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${deliveryTarget}`,text:externalText,
+          ...(extAttachments?.length ? {attachments: extAttachments} : {}),
+          ...(taskCards?.length ? {task_cards: taskCards} : {}),
+          ...(internalShadowOnly ? {internal_shadow_only: true} : {}),
+          ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
+        if(typeof response.payload.message_id!=='string')throw new Error('External provider has no delivery receipt');
+        const result={status:'sent',target,message_id:response.payload.message_id,...(typeof response.payload.conversation_id==='string'?{conversation_id:response.payload.conversation_id}:{})};
+        inbox.settlePublication(operationId,'confirmed',result);
+        return result;
+      } catch (error) {
+        if (this.isScopeRestricted(error)) {
+          const restricted = this.scopeRestrictedResult(target);
+          inbox.settlePublication(operationId, 'rejected', restricted);
+          return restricted;
+        }
+        if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const rejected = {status:'not_sent',target,reason:error.message};
+          inbox.settlePublication(operationId,'rejected',rejected);
+          return rejected;
+        }
+        if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'rejected') {
+          inbox.settlePublication(operationId,'rejected');
+          throw new Error(error.detail ? JSON.stringify(error.detail) : error.code ?? error.message);
+        }
+        if (inbox.publication(operationId)?.state !== 'confirmed') inbox.settlePublication(operationId, 'unknown');
+        if (error instanceof RelayDeliveryError && error.delivery === 'unknown') {
+          const receipt = await this.screenshotReceipt(config, binding, target, operationId).catch(() => undefined);
+          if (receipt?.found === true && typeof receipt.message_id === 'string') {
+            const recovered = {status:'sent',target,message_id:receipt.message_id,...(typeof receipt.conversation_id==='string'?{conversation_id:receipt.conversation_id}:{})};
+            inbox.settlePublication(operationId,'confirmed',recovered);
+            return recovered;
+          }
+        }
+        if (hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
+        throw error;
+      }
     }
-    if (inbox.blocking(config.agentId,conversation)) return {status:'held_for_revalidation',target,
+    if (conversation !== config.personal!.conversationId) await this.options.flushConversation?.(config, binding, conversation);
+    if (inbox.blocking(config.agentId,reviewTarget)) return {status:'held_for_revalidation',target,
       message:'Read new messages in this conversation and reconsider this draft before sending.'};
     inbox.preparePublication(operationId,target,publicationBody,binding.agentId);
+    let attachments = call.args.attachments ?? [];
+    if (hasLocalMedia) {
+      if (conversation !== config.personal!.conversationId) {
+        try {
+          await this.request(config, 'pa.action.status', {request_key:operationId,conversation_id:conversation,prepare_screenshot:!!paths?.length,prepare_attachment:true});
+        } catch (error) {
+          if (this.isScopeRestricted(error)) {
+            const restricted = this.scopeRestrictedResult(target);
+            inbox.settlePublication(operationId, 'rejected', restricted);
+            return restricted;
+          }
+          throw error;
+        }
+      }
+      attachments = await prepareLocalAttachments(this.options.uploadScreenshot, this.options.uploadAttachment, {
+        agentId:config.agentId, conversationId:config.personal!.conversationId, operationId,
+        lifecycleRevision:this.options.store.lifecycle.assert(config.agentId), signal,
+      }, paths, filePaths, call.args.attachments, { includeLocalPath: conversation !== config.personal!.conversationId });
+      signal.throwIfAborted();
+      if (conversation !== config.personal!.conversationId) await this.options.flushConversation?.(config, binding, conversation);
+      if (inbox.blocking(config.agentId,reviewTarget)) {
+        const result = {status:'held_for_revalidation',target,message:'Read the new messages before sending this draft.'};
+        inbox.settlePublication(operationId, 'held', result);
+        return result;
+      }
+    }
     if (conversation === config.personal!.conversationId) {
       if(representation==='owner')throw new Error('Owner representation cannot target the owner PA conversation');
       // Private owner replies use the ordinary publication path, including IntelligentUI.
       inbox.settlePublication(operationId,'sending');
       try {
         const response=await this.options.relay.request('agent.message',{node_id:this.options.nodeId,to:`conversation:${conversation}`,text,
-          attachments:call.args.attachments ?? [],...(interactive ? {interactive} : {}),
+          attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}),
           ...(incident?{pa_incident_ref:incident}:{}),from_session_id:`${config.agentId}|tool_call:${operationId}`});
         if(typeof response.payload.message_id !== 'string') throw new Error('Missing actual delivery receipt');
         const result={status:'sent',target,message_id:response.payload.message_id,conversation_id:response.payload.conversation_id};
@@ -220,15 +638,32 @@ export class PersonalAssistant {
         if(incident)await this.request(config,'pa.incident.receipt',{incident_ref:incident,message_id:response.payload.message_id});
         return result;
       } catch(error) {
-        if (interactive && error instanceof RelayDeliveryError && error.delivery === 'rejected') {
+        if (hasLocalMedia && error instanceof RelayDeliveryError && error.delivery === 'not-sent') {
+          const result = {status:'not_sent',target,reason:error.message};
+          inbox.settlePublication(operationId,'rejected',result);
+          return result;
+        }
+        if ((interactive || hasLocalMedia || taskCards?.length) && error instanceof RelayDeliveryError && error.delivery === 'rejected') {
           inbox.settlePublication(operationId,'rejected');
           throw new Error(error.detail ? JSON.stringify(error.detail) : error.code ?? error.message);
         }
-        if(inbox.publication(operationId)?.state!=='confirmed')inbox.settlePublication(operationId,'unknown');throw error;
+        if(inbox.publication(operationId)?.state!=='confirmed')inbox.settlePublication(operationId,'unknown');
+        if (hasLocalMedia) return unknownScreenshotReceipt(target, operationId);
+        throw error;
       }
     }
-    const proposal = await this.request(config,'pa.action.prepare',{request_key:operationId,representation,conversation_id:conversation,
-      ...(incident?{incident_ref:incident}:{}),content:text,attachments:call.args.attachments ?? [],...(interactive ? {interactive} : {})});
+    let proposal: Data;
+    try {
+      proposal = await this.request(config,'pa.action.prepare',{request_key:operationId,representation,conversation_id:conversation,
+        ...(incident?{incident_ref:incident}:{}),content:text,attachments,...(interactive ? {interactive} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {})});
+    } catch (error) {
+      if (this.isScopeRestricted(error)) {
+        const restricted = this.scopeRestrictedResult(target);
+        inbox.settlePublication(operationId, 'rejected', restricted);
+        return restricted;
+      }
+      throw error;
+    }
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string') {
       const result={status:'sent',target,message_id:proposal.message_id,conversation_id:proposal.conversation_id};
       inbox.settlePublication(operationId,'confirmed',result); return result;
@@ -239,7 +674,7 @@ export class PersonalAssistant {
       payload_digest:proposal.payload_digest,evidence_digest:proposal.evidence_digest,verdict});
     if (verdict.decision !== 'allow' || !receipt.verdict_ref) {
       const result = {status:verdict.decision === 'allow'?'unavailable':verdict.decision,target,reason:verdict.reason,
-        message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision.'};
+        message:'Nothing was sent. Continue safe work; use a different, reduced disclosure if possible. Ask the owner only for a necessary new decision, and state your recommendation or question directly without claiming a send attempt failed or that the channel is locked.'};
       // An unavailable reviewer remains retryable under the same operation after recovery.
       if (result.status !== 'unavailable') inbox.settlePublication(operationId,'held',result);
       return result;
@@ -253,16 +688,34 @@ export class PersonalAssistant {
       inbox.settlePublication(operationId,'confirmed',result);
       return result;
     } catch(error) {
+      if (this.isScopeRestricted(error)) {
+        const restricted = this.scopeRestrictedResult(target);
+        inbox.settlePublication(operationId, 'rejected', restricted);
+        return restricted;
+      }
       const rejected=interactive && (error as {detail?:{code?:string}}).detail?.code==='invalid_interactive_source';
-      inbox.settlePublication(operationId,rejected?'rejected':'unknown'); throw error;
+      if (hasLocalMedia && !rejected && error instanceof Error
+        && (error instanceof RelayDeliveryError ? error.delivery !== 'unknown' : 'detail' in error)) {
+        const result = {status:'not_sent',target,reason:error.message};
+        inbox.settlePublication(operationId,'rejected',result);
+        return result;
+      }
+      inbox.settlePublication(operationId,rejected?'rejected':'unknown');
+      if (hasLocalMedia && !rejected) return unknownScreenshotReceipt(target, operationId);
+      throw error;
     }
   }
 
   /** Freeze and consume a provider permit immediately before the real channel send. */
   async external(config:AgentConfiguration,binding:SessionBinding,delivery:ExternalDelivery):Promise<string> {
     if(!delivery.shadowId)throw new Error('External source has not yet synchronized');
+    await this.options.flushConversation?.(config, binding, delivery.shadowId);
+    const kind=delivery.provider ?? 'feishu';
+    const destination=kind==='wechat'
+      ? {bot_id:delivery.appId,chat_id:delivery.chatId,source_id:delivery.sourceId}
+      : {app_id:delivery.appId,chat_id:delivery.chatId,source_id:delivery.sourceId};
     const proposal=await this.request(config,'pa.action.prepare',{request_key:delivery.operationId,incident_ref:delivery.incidentRef,
-      conversation_id:delivery.shadowId,content:delivery.text,transport:{kind:'feishu',destination:{app_id:delivery.appId,chat_id:delivery.chatId,source_id:delivery.sourceId},card:delivery.card}});
+      conversation_id:delivery.shadowId,content:delivery.text,...(delivery.attachments?.length?{attachments:delivery.attachments}:{}),...(delivery.taskCards?.length?{task_cards:delivery.taskCards}:{}),transport:{kind,destination,card:delivery.card}});
     if(proposal.owner_private===true)return delivery.dispatch(delivery.text,delivery.card);
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string')return proposal.message_id;
     if(['sending','unknown'].includes(String(proposal.state)))throw new Error('External outcome unknown; no automatic resend');
@@ -281,16 +734,25 @@ export class PersonalAssistant {
       throw error;
     }
   }
-  private async resolve(config:AgentConfiguration,target:string):Promise<string> {
+  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string): Promise<string> {
     if ([config.personal!.ownerId,`user:${config.personal!.ownerId}`,config.personal!.conversationId].includes(target)) return config.personal!.conversationId;
     const id=target.replace(/^conversation:/,'');
     if(id.startsWith('c_'))return id;
-    const result=await this.options.relay.request('conversation.query',{node_id:this.options.nodeId,agent_id:config.agentId,
-      request_id:randomUUID(),action:'resolve_target',target});
-    if(!result.payload.ok)throw new Error('Recipient is unavailable');
+    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target});
+    if(!result.payload.ok) {
+      const err = result.payload.error as { code?: string; message?: string } | string | undefined;
+      if ((typeof err === 'object' && err?.code === 'collaboration_scope_restricted') || err === 'collaboration_scope_restricted') {
+        throw Object.assign(new Error(typeof err === 'object' && err?.message ? err.message : 'collaboration_scope_restricted'), { code: 'collaboration_scope_restricted', detail: err });
+      }
+      throw new Error('Recipient is unavailable');
+    }
     const resolved=(result.payload.result as Data).target;
-    if(typeof resolved!=='string')throw new Error('Recipient is not a resolved conversation');
+    if(typeof resolved!=='string') {
+      if ((config.collaborationScope ?? 'team') !== 'team') {
+        throw Object.assign(new Error('collaboration_scope_restricted'), { code: 'collaboration_scope_restricted' });
+      }
+      throw new Error('Recipient is not a resolved conversation');
+    }
     return resolved.replace(/^conversation:/,'');
   }
-
 }

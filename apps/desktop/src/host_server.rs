@@ -1,0 +1,4066 @@
+use crate::generated_desktop_local::{self, LocalAdminCommand, LocalBridgeMethod, LocalBridgeReply};
+use crate::autostart::{get_desktop_login_autostart, set_desktop_login_autostart};
+use crate::config::{
+    append_host_log, classify_deep_link_connect, current_desktop_platform_id,
+    local_node_bridge_endpoint, normalize_im_origin, random_hex_token, resolve_default_im_origin,
+    sha256_hex, write_private_json, DeepLinkConnectOutcome, DesktopPaths, HostRuntimeStateFile,
+    PendingServerSwitch, PersistedHostConfig, StoredSessionEntry, StoredSessionsFile,
+};
+use crate::local_node::{
+    ensure_seed_bundle_installed, has_pending_seed_bundle, open_external_url,
+    open_or_reveal_workspace_path, reconcile_ready_seed_bundle, reconcile_webview_ui_cache,
+    resolve_active_bundle, resolve_active_ui_bundle, run_local_admin_sync, seed_error_guidance,
+    stop_all_managed_local_nodes, sync_seed_desktop_defaults, ActiveBundlePaths, LocalAdminResult,
+};
+use crate::read_history::{ReadRequest as HistoryRead, Scope as HistoryScope, Store as HistoryStore, WriteRequest as HistoryWrite};
+use crate::notifications::{
+    clear_stale_notifications, spawn_notification_daemon, ActiveDaemonSession, DesktopUiBridge, NotificationCenterState,
+};
+use axum::body::Body;
+use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{any, get, post, put};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::{oneshot, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
+
+#[path = "generated_desktop_http.rs"]
+pub(crate) mod desktop_http;
+
+const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
+
+#[derive(Clone)]
+struct VerifiedAuthIdentity {
+    owner_id: String,
+    cached_at: Instant,
+}
+
+#[derive(Clone)]
+struct LocalTrajectoryTicket {
+    agent_id: String,
+    session_id: String,
+    owner_id: String,
+    node_epoch: i64,
+    access_token: String,
+    im_origin: String,
+    bridge_endpoint: String,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeedPreparationState {
+    Ready,
+    Preparing,
+    Failed(String),
+}
+
+type RefreshError = (StatusCode, String);
+type RefreshResult = Result<(Value, String), RefreshError>;
+
+struct RefreshFlight {
+    origin: String,
+    epoch: u64,
+    refresh_token: String,
+    result: watch::Receiver<Option<RefreshResult>>,
+}
+
+impl RefreshFlight {
+    fn matches_session(&self, state: &HostSharedState, token: &str) -> bool {
+        let config = state.host_config.read().unwrap();
+        config.im_origin == self.origin && config.context_epoch == self.epoch
+            && state.sessions.read().unwrap().by_origin.get(&self.origin)
+                .is_some_and(|entry| entry.refresh_token == token)
+    }
+}
+
+fn session_changed() -> RefreshError {
+    (StatusCode::CONFLICT, "Desktop session changed".into())
+}
+
+pub struct HostSharedState {
+    pub paths: DesktopPaths,
+    pub seed_archives_dir: Option<PathBuf>,
+    pub dev_repo_root: Option<PathBuf>,
+    pub port: u16,
+    pub cap_token: String,
+    pub boot_nonce: String,
+    pub reload_token: String,
+    pub host_config: RwLock<PersistedHostConfig>,
+    pub sessions: RwLock<StoredSessionsFile>,
+    read_history: Mutex<HistoryStore>,
+    pub seed_status: RwLock<SeedPreparationState>,
+    pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
+    pub deep_link_error: Mutex<Option<String>>,
+    pub http_client: reqwest::Client,
+    auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
+    trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
+    pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
+    pub session_epoch_tx: watch::Sender<u64>,
+    pub notification_center: Arc<NotificationCenterState>,
+    pub ui_bridge: Arc<dyn DesktopUiBridge>,
+    pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+    pub node_lifecycle: Arc<Mutex<()>>,
+    refresh_lock: tokio::sync::Mutex<()>,
+    refresh_flight: Mutex<Weak<RefreshFlight>>,
+    finishing_session: std::sync::atomic::AtomicBool,
+    pub updater: crate::updater::DesktopUpdaterController,
+}
+
+impl HostSharedState {
+    /// Let an accepted rotating-token exchange persist its result within the quit budget.
+    pub async fn finish_auth_for_exit(&self, remaining: Duration) {
+        self.finishing_session.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _refresh = tokio::time::timeout(remaining, self.refresh_lock.lock()).await;
+    }
+
+    /// Hold the session read lock through a notification side effect so a switch cannot overtake it.
+    pub(crate) fn with_notification_session(&self, expected: &ActiveDaemonSession, action: impl FnOnce()) {
+        let current = self.session_tx.borrow();
+        if current.as_ref().is_some_and(|s| s.same_principal(expected)) {
+            action();
+        }
+    }
+
+    fn set_notification_session(&self, next: Option<ActiveDaemonSession>) {
+        self.session_tx.send_modify(|current| {
+            let changed = match (current.as_ref(), next.as_ref()) {
+                (Some(old), Some(new)) => !old.same_principal(new),
+                (None, None) => false,
+                _ => true,
+            };
+            if changed {
+                clear_stale_notifications(&self.paths, None);
+                self.ui_bridge.clear_session_navigation();
+                self.notification_center.clear_conversations(self.ui_bridge.as_ref());
+                self.notification_center.set_ws_connected(false);
+            }
+            *current = next;
+        });
+    }
+
+    pub fn is_seed_ready(&self) -> bool {
+        matches!(*self.seed_status.read().unwrap(), SeedPreparationState::Ready)
+    }
+
+    pub fn seed_error(&self) -> Option<String> {
+        match &*self.seed_status.read().unwrap() {
+            SeedPreparationState::Failed(msg) => Some(msg.clone()),
+            _ => None,
+        }
+    }
+}
+
+pub struct RunningHostServer {
+    pub state: Arc<HostSharedState>,
+    pub port: u16,
+    pub bootstrap_url: String,
+    shutdown_rx: Option<oneshot::Receiver<()>>,
+}
+
+impl RunningHostServer {
+    pub fn bootstrap_url_for(&self, next_path: &str) -> String {
+        let next = if next_path.starts_with('/') {
+            next_path
+        } else {
+            "/chat"
+        };
+        let mut u = url::Url::parse(&format!("http://127.0.0.1:{}{}", self.port, desktop_http::BOOTSTRAP.path))
+            .expect("valid loopback url");
+        desktop_http::BootstrapQuery { nonce: self.state.boot_nonce.clone(), next: Some(next.into()), _cb: None }.append_to(&mut u);
+        u.to_string()
+    }
+
+    pub fn take_shutdown_receiver(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.shutdown_rx.take()
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_or_init_host_config(
+    paths: &DesktopPaths,
+    seed_archives_dir: Option<&Path>,
+    override_origin: Option<&str>,
+) -> PersistedHostConfig {
+    let fallback_origin = resolve_default_im_origin(paths, seed_archives_dir);
+    let mut cfg = match fs::read_to_string(paths.host_config_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PersistedHostConfig>(&raw).ok())
+    {
+        Some(mut disk_cfg) => {
+            match normalize_im_origin(&disk_cfg.im_origin) {
+                Ok(valid) => disk_cfg.im_origin = valid,
+                Err(reason) => {
+                    append_host_log(
+                        Some(paths),
+                        "WARN",
+                        &format!(
+                            "Resetting invalid persisted im_origin '{}' to '{}': {}",
+                            disk_cfg.im_origin, fallback_origin, reason
+                        ),
+                    );
+                    disk_cfg.im_origin = fallback_origin;
+                    disk_cfg.context_epoch = disk_cfg.context_epoch.saturating_add(1);
+                }
+            }
+            disk_cfg
+        }
+        None => PersistedHostConfig {
+            persisted_port: 0,
+            im_origin: fallback_origin,
+            context_epoch: 1,
+        },
+    };
+    if let Some(origin) = override_origin {
+        if let Ok(norm) = normalize_im_origin(origin) {
+            if cfg.im_origin != norm {
+                cfg.im_origin = norm;
+                cfg.context_epoch += 1;
+            }
+        }
+    }
+    if cfg.context_epoch == 0 {
+        cfg.context_epoch = 1;
+    }
+    cfg
+}
+
+pub fn write_host_state_snapshot(state: &HostSharedState) -> Result<(), String> {
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let seed_ready = state.is_seed_ready();
+    write_private_json(
+        &state.paths.host_state_path(),
+        &HostRuntimeStateFile {
+            pid: std::process::id(),
+            port: state.port,
+            ready: seed_ready,
+            host_ready: true,
+            seed_ready,
+            im_origin,
+            reload_token: state.reload_token.clone(),
+            boot_nonce: state.boot_nonce.clone(),
+        },
+    )
+}
+
+pub fn spawn_seed_unpack_worker(state: Arc<HostSharedState>) {
+    std::thread::spawn(move || {
+        match ensure_seed_bundle_installed(&state.paths, state.seed_archives_dir.as_deref()) {
+            Ok(_) => {
+                *state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+                let im_origin = state.host_config.read().unwrap().im_origin.clone();
+                let _ = reconcile_webview_ui_cache(
+                    &state.paths,
+                    &im_origin,
+                    state.dev_repo_root.as_deref(),
+                    state.seed_archives_dir.as_deref(),
+                );
+                let _ = write_host_state_snapshot(&state);
+                state.ui_bridge.reload_webview(None);
+            }
+            Err(err) => {
+                append_host_log(
+                    Some(&state.paths),
+                    "ERROR",
+                    &format!("Seed bundle preparation failed: {}", err),
+                );
+                *state.seed_status.write().unwrap() = SeedPreparationState::Failed(err);
+            }
+        }
+    });
+}
+
+/// Evaluate a `crewden-desktop://...` deep link uniformly across cold start, Windows forward, and macOS `Opened`.
+pub fn handle_deep_link_url(state: &HostSharedState, raw_url: &str) {
+    match classify_deep_link_connect(raw_url) {
+        DeepLinkConnectOutcome::Valid {
+            origin,
+            is_cleartext_http,
+        } => {
+            *state.deep_link_error.lock().unwrap() = None;
+            let current_origin = state.host_config.read().unwrap().im_origin.clone();
+            if origin != current_origin {
+                *state.pending_server_switch.lock().unwrap() = Some(PendingServerSwitch {
+                    target_origin: origin,
+                    is_cleartext_http,
+                });
+                state.ui_bridge.focus_window();
+                state.ui_bridge.notify_host_context_updated();
+            } else {
+                *state.pending_server_switch.lock().unwrap() = None;
+                state.ui_bridge.focus_window();
+            }
+        }
+        DeepLinkConnectOutcome::RejectedPublicHttp { attempted_origin } => {
+            *state.pending_server_switch.lock().unwrap() = None;
+            let msg = format!(
+                "已拦截不安全的明文连接请求（{}）。官方与公网 IM 服务必须使用 https:// 加密连接，当前服务保持不变。",
+                attempted_origin
+            );
+            append_host_log(Some(&state.paths), "WARN", &msg);
+            *state.deep_link_error.lock().unwrap() = Some(msg);
+            state.ui_bridge.focus_window();
+            state.ui_bridge.notify_host_context_updated();
+        }
+        DeepLinkConnectOutcome::Invalid(reason) => {
+            let msg = format!("无法识别的服务连接请求：{}", reason);
+            append_host_log(Some(&state.paths), "WARN", &msg);
+            *state.deep_link_error.lock().unwrap() = Some(msg);
+            state.ui_bridge.focus_window();
+            state.ui_bridge.notify_host_context_updated();
+        }
+        DeepLinkConnectOutcome::NotConnectUrl => {
+            if let Ok(Some((scope, route))) = crate::config::parse_notification_link(raw_url) {
+                let active = state.session_tx.borrow();
+                if active.as_ref().is_some_and(|session| session.notification_scope() == scope) {
+                    state.ui_bridge.activate_route(&route);
+                }
+            } else {
+                state.ui_bridge.focus_window();
+            }
+        }
+    }
+}
+
+fn load_sessions(paths: &DesktopPaths) -> StoredSessionsFile {
+    fs::read_to_string(paths.sessions_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StoredSessionsFile>(&raw).ok())
+        .unwrap_or_default()
+}
+
+async fn bind_persisted_loopback(preferred_port: u16) -> Result<(TcpListener, u16), String> {
+    if preferred_port > 0 {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", preferred_port)).await {
+            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            return Ok((listener, port));
+        }
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("Failed to bind loopback server: {}", e))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    Ok((listener, port))
+}
+
+/// Start the resident loopback server (`127.0.0.1:<persisted_port>`) and background notification daemon.
+pub async fn start_host_server(
+    paths: DesktopPaths,
+    override_origin: Option<&str>,
+    dev_repo_root: Option<PathBuf>,
+    ui_bridge: Arc<dyn DesktopUiBridge>,
+) -> Result<RunningHostServer, String> {
+    start_host_server_full(paths, override_origin, None, dev_repo_root, None, ui_bridge).await
+}
+
+/// Start the resident loopback server with optional seed preparation and cold-start deep-link evaluation.
+pub async fn start_host_server_full(
+    paths: DesktopPaths,
+    override_origin: Option<&str>,
+    seed_archives_dir: Option<PathBuf>,
+    dev_repo_root: Option<PathBuf>,
+    initial_deep_link: Option<&str>,
+    ui_bridge: Arc<dyn DesktopUiBridge>,
+) -> Result<RunningHostServer, String> {
+    sync_seed_desktop_defaults(&paths, seed_archives_dir.as_deref());
+    reconcile_ready_seed_bundle(&paths, seed_archives_dir.as_deref())?;
+    let mut host_cfg = load_or_init_host_config(&paths, seed_archives_dir.as_deref(), override_origin);
+    let _ = reconcile_webview_ui_cache(
+        &paths,
+        &host_cfg.im_origin,
+        dev_repo_root.as_deref(),
+        seed_archives_dir.as_deref(),
+    );
+    let (listener, port) = bind_persisted_loopback(host_cfg.persisted_port).await?;
+    host_cfg.persisted_port = port;
+    write_private_json(&paths.host_config_path(), &host_cfg)?;
+
+    // The retired diagnostic log contains private previews and has no product reader.
+    match fs::remove_file(paths.notifications_log_path()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot remove legacy desktop notification previews: {e}")),
+    }
+    let sessions = load_sessions(&paths);
+    let initial_daemon_session = sessions
+        .by_origin
+        .get(&host_cfg.im_origin)
+        .cloned()
+        .map(|s| ActiveDaemonSession {
+            im_origin: host_cfg.im_origin.clone(),
+            session: s,
+        });
+
+    clear_stale_notifications(&paths, initial_daemon_session.as_ref());
+    let (session_tx, session_rx) = watch::channel(initial_daemon_session);
+    let (session_epoch_tx, _) = watch::channel(host_cfg.context_epoch);
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+    let cap_token = random_hex_token(32);
+    let boot_nonce = random_hex_token(24);
+    let reload_token = random_hex_token(24);
+
+    let http_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(150))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let notification_center = Arc::new(NotificationCenterState::default());
+    let needs_seed_unpack = dev_repo_root.is_none()
+        && std::env::var("CREWDEN_DEV_REPO_ROOT")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_none()
+        && has_pending_seed_bundle(&paths, seed_archives_dir.as_deref());
+    let initial_seed_state = if needs_seed_unpack {
+        SeedPreparationState::Preparing
+    } else {
+        SeedPreparationState::Ready
+    };
+
+    let state = Arc::new(HostSharedState {
+        paths: paths.clone(),
+        seed_archives_dir,
+        dev_repo_root,
+        port,
+        cap_token,
+        boot_nonce: boot_nonce.clone(),
+        reload_token: reload_token.clone(),
+        host_config: RwLock::new(host_cfg.clone()),
+        sessions: RwLock::new(sessions),
+        read_history: Mutex::new(HistoryStore::new(paths.desktop_home.join("read-history"))),
+        seed_status: RwLock::new(initial_seed_state),
+        pending_server_switch: Mutex::new(None),
+        deep_link_error: Mutex::new(None),
+        http_client: http_client.clone(),
+        auth_cache: Mutex::new(HashMap::new()),
+        trajectory_tickets: Mutex::new(HashMap::new()),
+        session_tx,
+        session_epoch_tx,
+        notification_center: notification_center.clone(),
+        ui_bridge: ui_bridge.clone(),
+        shutdown_tx: Mutex::new(Some(shutdown_tx)),
+        node_lifecycle: Arc::new(Mutex::new(())),
+        refresh_lock: tokio::sync::Mutex::new(()),
+        refresh_flight: Mutex::new(Weak::new()),
+        finishing_session: std::sync::atomic::AtomicBool::new(false),
+        updater: crate::updater::DesktopUpdaterController::default(),
+    });
+
+    if state.is_seed_ready() {
+        let initial_owner = state
+            .sessions
+            .read()
+            .unwrap()
+            .by_origin
+            .get(&host_cfg.im_origin)
+            .map(|s| s.owner_id.clone());
+        crate::updater::try_promote_staged_update_on_startup(
+            &state,
+            &host_cfg.im_origin,
+            initial_owner.as_deref(),
+        );
+        let _ = reconcile_webview_ui_cache(
+            &state.paths,
+            &host_cfg.im_origin,
+            state.dev_repo_root.as_deref(),
+            state.seed_archives_dir.as_deref(),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    crate::notifications::macos_notify::install_click_handler(Arc::downgrade(&state));
+
+    if let Some(dl) = initial_deep_link {
+        handle_deep_link_url(&state, dl);
+    }
+
+    write_host_state_snapshot(&state)?;
+
+    if needs_seed_unpack {
+        spawn_seed_unpack_worker(state.clone());
+    }
+
+    spawn_notification_daemon(state.clone(), session_rx);
+    crate::updater::spawn_updater_daemon(state.clone());
+
+    let router = build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mut url = url::Url::parse(&format!("http://127.0.0.1:{}{}", port, desktop_http::BOOTSTRAP.path))
+        .expect("valid loopback URL");
+    desktop_http::BootstrapQuery { nonce: boot_nonce, next: Some("/chat".into()), _cb: None }.append_to(&mut url);
+    let bootstrap_url = url.to_string();
+    Ok(RunningHostServer {
+        state,
+        port,
+        bootstrap_url,
+        shutdown_rx: Some(shutdown_rx),
+    })
+}
+
+fn build_router(state: Arc<HostSharedState>) -> Router {
+    desktop_http::routes()
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(state)
+}
+
+// The declared JSON routes already return buffered payloads. Check the exact serialized bytes before the WebView receives them.
+async fn checked_json_response(response: Response, valid: fn(&Value) -> bool) -> Response {
+    let status = response.status();
+    let failure = status.is_client_error() || status.is_server_error();
+    if !status.is_success() && !failure {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    if let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await {
+        if failure {
+            // Axum extractors reject invalid input before entering the handler, sometimes with plain text.
+            if parts.headers.get("content-type").and_then(|h| h.to_str().ok()).is_none_or(|h| !h.starts_with("application/json")) {
+                return json_error(status, status.canonical_reason().unwrap_or("Desktop request failed"));
+            }
+            if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| desktop_http::valid_http_error(&value)) {
+                return Response::from_parts(parts, Body::from(bytes));
+            }
+        } else if serde_json::from_slice::<Value>(&bytes).is_ok_and(|value| valid(&value)) {
+            return Response::from_parts(parts, Body::from(bytes));
+        }
+    }
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Invalid Desktop operation response")
+}
+
+fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
+    (status, Json(json!({ "detail": detail.into() }))).into_response()
+}
+
+fn verify_reload_token(state: &HostSharedState, headers: &HeaderMap) -> Result<(), Response> {
+    let provided = headers
+        .get("x-crewden-reload-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if provided.is_empty() || provided != state.reload_token {
+        return Err(json_error(StatusCode::FORBIDDEN, "Invalid internal reload token"));
+    }
+    Ok(())
+}
+
+fn verify_capability_guard(state: &HostSharedState, headers: &HeaderMap) -> Result<(), Response> {
+    let expected_origin = format!("http://127.0.0.1:{}", state.port);
+    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+        if origin != expected_origin {
+            return Err(json_error(
+                StatusCode::FORBIDDEN,
+                "Cross-origin access to Crewden loopback host is forbidden",
+            ));
+        }
+    }
+    let cookie_hdr = headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let has_cap = cookie_hdr.split(';').any(|part| {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            k.trim() == CAP_COOKIE_NAME && v.trim() == state.cap_token
+        } else {
+            false
+        }
+    });
+    if !has_cap {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Missing Crewden Desktop capability cookie",
+        ));
+    }
+    Ok(())
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let auth = headers.get("authorization")?.to_str().ok()?;
+    let rest = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))?;
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+async fn authenticate_caller(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(String, VerifiedAuthIdentity), Response> {
+    let token = extract_bearer_token(headers)
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Missing Bearer access token"))?;
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let cache_key = format!("{}::{}", im_origin, sha256_hex(token.as_bytes()));
+    {
+        let cache = state.auth_cache.lock().unwrap();
+        if let Some(hit) = cache.get(&cache_key) {
+            if hit.cached_at.elapsed() < Duration::from_secs(5) {
+                return Ok((token, hit.clone()));
+            }
+        }
+    }
+
+    let res = desktop_http::IM_ME.request(&state.http_client, &im_origin)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Upstream IM unavailable"))?;
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED
+        || res.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Invalid or expired session"));
+    }
+    if !res.status().is_success() {
+        return Err(json_error(
+            StatusCode::BAD_GATEWAY,
+            "Could not verify account identity",
+        ));
+    }
+    let user: Value = res
+        .json()
+        .await
+        .map_err(|_| json_error(StatusCode::BAD_GATEWAY, "Malformed user profile"))?;
+    let user_id = user["id"].as_str().unwrap_or("").to_string();
+    let owner_id = user["owner_id"]
+        .as_str()
+        .unwrap_or(&user_id)
+        .to_string();
+    if user_id.is_empty() || owner_id.is_empty() {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Incomplete account identity"));
+    }
+    let verified = VerifiedAuthIdentity {
+        owner_id,
+        cached_at: Instant::now(),
+    };
+    state
+        .auth_cache
+        .lock()
+        .unwrap()
+        .insert(cache_key, verified.clone());
+    Ok((token, verified))
+}
+
+enum HistoryRequest {
+    State,
+    Read(HistoryRead),
+    Write(HistoryWrite),
+}
+
+type HistoryOwner = (String, String, u64);
+
+async fn history_result(state: Arc<HostSharedState>, op: HistoryRequest, owner: Option<HistoryOwner>) -> Result<Value, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        // Keep this lock order through disk commit and identity replacement alike.
+        let config = state.host_config.read().unwrap();
+        let sessions = state.sessions.read().unwrap();
+        let Some(user) = sessions.by_origin.get(&config.im_origin) else {
+            return Err(StatusCode::UNAUTHORIZED);
+        };
+        if let Some((origin,user_id,epoch)) = owner {
+            if origin != config.im_origin || user_id != user.user_id || epoch != config.context_epoch {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
+        let scope = HistoryScope::new(&config.im_origin, &user.user_id);
+        let mut history = state.read_history.lock().unwrap();
+        let generation = history.generation(config.context_epoch, &scope);
+        let expected = match &op {
+            HistoryRequest::Read(r) => Some(&r.generation),
+            HistoryRequest::Write(w) => Some(&w.generation),
+            HistoryRequest::State => None,
+        };
+        if expected.is_some_and(|token| token != &generation) {
+            return Err(StatusCode::CONFLICT);
+        }
+        let response = match op {
+            HistoryRequest::State => {
+                let (usage, conversations) = match history.state(&scope) {
+                    Ok((bytes, conversations)) => (Some(bytes), conversations),
+                    Err(_) => (history.usage().ok(), Vec::new()),
+                };
+                Ok(json!({"generation":generation,"user_id":user.user_id,"im_origin":config.im_origin,
+                    "bytes":usage.unwrap_or(0), "usage_known":usage.is_some(), "conversations":conversations}))
+            },
+            HistoryRequest::Read(r) => history.read(&scope,&r.conversation_id,r.root_id.as_deref()).map(|(messages,topics)| json!({
+                "generation":generation, "messages":messages, "topics":topics,
+            })),
+            HistoryRequest::Write(w) => history.apply(&scope,w.action).map(|bytes| json!({
+                "generation":history.generation(config.context_epoch,&scope), "bytes":bytes,
+            })),
+        };
+        response.map_err(|_:std::io::Error| StatusCode::SERVICE_UNAVAILABLE)
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+async fn history_response(state: Arc<HostSharedState>, headers: HeaderMap, op: HistoryRequest) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) { return err; }
+    let mut response = match history_result(state, op, None).await {
+        Ok(value) => Json(value).into_response(),
+        Err(status) => json_error(status, "Desktop history is unavailable in this context"),
+    };
+    response.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(tag="action", rename_all="snake_case")]
+enum HistorySocketRequest {
+    State { seq: u64 },
+    Read { seq: u64, #[serde(flatten)] read: HistoryRead },
+}
+
+// WebViews limit concurrent HTTP/1 requests per origin. IM proxy requests on slow networks
+// can otherwise queue an entirely local text read behind several remote round trips.
+async fn handle_history_socket(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    if let Err(err) = verify_capability_guard(&state,&headers) { return err; }
+    let owner = {
+        let cfg = state.host_config.read().unwrap();
+        let sessions = state.sessions.read().unwrap();
+        let Some(session) = sessions.by_origin.get(&cfg.im_origin) else {
+            return json_error(StatusCode::UNAUTHORIZED, "Desktop login required");
+        };
+        (cfg.im_origin.clone(), session.user_id.clone(), cfg.context_epoch)
+    };
+    upgrade.max_message_size(16 * 1024).on_upgrade(move |mut socket| async move {
+        while let Some(Ok(frame)) = socket.recv().await {
+            let text = match frame {
+                AxumWsMessage::Text(text) => text,
+                AxumWsMessage::Close(_) => break,
+                _ => continue,
+            };
+            let (seq, op) = match serde_json::from_str::<HistorySocketRequest>(&text) {
+                Ok(HistorySocketRequest::State {seq}) => (seq, HistoryRequest::State),
+                Ok(HistorySocketRequest::Read {seq,read}) => (seq, HistoryRequest::Read(read)),
+                Err(_) => break,
+            };
+            let (status,result) = match history_result(state.clone(),op,Some(owner.clone())).await {
+                Ok(result) => (StatusCode::OK,result),
+                Err(status) => (status,Value::Null),
+            };
+            let reply = json!({"seq":seq,"status":status.as_u16(),"result":result});
+            if socket.send(AxumWsMessage::Text(reply.to_string().into())).await.is_err() { break; }
+        }
+    })
+}
+
+async fn handle_history_state(State(state): State<Arc<HostSharedState>>, headers: HeaderMap) -> Response {
+    history_response(state, headers, HistoryRequest::State).await
+}
+async fn handle_history_read(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, Json(body): Json<HistoryRead>) -> Response {
+    history_response(state, headers, HistoryRequest::Read(body)).await
+}
+async fn handle_history_write(State(state): State<Arc<HostSharedState>>, headers: HeaderMap, Json(body): Json<HistoryWrite>) -> Response {
+    history_response(state, headers, HistoryRequest::Write(body)).await
+}
+
+async fn handle_bootstrap(
+    State(state): State<Arc<HostSharedState>>,
+    Query(query): Query<desktop_http::BootstrapQuery>,
+) -> Response {
+    if query.nonce != state.boot_nonce {
+        return json_error(StatusCode::FORBIDDEN, "Invalid bootstrap nonce");
+    }
+    let next = query
+        .next
+        .as_deref()
+        .filter(|p| p.starts_with('/') && !p.starts_with("//"))
+        .unwrap_or("/chat");
+    let cookie = format!(
+        "{}={}; HttpOnly; SameSite=Strict; Path=/",
+        CAP_COOKIE_NAME, state.cap_token
+    );
+    let mut res = Redirect::temporary(next).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(axum::http::header::SET_COOKIE, val);
+    }
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    res
+}
+
+async fn handle_internal_status(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_reload_token(&state, &headers) {
+        return err;
+    }
+    let cfg = state.host_config.read().unwrap().clone();
+    let seed_ready = state.is_seed_ready();
+    let bundle = if seed_ready {
+        resolve_active_ui_bundle(&state.paths, &cfg.im_origin, state.dev_repo_root.as_deref()).ok()
+    } else {
+        None
+    };
+    let attn = state.ui_bridge.window_attention();
+    Json(json!({
+        "ready": seed_ready,
+        "host_ready": true,
+        "seed_ready": seed_ready,
+        "seed_error": state.seed_error(),
+        "pid": std::process::id(),
+        "port": state.port,
+        "im_origin": cfg.im_origin,
+        "context_epoch": cfg.context_epoch,
+        "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
+        "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
+        "ws_connected": state.notification_center.is_ws_connected(),
+        "unread_total": state.notification_center.unread(),
+        "window_visible": attn.window_visible,
+        "window_focused": attn.visible_and_focused,
+        "has_unsaved_form": attn.has_unsaved_form,
+        "current_route": attn.current_route,
+        "active_ui_version": bundle.as_ref().map(|b| &b.version),
+        "active_node_bin": bundle.as_ref().map(|b| b.node_bin.to_string_lossy()),
+    }))
+    .into_response()
+}
+
+async fn handle_internal_reload(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_reload_token(&state, &headers) {
+        return err;
+    }
+    let origin = headers.get("x-crewden-im-origin").and_then(|header| header.to_str().ok());
+    if let Some(origin) = origin {
+        crate::updater::on_internal_reload_assets(&state, origin);
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct DeepLinkBody {
+    url: Option<String>,
+    route: Option<String>,
+}
+
+async fn handle_internal_deep_link(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<DeepLinkBody>,
+) -> Response {
+    if let Err(err) = verify_reload_token(&state, &headers) {
+        return err;
+    }
+    if let Some(ref raw_url) = body.url {
+        handle_deep_link_url(&state, raw_url);
+        return Json(json!({
+            "ok": true,
+            "im_origin": state.host_config.read().unwrap().im_origin,
+            "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
+            "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
+        }))
+        .into_response();
+    }
+    if let Some(ref target) = body.route {
+        if !target.trim().is_empty() {
+            state.ui_bridge.activate_route(target);
+            return Json(json!({ "ok": true, "route": target })).into_response();
+        }
+    }
+    state.ui_bridge.focus_window();
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AttentionBody {
+    #[serde(default)]
+    current_route: String,
+    has_unsaved_form: Option<bool>,
+    window_visible: Option<bool>,
+    loaded_ui_sha: Option<String>,
+}
+
+async fn handle_internal_attention(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<AttentionBody>,
+) -> Response {
+    if let Err(err) = verify_reload_token(&state, &headers) {
+        return err;
+    }
+    if let Some(visible) = body.window_visible {
+        state.ui_bridge.set_window_visibility(visible);
+    }
+    if let Some(dirty) = body.has_unsaved_form {
+        state.ui_bridge.set_unsaved_form(dirty);
+    }
+    let redirect = if body.current_route.is_empty() {
+        None
+    } else {
+        state.ui_bridge.update_current_route(&body.current_route)
+    };
+    crate::updater::maybe_auto_apply_when_hidden(&state);
+    Json(json!({ "ok": true, "route": redirect.as_deref().unwrap_or(&body.current_route), "navigate_to": redirect })).into_response()
+}
+
+async fn handle_v1_attention(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<AttentionBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if let Some(sha) = &body.loaded_ui_sha {
+        let origin = state.host_config.read().unwrap().im_origin.clone();
+        crate::updater::finish_ui_boot(&state, &origin, sha, true);
+    }
+    if let Some(dirty) = body.has_unsaved_form {
+        state.ui_bridge.set_unsaved_form(dirty);
+    }
+    let redirect = state.ui_bridge.update_current_route(&body.current_route);
+    crate::updater::maybe_auto_apply_when_hidden(&state);
+    Json(json!({ "ok": true, "route": redirect.as_deref().unwrap_or(&body.current_route), "navigate_to": redirect })).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct UpdaterCheckBody {
+    #[serde(default)]
+    manual: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdaterPrefsBody {
+    auto_update: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdaterDismissBody {
+    kind: String,
+}
+
+async fn handle_get_updater(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    Json(crate::updater::build_updater_snapshot(&state)).into_response()
+}
+
+async fn handle_post_updater_check(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: Option<Json<UpdaterCheckBody>>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let manual = body.map(|Json(b)| b.manual).unwrap_or(true);
+    Json(crate::updater::check_for_updates(state, manual).await).into_response()
+}
+
+async fn handle_put_updater_preferences(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<UpdaterPrefsBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    match crate::updater::set_auto_update_preference(state, body.auto_update).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
+}
+
+#[derive(Deserialize)]
+struct EmptyUpdaterBody {}
+
+async fn handle_post_updater_apply(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let bearer = extract_bearer_token(&headers);
+    match crate::updater::apply_desktop_update(state, bearer).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(err) => json_error(StatusCode::CONFLICT, err),
+    }
+}
+
+async fn handle_post_updater_cancel(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let bearer = extract_bearer_token(&headers);
+    match crate::updater::cancel_desktop_update(state, bearer).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(err) => json_error(StatusCode::CONFLICT, err),
+    }
+}
+
+async fn handle_post_updater_open_installer(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(_body): Json<EmptyUpdaterBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    match crate::updater::open_downloaded_installer(&state) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(err) => json_error(StatusCode::BAD_REQUEST, err),
+    }
+}
+
+async fn handle_post_updater_dismiss(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<UpdaterDismissBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    Json(crate::updater::dismiss_updater_notice(&state, &body.kind)).into_response()
+}
+
+async fn handle_internal_shutdown(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_reload_token(&state, &headers) {
+        return err;
+    }
+    let shutdown = state.shutdown_tx.lock().unwrap().take();
+    let paths = state.paths.clone();
+    let dev = state.dev_repo_root.clone();
+    let lock = state.node_lifecycle.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _guard = lock.lock().unwrap();
+        stop_all_managed_local_nodes(&paths, dev.as_deref());
+    })
+    .await;
+    if let Some(tx) = shutdown { let _ = tx.send(()); }
+    Json(json!({ "ok": true })).into_response()
+}
+
+fn build_context_payload(state: &HostSharedState) -> Value {
+    let cfg = state.host_config.read().unwrap().clone();
+    let seed_err = state.seed_error();
+    let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
+    json!({
+        "im_origin": cfg.im_origin,
+        "context_epoch": cfg.context_epoch,
+        "platform": current_desktop_platform_id(),
+        "seed_ready": state.is_seed_ready(),
+        "seed_error": seed_err,
+        "seed_error_guidance": seed_guidance,
+        "host_log_path": state.paths.host_log_path().to_string_lossy(),
+        "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
+        "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
+    })
+}
+
+async fn handle_get_context(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    Json(build_context_payload(&state)).into_response()
+}
+
+#[derive(Deserialize)]
+struct SwitchServerBody {
+    im_origin: String,
+}
+
+pub fn apply_server_switch(
+    state: &HostSharedState,
+    raw_origin: &str,
+) -> Result<PersistedHostConfig, String> {
+    let normalized = normalize_im_origin(raw_origin)?;
+    let mut config = state.host_config.write().unwrap();
+    let mut next_cfg = config.clone();
+    if next_cfg.im_origin != normalized {
+        next_cfg.im_origin = normalized;
+        next_cfg.context_epoch += 1;
+    }
+    *state.pending_server_switch.lock().unwrap() = None;
+    *state.deep_link_error.lock().unwrap() = None;
+    write_private_json(&state.paths.host_config_path(), &next_cfg)?;
+    *config = next_cfg.clone();
+    state.auth_cache.lock().unwrap().clear();
+    state.trajectory_tickets.lock().unwrap().clear();
+    let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
+
+    let daemon_session = state
+        .sessions
+        .read()
+        .unwrap()
+        .by_origin
+        .get(&next_cfg.im_origin)
+        .cloned()
+        .map(|session| ActiveDaemonSession {
+            im_origin: next_cfg.im_origin.clone(),
+            session,
+        });
+    state.set_notification_session(daemon_session);
+    drop(config);
+    let _ = write_host_state_snapshot(state);
+    Ok(next_cfg)
+}
+
+async fn handle_put_server(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SwitchServerBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let prev_origin = state.host_config.read().unwrap().im_origin.clone();
+    match apply_server_switch(&state, &body.im_origin) {
+        Ok(cfg) => {
+            crate::updater::on_server_switched(&state, &prev_origin, &cfg.im_origin);
+            Json(build_context_payload(&state)).into_response()
+        }
+        Err(msg) => json_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn handle_dismiss_pending_server(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    *state.pending_server_switch.lock().unwrap() = None;
+    *state.deep_link_error.lock().unwrap() = None;
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn handle_seed_retry(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let should_spawn = {
+        let mut guard = state.seed_status.write().unwrap();
+        if matches!(*guard, SeedPreparationState::Failed(_)) {
+            *guard = SeedPreparationState::Preparing;
+            true
+        } else {
+            false
+        }
+    };
+    if should_spawn {
+        spawn_seed_unpack_worker(state.clone());
+    }
+    Json(build_context_payload(&state)).into_response()
+}
+
+#[derive(Deserialize)]
+struct OpenExternalBody {
+    url: String,
+}
+
+async fn handle_open_external(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<OpenExternalBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    match open_external_url(&state.paths, &body.url) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(msg) => json_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+fn require_seed_ready(state: &HostSharedState) -> Result<(), Response> {
+    if !state.is_seed_ready() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": "seed_preparing",
+                "detail": state.seed_error().unwrap_or_else(|| "本机运行环境正在初始化，请稍候片刻".to_string()),
+            })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+pub(crate) fn register_login(state: &HostSharedState, enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_desktop_login_autostart(&state.paths, &exe, enabled)
+        .map_err(|e| format!("系统登录自启设置失败，请检查系统登录项后重试 ({e})"))
+}
+
+// Serialize this pair of writes with node lifecycle operations. Authorize the
+// owner before touching the per-user login item, including on rollback.
+pub(crate) fn set_managed_login(
+    state: &HostSharedState,
+    bundle: &ActiveBundlePaths,
+    origin: &str,
+    owner: &str,
+    requested: Option<bool>,
+) -> Result<LocalAdminResult, String> {
+    let paths = &state.paths;
+    let inspect =
+        run_local_admin_sync(paths, bundle, origin, LocalAdminCommand::Supervise, Some(owner), None, None)?;
+    if !inspect.ok {
+        return Ok(inspect);
+    }
+    match inspect.body["ownership"].as_str() {
+        Some("managed_online" | "managed_stopped") => {}
+        ownership => {
+            state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(paths));
+            let (status, code, detail) = if ownership == Some("foreign_owner") {
+                (403, "foreign_owner", "请使用本机节点所属账号更新登录自启")
+            } else {
+                (409, "not_managed", "请先连接这台电脑")
+            };
+            return Ok(LocalAdminResult {
+                status,
+                ok: false,
+                body: json!({ "code": code, "detail": detail }),
+            });
+        }
+    }
+    let effective = inspect.body["autostart"] == true;
+    let enabled = requested.unwrap_or(!effective);
+    let previous = get_desktop_login_autostart(paths);
+    if let Err(error) = register_login(state, enabled) {
+        state.ui_bridge.login_autostart_changed(effective);
+        return Err(error);
+    }
+    let action = if enabled {
+        "autostart-on"
+    } else {
+        "autostart-off"
+    };
+    let result = run_local_admin_sync(
+        paths,
+        bundle,
+        origin,
+        LocalAdminCommand::Lifecycle,
+        Some(owner),
+        None,
+        Some(&json!({ "action": action })),
+    );
+    if !matches!(&result, Ok(out) if out.ok) {
+        register_login(state, previous)?;
+        state.ui_bridge.login_autostart_changed(effective);
+    } else {
+        state.ui_bridge.login_autostart_changed(enabled);
+    }
+    result
+}
+
+async fn local_node_caller(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(String, VerifiedAuthIdentity), Response> {
+    verify_capability_guard(state, headers)?;
+    require_seed_ready(state)?;
+    authenticate_caller(state, headers).await
+}
+
+impl IntoResponse for LocalAdminResult {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(self.body)).into_response()
+    }
+}
+
+async fn local_admin_task(
+    operation: impl FnOnce() -> Result<LocalAdminResult, String> + Send + 'static,
+) -> Result<LocalAdminResult, Response> {
+    let result = tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
+    result.map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, err))
+}
+
+async fn invoke_local_admin(
+    state: Arc<HostSharedState>,
+    subcommand: LocalAdminCommand,
+    owner_id: String,
+    log_query: Option<String>,
+    stdin_payload: Option<Value>,
+) -> Result<LocalAdminResult, Response> {
+    require_seed_ready(&state)?;
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    local_admin_task(move || {
+        let bundle = resolve_active_bundle(&state.paths, &im_origin, state.dev_repo_root.as_deref())?;
+        run_local_admin_sync(
+            &state.paths,
+            &bundle,
+            &im_origin,
+            subcommand,
+            Some(&owner_id),
+            log_query.as_deref(),
+            stdin_payload.as_ref(),
+        )
+    })
+    .await
+}
+
+async fn handle_local_inspect(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::LocalInspectQuery>,
+) -> Result<Response, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    let result = invoke_local_admin(
+        state,
+        LocalAdminCommand::Inspect,
+        caller.owner_id,
+        query.log_query,
+        None,
+    )
+    .await.into_response();
+    if result.status().is_success() {
+        return Ok(result);
+    }
+    // Older CLI bundles may echo configuration excerpts to stderr before verifying the owner.
+    Err((result.status(), Json(json!({
+        "code": "local_inspect_failed",
+        "detail": "Could not read this computer’s local status."
+    }))).into_response())
+}
+
+#[derive(Deserialize)]
+struct ProbeWorkersBody {
+    extra_path: Option<String>,
+    path: Option<String>,
+}
+
+async fn handle_local_probe_workers(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<ProbeWorkersBody>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    let candidate = body.extra_path.or(body.path);
+    invoke_local_admin(
+        state,
+        LocalAdminCommand::ProbeWorkers,
+        caller.owner_id,
+        None,
+        Some(json!({ "path": candidate })),
+    )
+    .await
+}
+
+async fn handle_local_refresh_workers(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    _input: Option<Json<EmptyUpdaterBody>>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, LocalAdminCommand::RefreshWorkers, caller.owner_id, None, None).await
+}
+
+async fn handle_local_browser(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, LocalAdminCommand::Browser, caller.owner_id, None, Some(body)).await
+}
+
+// Lifecycle, connect and configuration must select their bundle under the same lock.
+async fn change_local_node(
+    state: Arc<HostSharedState>,
+    operation: impl FnOnce(&HostSharedState, &ActiveBundlePaths, &str) -> Result<LocalAdminResult, String>
+        + Send + 'static,
+) -> Result<LocalAdminResult, Response> {
+    let origin = state.host_config.read().unwrap().im_origin.clone();
+    local_admin_task(move || {
+        let _guard = state.node_lifecycle.lock().unwrap();
+        let bundle = resolve_active_bundle(&state.paths, &origin, state.dev_repo_root.as_deref())?;
+        operation(&state, &bundle, &origin)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    confirm_transfer: Option<bool>,
+}
+
+async fn handle_local_connect(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectBody>,
+) -> Result<LocalAdminResult, Response> {
+    let (access_token, caller) = local_node_caller(&state, &headers).await?;
+    let confirm = body.confirm_transfer.unwrap_or(false);
+    let owner_id = caller.owner_id;
+
+    let mut out = change_local_node(state, move |state, bundle, origin| {
+        let active_meta = json!({
+            "version": bundle.version,
+            "sha256": bundle.sha256,
+            "version_root": bundle.version_root.to_string_lossy(),
+            "ui_root": bundle.version_root.join("ui").to_string_lossy(),
+        });
+        let connect_out = run_local_admin_sync(
+            &state.paths,
+            bundle,
+            origin,
+            LocalAdminCommand::Connect,
+            Some(&owner_id),
+            None,
+            Some(&json!({
+                "access_token": access_token,
+                "confirm_transfer": confirm,
+                "active_metadata": active_meta,
+            })),
+        )?;
+        if connect_out.ok {
+            let desired_autostart = connect_out.body["autostart"].as_bool().unwrap_or(true);
+            let registered = register_login(state, desired_autostart);
+            state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
+            registered.map_err(|error| format!("本机节点已连接。{error}"))?;
+        }
+        Ok(connect_out)
+    })
+    .await?;
+    if out.ok {
+        if let Some(obj) = out.body.as_object_mut() {
+            obj.insert("ownership".to_string(), json!("managed_online"));
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct LifecycleBody {
+    action: String,
+    enabled: Option<bool>,
+}
+
+async fn handle_local_lifecycle(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<LifecycleBody>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+
+    let owner_id = caller.owner_id;
+
+    change_local_node(state, move |state, bundle, origin| {
+        let out = if body.action == "autostart" {
+            set_managed_login(state, bundle, origin, &owner_id, Some(body.enabled.unwrap_or(true)))?
+        } else {
+            if !matches!(body.action.as_str(), "start" | "stop" | "restart") {
+                return Ok(LocalAdminResult { status: 400, ok: false, body: json!({ "code": "invalid_action", "detail": "Unsupported lifecycle action" }) });
+            }
+            run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Lifecycle, Some(&owner_id), None,
+                Some(&json!({ "action": body.action })))?
+        };
+        if !out.ok { return Ok(out); }
+        run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)
+    })
+    .await
+}
+
+async fn handle_local_config(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    let owner_id = caller.owner_id;
+
+    change_local_node(state, move |state, bundle, origin| {
+        let cfg_res = run_local_admin_sync(
+            &state.paths,
+            bundle,
+            origin,
+            LocalAdminCommand::Config,
+            Some(&owner_id),
+            None,
+            Some(&body),
+        )?;
+        if !cfg_res.ok {
+            return Ok::<_, String>(cfg_res);
+        }
+        let mut inspect_res =
+            run_local_admin_sync(&state.paths, bundle, origin, LocalAdminCommand::Inspect, Some(&owner_id), None, None)?;
+        if inspect_res.ok {
+            inspect_res.body["restarted"] = cfg_res.body["restarted"].clone();
+        }
+        Ok(inspect_res)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct WorkspaceOpenBody {
+    agent_id: String,
+    path: String,
+    action: String,
+}
+
+async fn handle_workspace_open(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<WorkspaceOpenBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let (access_token, caller) = match authenticate_caller(&state, &headers).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+
+    // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
+    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({}))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+    {
+        if auth_res.status() == reqwest::StatusCode::GONE {
+            let bytes = auth_res.bytes().await.unwrap_or_default();
+            return Response::builder()
+                .status(StatusCode::GONE)
+                .header("content-type", "application/json")
+                .body(Body::from(bytes))
+                .unwrap();
+        }
+        if auth_res.status() == reqwest::StatusCode::UNAUTHORIZED
+            || auth_res.status() == reqwest::StatusCode::FORBIDDEN
+            || auth_res.status() == reqwest::StatusCode::NOT_FOUND
+        {
+            return json_error(StatusCode::FORBIDDEN, "Not authorized to access this Agent workspace");
+        }
+        if auth_res.status().is_success() {
+            let allowed = auth_res.json::<Value>().await.ok().is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
+            if !allowed { return json_error(StatusCode::BAD_GATEWAY, "Invalid workspace authorization"); }
+        }
+    }
+
+    let mode = if body.action == "open" { "open" } else { "reveal" };
+    let reveal = mode == "reveal";
+    let paths = state.paths.clone();
+    let dev_root = state.dev_repo_root.clone();
+    let owner_id = caller.owner_id.clone();
+    let agent_id = body.agent_id.clone();
+    let target_path = body.path.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let bundle = resolve_active_bundle(&paths, &im_origin, dev_root.as_deref())?;
+        let resolved = run_local_admin_sync(
+            &paths,
+            &bundle,
+            &im_origin,
+            LocalAdminCommand::ResolveWorkspace,
+            Some(&owner_id),
+            None,
+            Some(&json!({
+                "agent_id": agent_id,
+                "target_path": target_path,
+                "mode": mode,
+            })),
+        )?;
+        if !resolved.ok {
+            return Ok::<_, String>(resolved);
+        }
+        let target_str = resolved.body["resolved_path"]
+            .as_str()
+            .ok_or_else(|| "Missing resolved_path".to_string())?;
+        open_or_reveal_workspace_path(&paths, Path::new(target_str), reveal)?;
+        Ok::<_, String>(resolved)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(out)) => {
+            let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            (status, Json(out.body)).into_response()
+        }
+        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+fn urlencoding_segment(raw: &str) -> String {
+    let mut u = url::Url::parse("http://localhost").unwrap();
+    u.path_segments_mut().unwrap().push(raw);
+    u.path().trim_start_matches('/').to_string()
+}
+
+#[derive(Deserialize)]
+struct TrajectoryPrepareBody {
+    agent_id: String,
+    session_id: String,
+}
+
+async fn handle_local_trajectory_prepare(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<TrajectoryPrepareBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let (access_token, caller) = match authenticate_caller(&state, &headers).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+
+    // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.http_client, &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Json(json!({ "mode": "remote" })).into_response(),
+    };
+
+    if upstream.status() == reqwest::StatusCode::GONE {
+        let bytes = upstream.bytes().await.unwrap_or_default();
+        return Response::builder()
+            .status(StatusCode::GONE)
+            .header("content-type", "application/json")
+            .body(Body::from(bytes))
+            .unwrap();
+    }
+    if upstream.status() == reqwest::StatusCode::FORBIDDEN
+        || upstream.status() == reqwest::StatusCode::NOT_FOUND
+    {
+        let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::FORBIDDEN);
+        let bytes = upstream.bytes().await.unwrap_or_default();
+        return Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(bytes))
+            .unwrap();
+    }
+    if !upstream.status().is_success() {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+    let auth_body: Value = match upstream.json().await {
+        Ok(v) if desktop_http::valid_trajectory_authorize(&v) => v,
+        _ => return Json(json!({ "mode": "remote" })).into_response(),
+    };
+    let target_node_id = auth_body["node_id"].as_str().unwrap_or("").to_string();
+    let target_owner_id = auth_body["owner_id"].as_str().unwrap_or("").to_string();
+    let target_epoch = auth_body["node_epoch"].as_i64().unwrap_or(0);
+
+    // Step 2 (R2-R1): Short-circuit to remote if local node does not belong to this caller or isn't target_node_id
+    if target_owner_id != caller.owner_id {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+    let Ok(config_path) = state.paths.connection_config_path(&im_origin) else {
+        return Json(json!({ "mode": "remote" })).into_response();
+    };
+    if !config_path.is_file() {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+    let endpoint = local_node_bridge_endpoint(&config_path);
+    let Some(ping) = ping_local_bridge(&endpoint).await else {
+        return Json(json!({ "mode": "remote" })).into_response();
+    };
+    let local_node_id = ping["node_id"].as_str().unwrap_or("");
+    let local_owner_id = ping["owner_id"].as_str().unwrap_or("");
+    let local_ready = ping["ready"].as_bool().unwrap_or(false);
+    if !local_ready || local_node_id != target_node_id || local_owner_id != caller.owner_id {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+
+    let ticket = random_hex_token(24);
+    {
+        let mut tickets = state.trajectory_tickets.lock().unwrap();
+        tickets.retain(|_, v| v.expires_at > Instant::now());
+        tickets.insert(
+            ticket.clone(),
+            LocalTrajectoryTicket {
+                agent_id: body.agent_id,
+                session_id: body.session_id,
+                owner_id: caller.owner_id,
+                node_epoch: target_epoch,
+                access_token,
+                im_origin,
+                bridge_endpoint: endpoint,
+                expires_at: Instant::now() + Duration::from_secs(20),
+            },
+        );
+    }
+    Json(json!({ "mode": "local", "ticket": ticket })).into_response()
+}
+
+type BoxedIpcRead = Pin<Box<dyn AsyncRead + Send>>;
+type BoxedIpcWrite = Pin<Box<dyn AsyncWrite + Send>>;
+
+async fn connect_local_bridge_ipc(endpoint: &str) -> Result<(BoxedIpcRead, BoxedIpcWrite), String> {
+    #[cfg(unix)]
+    {
+        let stream = tokio::net::UnixStream::connect(endpoint)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (r, w) = tokio::io::split(stream);
+        return Ok((Box::pin(r), Box::pin(w)));
+    }
+    #[cfg(windows)]
+    {
+        let mut attempts = 0;
+        let client = loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint) {
+                Ok(c) => break c,
+                Err(e) if e.raw_os_error() == Some(231) && attempts < 20 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let (r, w) = tokio::io::split(client);
+        return Ok((Box::pin(r), Box::pin(w)));
+    }
+    #[allow(unreachable_code)]
+    Err("Unsupported platform".to_string())
+}
+
+async fn write_local_bridge(writer: &mut BoxedIpcWrite, method: LocalBridgeMethod, mut fields: Value) -> std::io::Result<()> {
+    fields["method"] = json!(method.name());
+    if !method.valid(&fields) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid local bridge request"));
+    }
+    let mut frame = serde_json::to_vec(&fields)?;
+    frame.push(b'\n');
+    writer.write_all(&frame).await
+}
+
+pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
+    let Ok(Ok((reader, mut writer))) =
+        tokio::time::timeout(Duration::from_millis(600), connect_local_bridge_ipc(endpoint)).await
+    else {
+        return None;
+    };
+    write_local_bridge(&mut writer, LocalBridgeMethod::Ping, json!({"id":"ping"})).await.ok()?;
+    let mut lines = BufReader::new(reader).lines();
+    let line = tokio::time::timeout(Duration::from_millis(600), lines.next_line())
+        .await
+        .ok()?
+        .ok()??;
+    let parsed: Value = serde_json::from_str(&line).ok()?;
+    if parsed["id"] == "ping" && LocalBridgeReply::Ping.valid(&parsed) {
+        Some(parsed["result"].clone())
+    } else {
+        None
+    }
+}
+
+async fn handle_local_trajectory_ws(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::TrajectorySocketQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let ticket_entry = {
+        let mut guard = state.trajectory_tickets.lock().unwrap();
+        guard.remove(&query.ticket)
+    };
+    let Some(entry) = ticket_entry else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired trajectory ticket");
+    };
+    if entry.expires_at <= Instant::now()
+        || entry.agent_id != query.agent_id
+        || entry.session_id != query.session_id
+    {
+        return json_error(StatusCode::UNAUTHORIZED, "Trajectory ticket mismatch");
+    }
+
+    let epoch_rx = state.session_epoch_tx.subscribe();
+    ws.on_upgrade(move |socket| run_local_trajectory_ws_bridge(state, socket, entry, epoch_rx))
+}
+
+async fn run_local_trajectory_ws_bridge(
+    state: Arc<HostSharedState>,
+    mut ws_socket: WebSocket,
+    ticket: LocalTrajectoryTicket,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
+    let Ok((ipc_read, mut ipc_write)) = connect_local_bridge_ipc(&ticket.bridge_endpoint).await else {
+        let _ = ws_socket
+            .send(AxumWsMessage::Text(
+                json!({ "type": "failed", "message": "无法连接本机节点 IPC 通道" }).to_string(),
+            ))
+            .await;
+        let _ = ws_socket.close().await;
+        return;
+    };
+
+    let observer_id = format!("desktop-obs-{}", random_hex_token(10));
+    let prepare = json!({
+        "id": "prep", "observerId": observer_id, "agentId": ticket.agent_id, "sessionId": ticket.session_id,
+        "ownerId": ticket.owner_id, "nodeEpoch": ticket.node_epoch,
+    });
+    if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Prepare, prepare).await.is_err() {
+        let _ = ws_socket.close().await;
+        return;
+    }
+
+    let mut ipc_lines = BufReader::new(ipc_read).lines();
+    let mut pending_attachments: HashMap<String, Value> = HashMap::new();
+    let mut attachment_seq: u64 = 0;
+
+    loop {
+        tokio::select! {
+            _ = epoch_rx.changed() => {
+                let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
+                let _ = ws_socket.send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 1008,
+                    reason: "会话已切换".into(),
+                }))).await;
+                break;
+            }
+            ipc_line = ipc_lines.next_line() => {
+                match ipc_line {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let Ok(parsed) = serde_json::from_str::<Value>(&line) else { break; };
+                        if !generated_desktop_local::valid_local_bridge_reply(&parsed) { break; }
+                        {
+                            if parsed["ok"].as_bool() == Some(false) && parsed["id"].as_str() == Some("prep") {
+                                let msg = parsed["message"].as_str().unwrap_or("该执行不可访问");
+                                let _ = ws_socket.send(AxumWsMessage::Text(json!({ "type": "failed", "message": msg }).to_string())).await;
+                                break;
+                            }
+                            if let Some(rpc_id) = parsed["id"].as_str() {
+                                if let Some(orig_req) = pending_attachments.remove(rpc_id) {
+                                    let req_id = orig_req["requestId"].as_str().unwrap_or("").to_string();
+                                    let sources = parsed["sources"].clone();
+                                    let non_empty_sources = sources
+                                        .as_array()
+                                        .map(|arr| !arr.is_empty())
+                                        .unwrap_or(false);
+                                    let allowed = if LocalBridgeReply::Sources.valid(&parsed) && non_empty_sources {
+                                        authorize_chat_attachment(&state, &ticket, &sources).await
+                                    } else {
+                                        false
+                                    };
+                                    if allowed {
+                                        let rpc = json!({
+                                            "observerId": observer_id,
+                                            "hostAttachmentAuthorized": true,
+                                            "request": orig_req,
+                                        });
+                                        if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Request, rpc).await.is_err() {
+                                            break;
+                                        }
+                                    } else {
+                                        let err_frame = json!({
+                                            "type": "error",
+                                            "requestId": req_id,
+                                            "code": "attachment_forbidden",
+                                            "message": "无法验证附件访问权限",
+                                        });
+                                        if ws_socket.send(AxumWsMessage::Text(err_frame.to_string())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        if ws_socket.send(AxumWsMessage::Text(line)).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            ws_msg = ws_socket.recv() => {
+                match ws_msg {
+                    Some(Ok(AxumWsMessage::Text(text))) => {
+                        let Ok(mut req_val) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        if let Some(obj) = req_val.as_object_mut() {
+                            obj.remove("attachmentAuthorized");
+                        }
+                        // Resolve authoritative attachment provenance from DSH (`trajectory/attachment-source`)
+                        // and verify against IM server fail-closed; never trust client-supplied `params.sources`.
+                        if req_val["method"].as_str() == Some("session/attachment") {
+                            attachment_seq += 1;
+                            let src_rpc_id = format!("att-src-{}", attachment_seq);
+                            let src_rpc = json!({
+                                "id": src_rpc_id,
+                                "observerId": observer_id,
+                                "params": req_val["params"],
+                            });
+                            pending_attachments.insert(src_rpc_id, req_val);
+                            if write_local_bridge(&mut ipc_write, LocalBridgeMethod::AttachmentSources, src_rpc).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let rpc = json!({
+                            "observerId": observer_id,
+                            "request": req_val,
+                        });
+                        if write_local_bridge(&mut ipc_write, LocalBridgeMethod::Request, rpc).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMessage::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
+}
+
+async fn authorize_chat_attachment(
+    state: &HostSharedState,
+    ticket: &LocalTrajectoryTicket,
+    sources: &Value,
+) -> bool {
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.http_client, &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
+        .bearer_auth(&ticket.access_token)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !res.status().is_success() {
+        return false;
+    }
+    res.json::<Value>()
+        .await
+        .ok()
+        .filter(desktop_http::valid_trajectory_attachment)
+        .and_then(|v| v["allowed"].as_bool())
+        .unwrap_or(false)
+}
+
+fn persist_auth_session_from_im(
+    state: &HostSharedState,
+    im_origin: &str,
+    upstream_json: &Value,
+    refreshing_token: Option<&str>,
+) -> Result<Value, String> {
+    let session: desktop_http::ProgramSession = serde_json::from_value(upstream_json.clone())
+        .map_err(|_| "Invalid program session from IM server".to_string())?;
+    let access_token = session.access_token;
+    let refresh_token = session.refresh_token;
+    let user_id = session.user.id;
+    let owner_id = session.user.owner_id;
+    let username = session.user.username;
+    let user = &upstream_json["user"];
+    // Strip any token keys defensively so cached_user only persists non-sensitive profile data.
+    let mut cached_user_value = user.clone();
+    if let Some(obj) = cached_user_value.as_object_mut() {
+        obj.remove("access_token");
+        obj.remove("refresh_token");
+    }
+
+    let entry = StoredSessionEntry {
+        user_id: user_id.clone(),
+        owner_id,
+        username,
+        refresh_token,
+        updated_at: now_secs(),
+        cached_user: cached_user_value.is_object().then_some(cached_user_value),
+    };
+
+    let mut config = state.host_config.write().unwrap();
+    let mut sessions = state.sessions.write().unwrap();
+    let previous = sessions.by_origin.get(im_origin);
+    if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
+        return Err("Desktop session changed during refresh".into());
+    }
+    let principal_changed = previous.is_none_or(|s| s.user_id != user_id);
+    if principal_changed {
+        let mut history = state.read_history.lock().unwrap();
+        if let Some(old) = previous {
+            let _ = history.forget_identity(&HistoryScope::new(im_origin, &old.user_id));
+        }
+        // A fresh login cannot inherit a previously interrupted logout for this principal.
+        let _ = history.forget_identity(&HistoryScope::new(im_origin, &user_id));
+    }
+    let replaces_active = principal_changed && previous.is_some() && config.im_origin == im_origin;
+    let mut updated = sessions.clone();
+    updated.by_origin.insert(im_origin.to_string(), entry.clone());
+    write_private_json(&state.paths.sessions_path(), &updated)?;
+    *sessions = updated;
+    if replaces_active {
+        config.context_epoch += 1;
+        let _ = state.session_epoch_tx.send(config.context_epoch);
+    }
+    if config.im_origin == im_origin && (refreshing_token.is_none() || principal_changed) {
+        state.set_notification_session(Some(ActiveDaemonSession {
+            im_origin: im_origin.to_string(),
+            session: entry,
+        }));
+    }
+
+    Ok(json!({
+        "access_token": access_token,
+        "user": user,
+    }))
+}
+
+fn clear_auth_session_for_origin(state: &HostSharedState, im_origin: &str, expected_token: Option<&str>) -> bool {
+    let mut config = state.host_config.write().unwrap();
+    let mut sessions = state.sessions.write().unwrap();
+    if expected_token.is_some_and(|t| sessions.by_origin.get(im_origin).is_none_or(|s| s.refresh_token != t)) {
+        return false;
+    }
+    if let Some(old) = sessions.by_origin.get(im_origin) {
+        // Revocation proceeds even if the disk is full. The deletion is retried on
+        // recovery and again before a fresh login can expose this principal.
+        let _ = state.read_history.lock().unwrap().forget_identity(&HistoryScope::new(im_origin, &old.user_id));
+    }
+    sessions.by_origin.remove(im_origin);
+    let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
+    // A late rejection still removes the old service's credentials, but must
+    // leave the newly selected service's WebView and pending refresh intact.
+    if config.im_origin != im_origin {
+        return false;
+    }
+    state.auth_cache.lock().unwrap().clear();
+    state.trajectory_tickets.lock().unwrap().clear();
+    config.context_epoch += 1;
+    let _ = state.session_epoch_tx.send(config.context_epoch);
+    state.set_notification_session(None);
+    true
+}
+
+async fn forward_im_auth_establish(
+    state: Arc<HostSharedState>,
+    headers: HeaderMap,
+    endpoint: desktop_http::Endpoint<true>,
+    body_bytes: bytes::Bytes,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
+    let res = match endpoint.encoded(&state.http_client, &im_origin, body_bytes)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Cannot reach IM service {}: {}", im_origin, err),
+            )
+        }
+    };
+    let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let retry_after = res
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = res.bytes().await.unwrap_or_default();
+    if !status.is_success() {
+        let mut out = Response::builder()
+            .status(status)
+            .header("content-type", "application/json");
+        if let Some(ra) = retry_after {
+            out = out.header("retry-after", ra);
+        }
+        return out.body(Body::from(bytes)).unwrap();
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return json_error(StatusCode::BAD_GATEWAY, "Invalid auth JSON from IM server");
+    };
+    match persist_auth_session_from_im(&state, &im_origin, &parsed, None) {
+        Ok(sanitized) => (status, Json(sanitized)).into_response(),
+        Err(msg) => json_error(StatusCode::BAD_GATEWAY, msg),
+    }
+}
+
+async fn handle_im_auth_login(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_LOGIN, body).await
+}
+
+async fn handle_im_auth_register(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_REGISTER, body).await
+}
+
+async fn handle_im_auth_setup(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_SETUP, body).await
+}
+
+/// Share one upstream exchange among concurrent consumers of the same rotating credential.
+pub async fn refresh_stored_session_serialized(
+    state: &Arc<HostSharedState>,
+    im_origin: &str,
+) -> Result<Value, (StatusCode, String)> {
+    let flight = {
+        let config = state.host_config.read().unwrap();
+        if config.im_origin != im_origin { return Err(session_changed()); }
+        let sessions = state.sessions.read().unwrap();
+        let entry = sessions.by_origin.get(im_origin)
+            .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Not signed in".to_string()))?;
+        let mut active = state.refresh_flight.lock().unwrap();
+        if let Some(flight) = active.upgrade().filter(|f| f.origin == im_origin
+            && f.epoch == config.context_epoch && f.refresh_token == entry.refresh_token) {
+            flight
+        } else {
+            let (sender, result) = watch::channel(None);
+            let flight = Arc::new(RefreshFlight {
+                origin: im_origin.to_owned(), epoch: config.context_epoch,
+                refresh_token: entry.refresh_token.clone(), result,
+            });
+            *active = Arc::downgrade(&flight);
+            let host = Arc::clone(state);
+            let exchange = Arc::clone(&flight);
+            // A closed window must not abandon a token rotation already accepted by IM.
+            tokio::spawn(async move {
+                let _guard = host.refresh_lock.lock().await;
+                let result = if host.finishing_session.load(std::sync::atomic::Ordering::SeqCst) {
+                    Err((StatusCode::SERVICE_UNAVAILABLE, "Desktop is closing".into()))
+                } else if !exchange.matches_session(&host, &exchange.refresh_token) {
+                    Err(session_changed())
+                } else {
+                    exchange_refresh_token(&host, &exchange.origin, &exchange.refresh_token).await
+                };
+                sender.send_replace(Some(result));
+            });
+            flight
+        }
+    };
+    let mut receiver = flight.result.clone();
+    let ready = receiver.wait_for(Option::is_some).await
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "Desktop refresh interrupted".to_owned()))?;
+    let (view, rotated) = ready.as_ref().unwrap().as_ref().map_err(Clone::clone)?;
+    if !flight.matches_session(state, rotated) { return Err(session_changed()); }
+    Ok(view.clone())
+}
+
+async fn exchange_refresh_token(state: &HostSharedState, im_origin: &str, token: &str) -> RefreshResult {
+    let res = match desktop_http::AUTH_REFRESH.request(&state.http_client, im_origin, &json!({ "refresh_token": token }))
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Upstream IM temporarily unreachable; session preserved".to_string(),
+            ));
+        }
+    };
+
+    let code = res.status().as_u16();
+    if code == 401 || code == 403 {
+        if !clear_auth_session_for_origin(state, im_origin, Some(token)) {
+            return Err(session_changed());
+        }
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Session expired or revoked".to_string(),
+        ));
+    }
+    if code >= 500 {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Upstream IM returned server error; session preserved".to_string(),
+        ));
+    }
+    if !res.status().is_success() {
+        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+        let detail = res.text().await.unwrap_or_else(|_| "Refresh failed".to_string());
+        return Err((status, detail));
+    }
+
+    let Ok(parsed) = res.json::<Value>().await else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Malformed refresh payload".to_string(),
+        ));
+    };
+    let view = persist_auth_session_from_im(state, im_origin, &parsed, Some(token))
+        .map_err(|msg| (StatusCode::BAD_GATEWAY, msg))?;
+    Ok((view, parsed["refresh_token"].as_str().unwrap().to_owned()))
+}
+
+async fn handle_im_auth_refresh(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    match refresh_stored_session_serialized(&state, &im_origin).await {
+        Ok(sanitized) => Json(sanitized).into_response(),
+        Err((status, detail)) => json_error(status, detail),
+    }
+}
+
+async fn handle_im_auth_logout(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let stored = state
+        .sessions
+        .read()
+        .unwrap()
+        .by_origin
+        .get(&im_origin)
+        .cloned();
+    clear_auth_session_for_origin(&state, &im_origin, None);
+    if let Some(entry) = stored {
+        let _ = desktop_http::AUTH_LOGOUT.request(&state.http_client, &im_origin, &json!({ "refresh_token": entry.refresh_token }))
+            .send()
+            .await;
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+// Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.
+const WINDOWS_INSPECTION_RPC_SECS: u64 = 2_590;
+const WINDOWS_CONFIG_ACK_SECS: u64 = 60;
+const IM_RESPONSE_MARGIN_SECS: u64 = 20;
+
+fn im_proxy_request(
+    client: &reqwest::Client,
+    im_origin: &str,
+    method: &Method,
+    uri: &Uri,
+) -> reqwest::RequestBuilder {
+    let path = uri
+        .path_and_query()
+        .map_or(uri.path(), |value| value.as_str());
+    let request = client.request(method.clone(), format!("{im_origin}{path}"));
+    let Some(route) = uri.path().strip_prefix("/im/v1/") else {
+        return request;
+    };
+    let parts: Vec<_> = route.split('/').collect();
+    if parts.contains(&"") {
+        return request;
+    }
+
+    // The target node can be Windows regardless of which OS is running this Desktop.
+    let config_acks = match (method.as_str(), parts.as_slice()) {
+        // A refreshed catalog shares the caller's original inspection deadline.
+        // Creation may then apply, query its durable receipt, and replay once.
+        ("POST", ["personal-agent"] | ["nodes", _, "agents"]) => 3,
+        ("GET", ["agents", _, "settings"]) => {
+            let Ok(query) = Query::<desktop_http::SettingsQuery>::try_from_uri(uri) else {
+                // Invalid queries are rejected by IM without an inspection RPC.
+                return request;
+            };
+            if query.view.as_deref() == Some("saved") {
+                return request;
+            }
+            0
+        }
+        ("GET", ["agents" | "nodes", _, "capabilities"] | ["conversations", _, "commands"])
+        | ("POST", ["nodes" | "agents", _, "prompt-preview"]) => 0,
+        _ => return request,
+    };
+    request.timeout(Duration::from_secs(
+        WINDOWS_INSPECTION_RPC_SECS
+            + config_acks * WINDOWS_CONFIG_ACK_SECS
+            + IM_RESPONSE_MARGIN_SECS,
+    ))
+}
+
+async fn handle_im_http_proxy(
+    State(state): State<Arc<HostSharedState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let (im_origin, notification_session) = {
+        let config = state.host_config.read().unwrap();
+        (config.im_origin.clone(), state.session_tx.subscribe())
+    };
+    let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
+
+    for header_name in [
+        "authorization",
+        "content-type",
+        "accept",
+        "accept-language",
+        "idempotency-key",
+        "if-none-match",
+    ] {
+        if let Some(val) = headers.get(header_name) {
+            if let Ok(s) = val.to_str() {
+                builder = builder.header(header_name, s);
+            }
+        }
+    }
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+
+    let res = match builder.send().await {
+        Ok(r) => r,
+        Err(err) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Upstream IM request failed: {}", err),
+            )
+        }
+    };
+
+    let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut response_builder = Response::builder().status(status);
+    for pass_hdr in [
+        "content-type",
+        "cache-control",
+        "etag",
+        "retry-after",
+        "content-disposition",
+        "content-length",
+        "content-encoding",
+    ] {
+        if let Some(val) = res.headers().get(pass_hdr) {
+            if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
+                response_builder = response_builder.header(pass_hdr, hv);
+            }
+        }
+    }
+    // Only conversation mutations need a complete body for the desktop notification cache.
+    let body = if status.is_success()
+        && (method == Method::POST || method == Method::PATCH)
+        && uri.path().starts_with("/im/v1/conversations/")
+    {
+        let Ok(bytes) = res.bytes().await else {
+            return json_error(StatusCode::BAD_GATEWAY, "Incomplete response from IM server");
+        };
+        if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
+            let session = notification_session.borrow();
+            if session.is_some() && !session.has_changed() {
+                state.notification_center.upsert_conversation(&parsed, state.ui_bridge.as_ref());
+            }
+        }
+        Body::from(bytes)
+    } else {
+        Body::from_stream(res.bytes_stream())
+    };
+    response_builder.body(body).unwrap()
+}
+
+async fn handle_im_ws_proxy(
+    State(state): State<Arc<HostSharedState>>,
+    AxumPath(subpath): AxumPath<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let Ok(mut upstream_url) = url::Url::parse(&im_origin) else {
+        return json_error(StatusCode::BAD_GATEWAY, "Invalid IM origin");
+    };
+    let ws_scheme = if upstream_url.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let _ = upstream_url.set_scheme(ws_scheme);
+    upstream_url.set_path(&format!("/im/ws/{}", subpath.trim_start_matches('/')));
+    upstream_url.set_query(uri.query());
+
+    let epoch_rx = state.session_epoch_tx.subscribe();
+    ws.on_upgrade(move |client_ws| {
+        bridge_upstream_ws(client_ws, upstream_url.to_string(), im_origin, epoch_rx)
+    })
+}
+
+async fn bridge_upstream_ws(
+    mut client_ws: WebSocket,
+    upstream_url: String,
+    im_origin: String,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
+    let Ok(mut req) = upstream_url.into_client_request() else {
+        let _ = client_ws.close().await;
+        return;
+    };
+    if let Ok(hv) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&im_origin) {
+        req.headers_mut().insert("Origin", hv);
+    }
+    let Ok((mut upstream_ws, _)) = tokio_tungstenite::connect_async(req).await else {
+        let _ = client_ws.close().await;
+        return;
+    };
+
+    loop {
+        tokio::select! {
+            _ = epoch_rx.changed() => {
+                let _ = upstream_ws.close(None).await;
+                let _ = client_ws.close().await;
+                break;
+            }
+            c_msg = client_ws.recv() => {
+                match c_msg {
+                    Some(Ok(AxumWsMessage::Text(t))) => {
+                        if upstream_ws.send(TungsteniteMsg::Text(t)).await.is_err() { break; }
+                    }
+                    Some(Ok(AxumWsMessage::Binary(b))) => {
+                        if upstream_ws.send(TungsteniteMsg::Binary(b)).await.is_err() { break; }
+                    }
+                    Some(Ok(AxumWsMessage::Ping(p))) => {
+                        if upstream_ws.send(TungsteniteMsg::Ping(p)).await.is_err() { break; }
+                    }
+                    Some(Ok(AxumWsMessage::Pong(p))) => {
+                        if upstream_ws.send(TungsteniteMsg::Pong(p)).await.is_err() { break; }
+                    }
+                    Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => {
+                        let _ = upstream_ws.close(None).await;
+                        break;
+                    }
+                }
+            }
+            u_msg = upstream_ws.next() => {
+                match u_msg {
+                    Some(Ok(TungsteniteMsg::Text(t))) => {
+                        if client_ws.send(AxumWsMessage::Text(t)).await.is_err() { break; }
+                    }
+                    Some(Ok(TungsteniteMsg::Binary(b))) => {
+                        if client_ws.send(AxumWsMessage::Binary(b)).await.is_err() { break; }
+                    }
+                    Some(Ok(TungsteniteMsg::Ping(p))) => {
+                        if client_ws.send(AxumWsMessage::Ping(p)).await.is_err() { break; }
+                    }
+                    Some(Ok(TungsteniteMsg::Pong(p))) => {
+                        if client_ws.send(AxumWsMessage::Pong(p)).await.is_err() { break; }
+                    }
+                    Some(Ok(TungsteniteMsg::Close(frame))) => {
+                        let mapped = frame.map(|f| axum::extract::ws::CloseFrame {
+                            code: f.code.into(),
+                            reason: f.reason.to_string().into(),
+                        });
+                        let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+}
+
+fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim_start_matches('/');
+    let mut clean = PathBuf::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(clean)
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>) -> String {
+    let (has_stored_session, cached_user) = {
+        let sessions = state.sessions.read().unwrap();
+        match sessions.by_origin.get(&cfg.im_origin) {
+            Some(entry) => (true, entry.cached_user.clone()),
+            None => (false, None),
+        }
+    };
+    let mut payload = json!({
+        "bundleSha": bundle_sha,
+        "imOrigin": cfg.im_origin,
+        "contextEpoch": cfg.context_epoch,
+        "platform": current_desktop_platform_id(),
+        "seedReady": state.is_seed_ready(),
+        "seedError": state.seed_error(),
+        "hostLogPath": state.paths.host_log_path().to_string_lossy(),
+        "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
+        "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
+        "readHistory": true,
+        "readHistorySocket": true,
+        "hasStoredSession": has_stored_session,
+        "cachedUser": cached_user,
+    });
+    // Legacy or hand-edited sessions.json may contain a partial/corrupt cached_user; drop it cleanly instead of panicking.
+    if !generated_desktop_local::valid_desktop_boot(&payload) {
+        payload["cachedUser"] = Value::Null;
+    }
+    assert!(generated_desktop_local::valid_desktop_boot(&payload), "Invalid Desktop boot context");
+    let tag = format!(
+        "<script>window.{}={};document.documentElement.dataset.crewdenDesktop='true';</script>",
+        generated_desktop_local::DESKTOP_BOOT_GLOBAL, payload.to_string().replace('<', "\\u003c")
+    );
+    if let Some(idx) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + tag.len() + 1);
+        out.push_str(&html[..idx]);
+        out.push_str(&tag);
+        out.push_str(&html[idx..]);
+        out
+    } else {
+        format!("{}{}", tag, html)
+    }
+}
+
+fn render_seed_preparation_html(state: &HostSharedState) -> String {
+    let seed_err = state.seed_error();
+    let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
+    let init = json!({
+        "retry": {"path": desktop_http::SEED_RETRY.path, "method": desktop_http::SEED_RETRY.method.as_str()},
+        "context": {"path": desktop_http::CONTEXT.path, "method": desktop_http::CONTEXT.method.as_str()},
+        "seedError": seed_err,
+        "seedErrorGuidance": seed_guidance,
+        "hostLogPath": state.paths.host_log_path().to_string_lossy(),
+    });
+    let template = r##"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Crewden Desktop</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #F6F5FA; color: #241C35;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card {
+    width: min(460px, calc(100vw - 48px));
+    background: #FFFFFF;
+    border: 1px solid rgba(36, 28, 53, 0.08);
+    border-radius: 22px;
+    padding: 32px 30px;
+    box-shadow: 0 18px 44px -18px rgba(36, 28, 53, 0.14);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .mark {
+    width: 44px; height: 44px; border-radius: 14px; background: #FFF0B5;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .mark svg { width: 26px; height: 26px; }
+  .brand-name { font-size: 16px; font-weight: 700; color: #6B43D8; letter-spacing: -0.2px; }
+  h1 { margin: 0 0 8px; font-size: 21px; font-weight: 700; line-height: 1.3; }
+  p { margin: 0; font-size: 13.5px; line-height: 1.55; color: #655D77; }
+  .bar-track {
+    margin-top: 22px; height: 7px; border-radius: 999px;
+    background: #EEEAF8; overflow: hidden; position: relative;
+  }
+  .bar-fill {
+    position: absolute; inset: 0 auto 0 0; width: 42%; border-radius: 999px;
+    background: linear-gradient(90deg, #6B43D8, #8D68F0);
+    animation: slide 1.35s ease-in-out infinite;
+  }
+  @keyframes slide {
+    0% { transform: translateX(-85%); }
+    100% { transform: translateX(260%); }
+  }
+  .error-box {
+    display: none; margin-top: 18px; padding: 12px 14px; border-radius: 12px;
+    background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; font-size: 12.5px; line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .log-path {
+    margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; color: #655D77; overflow-wrap: anywhere;
+  }
+  .actions { display: none; margin-top: 18px; gap: 10px; }
+  button {
+    border: 0; border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600;
+    background: #6B43D8; color: #FFFFFF; cursor: pointer;
+  }
+  button:hover { background: #5B35C5; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+          <g transform="translate(51 49) rotate(-9) translate(-50 -50)">
+            <path fill="#6B43D8" d="M 33,12 H 67 C 82.5,12 91,20.5 91,36 V 52 C 91,67.5 82.5,76 67,76 H 44 L 23.5,90.5 C 20.6,92.5 17,90.4 17,86.9 V 73.2 C 11.2,68.8 9,61.5 9,52 V 36 C 9,20.5 17.5,12 33,12 Z"/>
+            <rect x="32.5" y="33" width="12" height="19" rx="6" fill="#FFF0B5"/>
+            <path d="M 55.5,44.5 Q 63,34.5 70.5,44.5" fill="none" stroke="#FFF0B5" stroke-width="8.5" stroke-linecap="round"/>
+          </g>
+        </svg>
+      </div>
+      <span class="brand-name">crewden desktop</span>
+    </div>
+    <h1 id="heading">正在准备运行环境…</h1>
+    <p id="desc">首次启动正在解压内置运行环境，无需打开命令行，准备完成后将自动进入工作台。</p>
+    <div class="bar-track" id="progress"><div class="bar-fill"></div></div>
+    <div class="error-box" id="error-box">
+      <div id="error-text"></div>
+      <div class="log-path" id="log-path"></div>
+    </div>
+    <div class="actions" id="actions">
+      <button type="button" id="retry-btn">重试初始化</button>
+    </div>
+  </main>
+<script>
+  const INIT = __CREWDEN_SEED_INIT__;
+  function applyState(err, guidance, logPath) {
+    const progress = document.getElementById("progress");
+    const errBox = document.getElementById("error-box");
+    const actions = document.getElementById("actions");
+    if (err) {
+      document.getElementById("heading").textContent = "运行环境初始化未完成";
+      document.getElementById("desc").textContent = guidance || "初始化过程中遇到异常，请根据下方错误说明排查后点击重试。";
+      progress.style.display = "none";
+      errBox.style.display = "block";
+      actions.style.display = "flex";
+      document.getElementById("error-text").textContent = err;
+      document.getElementById("log-path").textContent = "日志文件：" + (logPath || "");
+    } else {
+      document.getElementById("heading").textContent = "正在准备运行环境…";
+      document.getElementById("desc").textContent = "首次启动正在解压内置运行环境，无需打开命令行，准备完成后将自动进入工作台。";
+      progress.style.display = "block";
+      errBox.style.display = "none";
+      actions.style.display = "none";
+    }
+  }
+  applyState(INIT.seedError, INIT.seedErrorGuidance, INIT.hostLogPath);
+  document.getElementById("retry-btn").addEventListener("click", async () => {
+    applyState(null, null, INIT.hostLogPath);
+    try { await fetch(INIT.retry.path, { method: INIT.retry.method }); } catch {}
+  });
+  setInterval(async () => {
+    try {
+      const res = await fetch(INIT.context.path, { method: INIT.context.method, cache: "no-store" });
+      if (!res.ok) return;
+      const ctx = await res.json();
+      if (ctx.seed_ready) {
+        window.location.reload();
+        return;
+      }
+      applyState(ctx.seed_error, ctx.seed_error_guidance, ctx.host_log_path);
+    } catch {}
+  }, 600);
+</script>
+</body>
+</html>"##;
+    template.replace("__CREWDEN_SEED_INIT__", &init.to_string())
+}
+
+async fn handle_static_or_spa(
+    State(state): State<Arc<HostSharedState>>,
+    req: Request,
+) -> Response {
+    let req_path = req.uri().path();
+    if !state.is_seed_ready() {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/html; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(Body::from(render_seed_preparation_html(&state)))
+            .unwrap();
+    }
+    let cfg = state.host_config.read().unwrap().clone();
+    let Ok(bundle) = resolve_active_ui_bundle(&state.paths, &cfg.im_origin, state.dev_repo_root.as_deref())
+    else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Desktop UI bundle unavailable").into_response();
+    };
+
+    // Serve isolated `/trajectory/*` viewer bundle without injecting main-window globals
+    if req_path == "/trajectory" || req_path.starts_with("/trajectory/") {
+        let sub = req_path.strip_prefix("/trajectory").unwrap_or("").trim_start_matches('/');
+        let rel = if sub.is_empty() {
+            PathBuf::from("index.html")
+        } else {
+            let Some(clean) = sanitize_rel_path(sub) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            clean
+        };
+        let target = bundle.ui_trajectory.join(&rel);
+        let file_to_read = if target.is_file() {
+            target
+        } else {
+            bundle.ui_trajectory.join("index.html")
+        };
+        if let Ok(bytes) = fs::read(&file_to_read) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", mime_for_path(&file_to_read))
+                .header("cache-control", "no-store")
+                .header("access-control-allow-origin", "*")
+                .header("x-frame-options", "SAMEORIGIN")
+                .header("x-content-type-options", "nosniff")
+                .body(Body::from(bytes))
+                .unwrap();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    if let Some(rel) = sanitize_rel_path(req_path) {
+        if !rel.as_os_str().is_empty() {
+            let candidate = bundle.ui_frontend.join(&rel);
+            if candidate.is_file() {
+                if candidate.file_name().and_then(|n| n.to_str()) != Some("index.html") {
+                    if let Ok(bytes) = fs::read(&candidate) {
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", mime_for_path(&candidate))
+                            .header("cache-control", "no-store")
+                            .header("x-content-type-options", "nosniff")
+                            .body(Body::from(bytes))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    // SPA route fallback -> index.html with injected window.__CREWDEN_DESKTOP__
+    let index_path = bundle.ui_frontend.join("index.html");
+    let Ok(raw_html) = fs::read_to_string(&index_path) else {
+        return (StatusCode::NOT_FOUND, "Frontend index.html missing").into_response();
+    };
+    crate::updater::remember_served_ui(&state.paths, &cfg.im_origin, &bundle);
+    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref());
+    if crate::updater::read_ui_active_file(&state.paths).previous_ui.contains_key(&cfg.im_origin) {
+        if let Some(sha) = bundle.sha256 {
+            let check_state = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                crate::updater::finish_ui_boot(&check_state, &cfg.im_origin, &sha, false);
+            });
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(Body::from(injected))
+        .unwrap()
+}
+
+pub async fn wait_for_addr_ready(addr: SocketAddr) -> bool {
+    for _ in 0..30 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[cfg(test)]
+#[path = "local_wire_tests.rs"]
+mod local_wire_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DesktopCliOptions;
+    use crate::notifications::NoopUiBridge;
+
+    async fn spawn_fake_im(fail_refresh_503: Arc<Mutex<bool>>, revoke_refresh_401: Arc<Mutex<bool>>) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let default_user = json!({
+            "id": "u-1",
+            "owner_id": "u-1",
+            "username": "xiaolin",
+            "display_name": "小林",
+            "membership_status": "active",
+            "is_company_admin": false,
+            "locale": "zh",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let admin_user = json!({
+            "id": "u-admin",
+            "owner_id": "u-admin",
+            "username": "root",
+            "display_name": "Root",
+            "membership_status": "active",
+            "is_company_admin": true,
+            "locale": "en",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let active_user = Arc::new(Mutex::new(default_user.clone()));
+        let app = Router::new()
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer acc-1");
+                Json(json!({"id": "u-1", "owner_id": "u-1"}))
+            }))
+            .route(
+                "/im/v1/auth/setup",
+                post({
+                    let active_user = active_user.clone();
+                    let admin_user = admin_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let admin_user = admin_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = admin_user.clone();
+                            (
+                                StatusCode::CREATED,
+                                Json(json!({
+                                    "access_token": "acc-setup-1",
+                                    "refresh_token": "ref-1",
+                                    "user": admin_user
+                                })),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/im/v1/auth/login",
+                post({
+                    let active_user = active_user.clone();
+                    let default_user = default_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let default_user = default_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = default_user.clone();
+                            Json(json!({
+                                "access_token": "acc-1",
+                                "refresh_token": "ref-1",
+                                "user": default_user
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/im/v1/auth/refresh",
+                post({
+                    let f503 = fail_refresh_503.clone();
+                    let f401 = revoke_refresh_401.clone();
+                    let active_user = active_user.clone();
+                    let expected_ref = Arc::new(Mutex::new(("ref-1".to_string(), 1u64)));
+                    move |Json(body): Json<Value>| {
+                        let f503 = f503.clone();
+                        let f401 = f401.clone();
+                        let active_user = active_user.clone();
+                        let expected_ref = expected_ref.clone();
+                        async move {
+                            if *f503.lock().unwrap() {
+                                return (StatusCode::BAD_GATEWAY, Json(json!({ "detail": "down" }))).into_response();
+                            }
+                            let next_ref = {
+                                let mut guard = expected_ref.lock().unwrap();
+                                if *f401.lock().unwrap() || body["refresh_token"].as_str() != Some(guard.0.as_str()) {
+                                    return (StatusCode::UNAUTHORIZED, Json(json!({ "detail": "revoked" }))).into_response();
+                                }
+                                guard.1 += 1;
+                                guard.0 = format!("ref-{}", guard.1);
+                                guard.0.clone()
+                            };
+                            let user = active_user.lock().unwrap().clone();
+                            Json(json!({
+                                "access_token": "acc-2",
+                                "refresh_token": next_ref,
+                                "user": user
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn concurrent_desktop_readers_share_a_refresh_but_later_reads_revalidate() {
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(), StoredSessionEntry {
+            user_id:"u-1".into(), owner_id:"u-1".into(), username:"xiaolin".into(),
+            refresh_token:"ref-1".into(), updated_at:0, cached_user:None,
+        });
+        let (notification, window) = tokio::join!(
+            refresh_stored_session_serialized(&host.state, &origin),
+            refresh_stored_session_serialized(&host.state, &origin)
+        );
+        assert_eq!(notification.unwrap(), window.unwrap());
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-2");
+        refresh_stored_session_serialized(&host.state, &origin).await.unwrap();
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&origin].refresh_token, "ref-3");
+    }
+
+    #[tokio::test]
+    async fn previous_service_revocation_does_not_cancel_the_new_windows_refresh() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin_a = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = Router::new().route("/im/v1/auth/refresh", post({
+            let started = started.clone();
+            let release = release.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                StatusCode::UNAUTHORIZED
+            }
+        }));
+        tokio::spawn(async move { axum::serve(listener, endpoint).await.unwrap(); });
+        let port = spawn_fake_im(Arc::new(Mutex::new(false)), Arc::new(Mutex::new(false))).await;
+        let origin_b = format!("http://127.0.0.1:{port}");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root:Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin_a), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        for origin in [&origin_a, &origin_b] {
+            host.state.sessions.write().unwrap().by_origin.insert(origin.clone(), StoredSessionEntry {
+                user_id:"u-1".into(), owner_id:"u-1".into(), username:"xiaolin".into(),
+                refresh_token:"ref-1".into(), updated_at:0, cached_user:None,
+            });
+        }
+        let old_caller = tokio::spawn({
+            let state = host.state.clone();
+            let origin = origin_a.clone();
+            async move { refresh_stored_session_serialized(&state, &origin).await }
+        });
+        started.notified().await;
+        // Switching windows can drop the caller while IM is still processing its request.
+        old_caller.abort();
+        {
+            let mut config = host.state.host_config.write().unwrap();
+            config.im_origin = origin_b.clone();
+            config.context_epoch += 1;
+        }
+        let active = refresh_stored_session_serialized(&host.state, &origin_b);
+        tokio::pin!(active);
+        assert!(futures_util::poll!(&mut active).is_pending());
+        release.notify_one();
+        assert!(active.await.is_ok());
+        let sessions = host.state.sessions.read().unwrap();
+        assert!(!sessions.by_origin.contains_key(&origin_a));
+        assert_eq!(sessions.by_origin[&origin_b].refresh_token, "ref-2");
+    }
+
+    #[tokio::test]
+    async fn read_history_loopback_fences_cleared_and_directly_replaced_principals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let origin = "http://127.0.0.1:1";
+        let host = start_host_server(paths, Some(origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let base = format!("http://127.0.0.1:{}/desktop/v1/read-history", host.port);
+        let cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
+        let client = reqwest::Client::new();
+        let post = |operation: &str, body: Value| {
+            client.post(format!("{base}/{operation}")).header("cookie", &cookie).json(&body)
+        };
+        let state = || client.get(format!("{base}/state")).header("cookie", &cookie);
+        let login = |user: &str| json!({
+            "user":{"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+            "access_token":"unused","refresh_token":user
+        });
+        let write = |generation: &Value| json!({"action":"read","generation":generation,"conversation_id":"room","title":"Room",
+            "role":"member","revision":0,"messages":[{"id":"2","root_id":"1","text":"actual reply","author":"a","created_at":"now","position":2}]});
+        persist_auth_session_from_im(&host.state,origin,&login("a"),None).unwrap();
+        let a: Value = state().send().await.unwrap().json().await.unwrap();
+        let saved = post("write",write(&a["generation"])).send().await.unwrap();
+        assert_eq!(saved.status(),StatusCode::OK);
+        assert!(saved.json::<Value>().await.unwrap()["bytes"].as_u64().unwrap() > 0);
+        let old_read = json!({"generation":a["generation"],"conversation_id":"room","root_id":"1"});
+        let reply = post("read",old_read.clone()).send().await.unwrap();
+        assert_eq!(reply.headers()["cache-control"],"no-store");
+        assert_eq!(reply.json::<Value>().await.unwrap()["messages"][0]["text"],"actual reply");
+        assert_eq!(state().header("origin","https://foreign.example").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+
+        let socket_url = format!("ws://127.0.0.1:{}/desktop/ws/read-history",host.port);
+        assert!(tokio_tungstenite::connect_async(&socket_url).await.is_err());
+        let mut request = socket_url.into_client_request().unwrap();
+        request.headers_mut().insert("cookie",cookie.parse().unwrap());
+        let (mut reader,_) = tokio_tungstenite::connect_async(request).await.unwrap();
+        reader.send(TungsteniteMsg::Text(json!({"action":"read","seq":1,"generation":a["generation"],
+            "conversation_id":"room","root_id":"1"}).to_string().into())).await.unwrap();
+        let first:Value=serde_json::from_str(reader.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(first["result"]["messages"][0]["text"],"actual reply");
+
+        let cleared: Value = post("write",json!({"action":"clear","generation":a["generation"]})).send().await.unwrap().json().await.unwrap();
+        assert_eq!(cleared["bytes"],0);
+        assert_ne!(a["generation"],cleared["generation"]);
+        assert_eq!(post("write",write(&a["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
+        assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::OK);
+
+        // Losing access to history must not reject an otherwise successful online sign-in.
+        let cache_dir = host.state.paths.desktop_home.join("read-history");
+        let parked = tmp.path().join("unavailable-cache");
+        fs::rename(&cache_dir, &parked).unwrap();
+        fs::write(&cache_dir, b"not a directory").unwrap();
+        persist_auth_session_from_im(&host.state,origin,&login("b"),None).unwrap();
+        let quarantined:Value=state().send().await.unwrap().json().await.unwrap();
+        assert_eq!(quarantined["conversations"],json!([]));
+        assert_eq!(quarantined["usage_known"],true);
+        assert!(quarantined["bytes"].as_u64().unwrap() > 0);
+        fs::remove_file(&cache_dir).unwrap();
+        fs::rename(&parked, &cache_dir).unwrap();
+        let b:Value=state().send().await.unwrap().json().await.unwrap();
+        assert_ne!(cleared["generation"],b["generation"]);
+        assert_eq!(b["bytes"],0);
+        assert_eq!(b["user_id"],"b");
+        reader.send(TungsteniteMsg::Text(json!({"action":"state","seq":2}).to_string().into())).await.unwrap();
+        let denied:Value=serde_json::from_str(reader.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(denied["status"],409);
+        assert!(denied["result"].is_null());
+        assert_eq!(post("write",write(&cleared["generation"])).send().await.unwrap().status(),StatusCode::CONFLICT);
+        assert_eq!(post("read",old_read).send().await.unwrap().status(),StatusCode::CONFLICT);
+        clear_auth_session_for_origin(&host.state, origin, None);
+        assert_eq!(state().send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+        persist_auth_session_from_im(&host.state,origin,&login("a"),None).unwrap();
+        assert_eq!(state().send().await.unwrap().json::<Value>().await.unwrap()["conversations"],json!([]));
+    }
+
+    #[tokio::test]
+    async fn offline_read_history_requires_desktop_capability_and_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some("http://127.0.0.1:1"), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let url = format!("http://127.0.0.1:{}/desktop/v1/read-history/state", host.port);
+        let client = reqwest::Client::new();
+        assert_eq!(client.get(&url).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        let result = client.get(&url).header("cookie", format!("{CAP_COOKIE_NAME}={}", host.state.cap_token)).send().await.unwrap();
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn slow_personal_agent_creation_receives_its_response_while_polling_keeps_the_client_limit(
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/im/v1/personal-agent",
+            any(|| async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                "ready"
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(25))
+            .build()
+            .unwrap();
+        let uri = "/im/v1/personal-agent".parse().unwrap();
+        let poll = im_proxy_request(&client, &origin, &Method::GET, &uri)
+            .send()
+            .await
+            .unwrap_err();
+        assert!(poll.is_timeout());
+        let created = im_proxy_request(&client, &origin, &Method::POST, &uri)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.text().await.unwrap(), "ready");
+        server.abort();
+    }
+
+    #[test]
+    fn only_im_routes_that_wait_for_inspection_override_the_proxy_timeout() {
+        let client = reqwest::Client::new();
+        let timeout = |method: Method, path: &str| {
+            let uri = path.parse::<Uri>().unwrap();
+            let request = im_proxy_request(&client, "http://10.0.0.1:8011", &method, &uri)
+                .build()
+                .unwrap();
+            request.timeout().copied()
+        };
+        let rpc = WINDOWS_INSPECTION_RPC_SECS;
+        let ack = WINDOWS_CONFIG_ACK_SECS;
+        for (method, path, upstream_secs) in [
+            (Method::POST, "/im/v1/personal-agent", rpc + 3 * ack),
+            (Method::POST, "/im/v1/nodes/pc/agents", rpc + 3 * ack),
+            (Method::GET, "/im/v1/nodes/pc/capabilities", rpc),
+            (Method::GET, "/im/v1/agents/bot/capabilities", rpc),
+            (Method::GET, "/im/v1/agents/bot/settings?view=live", rpc),
+            (Method::GET, "/im/v1/agents/bot/settings", rpc),
+            (Method::POST, "/im/v1/agents/bot/prompt-preview", rpc),
+            (Method::POST, "/im/v1/nodes/pc/prompt-preview", rpc),
+            (Method::GET, "/im/v1/conversations/chat%20id/commands", rpc),
+        ] {
+            assert_eq!(
+                timeout(method.clone(), path),
+                Some(Duration::from_secs(upstream_secs + IM_RESPONSE_MARGIN_SECS)),
+                "{method} {path}",
+            );
+        }
+        for (method, path) in [
+            (Method::GET, "/im/v1/personal-agent"),
+            (Method::PATCH, "/im/v1/personal-agent"),
+            (Method::POST, "/im/v1/personal-agent/policy"),
+            (Method::POST, "/im/v1/personal-agent/"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=%73aved"),
+            (Method::GET, "/im/v1/agents/bot/settings?section=models"),
+            (Method::GET, "/im/v1/agents/bot/settings?view=saved&view=live"),
+            (Method::GET, "/im/v1/agents/bot/settings/sections/skills"),
+            (Method::GET, "/im/v1/nodes//capabilities"),
+            (Method::POST, "/im/v1/nodes/pc/capabilities"),
+            (Method::GET, "/im/v1/nodes/pc/capabilities-extra"),
+            (Method::GET, "/im/v1/agents/bot/prompt-preview"),
+            (Method::GET, "/im/v1/nodes/pc/setup"),
+            (Method::POST, "/im/v1/conversations/chat/messages"),
+            (Method::GET, "/im/v1/auth/me"),
+        ] {
+            assert_eq!(timeout(method.clone(), path), None, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mounted_http_contract_dispatches_every_method_and_path() {
+        use axum::extract::MatchedPath;
+        use axum::middleware::{from_fn, Next};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some("http://127.0.0.1:1"), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let app = build_router(host.state.clone()).layer(from_fn(|request: Request, next: Next| async move {
+            let matched = request.extensions().get::<MatchedPath>()
+                .map(|p| p.as_str().to_owned()).unwrap_or_else(|| "<fallback>".into());
+            let mut response = next.run(request).await;
+            response.headers_mut().insert("x-matched-route", HeaderValue::from_str(&matched).unwrap());
+            response
+        }));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        for &(method, path) in desktop_http::OPERATIONS {
+            let methods: &[&str] = match method {
+                "GET" if !path.contains("/ws/") => &["GET", "HEAD"],
+                "ANY" => &["GET", "POST", "PATCH"],
+                _ => &[method],
+            };
+            for m in methods {
+                let target = if path == "<fallback>" { "/chat/contract-probe".into() } else { path.replace("*path", "contract-probe") };
+                let res = client.request(Method::from_bytes(m.as_bytes()).unwrap(), format!("http://{address}{target}"))
+                    .send().await.unwrap();
+                assert_eq!(res.headers()["x-matched-route"], path, "{m} {target}");
+                assert_ne!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "{m} {target}");
+            }
+        }
+        for path in [
+            "/desktop/bootstrap",
+            "/desktop/bootstrap?nonc=x",
+            "/desktop/bootstrap?nonce=x&nonce=y",
+            "/desktop/v1/context?debug=1",
+            "/desktop/v1/local-node/inspect?log_qurey=x",
+        ] {
+            let response = client.get(format!("http://{address}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn upstream_node_operation_encodes_one_id_and_its_json_body() {
+        let request = desktop_http::NODE_UPDATE.with_id(
+            &reqwest::Client::new(), "http://127.0.0.1", "node/a%2Fb", &desktop_http::BeginNodeUpdate {request_id:"test".into(),version:"1.0.0".into(),sha256:"a".repeat(64)}
+        ).build().unwrap();
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.url().path(), "/im/v1/nodes/node%2Fa%252Fb/update");
+        assert_eq!(request.headers()["content-type"], "application/json");
+        let payload: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(payload, json!({"request_id":"test","version":"1.0.0","sha256":"a".repeat(64)}));
+        for broken in [json!({"state":"waiting","cancel_requested":false}),json!({"id":"op","cancel_requested":false}),json!({"id":"op","state":"unknown","cancel_requested":false})] {
+            assert!(serde_json::from_value::<desktop_http::UpdateProgress>(broken).is_err());
+        }
+        let reply:desktop_http::UpdateProgress = serde_json::from_value(json!({"id":"op","state":"waiting","cancel_requested":false})).unwrap();
+        assert_eq!(reply.state.as_str(),"waiting");
+    }
+
+    #[tokio::test]
+    async fn notification_clicks_and_late_updates_follow_the_active_service_and_user() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        fs::write(paths.notifications_log_path(), r#"{"title":"A","body":"synthetic preview"}"#).unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let origin = "http://127.0.0.1:1";
+        let host = start_host_server(paths.clone(), Some(origin), None, ui.clone()).await.unwrap();
+        assert!(!paths.notifications_log_path().exists());
+
+        let login = |user: &str| json!({
+            "user": {"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+            "access_token":"access","refresh_token":user
+        });
+        let mut bad = login("A");
+        bad["refresh_token"] = json!("");
+        assert!(persist_auth_session_from_im(&host.state, origin, &bad, None).is_err());
+        let mut bad = login("A");
+        bad["user"].as_object_mut().unwrap().remove("default_entry_node_id");
+        assert!(persist_auth_session_from_im(&host.state, origin, &bad, None).is_err());
+        assert!(host.state.sessions.read().unwrap().by_origin.is_empty());
+        persist_auth_session_from_im(&host.state, origin, &login("A"), None).unwrap();
+        let a = host.state.session_tx.borrow().clone().unwrap();
+        let link = a.notification_link("/chat/thread?thread=root");
+        handle_deep_link_url(&host.state, link.as_str());
+        assert_eq!(ui.pending_route.lock().unwrap().as_deref(), Some("/chat/thread?thread=root"));
+        host.state.notification_center.upsert_conversation(
+            &json!({"id":"old","title":"A title","unread_count":3}), ui.as_ref()
+        );
+
+        persist_auth_session_from_im(&host.state, origin, &login("B"), None).unwrap();
+        handle_deep_link_url(&host.state, link.as_str());
+        handle_deep_link_url(&host.state, "crewden-desktop://open?route=%2Fchat%2Flegacy-A");
+        host.state.with_notification_session(&a, || panic!("late A notification"));
+        assert!(ui.pending_route.lock().unwrap().is_none());
+        assert!(host.state.notification_center.snapshot_maps().1.is_empty());
+        assert_eq!(host.state.notification_center.unread(), 0);
+        assert!(persist_auth_session_from_im(&host.state, origin, &login("A"), Some("A")).is_err());
+        clear_auth_session_for_origin(&host.state, origin, Some("A"));
+        let b = host.state.session_tx.borrow().clone().unwrap();
+        assert_eq!(b.session.user_id, "B");
+
+        let other = "http://127.0.0.1:2";
+        persist_auth_session_from_im(&host.state, other, &login("B"), None).unwrap();
+        apply_server_switch(&host.state, other).unwrap();
+        handle_deep_link_url(&host.state, b.notification_link("/chat/b").as_str());
+        assert!(ui.pending_route.lock().unwrap().is_none());
+        let other_b = host.state.session_tx.borrow().clone().unwrap();
+        let other_link = other_b.notification_link("/chat/new");
+        handle_deep_link_url(&host.state, other_link.as_str());
+        assert_eq!(ui.pending_route.lock().unwrap().as_deref(), Some("/chat/new"));
+
+        clear_auth_session_for_origin(&host.state, other, None);
+        handle_deep_link_url(&host.state, other_link.as_str());
+        assert!(ui.pending_route.lock().unwrap().is_none());
+        assert!(!paths.notifications_log_path().exists());
+    }
+
+    #[tokio::test]
+    async fn enforces_capability_cookie_origin_persists_port_preserves_503_and_hot_swaps_active_ui() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>seed-v1</body></html>",
+        )
+        .unwrap();
+        fs::write(
+            fake_repo.join("packages/dsh-trajectory-viewer/dist/index.html"),
+            "<!doctype html><html><body>traj-v1</body></html>",
+        )
+        .unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "").unwrap();
+
+        let fail_503 = Arc::new(Mutex::new(false));
+        let revoke_401 = Arc::new(Mutex::new(false));
+        let im_port = spawn_fake_im(fail_503.clone(), revoke_401.clone()).await;
+        let im_origin = format!("http://127.0.0.1:{}", im_port);
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            im_origin: Some(im_origin.clone()),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths.clone(), Some(&im_origin), Some(fake_repo.clone()), ui).await.unwrap();
+        let port = host.port;
+
+        let persisted: PersistedHostConfig =
+            serde_json::from_str(&fs::read_to_string(paths.host_config_path()).unwrap()).unwrap();
+        assert_eq!(persisted.persisted_port, port);
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 1. Missing capability cookie -> 403
+        let no_cookie = client
+            .get(format!("http://127.0.0.1:{}/desktop/v1/context", port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_cookie.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2. Bootstrap issues HttpOnly; SameSite=Strict capability cookie
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        assert_eq!(boot_res.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        let set_cookie = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Strict"));
+        let cap_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        // 3. Foreign Origin header is rejected even WITH valid capability cookie!
+        let bad_origin = client
+            .get(format!("http://127.0.0.1:{}/desktop/v1/context", port))
+            .header("Cookie", &cap_pair)
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 4. Valid same-origin request succeeds and index.html injects window.__CREWDEN_DESKTOP__
+        let html = client
+            .get(format!("http://127.0.0.1:{}/chat", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("window.__CREWDEN_DESKTOP__="));
+        assert!(html.contains("seed-v1"));
+
+        // 5. Non-browser JSON login stores refresh_token on disk without leaking refresh_token to WebView
+        let login_res = client
+            .post(format!("http://127.0.0.1:{}/im/v1/auth/login", port))
+            .header("Cookie", &cap_pair)
+            .header("X-IM-Session", "browser")
+            .json(&json!({ "username": "xiaolin", "password": "pw" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login_res.status(), reqwest::StatusCode::OK);
+        let login_body: Value = login_res.json().await.unwrap();
+        assert_eq!(login_body["access_token"], "acc-1");
+        assert!(login_body.get("refresh_token").is_none());
+
+        // A previously installed CLI can fail parsing another owner's YAML before it identifies the owner.
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "console.error('YAML error near token: SYNTHETIC_INSPECT_SECRET'); process.exit(1)").unwrap();
+        let inspect_error = client
+            .get(format!("http://127.0.0.1:{port}/desktop/v1/local-node/inspect"))
+            .header("Cookie", &cap_pair)
+            .bearer_auth("acc-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inspect_error.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        let error_body: Value = inspect_error.json().await.unwrap();
+        assert_eq!(error_body["code"], "local_inspect_failed");
+        assert!(!error_body.to_string().contains("SYNTHETIC_INSPECT_SECRET"));
+
+        // 6. Upstream 5xx / network failure returns 503 AND preserves stored refresh_token!
+        *fail_503.lock().unwrap() = true;
+        let transient = client
+            .post(format!("http://127.0.0.1:{}/im/v1/auth/refresh", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(transient.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
+        *fail_503.lock().unwrap() = false;
+        let recovered = client
+            .post(format!("http://127.0.0.1:{}/im/v1/auth/refresh", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(recovered.status(), reqwest::StatusCode::OK);
+
+        // 7. Explicit 401 revokes stored refresh_token
+        *revoke_401.lock().unwrap() = true;
+        let revoked = client
+            .post(format!("http://127.0.0.1:{}/im/v1/auth/refresh", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked.status(), reqwest::StatusCode::UNAUTHORIZED);
+        *revoke_401.lock().unwrap() = false;
+        let after_revoke = client
+            .post(format!("http://127.0.0.1:{}/im/v1/auth/refresh", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after_revoke.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 8. Hot-switching `.desktop-active.json` immediately serves v2 UI assets without restarting host!
+        let v2_root = paths.desktop_home.join("versions/v2sha");
+        fs::create_dir_all(v2_root.join("runtime/bin")).unwrap();
+        fs::create_dir_all(v2_root.join("ui/frontend")).unwrap();
+        fs::create_dir_all(v2_root.join("ui/trajectory")).unwrap();
+        let node_marker = if cfg!(target_os = "windows") {
+            v2_root.join("runtime/node.exe")
+        } else {
+            v2_root.join("runtime/bin/node")
+        };
+        fs::create_dir_all(node_marker.parent().unwrap()).unwrap();
+        fs::write(&node_marker, b"").unwrap();
+        fs::write(v2_root.join(".ready"), b"").unwrap();
+        fs::write(
+            v2_root.join("ui/frontend/index.html"),
+            "<!doctype html><html><head></head><body>upgraded-v2</body></html>",
+        )
+        .unwrap();
+        write_private_json(
+            &paths.desktop_active_path(&im_origin).unwrap(),
+            &json!({
+                "managed_by": "crewden-desktop",
+                "version": "2.0.0",
+                "sha256": "v2sha",
+                "version_root": v2_root.to_string_lossy(),
+                "ui_root": v2_root.join("ui").to_string_lossy(),
+            }),
+        )
+        .unwrap();
+
+        let html_v2 = client
+            .get(format!("http://127.0.0.1:{}/chat", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html_v2.contains("upgraded-v2"));
+    }
+
+    #[tokio::test]
+    async fn initial_setup_persists_session_and_strips_refresh_token_from_webview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>setup-ready</body></html>",
+        )
+        .unwrap();
+
+        let fail_503 = Arc::new(Mutex::new(false));
+        let revoke_401 = Arc::new(Mutex::new(false));
+        let im_port = spawn_fake_im(fail_503, revoke_401).await;
+        let im_origin = format!("http://127.0.0.1:{im_port}");
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            im_origin: Some(im_origin.clone()),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths, Some(&im_origin), Some(fake_repo), ui).await.unwrap();
+        let port = host.port;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let setup_res = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/setup"))
+            .header("Cookie", &cap_pair)
+            .header("X-IM-Session", "browser")
+            .json(&json!({ "username": "root", "password": "strong-password-123", "display_name": "Root" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), reqwest::StatusCode::CREATED);
+        let setup_body: Value = setup_res.json().await.unwrap();
+        assert_eq!(setup_body["access_token"], "acc-setup-1");
+        assert_eq!(setup_body["user"]["is_company_admin"], true);
+        assert!(setup_body.get("refresh_token").is_none());
+
+        // Stored refresh_token allows subsequent Desktop-managed session refresh.
+        let refreshed = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/refresh"))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), reqwest::StatusCode::OK);
+        let refreshed_body: Value = refreshed.json().await.unwrap();
+        assert_eq!(refreshed_body["user"]["id"], "u-admin");
+        assert_eq!(refreshed_body["user"]["is_company_admin"], true);
+        assert!(refreshed_body.get("refresh_token").is_none());
+    }
+
+    #[tokio::test]
+    async fn enforces_deep_link_confirmation_public_http_rejection_route_preservation_and_seed_preparation_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>spa-ready</body></html>",
+        )
+        .unwrap();
+        fs::write(
+            fake_repo.join("packages/dsh-trajectory-viewer/dist/index.html"),
+            "<!doctype html><html><body>traj</body></html>",
+        )
+        .unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "").unwrap();
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+
+        // Write preset desktop-defaults.json AND a tampered persisted host-config.json with public cleartext HTTP:
+        // Startup must reject `http://im.crewden.work` and fall back to preset `http://10.24.8.15:8011`!
+        write_private_json(
+            &paths.desktop_defaults_path(),
+            &json!({
+                "default_im_origin": "http://10.24.8.15:8011",
+                "trusted_release_base_url": "http://10.24.8.15:9000/releases",
+                "allow_private_http_release_base": true,
+            }),
+        )
+        .unwrap();
+        write_private_json(
+            &paths.host_config_path(),
+            &PersistedHostConfig {
+                persisted_port: 0,
+                im_origin: "http://im.crewden.work".to_string(),
+                context_epoch: 2,
+            },
+        )
+        .unwrap();
+
+        let ui = Arc::new(NoopUiBridge::default());
+        ui.update_current_route("/onboarding");
+
+        // Cold-start with cross-origin deep link must stage `pending_server_switch` instead of silently switching!
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            Some(fake_repo.clone()),
+            Some("crewden-desktop://connect?origin=http%3A%2F%2F192.168.1.50%3A8011"),
+            ui.clone(),
+        )
+        .await
+        .unwrap();
+        let port = host.port;
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let ctx1: Value = client
+            .get(format!("http://127.0.0.1:{}/desktop/v1/context", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ctx1["im_origin"], "http://10.24.8.15:8011");
+        assert_eq!(
+            ctx1["pending_server_switch"],
+            json!({
+                "target_origin": "http://192.168.1.50:8011",
+                "is_cleartext_http": true,
+            })
+        );
+
+        // Dismiss pending switch -> keeps original server.
+        let dismiss_res = client
+            .post(format!(
+                "http://127.0.0.1:{}/desktop/v1/server/pending/dismiss",
+                port
+            ))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dismiss_res.status(), reqwest::StatusCode::OK);
+
+        // Warm deep link with rejected public cleartext HTTP -> sets `deep_link_error` and keeps server unchanged!
+        let bad_dl = client
+            .post(format!("http://127.0.0.1:{}/desktop/internal/deep-link", port))
+            .header("x-crewden-reload-token", &host.state.reload_token)
+            .json(&json!({
+                "url": "crewden-desktop://connect?origin=http%3A%2F%2Fim.crewden.work",
+                "route": null,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_dl.status(), reqwest::StatusCode::OK);
+        let ctx2: Value = client
+            .get(format!("http://127.0.0.1:{}/desktop/v1/context", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ctx2["im_origin"], "http://10.24.8.15:8011");
+        assert!(ctx2["pending_server_switch"].is_null());
+        assert!(ctx2["deep_link_error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("https://"));
+
+        // Plain shortcut re-launch (`url: null, route: null`) must focus window WITHOUT forcing `/chat`!
+        let prev_focus = *ui.focus_count.lock().unwrap();
+        let plain_wakeup = client
+            .post(format!("http://127.0.0.1:{}/desktop/internal/deep-link", port))
+            .header("x-crewden-reload-token", &host.state.reload_token)
+            .json(&json!({ "url": null, "route": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(plain_wakeup.status(), reqwest::StatusCode::OK);
+        assert_eq!(*ui.focus_count.lock().unwrap(), prev_focus + 1);
+        assert_eq!(ui.window_attention().current_route, "/onboarding");
+        assert!(ui.activated_routes.lock().unwrap().is_empty());
+
+        // Seed preparation state serves inline splash HTML and gates `/desktop/v1/local-node/*` with 503 `seed_preparing`.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Preparing;
+        let prep_html = client
+            .get(format!("http://127.0.0.1:{}/login", port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(prep_html.contains("正在准备运行环境"));
+        assert!(!prep_html.contains("spa-ready"));
+
+        let local_gate = client
+            .post(format!(
+                "http://127.0.0.1:{}/desktop/v1/local-node/connect",
+                port
+            ))
+            .header("Cookie", &cap_pair)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local_gate.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let gate_json: Value = local_gate.json().await.unwrap();
+        assert_eq!(gate_json["code"], "seed_preparing");
+    }
+
+    #[tokio::test]
+    async fn serves_no_store_on_frontend_static_assets_and_differentiates_seed_error_guidance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist/assets")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>app-v1</body></html>",
+        )
+        .unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/assets/account-entry.js"),
+            "window.__ACCOUNT_ENTRY__ = 'v1';",
+        )
+        .unwrap();
+        fs::write(
+            fake_repo.join("packages/dsh-trajectory-viewer/dist/index.html"),
+            "<!doctype html><html><body>traj</body></html>",
+        )
+        .unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "").unwrap();
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+
+        // Populate simulated Windows EBWebView caches AND user state BEFORE first host startup (upgrade from pre-819).
+        let eb_default = paths.webview_data_dir.join("EBWebView/Default");
+        fs::create_dir_all(eb_default.join("Cache/Cache_Data")).unwrap();
+        fs::create_dir_all(eb_default.join("Code Cache/js")).unwrap();
+        fs::create_dir_all(eb_default.join("GPUCache")).unwrap();
+        fs::create_dir_all(eb_default.join("Network")).unwrap();
+        fs::create_dir_all(eb_default.join("Local Storage/leveldb")).unwrap();
+        fs::create_dir_all(eb_default.join("IndexedDB/http_127.0.0.1.indexeddb.leveldb")).unwrap();
+        fs::write(eb_default.join("Cache/Cache_Data/f_0001"), b"stale-chunk").unwrap();
+        fs::write(eb_default.join("Code Cache/js/old_bytecode"), b"stale-v8").unwrap();
+        fs::write(eb_default.join("GPUCache/data_0"), b"stale-gpu").unwrap();
+        fs::write(eb_default.join("Cookies"), b"cookie-db").unwrap();
+        fs::write(eb_default.join("Network/Cookies"), b"net-cookie-db").unwrap();
+        fs::write(eb_default.join("Local Storage/leveldb/0001.ldb"), b"draft-state").unwrap();
+        fs::write(
+            eb_default.join("IndexedDB/http_127.0.0.1.indexeddb.leveldb/CURRENT"),
+            b"idb-state",
+        )
+        .unwrap();
+
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths.clone(), Some("https://im.crewden.work"), Some(fake_repo.clone()), ui)
+            .await
+            .unwrap();
+
+        // Upgrade without marker purges Cache / Code Cache / GPUCache while keeping Cookies, Local Storage & IndexedDB!
+        assert!(!eb_default.join("Cache").exists());
+        assert!(!eb_default.join("Code Cache").exists());
+        assert!(!eb_default.join("GPUCache").exists());
+        assert_eq!(fs::read(eb_default.join("Cookies")).unwrap(), b"cookie-db");
+        assert_eq!(
+            fs::read(eb_default.join("Network/Cookies")).unwrap(),
+            b"net-cookie-db"
+        );
+        assert_eq!(
+            fs::read(eb_default.join("Local Storage/leveldb/0001.ldb")).unwrap(),
+            b"draft-state"
+        );
+        assert_eq!(
+            fs::read(eb_default.join("IndexedDB/http_127.0.0.1.indexeddb.leveldb/CURRENT"))
+                .unwrap(),
+            b"idb-state"
+        );
+
+        // Same UI bundle fingerprint does NOT redundantly wipe newly created cache directories;
+        // modifying `ui/frontend/index.html` in-place DOES purge HTTP/code caches again while preserving user storage!
+        fs::create_dir_all(eb_default.join("Cache")).unwrap();
+        fs::write(eb_default.join("Cache/fresh"), b"v1").unwrap();
+        assert!(!reconcile_webview_ui_cache(
+            &paths,
+            "https://im.crewden.work",
+            Some(&fake_repo),
+            None
+        ));
+        assert!(eb_default.join("Cache/fresh").is_file());
+
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>app-v2-replaced</body></html>",
+        )
+        .unwrap();
+        assert!(reconcile_webview_ui_cache(
+            &paths,
+            "https://im.crewden.work",
+            Some(&fake_repo),
+            None
+        ));
+        assert!(!eb_default.join("Cache").exists());
+        assert_eq!(
+            fs::read(eb_default.join("Local Storage/leveldb/0001.ldb")).unwrap(),
+            b"draft-state"
+        );
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let asset_res = client
+            .get(format!("http://127.0.0.1:{}/assets/account-entry.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asset_res.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            asset_res
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "Loopback frontend static assets must set Cache-Control: no-store to prevent WebView2 heuristic caching across port reuse"
+        );
+
+        // Disk-space error on seed preparation page must NOT mislead users toward antivirus checks.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Failed(
+            "磁盘可用空间不足：初始化运行环境需要约 1.6 GB，当前仅剩 1.1 GB，请清理磁盘空间后重试。".to_string(),
+        );
+        let disk_html = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!disk_html.contains("防病毒"), "Disk-full error page must not blame antivirus: {disk_html}");
+
+        // Permission error (os error 5) must NOT blame disk space.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Failed(
+            "Create runtime directory C:\\test: Access is denied. (os error 5)".to_string(),
+        );
+        let acl_html = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!acl_html.contains("磁盘空间"), "Permission-denied error page must not blame disk space: {acl_html}");
+    }
+
+    #[tokio::test]
+    async fn boot_script_injects_cached_user_on_session_and_degrades_cleanly_on_corrupt_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let origin = "http://127.0.0.1:9911";
+        let host = start_host_server(paths.clone(), Some(origin), None, ui).await.unwrap();
+        let cfg = host.state.host_config.read().unwrap().clone();
+
+        let extract_boot = |html: &str| -> Value {
+            let prefix = format!("window.{}=", generated_desktop_local::DESKTOP_BOOT_GLOBAL);
+            let start = html.find(&prefix).expect("boot global missing") + prefix.len();
+            let rest = &html[start..];
+            let end = rest.find(";document.documentElement").expect("boot terminator missing");
+            serde_json::from_str(&rest[..end]).expect("boot payload should be valid json")
+        };
+
+        // 1. No stored session -> hasStoredSession: false, cachedUser: null
+        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let empty_boot = extract_boot(&empty_html);
+        assert_eq!(empty_boot["hasStoredSession"], json!(false));
+        assert_eq!(empty_boot["cachedUser"], Value::Null);
+
+        // 2. Persisting a valid session stores cached_user without any token fields and injects it.
+        let upstream = json!({
+            "user": {
+                "id": "u-1",
+                "username": "alice",
+                "owner_id": "owner-1",
+                "display_name": "Alice",
+                "locale": "zh",
+                "default_entry_node_id": null,
+                "owned_node_ids": [],
+                "created_at": "2026-12-01T00:00:00Z",
+                "membership_status": "active",
+                "is_company_admin": false,
+                "access_token": "must-not-leak",
+                "refresh_token": "must-not-leak-rt"
+            },
+            "access_token": "at-secret",
+            "refresh_token": "rt-secret"
+        });
+        persist_auth_session_from_im(&host.state, origin, &upstream, None).unwrap();
+        let stored_on_disk: StoredSessionsFile =
+            serde_json::from_str(&fs::read_to_string(paths.sessions_path()).unwrap()).unwrap();
+        let stored_entry = stored_on_disk.by_origin.get(origin).expect("session persisted");
+        let persisted_user = stored_entry.cached_user.as_ref().expect("cached_user persisted");
+        assert_eq!(persisted_user["id"], json!("u-1"));
+        assert!(persisted_user.get("access_token").is_none());
+        assert!(persisted_user.get("refresh_token").is_none());
+
+        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let authed_boot = extract_boot(&authed_html);
+        assert_eq!(authed_boot["hasStoredSession"], json!(true));
+        assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
+        assert_eq!(authed_boot["cachedUser"]["display_name"], json!("Alice"));
+
+        // 3. Legacy sessions.json without cached_user deserializes cleanly and injects cachedUser: null.
+        let legacy_json = json!({
+            "by_origin": {
+                origin: {
+                    "user_id": "u-1",
+                    "owner_id": "owner-1",
+                    "username": "alice",
+                    "refresh_token": "rt-legacy",
+                    "updated_at": 100
+                }
+            }
+        });
+        let legacy_file: StoredSessionsFile = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy_file.by_origin.get(origin).unwrap().cached_user.is_none());
+        *host.state.sessions.write().unwrap() = legacy_file;
+        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let legacy_boot = extract_boot(&legacy_html);
+        assert_eq!(legacy_boot["hasStoredSession"], json!(true));
+        assert_eq!(legacy_boot["cachedUser"], Value::Null);
+
+        // 4. Corrupt cached_user on disk degrades cachedUser to null without panicking.
+        host.state
+            .sessions
+            .write()
+            .unwrap()
+            .by_origin
+            .get_mut(origin)
+            .unwrap()
+            .cached_user = Some(json!({ "id": 12345, "broken": true }));
+        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let corrupt_boot = extract_boot(&corrupt_html);
+        assert_eq!(corrupt_boot["hasStoredSession"], json!(true));
+        assert_eq!(corrupt_boot["cachedUser"], Value::Null);
+
+        // 5. Clearing the session removes cached_user and injects hasStoredSession: false.
+        clear_auth_session_for_origin(&host.state, origin, None);
+        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let cleared_boot = extract_boot(&cleared_html);
+        assert_eq!(cleared_boot["hasStoredSession"], json!(false));
+        assert_eq!(cleared_boot["cachedUser"], Value::Null);
+    }
+}

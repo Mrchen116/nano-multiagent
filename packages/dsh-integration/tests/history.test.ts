@@ -1,18 +1,19 @@
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { fixtureCompletionModels } from "./helpers/fixture-completion-models.js";
+import { nativeRuntimeHome } from "./helpers/native-runtime-home.js";
 import { prepareProfile, RuntimeClient } from "../lib/client.js";
 import { registerNoopTaskHosts } from "./helpers/noop-task-hosts.js";
 
 it("forks a native message with its configuration and compacted prefix, independently and across restart", async () => {
-  const home = await mkdtemp(join(tmpdir(), "nano-history-"));
+  const { home, startClient, removeHome } = await nativeRuntimeHome("nano-history-");
   let client: RuntimeClient | undefined;
   let logs = "";
   await writeFile(
     join(home, "fixture.mjs"),
     `import {appendFile}from'node:fs/promises';export const name='history-fixture';export const inject=['llm','subagents'];export function apply(ctx){
-    ctx.on('agent/pre-step',async({agent,messages,signal},next)=>{if(agent.session.header.origin!=='subagent'&&messages.some(m=>m.content.some(b=>b.type==='text'&&b.text.startsWith('fork-only')))){const run=await ctx.subagents.start('fork',{parent:agent,signal,label:'history-child',prompt:[{type:'text',text:'CHILD_FROM_HISTORY'}],toolFilter:{allow:[]}});try{await run.result;}finally{await run.dispose();}}return next();});
+    ctx.on('agent/pre-step',async({agent,messages,signal},next)=>{if(agent.session.header.origin!=='subagent'&&messages.some(m=>m.content.some(b=>b.type==='text'&&b.text.startsWith('fork-only')))){const run=await ctx.subagents.startActivation({provider:'fork',delivery:'caller',parent:agent,signal,label:'history-child',prompt:[{type:'text',text:'CHILD_FROM_HISTORY'}]});try{await run.result;}finally{await run.dispose();}}return next();});
     ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({purpose:o.purpose,model:o.model,messages:o.messages,system:o.system})+'\\n');yield{type:'block-end',index:0,block:{type:'text',text:o.purpose==='compaction'?'HISTORY_SUMMARY':'Useful answer. '.repeat(100)}};yield{type:'finish',reason:{kind:'stop'},usage:{inputTokens:100,outputTokens:20}};});}`,
   );
   let config = {
@@ -20,7 +21,8 @@ it("forks a native message with its configuration and compacted prefix, independ
     revision: "1",
     provider: "fixture",
     model: "test",
-    systemPrompt: "ORIGINAL_PERSONA",
+    displayName: "ORIGINAL_IDENTITY",
+    executionNode: { id: "original-host" },
     features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false },
     toolAllowlist: ["read"],
   };
@@ -34,22 +36,10 @@ it("forks a native message with its configuration and compacted prefix, independ
   const bindings = [binding];
   try {
     await prepareProfile(home, [
-      {
-        id: "llm-pi-ai",
-        config: {
-          providers: {
-            fixture: {
-              api: "openai-completions",
-              baseURL: "http://127.0.0.1:9",
-              apiKeyEnv: "NANO_TEST_KEY",
-              models: [
-                { id: "test", contextWindow: 100000 },
-                { id: "next", contextWindow: 100000 },
-              ],
-            },
-          },
-        },
-      },
+      fixtureCompletionModels([
+        { id: "test", contextWindow: 100000 },
+        { id: "next", contextWindow: 100000 },
+      ]),
       {
         id: "nano-compaction",
         config: { retainTokens: 0, headroomTokens: 100, maxTokens: 256 },
@@ -57,9 +47,7 @@ it("forks a native message with its configuration and compacted prefix, independ
       { insert: [{ id: "history-fixture", name: join(home, "fixture.mjs") }] },
     ]);
     const start = async () => {
-      client = new RuntimeClient({
-        home,
-        cwd: home,
+      client = startClient({
         env: { NANO_TEST_KEY: "fixture" },
         onLog: (text) => {
           logs += text;
@@ -133,7 +121,7 @@ it("forks a native message with its configuration and compacted prefix, independ
       ...config,
       revision: "2",
       model: "next",
-      systemPrompt: "NEW_PERSONA",
+      displayName: "NEW_IDENTITY",
       toolAllowlist: ["write"],
     };
     await client!.rpc.request("configuration.apply", config);
@@ -165,7 +153,7 @@ it("forks a native message with its configuration and compacted prefix, independ
       tools: ["get_context_remaining", "history", "new_context", "notes", "read"],
     });
     expect(JSON.stringify(await capabilities(fork.sessionId))).toContain(
-      "ORIGINAL_PERSONA",
+      "ORIGINAL_IDENTITY",
     );
     await submit(fork.sessionId, "fork-only");
     expect(JSON.stringify(await observe(binding.sessionId))).not.toContain(
@@ -179,7 +167,7 @@ it("forks a native message with its configuration and compacted prefix, independ
       JSON.stringify(request.messages).includes("CHILD_FROM_HISTORY"),
     );
     expect(childRequest?.model).toBe("test");
-    expect(JSON.stringify(childRequest)).toContain("ORIGINAL_PERSONA");
+    expect(JSON.stringify(childRequest)).toContain("ORIGINAL_IDENTITY");
     expect(requests.at(-1).model).toBe("test");
     expect(JSON.stringify(requests.at(-1).messages)).toContain(
       "Context reset reason: manual",
@@ -201,15 +189,21 @@ it("forks a native message with its configuration and compacted prefix, independ
     await writeFile(legacy, "legacy copy must stay untouched");
     await client!.shutdown();
     client = undefined;
+    config = { ...config, executionNode: { id: "current-host" } };
     await start();
     expect(await capabilities(fork.sessionId)).toMatchObject({
       tools: ["get_context_remaining", "history", "new_context", "notes", "read"],
     });
     expect(JSON.stringify(await capabilities(fork.sessionId))).toContain(
-      "ORIGINAL_PERSONA",
+      "ORIGINAL_IDENTITY",
     );
     expect(await readFile(legacy, "utf8")).toBe("legacy copy must stay untouched");
     await submit(fork.sessionId, "cold-fork");
+    const coldRequest = JSON.parse((await readFile(join(home, "requests.jsonl"), "utf8")).trim().split("\n").at(-1)!);
+    expect(coldRequest.model).toBe("test");
+    const system = JSON.stringify(coldRequest.messages.filter((message: { role: string }) => message.role === "system"));
+    expect(system).toContain("current-host");
+    expect(system).not.toContain("original-host");
     await submit(binding.sessionId, "cold-source");
     expect(await readFile(legacy, "utf8")).toBe("legacy copy must stay untouched");
     await expect(readFile(join(copyDirectory, `${fork.sessionId}.jsonl`))).rejects.toMatchObject({ code: "ENOENT" });
@@ -220,17 +214,13 @@ it("forks a native message with its configuration and compacted prefix, independ
       tools: ["get_context_remaining", "history", "new_context", "notes", "write"],
     });
     expect(JSON.stringify(await capabilities(fork.sessionId))).toContain(
-      "NEW_PERSONA",
+      "NEW_IDENTITY",
     );
     await client!.shutdown();
     client = undefined;
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
   } finally {
-    if (client) {
-      client.process.kill("SIGKILL");
-      await client.exited;
-    }
-    await rm(home, { recursive: true, force: true });
+    await removeHome(client, 'SIGKILL');
   }
 }, 25000);

@@ -24,13 +24,13 @@ function fixture(){
   return {tools,calls,parent,revoke:()=>{generation++;}};
 }
 
-it('preserves native window/item identities, Unicode reads and source filtering before search or pagination',async()=>{
+it('preserves native window/item identities, Unicode reads and original observed payloads before search or pagination',async()=>{
   const f=fixture();const query=(args:any)=>f.tools.get('source_history').execute({session_id:'root',...args});
   const windows=await query({action:'list_windows',recent_first:false});
   expect(Object.keys(windows.allowed_range).sort()).toEqual(['available_before','purpose','session_id']);
   expect(windows.allowed_range.available_before).toBe(new Date(109).toISOString());
   expect(windows.items.map((w:any)=>w.window_id)).toEqual(['root:initial','root:2']);
-  expect(await query({action:'search',query:'SECRET'})).toMatchObject({items:[]});
+  expect((await query({action:'search',query:'SECRET'})).items).toHaveLength(2);
   expect(await query({action:'search',query:'FUTURE'})).toMatchObject({items:[]});
   expect(await query({action:'search',query:'Before activation'})).toMatchObject({items:[]});
   const first=await query({action:'list_items',limit:1,recent_first:false});
@@ -40,8 +40,8 @@ it('preserves native window/item identities, Unicode reads and source filtering 
   expect(next.items[0]).toMatchObject({item_id:'5',window_id:'root:2'});
   await expect(query({action:'search',query:'changed',limit:1,recent_first:false,cursor:first.next_cursor})).rejects.toThrow('different source');
   const mixed=await query({action:'search',query:'Visible',role:'tool',tool_name:'conversations'});
-  expect(mixed.items).toHaveLength(1);expect(JSON.stringify(mixed)).not.toContain('SECRET');
-  await expect(query({action:'read',window_id:'root:2',item_id:'6'})).rejects.toThrow('not_found');
+  expect(mixed.items).toHaveLength(1);expect(JSON.stringify(mixed)).toContain('SECRET');
+  expect(await query({action:'read',window_id:'root:2',item_id:'6'})).toMatchObject({content:'SECRET revoked'});
   await expect(query({action:'list_items',session_id:'foreign'})).rejects.toThrow('outside');
   f.revoke();await expect(query({action:'read',window_id:'root:initial',item_id:'1'})).rejects.toThrow('eligibility changed');
 });
@@ -71,11 +71,57 @@ it('allows bounded original evidence from a selected task descendant, but not an
   const run={generation:1,target:{roots:{root:{through:10,time:150}},children:{task:{time:150}}},batch:{ranges:[],cutoffs:{},units:[]},summaries:[{sessionId:'task',rootSessionId:'root',baseline:-1,through:0}]};
   const owner={activationAt:100,streams:{root:{baseline:-1,cursor:0}}};
   const library={status:async()=>({generation:1,sourcesPending:false})};
-  const sourceContext={sessions:{get:()=>undefined},sessionQuery:{observeSession:async(id:string)=>({...snapshots[id],source:'prepared',revision:'stable',[Symbol.dispose]:()=>{}})}};
-  registerDreamingHistory(ctx as never,{} as never,root as never,run as never,owner as never,library as never,new MemorySources(sourceContext as never,new Map()),[]);
+  const observed:string[]=[];
+  const sourceContext={sessions:{get:()=>undefined},sessionQuery:{observeSession:async(id:string)=>{
+    observed.push(id);
+    return {...snapshots[id],source:'prepared',revision:'stable',[Symbol.dispose]:()=>{}};
+  }}};
+  registerDreamingHistory(ctx as never,{sessionPersistence:{stat:async(id:string)=>snapshots[id]}} as never,root as never,run as never,owner as never,library as never,new MemorySources(sourceContext as never,new Map()),[]);
   const query=(args:any)=>tools.get('source_history').execute(args);
+  run.summaries.push({sessionId:'unrelated',rootSessionId:'root',baseline:-1,through:0});
   const result=await query({action:'search',session_id:'deep',query:'condition'});
   expect(result.items).toHaveLength(1);expect(result.items[0]).toMatchObject({item_id:'0',time:115});
   expect(await query({action:'search',session_id:'deep',query:'FUTURE'})).toMatchObject({items:[]});
   await expect(query({action:'list_items',session_id:'unrelated'})).rejects.toThrow('Only descendants');
+  expect(observed).not.toContain('unrelated');
+});
+
+it('applies resolved logical event timestamps in source_history and freezeTarget when raw events carry future wall-clock times', async () => {
+  const hostNow = Date.UTC(2026, 11, 4, 3, 45, 0);
+  const logicalAt = Date.UTC(2023, 0, 9, 16, 0, 0);
+  const logicalEnd = Date.UTC(2023, 0, 9, 16, 5, 0);
+  const events = [
+    { seq: 0, time: hostNow, type: 'user/message', data: { id: 'm-0', source: { kind: 'user', actorId: 'owner', channel: 'web', messageId: 'm-0' }, content: [{ type: 'text', text: 'Blue Bottle early latte' }] } },
+    { seq: 1, time: hostNow + 1000, type: 'step/end', data: {} },
+  ];
+  const bindings = new Map([['root', { sessionId: 'root', agentId: 'a', ownerId: 'owner', cwd: '/owner', revision: '1' }]]);
+  const snapshots = {
+    sessions: { get: () => undefined },
+    sessionQuery: {
+      observeSession: async () => ({
+        header: { origin: 'root', cwd: '/owner' }, inheritedEventCount: 0, events, cursor: 1, source: 'prepared', revision: 'stable', [Symbol.dispose]: () => {},
+      }),
+    },
+  };
+  const sources = new MemorySources(
+    snapshots as never,
+    bindings as never,
+    async () => true,
+    (_sid, ev) => (ev.seq === 0 ? logicalAt : logicalEnd),
+  );
+  const target = await sources.freezeTarget('a', { root: { baseline: -1, cursor: -1 } }, logicalAt - 1000);
+  expect(target.roots.root?.time).toBe(logicalEnd);
+
+  const tools = new Map<string, any>();
+  const ctx = { tools: { register: (tool: any) => tools.set(tool.name, tool) } };
+  const parent = { id: 'root', ctx: { tools: { get: () => false } } };
+  const run = { generation: 1, target, batch: { ranges: [{ sessionId: 'root', through: 1 }], cutoffs: { root: logicalEnd }, units: [] }, summaries: [] };
+  const owner = { activationAt: logicalAt - 1000, streams: { root: { baseline: -1, cursor: -1 } } };
+  const library = { status: async () => ({ generation: 1, sourcesPending: false }) };
+  registerDreamingHistory(ctx as never, {} as never, parent as never, run as never, owner as never, library as never, sources, []);
+
+  const search = await tools.get('source_history').execute({ action: 'search', session_id: 'root', query: 'Blue Bottle' });
+  expect(search.items).toHaveLength(1);
+  expect(search.items[0]).toMatchObject({ item_id: '0', time: logicalAt });
+  expect(search.allowed_range.available_before).toBe(new Date(logicalEnd).toISOString());
 });

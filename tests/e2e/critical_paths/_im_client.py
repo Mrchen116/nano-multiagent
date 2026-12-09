@@ -88,12 +88,17 @@ class IMClient:
         assert self.token is not None, "call register_or_login() first"
         return {"Authorization": f"Bearer {self.token}"}
 
+    def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = self._http.request(
+            method, path, headers=self._auth_headers, **kwargs
+        )
+        response.raise_for_status()
+        return response.json()
+
     # ── nodes / agents ────────────────────────────────────────────────────
 
     def list_nodes(self) -> list[dict[str, Any]]:
-        resp = self._http.get("/im/v1/nodes", headers=self._auth_headers)
-        resp.raise_for_status()
-        return resp.json()
+        return self._request_json("GET", "/im/v1/nodes")
 
     def wait_for_online_node(self, *, timeout: float = 30.0) -> str:
         """轮询 ``GET /nodes`` 直到出现一个 online 节点,返回其 node_id。"""
@@ -143,9 +148,7 @@ class IMClient:
         )
 
     def list_agents(self) -> list[dict[str, Any]]:
-        resp = self._http.get("/im/v1/agents", headers=self._auth_headers)
-        resp.raise_for_status()
-        return resp.json()
+        return self._request_json("GET", "/im/v1/agents")
 
     def first_agent_id(self) -> str:
         """返回任一已注册 agent 的 agent_id(用于直聊奠基用例)。"""
@@ -165,11 +168,7 @@ class IMClient:
 
     def get_agent_config(self, agent_id: str) -> dict[str, Any]:
         """读一个 agent 的完整配置(含 profile_version,供乐观锁 PATCH 用)。"""
-        resp = self._http.get(
-            f"/im/v1/agents/{agent_id}/config", headers=self._auth_headers
-        )
-        resp.raise_for_status()
-        return resp.json()
+        return self._request_json("GET", f"/im/v1/agents/{agent_id}/config")
 
     def update_agent_config(self, agent_id: str, **changes: Any) -> dict[str, Any]:
         """改一个 agent 的配置(PATCH 全量 + 乐观锁)。
@@ -185,13 +184,12 @@ class IMClient:
             "description": current.get("description", ""),
             "skills": current.get("skills", []),
             "tool_allowlist": current.get("tool_allowlist", []),
-            "group_reply_policy": current["group_reply_policy"],
+            "collaboration_scope": current["collaboration_scope"],
             "default_model": current.get("default_model"),
             "model_fallbacks": current.get("model_fallbacks", []),
             "reasoning_effort": current.get("reasoning_effort"),
             "skills_selection_mode": current.get("skills_selection_mode"),
             "features": dict(current.get("features") or {}),
-            "custom_prompt": current.get("custom_prompt"),
         }
         # heartbeat_json 只在显式传入时放进 body:PATCH 的 model_validator 见到
         # heartbeat_json=None 键存在时,会把 heartbeat dict 形式 pop 掉、不转换
@@ -203,20 +201,29 @@ class IMClient:
         if "features" in changes:
             body["features"].update(changes.pop("features"))
         body.update(changes)
-        resp = self._http.patch(
-            f"/im/v1/agents/{agent_id}/config",
-            headers=self._auth_headers,
-            json=body,
-            timeout=60.0,
+        return self._request_json(
+            "PATCH", f"/im/v1/agents/{agent_id}/config", json=body, timeout=60.0
         )
-        resp.raise_for_status()
-        return resp.json()
+
+    def get_agent_role(self, agent_id: str) -> dict[str, Any]:
+        """Read the current workspace ROLE and its optimistic version."""
+        return self._request_json("GET", f"/im/v1/agents/{agent_id}/role")
+
+    def update_agent_role(self, agent_id: str, content: str) -> dict[str, Any]:
+        """Save a role through its independent, version-checked workspace API."""
+        current = self.get_agent_role(agent_id)
+        response = self._http.put(
+            f"/im/v1/agents/{agent_id}/role",
+            headers=self._auth_headers,
+            json={"content": content, "version": current["version"]},
+        )
+        response.raise_for_status()
+        return response.json()
 
     def preview_agent_prompt(
         self,
         agent_id: str,
         *,
-        custom_prompt: str | None,
         features: dict[str, bool] | None = None,
         tool_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
@@ -226,7 +233,6 @@ class IMClient:
             f"/im/v1/agents/{agent_id}/prompt-preview",
             headers=self._auth_headers,
             json={
-                "custom_prompt": custom_prompt,
                 "features": features or {},
                 "tool_ids": tool_ids or [],
                 "skill_ids": skill_ids or [],
@@ -243,8 +249,9 @@ class IMClient:
         agent_id: str,
         *,
         display_name: str | None = None,
-        custom_prompt: str = "",
-        group_reply_policy: str = "MENTION",
+        initial_role: str = "",
+        work_mode: str = "single_thread",
+        collaboration_scope: str = "team",
         tool_allowlist: list[str] | None = None,
         skills: list[str] | None = None,
         default_model: str | None = None,
@@ -259,21 +266,17 @@ class IMClient:
             "agent_id": agent_id,
             "owner_id": self.owner_id,
             "display_name": display_name or agent_id,
-            "custom_prompt": custom_prompt,
-            "group_reply_policy": group_reply_policy,
+            "initial_role": initial_role,
+            "work_mode": work_mode,
+            "collaboration_scope": collaboration_scope,
             "tool_allowlist": tool_allowlist or [],
             "skills": skills or [],
         }
         if default_model is not None:
             payload["default_model"] = default_model
-        resp = self._http.post(
-            f"/im/v1/nodes/{node_id}/agents",
-            headers=self._auth_headers,
-            json=payload,
-            timeout=60.0,
+        return self._request_json(
+            "POST", f"/im/v1/nodes/{node_id}/agents", json=payload, timeout=60.0
         )
-        resp.raise_for_status()
-        return resp.json()
 
     # ── conversations ─────────────────────────────────────────────────────
 
@@ -306,17 +309,15 @@ class IMClient:
         assert self.user_id is not None, "call register_or_login() first"
         participants = [{"type": "user", "id": self.user_id}]
         participants += [{"type": "agent", "id": aid} for aid in agent_ids]
-        resp = self._http.post(
+        return self._request_json(
+            "POST",
             "/im/v1/conversations",
-            headers=self._auth_headers,
             json={
                 "title": title,
                 "type": conversation_type,
                 "participants": participants,
             },
-        )
-        resp.raise_for_status()
-        return resp.json()["id"]
+        )["id"]
 
     # ── messages ──────────────────────────────────────────────────────────
 
@@ -355,13 +356,11 @@ class IMClient:
 
     def list_timeline(self, conversation_id: str, *, limit: int = 50) -> list[dict]:
         """Read the same typed timeline entries as the Web client."""
-        resp = self._http.get(
+        return self._request_json(
+            "GET",
             f"/im/v1/conversations/{conversation_id}/messages",
-            headers=self._auth_headers,
             params={"limit": limit},
-        )
-        resp.raise_for_status()
-        return resp.json()["items"]
+        )["items"]
 
     def list_messages(self, conversation_id: str, *, limit: int = 50) -> list[dict]:
         """按插入序列出会话中的普通消息，忽略非消息 timeline 项。"""
@@ -373,13 +372,11 @@ class IMClient:
 
     def fork_conversation(self, conversation_id: str, fork_message_id: str) -> str:
         """从一条已完成 agent 回复 fork 出分支单聊(feat-445)，返回新 conversation_id。"""
-        resp = self._http.post(
+        return self._request_json(
+            "POST",
             f"/im/v1/conversations/{conversation_id}/fork",
-            headers=self._auth_headers,
             json={"fork_message_id": fork_message_id},
-        )
-        resp.raise_for_status()
-        return resp.json()["id"]
+        )["id"]
 
     def agent_messages(self, conversation_id: str, agent_id: str) -> list[dict]:
         """该会话里由 ``agent_id`` 发出的消息(按 REST 历史 sender.id 区分)。
@@ -434,13 +431,11 @@ class IMClient:
         decision: str,
     ) -> dict:
         """提交一个权限审批决定(``allow_once`` / ``deny`` 等,值由 gateway 定义)。"""
-        resp = self._http.post(
+        return self._request_json(
+            "POST",
             f"/im/v1/conversations/{conversation_id}/permissions/{request_id}",
-            headers=self._auth_headers,
             json={"message_id": message_id, "decision": decision},
         )
-        resp.raise_for_status()
-        return resp.json()
 
     # ── websocket ─────────────────────────────────────────────────────────
 

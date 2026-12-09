@@ -38,7 +38,7 @@ it('offers only the current account resources and server-origin installation mat
 it('refuses setup on another owner node and rechecks transfer after an in-flight response', async () => {
   const { app, headers, owner } = await fixture();
   app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,''),('other','other','Other','online','',0,'')").run(owner);
-  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({ models: [], api_key: 'never-return', operation: { state: 'testing', api_key: 'never-return' } });
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({ revision:'r1', models: [], api_key: 'never-return', operation: { id:'save-1', state: 'testing', api_key: 'never-return' } });
   expect((await app.inject({ method: 'POST', url: '/im/v1/nodes/other/setup', headers, payload: { action: 'status' } })).statusCode).toBe(404);
   expect(rpc).not.toHaveBeenCalled();
   const response = await app.inject({ method: 'POST', url: '/im/v1/nodes/mine/setup', headers, payload: { action: 'status' } });
@@ -56,6 +56,116 @@ it('does not present an unpublished installer as downloadable', async () => {
   const { app, headers } = await fixture(false);
   expect((await app.inject({ url: '/im/v1/onboarding', headers })).json().install.available).toBe(false);
   expect((await app.inject('/install.sh')).statusCode).toBe(503);
+});
+
+it('serves independently verified Windows materials for the configured origin and rejects a misplaced manifest', async () => {
+  const { app, headers, dir } = await fixture(false);
+  const base = manifest.download_url.slice(0, manifest.download_url.lastIndexOf('/') + 1);
+  const windows = { ...manifest, platform: 'win32-x64', package: 'windows-x64.json', download_url: base + 'windows-x64.json',
+    size: 8192, updater_protocol: 1, data_epoch: 1, installer: { download_url: base + 'Crewden-Setup-x64.exe', size: 4096, sha256: 'c'.repeat(64) } };
+  const windowsPath = join(dir, 'manifest.win32-x64.json');
+  const route = '/install/manifest.win32-x64.json';
+  expect((await app.inject(route)).statusCode).toBe(503);
+  writeFileSync(windowsPath, JSON.stringify(windows));
+  const state = await app.inject({ url: '/im/v1/onboarding', headers: {...headers, host: 'other.example'} });
+  expect(state.json().install).toMatchObject({ available: false, windows_x64: {
+    download_url: windows.installer.download_url, connect_url: 'crewden://connect?origin=https%3A%2F%2Fnano.example',
+  } });
+  const result = await app.inject(route);
+  expect(result.json()).toEqual(windows);
+  expect(result.headers['cache-control']).toBe('no-store');
+  writeFileSync(windowsPath, JSON.stringify(manifest));
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(windows));
+  expect((await app.inject(route)).statusCode).toBe(503);
+  expect((await app.inject('/install/nano-node.tgz')).statusCode).toBe(503);
+  expect((await app.inject({ url: '/im/v1/onboarding', headers })).json().install.windows_x64).toBeNull();
+});
+
+it('serves Desktop macOS arm64 and Windows x64 materials side-by-side with lightweight installers', async () => {
+  const { app, headers, dir } = await fixture(true);
+  const base = manifest.download_url.slice(0, manifest.download_url.lastIndexOf('/') + 1);
+  const macDesktop = {
+    ...manifest,
+    platform: 'desktop-darwin-arm64',
+    package: 'desktop-darwin-arm64.json',
+    download_url: base + 'desktop-darwin-arm64.json',
+    size: 1024,
+    updater_protocol: 1,
+    data_epoch: 1,
+    shell_protocol: 1,
+    installer: { download_url: base + 'Crewden-Desktop-arm64.dmg', size: 16384, sha256: 'd'.repeat(64) },
+  };
+  const winDesktop = {
+    ...manifest,
+    platform: 'desktop-win32-x64',
+    package: 'desktop-win32-x64.json',
+    download_url: base + 'desktop-win32-x64.json',
+    size: 1024,
+    updater_protocol: 1,
+    data_epoch: 1,
+    shell_protocol: 1,
+    installer: { download_url: base + 'Crewden-Desktop-Setup-x64.exe', size: 24576, sha256: 'e'.repeat(64) },
+  };
+  expect((await app.inject('/install/manifest.desktop-darwin-arm64.json')).statusCode).toBe(503);
+  expect((await app.inject('/install/manifest.desktop-win32-x64.json')).statusCode).toBe(503);
+
+  writeFileSync(join(dir, 'manifest.desktop-darwin-arm64.json'), JSON.stringify(macDesktop));
+  writeFileSync(join(dir, 'manifest.desktop-win32-x64.json'), JSON.stringify(winDesktop));
+
+  const state = await app.inject({ url: '/im/v1/onboarding', headers: { ...headers, host: 'attacker.example' } });
+  expect(state.json().install).toMatchObject({
+    available: true,
+    desktop_darwin_arm64: {
+      download_url: macDesktop.installer.download_url,
+      connect_url: 'crewden-desktop://connect?origin=https%3A%2F%2Fnano.example',
+      version: macDesktop.version,
+    },
+    desktop_win32_x64: {
+      download_url: winDesktop.installer.download_url,
+      connect_url: 'crewden-desktop://connect?origin=https%3A%2F%2Fnano.example',
+      version: winDesktop.version,
+    },
+  });
+  expect((await app.inject('/install/manifest.desktop-darwin-arm64.json')).json()).toEqual(macDesktop);
+  expect((await app.inject('/install/manifest.desktop-win32-x64.json')).json()).toEqual(winDesktop);
+
+  const publicInstall = await app.inject({ url: '/im/v1/public/install', headers: { host: 'attacker.example' } });
+  expect(publicInstall.statusCode).toBe(200);
+  expect(publicInstall.headers['cache-control']).toBe('no-store');
+  expect(publicInstall.body).not.toContain('attacker');
+  expect(publicInstall.json()).toMatchObject({
+    available: true,
+    origin: 'https://nano.example',
+    desktop_darwin_arm64: { download_url: macDesktop.installer.download_url, version: macDesktop.version },
+    desktop_win32_x64: { download_url: winDesktop.installer.download_url, version: winDesktop.version },
+    ios: null,
+  });
+
+  expect(publicInstall.json().desktop_darwin_arm64.macos_distribution).toBe('unnotarized');
+  for (const mode of ['unnotarized', 'developer-id-notarized', 'unsigned-test']) {
+    writeFileSync(join(dir, 'manifest.desktop-darwin-arm64.json'), JSON.stringify({...macDesktop, macos_distribution: mode}));
+    expect((await app.inject('/im/v1/public/install')).json().desktop_darwin_arm64.macos_distribution).toBe(mode);
+  }
+
+  const iosApp = await createServer({
+    dbPath: join(dir, 'im-ios.sqlite3'),
+    publicUrl: 'https://nano.example',
+    nodeReleaseDir: dir,
+    iosDownloadUrl: 'https://testflight.apple.com/join/crewden',
+  });
+  closers.push(async () => { await iosApp.close(); });
+  expect((await iosApp.inject('/im/v1/public/install')).json().ios).toEqual({
+    download_url: 'https://testflight.apple.com/join/crewden',
+  });
+
+  const insecureIosApp = await createServer({
+    dbPath: join(dir, 'im-ios-http.sqlite3'),
+    publicUrl: 'https://nano.example',
+    nodeReleaseDir: dir,
+    iosDownloadUrl: 'http://insecure.example/app',
+  });
+  closers.push(async () => { await insecureIosApp.close(); });
+  expect((await insecureIosApp.inject('/im/v1/public/install')).json().ios).toBeNull();
 });
 
 it('serves a pinned manifest without the package and redirects old scripts without a body', async () => {
@@ -103,4 +213,218 @@ it('projects nested model metadata and dependency errors without returning crede
   expect(response.json().error.dependencies).toEqual([{agent_id: 'a', display_name: 'Helper'}]);
   expect(rpc.mock.calls[0]?.[2]).toEqual({action: 'save', revision: 'old', source: 'custom', api_key: 'write-only', models: [{id: 'm', display_name: 'Model', context_window: 1000, input: ['text']}]});
   expect((await app.inject({method: 'POST', url: '/im/v1/nodes/mine/setup', headers, payload: {action: 'save', models: [{id: 'm', context_window: -1}]}})).statusCode).toBe(422);
+});
+
+it('relays discover, validates and projects reasoning_efforts, discovered_models and redacted error diagnostics without leaking credentials', async () => {
+  const { app, headers, owner } = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({
+    revision: 'r2',
+    services: [{
+      provider: 'custom-1',
+      display_name: 'Claude Proxy',
+      protocol: 'anthropic-messages',
+      base_url: 'https://claude.example',
+      credential_stored: true,
+      models: [{
+        name: 'custom-1/claude-opus',
+        id: 'claude-opus',
+        reasoning_efforts: { off: null, low: 'low', high: 'max', api_key: 'never-leak-nested' },
+      }],
+    }],
+    models: [{ provider: 'custom-1', model: 'custom-1/claude-opus' }],
+    catalog: [],
+    discovered_models: [{ id: 'claude-opus', name: 'Claude Opus', context_window: 200000, secret: 'never-leak-discover' }],
+    default_model: 'custom-1/claude-opus',
+    workspace_base: '/w',
+    error: { code: 'model_not_found', message: 'Missing', http_status: 404, failed_model: 'ghost', raw: 'never-leak-raw' },
+  });
+
+  // Discover action passes through and returns full SetupStatus + discovered_models.
+  const discoverRes = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'discover', protocol: 'anthropic-messages', base_url: 'https://claude.example', api_key: 'write-only' },
+  });
+  expect(discoverRes.statusCode).toBe(200);
+  expect(discoverRes.body).not.toContain('never-leak');
+  expect(discoverRes.json().discovered_models).toEqual([{ id: 'claude-opus', name: 'Claude Opus', context_window: 200000 }]);
+  expect(discoverRes.json().services[0].models[0].reasoning_efforts).toEqual({ off: null, low: 'low', high: 'max' });
+  expect(discoverRes.json().error).toEqual({ code: 'model_not_found', message: 'Missing', http_status: 404, failed_model: 'ghost' });
+  expect(rpc).toHaveBeenCalledWith('mine', 'node.setup.request', {
+    action: 'discover',
+    protocol: 'anthropic-messages',
+    base_url: 'https://claude.example',
+    api_key: 'write-only',
+  });
+
+  // Save accepts valid reasoning_efforts (both object and null) and rejects invalid level/value with 422.
+  const saveOk = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: {
+      action: 'save',
+      revision: 'r2',
+      source: 'custom',
+      protocol: 'google-generative-ai',
+      base_url: 'https://generativelanguage.googleapis.com/v1beta',
+      api_key: 'gm-key',
+      models: [
+        { id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', high: 'high' } },
+        { id: 'gemini-2.5-flash', reasoning_efforts: null },
+      ],
+    },
+  });
+  expect(saveOk.statusCode).toBe(200);
+  expect(rpc.mock.calls.at(-1)?.[2]).toMatchObject({
+    action: 'save',
+    protocol: 'google-generative-ai',
+    models: [
+      { id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', high: 'high' } },
+      { id: 'gemini-2.5-flash', reasoning_efforts: null },
+    ],
+  });
+
+  expect((await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'save', revision: 'r2', models: [{ id: 'm', reasoning_efforts: { bogus: 'x' } }] },
+  })).statusCode).toBe(422);
+
+  expect((await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'save', revision: 'r2', models: [{ id: 'm', reasoning_efforts: { low: '' } }] },
+  })).statusCode).toBe(422);
+});
+
+it('enforces strict HTTPS by default and enables self-contained Desktop materials only under IM_ALLOW_PRIVATE_HTTP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nano-private-install-'));
+  const privateBase = 'http://10.24.8.15:9000/releases/v0.2.0/';
+  const selfHostedWinDesktop = {
+    ...manifest,
+    release_base_url: privateBase,
+    platform: 'desktop-win32-x64',
+    package: 'desktop-win32-x64.json',
+    download_url: privateBase + 'desktop-win32-x64.json',
+    size: 1024,
+    updater_protocol: 1,
+    data_epoch: 1,
+    shell_protocol: 1,
+    installer: { download_url: privateBase + 'Crewden-Desktop-Setup-x64.exe', size: 24576, sha256: 'e'.repeat(64) },
+  };
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+  writeFileSync(join(dir, 'manifest.desktop-win32-x64.json'), JSON.stringify(selfHostedWinDesktop));
+
+  // 1) Default (allowPrivateHttp=false): private HTTP IM hides desktop_* and unix script.
+  const closedApp = await createServer({
+    dbPath: join(dir, 'closed.sqlite3'),
+    publicUrl: 'http://10.24.8.15:8011',
+    nodeReleaseDir: dir,
+    allowPrivateHttp: false,
+  });
+  closers.push(async () => { await closedApp.close(); rmSync(dir, { recursive: true, force: true }); });
+  const closedInstall = (await closedApp.inject('/im/v1/public/install')).json();
+  expect(closedInstall.available).toBe(false);
+  expect(closedInstall.desktop_win32_x64).toBeNull();
+  expect((await closedApp.inject('/install.sh')).statusCode).toBe(503);
+
+  // 2) Private HTTP enabled + trusted self-hosted release base: lights up desktop_win32_x64 while keeping available=false & windows_x64=null.
+  const privateApp = await createServer({
+    dbPath: join(dir, 'private.sqlite3'),
+    publicUrl: 'http://10.24.8.15:8011',
+    nodeReleaseDir: dir,
+    allowPrivateHttp: true,
+    releaseBaseUrl: 'http://10.24.8.15:9000/releases',
+  });
+  closers.push(async () => { await privateApp.close(); });
+  const privateInstall = (await privateApp.inject('/im/v1/public/install')).json();
+  expect(privateInstall.available).toBe(false);
+  expect(privateInstall.windows_x64).toBeNull();
+  expect(privateInstall.desktop_win32_x64).toEqual({
+    download_url: selfHostedWinDesktop.installer.download_url,
+    connect_url: 'crewden-desktop://connect?origin=http%3A%2F%2F10.24.8.15%3A8011',
+    version,
+  });
+  expect((await privateApp.inject('/install.sh')).statusCode).toBe(503);
+
+  // 3) Public/official cleartext HTTP is ALWAYS blocked even if allowPrivateHttp=true!
+  const publicHttpApp = await createServer({
+    dbPath: join(dir, 'public-http.sqlite3'),
+    publicUrl: 'http://im.crewden.work',
+    nodeReleaseDir: dir,
+    allowPrivateHttp: true,
+    releaseBaseUrl: 'http://10.24.8.15:9000/releases',
+  });
+  closers.push(async () => { await publicHttpApp.close(); });
+  expect((await publicHttpApp.inject('/im/v1/public/install')).json().desktop_win32_x64).toBeNull();
+});
+
+it('transiently bridges Web Daily Chrome pairing only to owned nodes with Cache-Control no-store and strips unexpected fields', async () => {
+  const { app, headers, owner } = await fixture();
+  app.im.db
+    .prepare(
+      "INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Mac-Studio','online','',0,''),('other','other','Foreign','online','',0,'')",
+    )
+    .run(owner);
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({
+    browser: {
+      supported: true,
+      state: 'paired',
+      chrome_installed: true,
+      chrome_running: true,
+      chrome_version_ok: true,
+      paired_profile: 'Default',
+      selected_profile: 'Default',
+      extension_installed: true,
+      token: 'never-leak-token',
+      profiles: [{ profile: 'Default', extension_installed: true, token: 'never-leak-token' }],
+    },
+    opened: 'token',
+  } as any);
+
+  expect(
+    (await app.inject({ method: 'POST', url: '/im/v1/nodes/other/browser', headers, payload: { action: 'status' } }))
+      .statusCode,
+  ).toBe(404);
+  expect(rpc).not.toHaveBeenCalled();
+
+  const paired = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/browser',
+    headers,
+    payload: {
+      action: 'pair',
+      profile: 'Default',
+      token: 'PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_secret_1234567890abcdef',
+      unexpected: 'dropped',
+    },
+  });
+  expect(paired.statusCode).toBe(200);
+  expect(paired.headers['cache-control']).toBe('no-store');
+  expect(paired.body).not.toContain('never-leak-token');
+  expect(paired.body).not.toContain('pw_secret_1234567890abcdef');
+  expect(rpc).toHaveBeenCalledWith('mine', 'node.browser.request', {
+    action: 'pair',
+    profile: 'Default',
+    token: 'PLAYWRIGHT_MCP_EXTENSION_TOKEN=pw_secret_1234567890abcdef',
+  });
+
+  rpc.mockResolvedValueOnce({
+    error: { code: 'browser_extension_missing', message: 'Install Playwright Extension first' },
+  } as any);
+  const missingExt = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/browser',
+    headers,
+    payload: { action: 'pair', profile: 'Default', token: 'pw_secret_1234567890abcdef' },
+  });
+  expect(missingExt.statusCode).toBe(422);
+  expect(missingExt.json()).toEqual({
+    detail: { code: 'browser_extension_missing', message: 'Install Playwright Extension first' },
+  });
 });

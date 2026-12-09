@@ -1,17 +1,10 @@
-import type { Conversation } from "../chat-types";
+import AVATAR_PALETTE from "../../../../../shared/avatar-palette.json";
+import { createContext, useContext, useMemo, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AssistantPortrait } from "./assistant-portrait";
+import { markAvatarBlobBroken, useUserAvatarUrl } from "./avatar-blob-store";
+import type { Actor, Conversation } from "../chat-types";
 
-/**
- * Shared person and Agent palette, seeded by display name: historical message senders carry
- * an IM user UUID rather than agent_id, so names keep colors aligned across views.
- */
-const AVATAR_PALETTE = [
-  { background: "#e4dbcf", foreground: "#6b5945" },
-  { background: "#d9dfd1", foreground: "#506345" },
-  { background: "#dfd8e8", foreground: "#69567b" },
-  { background: "#e7d7dc", foreground: "#79525f" },
-  { background: "#cbdedb", foreground: "#2f5954" },
-  { background: "#d5ddea", foreground: "#485c7d" }
-];
+
 
 /** Deterministic color from a curated palette, seeded by the full display name. */
 export function colorForAgentSeed(seed: string): string {
@@ -30,12 +23,6 @@ export function colorForAgent(agent: { display_name?: string | null; agent_id?: 
   return colorForAgentSeed(agent.display_name || agent.agent_id || "");
 }
 
-/** A person's avatar follows the other participant, not the editable chat title. */
-export function directPersonAvatarName(conversation: Conversation, selfUserId: string | null): string {
-  const peer = conversation.participants.find(person => person.type === "user" && person.id !== selfUserId);
-  return peer?.display_name || peer?.id || conversation.title;
-}
-
 /** Initials for an agent display name. The same name must render the same
  *  initials on every surface (settings list, detail, chat), so the rule lives
  *  here once instead of being copied per call site. */
@@ -45,46 +32,168 @@ export function initialsOf(displayName: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
-interface AvatarProps {
-  initials: string;
-  /** Must be provided by every call site via colorForAgent(). Required to prevent
-   *  per-call-site seed divergence — omitting it is a type error. */
-  color: string;
-  size?: number;
-  status?: "online" | "offline" | "running" | null;
+// Every mounted surface reads the same account-scoped directory, including portals.
+class IdentityDirectory {
+  private sources = new Map<ReadonlyMap<string, Actor>, number>();
+  private resolved = new Map<string, Actor | undefined>();
+  private listeners = new Set<() => void>();
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  register(actors: ReadonlyMap<string, Actor>, priority: number) {
+    this.sources.set(actors, priority);
+    this.resolved.clear();
+    this.listeners.forEach(listener => listener());
+    return () => {
+      this.sources.delete(actors);
+      this.resolved.clear();
+      this.listeners.forEach(listener => listener());
+    };
+  }
+
+  get(id: string) {
+    if (this.resolved.has(id)) return this.resolved.get(id);
+    let result: Actor | undefined;
+    let best = -1;
+    let bestAvatarVersion: string | null | undefined = undefined;
+    let bestAvatarPriority = -1;
+    for (const [actors, priority] of this.sources) {
+      const actor = actors.get(id);
+      if (!actor) continue;
+      if (priority >= best) {
+        best = priority;
+        result = actor;
+      }
+      if (actor.avatar_version !== undefined && priority >= bestAvatarPriority) {
+        bestAvatarPriority = priority;
+        bestAvatarVersion = actor.avatar_version;
+      }
+    }
+    if (result && result.avatar_version === undefined && bestAvatarVersion !== undefined) {
+      result = { ...result, avatar_version: bestAvatarVersion };
+    }
+    this.resolved.set(id, result);
+    return result;
+  }
 }
 
-/**
- * Single circular initials avatar with an optional status dot.
- *
- * `color` is required: callers must pass `colorForAgent({display_name, agent_id})`
- * (or an explicit fixed color for non-agent avatars such as group chats). Making
- * it required ensures the compiler catches any future call site that forgets to
- * wire up the single source of truth.
- *
- * Status dot matches prototype (im-components.jsx): border uses the sidebar
- * background colour so the dot sits cleanly on dark sidebar rows.
- */
-export function Avatar({ initials, color, size = 32, status }: AvatarProps) {
-  const bg = color;
+const emptyDirectory = new IdentityDirectory();
+const AvatarDirectory = createContext<IdentityDirectory | null>(null);
+
+/** Agent-only APIs use logical IDs. Keep them separate from IM user UUIDs. */
+export function agentAvatarId(id: string): string {
+  return `agent:${id}`;
+}
+
+export function actorAvatarId(actor: Actor): string {
+  return actor.avatar_id ?? actor.user_id ?? (actor.type === "agent" ? agentAvatarId(actor.id) : actor.id);
+}
+
+export function directAvatarId(chat: Conversation, self: string | null): string {
+  const peer = chat.participants.find(actor => actor.type === "agent")
+    ?? chat.participants.find(actor => actor.id !== self);
+  return peer ? actorAvatarId(peer) : "";
+}
+
+/** Resolve ordered [first, second] avatar IDs for 1v1 observer / agent-agent collaborations. */
+export function pairAvatarIds(chat: Conversation, self: string | null): [string, string] | null {
+  if (chat.type !== "direct") return null;
+  if (!chat.is_observer && chat.direct_kind !== "agent-agent") return null;
+  const others = chat.participants.filter(
+    (actor) => !self || ((actor.user_id ?? actor.id) !== self && actor.id !== self),
+  );
+  if (others.length < 2) return null;
+  return [actorAvatarId(others[0]), actorAvatarId(others[1])];
+}
+
+/** Publish already-authorized identity data to every avatar in the account. */
+export function AvatarIdentities({ actors, source = "history", children }: {
+  actors: Actor[]; source?: "contacts" | "members" | "history" | "names"; children: ReactNode;
+}) {
+  const parent = useContext(AvatarDirectory);
+  const [local] = useState(() => new IdentityDirectory());
+  const directory = parent ?? local;
+  const entries = useMemo(() => {
+    const map = new Map<string, Actor>();
+    for (const actor of actors) {
+      map.set(actorAvatarId(actor), actor);
+      if (actor.type === "agent") map.set(agentAvatarId(actor.id), actor);
+    }
+    return map;
+  }, [actors]);
+  useLayoutEffect(() => directory.register(entries, { contacts: 3, members: 2, history: 1, names: 0 }[source]),
+    [directory, entries, source]);
+  return <AvatarDirectory.Provider value={directory}>{children}</AvatarDirectory.Provider>;
+}
+
+/** Illustration for onboarding and the create-assistant action before an identity exists. */
+export function AssistantIllustration({ size }: { size: number }) {
+  return <AssistantPortrait size={size} />;
+}
+
+function AvatarFaceSlot({ id, size, compact = false, cutout = false }: {
+  id: string; size: number; compact?: boolean; cutout?: boolean;
+}) {
+  const directory = useContext(AvatarDirectory) ?? emptyDirectory;
+  const actor = useSyncExternalStore(directory.subscribe, () => directory.get(id));
+  const name = actor?.display_name || actor?.id || "?";
+  const agentId = actor?.type === "agent" ? actor.id : undefined;
+  const personal = actor?.role === "personal";
+  const isAgent = Boolean(personal || agentId);
+  const avatarVariant = actor?.avatar_variant;
+  const isExternal = Boolean(actor?.avatar_id?.startsWith("external:"));
+  const photoUserId = !isAgent && !isExternal ? (actor?.user_id || actor?.id) : undefined;
+  const avatarVersion = !isAgent && !isExternal ? actor?.avatar_version : null;
+  const blobUrl = useUserAvatarUrl(photoUserId, avatarVersion);
+  const initials = initialsOf(name);
+  const bg = colorForAgentSeed(name);
+  return (
+    <span
+      className="chat-avatar-face"
+      style={{
+        width: size,
+        height: size,
+        background: isAgent ? "transparent" : bg,
+        color: foregroundForAvatar(bg),
+        fontWeight: compact ? 650 : 600,
+        fontSize: size * (compact ? 0.42 : 0.35),
+        letterSpacing: "-0.02em",
+        overflow: isAgent ? undefined : "hidden",
+      }}
+      aria-hidden="true"
+    >
+      {isAgent ? (
+        <AssistantPortrait personal={personal} seed={agentId} variant={avatarVariant} size={size} cutout={cutout} />
+      ) : blobUrl ? (
+        <img
+          src={blobUrl}
+          alt=""
+          draggable={false}
+          onError={() => {
+            if (photoUserId && typeof avatarVersion === "string" && avatarVersion) {
+              markAvatarBlobBroken(photoUserId, avatarVersion);
+            }
+          }}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block", borderRadius: "999px" }}
+        />
+      ) : (
+        initials.slice(0, 2).toUpperCase()
+      )}
+    </span>
+  );
+}
+
+/** Display an IM identity. An unresolved ID gets a neutral placeholder. */
+export function Avatar({ id, size = 32, status }: {
+  id: string; size?: number; status?: "online" | "offline" | "running" | null;
+}) {
   const dotSize = size * 0.28;
   return (
     <span className="chat-avatar" style={{ width: size, height: size }}>
-      <span
-        className="chat-avatar-face"
-        style={{
-          width: size,
-          height: size,
-          background: bg,
-          color: foregroundForAvatar(bg),
-          fontWeight: 600,
-          fontSize: size * 0.35,
-          letterSpacing: "-0.02em"
-        }}
-        aria-hidden="true"
-      >
-        {initials.slice(0, 2).toUpperCase()}
-      </span>
+      <AvatarFaceSlot id={id} size={size} />
       {status && (
         <span
           className={`chat-avatar-status chat-avatar-status--${status}`}
@@ -102,13 +211,64 @@ export function Avatar({ initials, color, size = 32, status }: AvatarProps) {
   );
 }
 
+function PairAvatarMember({ id, containerSize, position }: {
+  id: string; containerSize: number; position: "back" | "front";
+}) {
+  const directory = useContext(AvatarDirectory) ?? emptyDirectory;
+  const actor = useSyncExternalStore(directory.subscribe, () => directory.get(id));
+  const isAgent = Boolean(actor?.role === "personal" || actor?.type === "agent");
+  const slotSize = Math.round(containerSize * (isAgent ? 0.72 : 0.62));
+  const kindClass = isAgent ? "chat-pair-avatar-item--agent" : "chat-pair-avatar-item--person";
+  return (
+    <span
+      className={`chat-pair-avatar-item chat-pair-avatar-item--${position} ${kindClass}`}
+      data-pair-slot={position}
+      style={{ width: slotSize, height: slotSize }}
+    >
+      <AvatarFaceSlot id={id} size={slotSize} compact cutout={position === "front" && isAgent} />
+    </span>
+  );
+}
+
+/** Diagonal dual avatar for 1v1 AI collaborations and read-only observer chats. */
+export function PairAvatar({ ids, size = 36 }: { ids: [string, string]; size?: number }) {
+  return (
+    <span className="chat-pair-avatar" style={{ width: size, height: size }} aria-hidden="true">
+      <PairAvatarMember id={ids[0]} containerSize={size} position="back" />
+      <PairAvatarMember id={ids[1]} containerSize={size} position="front" />
+    </span>
+  );
+}
+
+/** Unified conversation avatar: group mark, diagonal pair for 1v1 AI collaborations, or single peer. */
+export function ConversationAvatar({
+  chat,
+  selfUserId = null,
+  size = 36,
+  status,
+  groupLabel,
+}: {
+  chat?: Conversation | null;
+  selfUserId?: string | null;
+  size?: number;
+  status?: "online" | "offline" | "running" | null;
+  groupLabel: string;
+}) {
+  if (!chat) return <Avatar id="" size={size} status={status} />;
+  if (chat.type === "group") return <GroupAvatar groupId={chat.id} size={size} label={groupLabel} />;
+  const pair = pairAvatarIds(chat, selfUserId);
+  if (pair) return <PairAvatar ids={pair} size={size} />;
+  return <Avatar id={directAvatarId(chat, selfUserId)} size={size} status={status} />;
+}
+
 /** Group mark shared by the sidebar and chat header. */
-export function GroupAvatar({ size = 36, label }: { size?: number; label: string }) {
+export function GroupAvatar({ size = 36, label, groupId }: { size?: number; label: string; groupId: string }) {
+  const color = colorForAgentSeed(groupId);
   return (
     <span role="img" aria-label={label} style={{
       width: size, height: size, flexShrink: 0, display: "inline-flex",
       alignItems: "center", justifyContent: "center",
-      borderRadius: size * 0.275, background: "var(--im-group-avatar)", color: "var(--im-group-avatar-text)"
+      borderRadius: size * 0.275, background: color, color: foregroundForAvatar(color)
     }}>
       <svg width={size * 0.525} height={size * 0.525} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M18 21a8 8 0 0 0-16 0" />

@@ -3,15 +3,18 @@ import * as PersonalTools from './personal-security.js';
 import { assertPersonalConfiguration } from './personal-security.js';
 import { realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { scopeOf } from '@deepseek-ai/dsh-scope';
 import type { ProfilePnpmInvocation } from '@deepseek-ai/dsh-app-boot';
 import { Context, Service } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import * as Skills from './capabilities.js';
-import { ToolSelection } from './capabilities.js';
+import { MAIN_AGENT_EXCLUSIVE_TOOLS, ToolSelection } from './capabilities.js';
+import { contextTools } from './agent-context.js';
 import { mountExtensions } from './extensions.js';
-import * as Persona from '@deepseek-ai/dsh-persona';
 import * as GlobalMode from './global-mode.js';
 import * as ContextOrder from './context-order.js';
+import { defaultWorkerRuntimeFor, type WorkerRuntime } from '@nano/product-contracts';
+import { effectiveAllowedRuntimes } from './local-workers/policy.js';
 import * as TaskGraphs from './features/task-graphs.js';
 import * as Heartbeat from './features/heartbeat.js';
 import * as IntelligentUI from './features/intelligent-ui.js';
@@ -20,10 +23,11 @@ import * as SkillCreation from './features/skill-creation.js';
 import * as Cron from './features/cron.js';
 import type { AgentConfiguration } from './index.js';
 import { WorkspaceExtensions, type PluginCommand } from './workspace-tools.js';
+import { registerCredentialAndMcpTools } from './credentials/tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
 interface PresetScope { agentId: string; ctx: Context; features: Map<string, Fiber> }
-interface AgentScope { agent: Agent; config: AgentConfiguration; workspace?: string; persona?: Fiber; skills?: Fiber }
+interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber; disposeThreadTools?: () => void }
 declare module '@deepseek-ai/cordis' { interface Context { nanoConfiguration: ConfigurationScopes } }
 
 /** Keeps inherited tool contributions filterable and history configuration Agent-local. */
@@ -35,14 +39,23 @@ export class ConfigurationScopes extends Service {
   private readonly agents = new Map<Agent, AgentScope>();
   private readonly tools: ToolSelection;
   private readonly sharedExtensions = new Map<string, Promise<void>>();
+  private readonly globalPluginTools = new Set<string>();
+  private readonly agentDeclarativeTools = new Map<string, Set<string>>();
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
-  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void}) {
+  private readonly beforeOwnerPlugin?: () => Promise<void>;
+  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>}) {
     super(ctx, 'nanoConfiguration'); this.host = ctx; this.configurations = options.configurations;
     trackForkCreation(ctx);
-    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);});
-    this.tools = new ToolSelection(ctx, config => this.extensions.tools(config.agentId));
+    this.beforeOwnerPlugin = options.beforeOwnerPlugin;
+    this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);}, this.beforeOwnerPlugin);
+    this.tools = new ToolSelection(
+      ctx,
+      config => this.extensions.tools(config.agentId),
+      config => this.extensions.toolMetadata(config.agentId),
+      config => this.host.get('nanoDynamicMcp')?.toolNamesForAgent(config.agentId) ?? [],
+    );
   }
   /** Configure the trusted Node package invocation before any workspace is mounted.
    *
@@ -60,9 +73,9 @@ export class ConfigurationScopes extends Service {
    */
   applyRevisionOnly(next: AgentConfiguration): boolean {
     const configs = [...this.allConfigurations()].filter(config => config.agentId === next.agentId);
-    const { revision: _, ...execution } = next;
-    if (!configs.length || configs.some(({ revision: _revision, ...current }) => !isDeepStrictEqual(current, execution))) return false;
-    for (const config of configs) config.revision = next.revision;
+    const { revision: _, collaborationScope, ...execution } = next;
+    if (!configs.length || configs.some(({ revision: _revision, collaborationScope: _scope, ...current }) => !isDeepStrictEqual(current, execution))) return false;
+    for (const config of configs) { config.revision = next.revision; config.collaborationScope = collaborationScope; }
     return true;
   }
   async whenIdle(agentId: string) { await Promise.all([...this.agents.values()].filter(scope => scope.config.agentId === agentId).map(scope => scope.agent.whenIdle())); }
@@ -71,24 +84,61 @@ export class ConfigurationScopes extends Service {
   independentTool(agent: Agent, name: string): boolean {
     const config = this.forAgent(agent); return !!config && this.tools.independentTool(agent, config, name);
   }
-  /** Apply owner plugin changes only while every Agent sharing the workspace is reserved idle. */
+  /** Apply owner plugin changes only while this Agent's sessions are reserved idle. */
   managePlugins(config: AgentConfiguration, command: PluginCommand) {
-    return this.extensions.manage(config, command, (workspace, job) => this.maintain(workspace, job));
+    return this.extensions.manage(config, command, (agentId, job) => this.maintain(agentId, job));
   }
-  private async maintain(workspace: string, job: () => Promise<void>): Promise<void> {
-    const agents = () => [...this.agents.values()].filter(scope => scope.workspace === workspace).map(scope => scope.agent);
+  /** Return active custom plugin tool names (Agent-private + Node-shared), excluding built-in contextTools. */
+  pluginToolsForAgent(agentId: string): ReadonlySet<string> {
+    return new Set([
+      ...this.extensions.pluginTools(agentId),
+      ...(this.agentDeclarativeTools.get(agentId) ?? []),
+      ...this.globalPluginTools,
+    ]);
+  }
+  /** Resolve the exact plugin tool names exportable to external CLI workers over nano-tools MCP. */
+  exportedPluginTools(agentId: string, config: AgentConfiguration, allToolNames: string[]): string[] {
+    const candidates = this.pluginToolsForAgent(agentId);
+    if (!candidates.size) return [];
+    const selected = new Set(this.tools.selection(config, allToolNames));
+    const defaults = this.tools.defaults();
+    return [...candidates]
+      .filter(name =>
+        selected.has(name)
+        && !contextTools.has(name)
+        && !defaults.has(name)
+        && !MAIN_AGENT_EXCLUSIVE_TOOLS.has(name)
+        && !name.startsWith('mcp__'),
+      )
+      .sort();
+  }
+  /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat or thread-binding changes). */
+  refreshTools(agentId: string, releasedWorkerId?: string): void {
+    if (releasedWorkerId) {
+      for (const scope of this.agents.values()) {
+        if (scope.agent.id === releasedWorkerId && scope.disposeThreadTools) {
+          const dispose = scope.disposeThreadTools;
+          scope.disposeThreadTools = undefined;
+          dispose();
+        }
+      }
+    }
+    this.tools.update(agentId);
+  }
+  private async maintain(agentId: string, job: () => Promise<void>): Promise<void> {
+    const agents = () => [...this.agents.values()].filter(scope => scope.config.agentId === agentId).map(scope => scope.agent);
     for (;;) {
       await Promise.all(agents().map(agent => agent.whenIdle()));
       let release!: () => void;
       const released = new Promise<void>(resolve => {release = resolve;});
       const tasks: Promise<unknown>[] = [];
-      this.maintenance.set(workspace, released);
+      this.maintenance.set(agentId, released);
       let reserved = true;
       // No await between the fresh snapshot and all native idle reservations.
       try { for (const agent of agents()) tasks.push(agent.runMaintenance(() => released)); }
       catch { reserved = false; }
       try { if (reserved) {await job(); return;} }
-      finally { this.maintenance.delete(workspace); release(); await Promise.allSettled(tasks); }
+      finally { this.maintenance.delete(agentId); release(); await Promise.allSettled(tasks); }
     }
   }
   /** Project the callable selection, including authorized workspace installations. */
@@ -116,10 +166,37 @@ export class ConfigurationScopes extends Service {
     assertPersonalConfiguration(config);
     if (config.extensions?.global) {
       const path = config.extensions.global;
-      if (!this.sharedExtensions.has(path)) this.sharedExtensions.set(path, mountExtensions(this.host, path));
+      if (!this.sharedExtensions.has(path)) {
+        const before = new Set(this.host.tools.schemas().map(tool => tool.name));
+        const mounting = mountExtensions(this.host, path, this.beforeOwnerPlugin).then(() => {
+          for (const tool of this.host.tools.schemas()) {
+            if (!before.has(tool.name)) this.globalPluginTools.add(tool.name);
+          }
+        });
+        this.sharedExtensions.set(path, mounting);
+      }
       await this.sharedExtensions.get(path);
     }
-    await mountExtensions(ctx, config.extensions?.workspace);
+    const agentManifest = config.extensions?.agent ?? config.extensions?.workspace;
+    if (agentManifest) {
+      const before = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
+      await mountExtensions(ctx, agentManifest, this.beforeOwnerPlugin);
+      const added = new Set<string>();
+      for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
+        if (!before.has(tool.name)) added.add(tool.name);
+      }
+      if (added.size) {
+        const existing = this.agentDeclarativeTools.get(agentId) ?? new Set<string>();
+        for (const name of added) existing.add(name);
+        this.agentDeclarativeTools.set(agentId, existing);
+        ctx.effect(() => () => {
+          const current = this.agentDeclarativeTools.get(agentId);
+          if (!current) return;
+          for (const name of added) current.delete(name);
+          if (!current.size) this.agentDeclarativeTools.delete(agentId);
+        });
+      }
+    }
     const scope: PresetScope = { agentId, ctx, features: new Map() };
     this.presets.add(scope); ctx.effect(() => () => { this.presets.delete(scope); });
     // Product chat tools must not be inherited through the shared Global preset.
@@ -128,8 +205,22 @@ export class ConfigurationScopes extends Service {
       TaskGraphs.registerTool(child, agent => this.forAgent(agent)); MemoryCuration.registerTool(child); SkillCreation.registerTool(child); child.nanoKnowledge.documents.registerTool(child);
     }).await();
     await ctx.plugin(Cron, { agentId }).await();
+    this.host.nanoComputer.register(ctx);
     await this.features(scope);
-    await this.extensions.attach(ctx, config);
+    const freshCatalog = config.freshDefaultWorkspace === true && !!process.env.NANO_CONFIGURATION_INSPECTION_ID;
+    if (freshCatalog) {
+      // Catalogs enable the preview's schedule owner asynchronously. Let its
+      // tools register before the workspace contributions, as in a full mount.
+      const scheduled = ctx.isolate('nanoScheduleOwner', Cron.scheduleOwnerRealm(agentId));
+      await new Promise<void>(ready => scheduled.inject(['nanoScheduleOwner'], () => ready()));
+    }
+    await this.extensions.attach(ctx, config, freshCatalog);
+    if (this.host.get('nanoCredentials') && this.host.get('nanoDynamicMcp')) {
+      registerCredentialAndMcpTools(ctx, agent => this.forAgent(agent));
+      if (!process.env.NANO_CONFIGURATION_INSPECTION_ID) {
+        await this.host.get('nanoDynamicMcp')!.attachPreset(agentId, ctx, config.workspace ?? process.cwd());
+      }
+    }
     if (config.personal) await ctx.plugin(PersonalTools, config).await();
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembly = await next(); const agent = context.agent ?? context.scope as Agent | undefined;
@@ -139,40 +230,84 @@ export class ConfigurationScopes extends Service {
         // A nested native worker receives its assignment, not Nano's product identity or business duties.
         for (const section of [...assembly.sections, ...assembly.contexts]) if (section.name.startsWith('nano-')) disabled.add(section.name);
       }
+      if (isOrdinaryChild(agent) || Boolean(globalWorkRole(agent, selected))) {
+        // Dynamic MCP servers mount on PresetScope; strip `mcp:*` server instructions from subagents/workers
+        // because they never receive dynamic `mcp__*` tools.
+        for (const section of [...assembly.sections, ...assembly.contexts]) {
+          if (section.name.startsWith('mcp:')) disabled.add(section.name);
+        }
+      }
       for (const [feature, section] of [['intelligent_ui', 'nano-interactive-replies'], ['task_graph', 'nano-task-graphs'], ['memory_curation', 'nano-memory']] as const) if (selected.features?.[feature] === false) disabled.add(section);
       if (!selected.features?.cron_scheduling) disabled.add('nano-cron');
       if (!selected.features?.heartbeat) disabled.add('nano-heartbeat');
       if (!this.tools.selection(selected, Skills.goalTools).length) disabled.add('tool:goal');
       assembly.sections = assembly.sections.filter(section => !disabled.has(section.name));
-      for (const section of assembly.sections) if (section.name === 'tool:write' || section.name === 'tool:edit')
-        section.text = section.text.replace(' (the default fs-observation-policy requires it)', '');
       assembly.contexts = assembly.contexts.filter(section => !disabled.has(section.name));
       return assembly;
     }, { prepend: true });
   }
-  async attachAgent(agent: Agent, config: AgentConfiguration): Promise<void> {
+  async attachAgent(agent: Agent, config: AgentConfiguration, isWorkWorker: boolean): Promise<void> {
     attachChildRole(agent, config);
+    if (agent.session.header.origin === 'subagent' && agent.session.header.cwd) {
+      const currentWd = this.host.get('workingDirectory')?.get(agent.session);
+      if (currentWd && currentWd !== agent.session.header.cwd) {
+        const headerReal = await realpath(agent.session.header.cwd).catch(() => undefined);
+        if (headerReal === currentWd) {
+          for (const msg of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+            if ((msg.source as { kind?: string }).kind === 'working-directory') agent.inbox.remove(msg.id);
+          }
+        }
+      }
+    }
     const role = globalWorkRole(agent, config);
     const internal = isOrdinaryChild(agent) || role === 'worker-fork';
     const workspace = config.workspace ? await realpath(config.workspace) : undefined;
-    while (workspace && this.maintenance.has(workspace)) await this.maintenance.get(workspace);
-    const scope: AgentScope = { agent, config, workspace }; this.agents.set(agent, scope);
+    while (this.maintenance.has(config.agentId)) await this.maintenance.get(config.agentId);
+    const scope: AgentScope = { agent, config, workspace, isWorkWorker }; this.agents.set(agent, scope);
     agent.ctx.effect(() => () => { this.agents.delete(agent); });
     if (role !== 'subagent') agent.ctx.systemPrompt.section({ name: 'nano-product-identity', order: 5, interpolate: false, text: () => {
       const name = JSON.stringify(scope.config.displayName ?? scope.config.agentId);
       const id = JSON.stringify(scope.config.agentId);
-      return internal
-        ? `You are an internal subagent of this product Agent:\nAgent name: ${name}\nAgent ID: ${id}`
-        : `Your Agent name: ${name}\nYour Agent ID: ${id}`;
+      if (internal) return `You are an internal subagent of this product Agent:\nAgent name: ${name}\nAgent ID: ${id}`;
+      const paAnchor = scope.config.personal
+        ? 'You are the personal assistant exclusively serving your owner (identified by sender.is_owner=true).\n'
+        : '';
+      const identity = `${paAnchor}Your Agent name: ${name}\nYour Agent ID: ${id}`;
+      const node = scope.config.executionNode;
+      if (!node) return identity;
+      const nodeName = node.name && node.name !== node.id ? `, name=${JSON.stringify(node.name)}` : '';
+      return `${identity}\nExecution node: id=${JSON.stringify(node.id)}${nodeName}
+Other Agents in Nano IM may run on different nodes. A local path shared by another Agent belongs to the environment where the file was produced. Use the latest group info when you need to check where that Agent runs now. If the node differs, the file's origin is unclear, or a local read fails, ask for an attachment in the conversation or a link you can access. When sharing local images or files with peers who may run on another node, attach images via send_message(local_images) or files via send_message(local_files) instead of sending only a local path, and use download_attachment(attachment_id) to retrieve received attachments locally. Verify file access before working from a path known to be local.`;
     } });
     for (const preset of this.presets) if (preset.agentId === config.agentId) await this.features(preset);
-    if (config.systemPrompt && !internal) { scope.persona = agent.ctx.plugin(Persona, { prefix: config.systemPrompt }); await scope.persona.await(); }
-    scope.skills = agent.ctx.plugin(Skills, config); await scope.skills.await();
-    if (internal && role !== 'subagent') GlobalMode.registerChildGuidance(agent.ctx, config.mode !== 'global', role === 'worker' || role === 'worker-fork');
-    else if (!internal && config.mode === 'global') await agent.ctx.plugin(GlobalMode, { mode: config.mode, personal: !!config.personal }).await();
+    scope.skills = agent.ctx.plugin(Skills, {config, isWorkWorker, isInternalChild: internal}); await scope.skills.await();
+    const isThreadWorker = role === 'worker' && this.host.get('nanoWorkers')?.isThreadDelegated(agent.id) === true;
+    if (internal && role !== 'subagent') {
+      scope.disposeThreadTools = GlobalMode.registerChildGuidance(
+        agent.ctx,
+        config.mode !== 'global',
+        role === 'worker' || role === 'worker-fork',
+        this.host.tools.get('send_message'),
+        isThreadWorker,
+        config.features?.intelligent_ui !== false,
+      );
+    }
+    else if (!internal && config.mode === 'global') {
+      await this.mountDelegation(scope);
+      await agent.ctx.plugin(GlobalMode,{mode:config.mode,personal:!!config.personal,proactiveCare:Skills.allowsProactiveCareSkill(config, false)}).await();
+    }
     if (config.personal && !internal) await agent.ctx.inject(['tools', 'nanoProduct'], child => GlobalMode.registerUserMessage(child)).await();
-    this.tools.attach(agent, config);
+    this.tools.attach(agent, config, isWorkWorker);
     await agent.ctx.plugin(ContextOrder).await();
+  }
+  private async mountDelegation(scope: AgentScope) {
+    if (scope.delegation) return;
+    const { config, agent } = scope;
+    scope.delegation = agent.ctx.plugin(GlobalMode.delegation, {
+      workerRuntime: config.workerRuntime,
+      getConfig: () => scope.config,
+    });
+    await scope.delegation.await();
   }
   async setFeatures(agentId: string, features: Record<string, boolean>): Promise<void> {
     for (const config of this.allConfigurations()) if (config.agentId === agentId) config.features = { ...features };
@@ -180,31 +315,58 @@ export class ConfigurationScopes extends Service {
     this.tools.update(agentId);
   }
   /** Withdraw choices now; additions and the rest of the configuration wait for idle. */
-  restrictSelection(next: AgentConfiguration): void {
+  async restrictSelection(next: AgentConfiguration): Promise<void> {
+    if (!next.toolAllowlist?.includes('computer_use')) this.host.nanoComputer.revokeAgent(next.agentId);
+    const restrictedFeatures = Object.entries(next.features ?? {}).filter(([, enabled]) => enabled === false);
     for (const config of this.allConfigurations()) if (config.agentId === next.agentId) {
+      if (restrictedFeatures.length) config.features = { ...(config.features ?? {}), ...Object.fromEntries(restrictedFeatures) };
       if (next.toolAllowlist !== undefined) config.toolAllowlist = this.tools.selection(config, next.toolAllowlist);
-      if (next.skillSelection?.mode === 'explicit_allowlist') config.skillSelection = { mode: 'explicit_allowlist', names: config.skillSelection?.mode === 'explicit_allowlist' ? config.skillSelection.names.filter(name => next.skillSelection!.names.includes(name)) : [...next.skillSelection.names] };
-      else if (next.skillSelection?.mode === 'explicit_denylist') {
-        if (config.skillSelection?.mode === 'explicit_allowlist') config.skillSelection.names = config.skillSelection.names.filter(name => !next.skillSelection!.names.includes(name));
-        else config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : []), ...next.skillSelection.names])] };
+      if (next.skillSelection) {
+        config.skillSelection = { mode: 'explicit_denylist', names: [...new Set([...(config.skillSelection?.names ?? []), ...next.skillSelection.names])] };
       }
+      if (next.workerRuntimes !== undefined) config.workerRuntimes = [...next.workerRuntimes];
+      if (next.workerPolicy !== undefined) config.workerPolicy = next.workerPolicy;
+      if (next.workerRuntime !== undefined) config.workerRuntime = next.workerRuntime;
       Skills.invalidateSkills(config);
     }
+    for (const scope of this.agents.values()) if (scope.delegation && scope.config.agentId === next.agentId)
+      await this.mountDelegation(scope);
     this.tools.update(next.agentId);
   }
   async setConfiguration(next: AgentConfiguration): Promise<void> {
-    for (const scope of this.agents.values()) if (scope.config.agentId === next.agentId && scope.config.systemPrompt !== next.systemPrompt) {
-      await scope.persona?.dispose(); scope.persona = undefined;
-      if (next.systemPrompt && !isOrdinaryChild(scope.agent) && globalWorkRole(scope.agent, scope.config) !== 'worker-fork') { scope.persona = scope.agent.ctx.plugin(Persona, { prefix: next.systemPrompt }); await scope.persona.await(); }
-    }
     for (const config of this.allConfigurations()) if (config.agentId === next.agentId) {
       for (const key of Object.keys(config)) delete (config as unknown as Record<string, unknown>)[key];
       Object.assign(config, next);
     }
     for (const scope of this.agents.values()) if (scope.config.agentId === next.agentId) {
-      await scope.skills?.dispose(); scope.skills = scope.agent.ctx.plugin(Skills, scope.config); await scope.skills.await();
+      if (scope.delegation) await this.mountDelegation(scope);
+      const isInternalChild = isOrdinaryChild(scope.agent) || globalWorkRole(scope.agent, scope.config) === 'worker-fork';
+      await scope.skills?.dispose(); scope.skills = scope.agent.ctx.plugin(Skills, {config: scope.config, isWorkWorker: scope.isWorkWorker, isInternalChild}); await scope.skills.await();
     }
     await this.setFeatures(next.agentId, next.features ?? {});
+  }
+  /** Hot-update node-enabled worker runtimes across all cached and live Agent scopes without restarting sessions. */
+  async updateNodeWorkerRuntimes(workerRuntimes: readonly WorkerRuntime[]): Promise<void> {
+    const nextList = [...workerRuntimes];
+    const nextDefault = defaultWorkerRuntimeFor(nextList);
+    for (const config of this.allConfigurations()) {
+      config.workerRuntimes = [...nextList];
+      config.workerRuntime = config.workerPolicy?.default_runtime ?? nextDefault;
+    }
+    for (const scope of this.agents.values()) {
+      if (scope.delegation) await this.mountDelegation(scope);
+    }
+  }
+  /** Hot-update the node approval reviewer model across all cached and live Agent scopes that enable approval. */
+  updateApprovalReviewer(reviewer: { provider: string; model: string } | null): void {
+    for (const config of this.allConfigurations()) {
+      if (!config.approval) continue;
+      if (reviewer) {
+        config.approval.reviewer = { provider: reviewer.provider, model: reviewer.model };
+      } else {
+        delete config.approval.reviewer;
+      }
+    }
   }
   private async features(scope: PresetScope) {
     // Historical branches may retain a Feature disabled in the current template.

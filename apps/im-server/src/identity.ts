@@ -1,3 +1,14 @@
+import type { ImHttpErrorDetail } from "@nano/product-contracts/im-http-error";
+import {
+  identityHttp,
+  identityUser,
+  type AccountSecurity,
+  type AuthUser,
+  type InviteCodeItem,
+  type OAuthProviderName,
+  type RegistrationMode,
+} from '@nano/product-contracts/im-identity-http';
+import type { OAuthProfile } from './oauth.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ChatMessage } from '@nano/product-contracts';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
@@ -19,6 +30,11 @@ import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
 
 type Row = Record<string, any>;
+
+/** Scope a mirrored sender's display identity without exposing its provider identifier. */
+export function externalAvatarId(actorId: string): string {
+  return 'external:' + createHash('sha256').update(actorId).digest('hex');
+}
 /** Keep browser sessions separate when isolated IMs share a hostname on different ports. */
 export function browserSessionCookieName(publicUrl: string): string {
   const port = new URL(publicUrl).port;
@@ -39,7 +55,7 @@ export type RuntimeIdentity = {
 export class IdentityError extends Error {
   constructor(
     public statusCode: number,
-    public detail: unknown,
+    public detail: ImHttpErrorDetail,
     public retry_after?: number,
   ) {
     super(typeof detail === "string" ? detail : JSON.stringify(detail));
@@ -66,21 +82,160 @@ export function ownerAccount(db: DatabaseSync, owner: string): Row | undefined {
 export function agentAvailable(db: DatabaseSync, profile: Row | undefined): boolean {
   return !!profile && !profile.is_stale && canAccessSpace(ownerAccount(db, profile.owner_id), profile.space_id);
 }
+/** Return whether an Agent ID is bound as a Personal Assistant. */
+export function isPersonalAgent(db: DatabaseSync, agentId: string): boolean {
+  return !!db.prepare("SELECT 1 FROM personal_agent_bindings WHERE agent_id=?").get(agentId);
+}
 /** Public contactability never grants access to personal configuration or Work. */
-export function canContactPersonalAgent(db: DatabaseSync, viewer: Row, profile: Row): boolean {
-  return viewer.membership_status === 'active' && ownerAccount(db,profile.owner_id)?.membership_status === 'active'
+export function canContactPersonalAgent(db: DatabaseSync, viewer: Row | undefined, profile: Row | undefined): boolean {
+  return !!viewer && !!profile && (profile.collaboration_scope ?? 'team') === 'team'
+    && viewer.membership_status === 'active' && ownerAccount(db,profile.owner_id)?.membership_status === 'active'
     && !!db.prepare("SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND status='active'").get(profile.agent_id)
     && agentAvailable(db,profile);
+}
+/** Allow a PA owner to retain read-only Network observation of historical PA-colleague directs even when PA is private. */
+export function canOwnerObservePersonalAgentDirect(db: DatabaseSync, profile: Row | undefined): boolean {
+  return !!profile && ownerAccount(db, profile.owner_id)?.membership_status === 'active'
+    && !!db.prepare("SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND status='active'").get(profile.agent_id)
+    && agentAvailable(db, profile);
+}
+/** Check whether a user or runtime actor currently shares at least one active native private group with an Agent.
+ *
+ * Args:
+ *   db: Center business database.
+ *   userId: Human or runtime user ID (`users.id`).
+ *   agentId: Target Agent ID (`agent_profiles.agent_id`).
+ * Returns:
+ *   True when both identities participate in at least one non-dissolved native IM private group.
+ */
+export function sharesActivePrivateGroupWithAgent(db: DatabaseSync, userId: string, agentId: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM conversation_participants p_viewer
+    JOIN conversations c ON c.id=p_viewer.conversation_id
+    JOIN conversation_participants p_agent ON p_agent.conversation_id=c.id
+    JOIN users u_agent ON u_agent.id=p_agent.user_id
+    WHERE p_viewer.user_id=? AND u_agent.username='agent:'||?
+      AND c.type='group' AND c.visibility='private' AND c.external_source IS NULL AND c.dissolved_at IS NULL
+    LIMIT 1`).get(userId, agentId);
+}
+/** Evaluate whether an active team colleague may discover and contact an Agent or PA in company-wide `team` collaboration.
+ *
+ * Args:
+ *   db: Center business database.
+ *   viewer: Human or runtime account requesting team-level contactability.
+ *   profile: Target Agent profile row.
+ * Returns:
+ *   True when both viewer and Agent owner are active company members, the Agent is available
+ *   and set to `team`, and (if a PA) its personal binding is active.
+ */
+export function canTeamContactAgent(db: DatabaseSync, viewer: Row | undefined, profile: Row | undefined): boolean {
+  if (!viewer || !profile || (profile.collaboration_scope ?? 'team') !== 'team') return false;
+  const viewerAccount = viewer.username?.startsWith('agent:') ? ownerAccount(db, viewer.owner_id) : viewer;
+  if (viewerAccount?.membership_status !== 'active' || ownerAccount(db, profile.owner_id)?.membership_status !== 'active') return false;
+  if (!agentAvailable(db, profile)) return false;
+  const binding = db.prepare("SELECT status FROM personal_agent_bindings WHERE agent_id=?").get(profile.agent_id) as { status?: string } | undefined;
+  return !binding || binding.status === 'active';
+}
+/** Evaluate whether a colleague may discover, direct-message, and collaborate with an Agent (`team` or shared-group `project`).
+ *
+ * Args:
+ *   db: Center business database.
+ *   viewer: Human or runtime account requesting collaboration access.
+ *   profile: Target Agent profile row.
+ * Returns:
+ *   True when both viewer and Agent owner are active company members, the Agent is available,
+ *   and either the Agent is `team` (including an active `team` PA) or a non-PA `project` Agent
+ *   sharing at least one active native private group with `viewer`.
+ */
+export function canCollaborateWithAgent(db: DatabaseSync, viewer: Row | undefined, profile: Row | undefined): boolean {
+  if (!viewer || !profile) return false;
+  const viewerAccount = viewer.username?.startsWith('agent:') ? ownerAccount(db, viewer.owner_id) : viewer;
+  if (viewerAccount?.membership_status !== 'active' || ownerAccount(db, profile.owner_id)?.membership_status !== 'active') return false;
+  if (!agentAvailable(db, profile)) return false;
+  const scope = profile.collaboration_scope ?? 'team';
+  const binding = db.prepare("SELECT status FROM personal_agent_bindings WHERE agent_id=?").get(profile.agent_id) as { status?: string } | undefined;
+  if (binding) return binding.status === 'active' && scope === 'team';
+  if (scope === 'team') return true;
+  if (scope === 'project') return sharesActivePrivateGroupWithAgent(db, viewer.id, profile.agent_id);
+  return false;
+}
+/** Check whether an Agent owned by an active team member is eligible to participate in `company:default` conversations. */
+export function canAgentUseCompanySpace(db: DatabaseSync, profile: Row | undefined): boolean {
+  if (!profile || !agentAvailable(db, profile)) return false;
+  const owner = ownerAccount(db, profile.owner_id);
+  if (owner?.membership_status !== 'active') return false;
+  const scope = profile.collaboration_scope ?? 'team';
+  if (scope === 'team') return canTeamContactAgent(db, owner, profile);
+  if (scope === 'project') return !isPersonalAgent(db, profile.agent_id);
+  return false;
+}
+/** Evaluate whether a human user may view a global Agent's Work timeline and native trajectory.
+ *
+ * Args:
+ *   db: Center business database.
+ *   viewer: Authenticated human user row.
+ *   profile: Target global Agent profile row.
+ * Returns:
+ *   True for the Agent's own manager in an accessible space, or for eligible colleagues
+ *   when the target is a non-PA global Agent in `team` or shared-private-group `project` scope.
+ */
+export function canViewAgentWork(db: DatabaseSync, viewer: Row | undefined, profile: Row | undefined): boolean {
+  if (!viewer || viewer.username?.startsWith('agent:') || !profile || profile.is_stale || !agentAvailable(db, profile)) return false;
+  const personal = db.prepare("SELECT owner_user_id FROM personal_agent_bindings WHERE agent_id=?").get(profile.agent_id) as { owner_user_id: string } | undefined;
+  if (personal) return personal.owner_user_id === viewer.id && canAccessSpace(viewer, profile.space_id);
+  if (viewer.owner_id === profile.owner_id) return canAccessSpace(viewer, profile.space_id);
+  return canCollaborateWithAgent(db, viewer, profile);
 }
 /** Check a conversation actor against both its fixed space and current eligibility. */
 export function canActorAccess(db: DatabaseSync, userId: string, space: string): boolean {
   const user = db.prepare("SELECT * FROM users WHERE id=?").get(userId) as Row | undefined;
+  return currentActorCanAccess(db,user,space);
+}
+
+/** Check a user row just read from this database against the target space. */
+export function currentActorCanAccess(db: DatabaseSync, user: Row | undefined, space: string): boolean {
   if (!user) return false;
   if (user.username.startsWith("agent:")) {
     const profile = db.prepare("SELECT * FROM agent_profiles WHERE agent_id=?").get(user.username.slice(6)) as Row | undefined;
-    return !!profile && agentAvailable(db, profile) && (profile.space_id === space || (space === "company:default" && canContactPersonalAgent(db,ownerAccount(db,profile.owner_id)!,profile)));
+    if (!profile || !agentAvailable(db, profile)) return false;
+    const owner = ownerAccount(db, profile.owner_id);
+    return profile.space_id === space
+      || (space === "company:default" && canAgentUseCompanySpace(db, profile))
+      || (space === `personal:${profile.owner_id}` && !!owner?.personal_space_enabled);
   }
   return canAccessSpace(user, space);
+}
+/** Return whether the username belongs to a reserved runtime identity. */
+export function isReservedUsername(username: string): boolean {
+  const trimmed = username.trim();
+  return trimmed === "system" || trimmed.startsWith("agent:") || trimmed.startsWith("shadow:");
+}
+/** SQL predicate identifying human accounts (password or OAuth), excluding runtime identities. */
+export function humanUserSql(alias = "u"): string {
+  return `(${alias}.username NOT LIKE 'agent:%' AND ${alias}.username NOT LIKE 'shadow:%' AND ${alias}.username!='system' AND ((${alias}.password_hash IS NOT NULL AND ${alias}.password_hash!='') OR EXISTS (SELECT 1 FROM user_oauth_accounts _oa WHERE _oa.user_id=${alias}.id)))`;
+}
+/** Return whether a database user row represents a sign-in-capable human account. */
+export function isHumanAccount<T extends Row>(db: DatabaseSync, user: T | undefined): user is T {
+  if (!user || isReservedUsername(String(user.username ?? ""))) return false;
+  if (typeof user.password_hash === "string" && user.password_hash.length > 0) return true;
+  return Boolean(db.prepare("SELECT 1 FROM user_oauth_accounts WHERE user_id=? LIMIT 1").get(user.id));
+}
+/** Normalize and validate an email address (RFC max length 254). */
+export function normalizeEmail(raw: string): string {
+  const email = raw.trim().toLowerCase();
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new IdentityError(422, { code: "invalid_email", message: "invalid email address" });
+  }
+  return email;
+}
+function sanitizeUsernameBase(hint: string | null | undefined): string {
+  const cleaned = (hint ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^[_-]+|[_-]+$/g, "")
+    .slice(0, 48);
+  if (!cleaned || isReservedUsername(cleaned)) return "user";
+  return cleaned;
 }
 /** Company administration never follows merely from personal account access. */
 export function requireCompanyAdmin(user: Row): void {
@@ -171,26 +326,15 @@ export class Identity {
       default_entry_node_id: owned.includes(row.default_entry_node_id)
         ? row.default_entry_node_id
         : (owned[0] ?? null),
+      avatar_version: row.avatar_version ?? null,
+      email: row.email ?? null,
+      email_verified: Boolean(row.email && row.email_verified_at),
+      has_password: Boolean(row.password_hash),
     };
   }
-  publicUser(user: User): Row {
-    return Object.fromEntries(
-      [
-        "id",
-        "username",
-        "display_name",
-        "owner_id",
-        "locale",
-        "timezone",
-        "default_entry_node_id",
-        "owned_node_ids",
-        "created_at",
-        "membership_status",
-        "personal_space_enabled",
-        "account_status",
-        "is_company_admin",
-      ].map((k) => [k, user[k]]),
-    );
+  publicUser(user: User): AuthUser {
+    // The schema projects the public fields from the database row before it crosses the boundary.
+    return identityUser.parse(user);
   }
   private async passwordWork<T>(
     operation: "hash" | "compare",
@@ -221,43 +365,288 @@ export class Identity {
       this.passwordWorkers--;
     }
   }
-  async register(username: string, password: string, displayName: string, locale = "en") {
-    username = username.trim();
-    displayName = displayName.trim();
-    if (!username) throw new IdentityError(422, "username must be non-empty");
-    if (username === "system" || username.startsWith("agent:") || username.startsWith("shadow:"))
-      throw new IdentityError(422, "username uses a reserved runtime identity");
-    if (!displayName) throw new IdentityError(422, "display_name must be non-empty");
+  private assertValidPassword(password: string) {
     if ([...password].length < 8)
       throw new IdentityError(422, "password must be at least 8 characters");
     if (Buffer.byteLength(password) > 72)
       throw new IdentityError(422, "password must be at most 72 UTF-8 bytes");
-    const hash = await this.passwordWork<string>("hash", password);
-    const id =
-      "u_" +
-      Array.from({ length: 8 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join(
-        "",
-      );
-    try {
-      this.run(
-        "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status) VALUES(?,?,?,?,?,?,?,1,'none')",
-        id,
-        username,
-        displayName,
-        id,
-        hash,
-        locale.trim() || "en",
-        new Date().toISOString(),
-      );
-    } catch (error) {
-      if (String(error).includes("users.username"))
-        throw new IdentityError(409, "username already exists");
-      throw error;
-    }
-    return this.issuePair(this.user(id)!);
   }
-  async login(username: string, password: string, userAgent = "") {
-    const snapshot = this.get("SELECT * FROM users WHERE username=?", username.trim());
+  private codeHmac(purpose: string, email: string, code: string): string {
+    return createHmac("sha256", this.jwtSecret).update(`${purpose}:${email}:${code}`).digest("hex");
+  }
+  private nextUserId(): string {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const id =
+        "u_" +
+        Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join(
+          "",
+        );
+      if (!this.get("SELECT 1 FROM users WHERE id=?", id)) return id;
+    }
+    return "u_" + randomBytes(6).toString("hex");
+  }
+  private allocateUsername(hint: string | null | undefined): string {
+    const base = sanitizeUsernameBase(hint);
+    if (!this.get("SELECT 1 FROM users WHERE username=?", base)) return base;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const suffix = Array.from({ length: 4 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join("");
+      const candidate = `${base.slice(0, 59)}_${suffix}`;
+      if (!this.get("SELECT 1 FROM users WHERE username=?", candidate)) return candidate;
+    }
+    return `${base.slice(0, 50)}_${randomBytes(6).toString("hex")}`;
+  }
+  private revokeAllUserSessions(userId: string) {
+    this.run("UPDATE users SET auth_epoch=auth_epoch+1 WHERE id=?", userId);
+    this.run("UPDATE auth_sessions SET revoked=1 WHERE user_id=?", userId);
+    this.run(
+      "DELETE FROM auth_ws_tickets WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE user_id=?)",
+      userId,
+    );
+  }
+  /** Validate an invite code without consuming a use (used before sending verification email). */
+  checkInviteCode(rawCode: string | undefined | null): void {
+    const code = (rawCode ?? "").trim();
+    if (!code) {
+      throw new IdentityError(403, { code: "invite_code_required", message: "invite code required" });
+    }
+    const row = this.get("SELECT * FROM auth_invite_codes WHERE code=?", code);
+    const current = now();
+    if (
+      !row ||
+      row.revoked_at != null ||
+      (row.expires_at != null && row.expires_at <= current) ||
+      (row.max_uses != null && row.use_count >= row.max_uses)
+    ) {
+      throw new IdentityError(403, { code: "invite_code_invalid", message: "invite code is invalid or expired" });
+    }
+  }
+  private consumeInviteCode(rawCode: string | undefined | null): void {
+    const code = (rawCode ?? "").trim();
+    if (!code) {
+      throw new IdentityError(403, { code: "invite_code_required", message: "invite code required" });
+    }
+    const current = now();
+    const updated = this.run(
+      "UPDATE auth_invite_codes SET use_count=use_count+1 WHERE code=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+      code,
+      current,
+    );
+    if (updated.changes !== 1) {
+      throw new IdentityError(403, { code: "invite_code_invalid", message: "invite code is invalid or expired" });
+    }
+  }
+  /** Create and store a 6-digit verification/reset code, invalidating prior active codes for the same (purpose, email). */
+  createEmailCode(input: {
+    purpose: "register" | "password_reset" | "bind_email";
+    email: string;
+    userId?: string | null;
+    ttlSeconds?: number;
+  }): string {
+    const email = normalizeEmail(input.email);
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const current = now();
+    const expiresAt = current + (input.ttlSeconds ?? 15 * 60);
+    const id = "ec_" + randomBytes(12).toString("hex");
+    this.transaction(() => {
+      this.run(
+        "UPDATE auth_email_codes SET consumed_at=? WHERE purpose=? AND email=? AND consumed_at IS NULL",
+        current,
+        input.purpose,
+        email,
+      );
+      this.run(
+        "INSERT INTO auth_email_codes(id,purpose,email,user_id,code_hash,attempts,max_attempts,expires_at,created_at) VALUES(?,?,?,?,?,0,5,?,?)",
+        id,
+        input.purpose,
+        email,
+        input.userId ?? null,
+        this.codeHmac(input.purpose, email, code),
+        expiresAt,
+        current,
+      );
+    });
+    return code;
+  }
+  private verifyAndConsumeEmailCode(input: {
+    purpose: "register" | "password_reset" | "bind_email";
+    email: string;
+    code: string;
+    userId?: string | null;
+  }): boolean {
+    const email = normalizeEmail(input.email);
+    const rawCode = input.code.trim();
+    const current = now();
+    const row = this.get(
+      "SELECT * FROM auth_email_codes WHERE purpose=? AND email=? AND consumed_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1",
+      input.purpose,
+      email,
+      current,
+    );
+    if (!row || (input.userId != null && row.user_id !== input.userId)) {
+      return false;
+    }
+    const expected = this.codeHmac(input.purpose, email, rawCode);
+    if (!equal(row.code_hash, expected)) {
+      const nextAttempts = Number(row.attempts) + 1;
+      if (nextAttempts >= Number(row.max_attempts)) {
+        this.run("UPDATE auth_email_codes SET attempts=?,consumed_at=? WHERE id=?", nextAttempts, current, row.id);
+      } else {
+        this.run("UPDATE auth_email_codes SET attempts=? WHERE id=?", nextAttempts, row.id);
+      }
+      // Return false instead of throwing inside an outer transaction so the attempt increment commits.
+      return false;
+    }
+    this.run("UPDATE auth_email_codes SET consumed_at=? WHERE id=?", current, row.id);
+    return true;
+  }
+  async register(username: string, password: string, displayName: string, locale = "en") {
+    return this.registerAccount({ username, password, displayName, locale });
+  }
+  /** Register a human account under the instance's registration mode and optional email verification. */
+  async registerAccount(input: {
+    username?: string;
+    email?: string;
+    emailCode?: string;
+    inviteCode?: string;
+    password: string;
+    displayName?: string;
+    locale?: string;
+    registrationMode?: RegistrationMode;
+    emailVerificationRequired?: boolean;
+  }) {
+    const mode = input.registrationMode ?? "open";
+    if (mode === "closed") {
+      throw new IdentityError(403, { code: "registration_closed", message: "public registration is disabled" });
+    }
+    if (mode === "invite") this.checkInviteCode(input.inviteCode);
+    const emailRequired = Boolean(input.emailVerificationRequired);
+    let email: string | null = null;
+    if (emailRequired) {
+      if (!input.email?.trim()) {
+        throw new IdentityError(422, { code: "email_required", message: "email is required" });
+      }
+      email = normalizeEmail(input.email);
+      if (!input.emailCode?.trim()) {
+        throw new IdentityError(422, { code: "email_code_required", message: "verification code is required" });
+      }
+    } else if (input.email?.trim()) {
+      email = normalizeEmail(input.email);
+    }
+
+    const explicitUsername = input.username?.trim() ?? "";
+    if (!explicitUsername && !email) {
+      throw new IdentityError(422, "username must be non-empty");
+    }
+    if (explicitUsername && isReservedUsername(explicitUsername)) {
+      throw new IdentityError(422, "username uses a reserved runtime identity");
+    }
+    this.assertValidPassword(input.password);
+    const hash = await this.passwordWork<string>("hash", input.password);
+    const verifiedAt = emailRequired ? new Date().toISOString() : null;
+
+    const outcome = this.transaction(() => {
+      if (emailRequired && !this.verifyAndConsumeEmailCode({ purpose: "register", email: email!, code: input.emailCode! })) {
+        return { ok: false as const };
+      }
+      if (email && this.get("SELECT 1 FROM users WHERE lower(email)=?", email)) {
+        throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
+      }
+      if (mode === "invite") this.consumeInviteCode(input.inviteCode);
+      const finalUsername = explicitUsername || this.allocateUsername(email!.split("@")[0]);
+      const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
+      const id = this.nextUserId();
+      try {
+        this.run(
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',?,?)",
+          id,
+          finalUsername,
+          finalDisplayName,
+          id,
+          hash,
+          (input.locale ?? "en").trim() || "en",
+          new Date().toISOString(),
+          email,
+          verifiedAt,
+        );
+      } catch (error) {
+        const msg = String(error);
+        if (msg.includes("users.username")) throw new IdentityError(409, "username already exists");
+        if (msg.includes("users_email_unique") || msg.includes("users.email"))
+          throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
+        throw error;
+      }
+      return { ok: true as const, pair: this.issuePair(this.user(id)!) };
+    });
+    if (!outcome.ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
+    return outcome.pair;
+  }
+  /** Return whether the instance has no company initialization and no human accounts yet. */
+  isSetupRequired(): boolean {
+    if (this.get("SELECT 1 FROM company_initialization WHERE singleton=1")) return false;
+    return !this.get(`SELECT 1 FROM users u WHERE ${humanUserSql("u")} LIMIT 1`);
+  }
+  /** Atomically create the first human account and initialize it as the company administrator. */
+  async setupInitialAdmin(input: {
+    username: string;
+    password: string;
+    displayName?: string;
+    locale?: string;
+  }) {
+    const finalUsername = input.username.trim();
+    if (!finalUsername) {
+      throw new IdentityError(422, "username must be non-empty");
+    }
+    if (isReservedUsername(finalUsername)) {
+      throw new IdentityError(422, "username uses a reserved runtime identity");
+    }
+    this.assertValidPassword(input.password);
+    if (!this.isSetupRequired()) {
+      throw new IdentityError(409, {
+        code: "setup_already_completed",
+        message: "initial setup already completed",
+      });
+    }
+    const hash = await this.passwordWork<string>("hash", input.password);
+    return this.transaction(() => {
+      if (!this.isSetupRequired()) {
+        throw new IdentityError(409, {
+          code: "setup_already_completed",
+          message: "initial setup already completed",
+        });
+      }
+      const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
+      const id = this.nextUserId();
+      try {
+        this.run(
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',NULL,NULL)",
+          id,
+          finalUsername,
+          finalDisplayName,
+          id,
+          hash,
+          (input.locale ?? "en").trim() || "en",
+          new Date().toISOString(),
+        );
+      } catch (error) {
+        const msg = String(error);
+        if (msg.includes("users.username")) throw new IdentityError(409, "username already exists");
+        throw error;
+      }
+      this.initializeCompanyInTransaction(id, []);
+      return this.issuePair(this.user(id)!);
+    });
+  }
+  async login(identifier: string, password: string, userAgent = "") {
+    const trimmed = identifier.trim();
+    const lowered = trimmed.toLowerCase();
+    const snapshot = this.get(
+      "SELECT * FROM users WHERE username=? OR (email IS NOT NULL AND lower(email)=?) ORDER BY CASE WHEN username=? THEN 0 ELSE 1 END LIMIT 1",
+      trimmed,
+      lowered,
+      trimmed,
+    );
     const verified = await this.passwordWork<boolean>(
       "compare",
       password,
@@ -266,6 +655,7 @@ export class Identity {
     const fresh = snapshot ? this.user(snapshot.id) : undefined;
     if (
       Buffer.byteLength(password) > 72 ||
+      !snapshot?.password_hash ||
       !verified ||
       !fresh ||
       fresh.password_hash !== snapshot?.password_hash ||
@@ -292,7 +682,7 @@ export class Identity {
   }
   validSession(sid: string): Row | undefined {
     return this.get(
-      "SELECT s.* FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.expires_at>? AND s.epoch=u.auth_epoch AND u.password_hash IS NOT NULL",
+      `SELECT s.* FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.expires_at>? AND s.epoch=u.auth_epoch AND ${humanUserSql("u")}`,
       sid,
       now(),
     );
@@ -515,41 +905,47 @@ export class Identity {
   clearLimit(key: string) {
     this.run("DELETE FROM auth_rate_limits WHERE bucket=?", digest(key));
   }
+  private initializeCompanyInTransaction(adminId: string, activeIds: string[] = []) {
+    const members = [...new Set([adminId, ...activeIds])].sort(),
+      encoded = serializeIdentityJson(members);
+    const existing = this.get("SELECT * FROM company_initialization WHERE singleton=1");
+    if (existing) {
+      if (existing.admin_id !== adminId || existing.active_ids !== encoded)
+        throw new IdentityError(409, "company already initialized with a different member list");
+      return;
+    }
+    for (const id of members)
+      if (!isHumanAccount(this.db, this.user(id)))
+        throw new IdentityError(409, "initial members must be existing human accounts");
+    for (const id of members) {
+      this.run(
+        "UPDATE users SET membership_status='active',is_company_admin=? WHERE id=?",
+        Number(id === adminId),
+        id,
+      );
+      this.run(
+        "INSERT INTO company_member_events(actor_id,user_id,action) VALUES('local_operator',?,'initialize')",
+        id,
+      );
+    }
+    this.run("INSERT INTO company_initialization VALUES(1,?,?)", adminId, encoded);
+  }
   initializeCompany(adminId: string, activeIds: string[] = []) {
     this.transaction(() => {
-      const members = [...new Set([adminId, ...activeIds])].sort(),
-        encoded = serializeIdentityJson(members);
-      const existing = this.get("SELECT * FROM company_initialization WHERE singleton=1");
-      if (existing) {
-        if (existing.admin_id !== adminId || existing.active_ids !== encoded)
-          throw new IdentityError(409, "company already initialized with a different member list");
-        return;
-      }
-      for (const id of members)
-        if (!this.user(id)?.password_hash)
-          throw new IdentityError(409, "initial members must be existing human accounts");
-      for (const id of members) {
-        this.run(
-          "UPDATE users SET membership_status='active',is_company_admin=? WHERE id=?",
-          Number(id === adminId),
-          id,
-        );
-        this.run(
-          "INSERT INTO company_member_events(actor_id,user_id,action) VALUES('local_operator',?,'initialize')",
-          id,
-        );
-      }
-      this.run("INSERT INTO company_initialization VALUES(1,?,?)", adminId, encoded);
+      this.initializeCompanyInTransaction(adminId, activeIds);
     });
   }
-  transition(actorId: string, userId: string, action: string): User {
+  transition(actorId: string, userId: string, rawAction: string): User {
     let withdrawals: ChatMessage[] = [];
     const result = this.transaction(() => {
       const actor = this.user(actorId),
         target = this.user(userId);
       if (!actor?.is_company_admin || actor.membership_status !== "active")
         throw new IdentityError(403, "company administrator required");
-      if (!target?.password_hash || target.membership_status === "none") throw new IdentityError(404, "member not found");
+      if (!isHumanAccount(this.db, target) || target.membership_status === "none") throw new IdentityError(404, "member not found");
+      const operation = identityHttp.changeMember.params.safeParse({user_id:userId, action:rawAction});
+      if (!operation.success) throw new IdentityError(404, "unknown membership operation");
+      const { action } = operation.data;
       const before=captureTaskContextAccess(this.db);
       let next: string;
       if (action === "approve") {
@@ -584,7 +980,10 @@ export class Identity {
           "DELETE FROM auth_ws_tickets WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE user_id=?)",
           userId,
         );
-      } else throw new IdentityError(404, "unknown membership operation");
+      } else {
+        action satisfies never;
+        throw new IdentityError(404, "unknown membership operation");
+      }
       if (target.membership_status !== next)
         this.run(
           "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,?)",
@@ -597,6 +996,522 @@ export class Identity {
     });
     if (withdrawals.length) this.publishWithdrawals?.(withdrawals);
     return result;
+  }
+  /** Find a human account that owns a verified email address, if any. */
+  findUserByVerifiedEmail(rawEmail: string): User | undefined {
+    const email = normalizeEmail(rawEmail);
+    const row = this.get(
+      `SELECT u.id FROM users u WHERE lower(u.email)=? AND u.email_verified_at IS NOT NULL AND ${humanUserSql("u")} LIMIT 1`,
+      email,
+    );
+    return row ? this.user(row.id) : undefined;
+  }
+  /** Reset a user's password via 6-digit email verification code and revoke all existing sessions. */
+  async confirmPasswordResetByEmail(rawEmail: string, code: string, newPassword: string): Promise<{ userId: string; email: string; locale: string }> {
+    const email = normalizeEmail(rawEmail);
+    this.assertValidPassword(newPassword);
+    const hash = await this.passwordWork<string>("hash", newPassword);
+    const outcome = this.transaction(() => {
+      if (!this.verifyAndConsumeEmailCode({ purpose: "password_reset", email, code })) {
+        return { ok: false as const };
+      }
+      const target = this.findUserByVerifiedEmail(email);
+      if (!target) {
+        return { ok: false as const };
+      }
+      this.run("UPDATE users SET password_hash=? WHERE id=?", hash, target.id);
+      this.revokeAllUserSessions(target.id);
+      return { ok: true as const, value: { userId: target.id, email, locale: target.locale } };
+    });
+    if (!outcome.ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
+    return outcome.value;
+  }
+  /** Create a 15-minute single-use password reset link for an eligible human account. */
+  createPasswordResetLink(
+    targetUserId: string,
+    createdBy: string,
+    publicUrl: string,
+    options: { requireCompanyMember: boolean },
+  ): { reset_url: string; expires_at: string } {
+    const target = this.user(targetUserId);
+    if (!isHumanAccount(this.db, target)) {
+      throw new IdentityError(404, "member not found");
+    }
+    if (options.requireCompanyMember) {
+      if (target!.membership_status === "none") {
+        throw new IdentityError(404, "member not found");
+      }
+      if (target!.membership_status === "suspended") {
+        throw new IdentityError(409, { code: "member_suspended", message: "cannot reset password for a suspended member" });
+      }
+    }
+    const rawToken = secret(32);
+    const current = now();
+    const expiresAt = current + 15 * 60;
+    this.run(
+      "INSERT INTO auth_password_reset_links(token_hash,user_id,created_by,expires_at,created_at) VALUES(?,?,?,?,?)",
+      digest(rawToken),
+      target!.id,
+      createdBy,
+      expiresAt,
+      current,
+    );
+    return {
+      reset_url: `${publicUrl.replace(/\/$/, "")}/reset-password#token=${rawToken}`,
+      expires_at: new Date(expiresAt * 1000).toISOString(),
+    };
+  }
+  /** Create a 15-minute single-use password reset link by username or email (for host CLI ops). */
+  createPasswordResetLinkByIdentifier(identifier: string, createdBy: string, publicUrl: string): { reset_url: string; expires_at: string; username: string } {
+    const trimmed = identifier.trim();
+    const row = this.get(
+      `SELECT u.id,u.username FROM users u WHERE (u.username=? OR (u.email IS NOT NULL AND lower(u.email)=?)) AND ${humanUserSql("u")} LIMIT 1`,
+      trimmed,
+      trimmed.toLowerCase(),
+    );
+    if (!row) throw new IdentityError(404, "user not found");
+    const link = this.createPasswordResetLink(row.id, createdBy, publicUrl, { requireCompanyMember: false });
+    return { ...link, username: row.username };
+  }
+  /** Check whether a one-time password reset link token is currently valid. */
+  inspectPasswordResetLink(rawToken: string): { valid: true; username: string; display_name: string; expires_at: string } {
+    const row = this.get(
+      `SELECT l.expires_at,u.username,u.display_name FROM auth_password_reset_links l JOIN users u ON u.id=l.user_id WHERE l.token_hash=? AND l.consumed_at IS NULL AND l.expires_at>? AND ${humanUserSql("u")}`,
+      digest(rawToken.trim()),
+      now(),
+    );
+    if (!row) {
+      throw new IdentityError(410, { code: "reset_link_invalid", message: "reset link is invalid or expired" });
+    }
+    return {
+      valid: true,
+      username: row.username,
+      display_name: row.display_name,
+      expires_at: new Date(Number(row.expires_at) * 1000).toISOString(),
+    };
+  }
+  /** Consume a one-time password reset link, set the new password, and revoke all existing sessions. */
+  async confirmPasswordResetByLink(rawToken: string, newPassword: string): Promise<{ userId: string }> {
+    this.assertValidPassword(newPassword);
+    const hash = await this.passwordWork<string>("hash", newPassword);
+    const tokenHash = digest(rawToken.trim());
+    return this.transaction(() => {
+      const current = now();
+      const row = this.get(
+        `SELECT l.user_id FROM auth_password_reset_links l JOIN users u ON u.id=l.user_id WHERE l.token_hash=? AND l.consumed_at IS NULL AND l.expires_at>? AND ${humanUserSql("u")}`,
+        tokenHash,
+        current,
+      );
+      if (!row) {
+        throw new IdentityError(410, { code: "reset_link_invalid", message: "reset link is invalid or expired" });
+      }
+      const updated = this.run(
+        "UPDATE auth_password_reset_links SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL AND expires_at>?",
+        current,
+        tokenHash,
+        current,
+      );
+      if (updated.changes !== 1) {
+        throw new IdentityError(410, { code: "reset_link_invalid", message: "reset link is invalid or expired" });
+      }
+      this.run("UPDATE users SET password_hash=? WHERE id=?", hash, row.user_id);
+      this.revokeAllUserSessions(row.user_id);
+      return { userId: row.user_id };
+    });
+  }
+  /** Change an existing password or set an initial password for an OAuth-only account, rotating sessions. */
+  async changePassword(userId: string, currentPassword: string | undefined, newPassword: string) {
+    this.assertValidPassword(newPassword);
+    const snapshot = this.user(userId);
+    if (!snapshot || !isHumanAccount(this.db, snapshot)) {
+      throw new IdentityError(401, "invalid session");
+    }
+    if (snapshot.password_hash) {
+      if (!currentPassword) {
+        throw new IdentityError(400, { code: "current_password_required", message: "current password is required" });
+      }
+      const ok = Buffer.byteLength(currentPassword) <= 72
+        && await this.passwordWork<boolean>("compare", currentPassword, snapshot.password_hash);
+      if (!ok) {
+        throw new IdentityError(400, { code: "invalid_current_password", message: "current password is incorrect" });
+      }
+    }
+    const nextHash = await this.passwordWork<string>("hash", newPassword);
+    return this.transaction(() => {
+      const fresh = this.user(userId);
+      if (!fresh || fresh.auth_epoch !== snapshot.auth_epoch) {
+        throw new IdentityError(401, "session revoked or expired");
+      }
+      this.run("UPDATE users SET password_hash=? WHERE id=?", nextHash, userId);
+      this.revokeAllUserSessions(userId);
+      const updated = this.user(userId)!;
+      return { pair: this.issuePair(updated), userId };
+    });
+  }
+  /** Confirm binding or changing an authenticated user's verified email address. */
+  confirmBindEmail(userId: string, rawEmail: string, code: string): void {
+    const email = normalizeEmail(rawEmail);
+    const ok = this.transaction(() => {
+      if (!this.verifyAndConsumeEmailCode({ purpose: "bind_email", email, code, userId })) {
+        return false;
+      }
+      const clash = this.get("SELECT id FROM users WHERE lower(email)=? AND id!=?", email, userId);
+      if (clash) {
+        throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
+      }
+      this.run(
+        "UPDATE users SET email=?,email_verified_at=? WHERE id=?",
+        email,
+        new Date().toISOString(),
+        userId,
+      );
+      return true;
+    });
+    if (!ok) {
+      throw new IdentityError(400, { code: "invalid_email_code", message: "verification code is invalid or expired" });
+    }
+  }
+  /** Read an authenticated user's security summary including email, password status, and linked OAuth accounts. */
+  getAccountSecurity(userId: string, availableOAuthProviders: OAuthProviderName[], emailEnabled: boolean): AccountSecurity {
+    const u = this.user(userId);
+    if (!u) throw new IdentityError(401, "invalid session");
+    const linked = this.all(
+      "SELECT provider,provider_email,created_at FROM user_oauth_accounts WHERE user_id=? ORDER BY created_at, provider",
+      userId,
+    ).map(row => ({
+      provider: row.provider as OAuthProviderName,
+      provider_email: row.provider_email ?? null,
+      created_at: String(row.created_at),
+    }));
+    return {
+      email: u.email ?? null,
+      email_verified: Boolean(u.email && u.email_verified_at),
+      has_password: Boolean(u.password_hash),
+      oauth_providers: linked,
+      available_oauth_providers: availableOAuthProviders,
+      email_enabled: emailEnabled,
+    };
+  }
+  /** Persist a 10-minute single-use OAuth state record and return the raw state token. */
+  createOAuthState(input: {
+    provider: OAuthProviderName;
+    intent: "login" | "link";
+    clientType: "web" | "ios";
+    codeVerifier: string;
+    userId?: string | null;
+    returnTo?: string | null;
+    inviteCode?: string | null;
+    locale?: string;
+    nonceHash?: string | null;
+  }): string {
+    const rawState = secret(24);
+    const current = now();
+    this.run("DELETE FROM auth_oauth_states WHERE expires_at<=?", current);
+    this.run(
+      "INSERT INTO auth_oauth_states(state_hash,provider,intent,client_type,code_verifier,user_id,return_to,invite_code,locale,nonce_hash,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      digest(rawState),
+      input.provider,
+      input.intent,
+      input.clientType,
+      input.codeVerifier,
+      input.userId ?? null,
+      input.returnTo ?? null,
+      input.inviteCode?.trim() || null,
+      (input.locale ?? "en").trim() || "en",
+      input.nonceHash ?? null,
+      current + 10 * 60,
+      current,
+    );
+    return rawState;
+  }
+  /** Atomically consume an OAuth state token, verifying provider and optional browser CSRF nonce. */
+  consumeOAuthState(rawState: string, provider: OAuthProviderName, nonceCookieValue?: string): Row | undefined {
+    const stateHash = digest(rawState);
+    const current = now();
+    return this.transaction(() => {
+      const row = this.get(
+        "SELECT * FROM auth_oauth_states WHERE state_hash=? AND provider=? AND consumed_at IS NULL AND expires_at>?",
+        stateHash,
+        provider,
+        current,
+      );
+      if (!row) return undefined;
+      if (row.client_type === "web") {
+        if (!row.nonce_hash || !nonceCookieValue || !equal(row.nonce_hash, digest(nonceCookieValue))) {
+          return undefined;
+        }
+      }
+      const updated = this.run(
+        "UPDATE auth_oauth_states SET consumed_at=? WHERE state_hash=? AND consumed_at IS NULL",
+        current,
+        stateHash,
+      );
+      return updated.changes === 1 ? row : undefined;
+    });
+  }
+  /** Resolve an OAuth login/signup callback into a 30-second one-time session exchange code. */
+  completeOAuthLogin(input: {
+    profile: OAuthProfile;
+    clientType: "web" | "ios";
+    returnTo: string;
+    inviteCode?: string | null;
+    locale: string;
+    registrationMode: RegistrationMode;
+  }): { ok: true; code: string } | { ok: false; errorCode: string } {
+    const { profile } = input;
+    return this.transaction(() => {
+      const existingLink = this.get(
+        "SELECT user_id FROM user_oauth_accounts WHERE provider=? AND provider_user_id=?",
+        profile.provider,
+        profile.providerUserId,
+      );
+      let userId: string | undefined = existingLink?.user_id;
+      let isNewUser = false;
+
+      if (!userId) {
+        if (!profile.email || !profile.emailVerified) {
+          return { ok: false as const, errorCode: "missing_verified_email" };
+        }
+        const normalizedEmail = normalizeEmail(profile.email);
+        const existingEmailUser = this.get("SELECT * FROM users WHERE lower(email)=?", normalizedEmail);
+        if (existingEmailUser) {
+          if (!existingEmailUser.email_verified_at) {
+            return { ok: false as const, errorCode: "email_unverified_conflict" };
+          }
+          const sameProviderBound = this.get(
+            "SELECT id FROM user_oauth_accounts WHERE user_id=? AND provider=?",
+            existingEmailUser.id,
+            profile.provider,
+          );
+          if (sameProviderBound) {
+            return { ok: false as const, errorCode: "oauth_already_linked" };
+          }
+          userId = existingEmailUser.id;
+          this.run(
+            "INSERT INTO user_oauth_accounts(id,user_id,provider,provider_user_id,provider_email,created_at) VALUES(?,?,?,?,?,?)",
+            "oa_" + randomBytes(10).toString("hex"),
+            userId!,
+            profile.provider,
+            profile.providerUserId,
+            normalizedEmail,
+            new Date().toISOString(),
+          );
+        } else {
+          if (input.registrationMode === "closed") {
+            return { ok: false as const, errorCode: "registration_closed" };
+          }
+          if (input.registrationMode === "invite") {
+            const trimmedInvite = (input.inviteCode ?? "").trim();
+            if (!trimmedInvite) {
+              return { ok: false as const, errorCode: "invite_code_required" };
+            }
+            const current = now();
+            const consumed = this.run(
+              "UPDATE auth_invite_codes SET use_count=use_count+1 WHERE code=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+              trimmedInvite,
+              current,
+            );
+            if (consumed.changes !== 1) {
+              return { ok: false as const, errorCode: "invite_code_invalid" };
+            }
+          }
+          userId = this.nextUserId();
+          const username = this.allocateUsername(profile.usernameHint ?? normalizedEmail.split("@")[0]);
+          const displayName = (profile.displayName ?? "").trim().slice(0, 128) || username;
+          const timestamp = new Date().toISOString();
+          this.run(
+            "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,NULL,?,?,1,'none',?,?)",
+            userId,
+            username,
+            displayName,
+            userId,
+            input.locale.trim() || "en",
+            timestamp,
+            normalizedEmail,
+            timestamp,
+          );
+          this.run(
+            "INSERT INTO user_oauth_accounts(id,user_id,provider,provider_user_id,provider_email,created_at) VALUES(?,?,?,?,?,?)",
+            "oa_" + randomBytes(10).toString("hex"),
+            userId,
+            profile.provider,
+            profile.providerUserId,
+            normalizedEmail,
+            timestamp,
+          );
+          isNewUser = true;
+        }
+      }
+
+      const rawCode = secret(24);
+      const current = now();
+      this.run("DELETE FROM auth_oauth_exchanges WHERE expires_at<=?", current);
+      this.run(
+        "INSERT INTO auth_oauth_exchanges(code_hash,user_id,client_type,is_new_user,return_to,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+        digest(rawCode),
+        userId!,
+        input.clientType,
+        Number(isNewUser),
+        input.returnTo,
+        current + 30,
+        current,
+      );
+      return { ok: true as const, code: rawCode };
+    });
+  }
+  /** Link an OAuth provider identity to an already authenticated user account. */
+  completeOAuthLink(userId: string, profile: OAuthProfile): { ok: true } | { ok: false; errorCode: string } {
+    return this.transaction(() => {
+      const u = this.user(userId);
+      if (!u || !isHumanAccount(this.db, u)) {
+        return { ok: false as const, errorCode: "oauth_state_invalid" };
+      }
+      const existingProvider = this.get(
+        "SELECT user_id FROM user_oauth_accounts WHERE provider=? AND provider_user_id=?",
+        profile.provider,
+        profile.providerUserId,
+      );
+      if (existingProvider && existingProvider.user_id !== userId) {
+        return { ok: false as const, errorCode: "oauth_already_linked" };
+      }
+      if (existingProvider && existingProvider.user_id === userId) {
+        return { ok: true as const };
+      }
+      const alreadyHasProvider = this.get(
+        "SELECT 1 FROM user_oauth_accounts WHERE user_id=? AND provider=?",
+        userId,
+        profile.provider,
+      );
+      if (alreadyHasProvider) {
+        return { ok: false as const, errorCode: "oauth_already_linked" };
+      }
+      this.run(
+        "INSERT INTO user_oauth_accounts(id,user_id,provider,provider_user_id,provider_email,created_at) VALUES(?,?,?,?,?,?)",
+        "oa_" + randomBytes(10).toString("hex"),
+        userId,
+        profile.provider,
+        profile.providerUserId,
+        profile.email ? profile.email.trim().toLowerCase() : null,
+        new Date().toISOString(),
+      );
+      return { ok: true as const };
+    });
+  }
+  /** Atomically exchange a 30-second one-time OAuth code for a session bound to the matching client_type. */
+  exchangeOAuthCode(rawCode: string, clientType: "web" | "ios") {
+    const codeHash = digest(rawCode.trim());
+    const current = now();
+    return this.transaction(() => {
+      const row = this.get(
+        "SELECT * FROM auth_oauth_exchanges WHERE code_hash=? AND consumed_at IS NULL AND expires_at>?",
+        codeHash,
+        current,
+      );
+      if (!row || row.client_type !== clientType) {
+        throw new IdentityError(401, { code: "oauth_code_invalid", message: "oauth exchange code is invalid or expired" });
+      }
+      const updated = this.run(
+        "UPDATE auth_oauth_exchanges SET consumed_at=? WHERE code_hash=? AND consumed_at IS NULL",
+        current,
+        codeHash,
+      );
+      if (updated.changes !== 1) {
+        throw new IdentityError(401, { code: "oauth_code_invalid", message: "oauth exchange code is invalid or expired" });
+      }
+      const user = this.user(row.user_id);
+      if (!user || !isHumanAccount(this.db, user)) {
+        throw new IdentityError(401, "account unavailable");
+      }
+      const pair = this.issuePair(user);
+      return {
+        ...pair,
+        is_new_user: Boolean(row.is_new_user),
+        return_to: row.return_to ?? null,
+      };
+    });
+  }
+  /** Unlink a third-party OAuth provider while preventing removal of the last sign-in method. */
+  unlinkOAuthAccount(userId: string, provider: OAuthProviderName): void {
+    this.transaction(() => {
+      const user = this.user(userId);
+      if (!user) throw new IdentityError(401, "invalid session");
+      const linked = this.all(
+        "SELECT provider FROM user_oauth_accounts WHERE user_id=?",
+        userId,
+      ).map(r => r.provider as string);
+      if (!linked.includes(provider)) {
+        throw new IdentityError(404, "oauth provider not linked");
+      }
+      const remainingOAuth = linked.filter(p => p !== provider).length;
+      if (!user.password_hash && remainingOAuth === 0) {
+        throw new IdentityError(409, {
+          code: "last_auth_method",
+          message: "cannot unlink the last sign-in method; set a password or link another provider first",
+        });
+      }
+      this.run("DELETE FROM user_oauth_accounts WHERE user_id=? AND provider=?", userId, provider);
+    });
+  }
+  private formatInviteRow(row: Row, publicUrl: string): InviteCodeItem {
+    const current = now();
+    let status: InviteCodeItem["status"] = "active";
+    if (row.revoked_at != null) status = "revoked";
+    else if (row.expires_at != null && row.expires_at <= current) status = "expired";
+    else if (row.max_uses != null && row.use_count >= row.max_uses) status = "exhausted";
+    return {
+      id: row.id,
+      code: row.code,
+      invite_url: `${publicUrl.replace(/\/$/, "")}/register?invite=${encodeURIComponent(row.code)}`,
+      note: row.note ?? "",
+      created_by: row.created_by,
+      max_uses: row.max_uses ?? null,
+      use_count: Number(row.use_count ?? 0),
+      expires_at: row.expires_at != null ? new Date(Number(row.expires_at) * 1000).toISOString() : null,
+      revoked_at: row.revoked_at != null ? new Date(Number(row.revoked_at) * 1000).toISOString() : null,
+      created_at: new Date(Number(row.created_at) * 1000).toISOString(),
+      status,
+    };
+  }
+  /** List all registration invite codes newest first. */
+  listInvites(publicUrl: string): InviteCodeItem[] {
+    return this.all("SELECT * FROM auth_invite_codes ORDER BY created_at DESC, id DESC").map(row =>
+      this.formatInviteRow(row, publicUrl),
+    );
+  }
+  /** Create a new registration invite code with optional usage cap and expiration. */
+  createInvite(
+    actorId: string,
+    input: { note?: string; maxUses?: number | null; expiresInHours?: number | null },
+    publicUrl: string,
+  ): InviteCodeItem {
+    const id = "inv_" + randomBytes(8).toString("hex");
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const seg = () => Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join("");
+    const code = `${seg()}-${seg()}`;
+    const current = now();
+    const expiresAt = input.expiresInHours ? current + input.expiresInHours * 3600 : null;
+    this.run(
+      "INSERT INTO auth_invite_codes(id,code,note,created_by,max_uses,use_count,expires_at,created_at) VALUES(?,?,?,?,?,0,?,?)",
+      id,
+      code,
+      (input.note ?? "").trim().slice(0, 128),
+      actorId,
+      input.maxUses ?? null,
+      expiresAt,
+      current,
+    );
+    return this.formatInviteRow(this.get("SELECT * FROM auth_invite_codes WHERE id=?", id)!, publicUrl);
+  }
+  /** Revoke a registration invite code immediately. */
+  revokeInvite(inviteId: string, publicUrl: string): InviteCodeItem {
+    const existing = this.get("SELECT * FROM auth_invite_codes WHERE id=?", inviteId);
+    if (!existing) throw new IdentityError(404, "invite code not found");
+    if (existing.revoked_at == null) {
+      this.run("UPDATE auth_invite_codes SET revoked_at=? WHERE id=?", now(), inviteId);
+    }
+    return this.formatInviteRow(this.get("SELECT * FROM auth_invite_codes WHERE id=?", inviteId)!, publicUrl);
   }
   enrollDevice(nodeId: string, publicText: string, keyId: string) {
     publicKey(publicText);
@@ -656,6 +1571,10 @@ export class Identity {
       throw new IdentityError(409, "receiving account must be active");
     return user!;
   }
+  private transferableAgents(nodeId: string): Row[] {
+    return this.all(`SELECT * FROM agent_profiles WHERE node_id=? AND NOT EXISTS (
+      SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted') ORDER BY rowid`, nodeId);
+  }
   private snapshot(nodeId: string): Row {
     return Object.fromEntries(
       [
@@ -667,7 +1586,8 @@ export class Identity {
         "personal_agent_bindings",
       ].map((table) => [
         table,
-        this.all(`SELECT * FROM ${table} WHERE node_id=? ORDER BY rowid`, nodeId),
+        table==='agent_profiles' ? this.transferableAgents(nodeId) : this.all(`SELECT * FROM ${table} WHERE node_id=?${table==='agent_channel_removals'
+          ? " AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_channel_removals.agent_id AND d.state='deleted')" : ''} ORDER BY rowid`, nodeId),
       ]),
     );
   }
@@ -805,9 +1725,7 @@ export class Identity {
         node_name: op.node_name,
         is_transfer: !!op.expected_owner && op.expected_owner !== user.owner_id,
         history_transferred: !!op.expected_owner && op.expected_owner !== user.owner_id,
-        agents: this.all("SELECT agent_id FROM agent_profiles WHERE node_id=?", op.node_id).map(
-          (r) => r.agent_id,
-        ),
+        agents: this.transferableAgents(op.node_id).map(r=>r.agent_id),
         state: op.state,
       };
     });
@@ -821,7 +1739,7 @@ export class Identity {
   private checkTransferRecipient(node: string, user: User): void {
     if(this.get("SELECT 1 FROM pa_node_residencies WHERE node_id=? AND owner_id!=?",node,user.owner_id))
       throw new IdentityError(409,"A computer containing personal assistant data cannot be transferred to another owner");
-    const profiles = this.all("SELECT * FROM agent_profiles WHERE node_id=?", node);
+    const profiles = this.transferableAgents(node);
     if (profiles.some(p => p.space_id === "company:default") && user.membership_status !== "active")
       throw new IdentityError(409, "company agents require an active company recipient");
   }
@@ -881,6 +1799,8 @@ export class Identity {
         (state?.node_epoch ?? 0) !== op.expected_epoch
       )
         throw new IdentityError(409, "node ownership changed");
+      if (op.expected_owner!==user.owner_id && this.get("SELECT 1 FROM agent_deletions WHERE node_id=? AND state!='deleted'",op.node_id))
+        throw new IdentityError(409, "Agent deletion still pending");
       const snapshot = this.snapshot(op.node_id);
       if (serializeIdentityJson(snapshot) !== op.snapshot_json)
         throw new IdentityError(409, "node configuration changed; prepare again");
@@ -910,6 +1830,8 @@ export class Identity {
           channel.channel_id,
         );
       }
+      if (op.expected_owner!==user.owner_id) this.run(`DELETE FROM agent_channel_removals WHERE node_id=?
+        AND agent_id IN (SELECT agent_id FROM agent_deletions WHERE state='deleted')`,op.node_id);
       this.run(
         "INSERT INTO nodes(node_id,node_name,owner_id,status) VALUES(?,?,?,'offline') ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,status='offline'",
         op.node_id,
@@ -923,11 +1845,12 @@ export class Identity {
         "agent_channel_removals",
         "node_credential_keys",
       ])
-        this.run(`UPDATE ${table} SET owner_id=? WHERE node_id=?`, user.owner_id, op.node_id);
+        this.run(`UPDATE ${table} SET owner_id=? WHERE node_id=?${table==='agent_profiles'
+          ? " AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted')" : ''}`, user.owner_id, op.node_id);
       if (snapshot.agent_profiles.some((profile: Row) => profile.space_id.startsWith("personal:")))
         this.run("UPDATE users SET personal_space_enabled=1 WHERE id=?", user.id);
-      this.run("UPDATE agent_profiles SET space_id=? WHERE node_id=? AND space_id LIKE 'personal:%'", `personal:${user.owner_id}`, op.node_id);
-      this.run("UPDATE users SET owner_id=? WHERE username IN (SELECT 'agent:'||agent_id FROM agent_profiles WHERE node_id=?)", user.owner_id, op.node_id);
+      this.run("UPDATE agent_profiles SET space_id=? WHERE node_id=? AND space_id LIKE 'personal:%' AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted')", `personal:${user.owner_id}`, op.node_id);
+      this.run("UPDATE users SET owner_id=? WHERE username IN (SELECT 'agent:'||agent_id FROM agent_profiles WHERE node_id=? AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state='deleted'))", user.owner_id, op.node_id);
       this.run(
         "UPDATE channel_manifest_heads SET manifest_revision=manifest_revision+1 WHERE node_id=?",
         op.node_id,
@@ -948,6 +1871,7 @@ export class Identity {
         user.owner_id,
       );
       this.rotatePersonalEpoch(op.node_id,user.owner_id,op.expected_epoch+1);
+      this.rotateDeletionEpoch(op.node_id,user.owner_id,op.expected_epoch);
       this.run(
         "UPDATE node_binding_operations SET state='cancelled' WHERE node_id=? AND operation_id!=? AND state!='committed'",
         op.node_id,
@@ -991,6 +1915,10 @@ export class Identity {
       snapshot: this.snapshot(identity.node_id),
     };
   }
+  private rotateDeletionEpoch(node: string, owner: string, previous: number): void {
+    this.run("UPDATE agent_deletions SET node_epoch=? WHERE node_id=? AND owner_id=? AND node_epoch=? AND state!='deleted'",
+      previous+1,node,owner,previous);
+  }
   deviceRecoverDevice(id: string, token: string) {
     return this.transaction(() => {
       const op = this.operation(id, token);
@@ -1009,6 +1937,7 @@ export class Identity {
         op.node_id,
       );
       this.rotatePersonalEpoch(op.node_id,row.owner_id,row.node_epoch+1);
+      this.rotateDeletionEpoch(op.node_id,row.owner_id,row.node_epoch);
       this.run(
         "UPDATE node_binding_operations SET state='committed',target_user_id=?,target_owner=?,runtime_token=? WHERE operation_id=?",
         row.user_id,

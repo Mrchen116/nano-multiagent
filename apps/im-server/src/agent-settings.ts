@@ -1,5 +1,7 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
+import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
+import {requireDenylistMode} from './control.js';
 import type {Connection} from './gateway.js';
 
 export type SettingsSection = 'configuration' | 'plugins' | 'cron' | 'usage';
@@ -39,43 +41,91 @@ export function requireSettingsNodeOnline(ctx: ImContext, profile: Row): void {
   if (!settingsConnection(ctx, profile)) fail(409, {code:'agent_node_offline', message:'The Agent computer is offline. Reconnect it before making changes.'});
 }
 
-/** Fence an awaited read against reconnection, rebinding and committed profile changes. */
-export function settingsReadCurrent(ctx: ImContext, before: Row, after: Row, connection: Connection): boolean {
+/** Fence an awaited workspace file result against reconnection or rebinding. */
+export function settingsBindingCurrent(ctx: ImContext, before: Row, after: Row, connection: Connection): boolean {
   return before.owner_id === after.owner_id && before.node_id === after.node_id
-    && before.workspace_root === after.workspace_root && before.profile_version === after.profile_version
-    && settingsConnection(ctx, after) === connection;
+    && before.workspace_root === after.workspace_root && settingsConnection(ctx, after) === connection;
+}
+
+/** Also require the profile version for reads derived from editable configuration. */
+export function settingsReadCurrent(ctx: ImContext, before: Row, after: Row, connection: Connection): boolean {
+  return before.profile_version === after.profile_version && settingsBindingCurrent(ctx, before, after, connection);
 }
 
 /** Project configuration names and resolved selections, never the full optional catalog. */
 export function configurationDisplay(profile: Row, capabilities: Row, derivedCurrent = true): Row {
   const configuredSkills: string[] = (JSON.parse(profile.skills_json) ?? []).filter((name: string) => name !== 'skill-creator');
-  const mode = profile.skills_selection_mode ?? (configuredSkills.length ? 'explicit_allowlist' : 'default_discovery');
+  const configuredTools: string[] = JSON.parse(profile.tool_allowlist_json) ?? [];
+  const mode = requireDenylistMode(profile.skills_selection_mode, `agent_profiles(${profile.agent_id})`);
   const skills: Row[] = capabilities.skills ?? [];
   const tools: Row[] = capabilities.tools ?? [];
   const models: Row[] = capabilities.models ?? [];
-  const features: Row = Object.fromEntries(Object.entries(JSON.parse(profile.features_json)).filter(([key]) => !['memory_curation', 'skill_creation'].includes(key) && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy')));
+  const workMode: 'global' | 'single_thread' = profile.work_mode === 'global' ? 'global' : 'single_thread';
+  const rawFeatures = (capabilities.features ?? []).filter((item: Row) =>
+    !Array.isArray(item?.modes) || item.modes.includes(workMode));
+  const features: Row = Object.fromEntries(Object.entries(JSON.parse(profile.features_json)).filter(([key]) =>
+    !['memory_curation', 'skill_creation'].includes(key)
+    && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy')
+    && (workMode === 'global' || key !== 'proactive_planning')));
+  const definitions: FeatureDependency[] = rawFeatures.map((item: Row) => ({
+    key: String(item.key),
+    ...(Array.isArray(item.roles) ? {roles: item.roles.filter((r: unknown): r is 'root' | 'personal' => r === 'root' || r === 'personal')} : {}),
+    ...(Array.isArray(item.modes) ? {modes: item.modes.filter((m: unknown): m is 'global' | 'single_thread' => m === 'global' || m === 'single_thread')} : {}),
+    default_on: !!item.default_on,
+    requires: {
+      features: Array.isArray(item.requires?.features) ? item.requires.features : [],
+      tools: Array.isArray(item.requires?.tools) ? item.requires.tools : [],
+      skills: Array.isArray(item.requires?.skills) ? item.requires.skills : [],
+    },
+  }));
+  const draft = {features, tool_allowlist: configuredTools, skills: configuredSkills, skills_selection_mode: mode, work_mode: workMode};
+  const catalog = derivedCurrent ? {features: definitions, tools: tools.map(tool => String(tool.name)), skills: skills.map(skill => String(skill.name))} : undefined;
+  const resolvedFeatures = derivedCurrent ? effectiveCapabilityFeatures(draft, definitions, catalog) : {};
+  const resolvedTools = derivedCurrent ? effectiveSelectedTools(draft, catalog) : configuredTools;
   const modelNames: string[] = [...new Set([profile.default_model ?? (derivedCurrent ? capabilities.platform_default_model : null), ...JSON.parse(profile.model_fallbacks_json)].filter(Boolean))] as string[];
   const mainModel = models.find(model => model.name === modelNames[0]);
   const level = profile.reasoning_effort ?? (derivedCurrent && mainModel?.reasoning?.kind === 'selectable' ? mainModel.reasoning.default : null);
-  const selectedSkills = mode === 'explicit_allowlist' ? configuredSkills
-    : [...new Set([...skills.filter(skill => mode === 'explicit_denylist' || skill.enabled !== false).map(skill => skill.name), ...configuredSkills])];
+  const computerSkillActive = derivedCurrent ? isComputerUseSkillActive(draft, definitions, catalog) : false;
+  const selectedSkills = [...new Set([...skills.map(skill => skill.name), ...configuredSkills])];
+  const rawWorkerPolicy = profile.worker_policy_json ? JSON.parse(profile.worker_policy_json) as { allowed_runtimes?: string[] } : null;
+  const nodeWorkerRuntimes: Row[] = Array.isArray(capabilities.worker_runtimes) ? capabilities.worker_runtimes : [];
+  const enabledNodeRuntimes = new Set(
+    nodeWorkerRuntimes.filter(item => item && item.enabled === true && typeof item.runtime === 'string').map(item => String(item.runtime)),
+  );
+  const revokedRuntimes =
+    derivedCurrent && rawWorkerPolicy && Array.isArray(rawWorkerPolicy.allowed_runtimes) && nodeWorkerRuntimes.length > 0
+      ? rawWorkerPolicy.allowed_runtimes.filter(rt => !enabledNodeRuntimes.has(rt))
+      : [];
   return {
     profile_version: profile.profile_version,
     derived_current: derivedCurrent,
     models: modelNames.map(name => ({name, ...pick(models.find(model => model.name === name) ?? {}, ['display_name','provider','provider_display_name']), source: name === modelNames[0] && !profile.default_model ? 'inherited' : 'explicit'})),
     reasoning: level == null ? null : {value:level,source:profile.reasoning_effort == null ? 'inherited' : 'explicit'},
-    features: [...new Set([...(capabilities.features ?? []).map((feature: Row) => feature.key), ...Object.keys(features)])].filter(key => !['memory_curation','skill_creation'].includes(String(key)) && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy')).map(key => {
-      const feature = (capabilities.features ?? []).find((item: Row) => item.key === key) ?? {};
-      return {key,...pick(feature,['label_i18n','help_i18n']),enabled: key in features ? features[key] : derivedCurrent ? !!feature.default_on : null,source:key in features?'explicit':'default'};
+    features: [...new Set([...rawFeatures.map((feature: Row) => feature.key), ...Object.keys(features)])].filter(key => !['memory_curation','skill_creation'].includes(String(key)) && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy') && (workMode === 'global' || key !== 'proactive_planning')).map(key => {
+      const feature = rawFeatures.find((item: Row) => item.key === key) ?? {};
+      return {key,...pick(feature,['label_i18n','help_i18n']),enabled: key in features ? features[key] : derivedCurrent ? (resolvedFeatures[String(key)] ?? !!feature.default_on) : null,source:key in features?'explicit':'default'};
     }),
-    tools: (JSON.parse(profile.tool_allowlist_json) as string[]).map(name => ({name,description:tools.find(tool => tool.name === name)?.description ?? ''})),
-    skills: selectedSkills.filter(name => name !== 'skill-creator').map(name => ({name,...pick(skills.find(skill => skill.name === name) ?? {}, ['description','source_group']),
-      enabled:mode === 'explicit_allowlist' ? true : configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
-      source:configuredSkills.includes(name) ? 'explicit' : 'discovered'})),
+    tools: resolvedTools.map(name => ({name,description:tools.find(tool => tool.name === name)?.description ?? ''})),
+    skills: selectedSkills
+      .filter(name => name !== 'skill-creator' && (name !== 'nano-computer-use' || !derivedCurrent || computerSkillActive))
+      .map(name => ({name,...pick(skills.find(skill => skill.name === name) ?? {}, ['description','source_group']),
+        enabled: name === 'nano-computer-use'
+          ? (derivedCurrent ? computerSkillActive : null)
+          : configuredSkills.includes(name) ? false : derivedCurrent ? true : null,
+        source:configuredSkills.includes(name) ? 'explicit' : 'discovered'})),
     skills_selection_mode:mode,
     approval_mode:profile.approval_mode ?? null,
     inherited_approval_rules:derivedCurrent ? capabilities.inherited_approval_rules ?? null : null,
+    worker_policy: rawWorkerPolicy,
+    revoked_runtimes: revokedRuntimes,
   };
+}
+
+function isValidCronJobList(data: unknown): boolean {
+  return Array.isArray(data) && data.every(
+    item => item !== null && typeof item === 'object'
+      && ['active', 'paused', 'ended'].includes(String((item as Row).status)),
+  );
 }
 
 /** Read a snapshot only for the current owner, workspace and binding generation. */
@@ -87,9 +137,15 @@ export function readSettingsSnapshot(ctx: ImContext, profile: Row, section: Sett
     return {source:'unavailable',captured_at:null,data:null,error:null};
   let data = JSON.parse(snapshot.data_json);
   if (section === 'usage' && !currentUsage(data)) return {source:'unavailable',captured_at:null,data:null,error:null};
-  if (section === 'configuration' && snapshot.profile_version !== profile.profile_version) {
-    // Names remain useful; defaults/discovery from a different saved version are not current facts.
-    data = configurationDisplay(profile, data, false);
+  if (section === 'cron' && !isValidCronJobList(data)) return {source:'unavailable',captured_at:null,data:null,error:null};
+  if (section === 'configuration') {
+    if (snapshot.profile_version !== profile.profile_version) {
+      // Names remain useful; defaults/discovery from a different saved version are not current facts.
+      data = configurationDisplay(profile, data, false);
+    } else if (data?.skills_selection_mode !== 'explicit_denylist') {
+      // Degrade unmigrated cached configuration snapshots safely instead of failing response validation.
+      return {source:'unavailable',captured_at:null,data:null,error:null};
+    }
   }
   return {source:'last_known',captured_at:snapshot.captured_at,data,error:null};
 }
@@ -107,7 +163,9 @@ export function writeSettingsSnapshot(ctx: ImContext, profile: Row, section: Set
 export function settingsSectionDisplay(section: Exclude<SettingsSection, 'configuration'>, profile: Row, response: Row): Row | Row[] {
   if (section === 'cron') {
     if (!Array.isArray(response.jobs)) fail(502, 'Cron result is unavailable');
-    return response.jobs.map((job: Row) => pick(job, ['id','name','instruction','schedule','enabled','delete_after_run']));
+    const projected = response.jobs.map((job: Row) => pick(job, ['id','name','instruction','schedule','status','enabled','delete_after_run']));
+    if (!isValidCronJobList(projected)) fail(502, 'Cron result is unavailable');
+    return projected;
   }
   if (section === 'plugins') {
     const plugins = response.plugins;

@@ -4,7 +4,22 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { NodeStore } from '../src/store.js';
 import { tokenUsage, toolPresentation } from '../src/presentation.js';
-import { projectWorkEvent } from '../src/work-projection.js';
+import { projectWorkEvent, workCheckpoint, workSuffix } from '../src/work-projection.js';
+
+it('removes only the retired Agent command receipts with mixed legacy result formats', () => {
+  const store = new NodeStore(':memory:', 'o');
+  try {
+    const keys = (agent: string, session: string) => [
+      `${agent}:message-1`,`${agent}:external:${agent}:app:provider-message`,`published:${session}:1`,`interactive-delivered:${session}:1`,
+      `task-approval-visible:${session}:1`,`model-placeholder:${session}:1`,`${session}:1:failure:2`,`${session}:1:switched`,
+    ];
+    const a=keys('a','session-a'), b=keys('ab','session-ab');
+    for (const key of [...a,...b]) store.saveCommand(key,'Previously delivered');
+    store.purgeAgent('a',['session-a']);
+    expect(a.map(key=>store.command(key))).toEqual(a.map(()=>undefined));
+    expect(b.map(key=>store.command(key))).toEqual(b.map(()=>'Previously delivered'));
+  } finally { store.close(); }
+});
 
 it('recovers input attribution and confirmed delivery without creating a second send', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nano-node-store-'));
@@ -124,6 +139,27 @@ it('bounds presenter-less summaries without losing their complete output', () =>
 });
 
 
+it('projects compaction metrics even when the standalone receipt crosses pages', () => {
+  const start = {seq: 1, time: 1000, type: 'compaction/start', data: {compactionId: 'compact', turn: null}};
+  const summary = {seq: 2, time: 1030, type: 'compaction/summary', data: {
+    compactionId: 'compact', shadowedTokenCount: 5230, summary: [{type: 'text', text: 'Private checkpoint'}],
+  }};
+  const checkpoint = workCheckpoint('main', 2, [start, summary]);
+  expect(checkpoint.replayFrom).toBe(3);
+  expect(JSON.stringify(checkpoint)).not.toContain('Private checkpoint');
+  const manual = {seq: 3, time: 1042, type: 'compaction/end', data: {compactionId: 'compact', turn: null, sourceCommandId: 'cmd'}};
+  const suffix = workSuffix([manual], checkpoint);
+  expect(projectWorkEvent('main', manual, suffix)).toEqual({
+    type: 'control_result', turn: undefined,
+    payload: {command: 'compact', status: 'completed', manual: true, duration_ms: 42, replaced_tokens: 5230},
+  });
+  expect(workCheckpoint('main', 3, suffix).compaction).toBeUndefined();
+  const automatic = {...manual, data: {compactionId: 'compact', turn: 7, error: 'interrupted'}};
+  expect(projectWorkEvent('main', automatic, [start, summary, automatic])).toEqual({
+    type: 'control_result', turn: 7, payload: {command: 'compact', status: 'failed', error: 'interrupted', duration_ms: 42},
+  });
+});
+
 it('retains cumulative cache hit counts and denominator in Work turn usage', () => {
   const events = [
     {seq:1,time:1,type:'assistant/message',data:{turn:1,usage:{inputTokens:10,cacheReadTokens:20,outputTokens:3}}},
@@ -163,4 +199,63 @@ it('preserves native background delegation kind without declaring the child comp
   const call={seq:1,time:1,type:'tool/call',data:{callId:'child',name:'subagent',arguments:'{"prompt":"Research"}'}};
   const result={seq:2,time:2,type:'tool/result',data:{message:{toolCallId:'child',content:[{type:'text',text:'started subagent child-session'}]},nanoToolView:{childSessionId:'child-session',delegationKind:'continuable'}}};
   expect(toolPresentation(result,[call,result])).toMatchObject({status:'completed',detail:{delegation_kind:'continuable',child_session_id:'child-session',content:'started subagent child-session'}});
+});
+
+it('keeps a native worker helper result readable without a link to hidden Work', () => {
+  const events = [
+    {seq:1,time:1,type:'tool/call',data:{turn:1,callId:'launch',name:'subagent',arguments:'{}'}},
+    {seq:2,time:2,type:'tool/result',data:{turn:1,message:{toolCallId:'launch',content:[{type:'text',text:'helper result'}]},
+      nanoToolView:{childSessionId:'helper',relatedSessionId:'target'}}},
+  ];
+  const project = (workerParentId?:string) => projectWorkEvent('child',events[1]!,events,true,workerParentId);
+  expect(project()?.payload).toMatchObject({related_session_ids:['target'],presentation:{detail:{child_session_id:'helper'}}});
+  const result = project('root');
+  expect(result?.payload).toMatchObject({presentation:{detail:{content:'helper result'}}});
+  expect(result).not.toHaveProperty('payload.presentation.detail.child_session_id');
+  expect(result).not.toHaveProperty('payload.related_session_ids');
+});
+
+it('purges agents cleanly on both fresh DBs (no schedule_runs) and legacy DBs with foreign-keyed schedule_runs rows', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const directory = await mkdtemp(join(tmpdir(), 'nano-node-purge-'));
+  const freshPath = join(directory, 'fresh.sqlite3');
+  const legacyPath = join(directory, 'legacy.sqlite3');
+  try {
+    // 1) Fresh DB does not create schedule_runs and purges without error.
+    const fresh = new NodeStore(freshPath, 'owner');
+    fresh.bind({ sessionId: 's-fresh', conversationId: 'c-fresh', agentId: 'agent-fresh', ownerId: 'owner', cwd: directory, revision: '1' });
+    fresh.purgeAgent('agent-fresh', ['s-fresh']);
+    fresh.close();
+    const freshRaw = new DatabaseSync(freshPath);
+    expect(freshRaw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get()).toBeUndefined();
+    freshRaw.close();
+
+    // 2) Legacy DB with schedule_runs referencing sessions(session_id) under PRAGMA foreign_keys=ON purges cleanly.
+    const legacy = new NodeStore(legacyPath, 'owner');
+    legacy.bind({ sessionId: 's-legacy', conversationId: 'c-legacy', agentId: 'agent-legacy', ownerId: 'owner', cwd: directory, revision: '1' });
+    legacy.close();
+    const legacyRaw = new DatabaseSync(legacyPath);
+    legacyRaw.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE schedule_runs (
+        operation_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(session_id),
+        schedule_id TEXT NOT NULL,
+        result_json TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO schedule_runs VALUES ('op-1', 'agent-legacy', 's-legacy', 'sched-1', '{"ok":true}', 1);
+    `);
+    legacyRaw.close();
+    const reopened = new NodeStore(legacyPath, 'owner');
+    expect(() => reopened.purgeAgent('agent-legacy', ['s-legacy'])).not.toThrow();
+    reopened.close();
+    const verifyRaw = new DatabaseSync(legacyPath);
+    expect(verifyRaw.prepare('SELECT COUNT(*) AS count FROM schedule_runs WHERE agent_id=?').get('agent-legacy')).toEqual({ count: 0 });
+    expect(verifyRaw.prepare('SELECT COUNT(*) AS count FROM sessions WHERE agent_id=?').get('agent-legacy')).toEqual({ count: 0 });
+    verifyRaw.close();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

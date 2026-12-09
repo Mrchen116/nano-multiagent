@@ -1,15 +1,16 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import {registerNoopTaskContext} from './helpers/noop-task-context.js';
-import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {prepareProfile,RuntimeClient} from '../lib/client.js';
+import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
+import {RuntimeClient} from '../lib/client.js';
 
 it.each([['waiting',true],['in_review',true],['done',true],['done',false]] as const)('applies %s feedback only with Task Feature enabled=%s',async(status,enabled)=>{
-  const home=await mkdtemp(join(tmpdir(),'nano-task-feedback-'));
+  const { home, startClient, removeHome, installTestPlugin } = await nativeRuntimeHome('nano-task-feedback-');
   let client:RuntimeClient|undefined;
   try {
-    await writeFile(join(home,'fixture.mjs'),`import {appendFile} from 'node:fs/promises';
+    await installTestPlugin('task-feedback-fixture', 'fixture.mjs', `import {appendFile} from 'node:fs/promises';
 export const name='task-feedback-fixture';export const inject=['llm'];
 export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
  step++;await appendFile(process.env.DSH_HOME+'/calls',JSON.stringify(o.messages)+'\\n');
@@ -21,12 +22,12 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
  else block={type:'text',text:'The confirmed result was delivered to its original conversation.'};
  yield{type:'block-end',index:0,block};yield{type:'finish',reason:{kind:block.type==='tool-call'?'tool-calls':'stop'}};
 });}`);
-    await prepareProfile(home,[{insert:[{id:'task-feedback-fixture',name:join(home,'fixture.mjs')}]}]);
-    client=new RuntimeClient({home,cwd:home});registerNoopTaskContext(client);
+    client=startClient();registerNoopTaskContext(client);
     let applied=0,finished=false;
     const sent:unknown[]=[];
-    const task={graph_id:'graph',node_id:'child',title:'Child',status:'doing',updated_at:'2026-10-23T15:00:00Z',revision:1,conversation:{id:'original-chat'},relative_url:'/tasks/graph'};
-    client.rpc.handle('product.task_execution.snapshot',()=>finished?{kind:'quiescent',tasks:[],repair_task_ids:[]}:{kind:'continue',tasks:[task],repair_task_ids:[]});
+    const task={graph_id:'graph',node_id:'child',title:'Child',status:'doing' as const,updated_at:'2026-10-23T15:00:00Z',revision:1,unwoken_doing:true,doing_wake:{revision:1,at:'2026-10-23T15:00:00Z',actor:{type:'user' as const,id:'owner'},assignee_id:'a'},conversation:{id:'original-chat'},relative_url:'/tasks/graph'};
+    client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
+    client.rpc.handle('product.task_execution.snapshot',()=>finished?{kind:'quiescent',tasks:[]}:{kind:'continue',tasks:[task]});
     client.rpc.handle('product.call',value=>{
       const call=value as {method:string;args:Record<string,unknown>};
       if(call.method==='task_graph'){
@@ -39,7 +40,7 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
     });
     await client.rpc.request('initialize',{protocol:1,agents:[{features:{task_graph:enabled,intelligent_ui:false,cron_scheduling:true},agentId:'a',mode:'global',revision:'1',provider:'deepseek-official',model:'deepseek-flash',toolAllowlist:['task_graph','send_message'],approval:{dangerouslySkipPermissions:true}}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'owner',revision:'1',cwd:home});
-    if(!enabled)await client.rpc.request('session.submit',{sessionId:'s',inputId:'manual',mode:'followup',content:[{type:'text',text:'Use the selected task tool to save the verified result.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'manual'}});
+    if(!enabled)await submitOwnerText(client, 's', 'manual', 'Use the selected task tool to save the verified result.');
     await expect.poll(async()=>applied).toBe(2);
     if(enabled)await expect.poll(async()=>sent.length).toBe(1);
     await expect.poll(async()=>(await client!.rpc.request('session.observe',{sessionId:'s'}) as {status:string}).status).toBe('idle');
@@ -50,5 +51,5 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
     expect(calls[1].some((m:any)=>m.source?.channel==='task-feedback')).toBe(false);
     expect(calls[2].filter((m:any)=>m.source?.channel==='task-feedback')).toHaveLength(enabled?1:0);
     expect(applied).toBe(2);
-  } finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
+  } finally { await removeHome(client, 'shutdown'); }
 },20_000);

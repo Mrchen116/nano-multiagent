@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { installedPackageManager, loadNodeRelease } from '../src/release.js';
-import { installRelease } from '../src/update-worker.js';
+import { installRelease, prepareDesktopUpdate } from '../src/update-worker.js';
 import { NodeUpdater, updatePath, type UpdateLease } from '../src/node-updater.js';
 import { atomicPrivate, processBirth } from '../src/lifecycle.js';
 import type { NodeConfiguration } from '../src/configuration.js';
@@ -14,6 +14,28 @@ import type { ReleaseManifest } from '@nano/product-contracts';
 const manifest = (): ReleaseManifest => ({version: '1.2.3', source_commit: 'a'.repeat(40), sha256: 'b'.repeat(64),
   download_url: 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/nano-node.tgz',
   package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1, data_epoch: 1});
+
+it.each([
+  ['desktop-win32-x64', 3, 'Crewden-Desktop-Setup-x64.exe'],
+  ['desktop-darwin-arm64', 2, 'Crewden-Desktop-arm64.dmg'],
+] as const)('accepts same-generation managed updates for %s and refuses another shell generation', async (platform, protocol, installerName) => {
+  const root = await mkdtemp(join(tmpdir(), 'desktop-generation-'));
+  try {
+    const descriptor = platform + '.json';
+    const base = 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/';
+    const target = {...manifest(), platform, package: descriptor, download_url: base + descriptor,
+      size: 12, shell_protocol: protocol, installer: {download_url: base + installerName, size: 20, sha256: 'e'.repeat(64)}} as ReleaseManifest;
+    const versionRoot = join(root, 'versions', target.sha256);
+    await mkdir(versionRoot, {recursive: true});
+    await writeFile(join(versionRoot, '.ready'), '');
+    await writeFile(join(versionRoot, '.release-manifest.json'), JSON.stringify(target));
+    await writeFile(join(versionRoot, '.nano-release.json'), JSON.stringify(target));
+    const oldEntry = join(root, 'versions/old/apps/node/lib/cli.js');
+    await expect(prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {})).resolves.toMatchObject({versionRoot});
+    await expect(prepareDesktopUpdate({...target, shell_protocol: protocol + 1} as ReleaseManifest,
+      oldEntry, async () => {}, undefined, {})).rejects.toThrow('Incompatible desktop release');
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
 
 it('distinguishes source installs and refuses mismatched managed package identity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nano-release-'));
@@ -25,6 +47,27 @@ it('distinguishes source installs and refuses mismatched managed package identit
     await expect(loadNodeRelease(root)).rejects.toThrow('metadata');
     await writeFile(join(root, '.nano-release.json'), JSON.stringify({source_commit: 'a'.repeat(40), updater_protocol: 1, data_epoch: 1}));
     expect(await loadNodeRelease(root)).toMatchObject({kind: 'managed', version: '1.2.3', sha256: 'b'.repeat(64)});
+  } finally { await rm(root, {recursive: true, force: true}); }
+});
+
+it('registers the Windows descriptor identity and resolves private pnpm within its runtime', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-windows-release-'));
+  const release = manifest();
+  const base = release.download_url.slice(0, release.download_url.lastIndexOf('/') + 1);
+  const windows: ReleaseManifest = {
+    ...release, platform: 'win32-x64', package: 'windows-x64.json', size: 1200,
+    download_url: base + 'windows-x64.json',
+    installer: {size: 2000, sha256: 'c'.repeat(64), download_url: base + 'Crewden-Setup-x64.exe'},
+  };
+  try {
+    await writeFile(join(root, '.release-manifest.json'), JSON.stringify(windows));
+    await writeFile(join(root, '.nano-release.json'), JSON.stringify({
+      source_commit: release.source_commit, updater_protocol: 1, data_epoch: 1,
+    }));
+    const actual = await loadNodeRelease(root);
+    expect(actual).toMatchObject({kind: 'managed', platform: 'win32-x64', sha256: windows.sha256});
+    expect(installedPackageManager(actual, root)?.args).toEqual([join(root, 'runtime/tooling/node_modules/pnpm/bin/pnpm.cjs')]);
+    await expect(installRelease(windows, root, async () => {})).rejects.toThrow('Incompatible');
   } finally { await rm(root, {recursive: true, force: true}); }
 });
 

@@ -1,8 +1,43 @@
 import Foundation
 
 struct ChatBanner: Identifiable, Equatable {
+    enum Destination: Equatable {
+        case conversation(id: String, threadRootID: String?)
+    }
+
     let id = UUID()
-    let conversationID: String
+    let destination: Destination
+    var kind: UserNotificationKindContract?
+    var fallbackTitle: String?
+
+    init(conversationID: String, threadRootID: String? = nil, kind: UserNotificationKindContract? = nil, fallbackTitle: String? = nil) {
+        self.destination = .conversation(id: conversationID, threadRootID: threadRootID)
+        self.kind = kind
+        self.fallbackTitle = fallbackTitle
+    }
+
+    var conversationID: String? {
+        switch destination {
+        case .conversation(let id, _): return id
+        }
+    }
+
+    var threadRootID: String? {
+        switch destination {
+        case .conversation(_, let root): return root
+        }
+    }
+
+    /// Status-only summary preserving the foreground privacy guarantee (never reveals message body).
+    var summaryLabel: String {
+        guard let kind else { return L("新消息", "New message") }
+        switch kind {
+        case .humanMessage: return L("新消息", "New message")
+        case .mention: return L("有人提及你", "Mentioned you")
+        case .messageCompleted: return L("回复已完成", "Reply ready")
+        case .chatPermission: return L("待确认权限", "Approval needed")
+        }
+    }
 }
 
 /// Keeps readable composer mentions separate from the relay's stable member identity.
@@ -33,7 +68,8 @@ enum ChatText {
         guard !targets.isEmpty else { return text }
         // Match longer names first, so “Plan Two” never resolves as “Plan”.
         let names = targets.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern).joined(separator: "|")
-        guard let regex = try? NSRegularExpression(pattern: "(?<!\\S)@(" + names + ")(?=\\s|$)") else { return text }
+        // Allow punctuation or CJK before/after @mention while keeping email addresses (a@Plan) and ASCII prefix collisions (@PlanTwo) intact.
+        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9._%+-])@(" + names + ")(?=\\s|$|[\\p{P}\\p{S}])") else { return text }
         var result = text
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
             guard let nameRange = Range(match.range(at: 1), in: text), let range = Range(match.range, in: result), let id = targets[String(text[nameRange])] else { continue }
@@ -49,6 +85,24 @@ enum ChatText {
             let target = String(text[targetRange])
             let actor = participants.first { targetID($0) == target }
             result.replaceSubrange(range, with: "@" + (actor?.display_name ?? actor?.id ?? target))
+        }
+        return result
+    }
+
+    /// Formats plain-text chat list and thread previews by resolving mentions and unwrapping task/web markdown links (including truncated tails).
+    static func plainPreview(_ text: String, participants: [ActorRef]) -> String {
+        var result = display(text, participants: participants)
+        if let completeLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^)\s]*\)"#) {
+            result = completeLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
+        }
+        if let truncatedLink = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:\/tasks\/|https?:\/\/)[^\n]*$"#) {
+            result = truncatedLink.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "$1")
+        }
+        if let truncatedMention = try? NSRegularExpression(pattern: #"<mention\b[^>]*$"#) {
+            result = truncatedMention.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        while let last = result.last, last.isWhitespace {
+            result.removeLast()
         }
         return result
     }

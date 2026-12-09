@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,21 +19,16 @@ it('preserves legacy Memory-fork wire prefixes, enforces execution-only limits a
     const block = attempt === 0
       ? { type: 'tool_use', id: 'write-proof', name: 'write', input: { file_path: root === session ? 'parent-proof.txt' : 'forbidden-child.txt', content: 'actual execution' } }
       : tool ? { type: 'tool_use', id: 'list-skills', name: 'skill_manage', input: { action: 'list' } } : { type: 'text', text: 'done' };
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
-    emit('message_start', { message: { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], stop_reason: null, usage: { input_tokens: 20, output_tokens: 0 } } });
-    emit('content_block_start', { index: 0, content_block: tool ? { ...block, input: {} } : block });
-    if (tool) emit('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
-    emit('content_block_stop', { index: 0 });
-    emit('message_delta', { delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
-    emit('message_stop', {}); res.end();
+    const reply = beginAnthropicReply(res, 'fixture');
+    reply.blocks([block]);
+    reply.finish(tool ? 'tool_use' : 'end_turn', 5);
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   let client: RuntimeClient | undefined; let logs = '';
   try {
     const port = (server.address() as { port: number }).port;
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'anthropic-messages', baseURL: `http://127.0.0.1:${port}`, apiKeyEnv: 'NANO_TEST_KEY', headers: { 'x-session-id': 'stale-static-id' }, models: [{ id: 'fixture', contextWindow: 100000 }], retryPolicy: { mode: 'normal', maxRetries: 0 } } } } }]);
-    const agents = ['a', 'b'].map(agentId => ({ agentId, revision: '1', mode: 'global', provider: 'fixture', model: 'fixture', systemPrompt: `Parent persona ${agentId}: preserve this exact prefix.`, features: { memory_curation: true, skill_creation: true }, knowledge: { memoryMode: 'legacy', legacyMemory: {enabled:true,interval:1}, skillInterval: 1 }, toolAllowlist: ['read', 'memory', 'skill_manage', 'skill', 'write'], approval: { dangerouslySkipPermissions: true } }));
+    const agents = ['a', 'b'].map(agentId => ({ agentId, revision: '1', mode: 'global', provider: 'fixture', model: 'fixture', displayName: `Parent identity ${agentId}: preserve this exact prefix.`, features: { memory_curation: true, skill_creation: true }, knowledge: { memoryMode: 'legacy', legacyMemory: {enabled:true,interval:1}, skillInterval: 1 }, toolAllowlist: ['read', 'memory', 'skill_manage', 'skill', 'write'], approval: { dangerouslySkipPermissions: true } }));
     const bindings = agents.map(agent => ({ sessionId: `global-${agent.agentId}`, agentId: agent.agentId, revision: '1', ownerId: 'owner', cwd: join(home, agent.agentId) }));
     for (const binding of bindings) await mkdir(binding.cwd);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });

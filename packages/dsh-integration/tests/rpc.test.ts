@@ -21,6 +21,28 @@ describe('runtime control transport', () => {
     node.close(); runtime.close();
   });
 
+  it('preserves Unicode line and paragraph separators inside a request and response', async () => {
+    const [node, runtime] = peers();
+    const paragraphs = 'first\u2028second\u2029third';
+    runtime.handle('echo', value => ({value, suffix: paragraphs}));
+    try {
+      await expect(node.request('echo', paragraphs)).resolves.toEqual({value: paragraphs, suffix: paragraphs});
+    } finally {
+      node.close(); runtime.close();
+    }
+  });
+
+  it('rejects a pending call once when the readable pipe emits an OS error', async () => {
+    const input = new PassThrough();
+    const failures: Error[] = [];
+    const peer = new RpcPeer(input, new PassThrough(), error => failures.push(error));
+    const error = Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'});
+    const pending = expect(peer.request('initialize', {})).rejects.toBe(error);
+    expect(() => input.emit('error', error)).not.toThrow();
+    await pending;
+    expect(failures).toEqual([error]);
+  });
+
   it('rejects unresolved calls on disconnect without resending them', async () => {
     const [node, runtime] = peers();
     runtime.handle('submit', () => new Promise(() => {}));

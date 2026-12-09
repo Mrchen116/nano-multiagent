@@ -1,11 +1,7 @@
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { useAuthStore } from "../../auth/auth-store";
 import { TEST_AUTH_USER } from "../../../test/render-router";
-import { MemoryRouter } from "react-router-dom";
-import {
-  QueryClient,
-  QueryClientProvider,
-  focusManager,
-} from "@tanstack/react-query";
+import { focusManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -62,7 +58,7 @@ function mockPolicies() {
             },
             owners: [],
           });
-    if (input === "/im/v1/nodes") return json([]);
+    if (String(input).split("?")[0] === "/im/v1/nodes") return json([]);
     if (input === "/im/v1/sync?view=cursor") return json({ items: [], max_event_id: 0 });
     if (input === "/im/v1/conversations") return json({ items: [] });
     return json({}, 404);
@@ -195,16 +191,8 @@ describe("policies page", () => {
         });
       return api(input, init);
     });
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    render(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <PoliciesPage />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+    const client = createTestQueryClient();
+    render(withMemoryRouter(client, <PoliciesPage />));
     const user = userEvent.setup();
     const field = await screen.findByLabelText("Default Model");
     await user.clear(field);

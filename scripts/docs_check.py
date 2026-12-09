@@ -8,8 +8,10 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -95,6 +97,32 @@ E2E_CRITICAL_PATH_TEST_ROOT = Path("tests/e2e/critical_paths")
 E2E_CATALOG_COLUMNS = ("#", "用户旅程", "守护测试", "归属子系统", "引入 unit")
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 
+PLATFORM_PARITY_ROWS = (
+    "Web",
+    "Desktop (macOS)",
+    "Desktop (Windows)",
+    "iOS",
+    "Node (macOS / Windows / Linux)",
+)
+PLATFORM_PARITY_DISPOSITIONS = frozenset({"shared", "native-sync", "platform-exempt"})
+LEGACY_ACTIVE_DESIGN_UNITS = frozenset(
+    {
+        "bugfix-448-web-fetch-cancel",
+        "bugfix-580-task-delete-permission",
+        "bugfix-641-pa-review-delivery",
+        "bugfix-643-descendant-history-memory",
+        "bugfix-689-pa-config-edits",
+        "bugfix-690-stream-read-scope",
+        "feat-532-spec-memory-loop",
+        "feat-628-pa-long-horizon-evaluation",
+        "feat-770-ordinary-agent-ptc",
+        "perf-609-compact-tool-references",
+        "perf-754-bounded-work-transfer",
+        "refactor-522-session-continuity-owner",
+        "refactor-726-skill-flow-capabilities",
+    }
+)
+
 _MARKDOWN = MarkdownIt("commonmark")
 
 
@@ -168,7 +196,7 @@ def maintained_markdown_sources(tracked: set[Path]) -> set[Path]:
         if _is_active_unit_file(path):
             sources.add(path)
             continue
-        if _is_under(path, Path(".claude/skills")):
+        if _is_under(path, Path(".agents/skills")):
             sources.add(path)
     return sources
 
@@ -474,6 +502,52 @@ def _markdown_table_cells(line: str) -> tuple[str, ...] | None:
     )
 
 
+def _section_table(
+    lines: list[str], heading: str, matches_header: Callable[[tuple[str, ...]], bool]
+) -> tuple[int | None, int | None]:
+    for section, line in enumerate(lines):
+        if line.strip() == heading:
+            break
+    else:
+        return None, None
+    for index in range(section + 1, len(lines)):
+        if lines[index].startswith("## "):
+            break
+        cells = _markdown_table_cells(lines[index])
+        if cells is not None and matches_header(cells):
+            return section, index
+    return section, None
+
+
+def _has_table_separator(lines: list[str], header: int, columns: int) -> bool:
+    cells = (
+        _markdown_table_cells(lines[header + 1]) if header + 1 < len(lines) else None
+    )
+    return (
+        cells is not None
+        and len(cells) == columns
+        and all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+    )
+
+
+def _table_rows(lines: list[str], header: int) -> Iterator[tuple[int, tuple[str, ...]]]:
+    for index in range(header + 2, len(lines)):
+        cells = _markdown_table_cells(lines[index])
+        if cells is None:
+            break
+        yield index + 1, cells
+
+
+def _record_problem(
+    problems: list[Problem],
+    path: Path,
+    code: str,
+    message: str,
+    line: int | None = None,
+) -> None:
+    problems.append(Problem(code, path, message, line))
+
+
 def _requirement_heading_count(path: Path) -> int:
     text = path.read_text(encoding="utf-8")
     tokens = _MARKDOWN.parse(text)
@@ -526,102 +600,57 @@ def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
     """Check package area coverage and derived Requirement counts."""
     problems: list[Problem] = []
     for entry in _canonical_spec_entries(tracked):
+        report = partial(_record_problem, problems, entry)
         entry_path = root / entry
         if not entry_path.is_file():
-            problems.append(
-                Problem(
-                    "SPEC_AREA_SOURCE",
-                    entry,
-                    "tracked package spec entry is absent",
-                )
+            report(
+                "SPEC_AREA_SOURCE",
+                "tracked package spec entry is absent",
             )
             continue
 
         lines = entry_path.read_text(encoding="utf-8").splitlines()
-        heading_index = next(
-            (
-                index
-                for index, line in enumerate(lines)
-                if line.strip() == "## Canonical Areas"
-            ),
-            None,
+        heading_index, header_index = _section_table(
+            lines, "## Canonical Areas", lambda cells: cells == SPEC_AREA_TABLE_COLUMNS
         )
         if heading_index is None:
-            problems.append(
-                Problem(
-                    "SPEC_AREA_TABLE",
-                    entry,
-                    "missing '## Canonical Areas' section",
-                )
+            report(
+                "SPEC_AREA_TABLE",
+                "missing '## Canonical Areas' section",
             )
             continue
 
-        header_index: int | None = None
-        for index in range(heading_index + 1, len(lines)):
-            if lines[index].startswith("## "):
-                break
-            if _markdown_table_cells(lines[index]) == SPEC_AREA_TABLE_COLUMNS:
-                header_index = index
-                break
         if header_index is None:
-            problems.append(
-                Problem(
-                    "SPEC_AREA_TABLE",
-                    entry,
-                    "missing canonical area table or expected three-column header",
-                    heading_index + 1,
-                )
+            report(
+                "SPEC_AREA_TABLE",
+                "missing canonical area table or expected three-column header",
+                heading_index + 1,
             )
             continue
 
-        separator = (
-            _markdown_table_cells(lines[header_index + 1])
-            if header_index + 1 < len(lines)
-            else None
-        )
-        if (
-            separator is None
-            or len(separator) != len(SPEC_AREA_TABLE_COLUMNS)
-            or any(re.fullmatch(r":?-{3,}:?", cell) is None for cell in separator)
-        ):
-            problems.append(
-                Problem(
-                    "SPEC_AREA_TABLE",
-                    entry,
-                    "table header must be followed by a three-column separator",
-                    header_index + 2,
-                )
+        if not _has_table_separator(lines, header_index, len(SPEC_AREA_TABLE_COLUMNS)):
+            report(
+                "SPEC_AREA_TABLE",
+                "table header must be followed by a three-column separator",
+                header_index + 2,
             )
-
-        rows: list[tuple[int, tuple[str, ...]]] = []
-        for index in range(header_index + 2, len(lines)):
-            cells = _markdown_table_cells(lines[index])
-            if cells is None:
-                break
-            rows.append((index + 1, cells))
 
         indexed_areas: set[Path] = set()
-        for line_number, cells in rows:
+        for line_number, cells in _table_rows(lines, header_index):
             if len(cells) != len(SPEC_AREA_TABLE_COLUMNS):
-                problems.append(
-                    Problem(
-                        "SPEC_AREA_ROW",
-                        entry,
-                        f"expected three columns, found {len(cells)}",
-                        line_number,
-                    )
+                report(
+                    "SPEC_AREA_ROW",
+                    f"expected three columns, found {len(cells)}",
+                    line_number,
                 )
                 continue
 
             area_match = SPEC_AREA_LINK_RE.fullmatch(cells[0])
             if area_match is None:
-                problems.append(
-                    Problem(
-                        "SPEC_AREA_ROW",
-                        entry,
-                        "Area cell must contain one Markdown link",
-                        line_number,
-                    )
+                report(
+                    "SPEC_AREA_ROW",
+                    "Area cell must contain one Markdown link",
+                    line_number,
                 )
                 continue
 
@@ -634,59 +663,44 @@ def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
                 or link.target.name == "spec.md"
                 or link.target.suffix.lower() != ".md"
             ):
-                problems.append(
-                    Problem(
-                        "SPEC_AREA_TARGET",
-                        entry,
-                        f"{area_name} must link to an area Markdown file in {entry.parent}",
-                        line_number,
-                    )
+                report(
+                    "SPEC_AREA_TARGET",
+                    f"{area_name} must link to an area Markdown file in {entry.parent}",
+                    line_number,
                 )
                 continue
 
             if link.target in indexed_areas:
-                problems.append(
-                    Problem(
-                        "SPEC_AREA_DUPLICATE",
-                        entry,
-                        f"{link.target.name} is indexed more than once",
-                        line_number,
-                    )
+                report(
+                    "SPEC_AREA_DUPLICATE",
+                    f"{link.target.name} is indexed more than once",
+                    line_number,
                 )
             indexed_areas.add(link.target)
 
             if link.target not in tracked or not (root / link.target).is_file():
-                problems.append(
-                    Problem(
-                        "SPEC_AREA_TARGET",
-                        entry,
-                        f"{area_name} points to missing tracked area {link.target}",
-                        line_number,
-                    )
+                report(
+                    "SPEC_AREA_TARGET",
+                    f"{area_name} points to missing tracked area {link.target}",
+                    line_number,
                 )
                 continue
 
             declared_count = cells[2]
             if not declared_count.isdigit():
-                problems.append(
-                    Problem(
-                        "SPEC_REQUIREMENT_COUNT",
-                        entry,
-                        f"{area_name} Requirement count must be an integer",
-                        line_number,
-                    )
+                report(
+                    "SPEC_REQUIREMENT_COUNT",
+                    f"{area_name} Requirement count must be an integer",
+                    line_number,
                 )
                 continue
             actual_count = _requirement_heading_count(root / link.target)
             if int(declared_count) != actual_count:
-                problems.append(
-                    Problem(
-                        "SPEC_REQUIREMENT_COUNT",
-                        entry,
-                        f"{area_name} declares {declared_count} Requirements, "
-                        f"but {link.target.name} contains {actual_count}",
-                        line_number,
-                    )
+                report(
+                    "SPEC_REQUIREMENT_COUNT",
+                    f"{area_name} declares {declared_count} Requirements, "
+                    f"but {link.target.name} contains {actual_count}",
+                    line_number,
                 )
 
         package_area_files = {
@@ -697,12 +711,9 @@ def check_spec_area_indexes(root: Path, tracked: set[Path]) -> list[Problem]:
             and path.suffix.lower() == ".md"
         }
         for missing in sorted(package_area_files - indexed_areas):
-            problems.append(
-                Problem(
-                    "SPEC_AREA_UNINDEXED",
-                    entry,
-                    f"{missing.name} is not listed in Canonical Areas",
-                )
+            report(
+                "SPEC_AREA_UNINDEXED",
+                f"{missing.name} is not listed in Canonical Areas",
             )
     return problems
 
@@ -810,63 +821,36 @@ def check_e2e_critical_path_catalog(
         ]
 
     problems: list[Problem] = []
-    separator = (
-        _markdown_table_cells(lines[header_index + 1])
-        if header_index + 1 < len(lines)
-        else None
-    )
-    if (
-        separator is None
-        or len(separator) != len(E2E_CATALOG_COLUMNS)
-        or any(re.fullmatch(r":?-{3,}:?", cell) is None for cell in separator)
-    ):
-        problems.append(
-            Problem(
-                "E2E_CATALOG_TABLE",
-                catalog,
-                "table header must be followed by a five-column separator",
-                header_index + 2,
-            )
+    report = partial(_record_problem, problems, catalog)
+    if not _has_table_separator(lines, header_index, len(E2E_CATALOG_COLUMNS)):
+        report(
+            "E2E_CATALOG_TABLE",
+            "table header must be followed by a five-column separator",
+            header_index + 2,
         )
-
-    rows: list[tuple[int, tuple[str, ...]]] = []
-    for index in range(header_index + 2, len(lines)):
-        cells = _markdown_table_cells(lines[index])
-        if cells is None:
-            break
-        rows.append((index + 1, cells))
 
     seen_ids: set[str] = set()
     referenced: list[tuple[int, str, str]] = []
-    for line_number, cells in rows:
+    for line_number, cells in _table_rows(lines, header_index):
         if len(cells) != len(E2E_CATALOG_COLUMNS):
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_ROW",
-                    catalog,
-                    f"expected five columns, found {len(cells)}",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_ROW",
+                f"expected five columns, found {len(cells)}",
+                line_number,
             )
             continue
         row_id = cells[0]
         if not row_id.isdigit():
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_ID",
-                    catalog,
-                    f"row id must be an integer, got {row_id!r}",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_ID",
+                f"row id must be an integer, got {row_id!r}",
+                line_number,
             )
         elif row_id in seen_ids:
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_ID",
-                    catalog,
-                    f"duplicate row id {row_id}",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_ID",
+                f"duplicate row id {row_id}",
+                line_number,
             )
         seen_ids.add(row_id)
 
@@ -874,24 +858,18 @@ def check_e2e_critical_path_catalog(
             E2E_CATALOG_COLUMNS[index] for index, value in enumerate(cells) if not value
         ]
         if missing_fields:
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_ROW",
-                    catalog,
-                    f"row {row_id or '?'} has empty fields: {', '.join(missing_fields)}",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_ROW",
+                f"row {row_id or '?'} has empty fields: {', '.join(missing_fields)}",
+                line_number,
             )
 
         node_ids = _catalog_test_node_ids(cells[2])
         if not node_ids:
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_TEST",
-                    catalog,
-                    f"row {row_id or '?'} must reference a critical-path pytest node id",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_TEST",
+                f"row {row_id or '?'} must reference a critical-path pytest node id",
+                line_number,
             )
         referenced.extend((line_number, row_id, node) for node in node_ids)
 
@@ -904,13 +882,10 @@ def check_e2e_critical_path_catalog(
             return problems
     for line_number, row_id, node in referenced:
         if not _node_is_collected(node, collected_node_ids):
-            problems.append(
-                Problem(
-                    "E2E_CATALOG_TEST",
-                    catalog,
-                    f"row {row_id} references uncollectable test {node}",
-                    line_number,
-                )
+            report(
+                "E2E_CATALOG_TEST",
+                f"row {row_id} references uncollectable test {node}",
+                line_number,
             )
     return problems
 
@@ -965,6 +940,125 @@ def check_agent_bootstrap(root: Path, tracked: set[Path]) -> list[Problem]:
     return problems
 
 
+def _strip_code_ticks(cell: str) -> str:
+    stripped = cell.strip()
+    if stripped.startswith("`") and stripped.endswith("`") and len(stripped) >= 2:
+        return stripped[1:-1].strip()
+    return stripped
+
+
+def parse_platform_parity_matrix(
+    path: Path, text: str
+) -> tuple[dict[str, tuple[str, str]], list[Problem]]:
+    """Parse and validate the ``## 五端对齐矩阵`` Markdown table in a Full design doc."""
+    lines = text.splitlines()
+    heading_index, header_index = _section_table(
+        lines, "## 五端对齐矩阵", lambda cells: len(cells) >= 3
+    )
+    if heading_index is None:
+        return {}, [
+            Problem(
+                "PLATFORM_MATRIX_MISSING",
+                path,
+                "Full unit design.md must include a '## 五端对齐矩阵' section",
+            )
+        ]
+
+    if header_index is None:
+        return {}, [
+            Problem(
+                "PLATFORM_MATRIX_TABLE",
+                path,
+                "missing table under '## 五端对齐矩阵'",
+                heading_index + 1,
+            )
+        ]
+
+    problems: list[Problem] = []
+    report = partial(_record_problem, problems, path)
+    rows: dict[str, tuple[str, str]] = {}
+    for line_number, cells in _table_rows(lines, header_index):
+        if len(cells) < 3:
+            report(
+                "PLATFORM_MATRIX_ROW",
+                f"expected at least 3 columns, found {len(cells)}",
+                line_number,
+            )
+            continue
+        platform = _strip_code_ticks(cells[0])
+        disposition = _strip_code_ticks(cells[1])
+        reason = cells[2].strip()
+        if platform not in PLATFORM_PARITY_ROWS:
+            report(
+                "PLATFORM_MATRIX_PLATFORM",
+                f"unsupported platform row {platform!r}; expected one of {PLATFORM_PARITY_ROWS}",
+                line_number,
+            )
+            continue
+        if platform in rows:
+            report(
+                "PLATFORM_MATRIX_DUPLICATE",
+                f"duplicate platform row {platform!r}",
+                line_number,
+            )
+            continue
+        if disposition not in PLATFORM_PARITY_DISPOSITIONS:
+            report(
+                "PLATFORM_MATRIX_DISPOSITION",
+                f"platform {platform!r} disposition {disposition!r} must be one of "
+                f"{sorted(PLATFORM_PARITY_DISPOSITIONS)}",
+                line_number,
+            )
+        if not reason:
+            report(
+                "PLATFORM_MATRIX_REASON",
+                f"platform {platform!r} must explain its scope or exemption reason",
+                line_number,
+            )
+        rows[platform] = (disposition, reason)
+
+    for missing in PLATFORM_PARITY_ROWS:
+        if missing not in rows:
+            report(
+                "PLATFORM_MATRIX_INCOMPLETE",
+                f"missing required platform row {missing!r} in '## 五端对齐矩阵'",
+                heading_index + 1,
+            )
+    return rows, problems
+
+
+def _requires_platform_parity_matrix(path: Path, tracked: set[Path]) -> bool:
+    if path.name != "design.md" or path.parts[:2] != ("docs", "changes"):
+        return False
+    unit_dir = path.parent
+    if (unit_dir / "fix.md") in tracked or (unit_dir / "problem.md") in tracked:
+        return False
+    if len(path.parts) == 4 and path.parts[2] not in {"archive", "retired"}:
+        return path.parts[2] not in LEGACY_ACTIVE_DESIGN_UNITS
+    if len(path.parts) == 5 and path.parts[2] == "archive":
+        match = UNIT_DIR_RE.fullmatch(path.parts[3])
+        if match is None:
+            return False
+        unit_number = int(match.group("unit_id").split("-", 1)[1])
+        return unit_number >= 800
+    return False
+
+
+def check_platform_parity_matrices(root: Path, tracked: set[Path]) -> list[Problem]:
+    """Require five-platform parity matrices on non-legacy Full unit designs."""
+    problems: list[Problem] = []
+    for path in sorted(tracked):
+        if not _requires_platform_parity_matrix(path, tracked):
+            continue
+        if not (root / path).is_file():
+            continue
+        _, doc_problems = parse_platform_parity_matrix(
+            path, (root / path).read_text(encoding="utf-8")
+        )
+        problems.extend(doc_problems)
+    return problems
+
+
 def run_checks(root: Path, tracked: set[Path] | None = None) -> list[Problem]:
     """Run all repository knowledge-system checks."""
     tracked = git_tracked_files(root) if tracked is None else tracked
@@ -977,6 +1071,7 @@ def run_checks(root: Path, tracked: set[Path] | None = None) -> list[Problem]:
         *check_spec_area_indexes(root, tracked),
         *check_e2e_critical_path_catalog(root, tracked),
         *check_agent_bootstrap(root, tracked),
+        *check_platform_parity_matrices(root, tracked),
     ]
     return sorted(
         problems,

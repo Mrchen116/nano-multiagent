@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { MentionCandidate } from "../chat-types";
-import { Avatar, colorForAgent } from "./avatar";
+import { Avatar } from "./avatar";
 
 export interface MentionPickerProps {
   candidates: MentionCandidate[];
   query: string;
+  /** Restrict window-level keyboard handling to events belonging to this input when multiple composers are mounted. */
+  ownerInputRef?: RefObject<HTMLElement | null>;
   onSelect(candidate: MentionCandidate): void;
   onClose(): void;
 }
@@ -23,8 +25,9 @@ export interface MentionPickerProps {
  * Disambiguation under duplicate display_names is then a natural consequence
  * of two distinct user_ids being visible.
  */
-export function MentionPicker({ candidates, query, onSelect, onClose }: MentionPickerProps) {
+export function MentionPicker({ candidates, query, ownerInputRef, onSelect, onClose }: MentionPickerProps) {
   const { t } = useTranslation();
+  const pickerRef = useRef<HTMLDivElement | null>(null);
   const q = query.toLowerCase();
   const filtered = q
     ? candidates.filter((c) => c.display_name.toLowerCase().startsWith(q))
@@ -36,9 +39,29 @@ export function MentionPicker({ candidates, query, onSelect, onClose }: MentionP
     setHighlighted(0);
   }, [filtered.length, q]);
 
-  // Global keydown for arrow navigation and Enter selection
+  const isVisible = candidates.length === 0 || filtered.length > 0;
+
+  // Global keydown for arrow navigation, Enter selection, and Escape dismissal scoped to owner input.
   useEffect(() => {
+    if (!isVisible) return;
     function onKeyDown(e: KeyboardEvent) {
+      if (e.isComposing) return;
+      const owner = ownerInputRef?.current;
+      if (owner) {
+        const target = e.target;
+        const active = document.activeElement;
+        const targetIsGlobal = target === e.currentTarget || !(target instanceof Element) || target === document.body || target === document.documentElement;
+        const activeIsGlobal = !active || active === document.body || active === document.documentElement;
+        const ownedBySelf = target === owner || active === owner;
+        if (!ownedBySelf && !(targetIsGlobal && activeIsGlobal)) {
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
       if (filtered.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -48,16 +71,30 @@ export function MentionPicker({ candidates, query, onSelect, onClose }: MentionP
         setHighlighted((i) => (i - 1 + filtered.length) % filtered.length);
       } else if (e.key === "Enter") {
         e.preventDefault();
-        onSelect(filtered[highlighted]!);
+        const choice = filtered[highlighted];
+        if (choice) onSelect(choice);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filtered, highlighted, onSelect]);
+  }, [isVisible, filtered, highlighted, onSelect, onClose, ownerInputRef]);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    function onPointerDown(e: MouseEvent) {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (pickerRef.current?.contains(target)) return;
+      if (ownerInputRef?.current?.contains(target)) return;
+      onClose();
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [isVisible, onClose, ownerInputRef]);
 
   if (candidates.length === 0) {
     return (
-      <div className="chat-mention-picker" aria-label={t("chat.mention.header")}>
+      <div ref={pickerRef} className="chat-mention-picker" aria-label={t("chat.mention.header")}>
         <div className="chat-mention-picker-header">{t("chat.mention.header")}</div>
         <div className="chat-mention-picker-row" style={{ cursor: "default", opacity: 0.6 }}>
           {t("chat.mention.noAgents")}
@@ -71,7 +108,7 @@ export function MentionPicker({ candidates, query, onSelect, onClose }: MentionP
   }
 
   return (
-    <div className="chat-mention-picker" aria-label={t("chat.mention.header")}>
+    <div ref={pickerRef} className="chat-mention-picker" aria-label={t("chat.mention.header")}>
       <div className="chat-mention-picker-header">{t("chat.mention.header")}</div>
       {filtered.map((c, idx) => (
         <button
@@ -86,7 +123,7 @@ export function MentionPicker({ candidates, query, onSelect, onClose }: MentionP
           }}
           onMouseEnter={() => setHighlighted(idx)}
         >
-          <Avatar initials={c.initials} size={26} color={colorForAgent({ display_name: c.display_name, agent_id: c.user_id })} />
+          <Avatar id={c.user_id} size={26} />
           <span className="chat-mention-picker-name">{c.display_name}</span>
           <span className="chat-mention-picker-handle">@{c.user_id}</span>
         </button>

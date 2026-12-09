@@ -26,10 +26,47 @@ export function tokenUsage(events: RuntimeEvent[], turn: number): Record<string,
 
 type NativeToolView = {call?: Record<string, unknown>; result?: Record<string, unknown>; childSessionId?: string; delegationKind?: string};
 
+function screenshotProcess(call: RuntimeEvent, state: 'running' | 'completed' | 'failed', result?: RuntimeEvent) {
+  if (call.data.name !== 'send_message') return undefined;
+  const args = argumentsObject(call.data.arguments);
+  // Invalid model arguments are written before schema validation and must also stay private.
+  if (args && typeof args === 'object' && !Array.isArray(args)
+      && !Object.hasOwn(args, 'raw') && !Object.hasOwn(args, 'local_images') && !Object.hasOwn(args, 'local_files'))
+    return undefined;
+  const imageCount = Array.isArray(args?.local_images) ? args.local_images.length : undefined;
+  const fileCount = Array.isArray(args?.local_files) ? args.local_files.length : undefined;
+  const input: Record<string, number> = {
+    ...(imageCount !== undefined ? { image_count: imageCount } : {}),
+    ...(fileCount !== undefined ? { file_count: fileCount } : {}),
+  };
+  const summary = imageCount !== undefined && fileCount !== undefined
+    ? `Attachment delivery (${imageCount + fileCount})`
+    : imageCount !== undefined
+      ? `Screenshot delivery (${imageCount})`
+      : fileCount !== undefined
+        ? `File delivery (${fileCount})`
+        : 'Message delivery';
+  return {id:typeof call.data.callId === 'string' ? call.data.callId : undefined,
+    name:'send_message',status:state,input,detail:undefined,
+    output:state === 'failed' ? 'Message delivery failed' : summary,
+    ...(result ? {duration_ms:result.time-call.time} : {})};
+}
+
+// Computer output can contain clipboard text, form values and account screenshots.
+function computerProcess(call:RuntimeEvent, state:'running'|'failed'|'completed', result?:RuntimeEvent) {
+  if (call.data.name !== 'computer_use') return;
+  const args=argumentsObject(call.data.arguments) ?? {};
+  const surface=args.surface==='browser'?'browser':'desktop';
+  const action=typeof args.action === 'string' && /^[a-z_]{1,32}$/.test(args.action) ? args.action : 'operation';
+  return {id:typeof call.data.callId==='string'?call.data.callId:undefined, name:'computer_use',
+    input:{surface,action}, status:state,output:surface+' '+action+' ('+state+')',detail:undefined,
+    ...(result?{duration_ms:result.time-call.time}:{})};
+}
+
 /** Project durable tool events using their original names and stable call identity. */
-export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[]) {
+export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[], linkChildren = true) {
   const data = event.data;
-  if (event.type === 'tool/call') return {
+  if (event.type === 'tool/call') return computerProcess(event,'running') ?? screenshotProcess(event, 'running') ?? {
     id: typeof data.callId === 'string' ? data.callId : undefined, name: typeof data.name === 'string' ? data.name : undefined, input: argumentsObject(data.arguments), status: 'running', output: toolSummary(data.name, argumentsObject(data.arguments), data.nanoToolView as NativeToolView | undefined), detail: {native_view: (data.nanoToolView as NativeToolView | undefined)?.call ?? {card: 'generic'}, native_call: (data.nanoToolView as NativeToolView | undefined)?.call}, ...workflowDetail(data.name,argumentsObject(data.arguments)),
   };
   if (event.type === 'tool/result') {
@@ -38,6 +75,10 @@ export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[]) {
     const message = data.message as { toolCallId: string; isError?: boolean; content: { type: string; text?: string }[] };
     const call = events.find(item => item.type === 'tool/call' && item.data.callId === message.toolCallId);
     if (!call) return undefined;
+    const computer = computerProcess(call,message.isError?'failed':'completed',event);
+    if (computer) return computer;
+    const screenshot = screenshotProcess(call, message.isError ? 'failed' : 'completed', event);
+    if (screenshot) return screenshot;
     const output = message.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('');
     const view = data.nanoToolView as NativeToolView | undefined;
     let detail: Record<string, unknown> | undefined;
@@ -46,6 +87,7 @@ export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[]) {
     const reason = error?.name === 'NanoApprovalDenied' ? 'denied' : ['ABORTED', 'ABORTED_BEFORE_DISPATCH'].includes(error?.code ?? '') ? 'interrupted' : undefined;
     if (view) detail = {content: output, ...detail, native_view: view.result ?? view.call, native_call: view.call, child_session_id: view.childSessionId, delegation_kind: view.delegationKind};
     else if (!detail) detail = {content: output, native_view: {card: 'generic', content: message.content}};
+    if (!linkChildren && detail) delete detail.child_session_id;
     return { id: typeof message.toolCallId === 'string' ? message.toolCallId : undefined, name: typeof call.data.name === 'string' ? call.data.name : undefined, input: argumentsObject(call.data.arguments),
       reason, status: message.isError ? 'failed' : 'completed', duration_ms: event.time - call.time,
       output: toolSummary(call.data.name, argumentsObject(call.data.arguments), view, output, message.isError), detail: {...detail, ...(error ? {error} : {})},
@@ -81,7 +123,7 @@ export function argumentsObject(raw: unknown): Record<string, unknown> {
 }
 
 /** Intermediate failed native turns remain facts but cannot close the product reply. */
-export function logicalEvents(events: RuntimeEvent[], runs: ModelRunProjection[]): RuntimeEvent[] {
+export function logicalEvents(events: RuntimeEvent[], runs: ModelRunProjection[], preserveInterruption = false): RuntimeEvent[] {
   const byAttempt = new Map<number, ModelRunProjection>();
   for (const run of runs) for (const attempt of run.attempts) {
     if (!byAttempt.has(attempt.turn)) byAttempt.set(attempt.turn, run);
@@ -90,8 +132,12 @@ export function logicalEvents(events: RuntimeEvent[], runs: ModelRunProjection[]
     const run = typeof event.data.turn === 'number' ? byAttempt.get(event.data.turn) : undefined;
     if (!run) return [event];
     if (event.type === 'turn/start' && event.data.turn !== run.turn) return [];
-    if (event.type === 'turn/end' && (run.state !== 'completed' || event.data.turn !== run.attempts.at(-1)?.turn)) return [];
-    return [{ ...event, data: { ...event.data, turn: run.turn, ...(event.type === 'turn/end' ? { reason: run.terminal } : {}) } }];
+    // A cold native observation closes a crashed turn even if no attached
+    // Agent has advanced the persisted fallback record since the interruption.
+    const interrupted = preserveInterruption && event.type === 'turn/end' && event.data.turn === run.attempts.at(-1)?.turn
+      && (event.data.reason as {kind?:string} | undefined)?.kind === 'interrupted';
+    if (event.type === 'turn/end' && !interrupted && (run.state !== 'completed' || event.data.turn !== run.attempts.at(-1)?.turn)) return [];
+    return [{ ...event, data: { ...event.data, turn: run.turn, ...(event.type === 'turn/end' && !interrupted ? { reason: run.terminal } : {}) } }];
   });
 }
 

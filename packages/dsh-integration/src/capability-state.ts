@@ -1,4 +1,5 @@
-import { effectiveFeatures, fixedTools, featureDependencies, validateCapabilities, type CapabilityBlock, type CapabilityCatalog, type CapabilityTarget } from '@nano/product-contracts/capabilities';
+import { definitionsForRole, effectiveCapabilityFeatures, fixedTools, isComputerUseSkillActive, validateCapabilities, type CapabilityBlock, type CapabilityCatalog, type CapabilityTarget } from '@nano/product-contracts/capabilities';
+import { cordisInspectTools } from './capabilities.js';
 import type { AgentConfiguration } from './index.js';
 
 /** Convert the runtime projection without inventing a second dependency graph. */
@@ -8,8 +9,9 @@ export function capabilityDraft(config: AgentConfiguration) {
 }
 /** Validate capabilities in the active memory mode. */
 export function configurationBlocks(config: AgentConfiguration, catalog: CapabilityCatalog) {
+  const roleFeatures = definitionsForRole(Boolean(config.personal), undefined, config.mode === 'global' ? 'global' : 'single_thread');
   return validateCapabilities(capabilityDraft(config), { ...catalog,
-    features: (catalog.features ?? featureDependencies).filter(feature => feature.key !== 'dreaming' || config.knowledge?.memoryMode !== 'legacy') });
+    features: (catalog.features ?? roleFeatures).filter(feature => feature.key !== 'dreaming' || config.knowledge?.memoryMode !== 'legacy') });
 }
 export function needsSchedules(config: AgentConfiguration): boolean {
   return config.features?.cron_scheduling === true || config.toolAllowlist === undefined || config.toolAllowlist.some(name => name.startsWith('schedule_'));
@@ -28,7 +30,7 @@ export class CapabilityState {
   /** Track every call, exempting independent worker tools only from root selection holds. */
   begin(key: string, agentId: string, target: CapabilityTarget, independentTool = false): boolean {
     const selectionHeld = !(independentTool && target.kind === 'tool') && this.held(agentId, target);
-    if (selectionHeld || target.kind === 'tool' && ['schedule_create', 'schedule_update', 'schedule_run'].includes(target.name) && this.held(agentId, {kind: 'feature', name: 'cron_scheduling'})) return false;
+    if (selectionHeld || target.kind === 'tool' && ['schedule_create', 'schedule_edit'].includes(target.name) && this.held(agentId, {kind: 'feature', name: 'cron_scheduling'})) return false;
     this.calls.set(key, {agentId, target, independentTool}); return true;
   }
   end(key: string): void { this.calls.delete(key); }
@@ -56,13 +58,18 @@ export class CapabilityState {
     if (previous) {
       if (previous.knowledge?.memoryMode === 'legacy' && previous.knowledge.legacyMemory?.enabled !== false
         && (config.knowledge?.memoryMode !== 'legacy' || config.knowledge.legacyMemory?.enabled === false)) targets.push({kind:'feature',name:'memory_curation'});
-      const before = effectiveFeatures(previous.features), after = effectiveFeatures(config.features);
+      const before = effectiveCapabilityFeatures(capabilityDraft(previous), definitionsForRole(Boolean(previous.personal), undefined, previous.mode === 'global' ? 'global' : 'single_thread'), catalog);
+      const after = effectiveCapabilityFeatures(capabilityDraft(config), definitionsForRole(Boolean(config.personal), undefined, config.mode === 'global' ? 'global' : 'single_thread'), catalog);
       for (const name of Object.keys(before)) if (before[name] && !after[name]) targets.push({kind: 'feature', name});
       const fixed = fixedTools(config.mode, config.personal ? 'personal' : 'root');
-      const beforeTools = new Set([...this.selection(previous, catalog.tools ?? []), ...fixed]);
-      const afterTools = new Set([...this.selection(config, catalog.tools ?? []), ...fixed]);
+      const inspectableTools = [...new Set([...(catalog.tools ?? []), ...cordisInspectTools])];
+      const beforeTools = new Set([...this.selection(previous, inspectableTools), ...fixed]);
+      const afterTools = new Set([...this.selection(config, inspectableTools), ...fixed]);
       for (const name of beforeTools) if (!afterTools.has(name)) targets.push({kind: 'tool', name});
-      const skill = (value: AgentConfiguration, name: string) => value.skillSelection?.mode === 'explicit_allowlist' ? value.skillSelection.names.includes(name) : value.skillSelection?.mode !== 'explicit_denylist' || !value.skillSelection.names.includes(name);
+      const skill = (value: AgentConfiguration, name: string) =>
+        name === 'nano-computer-use'
+          ? isComputerUseSkillActive(capabilityDraft(value), definitionsForRole(Boolean(value.personal), undefined, value.mode === 'global' ? 'global' : 'single_thread'), catalog)
+          : !value.skillSelection?.names.includes(name);
       for (const name of catalog.skills ?? []) if (skill(previous, name) && !skill(config, name)) targets.push({kind: 'skill', name});
     }
     this.reservations.set(config.agentId, {operationId, fingerprint, candidate: JSON.stringify(config), targets});

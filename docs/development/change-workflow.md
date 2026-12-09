@@ -1,245 +1,94 @@
-# Change Workflow
+# Nano 开发流程
 
-本文记录 nano-multiagent 当前的开发变更生命周期，负责说明什么时候建立 change unit、Full、Bugfix lite 与快速开发如何选择、实施方式如何选择、各阶段怎样流转，以及每类 unit 需要经过哪些门禁。
-
-各 `change-*` skill 负责角色内部的具体执行方法；[`../changes/README.md`](../changes/README.md) 负责 unit 的目录、命名、文件归属和归档位置。
+通用生命周期、实施方式、角色、门禁和收尾见 [dev-workflow-skills 的 Change Workflow](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md)。Nano 默认用 `change-orchestrator-simple` 实施已完成事前对齐的 Full/Bugfix lite。用户点名 `$change-orchestrator` 时使用原流程。快速开发由用户明确选择并经用户亲自验收后，用 `change-fast-close` 收尾。
 
 ## 什么时候不建 unit
 
-以下小修可以直接修改、验证和提交：
+本仓对 [通用流程的小修判据](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#什么时候不建-unit) 作如下显式收紧与覆盖：
 
-- 单文件、无行为变化、无设计决策的 typo、注释、常量值、配置目录路径或日志级别调整；
-- 纯重命名、局部 inline 或删除死代码；
-- 已合并 unit 的内部清洁，使用 `chore` commit 并关联原 unit。
+- **通用小修判据不授予 Agent 自行跳过权**：凡涉及代码、产品行为、UI、契约、脚本或评测的变更，本仓默认一律建立 change unit 并按流程推进；是否免建 unit 或改走快速开发须由用户明确提出。
+- **纯文档免建 unit**：仅修改 `docs/` 或 `*.md`（排除随包运行资产 `packages/*/assets/`、`apps/*/assets/`）的纯文档与研究笔记 PR，可直接提交，不要求 change unit。
+- **极窄代码小修豁免**：仅在用户明确指示（或开源贡献者提交极窄修复）且同时满足下方 [PR 归档与产物门禁](#pr-归档与产物门禁) 全部机械阈值时，才允许非 `unit/` 分支免建 unit。
 
-判据是能否写出有意义的首文档：如果没有用户视角的需求、问题、架构动机或性能目标需要对齐，就不建立 unit。用户能够感知到错误行为时，建立 bugfix unit。
+## PR 归档与产物门禁
 
-## Full、Bugfix lite 与快速开发
+本仓 CI 的 `Change unit is archived` job（[`scripts/check_change_unit_archived.py`](../../scripts/check_change_unit_archived.py)）对**所有修改代码的 PR** 生效，面向项目维护者与所有开源贡献者统一执行：
 
-| 路径 | 适用条件 | 首文档 | 省略的阶段 |
-|---|---|---|---|
-| Bugfix lite | 单 milestone、影响面小、无独立设计决策、不需要独立回归矩阵的 bugfix | `fix.md` | 独立 design、verifier、产品 reviewer |
-| Full | feat、refactor、perf；或跨多个 milestone、需要独立回归矩阵、根因横跨多个模块的 bugfix | `spec.md`、`motivation.md` 或 `incident.md` | 不省略下述 Full 门禁 |
-| 快速开发 | 用户明确选择边对齐、边实现、边测试，并在实现后补齐正式记录 | 实现后补 `spec.md`、`motivation.md` 或 `incident.md`，以及 as-built `design.md` | 事前 Gate 1/2、orchestrator/worker、verifier、产品 reviewer |
+1. **常规代码 PR（必须走 change unit）**：
+   - 分支名使用 `unit/<type>-<num>-<slug>`（兼容 `codex/<type>-<num>-<slug>`，其中 `<type>` 为 `feat` / `bugfix` / `refactor` / `perf`），且唯一归档目录位于 `docs/changes/archive/<type>-<num>[-<slug>]/`。
+   - 归档目录须包含对应路径的最小闭环产物（均须非空）：
+     - **Full（事前设计）**：首文档（`spec.md` / `incident.md` / `motivation.md`）+ `design.md` + `design-review.md`（末轮 `## Round` 的 `### Verdict` 明确为 `Approved`）+ `review.md`。
+     - **Bugfix lite**：`fix.md` + `review.md`。
+     - **Fast-close（事后补 unit）**：首文档 + 首部标明 `As-built Design` / `事后形成` 的 `design.md` + `review.md`。
+   - `review.md` 除须非空外，还由 `scripts/check_change_unit_archived.py` 执行结构化闭环校验：
+     1. 声明非占位受审版本（`validated_at` / `effective_through` / `Reviewed HEAD` / `受审版本`）；
+     2. 顶层导语、范围与版本、结论段及 `## 流程收口` 中的总评取值不含阻塞裁决（`Changes Requested` / `Issues Found` / `Rejected` / `Blocked (Inconclusive)` / `Not Approved`）；
+     3. 包含带判断列（`判断` / `Verdict` / `结果` / `Status`）的结构化审查结果表，每行须为正向闭环值（`pass` / `retained` / `aligned` / `no spec delta`），不得残留未豁免的 `fail` / `pending` / `inconclusive` / `partial` / `delta-mismatch` / `implementation-mismatch` 或空白格；`## 流程收口` 的开放问题行须整值闭环（如 `无`）；例外豁免须在同行或收口对应行显式标注非占位 `User-Waived: <具体理由>`；
+     4. Full unit 若在 `design.md` 的 `## 本次审查安排` 表格能力列选择了 `product-journey-review`、`frontend-experience-review` 或 `agent-context-review`，`review.md` 审查结果表须显式覆盖对应专项。
+2. **极窄机械豁免（仅限非 `unit/` 分支的极小代码改动）**：
+   - 须**同时满足**以下 5 项条件，任一项超限均须改建 change unit：
+     1. PR 正文或提交说明中（非 HTML 注释内）显式声明 `No-Unit-Reason: <非空具体理由>`；
+     2. 变更的非纯文档代码文件数 `<= 2`；
+     3. 变更代码文件的总增删行数 `<= 30`（二进制文件不可豁免）；
+     4. 未新增功能代码文件（允许新增测试文件，但计入上述文件数与行数上限）；
+     5. 未触及 `packages/product-contracts/`。
 
-Bugfix 默认选择 lite；实施前发现影响面扩大时升级为 Full。快速开发必须由用户明确选择，Agent 不能因为想减少文档或门禁而自行切换。
+## 开发基线与 PR 目标
 
-## 总流程
+当前处于 skill 流程试验期：默认开发基线为最新 `origin/develop`，集成分支与 PR base 均为 `develop`，适用于首文档、设计、实施、快速开发收尾及后续任务，无需用户逐次重申。首文档与设计默认只提交本 unit 产物到 `develop`；实施分支从该基线建立，收尾同步该分支。创建 PR 时显式设置 base（CLI 使用 `--base develop`），不能依赖 GitHub 默认分支。
 
-```text
-Full
-  change-spec-author
-    ├─ change-spec-reviewer（可选）
-    └─ change-design-author
-         → R1 创建独立 change-design-reviewer
-         → 仅实质变化复审，按上下文需要复用或交接
-         → 选择实施方式
-            ├─ 默认简化流程：change-orchestrator-simple → 自主组织实现
-            └─ 用户点名原流程：change-orchestrator → 按需派发 change-impl-worker(s)
-         → 对应 validation gates
-         → canonical spec 归并
-         → 本地 CI
-         → archive
-         → PR + 远端 CI
-
-Bugfix lite
-  change-spec-author（fix.md 前两段）
-    → 选择实施方式
-       ├─ 默认简化流程：change-orchestrator-simple → 自主实施单个 M1-fix
-       └─ 用户点名原流程：change-orchestrator → 按需派发单个 change-impl-worker
-    → change-code-review
-    → 必要的 canonical spec 归并
-    → 本地 CI
-    → archive
-    → PR + 远端 CI
-
-快速开发
-  用户与 Agent 持续对齐、实现和测试
-    → 用户亲自测试并确认结果
-    → change-fast-close
-       → 建立 unit，补首文档、as-built design 与必要的 delta-spec
-       → change-code-review
-       → canonical spec 归并
-       → 本地 CI
-       → archive
-       → 按用户授权提交、push 或创建 PR
-```
-
-`change-retro` 是完成后的可选取证流程，不属于交付门禁。
-
-## 快速开发模式
-
-快速开发适合用户希望在同一段交互中持续给反馈、Agent 持续修改、用户直接体验结果的工作。它改变的是 change 文档形成的时间：实现可以先发生，交付前仍要把最终用户意图、实际设计、契约变化和 code review 结果写回仓库。
-
-这条路径遵守以下约束：
-
-- 只有用户可以明确选择快速开发；未选择时仍按 Full 或 Bugfix lite 判断；
-- 首文档来自原始对话和用户决定，不能只根据最终代码反推需求；
-- `design.md` 是标明事后形成的 as-built design，必须以实际代码、diff、测试和已确认决策为依据；
-- 不补造没有发生过的 milestone、`tasks.md`、`progress.md`、design review、verifier 或产品 reviewer 记录；
-- 用户亲自测试并确认结果后才能进入 `change-fast-close`；本路径不再重复产品验收；
-- `change-code-review` 是唯一独立质量门禁；review 修复改变用户可观察行为时，用户需要重新确认受影响旅程；
-- 收尾未完成或用户尚未确认时，unit 保持 active。
-
-`change-fast-close` 负责锁定现有 diff、建立事后 unit、回填文档、执行 code review、归并 canonical spec 并按用户授权交付。
-
-## Agent Context 的条件接入
-
-按 [Agent Context Engineering](agent-context-engineering.md#范围与影响判断) 判断模型可见信息及其选择、注入、加载、更新和恢复是否受影响；包括间接影响，不按文件名触发。纯 UI 样式和无 Context 影响的内部变化不触发完整审查。
-
-相关 Full 设计在原 design/milestone 中说明消费链与验证，原 design-reviewer 执行 [agent-context-review](../../.claude/skills/agent-context-review/SKILL.md) 的 Design Review；原 code reviewer 执行 Implementation Review，结果仍在原报告/输出。两个编排路径及 impl-worker 都需验证实际交付与适用行为，verifier 核一致性和证据并复用有效审查。lite 不补 design Gate；快速开发在既有 as-built design/code review 中承接。无 unit 的直接小修若实际影响 Context，也按相同原则自检，不因此强制新 Gate。
-
-新 Skill 是现有角色的审查方法，不是新角色或审批。只覆盖受影响链路及必要交互；证据不足如实说明，是否阻断仍按现有退出标准和严重度判断。模式、取证及 finding 内容由 Skill 和规范维护，本流程不复制细则。
-
-## 阶段 1：首文档
-
-`change-spec-author` 与用户收口“做什么”或“出了什么问题”，产出 `spec.md`、`motivation.md`、`incident.md`，或 lite 路径的 `fix.md`。
-
-门禁 1 通过要求：
-
-- 原始需求和澄清记录保真；
-- 用户场景、范围与非目标已经收口；
-- Requirement/Scenario 只描述用户或消费者可观察结果；
-- bugfix 的 RCA 已到达根因；
-- 文档没有模板注释、TBD 或待澄清项。
-
-`change-spec-reviewer` 是可选的独立复核：用户明确要求 review，或 author 希望独立复核时调用。它不是 Full 流程的默认强制门禁，`change-design-author` 的启动不依赖 `spec-review.md`。
-
-Bugfix lite 在 `fix.md` 的“现象/复现”和“根因”两段完成后直接进入实施；“修复”和“验证”由选定的实施流程回填。
+用户对具体任务另有明确基线或交付安排时优先遵循；暂不 PR 或尚待试验时保留相应边界。只有用户明确通知试验结束并要求恢复时，才统一将本规则及各入口的默认值改回 `main`；不因单个任务完成、CI 全绿或会话结束自动恢复。目标分支不构成自动合并或部署授权。
 
 ## 阶段 2：设计
 
-Full unit 由 `change-design-author` 基于首文档、current specs 和真实代码产出：
+从 [当前包契约](../specs/README.md) 核对行为并按 [Nano 契约约定](../specs/CONTRIBUTING.md) 组织 delta。界面和原型按 [Nano 前端体验与验收](frontend-experience.md) 对齐平台与资源。有一次性部署迁移时按 [Nano 迁移提示词](../changes/README.md#一次性部署提示词) 记录设计。
 
-- `design.md`，包括现状、关键决策、接口与数据流、风险和回退；
-- 前端相关 unit 的 `prototype.html`；
-- 面向 canonical specs 的 delta-spec；
-- milestone 表和仅含 `.gitkeep` 的 milestone 目录骨架。
+### 五端对齐矩阵
 
-`tasks.md` 和 `progress.md` 不在设计阶段预填。原流程中，worker 开始一个已派发的 milestone 时从
-模板创建两份简短记录；它们记录实际实施块、进展和验证，不预设 roadpoint 或台账字段。
+所有新建 Full unit 的 `design.md` 必须包含二级标题 `## 五端对齐矩阵`，逐行明确以下 5 个平台的处置方式与验证投影（由 `scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 自动核验）：
 
-### 门禁 2：独立设计审查闭环
+| 平台名称（精确匹配） | 允许的 `处置方式` | 适用条件 |
+|---|---|---|
+| `Web` | `shared` \| `native-sync` \| `platform-exempt` | `src/IM/frontend` 浏览器端体验与协议消费 |
+| `Desktop (macOS)` | `shared` \| `native-sync` \| `platform-exempt` | 主窗口 WebView 共享时填 `shared`；涉及原生宿主/通知/托盘/自动更新/本地 IPC 时填 `native-sync` |
+| `Desktop (Windows)` | `shared` \| `native-sync` \| `platform-exempt` | 同上，涉及 Windows 命名管道、路径、安装器或自启动差异时填 `native-sync` |
+| `iOS` | `shared` \| `native-sync` \| `platform-exempt` | 原生 SwiftUI 客户端非 WebView 复用，凡触及用户可见协议/状态/提醒须 `native-sync` 或给出明确 `platform-exempt` 边界理由 |
+| `Node (macOS / Windows / Linux)` | `shared` \| `native-sync` \| `platform-exempt` | `apps/node` 跨三系统运行与 CLI 生命周期；Linux 沿用后台 Node + Web IM 边界 |
 
-一个 unit 的 Gate 2 由独立 `change-design-reviewer` 审查，历史保留在同一报告：
+PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM/shared`）、`apps/im-server` 客户端接口/事件或 `src/IM/frontend/src` 时，各受影响端须同步修改或由关联 unit 的《五端对齐矩阵》声明 `shared` / `platform-exempt`；符合“不建 unit”的小修或 Bugfix lite 若无需多端同步，须在提交说明或 PR 正文中声明 `Platform-Parity-Exempt: <具体理由>`。
 
-1. 没有历史 Round 时创建独立 reviewer，R1 必须做 `full` review。
-2. author 核实 findings、记录 Author Resolutions 并修订受审内容。
-3. 实质设计变化由 reviewer 根据实际影响选择 `closure`、`delta` 或 `full`；纯格式、路径归档等不改变设计语义的变化，由 author 记录 diff 与 retained 依据，不新增审查 Round。
-4. 所有轮次按时间追加到同一个 `design-review.md`，不得覆盖旧 Round。
+### 随包内置 Skill 同步
 
-门禁 2 通过必须同时满足：
+产品随包内置 Skills 位于 [`packages/personal-assistant/assets/skills/`](../../packages/personal-assistant/assets/skills/)，属于模型与用户可见的产品契约面。设计阶段须识别本次改动是否影响随包内置 Skills，收尾前完成同步并在审查中核对：
 
-- 最后一个完整 Round 为 `Approved`；
-- `0 CRITICAL / 0 WARNING`；
-- author 核实所有 findings 和 recommendations 后确认没有实质问题；
-- 最后一轮之后，首文档、design、delta-spec、prototype 和 milestone 骨架没有未经审查的实质变化；非实质变化有 retained 依据。
+- **必须核对的触发条件**：变更新增、重命名、移除或改变了用户/Agent 可见的工具参数、Feature 依赖、配置项、工作模式、协作/权限边界、外部渠道或主动机制。
+- **核对范围**：
+  - 对应专项 Skill（如 `nano-agent-creation`、`nano-memory`、`nano-ongoing-work`、`nano-plugin-development`、`nano-proactive-care`、`nano-role-agreement`、`nano-computer-use` 等）是否与最新工具 schema、运行边界及提示分工一致；
+  - 跨功能产品手册 [`nanoassistant-docs`](../../packages/personal-assistant/assets/skills/nanoassistant-docs/SKILL.md) 及其受影响 `references/*.md` 是否需要同步，避免保留已下线概念或过时配置指引；
+  - 由前端 OpenUI 目录生成的 `nano-interactive-ui` 须改源并重新生成（由前端 `pretest` 的 `check:interactive-assets` 自动防漂移，不手改生成产物）。
+- **审查归属**：涉及随包内置 Skill 内容修改时，按 [Nano Agent Context Engineering](agent-context-engineering.md) 在本次审查安排中纳入 `agent-context-review`（可与代码审查合并）。
 
-设计复审按下述上下文选择规则复用或交接，记录旧/新 reviewer、原因及历史报告。替代者核实历史发现、差异与证据后自行决定范围；证据不足时 full，不能只凭上轮 Approved 放行。涉及职责或公共接口的设计需明确责任归属，并比较复用既有能力与新增机制，不能只检查依赖是否合法。
+### 离线评测底座同步
 
-### 子 Agent 的派发与上下文
+为避免生产接线演进后离线评测宿主静默漂移，仅在变更触及核心 PA 运行时装配（[`runtime-assembly.ts`](../../packages/personal-assistant/src/runtime-assembly.ts)、[`apps/node/src/main.ts`](../../apps/node/src/main.ts) 的 PA/任务/主动/时钟宿主钩子）、离线 IM 底座（[`apps/im-server/src/evaluation.ts`](../../apps/im-server/src/evaluation.ts)）或 `packages/dsh-integration/src/evaluation/` 时核对：
 
-首轮只派发范围明确、可独立完成且收益足够的实施任务；后续修复、环境命令和格式收尾由主 Agent 直接完成。需要历史推理时复用原 Agent；独立新任务或旧上下文过大时可新建，并仅交接目标、范围、版本、历史 findings 和证据位置。保留必要历史而非复制整段会话。缓存失效可能让旧上下文再次产生大量输入，不假定复用一定省 Token，不规定固定 TTL，也不通过保活调用维持缓存。独立审查始终与受审实现/设计作者分离，换上下文不能把作者变成独立 reviewer。
-
-## 阶段 3：实施
-
-Full unit 在 Gate 2 通过后、Bugfix lite 在首文档收口后，均有两种实施方式：
-
-| 实施方式 | 触发条件 | 实施组织 | 固定交付要求 |
-|---|---|---|---|
-| 原流程 | 用户点名 `$change-orchestrator` | `change-orchestrator` 建立 unit worktree；首轮按独立交付收益决定是否将 milestone（包括 Bugfix lite 的 `M1-fix`）派 worker；后续问题由主 Agent 直接修复 | 完成全部 milestone、适用门禁、契约归并、归档和 PR/CI |
-| 简化流程 | 默认 | 默认主 Agent 在一个 unit worktree 内端到端实施与集成，仅将有独立交付收益的具体任务派给 subagent；不按层机械拆 worker，不强制 milestone worktree、roadpoint 或过程台账 | 完成全部 milestone、适用门禁、契约归并、归档和 PR/CI |
-
-两种方式共享各自已经确认的首文档、milestone 目标和工程质量底线；Full 额外共享已通过 Gate 2 的 design。默认使用简化流程；用户点名 `$change-orchestrator` 时使用原流程。实施方式只改变实施组织，不改变需求、设计和交付标准。Bugfix lite 在两种方式下都保持唯一的 `M1-fix`。
-
-原流程中已派发给 worker 的 milestone：
-
-- orchestrator 提供精确的 milestone worktree/branch 计划；worker 作为 creator-owner 创建并核对
-  自己的现场，完成实现、rebase、unit 集成和清理；
-- worker 根据任务自主拆分，按 Red/Verify → Green 的验证纪律实施，并先跑最窄验证；不强制
-  roadpoint 数量、plan commit 或逐步骤 push；
-- 只修改 milestone 范围内的文件；
-- worker 开始时创建简短 `tasks.md`、`progress.md`；`evidence/` 仍按验证需要创建。两份记录只补充
-  design 行、commits、测试结果和 evidence，不替代它们；
-- 在自己的 worktree 提交，完成后合入并 push unit 分支；orchestrator 根据实际 delta 判断既有 gate
-  是否失效。
-
-实施中发现 design 错误、遗漏或无法执行时，worker 必须暂停受影响编码并通知 orchestrator，并在
-`progress.md` 写明事实和恢复条件。design/spec 由对应 owner 修订，worker 不维护影子方案。
-
-两种流程都以 milestone 退出标准能够从最终 unit tree、commits、测试和实际 evidence 逐条复核为
-准；两份简短过程记录用于恢复和交接，不以文档形式取代这些证据。全部结果统一落在 unit 分支后，进入验收阶段。
+- **共享优先**：新增跨宿主 PA 生命周期、时钟或任务钩子时，优先落入 `assemblePersonalAssistantRuntime`，让生产节点与离线评测底座默认继承，不各自手抄核心组装；
+- **宿主与文档核对**：若改动涉及宿主侧适配差异或离线评测桥接，同步核对受影响的 `evals/` 宿主（如 `evals/halo/service.ts`、`evals/dolphinbench/service.ts`、`evals/owner-chat-product.ts`），并更新对应评测 `README.md` 的接线说明（已采用 9 节契约的套件同步 §5/§9，legacy 套件同步既有接线章节）；
+- **自动防旁路**：[`test_evaluation_worker_wire.py`](../../tests/contract/test_evaluation_worker_wire.py) 自动校验生产节点与 `evals/` 非测试宿主均经共享装配入口组装 PA，不增加额外人工矩阵或豁免样板。
 
 ## 阶段 4：selected validation gates
 
-| Unit 类型 | `change-verifier` | `change-reviewer` | `change-code-review` |
-|---|---:|---:|---:|
-| Full，存在用户可观察旅程 | 必须 | 必须 | 必须 |
-| Full，零用户面 | 必须 | 跳过 | 必须 |
-| Bugfix lite | 跳过 | 跳过 | 必须 |
-| 快速开发 | 跳过 | 跳过；使用已记录的用户验收 | 必须 |
-
-Full 和 Bugfix lite 的门禁组合同时适用于原流程和简化流程。表格规定检查职责，不规定 Agent 数量；orchestrator 负责角色组合与模型配置，在派发中明确职责、范围和输出，执行角色不自行增加兼任职责：Full 默认由同一位未参与受审实现的独立静态审查者一次执行 `$change-code-review` 与 `$change-verifier`，分别保留代码审查结论和一致性报告；产品 reviewer 与实现、静态审查均独立。高风险或存在争议、关键条件无法确认的代码发现，再按具体问题追加独立候选核验；普通明确问题由静态审查者直接举证。
-
-- verifier 核对实现是否完整、正确且与 spec、design、milestone 一致；原流程的 worker milestone
-  应有 `tasks.md` / `progress.md` 作为补充记录，不能因其缺少实质证据而放行；
-- reviewer 走真实产品旅程，只验用户可观察结果；
-- code review 审查 unit diff；
-- 原流程与简化流程的后续修复均由主 Agent 直接完成：审查、产品验收、CI 或用户反馈发现的问题，不新派修复 worker，也不唤醒原实施 Agent 修补；不能借复杂根因调查重新外包修复。修复后的复验仍由独立角色按受影响范围执行；
-- 快速开发的 code review 发现问题后，由执行 `change-fast-close` 的主会话判真和修复；
-- 先合并相关修复并冻结版本，再按影响一次复验，避免同一小修反复派给设计、代码和一致性审查；实质设计变化仍须独立设计复审，按设计审查的模型策略独立派发并记录 Gate 2 结论。修复后按变更范围重跑、局部复验或保留仍然有效的门禁结论；快速开发的修复改变用户可观察行为时交回用户确认。
-- 共享带被测版本、命令、结果与证据位置的有效测试结果；独立审查者核对覆盖和可信度，关键复现或证据不足时重跑。先稳定 fixture、完成窄测试，再运行本地全量与 CI；已有通过结果不因角色更换而重复执行。真实产品结果仍由产品 reviewer 独立观察，不能用共享单测结果替代。
-
-所有适用门禁通过后才能收尾。
+按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
 
 ## 收尾
 
-原流程由 `change-orchestrator` 收尾，简化流程由 `change-orchestrator-simple` 收尾，均按以下顺序完成交付：
-
-1. 同步最新 `origin/main`，比较 main 增量对 reviewer、verifier 和 code review 验证范围的影响；每道闸必须重跑、局部复验或记录 retained 依据，不能用“rebase 无冲突”或 CI 代替失效判断。
-2. 在门禁对最终集成树仍然有效后，根据实际实现校正 delta-spec。Full unit 由 `change-verifier` 对校正结果逐条核对实现与测试，可并入同一独立静态审查任务；校正后尚未审查的部分补做 corrected-delta，已覆盖且未变的结论保留，无 delta 时记录 no spec delta，不空跑。通过后归并到 `docs/specs/<package>/<area>.md`；Bugfix lite 触及对外行为但没有 delta 时由当前实施流程补齐并直接归并。
-3. 按当前 CI 配置运行本地等价检查；归档前再次判断门禁后新增提交和 main 推进是否使结论失效。
-4. 将整个 unit 从 `docs/changes/<unit>/` 移入 `docs/changes/archive/<unit>/`。
-5. 创建 PR 并等待远端 CI；CI 或 review 小修改变代码后，重新执行受影响门禁。
-
-CI 全绿后收尾 owner 交棒，由人审查和 merge。归档表示 unit 已达到可交付状态，不表示 PR 已合并。
-
-每次实际执行门禁都记录 `validated_at`（实际核对的 unit tree）和 `executed_base`（执行时的 main）；最终 sync 后再记录 `effective_base` 和 `effective_through`。PR 必须同时展示这些值，区分“在哪里真正执行过”和“经过失效判断后结论有效到哪里”。开放 PR 后若再次同步 main，重新执行同一套门禁失效判断。
-
-快速开发由 `change-fast-close` 收尾，继续使用已经记录的用户验收，不补 verifier 或产品 reviewer。若交付时需要在 code review 或用户确认后同步 main，同样必须判断 main 增量是否使 code review 或用户验收失效；内部变化重跑 code review，用户可观察行为可能变化时交回用户确认。
-
-开放 PR 的同一交付会话可以继续处理自包含小修。会话退出后，恢复前必须核对 unit branch、PR head 和 clean worktree；需要修改 design 或新增 milestone 的反馈交由人判断，不能在 archive 中启动第二套生命周期。
+本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。创建 PR（含 GitHub 网页与 CLI/Agent 提交）统一按 [PR 中文描述模板](../../.github/pull_request_template.md) 填写，包含 Change Unit 编号与名称（或豁免说明），并用中文与用户侧语言分点简述变化。PR 的独立 job `Change unit is archived` 与后端测试并行，对所有修改代码的 PR 校验归档闭环产物或极窄豁免边界。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
 
 ### PR 合入后的 worktree 清理
 
 本规则适用于常规实施、快速开发及后续合并/部署会话，以 PR 合入事件触发，不等待用户停止聊天：
 
-- PR 已创建但未合入时，保留该任务的开发 worktree 供审查和修改；CI 全绿、unit 文档归档或本轮回复结束都不触发删除。验证结束后停止自建测试服务，除非用户明确要求保留预览；停止服务不等于移除 worktree。milestone 临时现场仍按原流程在集成后由 worker 清理。
+- PR 已创建但未合入时，保留该任务的开发 worktree 供审查和修改；CI 全绿、unit 文档归档或本轮回复结束都不触发删除。验证结束按 [测试资源回收](worktree-runtime.md#测试资源回收) 回收临时资源；例外保留须记录 owner 和回收触发。资源回收不等于移除 worktree。milestone 临时现场仍按原流程在集成后由 worker 清理。
 - 获授权执行 PR 合并的 Agent 在确认远端已合入后，接手该任务的开发 worktree 清理，在本轮结束前完成；后续会话处理同一任务时若发现 PR 已合入而目录仍在，也补做清理，包括此前归档失败的遗留现场。不因本规则自行合并 PR。
 - 清理前核实具体路径与 PR 的对应关系、提交已保存且变更已合入、无其他未提交工作或活进程，并保留必要的本地测试证据。仅移除该任务的开发 worktree，保留生产 `prod-main`、研究基线和其他任务现场；运行数据与进程核对见 [worktree-runtime](worktree-runtime.md)。
 - Codex 管理的 worktree 优先使用 `archive_worktree`；普通 Git worktree 使用 `git worktree remove`。随后核实目录与 Git worktree 登记确实已移除，不以调用工具成功或聊天归档代替。用户要求继续保留、检查不满足或清理失败时，报告路径、具体原因和下次清理触发；最终回复明确本任务 worktree 已清理或仍保留。
-
-## 角色边界
-
-| 角色 | 负责 | 不负责 |
-|---|---|---|
-| `change-spec-author` | 用户意图、范围、验收标准、RCA | 技术方案、代码 |
-| `change-spec-reviewer` | 按需独立复核首文档质量 | 修改首文档、审实现、充当默认门禁 |
-| `change-design-author` | 现状 grounding、方案、delta-spec、milestone | 产品代码 |
-| `change-design-reviewer` | 独立审查设计，按实质变化和证据决定复审范围 | 修改方案或实现 |
-| `change-orchestrator` | sync、调度、判真、直接闭环、门禁、契约归并、归档和 PR/CI | 接管已派发的 implementation milestone |
-| `change-orchestrator-simple` | 在 unit worktree 内自主组织实现，并负责适用门禁、契约归并、归档和 PR/CI | 改写已经确认的需求、设计或交付标准 |
-| `change-impl-worker` | 首轮已派发 milestone 的实现、测试和适用证据 | 擅自改写需求或绕过设计 |
-| `change-fast-close` | 为已完成的快速开发 diff 补 unit、as-built design、用户验收记录、code review、契约归并和归档 | 伪造事前流程、代替用户验收 |
-| `change-verifier` | 实现与 spec/design/milestone 的一致性 | 写代码、产品体验判断 |
-| `change-reviewer` | 用户旅程和产品可用性 | 写代码、用源码检查替代真实旅程 |
-| `change-code-review` | diff correctness 和维护风险 | 直接实施 finding |
-
-## 权威边界
-
-- 本文负责是否建立 unit、Full/Bugfix lite/快速开发路径、实施方式、生命周期、角色组合和门禁选择。
-- 每个 `.claude/skills/change-*/SKILL.md` 负责该角色内部的动作、输入输出和恢复细节。
-- [`../changes/README.md`](../changes/README.md) 负责 unit 的目录、命名、文件归属和归档位置。
-- [`../specs/CONTRIBUTING.md`](../specs/CONTRIBUTING.md) 负责 canonical spec 与 delta-spec 的内容规范。
-
-这些位置发生冲突时暂停流程，先核对已经生效的规则并同步修正文档；不能由 agent 临场选择一份顺手的版本。

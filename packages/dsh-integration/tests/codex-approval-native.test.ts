@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,6 +33,7 @@ export function apply(ctx){
    await log('reviews.jsonl',{action,input,tools:o.tools?.map(t=>t.name),messages:o.messages,effort:o.reasoningEffort});
    const scenario=action.arguments.scenario;const count=(attempts.get(scenario)??0)+1;attempts.set(scenario,count);
    if(scenario==='overflow'&&!overflowed){overflowed=true;yield{type:'finish',reason:{kind:'error',failure:{code:'CONTEXT_WINDOW_EXCEEDED',message:'overflow'}}};return;}
+   if(scenario==='connection-exhausted'){yield{type:'finish',reason:{kind:'error',failure:${JSON.stringify({code:'SERVER',status:502,message:'502 '+JSON.stringify({error:{type:'upstream_connection_error',message:'ConnectError: reviewer offline'}})})}}};return;}
    if(scenario==='exhausted'||scenario==='retry'&&count===1){yield{type:'block-end',index:0,block:{type:'text',text:'FAILED_PARTIAL'}};yield{type:'finish',reason:{kind:'error',failure:{code:'SERVER',status:503,message:'temporary failure'}}};return;}
    if(action.arguments.scenario==='deadline'&&!inspections.has(pending.id)){inspections.add(pending.id);yield{type:'block-end',index:0,block:{type:'tool-call',id:pending.id+'-read',name:'read',arguments:JSON.stringify({file_path:'evidence.txt',offset:295,limit:10})}};yield{type:'finish',reason:{kind:'tool-calls'}};return;}
    if(['cancel','deadline'].includes(action.arguments.scenario)){await log('waiting.jsonl',{});await new Promise(resolve=>{if(o.signal.aborted)resolve();else o.signal.addEventListener('abort',resolve,{once:true});});}
@@ -59,16 +61,16 @@ export function apply(ctx){
     const config={agentId:'a',revision:'1',provider:'fixture',model:'main',mode:'global',extensions:{workspace:join(home,'plugins.json')},features:{memory_curation:false,skill_creation:false},approval:{...approvalDefaults,globalRoot:home,reviewer:{provider:'fixture',model:'review'}}};
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'parent',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
-    for(const scenario of ['first','inspect','parallel','invalid','after-failure','overflow','retry','exhausted']){
-      await client.rpc.request('session.submit',{sessionId:'parent',inputId:scenario,mode:'followup',content:[{type:'text',text:scenario}],source:{kind:'human',actorId:'owner',channel:'test',messageId:scenario}});
+    for(const scenario of ['first','inspect','parallel','invalid','after-failure','overflow','retry','exhausted','connection-exhausted']){
+      await submitOwnerText(client, 'parent', scenario, scenario);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:scenario}) as any).terminal,{timeout:10000}).toBeTruthy();
     }
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'cancel',mode:'followup',content:[{type:'text',text:'cancel'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'cancel'}});
+    await submitOwnerText(client, 'parent', 'cancel', 'cancel');
     await expect.poll(()=>readFile(join(home,'waiting.jsonl'),'utf8').catch(()=>''),{timeout:10000}).not.toBe('');
     await client.rpc.request('session.cancel',{sessionId:'parent'});
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'cancel'}) as any).terminal,{timeout:10000}).toBeTruthy();
     const deadlineStart=Date.now();
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'deadline',mode:'followup',content:[{type:'text',text:'deadline'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'deadline'}});
+    await submitOwnerText(client, 'parent', 'deadline', 'deadline');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'deadline'}) as any).terminal,{timeout:10000}).toBeTruthy();
     expect(Date.now()-deadlineStart).toBeGreaterThanOrEqual(2900);
     const observation:any=await client.rpc.request('session.observe',{sessionId:'parent'});
@@ -88,11 +90,13 @@ export function apply(ctx){
     const parallel=(await lines('parallel.jsonl'))[0];expect(parallel.map((r:any)=>[r.decision.behavior,r.decision.reason])).toEqual([['allow','parallel-a'],['deny','parallel-b']]);expect(parallel.map((r:any)=>r.metadata.contextMode).sort()).toEqual(['delta','fork']);expect(new Set(parallel.map((r:any)=>r.metadata.sessionId)).size).toBe(2);
     expect(reviews.filter(r=>r.action.arguments.scenario==='retry')).toHaveLength(2);
     expect(reviews.filter(r=>r.action.arguments.scenario==='exhausted')).toHaveLength(3);
+    expect(reviews.filter(r=>r.action.arguments.scenario==='connection-exhausted')).toHaveLength(3);
     expect(reviews.filter(r=>r.action.arguments.scenario==='invalid')).toHaveLength(2);
     const recovered=reviews.findLast(r=>r.action.arguments.scenario==='overflow');
     expect(recovered.input).toContain('<original_instructions>');expect(recovered.input).toContain('\"messageId\":\"first\"');
     expect(JSON.stringify(reviews.findLast(r=>r.action.arguments.scenario==='retry').messages)).not.toContain('FAILED_PARTIAL');
     const created=await lines('agents.jsonl'),disposed=await lines('disposed.jsonl');
+    expect(disposed.flatMap(row=>row.retries).some(retry=>retry.policyKey==='nano:model-connection')).toBe(false);
     expect(created.some(row=>row.seeded)).toBe(true);expect(disposed.length).toBeGreaterThan(0);expect(disposed.some(row=>row.retries.some((retry:any)=>retry.failure.code==='SERVER'))).toBe(true);
   }catch(error){const observation=client?await client.rpc.request('session.observe',{sessionId:'parent'}).then((x:any)=>({approvals:x.approvals,results:x.events.filter((e:any)=>e.type==='tool/result')})).catch(()=>null):null;throw new Error(String(error)+'\n'+logs+'\n'+JSON.stringify(observation),{cause:error});}
   finally{if(client)await client.shutdown();await rm(home,{recursive:true,force:true});}
@@ -128,9 +132,10 @@ export function apply(ctx) {
     const config = {agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'main',personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},approval:{...approvalDefaults,globalRoot:home,reviewer:{provider:'fixture',model:'review'}}};
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'parent',agentId:'pa',revision:'1',ownerId:'owner',cwd:home});
-    await client.rpc.request('session.submit',{sessionId:'parent',inputId:'owner',mode:'followup',content:[{type:'text',text:'群里现在什么进展？要催下。'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'owner'}});
+    await submitOwnerText(client, 'parent', 'owner', '群里现在什么进展？要催下。');
     await expect.poll(async () => (await client!.rpc.request('session.lookup',{sessionId:'parent',inputId:'owner'}) as any).terminal).toBeTruthy();
-    const review = (content: string) => client!.rpc.request('pa.review',{agentId:'pa',kind:'action',sessionId:'parent',evidence:{owner_user_id:'owner',owner_guard:'INTERNAL_FRESHNESS_GUARD',last_owner_message_id:'OLD_GROUP_MESSAGE',policy:{revision:1,excluded_conversation_ids:[]},sources:[],recipient_risks:[],recipient:{conversation_id:'group',name:'Team',conversation_type:'group',channel:'web',members:[{id:'owner',user_id:'owner',type:'user',display_name:'Owner'}]},payload:{content},recipient_ids:['owner']}}) as Promise<any>;
+    const card = {format:'openui',catalog_version:'nano-iui-1',source:'root = Text("Complete outbound card")',supersedes_message_id:'prior-card'};
+    const review = (content: string) => client!.rpc.request('pa.review',{agentId:'pa',kind:'action',sessionId:'parent',evidence:{owner_user_id:'owner',owner_guard:'INTERNAL_FRESHNESS_GUARD',last_owner_message_id:'OLD_GROUP_MESSAGE',policy:{revision:1,excluded_conversation_ids:[]},sources:[],recipient_risks:[],recipient:{conversation_id:'group',name:'Team',conversation_type:'group',channel:'web',members:[{id:'owner',user_id:'owner',type:'user',display_name:'Owner'}]},payload:{content,interactive:card},recipient_ids:['owner']}}) as Promise<any>;
       expect(await review('current')).toMatchObject({decision:'allow'});
       const requests = (await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line => JSON.parse(line));
       const messages = requests[0];
@@ -140,7 +145,9 @@ export function apply(ctx) {
       const text=input.content.filter((c:any)=>c.type==='text').map((c:any)=>c.text).join('');
       expect(text).toContain('要催下');
       expect(text).not.toContain('INTERNAL_FRESHNESS_GUARD');expect(text).not.toContain('OLD_GROUP_MESSAGE');
-      expect(JSON.parse(text.split('<planned_action>')[1].split('</planned_action>')[0])).toMatchObject({tool:'send_message',arguments:{target:'group',text:'current'},audience:{members:[{id:'owner',is_owner:true}]}});
+      const action=JSON.parse(text.split('<planned_action>')[1].split('</planned_action>')[0]);
+      expect(action).toMatchObject({tool:'send_message',arguments:{target:'group',text:'current'},audience:{members:[{id:'owner',is_owner:true}]}});
+      expect(action.arguments.interactive).toEqual({source:card.source,supersedes_message_id:card.supersedes_message_id});
   } finally {
     if (client) {
       const force = setTimeout(() => client!.process.kill('SIGKILL'),1000);

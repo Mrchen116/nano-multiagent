@@ -1,9 +1,11 @@
+import { settingsHttp } from '@nano/product-contracts/im-settings-http';
+import { jsonRouteOptions } from './json-response.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { FastifyInstance } from 'fastify';
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
-import { agentAvailable, canAccessSpace, canContactPersonalAgent } from './identity.js';
+import { agentAvailable, canAccessSpace, canCollaborateWithAgent } from './identity.js';
 
 /** Read the persistent execution intent without consulting runtime availability.
  * Args:
@@ -27,26 +29,31 @@ export function lifecycle(db:DatabaseSync,agentId:string):AgentLifecycleSnapshot
  *   remain compatible only before an Agent has ever been disabled.
  */
 export function lifecycleAllows(db:DatabaseSync,agentId:string,revision:unknown):boolean {
-  const state=lifecycle(db,agentId);
+  return generationAllowed(lifecycle(db,agentId),revision);
+}
+
+function generationAllowed(state:AgentLifecycleSnapshot,revision:unknown):boolean {
   return state.desired==='enabled' && (revision===state.revision || revision==null&&state.revision===1);
 }
 /** Enforce a producer's generation at the actual product write boundary.
  * Args:
  *   db: Center business database.
  *   agentId: Authenticated producer identity.
- *   revision: Original admission generation.
+ *   revisions: Generations on the incoming fact and, when applicable, the stored message.
  * Raises:
  *   Error: HTTP 409 when this generation no longer has execution authority.
  */
-export function requireLifecycle(db:DatabaseSync,agentId:string,revision:unknown):void {
-  if(!lifecycleAllows(db,agentId,revision))fail(409,'agent_lifecycle_revoked');
+export function requireLifecycle(db:DatabaseSync,agentId:string,...revisions:[unknown,...unknown[]]):void {
+  const state=lifecycle(db,agentId);
+  if(!revisions.every(revision=>generationAllowed(state,revision)))fail(409,'agent_lifecycle_revoked');
 }
 export class AgentLifecycles {
   constructor(readonly ctx:ImContext) {}
   /** Publish state only to existing readers, redacting private diagnostics. */
   publish(state:AgentLifecycleSnapshot):void {
     const profile=one(this.ctx.db,'SELECT * FROM agent_profiles WHERE agent_id=?',state.agent_id)!;
-    const users=all(this.ctx.db,"SELECT * FROM users WHERE username NOT LIKE 'agent:%'").filter(user=>canAccessSpace(user,profile.space_id)||canContactPersonalAgent(this.ctx.db,user,profile));
+    const users=all(this.ctx.db,"SELECT * FROM users WHERE username NOT LIKE 'agent:%'").filter(user=>
+      (user.owner_id===profile.owner_id && canAccessSpace(user,profile.space_id)) || canCollaborateWithAgent(this.ctx.db,user,profile));
     for(const user of users)this.ctx.gateway.broadcast([user.id],{op:'event',event_type:'agent.lifecycle.changed',data:user.owner_id===profile.owner_id?state:{...state,error_detail:null,process_instance_id:null}});
   }
   /** Deliver control directly, independently of ordinary RPC and work queues. */
@@ -66,11 +73,12 @@ export class AgentLifecycles {
    */
   change(agentId:string,userId:string,input:Row,retry=false):AgentLifecycleSnapshot {
     if(typeof input.request_id!=='string'||!input.request_id.trim()||input.request_id.length>200)fail(422,'request_id_required');
-    if(!retry&&(typeof input.enabled!=='boolean'||!Number.isInteger(input.expected_revision)))fail(422,'invalid_lifecycle_change');
+    if(!retry&&!settingsHttp.changeLifecycle.bodySchema.safeParse(input).success)fail(422,'invalid_lifecycle_change');
     const intent=retry?'retry':input.enabled?'enabled':'disabled';
     let withdrawals: ReturnType<typeof revokeLostTaskContextAccess> = [];
     const state=transaction(this.ctx.db,()=>{
       const current=lifecycle(this.ctx.db,agentId);
+      if (one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',agentId)) fail(409,'agent_deletion_requested');
       const prior=one(this.ctx.db,'SELECT * FROM agent_lifecycle_requests WHERE agent_id=? AND request_id=?',agentId,input.request_id);
       if(prior) {
         if(prior.intent!==intent)fail(409,'request_id_reused');
@@ -87,7 +95,13 @@ export class AgentLifecycles {
         const unsupported=connection&&!connection.agent_lifecycle_v1;
         this.ctx.db.prepare(`UPDATE agent_lifecycle SET desired=?,revision=?,disabled_through_revision=?,request_id=?,actor_user_id=?,requested_at=?,observed=?,confirmed_at=NULL,error_code=?,error_detail=? WHERE agent_id=?`).run(
           intent,revision,intent==='disabled'?revision:current.disabled_through_revision,input.request_id,userId,now(),intent==='enabled'?'enabling':unsupported?'stop_unconfirmed':'stopping',unsupported?'node_upgrade_required':null,unsupported?'Update this node to confirm all managed execution has stopped':null,agentId);
+        if(intent==='disabled') {
+          this.ctx.db.prepare("UPDATE agent_event_deliveries SET status='dropped_disabled',delivered_at=? WHERE agent_id=? AND status='queued'").run(now(),agentId);
+        }
         withdrawals=revokeLostTaskContextAccess(this.ctx.db,before,userId);
+      }
+      if(retry&&current.observed==='stop_unconfirmed'&&current.error_code!=='node_upgrade_required') {
+        this.ctx.db.prepare("UPDATE agent_lifecycle SET observed='stopping',error_code=NULL,error_detail=NULL WHERE agent_id=?").run(agentId);
       }
       const saved=lifecycle(this.ctx.db,agentId);
       this.ctx.db.prepare('INSERT INTO agent_lifecycle_requests VALUES(?,?,?,?)').run(agentId,input.request_id,intent,saved.revision);
@@ -98,6 +112,7 @@ export class AgentLifecycles {
     if(withdrawals.length)this.ctx.messaging.publishMessages(withdrawals,{deferDelivery:true});
     if(state.desired==='disabled') {
       this.interruptMessages(agentId);
+      this.ctx.credentialRequests?.expireForAgent(agentId);
       this.ctx.gateway.tasks.freezeAgent(agentId,userId,state.revision);
     }
     this.publish(state);
@@ -106,6 +121,10 @@ export class AgentLifecycles {
   private interruptMessages(agentId:string):void {
     const messages=all(this.ctx.db,"SELECT m.* FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE u.username=? AND (m.delivery_status='running' OR m.awaiting_permission_at IS NOT NULL)",`agent:${agentId}`);
     for(const message of messages) {
+      if(JSON.parse(message.permission_request_json??'[]')[0]?.worker) {
+        this.ctx.messaging.workerPermissions.finish(this.ctx.messaging.message(message.id),'cancelled');
+        continue;
+      }
       const permissions=JSON.parse(message.permission_request_json??'[]').map((permission:Row)=>['pending','submitted'].includes(permission.status)?{...permission,status:'invalidated',reason:'agent_disabled'}:permission);
       this.ctx.db.prepare("UPDATE messages SET delivery_status='failed',awaiting_permission_at=NULL,permission_request_json=? WHERE id=?").run(JSON.stringify(permissions),message.id);
       this.ctx.messaging.event(message.conversation_id,message.id,'message.completed',{...this.ctx.messaging.message(message.id),interruption_reason:'agent_disabled'},'failed');
@@ -140,16 +159,18 @@ export function registerAgentLifecycleRoutes(app:FastifyInstance,ctx:ImContext):
   const service=new AgentLifecycles(ctx);
   const authorize=(req:any,write:boolean)=>{
     const user=ctx.identity.authenticateRequest(req),profile=one(ctx.db,'SELECT * FROM agent_profiles WHERE agent_id=?',params(req).agent_id);
-    if(!profile||!agentAvailable(ctx.db,profile)||!(canAccessSpace(user,profile.space_id)||canContactPersonalAgent(ctx.db,user,profile)))fail(404,'agent_not_found');
+    const canRead=!!profile&&agentAvailable(ctx.db,profile)&&((user.owner_id===profile.owner_id&&canAccessSpace(user,profile.space_id))||canCollaborateWithAgent(ctx.db,user,profile));
+    if(!canRead)fail(404,'agent_not_found');
     if(write&&(user.username.startsWith('agent:')||user.owner_id!==profile.owner_id))fail(403,'agent_owner_required');
     return {user,profile};
   };
-  app.get('/im/v1/agents/:agent_id/lifecycle',async(req,reply)=>{
+  app.route({...jsonRouteOptions(settingsHttp.lifecycle), handler: async(req,reply)=>{
     reply.header('Cache-Control','private, no-store');const {user,profile}=authorize(req,false);
     const state=lifecycle(ctx.db,profile.agent_id);
     return user.owner_id===profile.owner_id?state:{...state,error_detail:null,process_instance_id:null};
-  });
-  for(const [method,url,retry] of [['PUT','/im/v1/agents/:agent_id/lifecycle',false],['POST','/im/v1/agents/:agent_id/lifecycle/retry',true]] as const)app.route({method,url,handler:async(req,reply)=>{
+  }});
+  for(const operation of [settingsHttp.changeLifecycle,settingsHttp.retryLifecycle])app.route({...jsonRouteOptions(operation),handler:async(req,reply)=>{
+    const retry = operation === settingsHttp.retryLifecycle;
     const {user,profile}=authorize(req,true),state=service.change(profile.agent_id,user.id,body(req),retry);
     reply.header('Cache-Control','private, no-store').code(state.applied_revision===state.revision&&state.observed===state.desired?200:202);return state;
   }});

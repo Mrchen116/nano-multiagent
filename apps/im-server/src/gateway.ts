@@ -1,22 +1,33 @@
+import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
+import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
+import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { NodeRpc } from './node-rpc.js';
 import { catalogReads } from './catalog-reads.js';
+import { readNodeCreationCapabilities } from './agent-creation.js';
+import { settingsConnection } from './agent-settings.js';
 import { isRecord } from './node-rpc-values.js';
+import {reportAgentDeletion, requireDeletionOperation, resumableAgentDeletions} from './agent-deletion.js';
 import { AgentLifecycles, lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
-import { conversationAccess } from './conversation-access.js';
+import { conversationAccess, conversationReaderIds, conversationRowAccess, directAgentOwners, qualifiedUser, readableConversationIds } from './conversation-access.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { ChatMessage } from '@nano/product-contracts';
-import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, ownerAccount, agentAvailable } from "./identity.js";
+import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
+import { allowedBrowserOrigins } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
-import { all, one, now, fail, transaction, type Row, type ImContext } from "./context.js";
+import { all, chatId, one, now, fail, query, transaction, type Row, type ImContext } from "./context.js";
+import { threadAddressesAgent, threadRelayMetadata } from "./threads.js";
 import { TaskGraphService, TaskGraphError } from "./task-graphs.js";
 import { Work } from "./work.js";
+import { projectBroadcastNotificationHints, projectReplayNotificationHints } from "./notification-projector.js";
 import {canonicalAgentConfiguration, interactiveResponse, decodeAgentPublication, type AgentPublication} from "@nano/product-contracts";
 import { TrajectoryObservers } from './trajectory.js';
+import { attachHumanAvatars } from './human-avatar-projection.js';
 export type Connection = {
   socket: WebSocket;
   owner_id: string;
@@ -24,7 +35,9 @@ export type Connection = {
   node_epoch: number;
   token: string;
   lastSeen: number;
+  managedWindows?: boolean;
   agent_lifecycle_v1?: boolean;
+  agent_deletion_v1?: boolean;
 };
 type Browser = {
   socket: WebSocket;
@@ -39,6 +52,7 @@ export class Gateway {
   readonly browsers = new Set<Browser>();
   private readonly rpc = new NodeRpc<Connection>({
     current: nodeId => this.nodes.get(nodeId),
+    windows: nodeId => this.nodes.get(nodeId)?.managedWindows === true,
     send: (nodeId, frame) => this.send(nodeId, frame),
     updating: nodeId => !!this.ctx.updates?.gate(nodeId),
   });
@@ -48,10 +62,16 @@ export class Gateway {
   readonly tasks: TaskGraphService;
   channelHandler?: (type: string, payload: Row) => Row | Promise<Row>;
   channelInitialize?: (nodeId: string) => void;
+  eventSourceHandler?: (connection: Connection, type: string, payload: Row) => Row | Promise<Row>;
+  eventSourceInitialize?: (nodeId: string) => void;
   constructor(readonly ctx: ImContext) {
     this.chat=new ChatStreaming(ctx.db,ctx.messaging?.records,{
+      workerPermissions:ctx.messaging?.workerPermissions,
       requireAgent:(connection,id)=>{const agent=this.requireAgent(connection,id);return {agent_id:agent.agent_id,work_mode:agent.work_mode};},
-      requirePersonalConversation:(agentId,cid)=>{const binding=one(ctx.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',agentId);if(binding&&!ctx.personal!.ownerConversation(binding,cid))fail(403,'personal_reviewed_delivery_required');},
+      requirePersonalConversation:(agentId,cid)=>{
+        const binding=one(ctx.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',agentId);
+        if(binding&&!ctx.personal!.ownerConversation(binding,cid))fail(403,'personal_reviewed_delivery_required');
+      },
       agentUserId:id=>ctx.messaging.agentUser(id).id,resolveTarget:(id,target)=>ctx.messaging.resolveTarget(id,target),
       access:(connection,cid,id)=>{ctx.messaging.access({...connection,kind:'gateway'},cid,id,'write');},groupReply:id=>this.groupReply(id),
       publishCommitted:frame=>ctx.messaging.publishCommitted(frame),
@@ -59,6 +79,7 @@ export class Gateway {
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
     this.tasks = new TaskGraphService(ctx.db,ctx.messaging,undefined,{
+      now:ctx.now,
       runtime:async agentId=>{
         const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',agentId);
         const connection=agent&&this.nodes.get(agent.node_id);
@@ -97,14 +118,14 @@ export class Gateway {
   valid(c: Connection) {
     const r = one(
       this.ctx.db,
-      "SELECT b.owner_id,b.node_epoch,u.membership_status,u.personal_space_enabled FROM node_binding_state b JOIN users u ON u.id=b.owner_id WHERE b.node_id=?",
+      "SELECT owner_id,node_epoch FROM node_binding_state WHERE node_id=?",
       c.node_id,
     );
     return (
       !!r &&
       r.owner_id === c.owner_id &&
       r.node_epoch === c.node_epoch &&
-      accountEnabled(r)
+      accountEnabled(ownerAccount(this.ctx.db, r.owner_id))
     );
   }
   write(socket: WebSocket, frame: Row) {
@@ -113,9 +134,23 @@ export class Gateway {
       socket.close(1013, "outbound backlog");
       return false;
     }
+    if (frame.op === 'event') {
+      // An old or malformed durable event must not abort the mutation or poison replay for this viewer.
+      try {
+        if (!userEventFrame(frame)) throw new TypeError('invalid IM user event');
+      } catch {
+        socket.send(JSON.stringify(userResync.frame('invalid_event')));
+        return false;
+      }
+    } else if (frame.type !== undefined) {
+      imToNodeFrame(frame);
+      if (frame.type === 'relay.message') decodeRelayInput(frame.payload);
+      else checkNodeNotice(frame.type,frame.payload);
+    }
     socket.send(JSON.stringify(frame));
     return true;
   }
+  send(nodeId: string, frame: ToNodeRequest): boolean;
   send(nodeId: string, frame: Row): boolean {
     const c = this.nodes.get(nodeId);
     if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
@@ -125,13 +160,14 @@ export class Gateway {
       const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?", p.agent_id, nodeId);
       const conversation = one(this.ctx.db, "SELECT * FROM conversations WHERE id=?", p.conversation_id);
       if(!profile||!lifecycleAllows(this.ctx.db,profile.agent_id,p.lifecycle_revision))return false;
-      if (!agentAvailable(this.ctx.db, profile) || !conversation || !canActorAccess(this.ctx.db,this.ctx.messaging.agentUser(profile!.agent_id).id,conversation.space_id)) return false;
+      const isRevocationRelay = !!p.message?.id && !!one(this.ctx.db, "SELECT 1 FROM task_context_index WHERE agent_id=? AND message_id=? AND projection_kind='revoked'", p.agent_id, p.message.id);
+      if (isRevocationRelay ? (!agentAvailable(this.ctx.db, profile) || !conversation) : !canAgentAccessConversation(this.ctx.db, profile, conversation)) return false;
     }
     if (frame.type === "node.streaming_delta" && frame.payload?.kind === "permission_response") {
       const message = one(this.ctx.db, "SELECT m.conversation_id,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", frame.payload.message_id);
       const profile = message?.username?.startsWith("agent:") ? one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?", message.username.slice(6), nodeId) : undefined;
-      const conversation = message ? one(this.ctx.db, "SELECT space_id FROM conversations WHERE id=?", message.conversation_id) : undefined;
-      if (!agentAvailable(this.ctx.db, profile) || !conversation || profile!.space_id !== conversation.space_id || !lifecycleAllows(this.ctx.db,profile!.agent_id,frame.payload.lifecycle_revision)) return false;
+      const conversation = message ? one(this.ctx.db, "SELECT * FROM conversations WHERE id=?", message.conversation_id) : undefined;
+      if (!canAgentAccessConversation(this.ctx.db, profile, conversation) || !lifecycleAllows(this.ctx.db,profile!.agent_id,frame.payload.lifecycle_revision)) return false;
     }
     return !!c && this.valid(c) && this.write(c.socket, frame);
   }
@@ -184,74 +220,199 @@ export class Gateway {
     for (const c of this.nodes.values()) if (c.owner_id === id) this.revokeNode(c.node_id);
     this.closeUser(id);
   }
-  broadcast(ids: string[], frame: Row) {
-    for (const b of this.browsers) {
-      if (!b.ready || !ids.includes(b.userId)) continue;
-      if (frame.event_id && frame.event_id <= b.cursor) continue;
-      if (!this.browserValid(b)) {
+  broadcast(audience: string[] | 'conversation-readers', frame: Row) {
+    const ready = Array.from(this.browsers).filter(b => b.ready && !(frame.event_id && frame.event_id <= b.cursor));
+    if (!ready.length) return;
+    const db = this.ctx.db;
+    const chat = audience === 'conversation-readers';
+    const readers = new Set(chat
+      ? conversationReaderIds(db, frame.conversation_id, new Set(ready.map(b => b.userId)))
+      : audience);
+    const recipients = ready.filter(b => readers.has(b.userId));
+    if (!recipients.length) return;
+
+    const validSessions = this.validBrowserSessionIds([...new Set(recipients.map(b => b.sessionId))]);
+    // Membership removal/deletion notices can reach former members. Only those
+    // data-only frames need a separate space check beyond conversation access.
+    const space = !chat && !frame.conversation_id && frame.data?.conversation_id
+      ? one(db, "SELECT space_id FROM conversations WHERE id=?", frame.data.conversation_id)?.space_id
+      : undefined;
+    const isWorkEvent = frame.event_type === "agent.work.updated";
+    const workProfile = isWorkEvent
+      ? one(db, "SELECT * FROM agent_profiles WHERE agent_id=?", frame.data?.agent_id)
+      : undefined;
+    const workOwner = isWorkEvent && workProfile ? ownerAccount(db, workProfile.owner_id) : undefined;
+    const workProfileAvailable = isWorkEvent
+      ? !!workProfile && !workProfile.is_stale && canAccessSpace(workOwner, workProfile.space_id)
+      : false;
+    if (isWorkEvent && !workProfileAvailable) {
+      for (const b of recipients) {
+        if (!validSessions.has(b.sessionId)) b.socket.close(1008);
+      }
+      return;
+    }
+    const workPersonalBinding = isWorkEvent && workProfile
+      ? one(db, "SELECT owner_user_id FROM personal_agent_bindings WHERE agent_id=?", workProfile.agent_id)
+      : undefined;
+
+    const targetConversation = !chat && frame.conversation_id
+      ? one(db, "SELECT * FROM conversations WHERE id=?", frame.conversation_id)
+      : undefined;
+    if (!chat && frame.conversation_id && !targetConversation) {
+      for (const b of recipients) {
+        if (!validSessions.has(b.sessionId)) b.socket.close(1008);
+      }
+      return;
+    }
+
+    const needUsers = space !== undefined || isWorkEvent || !!targetConversation;
+    const uniqueRecipientUserIds = [...new Set(recipients.map(b => b.userId))];
+    const usersById = new Map<string, Row>();
+    if (needUsers && uniqueRecipientUserIds.length) {
+      for (const row of all(
+        db,
+        "SELECT * FROM users WHERE id IN (SELECT value FROM json_each(?))",
+        JSON.stringify(uniqueRecipientUserIds),
+      )) {
+        usersById.set(String(row.id), row);
+      }
+    }
+    const targetParticipantIds = targetConversation && uniqueRecipientUserIds.length
+      ? new Set(
+          all(
+            db,
+            "SELECT user_id FROM conversation_participants WHERE conversation_id=? AND user_id IN (SELECT value FROM json_each(?))",
+            targetConversation.id,
+            JSON.stringify(uniqueRecipientUserIds),
+          ).map(r => String(r.user_id)),
+        )
+      : undefined;
+    const targetObserverOwnerIds = targetConversation
+      ? new Set(directAgentOwners(db, targetConversation))
+      : undefined;
+
+    const eligibleBrowsers: Browser[] = [];
+    for (const b of recipients) {
+      if (!validSessions.has(b.sessionId)) {
         b.socket.close(1008);
         continue;
       }
-      const conversationId = frame.conversation_id ?? frame.data?.conversation_id;
-      if (conversationId) {
-        const conversation = one(this.ctx.db, "SELECT space_id FROM conversations WHERE id=?", conversationId);
-        // Membership removal/deletion notifications contain no protected content.
-        if (conversation && !canActorAccess(this.ctx.db, b.userId, conversation.space_id)) continue;
+      const viewer = needUsers ? usersById.get(b.userId) : undefined;
+      if (space !== undefined && !currentActorCanAccess(db, viewer, space)) continue;
+      if (isWorkEvent) {
+        if (!viewer || viewer.username?.startsWith('agent:') || !workProfile) continue;
+        if (workPersonalBinding) {
+          if (workPersonalBinding.owner_user_id !== viewer.id || !canAccessSpace(viewer, workProfile.space_id)) continue;
+        } else if (viewer.owner_id === workProfile.owner_id) {
+          if (!canAccessSpace(viewer, workProfile.space_id)) continue;
+        } else if (
+          (workProfile.collaboration_scope ?? 'team') !== 'team'
+          || viewer.membership_status !== 'active'
+          || workOwner?.membership_status !== 'active'
+        ) {
+          continue;
+        }
       }
-      if (frame.event_type === "agent.work.updated") {
-        const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=?", frame.data?.agent_id);
-        if (!profile || !canAccessSpace(this.ctx.identity.user(b.userId), profile.space_id)) continue;
+      if (targetConversation) {
+        if (!viewer) continue;
+        if (viewer.username?.startsWith('agent:')) {
+          if (!conversationRowAccess(db, targetConversation, b.userId)) continue;
+        } else {
+          const readable = targetParticipantIds!.has(b.userId)
+            || targetObserverOwnerIds!.has(b.userId)
+            || (targetConversation.type === 'group' && targetConversation.visibility === 'public');
+          if (!readable || !canAccessSpace(viewer, targetConversation.space_id)) continue;
+        }
       }
-      if (frame.conversation_id && !conversationAccess(this.ctx.db,frame.conversation_id,b.userId)) continue;
-      this.write(b.socket, frame);
+      eligibleBrowsers.push(b);
+    }
+    if (!eligibleBrowsers.length) return;
+    const outbound = frame.data && frame.event_type !== "user.profile_updated"
+      ? { ...frame, data: attachHumanAvatars(db, frame.data) }
+      : frame;
+    const hints = projectBroadcastNotificationHints(
+      db,
+      [...new Set(eligibleBrowsers.map(b => b.userId))],
+      frame,
+      { isNodeOnline: nodeId => this.isOnline(nodeId) },
+    );
+    for (const b of eligibleBrowsers) {
+      const scoped = this.scopeFrameForRecipient(outbound, b.userId);
+      const hint = hints.get(b.userId);
+      this.write(b.socket, hint ? { ...scoped, notification_hint: hint } : scoped);
       b.cursor = Math.max(b.cursor, frame.event_id ?? 0);
     }
   }
-  browserValid(b: Pick<Browser, 'sessionId'>) {
-    return !!one(
-      this.ctx.db,
-      "SELECT 1 FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND (u.personal_space_enabled=1 OR u.membership_status='active')",
-      b.sessionId,
-      Math.floor(Date.now() / 1000),
+  private scopeFrameForRecipient(frame: Row, recipientUserId: string): Row {
+    if (
+      frame.event_type === "message.created"
+      && frame.data
+      && typeof frame.data.client_idempotency_key === "string"
+      && frame.data.sender_user_id !== recipientUserId
+    ) {
+      const { client_idempotency_key: _, ...rest } = frame.data;
+      return { ...frame, data: rest };
+    }
+    return frame;
+  }
+  validBrowserSessionIds(sessionIds: string[]): Set<string> {
+    if (!sessionIds.length) return new Set();
+    return new Set(
+      all(
+        this.ctx.db,
+        "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND (u.personal_space_enabled=1 OR u.membership_status='active')",
+        JSON.stringify(sessionIds),
+        Math.floor(Date.now() / 1000),
+      ).map(r => String(r.session_id)),
     );
+  }
+  browserValid(b: Pick<Browser, 'sessionId'>) {
+    return this.validBrowserSessionIds([b.sessionId]).has(b.sessionId);
   }
   replay(b: Browser, cursor: number) {
     const db = this.ctx.db;
     const top = one(db, "SELECT COALESCE(MAX(event_id),0) n FROM conversation_events")!.n;
-    const earliest = top - cursor > 2000 || cursor <= 0 || cursor >= top ? null : one(
-      db,
-      "SELECT MIN(event_id) n FROM conversation_events INDEXED BY conversation_events_time WHERE created_at>=?",
-      new Date(Date.now() - 15 * 60000).toISOString(),
-    )?.n;
-    if (top - cursor > 2000 || (cursor > 0 && earliest && cursor < earliest - 1)) {
-      this.write(b.socket, {
-        op: "resync_required",
-        reason: top - cursor > 2000 ? "gap_too_large" : "replay_window_expired",
-      });
-    } else
+    const user = qualifiedUser(db, b.userId);
+    const heads = user && cursor < top ? all(db, `SELECT event_id, created_at FROM conversation_events
+      WHERE conversation_id IN (SELECT value FROM json_each(?)) AND event_id>? AND event_id<=? LIMIT 2001`,
+      JSON.stringify([...readableConversationIds(db, user)]), cursor, top) : [];
+    // Check the bounded visible cut before loading or ordering any event bodies.
+    const cutoff = new Date(Date.now() - 15 * 60000).toISOString();
+    const expired = cursor > 0 && heads.some(e => e.created_at < cutoff);
+    if (heads.length > 2000 || expired) {
+      this.write(b.socket,userResync.frame(heads.length > 2000 ? 'gap_too_large' : 'replay_window_expired'));
+    } else if (heads.length) {
+      const replayFrames: Row[] = [];
       for (const e of all(
         db,
-        "SELECT * FROM conversation_events WHERE event_id>? AND event_id<=? ORDER BY event_id",
-        cursor,
-        top,
+        "SELECT * FROM conversation_events WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id",
+        JSON.stringify(heads.map(e => e.event_id)),
       )) {
-        if (!conversationAccess(db,e.conversation_id,b.userId)) continue;
         const data = JSON.parse(e.payload_json);
-        this.write(b.socket, {
+        replayFrames.push({
           op: "event",
           event_type: e.event_type,
           event_id: e.event_id,
           conversation_id: e.conversation_id,
-          data: {
+          data: attachHumanAvatars(db, {
             ...data,
             event_id: e.event_id,
             conversation_id: e.conversation_id,
             message_id: e.message_id ?? data.message_id,
             delivery_status: e.delivery_status,
             created_at: e.event_type === "message.reconciled" ? data.created_at : e.created_at,
-          },
+          }),
         });
       }
+      const hints = projectReplayNotificationHints(db, b.userId, replayFrames, {
+        isNodeOnline: nodeId => this.isOnline(nodeId),
+      });
+      for (let i = 0; i < replayFrames.length; i++) {
+        const frame = this.scopeFrameForRecipient(replayFrames[i]!, b.userId);
+        const hint = hints[i];
+        this.write(b.socket, hint ? { ...frame, notification_hint: hint } : frame);
+      }
+    }
     b.cursor = top;
     b.ready = true;
     // Presence is transient: close the gap between the browser's HTTP snapshot
@@ -268,10 +429,12 @@ export class Gateway {
   register(c: Connection, p: Row): Row {
     const db = this.ctx.db;
     if (p.node_id !== c.node_id || !this.valid(c)) fail(403, "node identity mismatch");
-    if (!Array.isArray(p.agents) || p.agents.some((x: unknown) => typeof x !== "string"))
+    if (!nodeRegistration.shape.agents.safeParse(p.agents).success)
       fail(400, "agents must be strings");
+    if (!nodeRegistration.safeParse(p).success) fail(400,"invalid node registration");
     // A restored PA no longer belongs to this node; keep its ordinary Agents reconnectable.
     p={...p,agents:p.agents.filter((id:string)=>{
+      if (one(db,"SELECT 1 FROM agent_deletions WHERE agent_id=? AND state='deleted'",id)) return false;
       const b=one(db,'SELECT owner_id,node_id FROM personal_agent_bindings WHERE agent_id=?',id);
       return !b || b.owner_id!==c.owner_id || b.node_id===c.node_id;
     })};
@@ -286,6 +449,21 @@ export class Gateway {
           (existing && existing.work_mode !== p.agent_work_modes[agent]))
       )
         fail(400, "work_mode is immutable");
+      const reportedSkillMode = p.agent_skills_selection_modes?.[agent];
+      const reportedSkills = p.agent_skills?.[agent];
+      if (reportedSkillMode != null && reportedSkillMode !== "explicit_denylist")
+        fail(400, "invalid skills_selection_mode");
+      if (reportedSkillMode == null && Array.isArray(reportedSkills) && reportedSkills.length > 0)
+        fail(400, "invalid skills_selection_mode");
+      const seedConfig = p.agent_configurations?.[agent];
+      if (seedConfig) {
+        const seedMode = seedConfig.skills_selection_mode;
+        const seedSkills = seedConfig.skills;
+        if (seedMode != null && seedMode !== "explicit_denylist")
+          fail(400, "invalid skills_selection_mode");
+        if (seedMode == null && Array.isArray(seedSkills) && seedSkills.length > 0)
+          fail(400, "invalid skills_selection_mode");
+      }
     }
     if (p.credential_key_id || p.credential_public_key) {
       const enrolled = one(db, "SELECT * FROM node_credential_keys WHERE node_id=?", c.node_id);
@@ -298,7 +476,9 @@ export class Gateway {
     }
     const old = this.nodes.get(c.node_id);
     if (old && old.socket !== c.socket) old.socket.close(1008, "connection replaced");
+    c.managedWindows=p.release?.kind==='managed' && (p.release.platform==='win32-x64' || p.release.platform==='desktop-win32-x64');
     c.agent_lifecycle_v1=p.capabilities?.agent_lifecycle_v1===true;
+    c.agent_deletion_v1=p.capabilities?.agent_deletion_v1===true;
     this.nodes.set(c.node_id, c);
     db.prepare(
       `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES(?,?,?,'online',?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version`,
@@ -307,7 +487,8 @@ export class Gateway {
     let withdrawals:ChatMessage[]=[];
     transaction(db,()=>{
     const before=captureTaskContextAccess(db,{agentIds:all(db,'SELECT agent_id FROM agent_profiles WHERE node_id=?',c.node_id).map(profile=>profile.agent_id)});
-    db.prepare("UPDATE agent_profiles SET is_stale=1,staled_at=? WHERE node_id=?").run(
+    db.prepare(`UPDATE agent_profiles SET is_stale=1,staled_at=? WHERE node_id=? AND NOT EXISTS (
+      SELECT 1 FROM agent_deletions d WHERE d.agent_id=agent_profiles.agent_id AND d.state!='deleted')`).run(
       now(),
       c.node_id,
     );
@@ -325,7 +506,7 @@ export class Gateway {
         // single_thread, so do not record its Agents as global.
         p.agent_work_modes?.[id] ?? "single_thread",
         JSON.stringify(p.agent_skills?.[id] ?? []),
-        p.agent_skills_selection_modes?.[id] ?? null,
+        p.agent_skills_selection_modes?.[id] ?? "explicit_denylist",
         JSON.stringify(p.agent_tool_allowlist?.[id] ?? []),
         now(),
         now(),
@@ -335,7 +516,7 @@ export class Gateway {
       // replace an existing IM desired revision or a pending configuration operation.
       if (!existed && p.agent_configurations?.[id]) {
         const seed=canonicalAgentConfiguration({...p.agent_configurations[id],agent_id:id,workspace_root:p.agent_workspaces?.[id],work_mode:p.agent_work_modes?.[id]??'single_thread'});
-        db.prepare('UPDATE agent_profiles SET display_name=?,group_reply_policy=?,default_model=?,reasoning_effort=?,approval_mode=?,custom_prompt=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.group_reply_policy,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.custom_prompt,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills),seed.skills_selection_mode,JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
+        db.prepare('UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.collaboration_scope,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills ?? []),seed.skills_selection_mode ?? 'explicit_denylist',JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
       }
       const advertised = p.agent_create_operations?.[id];
       const operation = advertised
@@ -369,6 +550,7 @@ export class Gateway {
       message_type: "node.register",
       relay_request_ids:1, work_sync_http:1,
       agent_lifecycle_v1:1, agent_lifecycles:p.agents.map((id:string)=>lifecycle(db,id)),
+      ...(c.agent_deletion_v1 ? {agent_deletions:resumableAgentDeletions(this.ctx,c.node_id,c.owner_id,c.node_epoch)} : {}),
       im_user_url: this.ctx.publicUrl,
       node_id: c.node_id,
       node_epoch: c.node_epoch,
@@ -388,7 +570,9 @@ export class Gateway {
       const writes=this.taskWrites.get(key)??new Set<Promise<Row>>();this.taskWrites.set(key,writes);writes.add(work);
       void work.finally(()=>{writes.delete(work);if(!writes.size)this.taskWrites.delete(key);}).catch(()=>{});
     }
-    return work;
+    const reply=await work;
+    checkGatewayReply(type,imToNodeFrame(reply),p);
+    return reply;
   }
   private async handleFrame(c: Connection, type: string, p: Row): Promise<Row> {
     const db = this.ctx.db,
@@ -399,11 +583,34 @@ export class Gateway {
     });
     if (type === "node.register") {
       const result = this.register(c, p);
+      if (p.capabilities?.model_setup === true) {
+        if (typeof p.model_revision === 'string' && p.model_revision) catalogReads(this.ctx).observeModelRevision(c, p.model_revision);
+        setImmediate(() => {
+          try {
+            if (!this.ctx.db.isOpen) return;
+            if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
+              void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
+            }
+          } catch { /* Server may have closed during test teardown. */ }
+        });
+      }
       return ack(result);
     }
     if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id)
       fail(403, "node_not_registered");
     c.lastSeen = Date.now();
+    if (type==='agent.deletion.work') {
+      if (!c.agent_deletion_v1) fail(409,'node_upgrade_required');
+      const operation=requireDeletionOperation(this.ctx,c,p);
+      if (operation.state==='deleted') return ack();
+      await registerWorkRedactions(this.ctx,c,{agent_id:operation.agent_id,operation_id:operation.operation_id},p.manifest);
+      return ack();
+    }
+    if (type==='agent.deletion.report') {
+      if (!c.agent_deletion_v1) fail(409,'node_upgrade_required');
+      reportAgentDeletion(this.ctx,requireDeletionOperation(this.ctx,c,p),p);
+      return ack();
+    }
     if(type==='agent.lifecycle.report') {
       this.requireAgent(c,p.agent_id);
       if(!c.agent_lifecycle_v1)fail(409,'node_upgrade_required');
@@ -413,23 +620,76 @@ export class Gateway {
       this.requireAgent(c,p.agent_id);
       return ack({schedule_ids:all(db,'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?',p.agent_id).map(row=>row.schedule_id)});
     }
-    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit'].includes(type);
+    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
     if(effect) {
       const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
     }
-    if (type === 'node.capabilities.changed') { catalogReads(this.ctx).invalidateNode(c.node_id); return ack(); }
+    if (type === 'node.capabilities.changed') {
+      const catalogs = catalogReads(this.ctx);
+      if (typeof p.model_revision === 'string' && p.model_revision) catalogs.observeModelRevision(c, p.model_revision);
+      else catalogs.invalidateNode(c.node_id);
+      setImmediate(() => {
+        try {
+          if (!this.ctx.db.isOpen) return;
+          if (settingsConnection(this.ctx, { owner_id: c.owner_id, node_id: c.node_id }) === c) {
+            void readNodeCreationCapabilities(this.ctx, c.node_id, c.owner_id).catch(() => {});
+          }
+        } catch { /* Server may have closed during test teardown. */ }
+      });
+      return ack();
+    }
     if (this.rpc.accept(c, type, p)) return ack({request_id:p.request_id});
     if (type.startsWith("pa.")) {
       try { return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result:await this.ctx.personal!.handle(c,type,p)}}; }
-      catch(error) { const e=error as any;return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:e.detail?.code==='invalid_interactive_source'?e.detail:{code:e.detail??"personal_operation_failed",message:e.message}}}; }
+      catch(error) {
+        const e=error as any;
+        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
+          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+          : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
+        return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:structured}};
+      }
+    }
+    if ([
+      'credential.request.create',
+      'credential.request.clear_fence',
+      'credential.request.resume_check',
+      'credential.wakeups.read',
+      'credential.wakeups.ack',
+    ].includes(type)) {
+      try {
+        this.requireAgent(c, p.agent_id);
+        const svc = this.ctx.credentialRequests!;
+        const result =
+          type === 'credential.request.create' ? svc.create(c, p)
+          : type === 'credential.request.clear_fence' ? svc.clearFence(c, p)
+          : type === 'credential.request.resume_check' ? svc.resumeCheck(c, p)
+          : type === 'credential.wakeups.read' ? svc.readWakeups(c, p)
+          : type === 'credential.wakeups.ack' ? svc.ackWakeups(c, p)
+          : fail(400, 'unsupported_credential_operation');
+        return { type: `${type}.result`, payload: { request_id: p.request_id, ok: true, result } };
+      } catch (error) {
+        const e = error as any;
+        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
+          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+          : { code: typeof e.detail === 'string' ? e.detail : 'credential_operation_failed', message: e.message };
+        return { type: `${type}.result`, payload: { request_id: p.request_id, ok: false, error: structured } };
+      }
     }
     if (type === "node.heartbeat") {
       db.prepare(
         "UPDATE nodes SET status=?,last_heartbeat_at=?,last_error=?,agent_count=COALESCE(?,agent_count) WHERE node_id=?",
       ).run(p.status ?? "online", now(), p.last_error ?? null, p.agent_count ?? null, c.node_id);
       // Pending observations survive transient review failures. Existing heartbeats retry them without a new user message.
-      if((p.status??'online')==='online') this.ctx.personal?.retryObservations(c);
+      if((p.status??'online')==='online') {
+        this.ctx.personal?.retryObservations(c);
+        this.ctx.credentialRequests?.retryWakeups(c);
+      }
+      // A durable Node receipt may outlive a failed IM commit on this same connection.
+      if (c.agent_deletion_v1) {
+        for (const intent of resumableAgentDeletions(this.ctx,c.node_id,c.owner_id,c.node_epoch))
+          this.send(c.node_id,{type:'agent.deletion.apply',payload:intent});
+      }
       return ack({ node_id: c.node_id });
     }
     if (type === "agent.work.append")
@@ -443,10 +703,21 @@ export class Gateway {
       const result=this.ctx.messaging.syncTaskContext(p.agent_id,p.after??0,p.through,p.limit,binding?id=>this.ctx.personal!.sourceAllowed(binding,id):undefined,p.pending??[]);
       return {type:'task.context.sync.result',payload:{request_id:p.request_id,ok:true,result}};
     }
-    if(['task.execution.snapshot','task.execution.pause','task.execution.scopes'].includes(type)) {
+    if(['task.execution.snapshot','task.execution.pause','task.execution.scopes','task.execution.expire_waiting'].includes(type)) {
       try {
         this.requireAgent(c,p.agent_id);
         const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
+        if(type==='task.execution.expire_waiting') {
+          const allowLogicalClock = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1';
+          const effectiveNowIso = this.ctx.now
+            ? new Date(this.ctx.now()).toISOString()
+            : allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
+              ? p.now_iso
+              : new Date().toISOString();
+          const personal = one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id);
+          const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
+          return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
+        }
         if(type==='task.execution.pause'&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
         const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
         const policy=binding?{ownerUserId:binding.owner_user_id,sourceAllowed:(id:string)=>this.ctx.personal!.sourceAllowed(binding,id)}:undefined;
@@ -466,7 +737,7 @@ export class Gateway {
             "invalid_arguments",
             "request_id required",
           );
-        if(personal && ['get','list','activity'].includes(p.action)) {
+        if(personal && ['get','list','activity','focus','nodes'].includes(p.action)) {
           const pa=this.ctx.personal!,binding=pa.authority(c,{agent_id:p.agent_id});
           return {type:'task_graph.result',payload:{request_id:p.request_id,ok:true,result:this.tasks.readPersonal(
             {kind:'agent',id:p.agent_id,node_id:c.node_id},binding.owner_user_id,p.action,p.args??{},id=>pa.sourceAllowed(binding,id))}};
@@ -531,7 +802,50 @@ export class Gateway {
       if (!this.channelHandler) fail(400, "channel control unavailable");
       return this.channelHandler(type, p);
     }
+    if (
+      type === "event_source.reconcile.result" ||
+      type === "event_source.status" ||
+      type === "event.delivery.ack" ||
+      type === "event.recent_report" ||
+      type === "event_source.proposal.create"
+    ) {
+      if (!this.eventSourceHandler) fail(400, "event source control unavailable");
+      return this.eventSourceHandler(c, type, p);
+    }
     if (type === "node.delivery_receipt") {
+      if (typeof p.external_source_message_id === "string") {
+        if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
+        const targetAgent = this.requireAgent(c, String(p.agent_id ?? ""));
+        const m = one(
+          db,
+          `SELECT m.id, m.conversation_id FROM messages m
+           JOIN conversations conv ON conv.id=m.conversation_id
+           WHERE m.id=? AND conv.config_agent_id=? AND conv.external_source IS NOT NULL`,
+          p.external_source_message_id,
+          targetAgent.agent_id,
+        );
+        if (!m) fail(404, "external source message not found");
+        s.access({ ...c, kind: "gateway" }, m.conversation_id, targetAgent.agent_id);
+        if (['sent','read'].includes(String(p.delivery_status))) {
+          const tracked = one(
+            db,
+            `SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
+             WHERE r.message_id=? AND u.username=?`,
+            m.id,
+            `agent:${targetAgent.agent_id}`,
+          );
+          if (tracked) {
+            const stage = p.delivery_status === 'read' ? 2 : 1;
+            if (db.prepare(`
+              UPDATE message_receipts SET status=?
+              WHERE message_id=? AND recipient_id=(SELECT id FROM users WHERE username=?) AND status<?
+            `).run(stage, m.id, `agent:${targetAgent.agent_id}`, stage).changes) {
+              s.event(m.conversation_id, null, 'message.receipts_changed', {});
+            }
+          }
+        }
+        return ack({ external_source_message_id: m.id });
+      }
       const relay = one(
         db,
         "SELECT * FROM relay_tasks WHERE relay_task_id=? AND target_node_id=?",
@@ -539,10 +853,30 @@ export class Gateway {
         c.node_id,
       );
       if (!relay) fail(404, "relay task not found");
-      const targetAgent = this.requireAgent(c, JSON.parse(relay.payload_json).agent_id);
-      s.access({ ...c, kind: "gateway" }, relay.conversation_id, targetAgent.agent_id);
-      if (!['sent','accepted','completed','failed'].includes(p.delivery_status)) fail(400,'invalid_delivery_status');
-      if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='accepted' && p.delivery_status==='sent')) return ack({relay_task_id:p.relay_task_id});
+      const input = JSON.parse(relay.payload_json);
+      const targetAgent = this.requireAgent(c, input.agent_id);
+      if (!one(db, "SELECT 1 FROM conversations WHERE id=?", relay.conversation_id) || !agentAvailable(db, targetAgent)) {
+        fail(404, "conversation_id not found");
+      }
+      if (p.delivery_status==='skipped') {
+        transaction(db,()=>cancelChatRelay(db,relay,targetAgent.agent_id,true));
+        s.delivery.receipt(c.node_id,p.relay_task_id);
+        return ack({relay_task_id:p.relay_task_id});
+      }
+      if (!receiptStatus.safeParse(p.delivery_status).success) fail(400,'invalid_delivery_status');
+      const scopeCancelled=relay.status==='cancelled' && relay.receipt_detail==='collaboration_scope' && relay.receipt_status!=='skipped';
+      if (input.metadata?.agent_receipt && (relay.status !== 'cancelled'||scopeCancelled) && ['sent','read'].includes(p.delivery_status)) {
+        const stage = p.delivery_status === 'read' ? 2 : 1;
+        // The model may already have seen a batch whose ACK crossed the edit in flight.
+        if (db.prepare(`
+          INSERT INTO message_receipts(message_id,recipient_id,status) SELECT ?,id,? FROM users WHERE username=?
+          ON CONFLICT(message_id,recipient_id) DO UPDATE SET status=excluded.status WHERE message_receipts.status<excluded.status
+        `).run(relay.message_id,stage,'agent:'+targetAgent.agent_id).changes)
+          // A receipt refreshes the chat without changing the message version used by frozen reads.
+          s.event(relay.conversation_id,null,'message.receipts_changed',{});
+      }
+      if (p.delivery_status === 'read') return ack({relay_task_id:p.relay_task_id});
+      if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
       db.prepare(
         "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
@@ -572,7 +906,7 @@ export class Gateway {
       const agent=this.requireAgent(c,String(p.agent_id));
       const previous=one(db,'SELECT * FROM agent_message_dispatch_log WHERE dispatch_request_key=? AND source_agent_id=?',`${agent.agent_id}:${String(p.operation_id)}`,agent.agent_id);
       if(!previous)return ack({found:false});
-      s.access({...c,kind:'gateway'},previous.conversation_id,agent.agent_id);
+      if(!one(db,'SELECT 1 FROM conversations WHERE id=?',previous.conversation_id) || !agentAvailable(db,agent))fail(404,'conversation_id not found');
       return ack({found:true,conversation_id:previous.conversation_id,message_id:previous.message_id,target_kind:previous.target_kind,target_id:previous.target_id,source_agent_id:agent.agent_id});
     }
     if (type === 'agent.message') {
@@ -616,7 +950,7 @@ export class Gateway {
       }
       let system = one(db, "SELECT * FROM users WHERE username='system'");
       if (!system) {
-        const uid = randomUUID();
+        const uid = chatId("u_");
         db.prepare(
           "INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
         ).run(uid, "system", "System", uid, now());
@@ -691,7 +1025,7 @@ export class Gateway {
     const conversation = one(db, "SELECT space_id FROM conversations WHERE id=?", m.conversation_id);
     if (!conversation || lifecycle(db,a.agent_id).desired!=='enabled' || !agentAvailable(db, a) || !canActorAccess(db,s.agentUser(a.agent_id).id,conversation.space_id)) return;
     const personal=one(db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
-    if(personal && !this.ctx.personal!.messageAllowed(personal,m)) return;
+    if(!chatAllowed(db,a.agent_id,m.id) || personal && !this.ctx.personal!.messageAllowed(personal,m)) return;
     if (one(db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", key)) return;
     // Delegated PA sends preserve their author even when only the recipient is a member.
     const c = s.conversation(m.conversation_id, s.agentUser(a.agent_id).id);
@@ -707,10 +1041,13 @@ export class Gateway {
         participants: c.participants,
         metadata: {
           conversation_type: c.type,
+          ...s.deliveryFacts(a.agent_id,m),
+          config_profile_version:a.profile_version,
           participant_agent_ids: c.participants
             .filter((p: Row) => p.type === "agent")
             .map((p: Row) => p.id),
           mentioned_agent_ids: s.mentionedAgents(m.conversation_id, m.content),
+          ...(m.reply_to?.sender.type==='agent'?{reply_to_agent_id:m.reply_to.sender.id}:{}),
           node_epoch:
             one(db, "SELECT node_epoch FROM node_binding_state WHERE node_id=?", a.node_id)
               ?.node_epoch ?? 0,
@@ -741,7 +1078,7 @@ export class Gateway {
       c?.type !== "group" ||
       m.sender_type !== "agent" ||
       m.delivery_status !== "completed" ||
-      !m.content.trim() ||
+      (!m.content.trim() && !m.interactive && !m.task_cards?.length) ||
       m.content.trim() === "NO_REPLY"
     )
       return;
@@ -752,10 +1089,12 @@ export class Gateway {
         "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0",
         u.username.slice(6),
       );
-      if (a)
+      if (a && threadAddressesAgent(this.ctx.db, m.id, a.agent_id))
         this.relayMessage(m, a, `agent-reply:${m.id}:${a.agent_id}`, {
           source_agent_id: m.sender.id,
           sender_display_name: m.sender.display_name,
+          ...threadRelayMetadata(this.ctx.db, m.id, a.agent_id),
+          ...(m.thread_root_message_id ? {addressed_to_agent:true} : {}),
         }, options);
     }
   }
@@ -772,7 +1111,7 @@ export class Gateway {
 }
 export function registerSockets(app: FastifyInstance, ctx: ImContext) {
   const g = ctx.gateway;
-  app.get("/im/ws/gateway", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.gatewaySocket.route.url, { websocket: true }, (socket, req) => {
     const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const identity = ctx.identity.authenticateRuntime(token);
     if (!identity) {
@@ -810,20 +1149,27 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         let frame: Row = {};
         try {
           const decoded: unknown = JSON.parse(raw.toString());
-          if (!isRecord(decoded) || typeof decoded.type !== 'string'
-            || decoded.payload != null && !isRecord(decoded.payload)) fail(400, 'invalid_message');
-          frame = decoded;
+          frame = nodeToImFrame(decoded);
           if(frame.type!=='node.register')await registration;
-          const result = await g.handle(c, frame.type, frame.payload ?? {});
+          try { checkNodeChatOperation(frame.type,frame.payload); }
+          catch (error) { fail(400,error instanceof Error && error.message.startsWith('unsupported_message_type') ? 'unsupported_message_type' : 'invalid_message'); }
+          const result = await g.handle(c, frame.type, frame.payload);
+          if (frame.type === 'node.register' && result.type === 'ack') nodeRegistrationAck.provided.parse(result.payload);
           g.write(socket, {...result,payload:{...result.payload,request_id:frame.payload?.request_id}});
           if (frame.type === "node.register" && result.type === "ack") {
             ctx.updates?.reconnect(c);
             g.channelInitialize?.(c.node_id);
+            g.eventSourceInitialize?.(c.node_id);
+            ctx.messaging.workerPermissions.expire();
             for (const row of all(
               ctx.db,
               "SELECT id,permission_request_json FROM messages WHERE permission_request_json LIKE '%submitted%'",
             )) {
               for (const permission of JSON.parse(row.permission_request_json)) {
+                if (permission.worker) {
+                  try { ctx.messaging.workerPermissions.authorize(ctx.messaging.message(row.id), permission, permission.decided_by); }
+                  catch { continue; }
+                }
                 if (
                   permission.status === "submitted" &&
                   permission.node_id === c.node_id &&
@@ -845,6 +1191,8 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             ctx.messaging.delivery.drain(c.node_id);
           }
         } catch (e) {
+          // A command may already have committed. A disconnect lets the Node reconcile an unknown delivery.
+          if (e instanceof GatewayReplyError) {socket.close(1011,"invalid IM receipt");return;}
           g.write(socket, {
             type: "error",
             payload: {
@@ -867,14 +1215,9 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  app.get("/im/ws/user", { websocket: true }, (socket, req) => {
+  app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
     const origin = req.headers.origin;
-    if (
-      ![
-        new URL(ctx.publicUrl).origin,
-        ...(process.env.IM_BROWSER_ORIGINS ?? "").split(",").map((s) => s.trim()),
-      ].includes(origin ?? "")
-    ) {
+    if (!allowedBrowserOrigins(ctx.publicUrl).includes(origin ?? "")) {
       socket.close(1008);
       return;
     }
@@ -884,7 +1227,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       socket.close(1013);
       return;
     }
-    const session = ctx.identity.consumeTicket((req.query as Row).ticket ?? "");
+    const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
     if (!session) {
       socket.close(1008);
       return;
@@ -927,14 +1270,14 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         return;
       }
       try {
-        const p = JSON.parse(raw.toString());
-        if (p.op === "resume") {
+        const p = userControl(JSON.parse(raw.toString()));
+        if (p?.op === "resume") {
           clearTimeout(timer);
           g.replay(
             b,
-            Number.isSafeInteger(p.after_event_id) && p.after_event_id >= 0 ? p.after_event_id : 0,
+            p.after_event_id,
           );
-        } else if (p.op === "ping") g.write(socket, { op: "pong" });
+        } else if (p?.op === "ping") g.write(socket,userPong);
       } catch {
         socket.close(1003);
       }

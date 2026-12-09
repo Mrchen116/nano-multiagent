@@ -1,3 +1,5 @@
+import { submitOwnerText } from './helpers/native-session.js';
+import { workDescendants } from './helpers/work-history.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,8 +11,8 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
   const home = await mkdtemp(join(tmpdir(), 'nano-combined-'));
   let client: InstanceType<typeof RuntimeClient> | undefined; let logs = '';
   const content = '---\nname: verified-method\ndescription: Reuse observed results\n---\nCheck the evidence before changing the method.';
-  await writeFile(join(home, 'fixture.mjs'), `import{appendFileSync}from'node:fs';export const name='combined-fixture';export const inject=['llm'];export function apply(ctx){const steps=new Map();ctx.on('llm/stream',async function*(o){appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({sessionId:o.sessionId,messages:o.messages,tools:o.tools})+String.fromCharCode(10));const last=o.messages.findLast(m=>m.role==='user'&&['user','nano-human'].includes(m.source?.kind));const prompt=last.content.find(b=>b.type==='text').text;let name,args;const n=steps.get(last.id)||0;steps.set(last.id,n+1);if(prompt==='list agents after maintenance'&&n===0){name='list_agents';args={scope:'descendants'};}if(prompt.startsWith('Review the conversation')){const calls=[['read',{file_path:${JSON.stringify(join(home,'.nanoassistant/memory-legacy/USER.md'))}}],['read',{file_path:${JSON.stringify(join(home,'.nanoassistant/memory-legacy/MEMORY.md'))}}],['memory',{action:'add',target:'user',content:'The user prefers concise answers.'}]];if(n<calls.length)[name,args]=calls[n];}if(name){yield{type:'block-end',index:0,block:{type:'tool-call',id:last.id+'-'+n,name,arguments:JSON.stringify(args)}};yield{type:'finish',reason:{kind:'tool-calls'}};}else{yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'finish',reason:{kind:'stop'}};}});}`);
-  const config = {agentId:'a',revision:'1',provider:'fixture',model:'test',mode:'global',features:{intelligent_ui:false,task_graph:false,memory_curation:true,skill_creation:true},knowledge:{memoryMode:'legacy',legacyMemory:{enabled:true,interval:1},skillInterval:1},toolAllowlist:['read','memory','skill_manage','skill','list_agents']};
+  await writeFile(join(home, 'fixture.mjs'), `import{appendFileSync}from'node:fs';export const name='combined-fixture';export const inject=['llm'];export function apply(ctx){const steps=new Map();ctx.on('llm/stream',async function*(o){appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({sessionId:o.sessionId,messages:o.messages,tools:o.tools})+String.fromCharCode(10));const last=o.messages.findLast(m=>m.role==='user'&&['user','nano-human'].includes(m.source?.kind));const prompt=last.content.find(b=>b.type==='text').text;let name,args;const n=steps.get(last.id)||0;steps.set(last.id,n+1);if(prompt==='list agents after maintenance'&&n===0){name='read_worker';args={action:'list'};}if(prompt.startsWith('Review the conversation')){const calls=[['read',{file_path:${JSON.stringify(join(home,'.nanoassistant/memory-legacy/USER.md'))}}],['read',{file_path:${JSON.stringify(join(home,'.nanoassistant/memory-legacy/MEMORY.md'))}}],['memory',{action:'add',target:'user',content:'The user prefers concise answers.'}]];if(n<calls.length)[name,args]=calls[n];}if(name){yield{type:'block-end',index:0,block:{type:'tool-call',id:last.id+'-'+n,name,arguments:JSON.stringify(args)}};yield{type:'finish',reason:{kind:'tool-calls'}};}else{yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'finish',reason:{kind:'stop'}};}});}`);
+  const config = {agentId:'a',revision:'1',provider:'fixture',model:'test',mode:'global',features:{intelligent_ui:false,task_graph:false,memory_curation:true,skill_creation:true},knowledge:{memoryMode:'legacy',legacyMemory:{enabled:true,interval:1},skillInterval:1},toolAllowlist:['read','memory','skill_manage','skill']};
   const binding = {sessionId:'combined-root',agentId:'a',revision:'1',ownerId:'owner',cwd:home};
   try {
     await prepareProfile(home,[{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKeyEnv:'NANO_TEST_KEY',models:[{id:'test'}]}}}},{insert:[{id:'combined-fixture',name:join(home,'fixture.mjs')}]}]);
@@ -21,7 +23,7 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
       await client.rpc.request('session.ensure',binding);
     };
     await start();
-    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'learn',mode:'followup',content:[{type:'text',text:'Learn the verified method and my preference.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'learn'}});
+    await submitOwnerText(client!, binding.sessionId, 'learn', 'Learn the verified method and my preference.');
     const facts=async()=>await client!.rpc.request('knowledge.facts',{}) as {reviews:{kind:string;status:string;turn:number;childSessionId?:string}[];facts:{kind:string;source?:string}[]};
     await expect.poll(async()=>(await facts()).reviews.filter(r=>r.status==='completed').length,{timeout:8000}).toBeGreaterThan(0);
     expect((await facts()).reviews).toEqual([expect.objectContaining({kind:'memory',status:'completed'})]);
@@ -29,7 +31,7 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
     const root = await client!.rpc.request('session.observe',{sessionId:binding.sessionId}) as {events:{type:string;data:any}[]};
     const childId = (await facts()).reviews[0]!.childSessionId!;
     expect(root.events.filter(event=>event.type==='subagent/catalog').map(event=>event.data.childId)).not.toContain(childId);
-    expect(await client!.rpc.request('session.descendants',{sessionId:binding.sessionId})).toEqual([]);
+    expect(await workDescendants(client!.rpc, {sessionId:binding.sessionId})).toEqual([]);
     const requests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     const main=requests.find(request=>request.sessionId===binding.sessionId);
     const maintenance=requests.filter(request=>request.sessionId===childId);
@@ -42,14 +44,15 @@ it('keeps maintenance out of agent discovery while preserving its cold trajector
     // Exercise the unchanged native discovery tool after accepted work settles.
     config.knowledge.legacyMemory.enabled=false;config.features.skill_creation=false;
     await client!.rpc.request('configuration.apply',config);
-    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'list',mode:'followup',content:[{type:'text',text:'list agents after maintenance'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'list'}});
+    await submitOwnerText(client!, binding.sessionId, 'list', 'list agents after maintenance');
     await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:'list'}) as {terminal?:unknown}).terminal).toBeTruthy();
     const listed=await client!.rpc.request('session.observe',{sessionId:binding.sessionId}) as typeof root;
-    const call=listed.events.findLast(event=>event.type==='tool/call'&&event.data.name==='list_agents')!;
+    const call=listed.events.findLast(event=>event.type==='tool/call'&&event.data.name==='read_worker')!;
     expect(call).toBeDefined();
     const result=listed.events.find(event=>event.type==='tool/result' && typeof event.surfaceOp !== 'object'&&event.data.message.toolCallId===call.data.callId)!;
     expect(result.data.message.isError).not.toBe(true);
-    expect(JSON.stringify(result.data.message.content)).toContain('(no subagents)');
+    expect(JSON.stringify(result.data.message.content)).toContain('workers');
+    expect(JSON.stringify(result.data.message.content)).not.toContain(childId);
     await client!.shutdown();client=undefined;await start();
     await client!.rpc.request('trajectory.prepare',{observerId:binding.sessionId,rootAgentId:'a',rootSessionId:binding.sessionId,sessionId:binding.sessionId,ownerId:'owner',nodeId:'node',nodeEpoch:1});
     const runs=await client!.rpc.request('trajectory.call',{observerId:binding.sessionId,method:'trajectory/runs'}) as {value:import('@nano/product-contracts').TrajectoryRun[]};
@@ -106,7 +109,7 @@ export function apply(ctx){const steps=new Map();ctx.on('llm/stream',async funct
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);
     const submit=async(inputId:string)=>{
-      await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId,mode:'followup',content:[{type:'text',text:inputId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+      await submitOwnerText(client!, binding.sessionId, inputId, inputId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     const facts=async()=>await client!.rpc.request('knowledge.facts',{}) as {reviews:{kind:string;status:string;turn:number;childSessionId?:string}[];facts:{kind:string;name?:string}[]};
@@ -163,7 +166,7 @@ it.each(['legacy','document'])('keeps F3 and F4 paused across usage thresholds, 
     }
     const use=async(sessionId:string,n:number,wait=true)=>{
       const inputId=`use-${n}`;
-      await client!.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'Use the verified method.'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+      await submitOwnerText(client!, sessionId, inputId, 'Use the verified method.');
       if(wait) await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId,inputId}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     const reviews=async()=>(await client!.rpc.request('knowledge.facts',{}) as {reviews:{status:string;source?:string;evidenceSessionIds?:string[];childSessionId?:string}[]}).reviews;
@@ -173,7 +176,7 @@ it.each(['legacy','document'])('keeps F3 and F4 paused across usage thresholds, 
     await use('second',20);
     expect(await reviews()).toEqual([]);
     expect(await readFile(join(root,'verified-method/SKILL.md'),'utf8')).toBe(content);
-    expect(JSON.parse(await readFile(join(root,'.usage.json'),'utf8'))['verified-method'].use_count).toBeGreaterThanOrEqual(22);
+    expect(JSON.parse(await readFile(await files.usagePath(root),'utf8'))['verified-method'].use_count).toBeGreaterThanOrEqual(22);
     await client.shutdown();client=undefined;
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:t=>{logs+=t;}});
     registerNoopTaskHosts(client);
@@ -200,7 +203,7 @@ it('rejects legacy Memory writes and retains the interval after incomplete reads
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:t=>{logs+=t;}});
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);
-    const submit=async(inputId:string)=>{await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId,mode:'followup',content:[{type:'text',text:inputId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId})as{terminal?:unknown}).terminal).toBeTruthy();};
+    const submit=async(inputId:string)=>{await submitOwnerText(client!, binding.sessionId, inputId, inputId);await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId})as{terminal?:unknown}).terminal).toBeTruthy();};
     const facts=async()=>await client!.rpc.request('knowledge.facts',{})as{reviews:{kind:string;status:string;diagnostic?:string}[];facts:{kind:string}[]};
     await submit('one');await submit('two');
     await expect.poll(async()=>(await facts()).reviews.filter(r=>r.status==='error'),{timeout:8000}).toEqual([expect.objectContaining({kind:'memory',diagnostic:'memory_read_incomplete'})]);

@@ -1,4 +1,7 @@
 import { encodeTrajectoryValue, TrajectoryValueDecoder, TRAJECTORY_MAX_BYTES } from '@nano/product-contracts';
+import { MessageChannel } from 'node:worker_threads';
+import { createReadonlyTransport } from '../../../../packages/dsh-trajectory-viewer/src/transport.js';
+import { bindViewerPort, sendViewerResponse } from '../../../../src/IM/frontend/src/features/settings/agents/trajectory-frame-port.js';
 import { expect, it } from 'vitest';
 import { once } from 'node:events';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
@@ -25,7 +28,7 @@ it.each([true, false])('pairs a shared Work reader separately from device traffi
   cleanups.push(() => node.terminate());
   await once(node, 'open');
   expect(node.extensions).toBe('permessage-deflate');
-  node.send(JSON.stringify({ type: 'ready', observerId: prepare.payload.scope.observerId, version: '0.2.1-alpha.1' }));
+  node.send(JSON.stringify({ type: 'ready', observerId: prepare.payload.scope.observerId, version: '0.2.2-rc.5' }));
   expect((await browserFrames.next()).type).toBe('ready');
   expect(browser.extensions).toBe(compression ? 'permessage-deflate' : '');
   const reused = new WebSocket(url); cleanups.push(() => reused.terminate());
@@ -38,6 +41,17 @@ it.each([true, false])('pairs a shared Work reader separately from device traffi
   expect((await device.frames.send('node.heartbeat', { node_id: device.node })).type).toBe('ack');
   node.send(JSON.stringify({ type: 'result', observerId: prepare.payload.scope.observerId, requestId: 'read', value: { ok: true, value: { items: [] } } }));
   expect((await browserFrames.next()).requestId).toBe('read');
+  const channel = new MessageChannel();
+  const parentPort = channel.port1 as unknown as MessagePort;
+  const viewer = createReadonlyTransport(channel.port2 as unknown as MessagePort, {onGenerationChanged:()=>{}});
+  cleanups.push(()=>{viewer.dispose(); channel.port1.close(); channel.port2.close();});
+  bindViewerPort(parentPort, ()=>browser.readyState === WebSocket.OPEN, req=>browser.send(JSON.stringify(req)));
+  const result = viewer.rpc.call('/api','session/page',{});
+  const request = await nodeFrames.next(frame=>frame.type==='call' && frame.method==='session/page');
+  node.send(JSON.stringify({type:'result',observerId:prepare.payload.scope.observerId,requestId:request.requestId,value:{ok:true,value:{items:['via-real-port']}}}));
+  sendViewerResponse(parentPort,await browserFrames.next(frame=>frame.requestId===request.requestId));
+  expect(await result).toEqual({ok:true,value:{items:['via-real-port']}});
+
   const largePage = { ok: true, value: { records: [{ text: '完整轨迹😀"\\'.repeat(150_000) }], hasMore: true } };
   browser.send(JSON.stringify({ type: 'call', requestId: 'large-page', method: 'session/page', params: {} }));
   expect(await nodeFrames.next()).toMatchObject({ requestId: 'large-page', method: 'session/page' });
@@ -115,7 +129,7 @@ it.each([false,true])('pairs an authorized prepared reader without repeating nod
     node = new WebSocket(f.base.replace('http:','ws:')+`/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);
     cleanups.push(()=>node!.terminate());
     await once(node,'open');
-    node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.1-alpha.1'}));
+    node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.2-rc.5'}));
   };
   if(nodeFirst) await pairNode();
   const url=f.base.replace('http:','ws:')+`/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`;
@@ -147,11 +161,15 @@ it('expires an unclaimed prepared reader even when the node has already paired',
   const grant=await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'prepared-main'},f.tokens.bob);
   const prepare=await device.frames.next(frame=>frame.type==='trajectory.prepare');
   const node=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`);cleanups.push(()=>node.terminate());await once(node,'open');
-  node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.1-alpha.1'}));
-  expect((await once(node,'close'))[0]).toBe(1013);
+  node.send(JSON.stringify({type:'ready',observerId:prepare.payload.scope.observerId,version:'0.2.2-rc.5'}));
+  // Bound the real expiry separately from process startup and password hashing in the fixture.
+  const remaining = Math.max(0,grant.body.expires_at - Date.now());
+  expect(grant.body.expires_in).toBe(15);
+  expect((await once(node,'close',{signal:AbortSignal.timeout(remaining + 3000)}))[0]).toBe(1013);
+  expect(Date.now()).toBeGreaterThanOrEqual(grant.body.expires_at);
   const browser=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`,{origin:'http://127.0.0.1:8011'});cleanups.push(()=>browser.terminate());
   expect((await once(browser,'close'))[0]).toBe(1008);
-},20000);
+},30000);
 
 
 it('embeds a scoped prepared capability in authenticated HTML and starts the node before browser admission',async()=>{
@@ -178,3 +196,50 @@ it('embeds a scoped prepared capability in authenticated HTML and starts the nod
   const browser=new WebSocket(f.base.replace('http:','ws:')+`/im/ws/agent-trajectory?ticket=${capability.ticket}&agent_id=global&session_id=prepared-main`,{origin:'http://127.0.0.1:8011'});cleanups.push(()=>browser.terminate());
   expect((await once(browser,'close'))[0]).toBe(1008);
 });
+
+it('bounds first-frame preparation in either pairing order and keeps successful retries open', async () => {
+  const f = await start(), device = await registeredMain(f);
+  const connect = async (nodeFirst: boolean) => {
+    const grant = await f.http('POST', '/im/v1/agents/global/trajectory/prepare', { session_id: 'prepared-main' }, f.tokens.bob);
+    expect(grant.status, grant.body).toBe(200);
+    const prepare = await device.frames.next(frame => frame.type === 'trajectory.prepare');
+    const browserUrl = f.base.replace('http:', 'ws:') + `/im/ws/agent-trajectory?ticket=${grant.body.ticket}&agent_id=global&session_id=prepared-main`;
+    const nodeUrl = f.base.replace('http:', 'ws:') + `/im/ws/node-trajectory?ticket=${prepare.payload.ticket}`;
+    const first = new WebSocket(nodeFirst ? nodeUrl : browserUrl, { origin: 'http://127.0.0.1:8011' });
+    cleanups.push(() => first.terminate());
+    await once(first, 'open');
+    const second = new WebSocket(nodeFirst ? browserUrl : nodeUrl, { origin: 'http://127.0.0.1:8011' });
+    cleanups.push(() => second.terminate());
+    const browser = nodeFirst ? second : first, node = nodeFirst ? first : second;
+    const frames = new Frames(browser);
+    await once(second, 'open');
+    return { browser, node, frames, observerId: prepare.payload.scope.observerId };
+  };
+  const stalled = await Promise.all([connect(false), connect(true)]);
+  const deadline = AbortSignal.timeout(35_000);
+  const closed = stalled.map(async ({ browser, node }) => {
+    const [browserClose, nodeClose] = await Promise.all([
+      once(browser, 'close', { signal: deadline }), once(node, 'close', { signal: deadline }),
+    ]);
+    expect(browserClose[0]).toBe(1013);
+    expect(browserClose[1].toString()).toContain('超时');
+    expect(nodeClose[0]).toBe(1013);
+  });
+  // A stalled observer must not interfere with business ACKs.
+  expect((await device.frames.send('node.heartbeat', { node_id: device.node })).type).toBe('ack');
+  await Promise.all(closed);
+  for (const reader of stalled) {
+    expect(await device.frames.next(frame => frame.type === 'trajectory.close' && frame.payload.observer_id === reader.observerId)).toBeDefined();
+  }
+  const retry = await connect(false);
+  expect(stalled.map(reader => reader.observerId)).not.toContain(retry.observerId);
+  retry.node.send(JSON.stringify({ type: 'ready', observerId: retry.observerId, version: '0.2.2-rc.5' }));
+  expect(await retry.frames.next()).toMatchObject({ type: 'ready', observerId: retry.observerId });
+  // The readiness deadline must not become a limit on quiet, established readers.
+  await new Promise(resolve => setTimeout(resolve, 31_000));
+  expect(retry.browser.readyState).toBe(WebSocket.OPEN);
+  expect(retry.node.readyState).toBe(WebSocket.OPEN);
+  retry.browser.send(JSON.stringify({ type: 'call', requestId: 'after-deadline', method: 'session/list', params: {} }));
+  const nodeFrames = new Frames(retry.node);
+  expect(await nodeFrames.next()).toMatchObject({ requestId: 'after-deadline' });
+}, 75_000);

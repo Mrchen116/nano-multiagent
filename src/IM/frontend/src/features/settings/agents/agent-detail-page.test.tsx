@@ -1,15 +1,18 @@
+import {lifecycleFixture} from "../../../test/lifecycle-fixture";
+import { createTestQueryClient, withMemoryRouter } from "../../../test/query-providers";
 import { useAuthStore } from '../../auth/auth-store';
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: () => () => undefined}));
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
   getAgentDetailStateMock: vi.fn(),
   isMobileMock: vi.fn(() => false),
   updateAgentConfigMock: vi.fn(),
+  getAgentRoleMock: vi.fn().mockResolvedValue({content: "", version: null}),
+  saveAgentRoleMock: vi.fn(),
   createConversationMock: vi.fn(),
   listAgentsMock: vi.fn(),
   listAgentSummariesMock: vi.fn(),
@@ -54,6 +57,8 @@ vi.mock("./im-agent-config-api", async () => ({
   getAgentCapabilityUsage: vi.fn().mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] }),
   getAgentDetailState: apiMocks.getAgentDetailStateMock,
   updateAgentConfig: apiMocks.updateAgentConfigMock,
+  getAgentRole: apiMocks.getAgentRoleMock,
+  saveAgentRole: apiMocks.saveAgentRoleMock,
   listAgentSummaries: apiMocks.listAgentSummariesMock,
   listNodes: apiMocks.listNodesMock,
   promptPreview: apiMocks.promptPreviewMock,
@@ -69,29 +74,22 @@ vi.mock("./im-agent-config-api", async () => ({
 
 import { AgentDetailPage } from "./agent-detail-page";
 import { setLanguage } from "../../../i18n";
+import { agentSummary, confirmedSettingsRead, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
-function renderDetailPage(queryClient?: QueryClient) {
+function renderDetailPage(queryClient?: QueryClient, personal = false) {
   const client =
     queryClient ??
-    new QueryClient({
-      defaultOptions: {
-        queries: { retry: false }
-      }
-    });
+    createTestQueryClient();
 
-  return render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <AgentDetailPage />
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
+  return render(withMemoryRouter(client, <AgentDetailPage personal={personal} />));
 }
 
 afterEach(() => {
   setLanguage("en");
   apiMocks.getAgentDetailStateMock.mockReset();
   apiMocks.updateAgentConfigMock.mockReset();
+  apiMocks.getAgentRoleMock.mockReset().mockResolvedValue({content: "", version: null});
+  apiMocks.saveAgentRoleMock.mockReset();
   apiMocks.createConversationMock.mockReset();
   apiMocks.listAgentsMock.mockReset();
   apiMocks.listAgentSummariesMock.mockReset();
@@ -113,50 +111,23 @@ beforeEach(() => {
   apiMocks.listAgentChannelsMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([]);
   apiMocks.listAgentSummariesMock.mockResolvedValue([
-    { agent_id: "agent-core-1", display_name: "Core Planner", owner_id: "owner-1", description: "", profile_version: 1, default_model: null, workspace_root: "", workspace_is_default: false }
+    agentSummary()
   ]);
 });
 
 describe("agent detail page", () => {
   function makeDashboardDetailState() {
     return {
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
-        description: "",
-        skills: [],
-        tool_allowlist: [],
-        group_reply_policy: "MENTION",
-        default_model: null,
-        workspace_root: "/tmp/agent-core-1",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        updated_at: "2026-07-02T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-07-02T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [],
-        platform_default_model: null,
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: {
+      config: savedAgentConfig({ workspace_root: "/tmp/agent-core-1", updated_at: "2026-07-02T10:00:00Z" }),
+      capabilities: nodeCapabilities({ capabilities_updated_at: "2026-07-02T10:00:00Z" }),
+      ...confirmedSettingsRead({
         node_id: "node-1",
         node_name: "MacBook",
         status: "online",
         last_heartbeat_at: "2026-07-02T10:00:00Z",
         agent_count: 1,
         version: "1.0.0"
-      }
+      })
     };
   }
 
@@ -208,7 +179,7 @@ describe("agent detail page", () => {
   it("retains an open channel draft when the viewport crosses the mobile breakpoint", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
-    const client = new QueryClient({defaultOptions: {queries: {retry: false}}});
+    const client = createTestQueryClient();
     const view = renderDetailPage(client);
     await screen.findByDisplayValue("Core Planner");
     await user.click(screen.getByRole("button", {name: "Channels"}));
@@ -216,7 +187,7 @@ describe("agent detail page", () => {
     await user.click(screen.getByRole("button", {name: /Feishu/}));
     await user.type(screen.getByLabelText("App ID"), "draft-app-id");
     apiMocks.isMobileMock.mockReturnValue(true);
-    view.rerender(<QueryClientProvider client={client}><MemoryRouter><AgentDetailPage /></MemoryRouter></QueryClientProvider>);
+    view.rerender(withMemoryRouter(client, <AgentDetailPage />));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("App ID")).toHaveValue("draft-app-id");
   });
@@ -224,7 +195,7 @@ describe("agent detail page", () => {
   it("disables immediately without saving or replacing the current configuration draft", async () => {
     const original = useAuthStore.getState().user;
     useAuthStore.setState({user: {id: "owner-1"} as never});
-    let lifecycle = {agent_id: "agent-core-1", desired: "enabled", observed: "enabled", revision: 1, applied_revision: 1};
+    let lifecycle = lifecycleFixture("agent-core-1");
     vi.stubGlobal("fetch", vi.fn(async (url, init) => {
       if (String(url).includes("/lifecycle")) {
         if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "disabled", observed: "stopping", revision: 2};
@@ -238,18 +209,40 @@ describe("agent detail page", () => {
       const name = await screen.findByDisplayValue("Core Planner");
       await userEvent.clear(name);
       await userEvent.type(name, "Unsaved emergency edit");
-      await userEvent.click(await screen.findByRole("button", {name: "Disable"}));
-      await screen.findByText("Stopping managed execution; stop is not confirmed yet.");
+      await userEvent.click(await screen.findByRole("button", {name: "Disable Agent"}));
+      expect(await screen.findByRole("button", {name: "Disabling…"})).toBeDisabled();
       expect(name).toHaveValue("Unsaved emergency edit");
       expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user:original}); }
   });
 
+  it("removes the permanent deletion action when an Agent is turned back on", async () => {
+    const original = useAuthStore.getState().user;
+    useAuthStore.setState({user: {id: "owner-1"} as never});
+    let lifecycle = lifecycleFixture("agent-core-1",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2});
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url).endsWith("/lifecycle")) {
+        if (init?.method === "PUT") lifecycle = {...lifecycle, desired: "enabled", observed: "enabled", revision: 3, applied_revision: 3};
+        return Response.json(lifecycle);
+      }
+      if (String(url).endsWith("/deletion")) return Response.json({agent_id:"agent-core-1",eligible:true,revision:2,profile_version:1});
+      return Response.json({binding: null, creation: null});
+    }));
+    apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
+    const view = renderDetailPage();
+    try {
+      expect(await screen.findByRole("button", {name: "Permanently delete Agent"})).toBeVisible();
+      await userEvent.click(screen.getByRole("button", {name: "Enable Agent"}));
+      await screen.findByRole("button", {name: "Disable Agent"});
+      expect(screen.queryByRole("button", {name: "Permanently delete Agent"})).not.toBeInTheDocument();
+    } finally { view.unmount(); vi.unstubAllGlobals(); useAuthStore.setState({user: original}); }
+  });
+
   it("protects an edited configuration when opening the personal assistant from the rail", async () => {
     const user = userEvent.setup();
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeDashboardDetailState());
-    const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const client = createTestQueryClient();
     client.setQueryData(["personal-agent", undefined], {binding:{agent_id:"my-pa",display_name:"My assistant",status:"active"},creation:null});
     renderDetailPage(client);
     const name = await screen.findByDisplayValue("Core Planner");
@@ -439,57 +432,33 @@ describe("agent detail page", () => {
     // The canonical list cache belongs to the desktop rail. Its snapshot may lag
     // behind the detail draft and must not create a second query or name the chat.
     apiMocks.listAgentSummariesMock.mockResolvedValue([
-      {
-        agent_id: "agent-core-1",
-        display_name: "Stale Summary Name",
-        owner_id: "owner-1",
-        description: "",
-        profile_version: 1,
-        default_model: null,
-        workspace_root: "",
-        workspace_is_default: false
-      }
+      agentSummary({ display_name: "Stale Summary Name" })
     ]);
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
+      config: savedAgentConfig({
         description: "Milestone execution coordinator",
         skills: ["tdd-execution-worker"],
         tool_allowlist: ["read"],
-        group_reply_policy: "MENTION",
         default_model: "codex_oauth:gpt-5.5",
         workspace_root: "/tmp/agent-core-1",
-        workspace_is_default: false,
         profile_version: 12,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
         bound_nodes: ["node-1"],
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      }),
+      capabilities: nodeCapabilities({
         skills: [{ name: "tdd-execution-worker", description: "Execute TDD tasks" }],
         tools: [{ name: "read", description: "Read files" }],
         model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }, { name: "kimiCoding:K2.6", provider: "anthropic" }],
         platform_default_model: "codex_oauth:gpt-5.5",
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: {
+      }),
+      ...confirmedSettingsRead({
         node_id: "node-1",
         node_name: "MacBook",
         status: "online",
         last_heartbeat_at: "2026-03-13T10:00:00Z",
         agent_count: 1,
         version: "1.0.0"
-      }
+      })
     });
     apiMocks.updateAgentConfigMock.mockResolvedValue(undefined);
     apiMocks.listAgentsMock.mockResolvedValue([
@@ -521,47 +490,26 @@ describe("agent detail page", () => {
 
   it("labels each model option with its provider", async () => {
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
-        description: "",
-        skills: [],
-        tool_allowlist: [],
-        group_reply_policy: "MENTION",
+      config: savedAgentConfig({
         default_model: "codex_oauth:gpt-5.5",
         workspace_root: "/tmp/agent-core-1",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
         bound_nodes: ["node-1"],
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
+      }),
+      capabilities: nodeCapabilities({
         model_options: [
           { name: "codex_oauth:gpt-5.5", provider: "openai_compat" },
           { name: "kimiCoding:K2.6", provider: "anthropic" }
         ],
         platform_default_model: "kimiCoding:K2.6",
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: {
+      }),
+      ...confirmedSettingsRead({
         node_id: "node-1",
         node_name: "MacBook",
         status: "online",
         last_heartbeat_at: "2026-03-13T10:00:00Z",
         agent_count: 1,
         version: "1.0.0"
-      }
+      })
     });
     apiMocks.listAgentsMock.mockResolvedValue([
       { agent_id: "agent-core-1", display_name: "Core Planner", user_id: "user-agent-core-1" }
@@ -580,52 +528,18 @@ describe("agent detail page", () => {
     const user = userEvent.setup();
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
-        description: "",
-        skills: [],
-        tool_allowlist: [],
-        group_reply_policy: "MENTION",
-        default_model: null,
-        workspace_root: "/tmp",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        bound_nodes: ["node-1"],
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [],
-        platform_default_model: null,
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+      config: savedAgentConfig({ bound_nodes: ["node-1"] }),
+      capabilities: nodeCapabilities(),
+      ...confirmedSettingsRead()
     });
     apiMocks.listAgentsMock.mockResolvedValue([
       { agent_id: "agent-core-1", display_name: "Core Planner", user_id: "user-agent-core-1" }
     ]);
     apiMocks.createConversationMock.mockResolvedValue({ id: "conv-x" });
 
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <AgentDetailPage />
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+    render(withMemoryRouter(queryClient, <AgentDetailPage />));
 
     await screen.findByRole("heading", { name: "Core Planner" });
     await user.click(screen.getByRole("button", { name: /Open chat/i }));
@@ -641,37 +555,9 @@ describe("agent detail page", () => {
     const user = userEvent.setup();
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue({
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
-        description: "",
-        skills: [],
-        tool_allowlist: [],
-        group_reply_policy: "MENTION",
-        default_model: null,
-        workspace_root: "/tmp",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        bound_nodes: ["node-1"],
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [],
-        platform_default_model: null,
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+      config: savedAgentConfig({ bound_nodes: ["node-1"] }),
+      capabilities: nodeCapabilities(),
+      ...confirmedSettingsRead()
     });
     apiMocks.listAgentsMock.mockResolvedValue([
       { agent_id: "agent-core-1", display_name: "Core Planner", user_id: "user-agent-core-1" }
@@ -769,54 +655,55 @@ describe("agent behavior settings", () => {
     overrides: {
       features?: Array<{ key: string; label_i18n: string; help_i18n: string; default_on: boolean; available: boolean; requires: { features: string[]; tools: string[]; skills: string[] } }>;
       configFeatures?: Record<string, boolean>;
-      customPrompt?: string;
     } = {}
   ) {
     return {
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
-        display_name: "Core Planner",
-        description: "",
-        custom_prompt: overrides.customPrompt ?? "",
+      config: savedAgentConfig({
         features: overrides.configFeatures ?? {},
-        skills: [],
         tool_allowlist: overrides.features?.flatMap((f) => f.requires.tools) ?? [],
-        group_reply_policy: "MENTION" as const,
-        default_model: null,
-        workspace_root: "/tmp",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
+      }),
+      capabilities: nodeCapabilities({
         tools: [{ name: "memory", description: "Memory tool" }, ...Array.from(new Set((overrides.features ?? []).flatMap(f => f.requires.tools))).filter(name => name !== "memory").map(name => ({name, description: "Required feature tool"}))],
-        model_options: [],
-        platform_default_model: null,
         features: overrides.features ?? [
           { key: "memory_curation", label_i18n: "记忆自进化", help_i18n: "让 agent 主动把偏好/事实写入长期记忆", default_on: true, available: true, requires: { features: [], tools: ["memory"], skills: [] } },
           { key: "skill_creation", label_i18n: "技能自进化", help_i18n: "复杂任务后自动沉淀/修补 skill", default_on: true, available: false, requires: { features: [], tools: ["skill_manage"], skills: [] } }
-        ]
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+        ],
+      }),
+      ...confirmedSettingsRead()
     };
   }
 
   beforeEach(() => {
     apiMocks.listAgentSummariesMock.mockResolvedValue([
-      { agent_id: "agent-core-1", display_name: "Core Planner", owner_id: "owner-1", description: "", profile_version: 1, default_model: null, workspace_root: "", workspace_is_default: false }
+      agentSummary()
     ]);
     apiMocks.listAgentsMock.mockResolvedValue([]);
+  });
+
+  it("keeps an offline PA's feature indeterminate and limits its scope choices", async () => {
+    const feature = {
+      key: "dreaming", label_i18n: "feature.dreaming.label", help_i18n: "feature.dreaming.help",
+      default_on: true, available: false, requires: { features: [], tools: [], skills: [] },
+    };
+    const state = makeDetailState({ features: [feature] });
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({
+      ...state,
+      config: { ...state.config, node_status: "offline", collaboration_scope: "owner_only" },
+      ready: false,
+      liveCapabilities: false,
+      display: { ...state.display, data: { derived_current: false, features: [{ ...feature, enabled: null }] } },
+    });
+
+    renderDetailPage(undefined, true);
+    const toggle = await screen.findByRole("checkbox", { name: /Dreaming/i });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toBePartiallyChecked();
+    expect(toggle).toHaveAccessibleDescription(/State unconfirmed/);
+    const scope = screen.getByRole("combobox", { name: "Collaboration scope" });
+    expect(scope).toBeDisabled();
+    expect(scope).toHaveValue("owner_only");
+    expect(within(scope).getAllByRole("option").map(option => option.getAttribute("value"))).toEqual(["team", "owner_only"]);
+    expect(screen.getByRole("button", { name: /Preview stable system prompt/i })).toBeDisabled();
   });
 
   it("defaults Intelligent UI on and saves an explicit off choice", async () => {
@@ -859,49 +746,69 @@ describe("agent behavior settings", () => {
     await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith("agent-core-1",expect.objectContaining({features:{dreaming:false},tool_allowlist:tools})));
   });
 
-  it("saves custom instructions with the selected features", async () => {
+  it("saves role and configuration together while keeping role out of the config payload and preview", async () => {
     const user = userEvent.setup();
-    apiMocks.getAgentDetailStateMock.mockResolvedValue(
-      makeDetailState({ configFeatures: { memory_curation: true, skill_creation: true } })
-    );
-    apiMocks.updateAgentConfigMock.mockResolvedValue({
-      agent_id: "agent-core-1",
-      owner_id: "owner-1",
-      display_name: "Core Planner",
-      description: "",
-      custom_prompt: "我是法律顾问",
-      features: { memory_curation: true, skill_creation: true },
-      skills: [],
-      tool_allowlist: ["memory", "skill_manage"],
-      group_reply_policy: "MENTION",
-      default_model: null,
-      workspace_root: "/tmp",
-      workspace_is_default: false,
-      profile_version: 2,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      updated_at: "2026-03-13T10:01:00Z"
-    });
-
+    const state = makeDetailState();
+    const originalUser = useAuthStore.getState().user;
+    useAuthStore.setState({ user: { id: "owner-1", username: "owner" } as never });
+    apiMocks.getAgentDetailStateMock.mockResolvedValue(state);
+    apiMocks.getAgentRoleMock.mockResolvedValue({content: "Original role", version: "v1"});
+    apiMocks.saveAgentRoleMock.mockResolvedValue({content: "Edited role", version: "v2"});
+    apiMocks.updateAgentConfigMock.mockResolvedValue({...state.config, description: "New description", profile_version: 2});
     renderDetailPage();
-    await screen.findByRole("heading", { name: "Core Planner" });
+    const role = await screen.findByLabelText("Role agreement");
+    expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
+    await user.clear(role);
+    await user.type(role, "Edited role");
+    await user.clear(screen.getByLabelText("Description"));
+    await user.type(screen.getByLabelText("Description"), "New description");
+    await user.click(screen.getByRole("button", {name: /Save Agent/i}));
+    await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalled());
+    const config = apiMocks.updateAgentConfigMock.mock.calls.at(-1)![1];
+    expect(config).not.toHaveProperty("custom_prompt");
+    expect(config).not.toHaveProperty("initial_role");
+    expect(config).not.toHaveProperty("role");
+    expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledWith("agent-core-1", {content: "Edited role", version: "v1"});
+    expect(screen.queryByRole("button", {name: "Save role agreement"})).not.toBeInTheDocument();
+    expect(role).toHaveValue("Edited role");
+    await user.click(screen.getByRole("button", {name: /Preview stable system prompt/i}));
+    await waitFor(() => expect(apiMocks.promptPreviewMock).toHaveBeenCalled());
+    const preview = apiMocks.promptPreviewMock.mock.calls.at(-1)![1];
+    expect(preview).not.toHaveProperty("custom_prompt");
+    expect(preview).not.toHaveProperty("initial_role");
+    expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledTimes(1);
+    expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1);
+    act(() => useAuthStore.setState({user: originalUser}));
+  });
 
-    const customTextarea = screen.getByLabelText(/Custom Instructions/i);
-    await user.clear(customTextarea);
-    await user.type(customTextarea, "我是法律顾问");
-
-    await user.click(screen.getByRole("button", { name: /Save Agent/i }));
-
-    await waitFor(() => {
-      expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith(
-        "agent-core-1",
-        expect.objectContaining({
-          custom_prompt: "我是法律顾问",
-          features: expect.any(Object)
-        })
-      );
-    });
+  it("does not offer to discard and switch agents while a combined save is running", async () => {
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    const originalUser = useAuthStore.getState().user;
+    useAuthStore.setState({user: {id: "owner-1", username: "owner"} as never});
+    apiMocks.getAgentDetailStateMock.mockResolvedValue(state);
+    let finishRole!: (value: {content: string; version: string}) => void;
+    apiMocks.saveAgentRoleMock.mockImplementation(() => new Promise(resolve => { finishRole = resolve; }));
+    apiMocks.updateAgentConfigMock.mockResolvedValue({...state.config, description: "Edited description", profile_version: 2});
+    const client = createTestQueryClient();
+    client.setQueryData(["personal-agent", "owner-1"], {binding: {agent_id: "my-pa", display_name: "My assistant", status: "active"}, creation: null});
+    const view = renderDetailPage(client);
+    try {
+      await user.type(await screen.findByLabelText("Role agreement"), "Edited role");
+      await user.clear(screen.getByLabelText("Description"));
+      await user.type(screen.getByLabelText("Description"), "Edited description");
+      await user.click(screen.getByRole("button", {name: "Save Agent"}));
+      await waitFor(() => expect(apiMocks.saveAgentRoleMock).toHaveBeenCalledTimes(1));
+      await user.click(screen.getByRole("button", {name: "My assistant"}));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(apiMocks.navigateMock).not.toHaveBeenCalled();
+      expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+      await act(async () => finishRole({content: "Edited role", version: "v2"}));
+      await waitFor(() => expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.getByRole("button", {name: "Save Agent"})).toBeDisabled());
+      await user.click(screen.getByRole("button", {name: "My assistant"}));
+      expect(apiMocks.navigateMock).toHaveBeenCalledWith("/settings/agents/my-pa");
+    } finally { view.unmount(); useAuthStore.setState({user: originalUser}); }
   });
 
   it("opens the stable prompt preview on demand", async () => {
@@ -933,44 +840,21 @@ describe("agent prompt preview", () => {
 
   function makeStateWithMemoryInAllowlist() {
     return {
-      config: {
-        agent_id: "agent-core-1",
-        owner_id: "owner-1",
+      config: savedAgentConfig({
         display_name: "Mem Agent",
-        description: "",
-        custom_prompt: "",
         features: {},
-        skills: [],
         tool_allowlist: ["memory"] as string[],
-        group_reply_policy: "MENTION" as const,
-        default_model: null,
-        workspace_root: "/tmp",
-        workspace_is_default: false,
-        profile_version: 1,
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        updated_at: "2026-03-13T10:00:00Z"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
+      }),
+      capabilities: nodeCapabilities({
         tools: [{ name: "memory", description: "Memory tool" }],
-        model_options: [],
-        platform_default_model: null,
-        features: [memoryCapFeature]
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+        features: [memoryCapFeature],
+      }),
+      ...confirmedSettingsRead()
     };
   }
 
   function makeStateWithSkillSelection(
-    mode: "default_discovery" | "explicit_allowlist" | "explicit_denylist",
+    mode: "explicit_denylist",
     skills: string[],
   ) {
     const state = makeStateWithMemoryInAllowlist();
@@ -993,7 +877,7 @@ describe("agent prompt preview", () => {
 
   beforeEach(() => {
     apiMocks.listAgentSummariesMock.mockResolvedValue([
-      { agent_id: "agent-core-1", display_name: "Mem Agent", owner_id: "owner-1", description: "", profile_version: 1, default_model: null, workspace_root: "", workspace_is_default: false }
+      agentSummary({ display_name: "Mem Agent" })
     ]);
     apiMocks.listAgentsMock.mockResolvedValue([]);
   });
@@ -1047,9 +931,7 @@ describe("agent prompt preview", () => {
   });
 
   it.each([
-    ["default discovery", "default_discovery", []],
-    ["explicit names", "explicit_allowlist", ["shared-skill", "hidden-skill"]],
-    ["explicit empty", "explicit_allowlist", []],
+    ["all enabled (empty denylist)", "explicit_denylist", []],
     ["disabled names", "explicit_denylist", ["shared-skill", "hidden-disabled"]],
   ] as const)("projects %s into the preview skill ids", async (_case, mode, skills) => {
     const user = userEvent.setup();
@@ -1076,48 +958,28 @@ describe("feature tool linkage with an empty allowlist", () => {
   function makeFeatureToggleConfig(overrides: Partial<{
     agent_id: string; display_name: string; tool_allowlist: string[]
   }> = {}) {
-    return {
+    return savedAgentConfig({
       agent_id: overrides.agent_id ?? "bugfix-cron-1",
-      owner_id: "owner-1",
       display_name: overrides.display_name ?? "Bugfix Agent",
-      description: "",
-      custom_prompt: "",
       features: {} as Record<string, boolean>,
-      skills: [] as string[],
       tool_allowlist: overrides.tool_allowlist ?? ([] as string[]),
-      group_reply_policy: "MENTION" as const,
-      default_model: null,
-      workspace_root: "/tmp",
-      workspace_is_default: false,
-      profile_version: 1,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online" as const,
-      updated_at: "2026-03-13T10:00:00Z"
-    };
+    });
   }
 
   it("adds only the required tool when enabling a tool-backed feature", async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     const baseConfig = makeFeatureToggleConfig({ agent_id: "bugfix-cron-1", display_name: "Cron Agent" });
     const state = {
       config: baseConfig,
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
+      capabilities: nodeCapabilities({
         tools: [
           { name: "read", description: "Read tool", default_on: true },
           { name: "bash", description: "Bash tool", default_on: true },
           { name: "cron_tool", description: "Cron tool", default_on: false }
         ],
-        model_options: [],
-        platform_default_model: null,
         features: [
           {
             key: "cron_scheduling",
@@ -1127,17 +989,15 @@ describe("feature tool linkage with an empty allowlist", () => {
             available: true,
             requires: { features: [], tools: ["cron_tool"], skills: [] }
           }
-        ]
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+        ],
+      }),
+      ...confirmedSettingsRead()
     };
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue(state);
     apiMocks.listAgentCronJobsMock.mockResolvedValue([]);
     apiMocks.listAgentSummariesMock.mockResolvedValue([
-      { agent_id: "bugfix-cron-1", display_name: "Cron Agent", owner_id: "owner-1", description: "", profile_version: 1, default_model: null, workspace_root: "", workspace_is_default: false }
+      agentSummary({ agent_id: "bugfix-cron-1", display_name: "Cron Agent" })
     ]);
     apiMocks.listAgentsMock.mockResolvedValue([]);
     apiMocks.updateAgentConfigMock.mockResolvedValue(baseConfig);
@@ -1175,18 +1035,11 @@ describe("feature tool linkage with an empty allowlist", () => {
     const baseConfig = makeFeatureToggleConfig({ agent_id: "bugfix-hb-1", display_name: "HB Agent" });
     const state = {
       config: baseConfig,
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
+      capabilities: nodeCapabilities({
         tools: [
           { name: "read", description: "Read tool", default_on: true },
           { name: "bash", description: "Bash tool", default_on: true }
         ],
-        model_options: [],
-        platform_default_model: null,
         features: [
           {
             key: "heartbeat",
@@ -1196,18 +1049,16 @@ describe("feature tool linkage with an empty allowlist", () => {
             available: true,
             requires: { features: [], tools: [], skills: [] }
           }
-        ]
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+        ],
+      }),
+      ...confirmedSettingsRead()
     };
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue(state);
     apiMocks.listAgentCronJobsMock.mockResolvedValue([]);
     apiMocks.getAgentHeartbeatMdMock.mockResolvedValue({ content: "" });
     apiMocks.listAgentSummariesMock.mockResolvedValue([
-      { agent_id: "bugfix-hb-1", display_name: "HB Agent", owner_id: "owner-1", description: "", profile_version: 1, default_model: null, workspace_root: "", workspace_is_default: false }
+      agentSummary({ agent_id: "bugfix-hb-1", display_name: "HB Agent" })
     ]);
     apiMocks.listAgentsMock.mockResolvedValue([]);
     apiMocks.updateAgentConfigMock.mockResolvedValue(baseConfig);
@@ -1243,47 +1094,29 @@ describe("feature tool linkage with an empty allowlist", () => {
 describe("explicit empty tool allowlist", () => {
   function makeClearConfig(toolAllowlist: string[], profileVersion: number) {
     return {
-      agent_id: "agent-core-1",
-      owner_id: "owner-1",
-      display_name: "Core Planner",
-      description: "",
-      custom_prompt: "",
-      skills: [] as string[],
-      tool_allowlist: toolAllowlist,
-      group_reply_policy: "MENTION" as const,
-      default_model: null,
-      workspace_root: "/tmp/agent-core-1",
-      workspace_is_default: false,
-      profile_version: profileVersion,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      updated_at: "2026-07-17T10:00:00Z",
-      features: {}
+      ...savedAgentConfig({
+        tool_allowlist: toolAllowlist,
+        workspace_root: "/tmp/agent-core-1",
+        profile_version: profileVersion,
+        updated_at: "2026-07-17T10:00:00Z",
+      }),
+      features: {},
     };
   }
 
   function makeClearState(toolAllowlist: string[], profileVersion: number) {
     return {
       config: makeClearConfig(toolAllowlist, profileVersion),
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
+      capabilities: nodeCapabilities({
         capabilities_updated_at: "2026-07-17T10:00:00Z",
-        skills: [],
         tools: [
           { name: "read", description: "Read tool", default_on: true },
           { name: "write", description: "Write tool", default_on: true },
           { name: "edit", description: "Edit tool", default_on: true }
         ],
-        model_options: [],
-        platform_default_model: null,
-        features: []
-      },
-      ready: true, liveCapabilities: true, pendingOperation: null,
-      display: {source: "current", captured_at: null, data: null, error: null},
-      owningNode: null
+        features: [],
+      }),
+      ...confirmedSettingsRead()
     };
   }
 
@@ -1295,13 +1128,14 @@ describe("explicit empty tool allowlist", () => {
 
   it("persists an empty tool selection after refetch", async () => {
     const user = userEvent.setup();
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createTestQueryClient();
 
     apiMocks.getAgentDetailStateMock.mockResolvedValue(makeClearState(["read", "write"], 1));
     apiMocks.updateAgentConfigMock.mockResolvedValue(makeClearConfig([], 2));
 
     renderDetailPage(queryClient);
     await screen.findByRole("heading", { name: "Core Planner" });
+    await user.click(screen.getByTestId("pill-selector-tools-toggle"));
 
     await waitFor(() => {
       expect(pill("read")?.getAttribute("aria-pressed")).toBe("true");
@@ -1339,5 +1173,46 @@ describe("explicit empty tool allowlist", () => {
     });
     expect(pill("write")?.getAttribute("aria-pressed")).toBe("false");
     expect(pill("edit")?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("offers 3-tier scope for ordinary Global Agents and requires confirmation before widening from owner_only", async () => {
+    const user = userEvent.setup();
+    const queryClient = createTestQueryClient();
+
+    const privState = {
+      ...makeClearState([], 1),
+      config: { ...makeClearConfig([], 1), collaboration_scope: "owner_only" as const, work_mode: "global" as const },
+    };
+    apiMocks.getAgentDetailStateMock.mockResolvedValue(privState);
+    apiMocks.updateAgentConfigMock.mockResolvedValue({
+      ...privState.config,
+      collaboration_scope: "project",
+      profile_version: 2,
+    });
+
+    renderDetailPage(queryClient);
+    await screen.findByRole("heading", { name: "Core Planner" });
+
+    const scopeSelect = screen.getByLabelText(/Collaboration scope/i) as HTMLSelectElement;
+    expect(Array.from(scopeSelect.options).map(o => o.value)).toEqual(["team", "project", "owner_only"]);
+
+    await user.selectOptions(scopeSelect, "project");
+    await user.click(screen.getByRole("button", { name: /Save Agent/i }));
+
+    // Save must pause at the scope-widen confirmation modal before firing PATCH.
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+    expect(screen.getByText(/Confirm widening collaboration scope/i)).toBeTruthy();
+    expect(screen.getByText(/full Global Work and trajectories/i)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /Confirm and save/i }));
+    await waitFor(() => {
+      expect(apiMocks.updateAgentConfigMock).toHaveBeenCalledWith(
+        "agent-core-1",
+        expect.objectContaining({
+          collaboration_scope: "project",
+          confirm_scope_widen: true,
+        }),
+      );
+    });
   });
 });

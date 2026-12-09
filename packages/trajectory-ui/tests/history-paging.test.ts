@@ -1,15 +1,19 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as React from 'react'
 import * as Store from '@deepseek-ai/dsh-client-store'
-import { it, expect } from 'vitest'
-import { registerTrajectoryMessageDefinitions } from '../src/client/trajectory-message-definitions'
-import { registerTrajectoryRequestHeaderDefinition } from '../src/client/trajectory-request-header-definition'
-import { registerTrajectoryAssistantDefinition } from '../src/client/trajectory-assistant-definition'
-import { registerTrajectoryToolDefinition } from '../src/client/trajectory-tool-definition'
-import { registerTrajectoryCompactionDefinitions } from '../src/client/trajectory-compaction-definition'
-import { trajectoryViewDefinition } from '../src/client/trajectory-snapshot-builder'
+import * as Zod from 'zod'
+import { it, expect, vi } from 'vitest'
+import { registerTrajectoryMessageDefinitions } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-message-definitions.ts'
+import { registerTrajectoryAssistantDefinition } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-assistant-definition.ts'
+import { registerTrajectoryToolDefinition } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-tool-definition.ts'
+import { registerTrajectoryCompactionDefinitions } from '@deepseek-ai/dsh-client-ui-trajectory/src/client/trajectory-compaction-definition.ts'
+// Direct Vitest runs can start before the workspace install scripts.
+execFileSync(process.execPath, [createRequire(import.meta.url).resolve('../materialize-fork.mjs'), '--history-test'])
+const { registerTrajectoryRequestHeaderDefinition } = await import('../src/client/generated/trajectory-request-header-definition')
+const { trajectoryViewDefinition } = await import('../src/client/generated/trajectory-snapshot-builder')
 // Load the pinned browser registration through its public factory, as the viewer does.
 // No UI is mounted; React/Cordis/Store are real and UI-only imports stay inert.
 let registration: { factory: (load: (id: string) => unknown) => any }
@@ -27,6 +31,7 @@ const modules: Record<string, unknown> = {
   '@deepseek-ai/dsh-client-ui-slots': {},
   'react/jsx-runtime': {},
   'react-dom': {},
+  zod: Zod,
 }
 const api = registration!.factory((id: string) => {
   if (!(id in modules)) throw new Error(`Unexpected browser dependency: ${id}`)
@@ -110,15 +115,20 @@ it('restores initial context and request details across every page boundary of a
   }
 })
 
-it('hides a standalone prompt when an older replacement makes its order uncertain, then restores it', () => {
+it('hides a standalone prompt when an older replacement makes its order uncertain, then restores it', ({ onTestFinished }) => {
+  const publish = vi.spyOn(definitions.find(def => def.kind === 'trajectory-system-message'), 'buildViewNode')
+  onTestFinished(() => publish.mockRestore())
   const earlier = [system(1, 'A'), system(3, 'B')]
   const replacement = system(6, 'C', { op: 'replace', startSeq: 3, endSeq: 3 })
   const tail = system(7, 'known but unordered')
   const paged = assemble([tail], true)
+  const visible = publish.mock.results.find(result => result.value?.anchorSeq === 7)?.value
+  expect(visible?.data.kind).toBe('system-prompt')
   expect(displayed(paged).systemPrompts?.[0]?.text).toBe('known but unordered')
   paged.prepend([replacement], true)
   paged.flush()
   expect(displayed(paged).systemPrompts).toBeUndefined()
+  expect(publish.mock.results.map(result => result.value)).toContainEqual({...visible, data: {kind: 'hidden'}})
   paged.prepend(earlier, false)
   paged.flush()
   expect(displayed(paged)).toEqual(displayed(assemble([...earlier, replacement, tail])))

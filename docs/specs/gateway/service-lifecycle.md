@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: feat-596
+> 对齐: feat-880
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -10,6 +10,26 @@
 同源首次安装、空节点设置、后台服务管理、IM 长连接、断线恢复和节点绑定的 Gateway 契约。
 
 ## Requirements
+
+### Requirement: Windows 受管电脑按当前用户的登录自启设置运行
+
+#### Scenario: 默认登录和异常退出恢复
+- **GIVEN** 用户已绑定 Windows 10 或 11 x64 电脑，使用默认自启设置。
+- **WHEN** 用户重新登录原 Windows 账号，或登录期间后台程序意外退出且故障消失。
+- **THEN** 原电脑在网络可用时恢复在线，原助手可以继续回复；关闭安装窗口不影响后台运行。
+
+#### Scenario: 停止和关闭登录自启
+- **WHEN** 用户主动停止后台程序。
+- **THEN** 程序保持停止至用户再次启动，或在仍启用自启时重新登录。
+- **WHEN** 用户关闭并应用登录自启设置，重启并登录。
+- **THEN** 原电脑保持离线，用户可以手动启动，继续使用原绑定和工作区。设置应用失败时能看到实际状态及恢复操作。
+
+### Requirement: Windows 受管电脑复用已经下载的运行环境
+
+#### Scenario: 仅应用变更的更新
+- **GIVEN** 已安装的运行环境完整可用，IM 选择的新 Windows 版本继续使用相同内容。
+- **WHEN** 用户更新电脑端。
+- **THEN** 新应用使用既有运行环境，用户只需下载有变化的应用内容及版本说明、校验所需的小型文件。
 
 ### Requirement: macOS Gateway 的登录自启意图和稳定运行环境由本地配置拥有
 
@@ -87,16 +107,22 @@
 
 ### Requirement: Gateway 的默认本机 home 与默认 Agent workspace 有唯一归属
 
-Gateway 的默认本机 config、持久状态和全局 extensions 归入 `~/.nanoassistant/`；未显式指定 workspace 的 Agent 创建在 `~/.nanoassistant/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动。
+Gateway 的默认本机 config、持久状态与节点共享扩展（`~/.nanoassistant/plugins/plugins.json`）归入 `~/.nanoassistant/`；每个 Agent 的个体资产与运行维护态归入 `~/.nanoassistant/agents/<agent-id>/`（`ROLE.md`、`HEARTBEAT.md`、`memory/`、`memory-backups/`、`maintenance/`、`plugins/`、`workflows/`）；随包内置 Skill 统一独立托管于 `~/.nanoassistant/builtin-skills/`；未显式指定 workspace 的 Agent 创建纯产出默认工作台 `~/.nanoassistant/workspaces/<agent-id>/`。本地 config 中显式的 `agents[].workspace_root` 或 `node.workspace_base` 仍优先，外部代码仓不被移动，且不再向 `<workspace>` 写入 `.nanoassistant/` 或 `<workspace>/.nanoassistant/config.yaml`。
 
 #### Scenario: 未指定 workspace 的 Agent 落到默认产品 home
 - **WHEN** Gateway 创建一个未显式提供 workspace_root 的 Agent
 - **THEN** 回报并使用 `~/.nanoassistant/workspaces/<agent-id>/` 作为其本机 workspace
 
+#### Scenario: 存量节点升级自动幂等迁移旧目录布局
+- **GIVEN** 升级前节点的 Agent 在 `<workspace>/.nanoassistant/` 存有角色、记忆、巡检、插件或工作区 Skill，且 `~/.nanoassistant/skills/` 或 `~/.nanoassistant/plugins.json` 存有既有用户资产
+- **WHEN** 升级后启动节点（包括多 Agent 共用同一旧工作区或重复启动）
+- **THEN** 各 Agent 个体资产完整迁入各自 `~/.nanoassistant/agents/<agent-id>/`，旧工作区用户 Skill 迁入 `<workspace>/.agents/skills/`，旧全局非内置用户 Skill 迁入 `~/.agents/skills/`，旧全局 `plugins.json` 迁入 `~/.nanoassistant/plugins/plugins.json`
+- **AND** 仅当关联同一工作区的全部已配置 Agent 均已落盘迁移收据后，原 `<workspace>/.nanoassistant/` 才归档移出至仓外备份；重复启动或中断续跑不覆盖或丢失数据
+
 ### Requirement: 运维者用启停命令把 Gateway 当后台服务管理
 
-默认启动让 Gateway 在后台运行并尽快返回；macOS 根据 `gateway.autostart` 选择当前用户
-登录服务或普通后台进程，其他平台保持普通后台进程。`stop` / `restart` 按配置定位并
+默认启动让 Gateway 在后台运行并尽快返回；macOS 与受管 Windows x64 电脑根据 `gateway.autostart` 选择当前用户
+登录服务或普通后台进程，其余平台保持普通后台进程。`stop` / `restart` 按配置定位并
 管理该进程；显式 `--foreground` 仅作 debug/高级模式。单实例状态防止对同一 config
 重复启动。`stop`/`restart` 必须先停止新入站、heartbeat、cron 和 dispatch 生产者，
 再收拢内核运行，最后关闭 IM/channel 资源；进行中的操作进入明确终态，终态事件有机会
@@ -105,7 +131,7 @@ Gateway 的默认本机 config、持久状态和全局 extensions 归入 `~/.nan
 #### Scenario: 默认启动后台运行并尽快返回
 - **WHEN** 运维者执行 `pnpm pa`（无子命令）
 - **THEN** Gateway 根据当前平台和已应用配置在登录服务或普通后台进程中启动，命令确认 Node 与 DSH 完成初始化和持久恢复后打印 pid、IM service 状态和日志路径并返回
-- **AND** macOS 额外明确显示登录自启的应用状态，其他平台保持既有普通后台启动反馈
+- **AND** macOS 与受管 Windows x64 电脑额外明确显示登录自启的应用状态，其他平台保持既有普通后台启动反馈
 - **AND** 运行时 readiness 由 `status` 和状态文件呈现，通道连接由 `gateway.log` 或 IM 节点状态呈现
 
 #### Scenario: 重复启动被单实例锁拦下
@@ -116,7 +142,7 @@ Gateway 的默认本机 config、持久状态和全局 extensions 归入 `~/.nan
 
 #### Scenario: stop 终止 Gateway 并清理当前运行状态
 - **WHEN** 运维者执行 `pnpm pa stop`
-- **THEN** 对应 Gateway 被优雅终止（超时则升级 SIGKILL），运行状态文件被清理并报告 `STOPPED`；没有所属活动实例时也完成停止，`status` 返回 `NOT RUNNING`
+- **THEN** 对应 Gateway 先优雅停止。超时后 Unix 升级 SIGKILL，Windows 强制收拢已核实归属的进程树并确认其全部退出，随后清理运行状态文件并报告 `STOPPED`；没有所属活动实例时也完成停止，`status` 返回 `NOT RUNNING`
 - **AND** 对登录服务管理的 Gateway，当前登录会话中的自动重拉同时停止
 
 #### Scenario: stop 无法停止登录服务时不越过失败
@@ -125,9 +151,10 @@ Gateway 的默认本机 config、持久状态和全局 extensions 归入 `~/.nan
 - **THEN** 命令返回非零且不报告 Gateway 已停止
 - **AND** 产品不再单独终止进程或启动替代实例，保留当前运行状态供继续排查
 
-#### Scenario: start stop restart 对同一 config 串行
+#### Scenario: start stop restart 对同一 config 串行且死进程遗留锁自动回收
 - **WHEN** 同一 config 的多个 lifecycle 命令并发执行
 - **THEN** 命令经同一个 config-scoped lock 串行化，且 `restart` 在一次持锁期间完成 stop、应用目标运行方式和 start
+- **AND** 若此前持锁的 lifecycle 命令或 Gateway 运行租约进程被强制结束而遗留锁目录，后续 lifecycle 命令与受管监督校验持锁进程身份后立即回收失效锁并继续执行，不被死进程遗留锁阻塞或永久跳过恢复
 
 #### Scenario: stop 只向已证明的进程实例发信号
 - **GIVEN** `.gateway-state.json` 记录 PID、resolved config 和 process birth
@@ -209,11 +236,11 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 
 #### Scenario: IM 请求当前 Agent 配置时返回 live 快照
 - **WHEN** IM 服务请求某 Agent 的当前配置
-- **THEN** Gateway 返回该 Agent 的 live 配置快照(display_name / skills / tool_allowlist / group_reply_policy / default_model / workspace_root / features / custom_prompt)，其中 `custom_prompt` 是唯一公开的 Agent 专属说明字段
+- **THEN** Gateway 返回该 Agent 的 live 配置快照(display_name / skills / tool_allowlist / collaboration_scope / default_model / workspace_root / features)，角色正文由 Agent 私有目录 `ROLE.md` 的独立接口读写，不属于 live 配置快照
 
 #### Scenario: IM 经 RPC 请求读取 HEARTBEAT.md 预览内容（feat-394-M13 决策 G）
 - **WHEN** IM 服务下发 `node.heartbeat.md.request`（含 agent_id / workspace_root）
-- **THEN** Gateway 读取 `<workspace_root>/.nanoassistant/HEARTBEAT.md`，回帧 `node.heartbeat.md`（含 content；文件不存在则 content 为空串）；IM 进程**绝不**直读 gateway 侧 workspace 文件（IM 与 gateway 可跨机）
+- **THEN** Gateway 按 `agent_id` 读取 `~/.nanoassistant/agents/<agent_id>/HEARTBEAT.md`，回帧 `node.heartbeat.md`（含 content；文件不存在则 content 为空串）；IM 进程**绝不**直读 gateway 侧文件（IM 与 gateway 可跨机），共享同一 workspace 的多个 Agent 各自读取自己的 `HEARTBEAT.md`
 
 #### Scenario: IM 经 RPC 请求列出 cron 任务（feat-394-M13 决策 G）
 - **WHEN** IM 服务下发 `node.cron.jobs.request`（含 agent_id / workspace_root）
@@ -272,21 +299,20 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 
 ### Requirement: 首次连新 IM 实例时支持自动确认节点绑定
 
-Gateway 首次连一个尚无 owner 的 IM 节点时需确认绑定。默认打开浏览器让运维者点确认;设 `NANO_MULTIAGENT_AUTO_BIND=1`(或 `--auto-bind`)时 Gateway 自动发确认请求完成绑定,不开浏览器(供自动化 / CI / e2e)。节点已有 owner 时跳过绑定。
+首次绑定需要本机证明设备身份，并由有效目标账号接受绑定。账号与设备的归属、重试和换绑范围见[设备绑定](../im/agents-nodes.md#requirement-设备绑定把节点归属到当前用户)。
 
-#### Scenario: 设置 auto-bind 后无浏览器自动完成绑定
-- **GIVEN** 节点在 IM 侧尚无 owner,且 `NANO_MULTIAGENT_AUTO_BIND=1`
-- **WHEN** Gateway 启动并注册该节点
-- **THEN** Gateway 自动向 IM 发 `action=confirm` 的绑定请求完成绑定,不打开浏览器
+#### Scenario: 自动化首次绑定
+- **GIVEN** 隔离自动化环境已配置有效的目标账号登录凭据
+- **WHEN** 运维者使用 `--auto-bind` 或 `NANO_MULTIAGENT_AUTO_BIND=1` 完成首次绑定
+- **THEN** 节点使用该账号完成确认，无需打开浏览器。未能验证账号或设备身份时，绑定不能成功。
 
-#### Scenario: 未设 auto-bind 时打开浏览器引导绑定
-- **GIVEN** 节点尚无 owner,且未设 `NANO_MULTIAGENT_AUTO_BIND`
-- **WHEN** Gateway 启动并注册该节点
-- **THEN** Gateway 打开绑定 URL 的浏览器,并提示运维者完成绑定
+#### Scenario: 默认首次绑定
+- **WHEN** 首次绑定正在等待目标账号接受
+- **THEN** 节点给出绑定链接并打开浏览器，用户登录后确认目标账号；全新空设备无需在终端重复确认。
 
-#### Scenario: 节点已绑定时跳过绑定流程
-- **WHEN** Gateway 启动时该节点在 IM 侧已有 owner
-- **THEN** 不打开浏览器、不发起绑定,直接进入就绪
+#### Scenario: 已绑定节点正常启动
+- **WHEN** 已绑定节点使用现有有效设备身份正常启动
+- **THEN** 沿用既有绑定连接 IM，无需重复确认账号。
 
 ### Requirement: 节点产品与执行运行时状态分别可观察且由节点统一管理
 
@@ -297,6 +323,19 @@ Gateway 首次连一个尚无 owner 的 IM 节点时需确认绑定。默认打�
 #### Scenario: 执行运行时退出后恢复
 - **WHEN** 执行运行时退出而节点产品仍可运行
 - **THEN** 保留已接收业务输入、发送回执和真实中断状态；受管恢复后新会话按正确数字人配置恢复，不能把未知结果伪装成成功或盲目重放副作用。
+
+#### Scenario: 个人助手启动依赖恢复
+- **GIVEN** 已启用的个人助手在恢复时因共享运行时不可用而无法读取模型配置，连续重试已经耗尽
+- **WHEN** 共享运行时重新就绪
+- **THEN** 仍然启用的目标助手能自行恢复并继续处理原会话已接收的消息，已有输入、执行及回执沿用原身份。无需重启节点或重发消息，也不会为此重启无关助手。
+- **AND** 已停用或删除的助手维持原意图；同一不可用状态不会持续重置子进程崩溃预算。
+
+#### Scenario: 执行进程存活但文件系统不再前进
+- **WHEN** 执行运行时仍响应进程通信，但异步本地文件系统探测持续不完成
+- **THEN** 节点每 15 秒进行至多一个探测，30 秒清醒宽限内仍未完成则回收所属运行时和工具子进程，重新加载持久状态；睡眠或时钟跳变后重新给予完整宽限，不以模型或工具执行时长判断故障。
+- **AND** 成功健康探测重置连续失败预算，连续恢复失败仍受三次上限约束；原任务及新消息沿[主及子会话恢复](global-agent.md#scenario-主及各级子会话在进程恢复后自动继续)处理，不能把仅进程在线当作任务已恢复。
+- **AND** 托管 Windows 进程使用对应探针的接收回执分别判断调度等待与文件检查。已经开始的文件检查仍使用 30 秒清醒宽限。终止命令失败后，节点重新核实当前仍存活的所属进程树并重试，然后恢复原收件箱中的消息。
+- **AND** 运行时回收与 Gateway 关停交叠时，保留对原子进程的所有权直到确认退出。其他分区、投递和存储分别完成关闭。
 
 #### Scenario: 停止所属进程
 - **WHEN** 运维者停止该节点
@@ -324,6 +363,11 @@ Gateway 首次连一个尚无 owner 的 IM 节点时需确认绑定。默认打�
 #### Scenario: 重复与失败
 - WHEN 安装重跑或下载/依赖步骤失败
 - THEN 保留现有节点和数据，显示继续/恢复方法，不切换到未准备好的版本。
+
+#### Scenario: macOS 安装准备 Computer Use
+- **WHEN** 用户通过 Nano 安装入口安装带有 Computer Use Skill 的 macOS 版本
+- **THEN** 安装器准备官方 CuaDriver CLI，已有官方 CuaDriver 应用时复用
+- **AND** Agent 的 Shell 可调用该 CLI，屏幕录制与辅助功能权限仍由 macOS 管理
 
 ### Requirement: 受管电脑按一次明确授权安全切换固定版本
 
@@ -356,6 +400,11 @@ Gateway 首次连一个尚无 owner 的 IM 节点时需确认绑定。默认打�
 - **WHEN** 节点尚未收到停用请求
 - **THEN** 中心保留意图并阻断新的中心路由，明确等待节点确认；重连时先应用停用后处理普通恢复
 
+#### Scenario: 节点重新同步已确认的停用
+- **WHEN** 节点重新同步同一停用版本，且本地有对应执行实例的已停止凭证
+- **THEN** 保持或恢复已停用状态，已提交的永久删除可以按原范围重试
+- **AND** 缺少匹配凭证时，节点仍须确认受管执行已停止才能开始清理
+
 #### Scenario: 保留记录和管理能力
 - **WHEN** Agent 已停用或全部 Agent 均停用
 - **THEN** 已有工作记录和历史仍按原权限可读，生命周期、模型设置及已保存普通配置等不需执行的管理仍可用，读取历史不唤醒 Agent
@@ -370,3 +419,54 @@ Gateway 首次连一个尚无 owner 的 IM 节点时需确认绑定。默认打�
 #### Scenario: 已提交的外部动作
 - **WHEN** 停用前外部系统已经接受动作，或进程已超出 DSH 可管理范围
 - **THEN** 保留真实结果或未知状态，不把停止描述成副作用回滚；不扩展到其他独立 Agent 或远端服务
+
+### Requirement: Agent 永久删除只清理目标独占数据，并以持久结果确认
+
+#### Scenario: 完成已确认的清理
+- **GIVEN** 产品确认目标普通或 Global Agent 已停止，所有者授权永久删除
+- **WHEN** 节点确认完成删除
+- **THEN** 该 Agent 的独占原生会话、子会话、轨迹、执行记录及自动触发已移除，旧会话无法继续或恢复
+- **AND** 一并清理该 Agent 独占的 `~/.nanoassistant/agents/<agent_id>/` 私有目录，并按原确认结果删除或保留专用默认工作台；外部代码仓或与其他 Agent 共享的 workspace、其他 Agent 私有目录及共享资源完整保留
+
+#### Scenario: 中断后的重试
+- **WHEN** 已确认的清理因中断或失败重试
+- **THEN** 节点保留禁止目标运行的状态，按已确认范围继续，未确认清理完成时返回等待或失败原因
+- **AND** 重启不重新创建或注册已删除的身份
+
+#### Scenario: 同节点的其他 Agent 持续运行
+- **GIVEN** 目标 Agent 已确认停止，同节点其他 Agent 正在执行
+- **WHEN** 节点清理目标 Agent 的数据
+- **THEN** 清理可与其他 Agent 的执行并行完成，共享运行时持续服务，其他 Agent 的在途执行、接收新工作及读取历史继续按原路径进行
+
+#### Scenario: 删除共用代码仓的一个 Agent 不影响另一 Agent 与仓库
+- **GIVEN** Agent A 与 Agent B 共享同一代码仓目录
+- **WHEN** 永久删除 Agent A
+- **THEN** 仅清理 `~/.nanoassistant/agents/<agentA>/` 与其独占会话记录，代码仓及 Agent B 的 `~/.nanoassistant/agents/<agentB>/` 与插件状态完好无损
+
+### Requirement: 产品运行时 RPC 在业务操作与结果消费前校验数据
+
+#### Scenario: 参数不符合所调用的方法
+
+- **WHEN** 产品运行时收到已知产品方法的请求，其必需参数缺失或类型错误
+- **THEN** 该调用以参数错误结束，处理端不会执行所请求的业务操作。
+
+#### Scenario: 返回值不符合原请求
+
+- **WHEN** 运行时返回的成功结果缺少该方法必需的数据或字段类型错误
+- **THEN** 产品调用方将该请求判为失败，不用这个结果确认操作、创建产品绑定或推进消费进度；允许的旧结果及合法业务拒绝继续按原语义处理。
+
+### Requirement: Desktop 受管节点按单实例接管已有配置并复用已下载运行环境
+
+#### Scenario: 平滑接管同一 IM 连接的已有后台节点配置
+- **GIVEN** 本机对应 IM 连接目录下已存在由命令行脚本或 Windows 轻量后台安装器建立的节点配置、凭据与工作区
+- **WHEN** Crewden Desktop 在同一用户权限下接管该连接配置并启动本机节点
+- **THEN** 在同一配置级生命周期锁下先正常停用旧的独立后台启动入口，再以受管版本启动唯一节点实例，完整保留原 `node_id`、设备凭据、模型配置与工作区目录，不出现双实例竞争
+
+#### Scenario: 纯业务与应用界面更新复用既有运行环境缓存
+- **GIVEN** 本机已存在校验通过的受管运行环境缓存，且 IM 指定的新 Desktop 版本继续引用相同运行环境摘要
+- **WHEN** 用户执行 Desktop 受管更新
+- **THEN** 更新过程直接复用本地已有运行环境缓存，仅下载并校验发生变化的应用或桌面壳归档及版本描述元数据
+
+#### Scenario: 本机配置原子更新与启动失败回退
+- **WHEN** 本机管理入口提交代理、一级委派 Worker 框架、运行环境变量或专用自动审批模型变更
+- **THEN** 节点先完成完整配置与模型引用校验再原子写入；若需要重启且新进程未能在超时内完成初始化与运行时就绪，自动恢复更新前已验证可用的配置并重新拉起原可用实例，向调用方返回明确失败原因

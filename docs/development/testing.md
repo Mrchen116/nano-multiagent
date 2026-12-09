@@ -6,6 +6,18 @@ Context 相关验证按 [Agent Context Engineering](agent-context-engineering.md
 
 > 适用面：本指南适用于本仓所有新增、修改、删除的自动化测试与测试门禁。
 
+测试创建的进程、模拟器、浏览器会话与临时产物按 [测试资源回收](worktree-runtime.md#测试资源回收) 管理；验证结束即处理，不等 PR 合入。
+
+## 当前版本的跨边界接口
+
+当前 checkout 的存量接口和新接口一起受检。运行 `pnpm build` 后执行 `pnpm inventory:contracts` 对账生产树；`--json` 输出操作、方向与源码位置。`pnpm check:client-contracts` 检查 Swift 和 Rust 生成结果。包的公开入口以各自的 package.json exports 与构建产物为准。
+
+IM JSON 操作在现有领域定义方法、路径、编码、输入与返回分支，Web/Node 调用具体操作，再由既有鉴权封装发送。Fastify 继续使用领域注册函数；同一方法按不同身份返回不同字段时，在该操作内分别解码。二进制和流由原本的传输发送字节。全树清单比较正式路由和领域操作，不能用测试里单独构造的路由充当生产注册。
+
+查询参数随 HTTP 操作声明。必填字段、重复键及未知键在发送和接收处校验。Swift 的请求、成功和失败回包使用从同一组 schema 构建的验证器。库存也对账 Node 与 IM 的双向 WebSocket、运行时 stdio RPC、评测控制 socket 和通知的真实调用与分发点。Windows CI 编译两个 C# 宿主，并通过真实可执行文件验证辅助命令。新建传输入口时，需要在库存中关联其生产者、消费者和线路测试。
+
+类型检查验证必填输入、动作和穷尽分发。真实 HTTP 检查方法、正文、媒体类型、响应字段与状态，权限流程还需检查操作后受保护资源是否可访问。前端构建完成后，在 `src/IM/frontend` 运行 `npx playwright install chromium` 和 `npx tsx tests/team-membership.browser.ts`，在临时 IM 上核对申请、批准和撤权。测试与收发双方取自同一版本。
+
 ## 1) 永久测试的准入与停止条件（核心）
 
 一项测试只有同时满足以下条件，才值得进入长期套件：
@@ -53,9 +65,9 @@ Context 相关验证按 [Agent Context Engineering](agent-context-engineering.md
 - ✅ `test_loop_compact.py` / `test_mark_stale_for_node`
 - ❌ MUST NOT 用流水号：`test_m170_*` / `test_bugfix358_*` / `test_refactor353_corrigendum` / `*_rerun_acceptance`。milestone 编号是"写的时候"的上下文，半年后无人能解读。
 
-**TypeScript 后端**：行为测试与各自 package/app 放在 `tests/*.test.ts`，由根 `pnpm test` 运行；native profile 测试使用真实锁定 DSH，跨进程控制在可重复 fixture 中验证。Web Vitest 保留在前端项目；原生 iOS 按其 Xcode gate 验证。
+**TypeScript 后端与精准 CI 分流**：行为测试与各自 package/app 放在 `tests/*.test.ts`，由根 `pnpm test` 运行（CI 拆为 6 分片并行执行）；native profile 测试使用真实锁定 DSH，跨进程控制在可重复 fixture 中验证。Web Vitest 保留在前端项目；原生 iOS 按其 Xcode gate 验证。
 
-**iOS CI 触发范围**：PR 的完整分支差异、主干 push 的整个更新范围（before → head）涉及 `src/IM/ios/` 下除 `.md` 和 `.gitignore` 外的文件，或 `.github/workflows/ci.yml` 时，运行模拟器测试与 Release 归档；其余变更跳过 iOS job，前后端检查照常运行。路径检测失败时仍运行 iOS，避免误跳过必需检查。当前 iOS 测试使用模拟响应，不承担真实服务端 API 兼容性验收。
+CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；非运行资产 `.md` 文档（如 `docs/**`、`evals/**/runs/*.md`、各包 `README.md`，严格排除随包 `assets/**`、测试与评测夹具）及白名单纯 Python/数据评测仅运行轻量 `tooling`；非跨包共享的 `evals/` TypeScript/夹具改动复用 `backend-checks` 内联执行 `pnpm exec vitest run evals/`；全仓静态契约（`backend-checks`）与 6 分片 `backend-tests`、Web（带 Playwright 浏览器缓存）、Desktop、iOS（带 SwiftPM 源码缓存）按真实跨包依赖解耦触发，公共契约/基础设施、未知路径及主干（`main` / `develop`）push 均无条件全量兜底。iOS 在 PR 阶段默认运行 `iOS test`（含真实 `im-server` contract-server），在主干 push 或 Xcode 工程、`Config/*.plist`、构建脚本及公共基础设施变更时并行运行 Release `iOS archive`。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
 
 **Python 工具与跨系统黑盒回归**：目录即分层，按“能暴露该失败原因的最低层”选：
 

@@ -27,7 +27,7 @@ pnpm memory-eval --config evals/memory/examples/plan.json --ids evals/memory/exa
 
 - 回放从首段历史推进到末段历史；未来问题及 `question_date` 不进入准备环境，也不用于决定整理时点。没有到达的会话正文不会提前落入候选历史。
 - 同一时间的会话按原顺序一起到达，再判断自动准入；如果消息恰逢周期边界，新活动会参与静默条件计算。会话内没有逐消息时间时按会话整体到达，不编造消息间隔。无时区日期按 UTC 解释，原日期字符串保留。
-- Nano 使用产品自身的周期、静默与资源准入规则，默认周期 24 小时、静默 10 分钟；`candidate.dreaming.intervalMs` / `quietMs` 可以显式配置，plan 会显示实际采用的数值。适配器推进逻辑时钟，不修改全局 Date 或真实超时计时器。
+- Nano 使用产品自身的周期、静默与资源准入规则，默认周期 24 小时、静默 30 分钟；`candidate.dreaming.intervalMs` / `quietMs` 可以显式配置，plan 会显示实际采用的数值。适配器推进逻辑时钟，不修改全局 Date 或真实超时计时器。
 - 每次整理结束后再推进逻辑时钟；模型处理的真实耗时单独计量，不转换成额外经历时间。这里验证会话级顺序积累，不模拟真实前台/后台耗时竞争。
 - 最后只等待已经启动的工作，不手动清空积压、不跳到未来强制启动下一周期。`prepare=ready` 表示完整导入、已触发工作成功结束且记忆已封存；收据中仍可有尚未到期的 backlog。尚无任何周期到期时，可以封存初始空记忆，准备阶段零模型请求。
 - 已触发处理失败或超限会停止本题，分别报告 failed/incomplete；不会用之后的模拟时间自动重试，或把这类失败当成正常未触发积压。
@@ -49,7 +49,7 @@ pnpm memory-eval --config evals/memory/examples/plan.json --ids evals/memory/exa
 | 原始经历 | 数据集双方文本按已确认的固定原生窗口导入，带原时间/来源映射；没有真实前台执行、子任务轨迹或自动压力换窗。 |
 | 冷上下文 | 保留关系和 session 标识，去掉原活动历史、原 Inbox 及维护恢复状态，首轮不直接注入原始历史，随后允许正常聊天检索。 |
 | 聊天服务 | PA 代码及 IM 的 `MessageRecords` / `Work.query` 真实运行；离线 transport 只连接本题 SQLite 私聊，无 HTTP 监听或公网连接。`conversations` 可查询全部已到达的历史和当前问答，复用正文/时间过滤、分页及 Dreaming cutoff；回复落本地数据库与回执。不开放其他聊天、创建/加入群或来源变更。 |
-| 能力与限额 | 不加载私人技能；答题不启动 Dreaming、Task、定时任务或 Heartbeat。可见的当前上下文工具与内部委派沿原生路径运行，所有模型请求共享阶段限额；普通文件读受上述隔离约束。 |
+| 能力与限额 | 不加载私人技能；答题不启动 Dreaming、Task、定时任务或 Heartbeat。答题沙盒通过 `hideEvaluationSandboxTools` 同步隐藏被执行期 `guard` 禁用的 `external_credential` / `dynamic_mcp`（不改动生产 `fixedTools`）；可见的当前上下文工具与内部委派沿原生路径运行，所有模型请求共享阶段限额；普通文件读受上述隔离约束。 |
 | 时间与资源 | 历史按 session 精度推进逻辑时钟，问题保留原日期；执行时长、取消和外部请求限额使用真实时间。实验目录可见，但阶段名称不再充当 Agent 身份。 |
 
 v3 开放了正常聊天历史检索，衡量的是持久记忆与聊天检索的共同效果，不能与旧 memory-only protocol v2 混算或单独归因于 Dreaming。Nano adapter v6 的准备/答题均用同一 IM 查询路径；旧 v5 及更早轨迹、配置、封存文件保持原样，不支持把旧快照改名后恢复为新候选。后续真实复跑须生成新 run。本轮确定性接线通过不等于真实模型分数改善。
@@ -109,7 +109,7 @@ pnpm memory-eval score --output /absolute/path/existing-run --allow-model-calls
 ## 边界与维护位置
 
 - `dataset.ts`、`runner.ts`、`judge.ts` 不读取 Nano 记忆目录，不依赖 DSH、Dreaming 游标、批次数或存储介质。稳定协议类型在 `packages/product-contracts/src/memory-evaluation.ts`。
-- `nano.ts` 只在显式运行时加载 `@nano/dsh-integration/evaluation` 与 `nano-product.ts`；后者组合现有 `GlobalAgent`、`InboxStore`、`NodeStore` 及 `@nano/im-server/evaluation` 离线聊天入口。PA 不 import DSH，DSH 接入包通过注入的 product 接口调用 PA，不反向 import PA。当前 Nano adapter 负责历史的 `inbox` / `send_message` 原生映射、先空基线后导入、真实记忆准备和完成判定。
+- `nano.ts` 只在显式运行时加载 `@nano/dsh-integration/evaluation` 与 `nano-product.ts`；后者经 `../owner-chat-product.ts` 调用与生产 `apps/node` 共享的 `assemblePersonalAssistantRuntime`（显式 `proactive: false`）装配 `GlobalAgent` / `TaskContext` / `TaskExecution`，并结合 `InboxStore`、`NodeStore` 及 `@nano/im-server/evaluation`（同步 `setLogicalNow` 与 `attachTaskRuntimeHooks`）运行离线聊天入口。PA 不 import DSH，DSH 接入包通过注入的 product 接口调用 PA，不反向 import PA。当前 Nano adapter 负责历史的 `inbox` / `send_message` 原生映射、先空基线后导入、真实记忆准备和完成判定。
 - 当前文档候选封存整个记忆目录及必要的文档版本/来源状态，连同聊天数据库快照保留同一 PA、主人、节点、常驻私聊和 Global session 标识。冷答题使用新的 runtime/workspace，将该 session 恢复为空活动上下文，先同步来源资格再接收原问题；不新建另一段“评测问题”聊天，也不使用 evaluation-answer 等会话名。旧原始 session 内容、Inbox、维护输入和恢复笔记不复制。
 - 当前 adapter `nano-document-memory-v6` 对接 feat-676 的连续原文 Dreaming：准备阶段保留原生 `source_history` 补查与维护自身的 `notes/history/new_context` 恢复能力；这些维护记录不复制到答题环境。按产品自动准入执行；`ready` 仅表示本协议准备和冻结完成，不能解读成 backlog 必然为空。每次已触发的连续分批必须正常结束。
 - LongMemEval 提供双方对话，没有子任务执行轨迹；本候选按 Global 历史导入，不伪造第一层任务。因此这里评测新版记忆对这些对话的处理效果，子任务提炼仍由产品自己的测试验证。评测不连接生产 IM；准备阶段原生 `source_history` 与 `conversations` 均可回查本题已导入且符合批次范围的原文。答题阶段通过普通 `conversations` 回查封存聊天；原 DSH 轨迹仍不开放。聊天时间规范化为 UTC ISO，数据集原始日期与 session 精度保留在原生映射和审计材料中。

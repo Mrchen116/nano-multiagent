@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom';
+import { agentPage, publicInstall, readBootstrap } from '@nano/product-contracts/im-bootstrap';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +14,20 @@ it("never caches the frontend entrypoint on direct or SPA routes", async () => {
   writeFileSync(join(dir,'assets','index-abcdefgh.js'),'hashed bundle');
   const app = await createServer({ dbPath: join(dir, "im.sqlite3"), publicUrl: "https://nano.example", frontendDistDir: dir });
   try {
-    for (const url of ["/", "/index.html", "/settings/agents/personal-agent", "/chat"]) {
+    // Blank instance redirects `/` to `/setup` without caching before initialization.
+    const blankRoot = await app.inject("/");
+    expect(blankRoot.statusCode).toBe(302);
+    expect(blankRoot.headers.location).toBe("/setup");
+    expect(blankRoot.headers["cache-control"]).toContain("no-store");
+
+    const setup = await app.inject({
+      method: "POST",
+      url: "/im/v1/auth/setup",
+      payload: { username: "admin", password: "password-123" },
+    });
+    expect(setup.statusCode).toBe(201);
+
+    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup"]) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toContain("no-store");
@@ -50,12 +65,22 @@ it.each([
     expect(page.headers['set-cookie']).toBeUndefined();
     const raw=page.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!;
     const bootstrap=JSON.parse(raw);
+    const { window } = new JSDOM(page.body);
+    try {
+      expect(readBootstrap(window.document, agentPage)?.session.user.id).toBe(registered.json().user.id);
+      expect(readBootstrap(window.document, publicInstall)?.origin).toBe(publicUrl);
+    } finally { window.close(); }
     expect(raw).not.toContain('<img');
     expect(raw).not.toContain('refresh_token');
     expect(bootstrap.session.user.id).toBe(registered.json().user.id);
     expect(bootstrap.data).not.toHaveProperty('/im/v1/agents/missing/settings?view=saved');
     expect((await app.inject({url:'/im/v1/auth/me',headers:{authorization:`Bearer ${bootstrap.session.access_token}`}})).statusCode).toBe(200);
     expect((await app.inject({url:'/settings/agents/missing'})).body).not.toContain('nano-page-bootstrap');
+    for (const url of ['/', '/chat', '/chat/example', '/settings/agents', '/settings/agents/new']) {
+      const entry = await app.inject({url, headers:{cookie}});
+      const seed = JSON.parse(entry.body.match(/<script id="nano-page-bootstrap" type="application\/json">(.*?)<\/script>/)![1]!);
+      expect(seed.data).toEqual({'/im/v1/nodes?include=creation_capabilities': []});
+    }
     const refreshed=await app.inject({method:'POST',url:'/im/v1/auth/refresh',headers:{...headers,cookie},payload:{}});
     expect(refreshed.statusCode).toBe(200);
     const refreshedCookie=String(refreshed.headers['set-cookie']).split(';')[0]!;

@@ -22,6 +22,18 @@ export function webUrl(value: unknown): string | null {
   return protocol === "http:" || protocol === "https:" ? value.trim() : null;
 }
 
+/**
+ * Link-only URL validator allowing absolute http(s) URLs or safe relative IM paths (`/...`,
+ * excluding protocol-relative `//...`). Must NOT be used for `<img src>` (use `webUrl` instead).
+ */
+export function linkUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  return webUrl(trimmed);
+}
+
 // Shared prop schemas
 /** Children slot: any component, or a list of them (from @Each). Printed as `Node[]`. */
 const node = z.any();

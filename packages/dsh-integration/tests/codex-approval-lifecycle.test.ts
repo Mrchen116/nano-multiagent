@@ -16,7 +16,7 @@ function harness(run:(turn:{events:any[];input:string;cancelled:Promise<void>})=
       whenIdle:()=>pending,cancel:()=>cancelled.resolve()};
     return{agent,dispose:async()=>{cancelled.resolve();await pending;await Promise.resolve();disposed.push(agent.id);}};
   }} as any);
-  const plugin=new CodexApproval(ctx);
+  const plugin=new CodexApproval(ctx,{boundRoot:()=>undefined});
   const controller=new AbortController();
   const request={exec:{agent:{id:'parent',session:{header:{cwd:'/tmp'},snapshotEvents:()=>[],requestHeader:()=>undefined}},callId:'pending',name:'edit',arguments:{path:'a',text:'complete'},signal:controller.signal},config:{agentId:'a',revision:'1',approval:{...approvalDefaults,rules:'codex'}},reviewer:{provider:'fixture',model:'fixture'},sources:{history:async()=>rows,restoreEntries:(r:any)=>r},inherited:[]} as unknown as ApprovalReviewRequest;
   return{plugin,request,controller,disposed,inputs,optionsSeen,setRows:(next:any[])=>rows=next,close:()=>ctx.fiber.dispose()};
@@ -74,9 +74,11 @@ it('keeps PA disclosure checkpoints separate, appends deltas and discards old co
     const first=await h.plugin.reviewDisclosure(request);
     expect(first.decision).toBe('allow');expect(first.metadata?.contextMode).toBe('full');
     expect(first.metadata?.sessionId).not.toBe(tool.metadata?.sessionId);
+    expect(h.inputs.at(-1)).not.toContain('Use prior reviews as context, not binding precedent');
     evidence.push({tool_result:'ACTUAL_SENT_RECEIPT'});
     const delta=await h.plugin.reviewDisclosure(request);
     expect(delta.metadata?.sessionId).toBe(first.metadata?.sessionId);expect(delta.metadata?.contextMode).toBe('delta');
+    expect(h.inputs.at(-1)).toContain('Use prior reviews as context, not binding precedent');
     expect(h.inputs.at(-1)).toContain('ACTUAL_SENT_RECEIPT');expect(h.inputs.at(-1)).not.toContain('ORIGINAL_OWNER_AUTHORIZATION');
     evidence=[{context:'New window summary: not authorization',origin:{kind:'runtime-context'}}];
     const reset=await h.plugin.reviewDisclosure(request);

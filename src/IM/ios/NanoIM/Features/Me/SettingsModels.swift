@@ -5,6 +5,7 @@ struct SettingsAccount: Codable, Sendable, Equatable {
     let user_id: String
     let username: String
     var display_name: String
+    var avatar_version: String? = nil
     let owner_id: String
     let owned_node_ids: [String]
     var default_entry_node_id: String?
@@ -39,6 +40,7 @@ struct SettingsNode: Codable, Sendable, Identifiable, Equatable {
     var reporting_enabled: Bool
     var alias: String?
     let last_error: String?
+    var update: ComputerUpdate? = nil
     var id: String { node_id }
     var name: String { alias?.isEmpty == false ? alias! : node_name }
 }
@@ -85,6 +87,7 @@ struct SettingsMember: Codable, Sendable, Identifiable {
     let id: String
     let username: String
     let display_name: String
+    var avatar_version: String? = nil
     var membership_status: String
     let is_company_admin: Bool
     let node_count: Int
@@ -138,16 +141,34 @@ extension IMClient {
     func saveSettingsAccount(_ account: SettingsAccountUpdate) async throws -> SettingsAccount {
         try await send("/im/v1/me", method: "PATCH", body: account)
     }
+    func uploadSettingsAvatar(_ data: Data, mimeType: String) async throws -> SettingsAccount {
+        try await encodedRequest(.mediaSetAvatar, "/im/v1/me/avatar", body: .binary(data, contentType: mimeType))
+    }
+    func deleteSettingsAvatar() async throws -> SettingsAccount {
+        try await delete("/im/v1/me/avatar")
+    }
     func saveSettingsNode(_ id: String, update: SettingsNodeUpdate) async throws -> SettingsNode {
         try await send("/im/v1/nodes/\(settingsPathComponent(id))/config", method: "PATCH", body: update)
+    }
+    func nodeCapabilities(nodeID: String) async throws -> AgentCapabilities {
+        try await get("/im/v1/nodes/\(settingsPathComponent(nodeID))/capabilities")
+    }
+    func refreshNodeWorkers(nodeID: String) async throws -> NodeWorkersRefreshResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/workers/refresh", body: EmptyResponse())
+    }
+    func updateNodeRuntimeSettings(nodeID: String, draft: NodeRuntimeSettingsDraft) async throws -> NodeRuntimeSettingsResponse {
+        try await send("/im/v1/nodes/\(settingsPathComponent(nodeID))/runtime-settings", method: "PATCH", body: draft)
     }
     func settingsPolicies() async throws -> SettingsPolicy { try await get("/im/v1/policies") }
     func saveSettingsPolicies(_ policy: SettingsPolicy) async throws -> SettingsPolicy {
         try await send("/im/v1/policies", method: "PATCH", body: policy)
     }
     func settingsCapacity() async throws -> SettingsCapacity { try await get("/im/v1/attachments/capacity") }
+    func joinCompany() async throws -> AuthUser {
+        try await send("/im/v1/company/join", body: SettingsActionBody())
+    }
     func settingsMembers(cursor: String = "") async throws -> SettingsMemberPage {
-        try await get("/im/v1/company/members", query: [URLQueryItem(name: "cursor", value: cursor)])
+        try await get("/im/v1/company/members", query: IMQuery.identityMembers(cursor: cursor))
     }
     func changeSettingsMember(_ id: String, approve: Bool) async throws -> AuthUser {
         try await send("/im/v1/company/members/\(settingsPathComponent(id))/\(approve ? "approve" : "suspend")", body: SettingsActionBody())

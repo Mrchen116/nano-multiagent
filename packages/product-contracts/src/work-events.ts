@@ -3,7 +3,16 @@ export interface WorkCommonFields {
   run_id?: string | null;
   source_refs?: unknown[] | null;
 }
-export type WorkScope = 'global_main' | 'subagent' | 'workflow' | 'cron';
+export type WorkScope = 'global_main' | 'subagent' | 'workflow' | 'cron' | 'worker';
+export interface WorkWorkerFields extends WorkCommonFields {
+  parent_session_id: string;
+  title: string;
+  runtime: import('./index.js').WorkerRuntime;
+  status: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
+  call_id: string;
+  turn_usage?: {turn_id:string; total_tokens:number | null};
+}
+export type DreamingWorkStage = 'extract' | 'consolidate';
 export interface WorkSessionFields extends WorkCommonFields {
   scope: WorkScope;
   parent_session_id?: string | null;
@@ -17,6 +26,10 @@ export interface WorkSessionFields extends WorkCommonFields {
 export interface WorkLinkFields extends WorkCommonFields {
   parent_session_id: string;
   child_session_id: string;
+  parent_tool_call_id?: string;
+  child_turn_id?: string;
+  maintenance_kind?: 'dreaming';
+  maintenance_stage?: DreamingWorkStage;
   workflow_run_id?: string;
   title?: string;
   description?: string;
@@ -52,8 +65,18 @@ export interface WorkEndFields extends WorkCommonFields {
   duration_ms?: number | null;
   usage?: WorkUsage | null;
   context_window?: number | null;
+  tool_count?: number;
+  model_request_state?: 'none' | 'requested';
+}
+/** Metrics from a settled maintenance session. Missing usage means no complete total was reported. */
+export interface DreamingWorkMetrics {
+  tool_count: number;
+  model_request_state: NonNullable<WorkEndFields['model_request_state']>;
+  model?: string;
+  usage?: {total_tokens: number};
 }
 export interface WorkToolFields extends WorkCommonFields {
+  related_session_ids?: string[];
   call_id?: string;
   tool_call_id?: string;
   tool_name?: string;
@@ -94,7 +117,8 @@ export interface WorkCallFactFields extends WorkCommonFields {
   text?: string;
 }
 export interface WorkPayloads {
-  session_registered: WorkSessionFields;
+  worker_state: WorkWorkerFields;
+  session_registered: WorkSessionFields & {scope: Exclude<WorkScope, 'worker'>};
   session_linked: WorkLinkFields;
   turn_started: WorkStartFields;
   turn_start: WorkStartFields;
@@ -144,8 +168,8 @@ export interface WorkJournalEvent extends WorkIdentity {
   payload: WorkCommonFields & Record<string, unknown>;
 }
 /** Older senders may omit optional display data; the decoder validates present fields. */
-type ReceivedWorkPayload<K extends WorkEventType> = K extends 'session_registered' ? WorkSessionFields
-  : K extends 'session_linked' ? WorkLinkFields : Partial<WorkPayloads[K]>;
+type ReceivedWorkPayload<K extends WorkEventType> = K extends 'worker_state' | 'session_registered' | 'session_linked'
+  ? WorkPayloads[K] : Partial<WorkPayloads[K]>;
 export type ReceivedWorkFact = {[K in WorkEventType]: {type: K; payload: ReceivedWorkPayload<K>}}[WorkEventType];
 export interface DecodedWorkEvent {
   event: WorkJournalEvent;

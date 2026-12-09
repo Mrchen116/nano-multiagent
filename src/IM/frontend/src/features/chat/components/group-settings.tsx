@@ -1,11 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { useTranslation } from "../../../i18n";
-import { Avatar, colorForAgent } from "./avatar";
-
-// Fixed (non-agent) avatar colour for the human "you" member — agents derive
-// their colour from colorForAgent (display_name seed).
-const SELF_AVATAR_COLOR = "oklch(0.55 0.14 255)";
+import { Avatar, agentAvatarId } from "./avatar";
 
 /** One row in the group member list, pre-resolved by the workspace. */
 export interface GroupSettingsMember {
@@ -15,22 +11,27 @@ export interface GroupSettingsMember {
   userId: string | null;
   type: "user" | "agent" | "system";
   displayName: string;
+  username?: string | null;
   isSelf: boolean;
   isCreator: boolean;
   status?: "online" | "offline" | null;
   isStale?: boolean | null;
 }
 
-/** A candidate agent for the add-members picker (already filtered to non-members). */
+/** A candidate agent or colleague for the add-members picker (already filtered to non-members). */
 export interface GroupSettingsAgentOption {
   agentId: string;
   type?: "user" | "agent";
   displayName: string;
+  username?: string | null;
   status?: "online" | "offline" | null;
 }
 
 export interface GroupSettingsProps {
   readOnly?: boolean;
+  privateAgentLocked?: boolean;
+  projectAgentLocked?: boolean;
+  foreignProjectAgentMemberLocked?: boolean;
   visibility?: "public" | "private";
   canChangeVisibility?: boolean;
   onVisibilityChange?(visibility: "public" | "private"): Promise<unknown>;
@@ -54,6 +55,7 @@ export interface GroupSettingsProps {
   onLeave?(): void | Promise<unknown>;
   onDissolve(): void | Promise<unknown>;
   onOpenAgentConfig(agentId: string): void;
+  onSelectHumanMember?(userId: string, element: HTMLButtonElement): void;
 }
 
 /**
@@ -84,6 +86,7 @@ export function GroupSettings(props: GroupSettingsProps) {
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(title);
   const [adding, setAdding] = useState(false);
+  const [addSearch, setAddSearch] = useState("");
   const [selectedAgentIds, setSelectedAgentIds] = useState<string[]>([]);
   const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(null);
   const [confirmingDissolve, setConfirmingDissolve] = useState(false);
@@ -128,8 +131,15 @@ export function GroupSettings(props: GroupSettingsProps) {
     );
   }
 
+  function openAdd() {
+    setAddSearch("");
+    setActionError(null);
+    setAdding(true);
+  }
+
   function closeAdd() {
     setAdding(false);
+    setAddSearch("");
     setSelectedAgentIds([]);
     setActionError(null);
   }
@@ -161,19 +171,14 @@ export function GroupSettings(props: GroupSettingsProps) {
   ) : null;
 
   // ─── Avatar cluster (group identity) ──────────────────────────────────────
-  const clusterMembers = agentMembers.length > 0 ? agentMembers : members;
+  const clusterMembers = members.filter((m) => m.type !== "system");
   const clusterAvatars = (size: number) => {
     const shown = clusterMembers.slice(0, 3);
     const extra = clusterMembers.length - shown.length;
     return (
       <div className="group-settings-cluster">
         {shown.map((m) => (
-          <Avatar
-            key={m.id}
-            initials={m.displayName}
-            color={m.isSelf ? SELF_AVATAR_COLOR : colorForAgent({ display_name: m.displayName })}
-            size={size}
-          />
+          <Avatar key={m.id} id={m.userId ?? (m.type === "agent" ? agentAvatarId(m.id) : m.id)} size={size} />
         ))}
         {extra > 0 && (
           <span className="group-settings-cluster-more" style={{ width: size, height: size }}>
@@ -221,23 +226,59 @@ export function GroupSettings(props: GroupSettingsProps) {
   );
 
   // ─── Add-members picker body (shared between inline drawer + mobile screen) ─
+  const orderedAddable = [
+    ...addableAgents.filter((a) => a.type === "user"),
+    ...addableAgents.filter((a) => a.type !== "user")
+  ];
+  const rawAddSearch = addSearch.trim().toLowerCase();
+  const userAddSearch = rawAddSearch.startsWith("@") ? rawAddSearch.slice(1) : rawAddSearch;
+  const filteredAddable = !rawAddSearch
+    ? orderedAddable
+    : orderedAddable.filter((a) => {
+        if (a.displayName.toLowerCase().includes(rawAddSearch)) return true;
+        if (a.type === "user") {
+          if (!a.username || !userAddSearch) return false;
+          const uname = a.username.toLowerCase();
+          return uname.includes(rawAddSearch) || uname.includes(userAddSearch);
+        }
+        return a.agentId.toLowerCase().includes(rawAddSearch);
+      });
   const pickerRows =
-    addableAgents.length === 0 ? (
+    orderedAddable.length === 0 ? (
       <div className="group-settings-empty">
         <span className="group-settings-empty-icon" aria-hidden="true">👥</span>
         <p>{t("chat.groupSettings.noAddableAgents")}</p>
       </div>
     ) : (
-      addableAgents.map((a) => {
-        const on = selectedAgentIds.includes(a.agentId);
-        return (
-          <label key={a.agentId} className={`group-settings-pick${on ? " group-settings-pick--on" : ""}`}>
-            <input type="checkbox" checked={on} aria-label={a.displayName} onChange={() => toggleAgent(a.agentId)} />
-            <Avatar initials={a.displayName} color={colorForAgent({ display_name: a.displayName })} size={30} />
-            <span className="group-settings-pick-name">{a.displayName}</span>
-          </label>
-        );
-      })
+      <>
+        <div className="group-settings-add-search-wrap">
+          <input
+            type="search"
+            className="chat-sidebar-search"
+            aria-label={t("chat.contacts.search")}
+            placeholder={t("chat.contacts.search")}
+            value={addSearch}
+            onChange={(e) => setAddSearch(e.target.value)}
+          />
+        </div>
+        {filteredAddable.length === 0 ? (
+          <p className="group-settings-empty-search">{t("chat.contacts.empty")}</p>
+        ) : (
+          filteredAddable.map((a) => {
+            const on = selectedAgentIds.includes(a.agentId);
+            return (
+              <label key={a.agentId} className={`group-settings-pick${on ? " group-settings-pick--on" : ""}`}>
+                <input type="checkbox" checked={on} aria-label={a.displayName} onChange={() => toggleAgent(a.agentId)} />
+                <Avatar id={a.type === "user" ? a.agentId : agentAvatarId(a.agentId)} size={30} />
+                <span className="group-settings-member-text">
+                  <span className="group-settings-pick-name">{a.displayName}</span>
+                  {a.type === "user" && a.username && <span className="group-settings-member-sub">@{a.username}</span>}
+                </span>
+              </label>
+            );
+          })
+        )}
+      </>
     );
 
   // ─── Member row (shared) ──────────────────────────────────────────────────
@@ -273,10 +314,20 @@ export function GroupSettings(props: GroupSettingsProps) {
             >
               {memberFace(m)}
             </button>
+          ) : m.type === "user" && !m.isSelf && m.userId && !manageMode && props.onSelectHumanMember ? (
+            <button
+              type="button"
+              className="group-settings-member-body group-settings-member-body--link"
+              onClick={(event) => props.onSelectHumanMember?.(m.userId!, event.currentTarget)}
+            >
+              {memberFace(m)}
+            </button>
           ) : (
             <div className="group-settings-member-body">{memberFace(m)}</div>
           )}
-          {m.type === "agent" && !manageMode && <span className="group-settings-chev" aria-hidden="true">›</span>}
+          {((m.type === "agent" && !manageMode) || (m.type === "user" && !m.isSelf && m.userId && !manageMode && props.onSelectHumanMember)) && (
+            <span className="group-settings-chev" aria-hidden="true">›</span>
+          )}
         </div>
         {confirming && (
           <div className="group-settings-inline-confirm">
@@ -308,18 +359,16 @@ export function GroupSettings(props: GroupSettingsProps) {
     const statusText =
       m.type === "agent"
         ? `${m.status === "online" ? t("chat.groupSettings.online") : t("chat.groupSettings.offline")} · ${t("chat.groupSettings.agentRole")}`
-        : m.isSelf ? t("chat.groupSettings.self") : t("chat.contacts.person");
+        : m.isSelf
+        ? (m.username ? `@${m.username} · ${t("chat.groupSettings.self")}` : t("chat.groupSettings.self"))
+        : (m.username ? `@${m.username}` : t("chat.contacts.person"));
     return (
       <>
         <span
           className={m.isStale ? "group-settings-av--stale" : undefined}
           title={m.isStale ? t("chat.groupSettings.stale") : undefined}
         >
-          <Avatar
-            initials={m.displayName}
-            color={m.isSelf ? SELF_AVATAR_COLOR : colorForAgent({ display_name: m.displayName })}
-            size={34}
-          />
+          <Avatar id={m.userId ?? (m.type === "agent" ? agentAvatarId(m.id) : m.id)} size={34} />
         </span>
         <span className="group-settings-member-text">
           <span className="group-settings-member-name">
@@ -353,11 +402,22 @@ export function GroupSettings(props: GroupSettingsProps) {
     </button>
   );
 
-  const visibilityControl = props.visibility && <label className="group-settings-preferences">{t("tasks.visibility")}<select aria-label={t("tasks.visibility")} value={props.visibility} disabled={!props.canChangeVisibility || readOnly || isBusy} onChange={e => void runAction(() => props.onVisibilityChange?.(e.target.value as "public" | "private"))}><option value="public">{t("tasks.public")}</option><option value="private">{t("tasks.private")}</option></select></label>;
-  const preferences = onPreferenceChange ? <div className="group-settings-preferences">
-    <label><input type="checkbox" disabled={readOnly} checked={!!isPinned} onChange={e => void runAction(() => onPreferenceChange({is_pinned:e.target.checked}))}/>{t("chat.preferences.pin")}</label>
-    <label><input type="checkbox" disabled={readOnly} checked={!!isMuted} onChange={e => void runAction(() => onPreferenceChange({is_muted:e.target.checked}))}/>{t("chat.preferences.mute")}</label>
-  </div> : null;
+  const settingsControls = (props.visibility || onPreferenceChange) && <div className="group-settings-controls">
+    {props.visibility && <label className="group-settings-control group-settings-control--visibility">
+      <span>{t('tasks.visibility')}</span>
+      <select className="group-settings-select" aria-label={t('tasks.visibility')} value={props.visibility} disabled={!props.canChangeVisibility || readOnly || isBusy}
+        onChange={e => void runAction(() => props.onVisibilityChange?.(e.target.value as 'public' | 'private'))}>
+        <option value="public">{t('tasks.public')}</option><option value="private">{t('tasks.private')}</option>
+      </select>
+    </label>}
+    {props.privateAgentLocked
+      ? <p className="group-settings-meta" style={{ margin: "2px 0 6px" }}>{t("chat.groupSettings.privateAgentVisibilityLocked")}</p>
+      : props.projectAgentLocked && <p className="group-settings-meta" style={{ margin: "2px 0 6px" }}>{t("chat.groupSettings.projectAgentVisibilityLocked")}</p>}
+    {onPreferenceChange && <>
+      <label className="group-settings-control"><span>{t('chat.preferences.pin')}</span><input className="group-settings-switch" type="checkbox" role="switch" disabled={readOnly || isBusy} checked={!!isPinned} onChange={e => void runAction(() => onPreferenceChange({is_pinned:e.target.checked}))} /></label>
+      <label className="group-settings-control"><span>{t('chat.preferences.mute')}</span><input className="group-settings-switch" type="checkbox" role="switch" disabled={readOnly || isBusy} checked={!!isMuted} onChange={e => void runAction(() => onPreferenceChange({is_muted:e.target.checked}))} /></label>
+    </>}
+  </div>;
 
   // ─── Mobile: full-screen add picker takes over the whole screen ────────────
   if (isMobile && adding) {
@@ -371,6 +431,8 @@ export function GroupSettings(props: GroupSettingsProps) {
           <span className="group-settings-nav-spacer" />
         </div>
         {errorBanner}
+        {props.privateAgentLocked && <p className="group-settings-meta" style={{ padding: "8px 16px 0", margin: 0 }}>{t("chat.groupSettings.privateAgentVisibilityLocked")}</p>}
+        {props.foreignProjectAgentMemberLocked && <p className="group-settings-meta" style={{ padding: "8px 16px 0", margin: 0 }}>{t("chat.groupSettings.foreignProjectAgentMemberLocked")}</p>}
         <div className="group-settings-mobile-scroll">
           <div className="group-settings-pick-list">{pickerRows}</div>
         </div>
@@ -422,7 +484,7 @@ export function GroupSettings(props: GroupSettingsProps) {
             <ul className="group-settings-card">
               {!manageMode && !readOnly && (
                 <li className="group-settings-add-row">
-                  <button type="button" className="group-settings-add-link" onClick={() => setAdding(true)}>
+                  <button type="button" className="group-settings-add-link" onClick={openAdd}>
                     <span className="group-settings-add-icon" aria-hidden="true">＋</span>
                     {t("chat.groupSettings.addMembers")}
                   </button>
@@ -432,7 +494,7 @@ export function GroupSettings(props: GroupSettingsProps) {
             </ul>
           </div>
           <div className="group-settings-group">
-            {visibilityControl}{preferences}
+            {settingsControls}
             <div className="group-settings-card group-settings-card--danger">{dissolveBlock}</div>
           </div>
         </div>
@@ -459,44 +521,49 @@ export function GroupSettings(props: GroupSettingsProps) {
           <div className="group-settings-meta">{t("chat.groupSettings.memberCount", { count: members.length })}</div>
         </div>
 
-        {errorBanner}
+        <div className="group-settings-content">
+          {errorBanner}
 
-        <div className="group-settings-section">
-          <span className="group-settings-section-label">
-            {t("chat.groupSettings.members")} · {members.length}
-          </span>
-          {!adding && !readOnly && (
-            <button type="button" className="group-settings-add-link" onClick={() => setAdding(true)}>
-              ＋ {t("chat.groupSettings.addMembers")}
-            </button>
-          )}
-        </div>
+          <div className="group-settings-section">
+            <span className="group-settings-section-label">
+              {t("chat.groupSettings.members")} · {members.length}
+            </span>
+            {!adding && !readOnly && (
+              <button type="button" className="group-settings-add-link" onClick={openAdd}>
+                ＋ {t("chat.groupSettings.addMembers")}
+              </button>
+            )}
+          </div>
 
-        {adding && (
-          <div className="group-settings-addbox">
-            <div className="group-settings-addbox-head">{t("chat.groupSettings.addMembersTitle")}</div>
-            <div className="group-settings-pick-list">{pickerRows}</div>
-            {addableAgents.length > 0 && (
+          {adding && (
+            <div className="group-settings-addbox">
+              <div className="group-settings-addbox-head">{t("chat.groupSettings.addMembersTitle")}</div>
+              {props.foreignProjectAgentMemberLocked && (
+                <p className="group-settings-meta" style={{ margin: "0 0 6px", padding: "6px 13px 0" }}>{t("chat.groupSettings.foreignProjectAgentMemberLocked")}</p>
+              )}
+              <div className="group-settings-pick-list">{pickerRows}</div>
               <div className="group-settings-addbox-foot">
-                <button
-                  type="button"
-                  className="chat-modal-btn-primary"
-                  disabled={selectedAgentIds.length === 0 || isBusy}
-                  onClick={submitAdd}
-                >
-                  {t("chat.groupSettings.addCount", { count: selectedAgentIds.length })}
-                </button>
+                {addableAgents.length > 0 && (
+                  <button
+                    type="button"
+                    className="chat-modal-btn-primary"
+                    disabled={selectedAgentIds.length === 0 || isBusy}
+                    onClick={submitAdd}
+                  >
+                    {t("chat.groupSettings.addCount", { count: selectedAgentIds.length })}
+                  </button>
+                )}
                 <button type="button" className="chat-modal-btn-ghost" onClick={closeAdd}>
                   {t("chat.groupSettings.cancel")}
                 </button>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          )}
 
-        <ul className="group-settings-list">{members.map(memberRow)}</ul>
+          <ul className="group-settings-list">{members.map(memberRow)}</ul>
 
-        {visibilityControl}{preferences}
+          {settingsControls}
+        </div>
         <div className="group-settings-danger-zone">{dissolveBlock}</div>
       </aside>
     </>

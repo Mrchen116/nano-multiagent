@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ImContext } from '../../../../../apps/im-server/src/context.js';
+import { createServer } from '../../../../../apps/im-server/src/server.js';
+
+const directory = await mkdtemp(join(tmpdir(), 'nano-ios-im-contract-'));
+type ImServer = Awaited<ReturnType<typeof createServer>>;
+const companyRequests: { action: string; media?: string; bytes: Buffer[] }[] = [];
+const programResponses = new Set<string>();
+const discards = new Set<number>();
+let threadWithoutAttachments = false;
+const initializing = channel('fastify.initialization');
+function observe(message: unknown) {
+  const { fastify } = message as { fastify: ImServer };
+  fastify.addHook('preParsing', (request, _reply, payload, done) => {
+    const action = /^\/im\/v1\/company\/(?:members\/[^/]+\/)?(join|approve|suspend)$/.exec(request.url)?.[1];
+    if (request.method === 'POST' && action) {
+      const frame = { action, media: request.headers['content-type'], bytes: [] as Buffer[] };
+      companyRequests.push(frame);
+      payload.on('data', chunk => frame.bytes.push(Buffer.from(chunk)));
+    }
+    done(null, payload);
+  });
+  fastify.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.endsWith('/interaction-background/discard')) {
+      discards.add(reply.statusCode);
+      if (reply.statusCode === 200) assert.equal(typeof JSON.parse(String(payload)).discarded_through, 'string');
+      if (reply.statusCode === 204) assert.ok(payload == null || payload === '');
+    }
+    if (request.method === 'POST' && request.url.endsWith('/messages') && request.body && typeof request.body === 'object'
+      && 'thread_root_message_id' in request.body && !('attachments' in request.body) && reply.statusCode < 300) threadWithoutAttachments = true;
+    if (request.url !== '/im/v1/auth/login' && request.url !== '/im/v1/auth/register') return payload;
+    if (reply.statusCode >= 400) return payload;
+    assert.equal(request.headers['x-im-session'], undefined, request.url);
+    assert.equal(reply.getHeader('set-cookie'), undefined, request.url);
+    const result = JSON.parse(String(payload));
+    assert.ok(typeof result.refresh_token === 'string' && result.refresh_token.length > 0, request.url);
+    programResponses.add(request.url);
+    return payload;
+  });
+}
+
+let app: ImServer | undefined;
+try {
+  initializing.subscribe(observe);
+  let opening;
+  try {
+    opening = createServer({ dbPath: join(directory, 'im.db'), uploadDir: join(directory, 'uploads'), publicUrl: 'http://127.0.0.1', jwtSecret: 'ios-contract-test' });
+  } finally {
+    initializing.unsubscribe(observe);
+  }
+  app = await opening;
+  const { identity } = app.getDecorator<ImContext>('im');
+  const admin = await identity.register('ios-contract-admin', 'isolated-contract-password', 'Contract Admin');
+  identity.initializeCompany(admin.user.id);
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  const runner = spawn('xcodebuild', process.argv.slice(2), {
+    stdio: 'inherit',
+    env: { ...process.env, TEST_RUNNER_NANO_IOS_CONTRACT_ORIGIN: origin, TEST_RUNNER_NANO_IM_BASE_URL: origin },
+  });
+  const cancel = () => { runner.kill('SIGTERM'); };
+  process.once('SIGTERM', cancel);
+  process.once('SIGINT', cancel);
+  try {
+    const [code, signal] = await once(runner, 'exit');
+    assert.equal(code, 0, 'xcodebuild failed' + (signal ? ' with ' + signal : ''));
+  } finally {
+    process.off('SIGTERM', cancel);
+    process.off('SIGINT', cancel);
+  }
+  assert.deepEqual([...programResponses].sort(), ['/im/v1/auth/login', '/im/v1/auth/register']);
+  assert.deepEqual([...new Set(companyRequests.map(request => request.action))].sort(), ['approve', 'join', 'suspend']);
+  for (const request of companyRequests) {
+    assert.equal(request.media?.split(';')[0], 'application/json', request.action);
+    assert.deepEqual(JSON.parse(Buffer.concat(request.bytes).toString('utf8')), {}, request.action);
+  }
+  assert.deepEqual([...discards].sort(), [200,204]);
+  assert.ok(threadWithoutAttachments, 'Thread send did not exercise the optional attachments input');
+  console.log('iOS program register/login and company join/approve/suspend passed on the IM listener.');
+} finally {
+  try { await app?.close(); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}

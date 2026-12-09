@@ -1,4 +1,17 @@
+import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
+import { randomUuid } from "../../../random-uuid";
+import { formatHM } from "../message-time";
+import { DesktopHistoryRows, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
+import { ThreadColumn } from "./thread-column";
+import { ChatComposer } from "./chat-composer";
+import { canReplyMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
+import { buildReplacedInteractiveIds, MessageDeliveryStatus, MessageUpdateWaitNotice, timelineTimeDividers } from "./message-status-meta";
+import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
+import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
+import { AgentActivityPopover, type AgentActivityAnchor } from "./agent-activity-popover";
+import { ActorProfilePopover, type ActorProfileAnchor } from "./actor-profile-popover";
 import * as Dialog from "@radix-ui/react-dialog";
+import { Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -6,33 +19,35 @@ import React, {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent
 } from "react";
 import { Link } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
+import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
+import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
+import {
+  getPublicImBaseUrl,
+  remarkStripBareUrlTrailingPunctuation,
+  splitBareUrls,
+} from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
+import { EventSourceProposalCard } from "./event-source-proposal-card";
+import { CredentialRequestCard } from "./credential-request-card";
+import { MessageTaskCards } from "./message-task-cards";
 import {
   classifyChatLink,
   extractCodeText,
   isLabelJustUrl,
-  resolveContextMenuModality,
   serializeMessageBody,
-  shouldKeepNativeContextMenu,
-  type ContextMenuContextFacts,
-  type RecentPointerRecord
 } from "./message-content-policy";
 import { AttachmentLink } from "../attachments/attachment-link";
 import { protectedResourceUrl } from "./message-image";
-import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
-import { AttachmentChip } from "../attachments/attachment-chip";
-import { AttachmentDropzone } from "../attachments/attachment-dropzone";
+import { useUploadRetryClock } from "../attachments/composer-attachment-card";
+import { AttachmentChip, isRasterImageMime } from "../attachments/attachment-chip";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
 import {
   classifyConversationKind,
@@ -41,65 +56,94 @@ import {
   type Conversation,
   type MentionCandidate,
   type Message,
+  type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, GroupAvatar, colorForAgentSeed, foregroundForAvatar, directPersonAvatarName } from "./avatar";
-import { KindBadge } from "./kind-badge";
-import { parseMentions, mentionNameMap, mentionDisplayName } from "./mention-parser";
-import { MentionPicker } from "./mention-picker";
+import { Avatar, AvatarIdentities, ConversationAvatar, directAvatarId, pairAvatarIds } from "./avatar";
+import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
+import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
 import type { NodeUpdateView } from '../../settings/im-settings-api';
 import { PermissionCard } from "./permission-card";
-import { SlashPicker } from "./slash-picker";
-import {
-  matchSlashTrigger,
-  type SlashCandidate,
-  type SlashCommandCandidate,
-  type SlashSkillCandidate,
+import type {
+  SlashCommandCandidate,
+  SlashSkillCandidate,
 } from "./slash-candidates";
 import { TokenChip } from "./token-chip";
-import { formatDuration, ToolCallsPanel } from "./tool-calls-panel";
+import { ToolCallsPanel } from "./tool-calls-panel";
 import { remarkMention } from "./remark-mention";
 import { formatSystemNotice } from "../system-notice";
+import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
+import { PersonPopover, type PersonPopoverAnchor } from "./person-popover";
 import {
-  cloneComposerSnapshot,
-  clearComposerSending,
+  editComposerDraft,
+  useComposerDraft,
+  persistDesktopComposerDrafts,
   EMPTY_COMPOSER_SNAPSHOT,
-  isComposerSending,
-  markComposerSending,
-  subscribeComposerStore,
+  threadDraftKey,
   writeComposerSnapshot,
   composerStoreFor,
   type ComposerUpload,
   type ComposerSnapshot
 } from "./composer-draft-store";
 
-import type { InteractiveSelection } from "../interactive/interactive-card";
-const InteractiveCard = React.lazy(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
-import type { InteractionReplyInput } from "../interactive/types";
-import { lookupMessageAttempt } from "../chat-api";
-import { listSendAttempts, prepareSendAttempt, removeSendAttempt, type SendAttempt } from "./send-attempt-store";
+import {
+  deleteOptimisticSend,
+  enqueueOptimisticSend,
+  hydrateOptimisticSends,
+  reconcileConfirmedMessages,
+  registerOptimisticCallbacks,
+  retryOptimisticSend,
+  syncOptimisticConversationKind,
+  useOptimisticSends,
+  visualMessageKey,
+} from "../optimistic-send-store";
+import {
+  OptimisticFailedContextMenu,
+  OptimisticMessageRow,
+  ReeditConflictDialog,
+  optimisticItemToMessage,
+  useOptimisticReedit,
+} from "./optimistic-send-bubble";
 
-type DraftMention = {
-  label: string;       // e.g. "@架构" — visible text inserted into textarea
-  type: "agent" | "user";
-  target_id: string;
-};
+import { lazyWithChunkRecovery } from "../../../app/lazy-chunk-recovery";
+
+const InteractiveCard = lazyWithChunkRecovery(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
+import type { InteractionReplyInput } from "../interactive/types";
 
 export type { ComposerSnapshot };
+export { timelineTimeDividers };
+
+const EMPTY_UPLOADS: ComposerUpload[] = [];
+
+export interface ReadingPosition {
+  anchorId: string;
+  offset: number;
+  latestId: string;
+  latestAt: number;
+}
 
 export interface MessagePaneProps {
+  readingPositions?: Map<string, ReadingPosition>;
+  initialHistoryStatus?: React.ReactNode;
+  savedTopicLinks?: React.ReactNode;
+  cooperationAgent?: CooperationGuideAgent;
   conversation: Conversation;
+  historyProcess?: { accountId: string; revision: number; load: (id: string, signal: AbortSignal) => Promise<Message> };
   /** Owner-only collaboration summary, within the existing scrollable chat. */
   collaborationContent?: React.ReactNode;
   lifecycleNotice?: React.ReactNode;
   headerActions?: React.ReactNode;
   focusMessageId?: string | null;
-  personalAgent?: boolean;
-  /** Owner PA only, after the initial history request has confirmed an empty chat. */
-  personalStarterExamples?: boolean;
+  directReadThroughId?: string;
+  initialThreadId?: string | null;
+  threadMessageId?: string | null;
+  unreadThreads?: import("../chat-types").UnreadThreadSummary[];
+  onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
+  onOpenThread?(id: string): void;
+  onCloseLocatedThread?(): void;
   returnNavigation?: React.ReactNode;
   /** Typed timeline keeps durable non-message entries out of MessageBubble. */
   timeline?: TimelineItem[];
@@ -107,7 +151,12 @@ export interface MessagePaneProps {
   messages?: Message[];
   mentionCandidates: MentionCandidate[];
   onComposeMessage?(target: string, text: string): Promise<void>;
+  onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
   draftSeed?: { id: string; conversationId?: string; text: string; replace?: boolean; focusOnly?: boolean } | null;
+  mentionSeed?: { id: string; conversationId: string; userId: string; displayName: string } | null;
+  onMentionSeedConsumed?: () => void;
+  contacts?: Contact[];
+  onStartDirectChat?(contact: Contact): Promise<void> | void;
   /** feat-430: enabled skills for this conversation's agent(s), for the slash picker. */
   slashSkills?: SlashSkillCandidate[];
   /** feat-517: authoritative dynamic commands supplied by the active Agent runtime. */
@@ -116,13 +165,17 @@ export interface MessagePaneProps {
   nodeStatus?: "online" | "offline";
   nodeId?: string | null;
   nodeUpdate?: NodeUpdateView;
-  /** Agent color for header avatar (direct-agent conversations). */
-  agentColor?: string | null;
-  /** Agent initials for header avatar (direct-agent conversations). */
-  agentInitials?: string | null;
-  /** Compact mobile chat header (< 768px). Desktop layout (R7-5 Node chip + ⚙ + KindBadge + participants) is preserved when false/undefined. */
+  /** Mobile navigation and touch-sized conversation actions. */
   isMobile?: boolean;
-  onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, interactionContexts?: import("../interactive/types").InteractionContextInput[]): void | Promise<void | Message>;
+  /** Gate remote child fetches (such as thread history) until auth and detail verification succeed. */
+  remoteEnabled?: boolean;
+  /** Allow Desktop read-history fallback rows inside the thread column before online replies arrive. */
+  allowSavedHistory?: boolean;
+  /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
+  isOffline?: boolean;
+  onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
+  useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
   onRecovered?(message: Message): void;
   /** Route a local persistence failure through the existing send error owner. */
@@ -131,6 +184,7 @@ export interface MessagePaneProps {
   onOpenConfig?(): void;
   onJoin?: () => Promise<void>;
   onOpenTasks?(): void;
+  tasksOpen?: boolean;
   onRename?(title: string): Promise<unknown>;
   /** Send mutation error message, shown as an in-app toast. */
   sendError?: string | null;
@@ -160,6 +214,7 @@ export interface MessagePaneProps {
   configLabel?: string;
   onPreferenceChange?(patch: { is_pinned?: boolean; is_muted?: boolean }): Promise<unknown>;
   globalAgentIds?: string[];
+  manageableWorkAgentIds?: string[];
   agentNodeNames?: Record<string, string>;
   /** Reports each rejected attachment to the page-level error owner. */
   /**
@@ -169,53 +224,11 @@ export interface MessagePaneProps {
   composerStore?: Map<string, ComposerSnapshot>;
 }
 
-const MENTION_RE = /@([^@\s]*)$/;
 const NEAR_BOTTOM_PX = 80;
 
 /**
- * Build the overlay mirror nodes for the composer textarea.
- *
- * bugfix-358 (composer): textarea 现在装可见形式 `@DisplayName`(不是 wire XML),
- * 字符宽度与视觉一致, IME 输入框光标定位自然对齐。mirror 仅做 `@word` 高亮装饰。
- * wire 转换(可见 → `<mention/>` XML)在 commit() send 前根据 draftMentions 状态完成。
- */
-function buildMirrorNodes(text: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const MENTION_HIGHLIGHT_RE = /@[\w一-龥][^\s@]*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = MENTION_HIGHLIGHT_RE.exec(text)) !== null) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    nodes.push(<mark key={m.index} className="chat-composer-mention-highlight">{m[0]}</mark>);
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  // Mirror needs a trailing zero-width space so the last line has correct height.
-  nodes.push("​");
-  return nodes;
-}
-
-/**
- * Reconstruct wire content from visible draft + picker-tracked mention metadata.
- *
- * 遍历每个 tracked mention,在 draft 中按 label 找第一处匹配替换为对应的 inline XML 标签。
- * 同一 label 多次出现(用户连续选同一 agent): 每次循环替换第一处, 下一轮自然替换下一处。
- * 用户已删除某 label: indexOf 返回 -1, 该项跳过——不会污染最终 wire 文本。
- */
-function reconstructWireContent(draftText: string, mentions: DraftMention[]): string {
-  let wire = draftText;
-  for (const m of mentions) {
-    const pos = wire.indexOf(m.label);
-    if (pos === -1) continue;
-    const xml = `<mention type="${m.type}" target_id="${m.target_id}"/>`;
-    wire = wire.slice(0, pos) + xml + wire.slice(pos + m.label.length);
-  }
-  return wire;
-}
-
-/**
  * Right-hand message pane — header (avatar / title / participants / node chip /
- * kind badge / ⚙) + messages list + composer (with @mention picker for groups).
+ * conversation actions) + messages list + composer (with @mention picker for groups).
  *
  * The component is fully controlled by the caller for `messages` and the
  * `onSend` callback fires when the user hits Send or desktop Enter. The composer holds
@@ -230,34 +243,52 @@ function reconstructWireContent(draftText: string, mentions: DraftMention[]): st
  */
 export function MessagePane({
   conversation,
+  readingPositions,
+  initialHistoryStatus,
+  savedTopicLinks,
+  historyProcess,
   collaborationContent,
   lifecycleNotice,
   headerActions,
   focusMessageId,
-  personalAgent = false,
-  personalStarterExamples = false,
+  initialThreadId,
+  directReadThroughId,
+  threadMessageId,
+  unreadThreads,
+  onJumpToUnreadThread,
+  onOpenThread,
+  onCloseLocatedThread,
+  cooperationAgent,
   returnNavigation,
   timeline,
   messages: messagesProp,
   mentionCandidates,
   draftSeed = null,
+  mentionSeed = null,
+  onMentionSeedConsumed,
+  contacts,
+  onStartDirectChat,
   onComposeMessage,
+  onCredentialConverged,
   slashSkills = [],
   slashCommands = [],
   nodeName,
   nodeStatus = "offline",
   nodeId,
   nodeUpdate,
-  agentColor,
-  agentInitials,
   isMobile = false,
+  remoteEnabled = true,
+  allowSavedHistory = true,
+  isOffline = false,
   onSend,
+  useDirectOutbox = false,
   onRecovered,
   onSendFailure,
   onBack,
   onOpenConfig,
   onJoin,
   onOpenTasks,
+  tasksOpen,
   onRename,
   sendError,
   selfUserId = null,
@@ -274,86 +305,68 @@ export function MessagePane({
   configLabel,
   onPreferenceChange,
   globalAgentIds = [],
+  manageableWorkAgentIds = [],
   agentNodeNames = {},
   onDraftSeedConsumed,
   composerStore
 }: MessagePaneProps) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const messages = messagesProp ?? timeline?.flatMap((item) => item.type === "message" ? [item.message] : []) ?? [];
-  const renderedTimeline = timeline ?? messages.map((message) => ({ type: "message" as const, message }));
+  const hasFocusedMessage = Boolean(focusMessageId);
+  const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
+    .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
+  const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
+  const canStartThread = (message: Message) => !conversation.external_source && conversation.can_write !== false && canReplyMessage(message) &&
+    (message.sender.type !== "agent" || message.delivery_status === "completed");
   const timeDividers = timelineTimeDividers(renderedTimeline, i18n.language);
   const anchoredMessageIds = new Set(messages.map((message) => message.id));
-  const backgrounds = useRef<Record<string, Record<string, InteractiveSelection>>>({});
-  const [sendAttempts, setSendAttempts] = useState<Record<string, SendAttempt>>({});
-  const pendingInteraction = sendAttempts[conversation.id]?.contexts.length ? sendAttempts[conversation.id] : undefined;
-  function clearSendAttempt(cid: string, key?: string) {
-    setSendAttempts(current => {
-      if (key && current[cid]?.key !== key) return current;
-      const next={...current}; delete next[cid]; return next;
-    });
-  }
-  const chooseInteraction = useCallback((next: InteractiveSelection) => {
-    const chat = backgrounds.current[next.conversationId] ??= {};
-    const previous = chat[next.source_message_id];
-    chat[next.source_message_id] = next;
-    if (previous && JSON.stringify(previous.state) !== JSON.stringify(next.state)
-      && displayedConversationIdRef.current === next.conversationId) {
-      liveComposerRef.current = {...liveComposerRef.current,revision:crypto.randomUUID()};
+  const {session:desktopHistory} = useDesktopHistory();
+  const optimisticOwner = selfUserId ?? "";
+  const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id);
+  const confirmedMessageKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of messages) {
+      set.add(m.id);
+      if (m.client_idempotency_key) set.add(m.client_idempotency_key);
     }
-  }, []);
+    return set;
+  }, [messages]);
+  const tailOptimistic = useMemo(
+    () => optimisticItems.filter(item => !confirmedMessageKeys.has(item.key)),
+    [optimisticItems, confirmedMessageKeys],
+  );
   const submittedMessages = new Map(messages.filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply).map(m => [m.interaction_reply!.source_message_id, m.id]));
-  const replacedIds = new Set(messages.flatMap(m => m.interactive?.supersedes_message_id ? [m.interactive.supersedes_message_id] : []));
+  const replacedIds = buildReplacedInteractiveIds(messages);
 
-  const localComposerStoreRef = useRef<Map<string, ComposerSnapshot>>(new Map());
-  const composerSnapshots = composerStore
-    ?? (import.meta.env.MODE === "test" ? localComposerStoreRef.current : composerStoreFor(selfUserId));
-  // 从仓库起状态：StrictMode 会先卸再挂，cleanup 若读到空初始 state 会把已存草稿盖掉。
-  const initialSnapshot = composerSnapshots.get(conversation.id);
-  const [draft, setDraft] = useState(initialSnapshot?.draft ?? "");
-  const [draftMentions, setDraftMentions] = useState<DraftMention[]>(
-    () => (initialSnapshot ? [...initialSnapshot.draftMentions] : [])
-  );
-  const [pending, setPending] = useState<Attachment[]>(
-    () => (initialSnapshot ? [...initialSnapshot.pending] : [])
-  );
-  const [uploads, setUploads] = useState(initialSnapshot?.uploads ?? []);
+  const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
+  const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
+  const { draft, draftMentions, replyTo, pending, slashDismissed } = snapshot;
+  const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
+  const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
+    editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
+  const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
+  useEffect(() => { setOpenThreadId(initialThreadId ?? null); }, [initialThreadId]);
+  function openThread(id: string) {
+    setOpenThreadId(id);
+    onOpenThread?.(id);
+  }
   const failed = uploads.filter(item => item.status === "failed");
   const uploading = uploads.filter(item => item.status === "queued" || item.status === "uploading").length;
-  const [retryClock, setRetryClock] = useState(Date.now());
-  useEffect(() => {
-    const now = Date.now();
-    // A new failure or a restored draft must not compare against an old clock.
-    setRetryClock(now);
-    if (!failed.some(item => (item.retryAt ?? 0) > now)) return;
-    const timer = window.setInterval(() => setRetryClock(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [uploads]);
-  const [composerSending, setComposerSending] = useState(() => isComposerSending(conversation.id));
-  // feat-430: Esc / click-outside hides the slash picker but keeps the `/` text;
-  // any further typing re-opens it (reset on draft change).
-  const [slashDismissed, setSlashDismissed] = useState(initialSnapshot?.slashDismissed ?? false);
-  const displayedConversationIdRef = useRef(conversation.id);
-  const sendingConversationIdRef = useRef<string | null>(null);
-  const liveComposerRef = useRef<ComposerSnapshot>({
-    revision: initialSnapshot?.revision,
-    draft: initialSnapshot?.draft ?? "",
-    draftMentions: initialSnapshot ? [...initialSnapshot.draftMentions] : [],
-    pending: initialSnapshot ? [...initialSnapshot.pending] : [],
-    slashDismissed: initialSnapshot?.slashDismissed ?? false
-  });
-  const previousComposer = liveComposerRef.current;
-  const sameDraft = JSON.stringify([previousComposer.draft,previousComposer.draftMentions,previousComposer.pending,previousComposer.uploads?.map(item => item.id) ?? []]) === JSON.stringify([draft,draftMentions,pending,uploads.map(item => item.id)]);
-  liveComposerRef.current = { draft, draftMentions, pending, uploads, slashDismissed,
-    revision: sameDraft ? previousComposer.revision ?? crypto.randomUUID() : crypto.randomUUID() };
+  const retryClock = useUploadRetryClock(uploads);
   const currentOwnerRef = useRef(selfUserId);
   currentOwnerRef.current = selfUserId;
   const onRecoveredRef = useRef(onRecovered);
   onRecoveredRef.current = onRecovered;
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
+  const onSendFailureRef = useRef(onSendFailure);
+  onSendFailureRef.current = onSendFailure;
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const mirrorRef = useRef<HTMLDivElement | null>(null);
+  const threadInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [mainPickerOpen, setMainPickerOpen] = useState(false);
+  const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
-  const slashWrapRef = useRef<HTMLDivElement | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
   const historyWasLoadingRef = useRef(false);
   const historyAnchorRef = useRef<{
     messageId: string;
@@ -361,19 +374,19 @@ export function MessagePane({
     scrollHeight: number;
   } | null>(null);
   const skipNextMessageAutoScrollRef = useRef(false);
+  const returnPosition = useRef(readingPositions?.get(conversation.id));
+  const oldestRequestedForReturn = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | null>(null);
   const nearBottomRef = useRef(true);
   const lastReadRef = useRef<string | null>(null);
   const forceScrollToBottomRef = useRef(false);
-  const sendInFlightRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
+  // Sending never locks the composer; only read-only or dissolved states disable input.
   const composerBusy = Boolean(
     conversation.can_write === false
     || Boolean(conversation.dissolved_at)
-    || isSending
-    || composerSending
-    || isComposerSending(conversation.id)
   );
 
   // feat-484-M1: pane-level copy coordination.
@@ -392,16 +405,17 @@ export function MessagePane({
     surfaceToken: number;
     conversationId: string;
     messageId: string;
+    message: Message;
+    source: "timeline" | "thread";
     bodyElement: HTMLElement | null;
-    surface: "context-menu" | "action-sheet";
-    anchor: { x: number; y: number } | null;
+    anchor: { x: number; y: number };
     trigger: HTMLElement | null;
+    onReply?: (message: Message) => void;
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
   // Mirror the latest active surface so async callbacks read current state, not a closure snapshot.
   const activeMessageActionRef = useRef<ActiveMessageAction | null>(null);
-  const lastSurfaceTriggerRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
 
   type CopyNotice = {
@@ -416,15 +430,36 @@ export function MessagePane({
 
   const onDraftSeedConsumedRef = useRef(onDraftSeedConsumed);
   onDraftSeedConsumedRef.current = onDraftSeedConsumed;
+  const onMentionSeedConsumedRef = useRef(onMentionSeedConsumed);
+  onMentionSeedConsumedRef.current = onMentionSeedConsumed;
+
+  const insertPersonMention = useCallback((userId: string, displayName: string, rootId?: string) => {
+    const id = rootId ? threadDraftKey(conversation.id, rootId) : conversation.id;
+    const base = composerSnapshots.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
+    const label = `@${displayName}`;
+    const prefix = base.draft && !/\s$/.test(base.draft) ? `${base.draft} ` : base.draft;
+    const draft = `${prefix}${label} `;
+    const draftMentions = [...base.draftMentions, { label, type: "user" as const, target_id: userId }];
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft, draftMentions, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft, draftMentions, slashDismissed: false });
+    requestAnimationFrame(() => {
+      const el = rootId ? document.querySelector<HTMLTextAreaElement>(".chat-thread-column textarea") : composerRef.current;
+      el?.focus();
+      el?.setSelectionRange(draft.length, draft.length);
+    });
+  }, [composerSnapshots, conversation.id, editDraft]);
+
+  useEffect(() => {
+    if (!mentionSeed || mentionSeed.conversationId !== conversation.id) return;
+    insertPersonMention(mentionSeed.userId, mentionSeed.displayName);
+    onMentionSeedConsumedRef.current?.();
+  }, [mentionSeed?.id, mentionSeed?.conversationId, conversation.id, insertPersonMention]);
 
   useEffect(() => {
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      setDraft(draftSeed.text);
-      if (draftSeed.replace) { setPending([]); setUploads([]); }
-      setDraftMentions([]);
-      setSlashDismissed(false);
+      editDraft({ draft: draftSeed.text, draftMentions: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
     }
     const el = composerRef.current;
     if (el) {
@@ -434,17 +469,7 @@ export function MessagePane({
       });
     }
     onDraftSeedConsumedRef.current?.();
-  }, [draftSeed?.id, draftSeed?.conversationId, conversation.id]);
-
-  function applyComposerSnapshot(next: ComposerSnapshot) {
-    liveComposerRef.current = next;
-    setDraft(next.draft);
-    setDraftMentions([...next.draftMentions]);
-    setPending([...next.pending]);
-    setUploads([...(next.uploads ?? [])]);
-    setSlashDismissed(next.slashDismissed);
-    setComposerSending(isComposerSending(conversation.id));
-  }
+  }, [draftSeed?.id, draftSeed?.conversationId, editDraft]);
 
   useLayoutEffect(() => {
     // Bump generation before new conversation paint so any in-flight copy from the
@@ -452,94 +477,52 @@ export function MessagePane({
     conversationGenerationRef.current += 1;
     setActiveMessageAction(null);
     activeMessageActionRef.current = null;
-    lastSurfaceTriggerRef.current = null;
     setCopyNotice(null);
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
     }
-
-    const previousId = displayedConversationIdRef.current;
-    if (previousId !== conversation.id) {
-      writeComposerSnapshot(composerSnapshots, previousId, liveComposerRef.current);
-      displayedConversationIdRef.current = conversation.id;
-    }
-    const restored = composerSnapshots.get(conversation.id);
-    if (previousId === conversation.id && !restored) {
-      setComposerSending(isComposerSending(conversation.id));
-      return;
-    }
-    applyComposerSnapshot(
-      restored ? cloneComposerSnapshot(restored) : cloneComposerSnapshot(EMPTY_COMPOSER_SNAPSHOT)
-    );
   }, [conversation.id, composerSnapshots]);
 
   useEffect(() => {
+    if (!isDesktopClient()) return;
+    const flush = () => persistDesktopComposerDrafts(composerSnapshots);
+    window.addEventListener(desktopWindowEvents.reload, flush);
+    return () => window.removeEventListener(desktopWindowEvents.reload, flush);
+  }, [composerSnapshots]);
+
+  useEffect(() => {
     mountedRef.current = true;
-    const unsubscribe = subscribeComposerStore(composerSnapshots, (changedId) => {
-      if (!mountedRef.current || changedId !== displayedConversationIdRef.current) return;
-      const restored = composerSnapshots.get(changedId);
-      applyComposerSnapshot(
-        restored ? cloneComposerSnapshot(restored) : cloneComposerSnapshot(EMPTY_COMPOSER_SNAPSHOT)
-      );
-    });
     return () => {
       mountedRef.current = false;
-      unsubscribe();
-      writeComposerSnapshot(
-        composerSnapshots,
-        displayedConversationIdRef.current,
-        liveComposerRef.current
-      );
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
         noticeTimerRef.current = null;
       }
     };
-  }, [composerSnapshots]);
-
-  function clearSubmittedDraft(attempt: SendAttempt) {
-    const cid = attempt.conversationId;
-    const current = mountedRef.current && displayedConversationIdRef.current === cid
-      ? liveComposerRef.current : composerSnapshots.get(cid);
-    if (!current || current.revision !== attempt.draft.revision) return;
-    const submittedUrls = new Set(attempt.attachments.map(item => item.url));
-    const cleared = {...current,draft:'',draftMentions:[],pending:current.pending.filter(item=>!submittedUrls.has(item.url)),uploads:current.uploads?.filter(item=>!item.attachment || !submittedUrls.has(item.attachment.url)),revision:crypto.randomUUID()};
-    writeComposerSnapshot(composerSnapshots,cid,cleared);
-    if (mountedRef.current && displayedConversationIdRef.current === cid) applyComposerSnapshot(cleared);
-  }
+  }, []);
 
   useEffect(() => {
     if (!selfUserId || conversation.can_write === false) return;
-    let cancelled = false;
-    const initialRevision = liveComposerRef.current.revision;
-    const cid = conversation.id;
-    void (async () => {
-      const attempts = await listSendAttempts(selfUserId,cid);
-      for (const attempt of attempts) {
-        if (cancelled) return;
-        let committed: Message | null = null;
-        try { committed = await lookupMessageAttempt(cid,attempt.key); } catch { /* Keep the submitted snapshot available for the original retry gesture. */ }
-        if (cancelled || currentOwnerRef.current !== selfUserId) return;
-        if (committed) {
-          onRecoveredRef.current?.(committed);
-          await removeSendAttempt(attempt);
-          clearSubmittedDraft(attempt);
-          clearSendAttempt(cid,attempt.key);
-        } else if (attempt.retryable) {
-          const current = liveComposerRef.current;
-          if (current.revision === initialRevision && !current.draft && !current.pending.length && !current.uploads?.length) {
-            writeComposerSnapshot(composerSnapshots,cid,attempt.draft);
-            applyComposerSnapshot(cloneComposerSnapshot(attempt.draft));
-          }
-          if (liveComposerRef.current.revision === attempt.draft.revision) {
-            setSendAttempts(value=>({...value,[cid]:attempt}));
-          }
-        }
-      }
-    })().catch(() => { /* Storage failure leaves the existing draft untouched. */ });
-    return () => { cancelled = true; };
-  },[selfUserId,conversation.id,conversation.can_write,composerSnapshots]);
+    syncOptimisticConversationKind(selfUserId, conversation.id, conversation.type === "direct");
+    void hydrateOptimisticSends(selfUserId, {
+      isDirectChat: cid => cid === conversation.id && conversation.type === "direct",
+    });
+  }, [selfUserId, conversation.id, conversation.type, conversation.can_write]);
+
+  useEffect(() => {
+    if (!optimisticOwner || !messages.length) return;
+    reconcileConfirmedMessages(optimisticOwner, messages);
+  }, [optimisticOwner, messages]);
+
+  useEffect(() => {
+    if (useDirectOutbox || !optimisticOwner) return;
+    return registerOptimisticCallbacks(optimisticOwner, {
+      onConfirmed: message => {
+        if (message.conversation_id === conversation.id) onRecoveredRef.current?.(message);
+      },
+    });
+  }, [useDirectOutbox, optimisticOwner, conversation.id]);
 
   // useCallback 稳定引用:ContextMenu 的 effect 依赖 onClose,不稳定会让
   // 每次 render 重挂监听并把键盘导航中的焦点抢回首项。
@@ -547,7 +530,6 @@ export function MessagePane({
     setActiveMessageAction((current) => {
       if (!current) return null;
       const trigger = current.trigger;
-      lastSurfaceTriggerRef.current = trigger;
       const shouldRestoreFocus = reason !== "copy-success" || trigger?.isConnected === true;
       if (shouldRestoreFocus && trigger?.isConnected) {
         requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
@@ -563,11 +545,17 @@ export function MessagePane({
   );
 
   useEffect(() => {
-    if (!activeMessageAction) return;
+    if (!activeMessageAction || activeMessageAction.source !== "timeline") return;
     if (!messages.find((m) => m.id === activeMessageAction.messageId)) {
       closeActionSurface("dismiss");
     }
   }, [activeMessageAction, messages, closeActionSurface]);
+
+  useEffect(() => {
+    if (!activeMessageAction || activeMessageAction.source !== "thread") return;
+    closeActionSurface("dismiss");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openThreadId]);
 
   const showCopyNotice = useCallback((kind: "success" | "error") => {
     noticeTokenRef.current += 1;
@@ -649,310 +637,150 @@ export function MessagePane({
       .catch(() => publishCopyResult(attemptToken, "error", payload.surfaceToken ?? null));
   }, [conversation.id, publishCopyResult]);
 
-  function requestMessageMenu(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    x: number;
-    y: number;
-    trigger: HTMLElement | null;
+  function requestMessageMenu(payload: MessageMenuRequestPayload & {
+    message?: Message;
+    source?: "timeline" | "thread";
+    onReply?: (message: Message) => void;
   }) {
     if (payload.trigger?.isConnected !== true) return;
     if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
+    const resolvedMessage = payload.message ?? messages.find((m) => m.id === payload.messageId);
+    if (!resolvedMessage) return;
     surfaceTokenRef.current += 1;
     const next: ActiveMessageAction = {
       surfaceToken: surfaceTokenRef.current,
       conversationId: conversation.id,
       messageId: payload.messageId,
+      message: resolvedMessage,
+      source: payload.source ?? "timeline",
       bodyElement: payload.bodyElement,
-      surface: "context-menu",
       anchor: { x: payload.x, y: payload.y },
       trigger: payload.trigger,
+      onReply: payload.onReply,
     };
     activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
     setActiveMessageAction(next);
   }
 
-  function requestActionSheet(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    trigger: HTMLElement | null;
-  }) {
-    if (payload.trigger?.isConnected !== true) return;
-    if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
-    surfaceTokenRef.current += 1;
-    const next: ActiveMessageAction = {
-      surfaceToken: surfaceTokenRef.current,
-      conversationId: conversation.id,
-      messageId: payload.messageId,
-      bodyElement: payload.bodyElement,
-      surface: "action-sheet",
-      anchor: null,
-      trigger: payload.trigger,
-    };
-    activeMessageActionRef.current = next;
-    lastSurfaceTriggerRef.current = payload.trigger;
-    setActiveMessageAction(next);
+  function replyToMessage(message:Message) {
+    if (composerBusy || conversation.can_write === false) return;
+    closeActionSurface("branch");
+    editDraft({ replyTo: {message_id:message.id,sender:message.sender,content:message.content,attachments:message.attachments} });
+    requestAnimationFrame(()=>composerRef.current?.focus());
   }
-
 
   const kind = classifyConversationKind(conversation);
-  const avatarName = kind === "direct-user" ? directPersonAvatarName(conversation, selfUserId) : conversation.title;
   const isGroup = conversation.type === "group";
-  const mentionMatch = isGroup ? MENTION_RE.exec(draft) : null;
-  const mentionQuery = mentionMatch?.[1] ?? null;
-  const directControlCommand = /^\/(?:stop|new|compact)$/.test(draft.trim());
-
-  // feat-430: slash picker triggers only at the START of the composer (决策 6) and
-  // never simultaneously with the @ mention picker. Available in single and group chats.
-  const slashMatch =
-    mentionQuery === null && !slashDismissed && !directControlCommand
-      ? matchSlashTrigger(draft)
-      : null;
-  const minComposerRows = isMobile ? 1 : 2;
-  const maxComposerRows = isMobile ? 4 : 5;
-  const composerRows = Math.min(
-    maxComposerRows,
-    Math.max(minComposerRows, draft.split("\n").length)
-  );
-
-  useLayoutEffect(() => {
-    const el = composerRef.current;
-    if (!el) return;
-    const resize = () => {
-      // Wrapped lines need the same growth as explicit newlines; CSS caps the height.
-      el.style.height = "auto";
-      el.style.height = `${el.scrollHeight + 2}px`;
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, [draft, composerRows, isMobile, conversation.can_write]);
-
-  function changeDraft(next: string) {
-    setSlashDismissed(false);
-    setDraft(next);
-  }
 
   const placeholder = isGroup
-    ? t("chat.messagePane.placeholderGroup")
+    ? t("chat.messagePane.placeholderGroup", { title: conversation.title })
     : t("chat.messagePane.placeholderDirect", { title: conversation.title });
 
-  async function commit(text: string, onlyText = false) {
+  function commit(onlyText = false) {
     if (conversation.can_write === false || conversation.dissolved_at) return;
-    if (uploading > 0 || (!onlyText && failed.length > 0)) return;
-    if (
-      isSending
-      || isComposerSending(conversation.id)
-      || (sendInFlightRef.current && sendingConversationIdRef.current === conversation.id)
-    ) return;
-    const trimmed = text.trim();
-    if (!trimmed && (onlyText || pending.length === 0)) return;
-    const sourceConversationId = displayedConversationIdRef.current;
-    const contexts = !isGroup ? messages.filter(message => message.interactive && !message.interactive.read_only
-      && !message.interactive.superseded_by && !replacedIds.has(message.id))
-      .flatMap((message,index) => {
-        const value = backgrounds.current[sourceConversationId]?.[message.id];
-        return value ? [{value,index}] : [];
-      }).sort((left,right) => right.value.editedAt-left.value.editedAt || right.index-left.index).slice(0,3)
-      .map(({value}) => ({source_message_id:value.source_message_id,state:structuredClone(value.state),
-        ...(value.editedAt ? {interacted_at:value.editedAt} : {})})) : [];
-    // bugfix-358 (composer): textarea 装可见 `@DisplayName`, wire XML 在此处重建。
-    const wireContent = reconstructWireContent(contexts.length ? text : trimmed, draftMentions);
-    const submittedAttachments = onlyText ? [] : pending;
-    const submittedDraft = cloneComposerSnapshot(liveComposerRef.current);
-    const sourceOwner = selfUserId;
+    const sourceConversationId = conversation.id;
+    const submittedDraft = readDraft();
+    const files = submittedDraft.uploads ?? [];
+    if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
+    const wireContent = reconstructWireContent(submittedDraft.draft.trim(), submittedDraft.draftMentions);
+    const submittedAttachments = onlyText ? [] : submittedDraft.pending;
+    if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
-    sendInFlightRef.current = true;
-    sendingConversationIdRef.current = sourceConversationId;
-    markComposerSending(sourceConversationId);
-    setComposerSending(true);
-    let attempt: SendAttempt | undefined;
-    try {
-      const prior = sendAttempts[sourceConversationId];
-      const retry = prior?.draft.revision === submittedDraft.revision
-        && JSON.stringify(prior.attachments) === JSON.stringify(submittedAttachments) ? prior : undefined;
-      const payload = retry
-        ? {text:retry.text,attachments:retry.attachments,contexts:retry.contexts}
-        : {text:wireContent,attachments:structuredClone(submittedAttachments),contexts};
-      // Another tab may already have confirmed and removed the durable row.
-      // The restored owner must still retry its original immutable identity.
-      attempt = retry ?? (sourceOwner ? await prepareSendAttempt(sourceOwner,sourceConversationId,submittedDraft,payload)
-        : {userId:'',conversationId:sourceConversationId,key:crypto.randomUUID(),draft:submittedDraft,...payload,retryable:true});
-      if (currentOwnerRef.current !== sourceOwner) return;
-      setSendAttempts(current => ({...current,[sourceConversationId]:attempt!}));
-      await onSend(attempt.text, attempt.attachments, undefined, attempt.key, attempt.contexts);
-      if (sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-      clearSendAttempt(sourceConversationId,attempt.key);
-    } catch (error) {
-      if (!attempt) onSendFailure?.(error);
-      if ((error as {status?:number}).status && (error as {status:number}).status < 500 || String(error).includes('createMessage failed: 4')) {
-        if (attempt && sourceOwner) await removeSendAttempt(attempt).catch(()=>{});
-        clearSendAttempt(sourceConversationId,attempt?.key);
-      }
-      forceScrollToBottomRef.current = false;
-      return;
-    } finally {
-      sendInFlightRef.current = false;
-      sendingConversationIdRef.current = null;
-      clearComposerSending(sourceConversationId);
-      if (displayedConversationIdRef.current === sourceConversationId) {
-        setComposerSending(false);
-      }
-    }
-    if (attempt && currentOwnerRef.current === sourceOwner) clearSubmittedDraft(attempt);
+    const submittedUrls = new Set(submittedAttachments.map(item => item.url));
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: sourceConversationId,
+      isDirectChat: conversation.type === "direct",
+      text: wireContent,
+      displayDraft: submittedDraft.draft.trim(),
+      draftMentions: submittedDraft.draftMentions,
+      attachments: submittedAttachments,
+      replyTo: submittedDraft.replyTo,
+      draftSnapshot: submittedDraft,
+      ...(useDirectOutbox
+        ? {}
+        : {
+            customSend: async args => {
+              const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+              if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+              const result = await onSendRef.current(...sendArgs);
+              return result ?? undefined;
+            },
+          }),
+    });
+    // 0ms composer release: keep only unsubmitted failed-upload items when sending text only.
+    writeComposerSnapshot(composerSnapshots, sourceConversationId, {
+      ...submittedDraft,
+      replyTo: undefined,
+      draft: "",
+      draftMentions: [],
+      slashDismissed: false,
+      revision: randomUuid(),
+      pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
+      uploads: submittedDraft.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
+    });
   }
 
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void commit(draft);
-  }
-
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isMobile && e.key === "Enter") {
-      // Preserve the keyboard's native newline/IME action, including with pickers open.
-      e.stopPropagation();
-      return;
-    }
-    if (mentionQuery !== null && e.key === "Escape") {
-      e.preventDefault();
-      setDraft((d) => d.replace(MENTION_RE, ""));
-      return;
-    }
-    // feat-430: while the slash picker is open it owns Arrow/Enter/Tab/Esc (its own
-    // window keydown handler). Here we only stop Enter from sending the raw `/...` text.
-    if (slashMatch !== null) {
-      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-        e.preventDefault();
-      }
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      if (mentionQuery !== null) return;
-      e.preventDefault();
-      void commit(draft);
-    }
-  }
-
-  function handleSlashSelect(c: SlashCandidate) {
-    // 命令补 `/name `、skill 补 `/skill:name `（尾随空格），光标置末尾、保持焦点（决策 6）。
-    let insert = c.kind === "command" ? `/${c.name} ` : `/skill:${c.name} `;
-    const target =
-      isGroup && c.kind === "command" && c.targetAgentId
-        ? mentionCandidates.find((candidate) => candidate.agent_id === c.targetAgentId)
-        : undefined;
-    if (target) {
-      const label = `@${target.display_name}`;
-      insert = `${label} ${insert}`;
-      setDraftMentions([{ label, type: "user", target_id: target.user_id }]);
-    } else {
-      setDraftMentions([]);
-    }
-    changeDraft(insert);
-    const el = composerRef.current;
-    if (el) {
-      el.focus();
-      // Defer cursor placement until the controlled value re-renders.
-      requestAnimationFrame(() => {
-        el.setSelectionRange(insert.length, insert.length);
-      });
-    }
-  }
-
-  function handleMentionSelect(c: MentionCandidate) {
-    if (!mentionMatch) return;
-    // bugfix-358 (composer): 插入可见形式 `@DisplayName` 而非 XML, 同时旁路记录
-    // mention 元数据 (label + target_id + type), commit 时统一替换为 wire XML。
-    // 这样 textarea 字符宽度 = 视觉宽度, IME / 光标 / 撤销栈全部自然对齐。
-    const label = `@${c.display_name}`;
-    const before = draft.slice(0, draft.length - mentionMatch[0].length);
-    setDraft(`${before}${label} `);
-    setDraftMentions((prev) => [...prev, { label, type: "user", target_id: c.user_id }]);
+  const writeMainDraftSnapshot = useCallback(
+    (next: ComposerSnapshot) => {
+      writeComposerSnapshot(composerSnapshots, conversation.id, next);
+    },
+    [composerSnapshots, conversation.id],
+  );
+  const focusMainComposer = useCallback(() => {
     composerRef.current?.focus();
-  }
+  }, []);
 
-  function updateUploadDraft(cid: string, update: (base: ComposerSnapshot) => ComposerSnapshot) {
-    const base = mountedRef.current && displayedConversationIdRef.current === cid
-      ? liveComposerRef.current : composerSnapshots.get(cid);
-    if (!base) return;
-    const next = update(base);
-    const before = base.uploads ?? [];
-    const after = next.uploads ?? [];
-    // Store subscribers apply this snapshot before render; stamp user changes here
-    // so recovery cannot mistake a new local file for the old empty draft.
-    if (before.length !== after.length || before.some((item, index) => item.id !== after[index]?.id)) {
-      next.revision = crypto.randomUUID();
-    }
-    writeComposerSnapshot(composerSnapshots, cid, next);
-  }
+  const {
+    handleReedit: handleReeditOptimistic,
+    pendingReeditKey,
+    confirmReedit: confirmReeditOptimistic,
+    cancelReedit: cancelReeditOptimistic,
+  } = useOptimisticReedit({
+    optimisticOwner,
+    readDraft,
+    writeSnapshot: writeMainDraftSnapshot,
+    focusInput: focusMainComposer,
+  });
 
-  async function uploadFiles(items: ComposerUpload[], cid: string) {
+  async function uploadFiles(items: ComposerUpload[]) {
     for (const item of items) {
-      const base = mountedRef.current && displayedConversationIdRef.current === cid
-        ? liveComposerRef.current : composerSnapshots.get(cid);
-      // Removing a card also cancels queued work and ignores any late result.
-      if (!base?.uploads?.some(value => value.id === item.id)) continue;
-      updateUploadDraft(cid, value => ({ ...value, uploads: value.uploads?.map(value =>
-        value.id === item.id ? { ...value, status: "uploading" } : value) }));
+      // This closure belongs to the original account and chat even after navigation.
+      const update = (patch: Partial<ComposerUpload>) => {
+        const { uploads = [], pending } = readDraft();
+        if (!uploads.some(file => file.id === item.id)) return;
+        const next = uploads.map(file => file.id === item.id ? { ...file, ...patch } : file);
+        if (!patch.attachment) return editDraft({ uploads: next });
+        // Completed batches can race; project ready attachments in visible card order.
+        const localUrls = new Set(uploads.map(file => file.attachment?.url));
+        editDraft({ uploads: next, pending: [...pending.filter(file => !localUrls.has(file.url)),
+          ...next.flatMap(file => file.attachment ? [file.attachment] : [])] });
+      };
+      if (!readDraft().uploads?.some(file => file.id === item.id)) continue;
+      update({ status: "uploading", code: undefined, retryAt: undefined });
       try {
-        const attachment = await (uploadAttachment ? uploadAttachment(item.file) : uploadOneAttachment(item.file, cid));
-        updateUploadDraft(cid, value => {
-          if (!value.uploads?.some(value => value.id === item.id)) return value;
-          const nextUploads = value.uploads.map(value => value.id === item.id
-            ? { ...value, status: "ready" as const, attachment } : value);
-          // Completed batches can race; derive ready references in visible card order.
-          const localUrls = new Set(value.uploads.flatMap(value => value.attachment ? [value.attachment.url] : []));
-          return { ...value, uploads: nextUploads, pending: [
-            ...value.pending.filter(value => !localUrls.has(value.url)),
-            ...nextUploads.flatMap(value => value.attachment ? [value.attachment] : [])
-          ] };
-        });
+        update({ status: "ready", attachment: await (uploadAttachment ? uploadAttachment(item.file) : uploadOneAttachment(item.file, conversation.id)) });
       } catch (error) {
-        updateUploadDraft(cid, value => ({ ...value, uploads: value.uploads?.map(value => value.id === item.id
-          ? { ...value, status: "failed", code: error instanceof AttachmentUploadError ? error.code : "network",
-              retryAt: error instanceof AttachmentUploadError ? error.retryAt : 0 } : value) }));
+        update({ status: "failed", code: error instanceof AttachmentUploadError ? error.code : "network",
+          retryAt: error instanceof AttachmentUploadError ? error.retryAt : 0 });
       }
     }
   }
 
   function handleAdd(files: File[]) {
-    if (composerBusy) return;
-    const cid = displayedConversationIdRef.current;
-    const items: ComposerUpload[] = files.map(file => ({ id: crypto.randomUUID(), file, status: "queued" }));
-    updateUploadDraft(cid, base => ({ ...base, uploads: [...(base.uploads ?? []), ...items] }));
-    void uploadFiles(items, cid);
+    if (composerBusy || !files.length) return;
+    const items: ComposerUpload[] = files.map(file => ({ id: randomUuid(), file, status: "queued" }));
+    editDraft({ uploads: [...(readDraft().uploads ?? []), ...items] });
+    void uploadFiles(items);
   }
 
   function removeUpload(item: ComposerUpload) {
-    if (sendInFlightRef.current) return;
-    updateUploadDraft(conversation.id, base => ({ ...base,
-      uploads: base.uploads?.filter(value => value.id !== item.id),
-      pending: base.pending.filter(value => value.url !== item.attachment?.url)
-    }));
+    if (conversation.can_write === false || conversation.dissolved_at) return;
+    editDraft({ uploads: uploads.filter(file => file.id !== item.id), pending: pending.filter(file => file.url !== item.attachment?.url) });
   }
 
   function retryUpload(item: ComposerUpload) {
-    updateUploadDraft(conversation.id, base => ({ ...base, uploads: base.uploads?.map(value => value.id === item.id
-      ? { ...value, status: "queued", code: undefined, retryAt: undefined } : value) }));
-    void uploadFiles([item], conversation.id);
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (composerBusy) return;
-
-    const itemImages = Array.from(event.clipboardData.items)
-      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null);
-    // Browsers commonly expose the same image through both collections. Files
-    // are therefore compatibility fallback, never an additional source.
-    const images = itemImages.length > 0
-      ? itemImages
-      : Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
-    if (images.length === 0) return;
-
-    event.preventDefault();
-    void handleAdd(images);
+    void uploadFiles([item]);
   }
 
   function messageRows(): HTMLElement[] {
@@ -1005,11 +833,11 @@ export function MessagePane({
   }
 
   function reportReadBoundary() {
-    if (document.visibilityState === "hidden" || !nearBottomRef.current) return;
-    const id = [...messages].reverse().find(message => !message.id.includes(":relay:"))?.id;
+    if (!onReadMessage || document.visibilityState === "hidden" || !nearBottomRef.current || (isMobile && openThreadId)) return;
+    const id = directReadThroughId ?? [...messages].reverse().find(message => !message.id.includes(":relay:"))?.id;
     if (!id || id === lastReadRef.current) return;
     lastReadRef.current = id;
-    onReadMessage?.(id);
+    onReadMessage(id);
   }
 
   function handleMessagesScroll() {
@@ -1018,29 +846,100 @@ export function MessagePane({
     reportReadBoundary();
   }
 
-  useEffect(() => {
+  // The workspace keys the pane by conversation. Capture geometry before React removes its DOM.
+  const latest = messages.at(-1);
+  const latestAt = Math.max(Date.parse(latest?.created_at ?? "") || 0, Date.parse(conversation.last_message_at ?? "") || 0);
+  const latestRef = useRef({ id: latest?.id, at: latestAt });
+  useLayoutEffect(() => { latestRef.current = { id: latest?.id, at: latestAt }; }, [latest?.id, latestAt]);
+  useLayoutEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!readingPositions || !el) return;
+    return () => {
+      const tail = latestRef.current;
+      if (!tail.id || returnPosition.current) return;
+      const top = el.getBoundingClientRect().top;
+      const row = el.scrollHeight - el.clientHeight - el.scrollTop > NEAR_BOTTOM_PX
+        ? messageRows().find(item => item.getBoundingClientRect().bottom > top) : undefined;
+      if (row?.dataset.messageId) {
+        readingPositions.set(conversation.id, {
+          anchorId: row.dataset.messageId, offset: row.getBoundingClientRect().top - top,
+          latestId: tail.id, latestAt: tail.at
+        });
+      } else {
+        readingPositions.delete(conversation.id);
+      }
+    };
+  }, [conversation.id, readingPositions]);
+
+  useLayoutEffect(() => {
     lastMessageIdRef.current = null;
     lastReadRef.current = null;
-    nearBottomRef.current = !focusMessageId;
+    nearBottomRef.current = !hasFocusedMessage;
     forceScrollToBottomRef.current = false;
     historyWasLoadingRef.current = false;
     historyAnchorRef.current = null;
     skipNextMessageAutoScrollRef.current = false;
-  }, [conversation.id]);
+  }, [conversation.id, hasFocusedMessage]);
 
   useEffect(() => {
     if (sendError) forceScrollToBottomRef.current = false;
   }, [sendError]);
 
+  useLayoutEffect(() => {
+    if (isLoadingHistory && !historyWasLoadingRef.current && !returnPosition.current) {
+      captureHistoryAnchor();
+    }
+    if (!isLoadingHistory && historyWasLoadingRef.current) {
+      restoreHistoryAnchor();
+    }
+    historyWasLoadingRef.current = isLoadingHistory;
+  }, [isLoadingHistory, messages]);
+
   // Auto-scroll only when the user is already following the bottom, or when the
   // local user just sent a message. Prepending history and off-bottom arrivals
   // must not steal the reading position.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = messagesContainerRef.current;
-    if (!el) return;
-    if(focusMessageId&&!forceScrollToBottomRef.current) {
-      lastMessageIdRef.current=messages.at(-1)?.id??null;
-      nearBottomRef.current=false;
+    // An empty chat is an introduction to read from the top, not a message stream.
+    if (!el || (messages.length === 0 && tailOptimistic.length === 0)) return;
+    if (!hasFocusedMessage && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
+      lastMessageIdRef.current = latest?.id ?? null;
+      updateNearBottom();
+      returnPosition.current = undefined;
+      return;
+    }
+    if (returnPosition.current) {
+      if (messages.length === 0) {
+        if (!forceScrollToBottomRef.current) return;
+        returnPosition.current = undefined;
+      } else {
+        const saved = returnPosition.current;
+        if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
+          const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
+          if (row) {
+            el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+            lastMessageIdRef.current = saved.latestId;
+            updateNearBottom();
+            returnPosition.current = undefined;
+            return;
+          }
+          if (hasMoreHistory !== false) {
+            // The anchor can be on an older page. Fetch each cursor once during restoration.
+            nearBottomRef.current = false;
+            const oldest = messages[0].id;
+            if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
+              oldestRequestedForReturn.current = oldest;
+              onLoadOlder?.();
+            }
+            return;
+          }
+        }
+        returnPosition.current = undefined;
+      }
+    }
+    if (hasFocusedMessage && !forceScrollToBottomRef.current) {
+      lastMessageIdRef.current = messages.at(-1)?.id ?? null;
+      nearBottomRef.current = false;
       return;
     }
     if (skipNextMessageAutoScrollRef.current) {
@@ -1048,16 +947,18 @@ export function MessagePane({
       return;
     }
     if (historyAnchorRef.current) return;
+    const lastTailId = tailOptimistic.at(-1)?.key ?? null;
     const lastMessage = messages[messages.length - 1] ?? null;
-    const lastMessageId = lastMessage?.id ?? null;
+    const lastMessageId = lastTailId ?? lastMessage?.id ?? null;
     const lastMessageChanged = lastMessageIdRef.current !== lastMessageId;
     const lastMessageIsSelfAuthored =
-      lastMessage?.sender.type === "user" &&
+      Boolean(lastTailId)
+      || (lastMessage?.sender.type === "user" &&
       selfUserId !== null &&
-      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId);
+      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId));
     const isInitialHydration = lastMessageIdRef.current === null;
     const shouldFollowBottom =
-      (isInitialHydration && !focusMessageId)
+      (isInitialHydration && !hasFocusedMessage)
       || (forceScrollToBottomRef.current && lastMessageChanged && lastMessageIsSelfAuthored)
       || nearBottomRef.current;
     lastMessageIdRef.current = lastMessageId;
@@ -1067,22 +968,30 @@ export function MessagePane({
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
-  }, [messages]);
-
-  useEffect(() => {
-    document.addEventListener("visibilitychange", reportReadBoundary);
-    return () => document.removeEventListener("visibilitychange", reportReadBoundary);
-  }, [messages, onReadMessage]);
+  }, [messages, tailOptimistic, conversation.id, hasFocusedMessage, latestAt, hasMoreHistory, isLoadingHistory]);
 
   useLayoutEffect(() => {
-    if (isLoadingHistory && !historyWasLoadingRef.current) {
-      captureHistoryAnchor();
-    }
-    if (!isLoadingHistory && historyWasLoadingRef.current) {
-      restoreHistoryAnchor();
-    }
-    historyWasLoadingRef.current = isLoadingHistory;
-  }, [isLoadingHistory, messages]);
+    const scroller = messagesContainerRef.current;
+    const list = messageListRef.current;
+    if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || hasFocusedMessage || typeof ResizeObserver === "undefined") return;
+
+    // Cards and media can grow after the message data has already rendered.
+    const observer = new ResizeObserver(() => {
+      if (nearBottomRef.current && !historyAnchorRef.current) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    });
+    observer.observe(list);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [hasFocusedMessage, messages.length === 0 && tailOptimistic.length === 0]);
+
+  useEffect(() => {
+    reportReadBoundary();
+    document.addEventListener("visibilitychange", reportReadBoundary);
+    return () => document.removeEventListener("visibilitychange", reportReadBoundary);
+  }, [messages, onReadMessage, directReadThroughId, isMobile, openThreadId]);
+
 
   useEffect(() => {
     const el = messagesContainerRef.current;
@@ -1090,28 +999,263 @@ export function MessagePane({
     if (el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) onLoadOlder();
   }, [hasMoreHistory, isLoadingHistory, messages.length, onLoadOlder]);
 
-  // feat-430: clicking outside the slash picker and composer dismisses it while
-  // preserving the typed `/` text (spec: Esc / 点面板外关闭).
-  const slashOpen = slashMatch !== null;
+  const [activityAnchor, setActivityAnchor] = useState<AgentActivityAnchor | null>(null);
+  const [actorCardAnchor, setActorCardAnchor] = useState<ActorProfileAnchor | null>(null);
+  const [personAnchor, setPersonAnchor] = useState<PersonPopoverAnchor | null>(null);
+  const visibleHumansById = useMemo(
+    () => new Map((contacts ?? []).filter(c => c.kind === "human" && c.user_id !== selfUserId).map(c => [c.user_id, c])),
+    [contacts, selfUserId]
+  );
+  const interactiveMentionIds = useMemo(
+    () => (conversation.external_source || !onStartDirectChat ? undefined : new Set(visibleHumansById.keys())),
+    [conversation.external_source, onStartDirectChat, visibleHumansById]
+  );
+  const closeActivity = useCallback(() => {
+    setActivityAnchor(current => {
+      current?.element.focus({preventScroll: true});
+      return null;
+    });
+  }, []);
+  const closeActorCard = useCallback(() => {
+    setActorCardAnchor(null);
+  }, []);
+  const closePersonPopover = useCallback(() => {
+    setPersonAnchor(current => {
+      if (current?.element.isConnected) current.element.focus({preventScroll: true});
+      return null;
+    });
+  }, []);
   useEffect(() => {
-    if (!slashOpen) return;
-    function onDocMouseDown(e: MouseEvent) {
-      const target = e.target as Node;
-      if (slashWrapRef.current?.contains(target)) return;
-      if (composerRef.current?.contains(target)) return;
-      setSlashDismissed(true);
+    setActivityAnchor(null);
+    setActorCardAnchor(null);
+    setPersonAnchor(null);
+  }, [conversation.id]);
+  useEffect(() => {
+    setActivityAnchor(current => current?.element.isConnected ? current : null);
+    setPersonAnchor(current => current?.element.isConnected ? current : null);
+  }, [openThreadId]);
+  const openActivity = useCallback((next: AgentActivityAnchor) => {
+    setActorCardAnchor(null);
+    setPersonAnchor(null);
+    setActivityAnchor(current => current?.element === next.element ? null : next);
+  }, []);
+  const openPersonPopover = useCallback((next: PersonPopoverAnchor) => {
+    setActivityAnchor(null);
+    setActorCardAnchor(null);
+    setPersonAnchor(current => current?.element === next.element ? null : next);
+  }, []);
+  const handleMentionChipClick = useCallback((targetId: string, element: HTMLElement) => {
+    if (!visibleHumansById.has(targetId)) return;
+    openPersonPopover({ userId: targetId, element });
+  }, [visibleHumansById, openPersonPopover]);
+  const actorContextRef = useRef({
+    globalAgentIds,
+    manageableWorkAgentIds,
+    selfUserId,
+    visibleHumansById,
+    externalSource: conversation.external_source,
+    hasDirectChat: Boolean(onStartDirectChat),
+  });
+  actorContextRef.current = {
+    globalAgentIds,
+    manageableWorkAgentIds,
+    selfUserId,
+    visibleHumansById,
+    externalSource: conversation.external_source,
+    hasDirectChat: Boolean(onStartDirectChat),
+  };
+  const openActorCard = useCallback((actor: Actor, element: HTMLElement) => {
+    const {
+      globalAgentIds: globals,
+      manageableWorkAgentIds: manageable,
+      selfUserId: selfId,
+      visibleHumansById: visibleHumans,
+      externalSource,
+      hasDirectChat,
+    } = actorContextRef.current;
+    if (actor.type === "agent" && !actor.is_deleted && globals.includes(actor.id)) {
+      setActorCardAnchor(null);
+      setPersonAnchor(null);
+      setActivityAnchor(current =>
+        current?.element === element
+          ? null
+          : { agentId: actor.id, name: actor.display_name ?? actor.id, element },
+      );
+      return;
     }
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [slashOpen]);
+    const humanId = actor.user_id ?? actor.id;
+    if (actor.type !== "agent" && !externalSource && hasDirectChat && humanId && visibleHumans.has(humanId)) {
+      setActivityAnchor(null);
+      setActorCardAnchor(null);
+      setPersonAnchor(current => (current?.element === element ? null : { userId: humanId, element }));
+      return;
+    }
+    setActivityAnchor(null);
+    setPersonAnchor(null);
+    setActorCardAnchor(current =>
+      current?.element === element
+        ? null
+        : {
+            type: actor.type === "agent" ? "agent" : "user",
+            id: actor.id,
+            userId: actor.user_id,
+            name: actor.display_name ?? actor.id,
+            role: actor.role,
+            avatarVariant: actor.avatar_variant,
+            isSelf: Boolean(
+              selfId &&
+                actor.type !== "agent" &&
+                (actor.id === selfId || actor.user_id === selfId),
+            ),
+            canConfigure: actor.type === "agent" && manageable.includes(actor.id),
+            element,
+          },
+    );
+  }, []);
+
+  function eligibleHumanSenderId(m: Message): string | null {
+    if (conversation.external_source || !onStartDirectChat) return null;
+    if (!(isGroup || conversation.is_observer)) return null;
+    if (m.sender.type !== "user") return null;
+    if (m.sender.avatar_id?.startsWith("external:")) return null;
+    const uid = m.sender_user_id || m.sender.user_id || m.sender.id;
+    if (!uid || uid === selfUserId || !visibleHumansById.has(uid)) return null;
+    return uid;
+  }
+
+  function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
+    const { sender } = message;
+    const name = sender.display_name ?? sender.id;
+    // The same root message can be visible in both panes at once.
+    const anchorKey = `${surface}:${message.id}`;
+    const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
+      <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
+    </span>;
+
+    if (sender.type === "agent" && !message.work_record_deleted && globalAgentIds.includes(sender.id)) {
+      return <button type="button" className="chat-agent-activity-trigger"
+        aria-label={t("chat.agentActivity.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={activityAnchor?.element.dataset.activityAnchor === anchorKey}
+        data-activity-anchor={anchorKey}
+        onClick={event => openActivity({agentId: sender.id, name, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    const userId = eligibleHumanSenderId(message);
+    if (userId) {
+      return <button type="button" className="chat-person-popover-trigger"
+        aria-label={t("chat.personPopover.trigger", {name})}
+        aria-haspopup="dialog" aria-expanded={personAnchor?.element.dataset.personAnchor === anchorKey}
+        data-person-anchor={anchorKey}
+        onClick={event => openPersonPopover({userId, element: event.currentTarget})}
+      >{avatar}</button>;
+    }
+
+    return avatar;
+  }
+
+  const directAgent = conversation.type === "direct"
+    && !conversation.is_observer
+    && conversation.direct_kind !== "agent-agent"
+    ? conversation.participants.find(participant =>
+        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+    : undefined;
+  const chatActors = useMemo(() => [
+    ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
+    ...conversation.participants,
+  ], [messages, conversation.participants]);
+  const hasHeaderAvatar = conversation.type === "group"
+    || Boolean(pairAvatarIds(conversation, selfUserId))
+    || Boolean(directAvatarId(conversation, selfUserId));
+  const headerAvatar = hasHeaderAvatar ? (
+    <ConversationAvatar
+      chat={conversation}
+      selfUserId={selfUserId}
+      size={34}
+      status={kind === "direct-agent" ? nodeStatus : null}
+      groupLabel={t("chat.list.filters.group")}
+    />
+  ) : null;
+
+  const agentActivityTrigger = directAgent && (
+    <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
+      aria-label={t("chat.agentActivity.trigger", {name: directAgent.display_name ?? directAgent.id})}
+      aria-haspopup="dialog"
+      aria-expanded={activityAnchor?.agentId === directAgent.id && activityAnchor.element.dataset.activityAnchor === "header"}
+      data-activity-anchor="header"
+      onClick={event => openActivity({agentId: directAgent.id, name: directAgent.display_name ?? directAgent.id, element: event.currentTarget})}
+    >{isMobile ? conversation.title : headerAvatar}</button>
+  );
+
+  function workHrefFor(message: Message) {
+    const { sender } = message;
+    if (
+      sender.type !== "agent" ||
+      !(message.work_record_deleted || globalAgentIds.includes(sender.id)) ||
+      (message.delegation && message.delegation.authorized_by !== selfUserId)
+    ) return undefined;
+    return `/settings/agents/${encodeURIComponent(sender.id)}?view=work&message_id=${encodeURIComponent(message.id)}`;
+  }
 
   const activeSurface = activeMessageAction;
   const activeMessage = activeSurface
-    ? messages.find((m) => m.id === activeSurface.messageId)
+    ? (activeSurface.source === "timeline"
+      ? messages.find((m) => m.id === activeSurface.messageId) ?? activeSurface.message
+      : activeSurface.message)
     : null;
 
+  function closeThread() {
+    if (!openThreadId) return;
+    const origin = document.getElementById(`chat-message-${openThreadId}`);
+    setOpenThreadId(null);
+    if (initialThreadId) onCloseLocatedThread?.();
+    requestAnimationFrame(() => {
+      const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
+        ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
+      target?.focus({ preventScroll: true });
+      if (isMobile) target?.scrollIntoView?.({block: "nearest"});
+    });
+  }
+
+  const writeBlockedNotice = conversation.can_write === false && !conversation.is_observer ? (
+    <div className="tasks-notice" role="status">
+      <span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>
+      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && onJoin && (
+        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
+      )}
+    </div>
+  ) : null;
+
+  const readOnlyBanner = (
+    <>
+      {lifecycleNotice}
+      {conversation.is_observer && (
+        <div className="chat-observer-notice" role="status">
+          <strong>{t("chat.messagePane.observerTitle")}</strong>
+          <span>{t("chat.messagePane.observerDescription")}</span>
+        </div>
+      )}
+    </>
+  );
+
+  const threadReadOnlyNotice = (writeBlockedNotice || lifecycleNotice || conversation.is_observer) ? (
+    <>
+      {writeBlockedNotice}
+      {readOnlyBanner}
+    </>
+  ) : undefined;
+
   return (
-    <section className="chat-pane" aria-label={conversation.title}>
+    <AvatarIdentities actors={chatActors}>
+    <section className={["chat-pane", activeSurface ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+      onKeyDown={event => {
+        if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        // Never close ThreadColumn when Escape targets a composer with an open mention/slash picker.
+        if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
+        event.preventDefault();
+        closeThread();
+      }}>
+      <div className="chat-pane-main">
       <header className="chat-pane-header">
         {onBack && (
           <button type="button" className="chat-pane-back" onClick={onBack} aria-label="Back">
@@ -1120,226 +1264,277 @@ export function MessagePane({
             </svg>
           </button>
         )}
-        {conversation.type === "group" ? (
-          <GroupAvatar size={34} label={t("chat.list.filters.group")} />
-        ) : (
-          <Avatar
-            initials={kind === "direct-agent" ? (agentInitials ?? avatarName.slice(0, 2)) : avatarName.slice(0, 2)}
-            color={kind === "direct-agent" ? (agentColor ?? colorForAgentSeed(avatarName)) : colorForAgentSeed(avatarName)}
-            size={34}
-            status={kind === "direct-agent" ? nodeStatus : null}
-          />
-        )}
+        {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
-          <h2 className="chat-pane-title">{conversation.title}</h2>
-          <div className="chat-pane-header-meta">
-            {!isMobile && (
-              <span className="chat-pane-participants">
-                {conversation.participants.map((p, i) => (
-                  <span
-                    key={p.id}
-                    className={p.is_stale ? "opacity-40" : undefined}
-                    title={p.is_stale ? "Offline — agent no longer advertised by its Gateway" : undefined}
-                  >
-                    {p.display_name ?? p.id}
-                    {i < conversation.participants.length - 1 ? " · " : ""}
-                  </span>
-                ))}
-              </span>
-            )}
-            {kind === "direct-agent" && <NodeChip nodeName={nodeName ?? null} status={nodeStatus} nodeId={nodeId} update={nodeUpdate} />}
-          </div>
+          <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
+          {isGroup && <div className="chat-pane-header-meta">
+            {!conversation.is_observer && onOpenConfig
+              ? <button type="button" className="chat-pane-member-count" onClick={onOpenConfig}>{t('chat.groupSettings.memberCount', { count: conversation.participants.length })}<span aria-hidden> ›</span></button>
+              : <span className="chat-pane-participants">{t('chat.groupSettings.memberCount', { count: conversation.participants.length })}</span>}
+          </div>}
+          {kind === "direct-agent" && nodeUpdateLabel(nodeUpdate) && <NodeChip nodeName={nodeName} status={nodeStatus} nodeId={nodeId} update={nodeUpdate} />}
         </div>
-        {personalAgent ? !isMobile && <span className="pa-badge">{t('pa.label','个人助手')}</span> : !isMobile && <KindBadge kind={kind} />}
-        {conversation.type === "direct" && conversation.can_write !== false && onRename ? (
+        {conversation.type === "direct" && !conversation.is_observer && ((conversation.can_write !== false && Boolean(onRename)) || (conversation.can_write === false && Boolean(onPreferenceChange))) ? (
           <DirectConversationMenu key={conversation.id} title={conversation.title}
-            onRename={onRename} onOpenConfig={onOpenConfig} configLabel={configLabel}
+            onRename={conversation.can_write === false ? undefined : onRename} onOpenConfig={onOpenConfig} configLabel={configLabel}
             isPinned={conversation.is_pinned} isMuted={conversation.is_muted} onPreferenceChange={onPreferenceChange} />
         ) : !conversation.is_observer && onOpenConfig && (
           <button
             type="button"
-            className={`chat-pane-config${isMobile ? " chat-pane-config-icon" : ""}`}
+            className="chat-pane-config chat-pane-config-icon"
             onClick={onOpenConfig}
             aria-label={t("chat.messagePane.config")}
+            title={t("chat.messagePane.config")}
           >
             {/* Lucide settings v0.468.0; ISC notice in ./avatar.tsx. */}
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
               <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
               <circle cx="12" cy="12" r="3" />
             </svg>
-            {!isMobile && <span>{t("chat.messagePane.config")}</span>}
           </button>
         )}
         {headerActions}
-        {onOpenTasks && <button type="button" className="chat-pane-config" onClick={onOpenTasks}>{t("shell.tabs.tasks")}</button>}
+        {onOpenTasks && (
+          <button
+            type="button"
+            className="chat-pane-config chat-pane-config-icon chat-pane-tasks-toggle"
+            onClick={onOpenTasks}
+            aria-pressed={Boolean(tasksOpen)}
+            aria-label={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            title={t(tasksOpen ? "tasks.conversationPanel.closeAria" : "tasks.conversationPanel.openAria")}
+            data-testid="chat-header-tasks-toggle"
+          >
+            <ListTodo size={20} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        )}
       </header>
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
-      {conversation.can_write === false && !conversation.is_observer && <div className="tasks-notice"><span>{t(conversation.dissolved_at ? "tasks.history" : "tasks.readOnly")}</span>{conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>}</div>}
+      {writeBlockedNotice}
       {joinError && <p role="alert" className="tasks-notice">{joinError}</p>}
+      <div className="chat-pane-messages-stage">
+      {unreadThreads && unreadThreads.length > 0 && onJumpToUnreadThread && (
+        <ThreadUnreadJumpPill
+          conversationId={conversation.id}
+          unreadThreads={unreadThreads}
+          loadedRootIds={messages.map(m => m.id)}
+          scrollContainerRef={messagesContainerRef}
+          onJumpToRoot={onJumpToUnreadThread}
+          onOpenThreadFallback={openThread}
+        />
+      )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
-        {messages.length === 0 ? (
-          <div className="chat-pane-empty">
-            <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
-            <p className="chat-pane-empty-title">{t(personalStarterExamples ? 'pa.firstChatTitle' : 'chat.messagePane.emptyTitle')}</p>
-            <p className="chat-pane-empty-sub">{t(personalStarterExamples ? 'pa.firstChatHint' : 'chat.messagePane.emptySubtitle')}</p>
-            {personalStarterExamples && !composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0 && <div className="pa-starter-examples">
-              {['planWeek','startExercise','findNextStep'].map(key => <button key={key} type="button" onClick={() => {
-                setDraft(t(`pa.examples.${key}`));
-                composerRef.current?.focus();
-              }}>{t(`pa.examples.${key}`)}<span aria-hidden="true">↗</span></button>)}
-            </div>}
-          </div>
-        ) : (
-          <>
-            {(isLoadingHistory || hasMoreHistory === false) && (
-              <div className="chat-history-status" role="status">
-                {isLoadingHistory && <span className="chat-history-spinner" aria-hidden="true" />}
-                {isLoadingHistory
-                  ? t("chat.messagePane.historyLoading")
-                  : t("chat.messagePane.historyEnd")}
-              </div>
-            )}
-            {renderedTimeline.map((item) => {
-              if (item.type === "agent_config_changed") {
-                return anchoredMessageIds.has(item.before_message_id)
-                  ? <ConfigurationBoundaryDivider key={item.id} />
-                  : null;
-              }
-              const m = item.message;
-              return (
-                <React.Fragment key={m.id}>
-                  {timeDividers.has(m.id) && (
-                    <time dateTime={m.created_at} data-testid="chat-time-divider"
-                      className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
-                      {timeDividers.get(m.id)}
-                    </time>
-                  )}
-                <MessageBubble
-                    availableMessageIds={anchoredMessageIds}
-                  key={m.id}
-                  message={m}
-                  selfUserId={selfUserId}
-                  workAgentId={m.sender.type === "agent" && globalAgentIds.includes(m.sender.id) && (!m.delegation || m.delegation.authorized_by===selfUserId) ? m.sender.id : undefined}
-                  nodeName={agentNodeNames[m.sender.id]}
-                  conversationId={conversation.id}
-                  readOnly={conversation.can_write === false}
-                  isMobile={isMobile}
-                  participants={conversation.participants}
-                  isDirectChat={isDirectChat}
-                  agentOnline={agentOnline}
-                  onFork={onFork}
-                  forkPending={forkPending}
-                  onCopyRequest={requestCopy}
-                  onMenuRequest={requestMessageMenu}
-                  onSheetRequest={requestActionSheet}
-                  interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
-                  interactiveSubmissionId={submittedMessages.get(m.id)}
-                  onComposeMessage={async (target, text) => {
-                    writeComposerSnapshot(composerSnapshots, conversation.id, liveComposerRef.current);
-                    await onComposeMessage?.(target, text);
-                  }}
-                  onInteractionSelect={chooseInteraction}
-                  onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
-                />
-                </React.Fragment>
-              );
-            })}
-          </>
-        )}
-        {collaborationContent}
+        <div ref={messageListRef} className="chat-pane-message-list">
+          {messages.length > 0 && !hasFocusedMessage && (
+            <DesktopHistoryRows
+              id={conversation.id}
+              onlineIds={anchoredMessageIds}
+              participants={conversation.participants}
+              selfUserId={selfUserId}
+              isGroup={isGroup}
+              showSender={isGroup || Boolean(conversation.is_observer)}
+            />
+          )}
+          {messages.length === 0 && initialHistoryStatus !== undefined ? (
+            <>
+              {initialHistoryStatus}
+              {savedTopicLinks}
+            </>
+          ) : savedTopicLinks}
+          {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
+            canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
+            onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
+          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus !== undefined ? null : (cooperationAgent ? null : (
+            <div className="chat-pane-empty">
+              <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
+              <p className="chat-pane-empty-title">{t('chat.messagePane.emptyTitle')}</p>
+              {conversation.can_write !== false && <p className="chat-pane-empty-sub">{t('chat.messagePane.emptySubtitle')}</p>}
+            </div>
+          ))) : (
+            <>
+              {(isLoadingHistory || hasMoreHistory === false) && (
+                <div className="chat-history-status" role="status">
+                  {isLoadingHistory && <span className="chat-history-spinner" aria-hidden="true" />}
+                  {isLoadingHistory
+                    ? t("chat.messagePane.historyLoading")
+                    : t("chat.messagePane.historyEnd")}
+                </div>
+              )}
+              {renderedTimeline.map((item, index) => {
+                if (item.type === "agent_config_changed") {
+                  return anchoredMessageIds.has(item.before_message_id)
+                    ? <ConfigurationBoundaryDivider key={item.id} />
+                    : null;
+                }
+                const m = item.message;
+                const renderKey = visualMessageKey(optimisticOwner, m);
+                const previous = renderedTimeline[index - 1];
+                const repeatedTime = timeDividers.has(m.id) || (previous?.type === "message"
+                  && formatHM(previous.message.created_at) === formatHM(m.created_at));
+                return (
+                  <React.Fragment key={renderKey}>
+                    {timeDividers.has(m.id) && (
+                      <time dateTime={m.created_at} data-testid="chat-time-divider"
+                        className="block my-3 text-center text-xs text-[var(--im-text-muted)]">
+                        {timeDividers.get(m.id)}
+                      </time>
+                    )}
+                  <MessageBubble
+                      availableMessageIds={anchoredMessageIds}
+                    key={renderKey}
+                    message={m}
+                    repeatedTime={repeatedTime}
+                    threadSelected={openThreadId === m.id}
+                    historyProcess={historyProcess}
+                    selfUserId={selfUserId}
+                    workHref={workHrefFor(m)}
+                    avatar={renderMessageAvatar(m, "timeline")}
+                    onActorClick={openActorCard}
+                    interactiveMentionIds={interactiveMentionIds}
+                    onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick}
+                    conversationId={conversation.id}
+                    readOnly={conversation.can_write === false}
+                    participants={conversation.participants}
+                    isDirectChat={isDirectChat}
+                    isGroup={isGroup}
+                    showSender={isGroup || Boolean(conversation.is_observer)}
+                    agentOnline={agentOnline}
+                    onReply={composerBusy ? undefined : replyToMessage}
+                    onOpenThread={canStartThread(m) || Boolean(m.thread) ? openThread : undefined}
+                    onFork={onFork}
+                    forkPending={forkPending}
+                    onCopyRequest={requestCopy}
+                    onMenuRequest={requestMessageMenu}
+                    interactiveReadOnly={conversation.can_write === false || Boolean(m.interactive?.read_only || m.interactive?.superseded_by || replacedIds.has(m.id))}
+                    interactiveSubmissionId={submittedMessages.get(m.id)}
+                    onComposeMessage={onComposeMessage}
+                    onCredentialConverged={onCredentialConverged}
+                    onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
+                  />
+                  </React.Fragment>
+                );
+              })}
+              {tailOptimistic.map(item => {
+                const selfParticipant = conversation.participants.find(p => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId));
+                const projected = optimisticItemToMessage(item, selfParticipant);
+                const retryItem = () => retryOptimisticSend(
+                  optimisticOwner,
+                  item.key,
+                  useDirectOutbox
+                    ? undefined
+                    : async args => {
+                      const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+                      if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                      const result = await onSendRef.current(...sendArgs);
+                      return result ?? undefined;
+                    },
+                );
+                return (
+                  <OptimisticMessageRow
+                    key={item.key}
+                    variant="timeline"
+                    item={item}
+                    projected={projected}
+                    avatar={renderMessageAvatar(projected, "timeline")}
+                    quote={projected.reply_to ? (
+                      <div className="chat-message-quote">
+                        <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+                        <span>{replyPreview(projected.reply_to, conversation.participants, zh)}</span>
+                      </div>
+                    ) : undefined}
+                    body={
+                      <MessageContents
+                        message={projected}
+                        onSend={async () => undefined}
+                        onNavigateMessage={id => {
+                          document.getElementById(`chat-message-${id}`)?.scrollIntoView?.({ block: "center" });
+                        }}
+                        onCopyCode={codeEl => requestCopy({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })}
+                        participants={conversation.participants}
+                        readOnly
+                        isGroup={isGroup}
+                        interactiveReadOnly
+                        availableMessageIds={anchoredMessageIds}
+                        interactiveMentionIds={interactiveMentionIds}
+                      />
+                    }
+                    onRetry={retryItem}
+                    onReedit={() => handleReeditOptimistic(item.key)}
+                    onOpenFailedMenu={anchor => setOptimisticMenu({ key: item.key, anchor })}
+                  />
+                );
+              })}
+            </>
+          )}
+          {collaborationContent}
+        </div>
+      </div>
       </div>
 
-      {lifecycleNotice}
-      {conversation.is_observer && <div className="chat-observer-notice" role="status">
-        <strong>{t("chat.messagePane.observerTitle")}</strong>
-        <span>{t("chat.messagePane.observerDescription")}</span>
-      </div>}
-      {conversation.can_write !== false && <form className="chat-pane-composer" onSubmit={handleSubmit}>
-        {pendingInteraction && !composerBusy && <div className="interactive-selection" role="status">{t('chat.interactive.pendingRetry')}</div>}
-        <AttachmentDropzone className="chat-pane-composer-dropzone" onAdd={handleAdd} disabled={composerBusy}>
-          <div className="chat-composer-input">
-          {(pending.length > 0 || uploads.length > 0) && <div className="chat-pane-composer-chips">
-            {pending.filter(att => !uploads.some(item => item.attachment?.url === att.url)).map(att => (
-              <AttachmentChip key={att.url} attachment={att}
-                onRemove={() => { if (!sendInFlightRef.current) setPending(prev => prev.filter(value => value.url !== att.url)); }}
-                removeDisabled={composerBusy} />
-            ))}
-            {uploads.map(item => <ComposerAttachmentCard key={item.id} item={item} busy={composerBusy}
-              retryClock={retryClock} onRemove={() => removeUpload(item)} onRetry={() => retryUpload(item)} />)}
-          </div>}
-          {failed.length > 0 && <div className="chat-composer-attachment-hint">
-            <button type="button" disabled={composerBusy || uploading > 0 || !draft.trim()}
-              onClick={() => void commit(draft, true)}>{zh ? "仅发送文字" : "Send text only"}</button>
-          </div>}
-          <div className="chat-pane-composer-row">
-            {isGroup && mentionQuery !== null && (
-              <MentionPicker
-                candidates={mentionCandidates}
-                query={mentionQuery}
-                onSelect={handleMentionSelect}
-                onClose={() => setDraft((d) => d.replace(MENTION_RE, ""))}
-              />
-            )}
-            {slashMatch !== null && (
-              <div ref={slashWrapRef}>
-                <SlashPicker
-                  skills={slashSkills}
-                  commands={slashCommands}
-                  query={slashMatch.prefix}
-                  skillMode={slashMatch.skillMode}
-                  isGroup={isGroup}
-                  onSelect={handleSlashSelect}
-                  onClose={() => setSlashDismissed(true)}
-                />
-              </div>
-            )}
-            <div className="chat-composer-highlight-wrapper">
-              <div
-                ref={mirrorRef}
-                className="chat-composer-highlight-mirror"
-                aria-hidden="true"
-              >
-                {buildMirrorNodes(draft)}
-              </div>
-              <textarea
-                ref={composerRef}
-                value={draft}
-                onChange={(e) => changeDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
-                enterKeyHint={isMobile ? "enter" : undefined}
-                onPaste={handlePaste}
-                disabled={composerBusy}
-                onScroll={() => {
-                  if (mirrorRef.current && composerRef.current) {
-                    mirrorRef.current.scrollTop = composerRef.current.scrollTop;
-                  }
-                }}
-                placeholder={placeholder}
-                rows={composerRows}
-                className="chat-pane-composer-input chat-composer-highlight-input"
-              />
-            </div>
-            <button
-              type="submit"
-              className="chat-pane-composer-send"
-              disabled={composerBusy || uploading > 0 || failed.length > 0 || (!draft.trim() && pending.length === 0)}
-              aria-label="Send"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 19V5m-6 6 6-6 6 6" />
-              </svg>
-            </button>
-          </div>
-          </div>
-          {!isMobile && (
-            <p className="chat-pane-composer-help">
-              {isGroup ? t("chat.messagePane.helpDesktopGroup") : t("chat.messagePane.helpDesktop")}
-            </p>
-          )}
-        </AttachmentDropzone>
-      </form>}
+      {readOnlyBanner}
+      {conversation.can_write !== false && (
+        <ChatComposer
+          isGroup={isGroup}
+          isMobile={isMobile}
+          visible={!(isMobile && openThreadId)}
+          disabled={composerBusy}
+          placeholder={placeholder}
+          title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
+          cancelReplyLabel={zh ? "取消回复" : "Cancel reply"}
+          sendAriaLabel="Send"
+          replyTestId="composer-reply"
+          inputRef={composerRef}
+          draft={draft}
+          draftMentions={draftMentions}
+          replyTo={replyTo}
+          pending={pending}
+          uploads={uploads}
+          retryClock={retryClock}
+          slashDismissed={slashDismissed}
+          mentionCandidates={mentionCandidates}
+          slashSkills={slashSkills}
+          slashCommands={slashCommands}
+          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh)}
+          onDraftPatch={editDraft}
+          onAddFiles={handleAdd}
+          onRemovePending={url => editDraft({ pending: pending.filter(value => value.url !== url) })}
+          onRemoveUpload={removeUpload}
+          onRetryUpload={retryUpload}
+          onSubmit={onlyText => void commit(onlyText)}
+          onPickerOpenChange={setMainPickerOpen}
+        />
+      )}
 
+      {activityAnchor && globalAgentIds.includes(activityAnchor.agentId) && <AgentActivityPopover
+        key={activityAnchor.agentId} anchor={activityAnchor} nodeName={agentNodeNames[activityAnchor.agentId] ?? (activityAnchor.agentId === directAgent?.id ? nodeName : null)} canConfigure={manageableWorkAgentIds.includes(activityAnchor.agentId)} onClose={closeActivity} />}
+      {actorCardAnchor && <ActorProfilePopover
+        key={`${actorCardAnchor.type}:${actorCardAnchor.id}`} anchor={actorCardAnchor} onClose={closeActorCard} />}
+      {personAnchor && visibleHumansById.has(personAnchor.userId) && onStartDirectChat && (() => {
+        const fromThread = Boolean(personAnchor.element.closest(".chat-thread-column"));
+        return (
+          <PersonPopover
+            key={personAnchor.userId}
+            anchor={personAnchor}
+            contact={visibleHumansById.get(personAnchor.userId)!}
+            contacts={contacts ?? []}
+            canMention={
+              isGroup
+              && !conversation.external_source
+              && conversation.can_write !== false
+              && !conversation.dissolved_at
+              && (fromThread ? Boolean(openThreadId) : !composerBusy)
+              && conversation.participants.some(p => !p.is_deleted && p.type === "user" && (p.user_id ?? p.id) === personAnchor.userId)
+            }
+            onMessage={onStartDirectChat}
+            onMention={contact =>
+              fromThread && openThreadId
+                ? insertPersonMention(contact.user_id, contact.display_name, openThreadId)
+                : insertPersonMention(contact.user_id, contact.display_name)
+            }
+            onClose={closePersonPopover}
+          />
+        );
+      })()}
       {/* feat-484-M1: single pane-level copy snackbar / live region. */}
       {copyNotice && (
         <div
@@ -1352,19 +1547,42 @@ export function MessagePane({
         </div>
       )}
 
-      {/* feat-484-M1: single pane-level context menu for mouse right-clicks. */}
-      {activeSurface?.surface === "context-menu" && activeSurface.anchor && activeMessage && (
+      {/* Message actions are shared by mouse, keyboard and touch across timeline & thread. */}
+      {activeSurface && activeMessage && (
         <ContextMenu
           anchor={activeSurface.anchor}
           onClose={dismissActionSurface}
         >
           <MessageActionList
             message={activeMessage}
+            workHref={workHrefFor(activeMessage)}
+            onOpenWork={dismissActionSurface}
+            onReply={
+              activeSurface.source === "thread"
+                ? activeSurface.onReply && canReplyMessage(activeMessage)
+                  ? () => {
+                      const handler = activeSurface.onReply!;
+                      closeActionSurface("branch");
+                      handler(activeMessage);
+                    }
+                  : undefined
+                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
+                  ? () => replyToMessage(activeMessage)
+                  : undefined
+            }
+            onOpenThread={
+              activeSurface.source === "timeline" && canStartThread(activeMessage)
+                ? () => { openThread(activeMessage.id); dismissActionSurface(); }
+                : undefined
+            }
             copyAvailable={activeSurface.bodyElement !== null}
+            readOnly={conversation.can_write === false}
             isDirectChat={isDirectChat}
+            allowFork={activeSurface.source !== "thread"}
             agentOnline={agentOnline}
             forkPending={forkPending}
             surface="context-menu"
+            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
             onCopy={() =>
               requestCopy({
                 conversationId: activeSurface.conversationId,
@@ -1381,59 +1599,137 @@ export function MessagePane({
         </ContextMenu>
       )}
 
-      {/* feat-484-M1: mobile/coarse action sheet. */}
-      <Dialog.Root
-        open={activeSurface?.surface === "action-sheet" && activeMessage !== null}
-        onOpenChange={(open) => {
-          if (!open) closeActionSurface("dismiss");
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="chat-action-sheet-overlay" />
-          <Dialog.Content
-            className="chat-action-sheet-content"
-            onCloseAutoFocus={(e) => {
-              const trigger = lastSurfaceTriggerRef.current;
-              if (trigger?.isConnected) {
-                trigger.focus({ preventScroll: true });
-              } else {
-                e.preventDefault();
-              }
-            }}
-          >
-            <Dialog.Title className="chat-action-sheet-title">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Title>
-            <Dialog.Description className="sr-only">
-              {t("chat.messagePane.messageActions")}
-            </Dialog.Description>
-            {activeMessage && activeSurface && (
-              <MessageActionList
-                message={activeMessage}
-                copyAvailable={activeSurface.bodyElement !== null}
-                isDirectChat={isDirectChat}
-                agentOnline={agentOnline}
-                forkPending={forkPending}
-                surface="action-sheet"
-                onCopy={() =>
-                  requestCopy({
-                    conversationId: activeSurface.conversationId,
-                    messageId: activeSurface.messageId,
-                    bodyElement: activeSurface.bodyElement ?? undefined,
-                    surfaceToken: activeSurface.surfaceToken,
-                  })
-                }
-                onFork={() => {
-                  closeActionSurface("branch");
-                  onFork?.(activeSurface.messageId);
-                }}
-              />
+      </div>
+      {openThreadId && !conversation.external_source && (
+        <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
+          targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
+          mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
+          uploadAttachment={uploadAttachment}
+          isMobile={isMobile} remoteEnabled={remoteEnabled} allowSavedHistory={allowSavedHistory} isOffline={isOffline}
+          readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
+          activeMenuMessageId={activeMessageAction?.source === "thread" ? activeMessageAction.messageId : null}
+          onDismissMenu={dismissActionSurface}
+          onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
+          workHrefFor={workHrefFor}
+          onCopyRequest={requestCopy}
+          onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
+          renderAvatar={message => renderMessageAvatar(message, "thread")}
+          renderQuote={quote => replyPreview(quote, conversation.participants, zh)}
+          renderBody={(message, sendCard, submittedMessageId, locate, context) => <MessageContents message={message}
+            bodyRef={context?.bodyRef} onCopyCode={context?.onCopyCode}
+            availableMessageIds={context?.availableMessageIds}
+            participants={conversation.participants} onActorClick={openActorCard} readOnly={conversation.can_write===false} isGroup={isGroup}
+            interactiveReadOnly={conversation.can_write===false || Boolean(message.interactive?.read_only || message.interactive?.superseded_by || context?.replacedIds.has(message.id))}
+            submittedMessageId={submittedMessageId} onSend={sendCard} historyProcess={historyProcess}
+            onComposeMessage={onComposeMessage} onCredentialConverged={onCredentialConverged} onNavigateMessage={locate}
+            interactiveMentionIds={interactiveMentionIds}
+            onMentionClick={conversation.external_source || !onStartDirectChat ? undefined : handleMentionChipClick} />}
+          renderSystemNotice={message => (
+            <SystemNoticeBody
+              message={message}
+              isDirectChat={!isGroup}
+              participants={conversation.participants}
+              onActorClick={openActorCard}
+            />
+          )}
+          renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
+              <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
+          onClose={closeThread}
+          onSent={message => onRecoveredRef.current?.(message)} />
+      )}
+      {optimisticMenu && (() => {
+        const menuItem = tailOptimistic.find(candidate => candidate.key === optimisticMenu.key);
+        if (!menuItem) return null;
+        return (
+          <OptimisticFailedContextMenu
+            item={menuItem}
+            anchor={optimisticMenu.anchor}
+            onRetry={() => retryOptimisticSend(
+              optimisticOwner,
+              menuItem.key,
+              useDirectOutbox
+                ? undefined
+                : async args => {
+                  const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
+                  if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                  const result = await onSendRef.current(...sendArgs);
+                  return result ?? undefined;
+                },
             )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+            onReedit={() => handleReeditOptimistic(menuItem.key)}
+            onCancelSend={() => deleteOptimisticSend(optimisticOwner, menuItem.key)}
+            onClose={() => setOptimisticMenu(null)}
+          />
+        );
+      })()}
+      <ReeditConflictDialog
+        open={pendingReeditKey !== null}
+        onCancel={cancelReeditOptimistic}
+        onConfirm={confirmReeditOptimistic}
+      />
     </section>
+    </AvatarIdentities>
   );
+}
+
+export const MESSAGE_TARGET_HIGHLIGHT_MS = 1800;
+
+let activeMessageTargetTimer: number | null = null;
+
+/**
+ * Clears any active jumped-message highlight and cancels its pending auto-clear timer.
+ *
+ * Args:
+ *   root: DOM subtree to clear highlights from; defaults to the full document.
+ */
+export function clearMessageTargetHighlight(root: ParentNode | null = document): void {
+  if (activeMessageTargetTimer !== null) {
+    window.clearTimeout(activeMessageTargetTimer);
+    activeMessageTargetTimer = null;
+  }
+  root?.querySelectorAll(".im-work-message-target").forEach((node) => {
+    node.classList.remove("im-work-message-target");
+  });
+}
+
+/**
+ * Briefly highlights a located target message and clears the highlight automatically.
+ *
+ * Args:
+ *   element: The message container element to highlight and focus.
+ *   root: DOM subtree to clear prior highlights from before applying the new one.
+ */
+export function flashMessageTarget(element: HTMLElement, root: ParentNode | null = document): void {
+  clearMessageTargetHighlight(root);
+  // Trigger reflow so re-clicking the same quote restarts the fade-out keyframes.
+  void element.offsetWidth;
+  element.classList.add("im-work-message-target");
+  element.tabIndex = -1;
+  element.focus({ preventScroll: true });
+  activeMessageTargetTimer = window.setTimeout(() => {
+    element.classList.remove("im-work-message-target");
+    activeMessageTargetTimer = null;
+  }, MESSAGE_TARGET_HIGHLIGHT_MS);
+}
+
+function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean):string {
+  return mentionPlainText(content, mentionNameMap(participants))
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => alt.trim() || (zh ? "[图片]" : "[Image]"))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|\s)__([^_]+)__(?=\s|$|[.,!?;:，。！？；：])/g, "$1$2")
+    .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean):React.ReactNode {
+  const text=plainQuoteText(reply.content,participants,zh);
+  return text ? text.slice(0,180)
+    : reply.attachments.map(attachment=>attachment.file_name || (isRasterImageMime(attachment.content_type) ? (zh?'[图片]':'[Image]') : (zh?'[文件]':'[File]'))).join(' · ') || (zh?'[消息]':'[Message]');
 }
 
 function ConfigurationBoundaryDivider() {
@@ -1451,7 +1747,12 @@ function ConfigurationBoundaryDivider() {
 // CR-6: hast-util-to-jsx-runtime 已将 hast align → style.textAlign，直接透传 props
 // 即可保留对齐（无需在 components 中二次转换 align 属性）。
 // Chat prose keeps ordinary line breaks without changing Markdown block parsing.
-const MD_REMARK_PLUGINS = [remarkGfm, remarkMention, remarkBreaks];
+const MD_REMARK_PLUGINS = [
+  remarkGfm,
+  remarkStripBareUrlTrailingPunctuation,
+  remarkMention,
+  remarkBreaks,
+];
 const MD_TABLE_COMPONENTS: Pick<Components, "table" | "th" | "td"> = {
   table: ({ node: _node, ...props }) => (
     <table {...props} className="im-md-table" />
@@ -1467,88 +1768,6 @@ function getReactNodeText(node: React.ReactNode): string {
     return getReactNodeText(node.props.children);
   }
   return "";
-}
-
-function MessageActionList({
-  message,
-  copyAvailable = true,
-  isDirectChat = false,
-  agentOnline = false,
-  forkPending = false,
-  surface = "context-menu",
-  onCopy,
-  onFork,
-}: {
-  message: Message;
-  copyAvailable?: boolean;
-  isDirectChat?: boolean;
-  agentOnline?: boolean;
-  forkPending?: boolean;
-  surface?: "toolbar" | "context-menu" | "action-sheet";
-  onCopy: () => void;
-  onFork: () => void;
-}) {
-  const { t } = useTranslation();
-  const isAgent = message.sender.type === "agent";
-  const forkEligible =
-    isAgent &&
-    message.delivery_status === "completed" &&
-    isDirectChat &&
-    Boolean(message.kernel_message_id);
-
-  const forkAvailable = forkEligible && agentOnline && !forkPending;
-  const forkReason = forkEligible
-    ? forkPending
-      ? t("chat.messagePane.branchPending")
-      : agentOnline
-        ? null
-        : t("chat.messagePane.branchOffline")
-    : null;
-
-  function handleFork() {
-    if (forkAvailable) {
-      onFork();
-    }
-  }
-
-  const layout = surface === "toolbar" ? "horizontal" : "vertical";
-  const itemRole = surface === "context-menu" ? "menuitem" : undefined;
-  const isCompact = surface !== "toolbar";
-
-  return (
-    <div className={`chat-message-actions chat-message-actions--${layout}`} role="group" aria-label={t("chat.messagePane.messageActions")} data-testid={`message-actions-${message.id}`}>
-      {copyAvailable && (
-        <button
-          type="button"
-          role={itemRole}
-          className="chat-message-action chat-message-action--copy"
-          data-testid={`message-copy-${message.id}`}
-          onClick={onCopy}
-          aria-label={t("chat.messagePane.copyMessage")}
-          title={t("chat.messagePane.copyMessage")}
-        >
-          {surface === "toolbar" ? "⎘" : t("chat.messagePane.copyMessage")}
-        </button>
-      )}
-      {forkEligible && (
-        <button
-          type="button"
-          role={itemRole}
-          className="chat-message-action chat-message-action--branch"
-          data-testid={`message-branch-${message.id}`}
-          onClick={handleFork}
-          aria-disabled={!forkAvailable}
-          aria-label={t("chat.messagePane.branchFromHere")}
-          title={forkReason ?? t("chat.messagePane.branchFromHere")}
-        >
-          {surface === "toolbar" ? "⑂" : t("chat.messagePane.branchFromHere")}
-          {isCompact && forkReason && (
-            <span className="chat-message-action-reason">{forkReason}</span>
-          )}
-        </button>
-      )}
-    </div>
-  );
 }
 
 /**
@@ -1654,42 +1873,143 @@ function ContextMenu({
   );
 }
 
+function MessageReceipt({ receipts: cached, load }: {
+  receipts: NonNullable<Message["receipts"]>;
+  load?: (signal: AbortSignal) => Promise<Message>;
+}) {
+  const { t } = useTranslation();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [position, setPosition] = useState<React.CSSProperties>();
+  const [fetched, setFetched] = useState<Message["receipts"]>();
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    if (!position) return;
+    const request = new AbortController();
+    void loadRef.current?.(request.signal).then(message => {
+      if (!request.signal.aborted) setFetched(message.receipts);
+    }).catch(() => {});
+    const timeline = trigger.current?.closest(".chat-pane-messages");
+    const close = () => setPosition(undefined);
+    timeline?.addEventListener("scroll", close);
+    window.addEventListener("resize", close);
+    return () => {
+      request.abort();
+      timeline?.removeEventListener("scroll", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [position]);
+  const order = { sent: 0, received: 1, read: 2 };
+  const fetchedById = new Map(fetched?.map(receipt => [receipt.recipient_id, receipt]));
+  const receipts = cached.map(receipt => {
+    const current = fetchedById.get(receipt.recipient_id);
+    return current && order[current.status] >= order[receipt.status] ? current : receipt;
+  });
+  const status = receipts.some(receipt => receipt.status === "sent") ? "sent"
+    : receipts.some(receipt => receipt.status === "received") ? "received" : "read";
+  const Icon = status === "sent" ? Check : CheckCheck;
+  const label = receipts.map(receipt => {
+    const state = t(`chat.messagePane.receipt.${receipt.status}`);
+    return receipts.length === 1 ? state : `${receipt.display_name} · ${state}`;
+  }).join(", ");
+
+  return (
+    <Dialog.Root modal={false} open={position !== undefined} onOpenChange={open => {
+      const rect = trigger.current?.getBoundingClientRect();
+      if (!open || !rect) { setPosition(undefined); return; }
+      const width = Math.min(240, window.innerWidth - 16);
+      const below = window.innerHeight - rect.bottom;
+      const above = below < 270 && rect.top > below;
+      setPosition({ width, left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+        maxHeight: Math.min(256, (above ? rect.top : below) - 14),
+        ...(above ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }) });
+    }}>
+      <Dialog.Trigger asChild>
+        <button ref={trigger} type="button"
+          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-offset-1 ${status === "read" ? "text-[var(--im-accent)]" : "text-[var(--im-text-muted)]"}`}
+          aria-label={label}>
+          <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Content style={position} tabIndex={0} aria-describedby={undefined}
+          className="fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-[var(--im-border)] bg-[var(--im-surface)] text-left shadow-[var(--im-shadow-strong)]">
+          <Dialog.Title className="sr-only">{t(`chat.messagePane.receipt.${status}`)}</Dialog.Title>
+        <AvatarIdentities actors={receipts.flatMap(receipt => receipt.recipient ?? [])}>
+        <span className="grid gap-1 px-3 py-2">
+          {receipts.map(receipt => {
+            const Mark = receipt.status === "sent" ? Check : CheckCheck;
+            const tint = receipt.status === "read"
+              ? "bg-[var(--im-accent-soft)] text-[var(--im-accent-2)]"
+              : "bg-[var(--im-surface-2)] text-[var(--im-text-muted)]";
+            return (
+              <span key={receipt.recipient_id} className="flex min-h-8 items-center gap-2">
+                <Avatar id={receipt.recipient_id} size={24} />
+                <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--im-text)]">{receipt.display_name}</span>
+                <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${tint}`}>
+                  <Mark size={12} strokeWidth={1.9} />
+                  {t(receipt.status === "sent" ? "chat.messagePane.receipt.pending" : `chat.messagePane.receipt.${receipt.status}`)}
+                </span>
+              </span>
+            );
+          })}
+        </span>
+        </AvatarIdentities>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function MessageBubble({
-  message,
+  message, threadSelected, repeatedTime,
+  historyProcess,
   selfUserId,
-  workAgentId,
-  nodeName,
+  workHref,
+  avatar,
+  onActorClick,
+  interactiveMentionIds,
+  onMentionClick,
   availableMessageIds,
   conversationId,
-  isMobile,
   participants,
   readOnly = false,
   isDirectChat = false,
   agentOnline = false,
   onFork,
+  onReply,
+  onOpenThread,
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  onSheetRequest,
-  interactiveReadOnly, interactiveSubmissionId, onInteractionSelect, onInteractionSend, onComposeMessage,
+  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, isGroup = false, showSender = true,
 }: {
   message: Message;
+  threadSelected?: boolean;
+  repeatedTime?: boolean;
+  historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
+  onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
   interactiveReadOnly?: boolean;
+  isGroup?: boolean;
+  showSender?: boolean;
   interactiveSubmissionId?: string;
-  onInteractionSelect(selection: InteractiveSelection): void;
   onInteractionSend(input: InteractionReplyInput, key: string): Promise<unknown>;
   selfUserId?: string | null;
-  workAgentId?: string;
-  nodeName?: string;
+  workHref?: string;
+  avatar: React.ReactNode;
+  onActorClick?(actor: Actor, element: HTMLElement): void;
+  interactiveMentionIds?: ReadonlySet<string>;
+  onMentionClick?(targetId: string, element: HTMLElement): void;
   availableMessageIds?: ReadonlySet<string>;
   conversationId: string;
-  isMobile?: boolean;
   participants?: Actor[];
   readOnly?: boolean;
   isDirectChat?: boolean;
   agentOnline?: boolean;
   onFork?(messageId: string): void;
+  onReply?(message:Message):void;
+  onOpenThread?(messageId:string):void;
   forkPending?: boolean;
   onCopyRequest(payload: {
     conversationId: string;
@@ -1698,17 +2018,9 @@ function MessageBubble({
     codeElement?: HTMLElement;
     surfaceToken?: number;
   }): void;
-  onMenuRequest(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    x: number;
-    y: number;
-    trigger: HTMLElement | null;
-  }): void;
-  onSheetRequest(payload: {
-    messageId: string;
-    bodyElement: HTMLElement | null;
-    trigger: HTMLElement | null;
+  onMenuRequest(payload: MessageMenuRequestPayload & {
+    message?: Message;
+    source?: "timeline" | "thread";
   }): void;
 }) {
   const { t } = useTranslation();
@@ -1716,109 +2028,29 @@ function MessageBubble({
   const isHuman = message.sender.type === "user";
   const isUser = isHuman && (message.sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = message.sender.type === "agent";
-  const initials = (message.sender.display_name ?? message.sender.id).slice(0, 2).toUpperCase();
   const ts = formatHM(message.created_at);
-  const senderColor = colorForAgentSeed(message.sender.display_name ?? message.sender.id);
   const rowFlex = isUser ? "flex-row-reverse" : "flex-row";
   const statusAlign = isUser ? "justify-end" : "justify-start";
   const deliveryStatus = message.delivery_status;
 
   const forkEligible =
+    !readOnly &&
     isAgent &&
     deliveryStatus === "completed" &&
     isDirectChat &&
     Boolean(message.kernel_message_id);
   const forkAvailable = forkEligible && agentOnline && !forkPending;
   const hasCopyableBody = Boolean(message.content);
-  const hasMessageActions = hasCopyableBody || forkEligible;
+  const replyAvailable = !readOnly && Boolean(onReply) && canReplyMessage(message);
+  const hasMessageActions = hasCopyableBody || forkEligible || replyAvailable || Boolean(workHref);
 
-  const cardRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const recentPointerRef = useRef<RecentPointerRecord | null>(null);
-  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdOrigin = useRef<{ x: number; y: number } | null>(null);
-
-  function cancelHold() {
-    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
-    holdTimer.current = null;
-    holdOrigin.current = null;
-  }
-
-  useEffect(() => cancelHold, []);
-
-  function startHold(e: React.TouchEvent<HTMLDivElement>) {
-    cancelHold();
-    if (!isMobile || !hasMessageActions || e.touches.length !== 1) return;
-    if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
-    const touch = e.touches[0];
-    holdOrigin.current = { x: touch.clientX, y: touch.clientY };
-    const target = e.target;
-    holdTimer.current = setTimeout(() => {
-      cancelHold();
-      openMessageMenu("mouse", target, touch.clientX, touch.clientY);
-    }, 500);
-  }
-
-  function moveHold(e: React.TouchEvent<HTMLDivElement>) {
-    const origin = holdOrigin.current;
-    const touch = e.touches[0];
-    if (origin && (!touch || Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 10)) cancelHold();
-  }
-
-
-  function recordPointer(e: ReactPointerEvent<HTMLElement>) {
-    const native = e.nativeEvent;
-    const secondaryKind =
-      native.button === 2 ? "button-2" :
-      native.button === 0 && native.ctrlKey ? "control-primary" :
-      null;
-    if (native.pointerType === "mouse" && secondaryKind === null) return;
-    recentPointerRef.current = {
-      messageId: message.id,
-      pointerType: native.pointerType,
-      button: native.button,
-      ctrlKey: native.ctrlKey,
-      clientX: native.clientX,
-      clientY: native.clientY,
-      timeStamp: native.timeStamp,
-    };
-  }
-
-  function handleContextMenu(e: React.MouseEvent<HTMLDivElement>) {
-    const native = e.nativeEvent as MouseEvent & { pointerType?: string };
-    const contextFacts: ContextMenuContextFacts = {
-      messageId: message.id,
-      pointerType: native.pointerType,
-      button: native.button,
-      buttons: native.buttons,
-      ctrlKey: native.ctrlKey,
-      clientX: native.clientX,
-      clientY: native.clientY,
-      timeStamp: native.timeStamp,
-    };
-    const modality = resolveContextMenuModality(contextFacts, recentPointerRef.current);
-    if (openMessageMenu(modality, native.target, native.clientX, native.clientY)) e.preventDefault();
-  }
-
-  function openMessageMenu(
-    modality: Parameters<typeof shouldKeepNativeContextMenu>[0],
-    target: EventTarget | null,
-    x: number,
-    y: number
-  ): boolean {
-    const body = bodyRef.current;
-    const interactionRoot = body ?? (forkEligible ? cardRef.current : null);
-    if (!interactionRoot) return false;
-    // Hold and right-click share native selection/link handling and the same menu.
-    if (shouldKeepNativeContextMenu(modality, interactionRoot, target, x, y, window.getSelection(), document)) {
-      recentPointerRef.current = null;
-      return false;
-    }
-    onMenuRequest({ messageId: message.id, bodyElement: body, x, y, trigger: cardRef.current });
-    return true;
-  }
+  const { cardRef, cardProps } = useMessageActionTriggers({
+    messageId: message.id,
+    bodyRef,
+    hasMessageActions,
+    onMenuRequest: (payload) => onMenuRequest({ ...payload, message, source: "timeline" }),
+  });
 
   function handleCopy() {
     const body = bodyRef.current;
@@ -1836,41 +2068,15 @@ function MessageBubble({
     }
   }
 
-  function handleMore() {
-    const body = bodyRef.current;
-    onSheetRequest({
-      messageId: message.id,
-      bodyElement: body,
-      trigger: moreButtonRef.current,
-    });
-  }
-
-  // feat-414: running tick state.
-  const [tickMs, setTickMs] = useState<number>(() => {
-    if (deliveryStatus !== "running") return 0;
-    return Math.max(0, Date.now() - new Date(message.created_at).getTime());
-  });
-  useEffect(() => {
-    if (deliveryStatus !== "running") return;
-    const origin = new Date(message.created_at).getTime();
-    const id = setInterval(() => setTickMs(Date.now() - origin), 1000);
-    return () => clearInterval(id);
-  }, [deliveryStatus, message.created_at]);
-
-  const elapsedDisplay: string | null = isAgent
-    ? deliveryStatus === "completed" && message.elapsed_ms != null
-      ? formatDuration(message.elapsed_ms)
-      : deliveryStatus === "running"
-        ? formatDuration(tickMs)
-        : null
-    : null;
-
   if (isSystem) {
-    const noticeText = formatSystemNotice(t, message.system_notice, isDirectChat);
     return (
       <div className="chat-bubble-system">
-        {message.system_notice?.kind === "task_graph" && <time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})} · </time>}
-        {noticeText ?? <MarkdownContent content={message.content} participants={participants} />}
+        <SystemNoticeBody
+          message={message}
+          isDirectChat={isDirectChat}
+          participants={participants}
+          onActorClick={onActorClick}
+        />
       </div>
     );
   }
@@ -1879,101 +2085,47 @@ function MessageBubble({
     <div
       id={`chat-message-${message.id}`}
       data-message-id={message.id}
+      data-thread-selected={threadSelected || undefined}
       className={`chat-bubble chat-bubble--${isUser ? "user" : "agent"} flex ${rowFlex} gap-2 items-end`}
     >
-      {(!isUser || message.pa_agent_id) && (
-        <span
-          data-testid={`message-avatar-${message.id}`}
-          className="inline-flex shrink-0 items-center justify-center w-[30px] h-[30px] rounded-full text-white text-[12px] font-semibold"
-          style={{ backgroundColor: senderColor, color: foregroundForAvatar(senderColor) }}
-          aria-hidden
-        >
-          {initials}
-        </span>
-      )}
+      {avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">
-        {(!isUser || message.pa_agent_id) && (
+        {(!isUser || message.pa_agent_id) && (showSender || message.pa_agent_id || message.delegation) && (
           <div className="chat-bubble-meta" aria-label={message.pa_agent_id ? t('pa.senderLabel', {name:message.sender.display_name ?? message.sender.id}) : undefined}>
-            <span className="chat-bubble-sender" style={{ color: foregroundForAvatar(senderColor) }}>
+            <span className="chat-bubble-sender">
               {message.sender.display_name ?? message.sender.id}
             </span>
-            {nodeName && !message.pa_agent_id && <small>{nodeName}</small>}
-            {message.pa_agent_id ? <span className="pa-delegation pa-delegation--represented">{t('pa.sentOnBehalf')}</span> : message.delegation ? <span className="pa-delegation">{message.delegation.label}</span> : message.sender.role==='personal' && <span className="pa-badge">{t('pa.label')}</span>}
+            {message.pa_agent_id ? <span className="pa-delegation pa-delegation--represented">{t('pa.sentOnBehalf')}</span> : message.delegation ? <span className="pa-delegation">{message.delegation.label}</span> : null}
           </div>
         )}
         <div
           ref={cardRef}
           data-testid={`message-bubble-${message.id}`}
           className="chat-bubble-card"
-          onTouchStart={startHold}
-          onTouchMove={moveHold}
-          onTouchEnd={cancelHold}
-          onTouchCancel={cancelHold}
-          onPointerDownCapture={recordPointer}
-          onContextMenu={handleContextMenu}
-          tabIndex={-1}
+          {...cardProps}
         >
-          {message.content && (
-            <div
-              ref={bodyRef}
-              className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
-            >
-              {isHuman && !message.pa_agent_id
-                ? renderInlineContent(message.content, participants)
-                : <MarkdownContent content={message.content} participants={participants} onCopyCode={handleCopyCode} />}
-            </div>
-          )}
-          {message.interactive && <React.Suspense fallback={null}><InteractiveCard message={message} readOnly={interactiveReadOnly} submittedMessageId={interactiveSubmissionId}
-            onSelect={onInteractionSelect} onSend={onInteractionSend} onComposeMessage={onComposeMessage} /></React.Suspense>}
-          {message.interaction_reply && <details className="interactive-snapshot" open>
-            <summary>{t("chat.interactive.choices")}</summary>
-            <dl>{message.interaction_reply.fields.map(field => <React.Fragment key={field.name}>
-              <dt>{field.label}</dt><dd>{field.display_value ?? (typeof field.value === 'string' ? field.value : JSON.stringify(field.value))}</dd>
-            </React.Fragment>)}</dl>
-          </details>}
-          {message.attachments && message.attachments.length > 0 && (
-            <div className="chat-bubble-attachments">
-              {message.attachments.map((att) => (
-                <AttachmentChip key={att.url} attachment={att} />
-              ))}
-            </div>
-          )}
-          {isAgent &&
-            ((message.tool_calls && message.tool_calls.length > 0) ||
-              (message.thinking && message.thinking.length > 0) ||
-              (message.background_returns && message.background_returns.length > 0) ||
-              (message.reply_process && message.reply_process.length > 0)) && (
-              <ToolCallsPanel
-                toolCalls={message.tool_calls ?? []}
-                thinking={message.thinking}
-                backgroundReturns={message.background_returns}
-                replyProcess={message.reply_process}
-                availableMessageIds={availableMessageIds}
-                onNavigateMessage={(id) => document.getElementById(`chat-message-${id}`)?.scrollIntoView({block: "center", behavior: "smooth"})}
-              />
-            )}
-          {isAgent && deliveryStatus === "completed" && message.token_usage && (
-            <TokenChip usage={message.token_usage} dataTestId={`message-token-chip-${message.id}`} />
-          )}
-          {isAgent && (message.permission_requests ?? [])
-            .filter((req) => req.status !== "resolved")
-            .map((req) => (
-              <PermissionCard
-                key={req.request_id}
-                request={req}
-                readOnly={readOnly}
-                disabled={!!req.agent_id && !(participants ?? []).some(p => p.type === "agent" && p.id === req.agent_id)}
-                conversationId={message.conversation_id}
-                messageId={message.id}
-                onResolved={() => {/* WS event will update the message status */}}
-              />
-            ))}
+          {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
+            aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
+              const original=document.getElementById(`chat-message-${message.reply_to!.message_id}`);
+              if (!original) return;
+              event.preventDefault();
+              original.scrollIntoView?.({block:'center',behavior:'smooth'});
+              flashMessageTarget(original);
+            }}>
+            <strong>{message.reply_to.sender.display_name ?? message.reply_to.sender.id}</strong>
+            <span>{replyPreview(message.reply_to,participants,t('chat.messagePane.reply','回复')==='回复')}</span>
+          </Link>}
+          <MessageContents message={message} bodyRef={bodyRef} onCopyCode={handleCopyCode}
+            participants={participants} onActorClick={onActorClick} readOnly={readOnly} isGroup={isGroup} interactiveReadOnly={interactiveReadOnly}
+            submittedMessageId={interactiveSubmissionId} onSend={onInteractionSend} onComposeMessage={onComposeMessage}
+            onCredentialConverged={onCredentialConverged}
+            historyProcess={historyProcess} availableMessageIds={availableMessageIds}
+            interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick}
+            onNavigateMessage={id => document.getElementById(`chat-message-${id}`)?.scrollIntoView({block:"center",behavior:"smooth"})} />
 
-          {workAgentId && <Link className="chat-work-link" to={`/settings/agents/${encodeURIComponent(workAgentId)}?view=work`}>{t("chat.viewWork")} →</Link>}
           {/* Desktop fine-pointer / keyboard toolbar. */}
           {hasMessageActions && (
             <div
-              ref={toolbarRef}
               className="chat-message-toolbar"
               role="toolbar"
               aria-label={t("chat.messagePane.messageActions")}
@@ -1981,73 +2133,287 @@ function MessageBubble({
               <MessageActionList
                 message={message}
                 copyAvailable={hasCopyableBody}
+                readOnly={readOnly}
                 isDirectChat={isDirectChat}
                 agentOnline={agentOnline}
                 forkPending={forkPending}
                 surface="toolbar"
+                workHref={workHref}
+                onReply={replyAvailable ? ()=>onReply?.(message) : undefined}
+                onOpenThread={!readOnly && onOpenThread ? () => onOpenThread(message.id) : undefined}
                 onCopy={handleCopy}
                 onFork={handleFork}
               />
             </div>
           )}
+          {message.thread && <ThreadEntry message={message} participants={participants} expanded={!!threadSelected} onOpen={() => onOpenThread?.(message.id)} />}
         </div>
 
-        {message.update_wait && <p className={`mb-0 mt-1 text-[11px] leading-4 text-[var(--im-text-muted)] ${isUser?'text-right':''}`} role="status">{t(message.update_wait==='recovery_required'?'nodeUpdate.waitRecovery':'nodeUpdate.waitMessage')}</p>}
+        <MessageUpdateWaitNotice message={message} alignRight={isUser} />
         <div className={`chat-bubble-status mt-[2px] flex items-center gap-2 text-[11px] text-[oklch(0.55 0.01 240)] ${statusAlign}`}>
-          <span data-testid={`message-timestamp-${message.id}`}>{ts}</span>
-          {message.interaction_reply && deliveryStatus === "pending" && <span role="status">{t("chat.interactive.queued")}</span>}
-          {deliveryStatus === "running" && (
-            <span className="flex items-center gap-1" style={{ color: "oklch(0.65 0.15 60)" }}>
-              <span
-                className="inline-block w-[6px] h-[6px] rounded-full animate-pulse"
-                style={{ backgroundColor: "oklch(0.70 0.18 60)" }}
-              />
-              {elapsedDisplay != null ? `⏱ ${elapsedDisplay}` : t("chat.messagePane.running")}
-            </span>
-          )}
-          {deliveryStatus === "completed" && elapsedDisplay && (
-            <span
-              data-testid={`message-elapsed-${message.id}`}
-              className="text-[oklch(0.55 0.01 240)]"
-            >
-              ⏱ {elapsedDisplay}
-            </span>
-          )}
-          {deliveryStatus === "failed" && (
-            <span className="text-[oklch(0.55 0.15 25)]">{t("chat.messagePane.failed")}</span>
-          )}
-
-          {/* Desktop touch devices retain an explicit action entry; mobile uses long-press. */}
-          {hasMessageActions && !isMobile && (
-            <button
-              ref={moreButtonRef}
-              type="button"
-              className="chat-message-more"
-              data-testid={`message-more-${message.id}`}
-              onClick={handleMore}
-              aria-label={t("chat.messagePane.messageActions")}
-              aria-haspopup="dialog"
-            >
-              ⋯
-            </button>
-          )}
+          <span className="relative inline-flex items-center gap-1">
+            <time className={repeatedTime ? "chat-time-repeated" : undefined} dateTime={message.created_at} data-testid={`message-timestamp-${message.id}`}>{ts}</time>
+            {isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
+              load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
+          </span>
+          <MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />
         </div>
       </div>
     </div>
   );
 }
 
+function ThreadEntry({message, participants, expanded, onOpen}: {
+  message: Message; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
+}) {
+  const {t} = useTranslation();
+  const pressAt = useRef<{x:number; y:number} | null>(null);
+  const thread = message.thread!;
+  const names = mentionNameMap(participants);
+  const unreadCount = Math.max(0, thread.unread_count ?? 0);
+  const hasUnread = unreadCount > 0;
+  // If a thumbnail resizes during a stationary mouse press, WebKit may
+  // otherwise deliver the click to the message bubble underneath the button.
+  return (
+    <button type="button" className={`chat-thread-entry${hasUnread ? " chat-thread-entry--unread" : ""}`}
+      aria-expanded={expanded} data-testid={`thread-entry-${message.id}`} data-unread-count={hasUnread ? unreadCount : undefined}
+      onPointerDown={event => {
+        pressAt.current = null;
+        if (event.pointerType !== "mouse" || event.button !== 0 || !event.currentTarget.setPointerCapture) return;
+        pressAt.current = {x: event.clientX, y: event.clientY};
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerCancel={() => { pressAt.current = null; }}
+      onClick={event => {
+        const start = pressAt.current;
+        pressAt.current = null;
+        if (event.detail > 0 && start && (event.clientX !== start.x || event.clientY !== start.y) &&
+          !event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+        onOpen();
+      }}>
+      {thread.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
+        <strong>{reply.display_name}</strong>
+        <span>{plainPreviewText(reply.preview, names) || t("chat.messagePane.threadMessage")}</span>
+      </span>)}
+      <span className="chat-thread-entry-label">
+        {expanded && <PanelRight size={13} aria-hidden="true" />}
+        {hasUnread && <span className="chat-thread-entry-dot" aria-hidden="true" />}
+        {hasUnread
+          ? t("chat.messagePane.threadUnreadNew", {n: thread.reply_count, count: thread.reply_count, unread: unreadCount})
+          : t(expanded ? "chat.messagePane.threadCount" : "chat.messagePane.threadViewAll", {n: thread.reply_count, count: thread.reply_count})}
+      </span>
+    </button>
+  );
+}
+
+function SystemNoticeBody({
+  message,
+  isDirectChat,
+  participants,
+  onActorClick,
+}: {
+  message: Message;
+  isDirectChat?: boolean;
+  participants?: Actor[];
+  onActorClick?: (actor: Actor, anchor: HTMLElement) => void;
+}) {
+  const { t } = useTranslation();
+  const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
+  const parsedOperator =
+    !noticeText && message.system_notice?.kind === "task_graph"
+      ? parseTaskNoticeOperator(message.content, message.system_notice.actor, participants)
+      : null;
+  return (
+    <>
+      {message.system_notice?.kind === "task_graph" && (
+        <time dateTime={message.created_at}>
+          {new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ·{" "}
+        </time>
+      )}
+      {noticeText ? (
+        noticeText
+      ) : parsedOperator ? (
+        <>
+          {onActorClick ? (
+            <button
+              type="button"
+              className="chat-system-actor-chip"
+              aria-haspopup="dialog"
+              aria-label={t("chat.actorCard.trigger", { name: parsedOperator.displayName })}
+              onClick={event => onActorClick(parsedOperator.actor, event.currentTarget)}
+            >
+              {parsedOperator.displayName}
+            </button>
+          ) : (
+            <span>{parsedOperator.displayName}</span>
+          )}
+          <span>：</span>
+          <MarkdownContent
+            content={parsedOperator.restMarkdown}
+            participants={participants}
+            onActorClick={onActorClick}
+          />
+        </>
+      ) : (
+        <MarkdownContent content={message.content} participants={participants} onActorClick={onActorClick} />
+      )}
+    </>
+  );
+}
+
+function parseTaskNoticeOperator(
+  content: string,
+  noticeActor: { type: "user" | "agent"; id: string } | undefined,
+  participants: Actor[] | undefined,
+): { actor: Actor; displayName: string; restMarkdown: string } | null {
+  const match = /^((?:\\.|[^：\n\[])+?)\s*(?:：|:\s+)\s*([\s\S]+)$/.exec(content);
+  if (!match) return null;
+  const unescapedPrefix = match[1]!.replace(/\\([\[\]()*_`])/g, "$1").trim();
+  const idMatch = /^(.+?)\s*(?:\(([a-zA-Z0-9_:-]{2,})\))?$/.exec(unescapedPrefix);
+  const rawName = (idMatch?.[1] ?? unescapedPrefix).trim();
+  const legacyId = idMatch?.[2];
+  if (!rawName) return null;
+
+  const byNotice = noticeActor
+    ? participants?.find(
+        p => p.type === noticeActor.type && (p.id === noticeActor.id || p.user_id === noticeActor.id),
+      )
+    : undefined;
+  const byLegacy =
+    !byNotice && legacyId
+      ? participants?.find(p => p.id === legacyId || p.user_id === legacyId)
+      : undefined;
+  const byName =
+    !byNotice && !byLegacy
+      ? participants?.find(p => p.display_name === rawName || p.id === rawName)
+      : undefined;
+  const matched = byNotice ?? byLegacy ?? byName;
+  const inferredType: "user" | "agent" =
+    matched?.type === "agent" ||
+    noticeActor?.type === "agent" ||
+    Boolean(legacyId && (legacyId.startsWith("pa_") || legacyId.startsWith("agent_")))
+      ? "agent"
+      : "user";
+  const inferredId = matched?.id ?? noticeActor?.id ?? legacyId ?? rawName;
+  const displayName = matched?.display_name || rawName;
+  return {
+    actor: matched ?? {
+      type: inferredType,
+      id: inferredId,
+      display_name: displayName,
+      role: inferredId.startsWith("pa_") ? "personal" : undefined,
+    },
+    displayName,
+    restMarkdown: match[2]!,
+  };
+}
+
+function resolveMentionActor(
+  targetId: string,
+  displayName: string,
+  participants?: Actor[],
+): Actor {
+  const matched = participants?.find(p => (p.user_id || p.id) === targetId || p.id === targetId);
+  return (
+    matched ?? {
+      type: targetId.startsWith("pa_") || targetId.startsWith("agent:") ? "agent" : "user",
+      id: targetId.startsWith("agent:") ? targetId.slice(6) : targetId,
+      user_id: targetId,
+      display_name: displayName,
+    }
+  );
+}
+
+function MentionChip({ targetId, displayName, participants, onMentionClick, onActorClick }: {
+  targetId: string;
+  displayName: string;
+  participants?: Actor[];
+  onMentionClick?(targetId: string, element: HTMLElement): void;
+  onActorClick?(actor: Actor, element: HTMLElement): void;
+}) {
+  if (displayName === "unknown") {
+    return <span className="chat-mention-chip chat-mention-chip--unknown">@unknown</span>;
+  }
+  const actor = !onMentionClick && onActorClick ? resolveMentionActor(targetId, displayName, participants) : null;
+  if (!onMentionClick && actor?.type !== "agent") {
+    return <span className="chat-mention-chip" data-target-id={targetId}>@{displayName}</span>;
+  }
+  return (
+    <button type="button" className="chat-mention-chip chat-mention-chip--interactive"
+      data-target-id={targetId} aria-haspopup={onMentionClick ? undefined : "dialog"}
+      onClick={event => {
+        event.stopPropagation();
+        if (onMentionClick) onMentionClick(targetId, event.currentTarget);
+        else if (actor) onActorClick?.(actor, event.currentTarget);
+      }}>
+      @{displayName}
+    </button>
+  );
+}
+
+function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: React.ComponentPropsWithoutRef<"pre"> & {
+  copyLabel: string;
+  onCopyCode?(codeElement: HTMLElement): void;
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    const pre = preRef.current;
+    if (!wrapper || !pre || typeof ResizeObserver === "undefined") return;
+    // WebKit can omit a nested horizontal scrollbar from a Grid row's height.
+    // Reserve the scrollport's actual outer height without forcing a scrollbar.
+    const reserveSpace = () => {
+      const height = `${pre.getBoundingClientRect().height}px`;
+      if (wrapper.style.minBlockSize !== height) wrapper.style.minBlockSize = height;
+    };
+    reserveSpace();
+    const observer = new ResizeObserver(reserveSpace);
+    observer.observe(pre, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div className="im-code-block" ref={wrapperRef}>
+      <button
+        type="button"
+        className="im-code-copy"
+        data-clipboard-exclude
+        onClick={() => {
+          const code = preRef.current?.querySelector("code");
+          if (code) onCopyCode?.(code);
+        }}
+        aria-label={copyLabel}
+        title={copyLabel}
+      >
+        ⎘
+      </button>
+      <pre {...preProps} ref={preRef}>{children}</pre>
+    </div>
+  );
+}
 
 const MarkdownContent = React.memo(function MarkdownContent({
   content,
   participants,
   onCopyCode,
+  onActorClick,
+  interactiveMentionIds,
+  onMentionClick,
 }: {
   content: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
+  onActorClick?(actor: Actor, element: HTMLElement): void;
+  interactiveMentionIds?: ReadonlySet<string>;
+  onMentionClick?(targetId: string, element: HTMLElement): void;
 }) {
   const { t } = useTranslation();
+  const actorClickRef = useRef(onActorClick);
+  actorClickRef.current = onActorClick;
+  const participantsRef = useRef(participants);
+  participantsRef.current = participants;
   // CR-3: participantMap 和 components 用 useMemo，仅 participants 变化时重建，
   // 保证 react-markdown 的 components 引用稳定，不触发不必要的 pipeline 重建。
   const participantMap = useMemo(() => mentionNameMap(participants), [participants]);
@@ -2066,26 +2432,20 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <span {...rest}>{children}</span>;
       }
 
-      const displayName = mentionDisplayName(targetId, participantMap);
-      if (displayName !== "unknown") {
-        return (
-          <span className="chat-mention-chip" data-target-id={targetId}>
-            @{displayName}
-          </span>
-        );
-      }
-      // Unknown target_id: same fallback as the prior renderInlineContent path.
-      return (
-        <span className="chat-mention-chip chat-mention-chip--unknown">
-          @unknown
-        </span>
-      );
+      return <MentionChip targetId={targetId} displayName={mentionDisplayName(targetId, participantMap)}
+        participants={participantsRef.current}
+        onMentionClick={interactiveMentionIds?.has(targetId) ? onMentionClick : undefined}
+        onActorClick={actorClickRef.current && ((actor, element) => actorClickRef.current?.(actor, element))} />;
     },
     a: (props: any) => {
       const { node: _node, children, href, ...rest } = props;
       const label = getReactNodeText(children);
       if (protectedResourceUrl(href ?? "")) return <AttachmentLink href={href}>{children}</AttachmentLink>;
-      const disposition = classifyChatLink(href ?? "", window.location.href);
+      if (isDesktopClient() && /^file:\/\//i.test(href ?? "")) {
+        return <DesktopWorkspaceFileLink href={href}>{children}</DesktopWorkspaceFileLink>;
+      }
+      const desktopImOrigin = getDesktopImOrigin();
+      const disposition = classifyChatLink(href ?? "", window.location.href, desktopImOrigin);
       if (disposition === "unsupported") {
         return <span className="im-md-link-unsupported">{children}</span>;
       }
@@ -2093,7 +2453,11 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <a {...rest} href={href} className="im-md-link-system">{children}</a>;
       }
       const isExternal = disposition === "external";
-      const isNamedExternal = isExternal && !isLabelJustUrl(label, href ?? "", window.location.href);
+      const publicBase = getPublicImBaseUrl(window.location.href, desktopImOrigin);
+      const isNamedExternal =
+        isExternal &&
+        !isLabelJustUrl(label, href ?? "", window.location.href) &&
+        !isLabelJustUrl(label, href ?? "", publicBase);
       return (
         <TaskGraphLink
           {...rest}
@@ -2112,29 +2476,10 @@ const MarkdownContent = React.memo(function MarkdownContent({
         </TaskGraphLink>
       );
     },
-    pre: (props: any) => {
-      const { node: _node, children, ...rest } = props;
-      return (
-        <div className="im-code-block">
-          <button
-            type="button"
-            className="im-code-copy"
-            data-clipboard-exclude
-            onClick={(e) => {
-              const codeEl = (e.currentTarget.parentElement?.querySelector("pre > code") ??
-                e.currentTarget.parentElement?.querySelector("code")) as HTMLElement | null;
-              if (codeEl && onCopyCode) onCopyCode(codeEl);
-            }}
-            aria-label={t("chat.messagePane.copyCode")}
-            title={t("chat.messagePane.copyCode")}
-          >
-            ⎘
-          </button>
-          <pre {...rest}>{children}</pre>
-        </div>
-      );
-    },
-  }), [participantMap, onCopyCode, t]);
+    pre: ({ node: _node, ...props }) => (
+      <MarkdownCodeBlock {...props} copyLabel={t("chat.messagePane.copyCode")} onCopyCode={onCopyCode} />
+    ),
+  }), [participantMap, onCopyCode, interactiveMentionIds, onMentionClick, t]);
 
   return (
     <div className="im-md">
@@ -2156,75 +2501,233 @@ const MarkdownContent = React.memo(function MarkdownContent({
  */
 function renderInlineContent(
   text: string,
-  participants?: Actor[],
+  participants: Actor[] | undefined,
+  interactiveMentionIds: ReadonlySet<string> | undefined,
+  onMentionClick: ((targetId: string, element: HTMLElement) => void) | undefined,
+  onActorClick: ((actor: Actor, element: HTMLElement) => void) | undefined,
+  linkOpensInNewTab: (url: string) => string,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
 
   const segments = parseMentions(text);
   // Fast path: no mention segments — fall back to markdown-only rendering.
   if (segments.every((s) => s.kind === "text")) {
-    return renderInlineMarkdown(text);
+    return renderInlineMarkdown(text, linkOpensInNewTab);
   }
 
   return segments.map((seg, idx) => {
     if (seg.kind === "mention") {
-      const displayName = mentionDisplayName(seg.target_id, participantMap);
-      if (displayName !== "unknown") {
-        return (
-          <span key={idx} className="chat-mention-chip" data-target-id={seg.target_id}>
-            @{displayName}
-          </span>
-        );
-      }
-      // Unknown target_id: silent degradation — no raw tag shown
-      return (
-        <span key={idx} className="chat-mention-chip chat-mention-chip--unknown">
-          @unknown
-        </span>
-      );
+      return <MentionChip key={idx} targetId={seg.target_id} displayName={mentionDisplayName(seg.target_id, participantMap)}
+        participants={participants} onActorClick={onActorClick}
+        onMentionClick={interactiveMentionIds?.has(seg.target_id) ? onMentionClick : undefined} />;
     }
     // Text segment: apply inline markdown within it
-    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text)}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
-function renderInlineMarkdown(text: string) {
+function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+  if (!text.includes("://")) {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const segments = splitBareUrls(text);
+  if (segments.length === 1 && segments[0]?.kind === "text") {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const desktopImOrigin = getDesktopImOrigin();
+  return segments.map((seg, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (seg.kind === "text") {
+      return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+    }
+    if (protectedResourceUrl(seg.url)) {
+      return <AttachmentLink key={key} href={seg.url}>{seg.url}</AttachmentLink>;
+    }
+    const disposition = classifyChatLink(seg.url, window.location.href, desktopImOrigin);
+    if (disposition === "unsupported") {
+      return <span key={key} className="im-md-link-unsupported">{seg.url}</span>;
+    }
+    const isExternal = disposition === "external";
+    return (
+      <TaskGraphLink
+        key={key}
+        href={seg.url}
+        target={isExternal ? "_blank" : undefined}
+        rel={isExternal ? "noopener noreferrer" : undefined}
+        className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
+        aria-label={isExternal ? linkOpensInNewTab(seg.url) : undefined}
+      >
+        {seg.url}
+      </TaskGraphLink>
+    );
+  });
+}
+
+function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("`") && part.endsWith("`")) {
       return <code key={idx}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      return <strong key={idx}>{renderInlineTextWithLinks(part.slice(2, -2), `b-${idx}`, linkOpensInNewTab)}</strong>;
     }
-    return <span key={idx}>{part}</span>;
+    if (!part.includes("://")) {
+      return <span key={idx}>{part}</span>;
+    }
+    return <React.Fragment key={idx}>{renderInlineTextWithLinks(part, `t-${idx}`, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
-function timelineTimeDividers(items: TimelineItem[], locale: string): Map<string, string> {
-  const labels = new Map<string, string>();
-  const today = new Date().toDateString();
-  const timeOptions: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hour12: false };
-  const timeFormat = new Intl.DateTimeFormat(locale, timeOptions);
-  const dateFormat = new Intl.DateTimeFormat(locale, { ...timeOptions, year: "numeric", month: "numeric", day: "numeric" });
-  let previous: Date | undefined;
-  for (const item of items) {
-    if (item.type !== "message" || item.message.system_notice) continue;
-    const date = new Date(item.message.created_at);
-    if (Number.isNaN(date.getTime())) continue;
-    // Match iOS: notices do not reset the gap between ordinary messages.
-    if (!previous || date.toDateString() !== previous.toDateString() || date.getTime() - previous.getTime() >= 300_000) {
-      labels.set(item.message.id, (date.toDateString() === today ? timeFormat : dateFormat).format(date));
-    }
-    previous = date;
-  }
-  return labels;
-}
+/** Both reading surfaces preserve card actions, attachments, process history and approvals. */
+function MessageContents({message, participants, onActorClick, bodyRef, onCopyCode, readOnly, isGroup, interactiveReadOnly,
+  submittedMessageId, onSend, onComposeMessage, onCredentialConverged, historyProcess, availableMessageIds, onNavigateMessage,
+  interactiveMentionIds, onMentionClick}: {
+  message: Message;
+  participants?: Actor[];
+  onActorClick?(actor: Actor, element: HTMLElement): void;
+  bodyRef?: React.Ref<HTMLDivElement>;
+  onCopyCode?(element:HTMLElement):void;
+  readOnly?:boolean;
+  isGroup:boolean;
+  interactiveReadOnly?:boolean;
+  submittedMessageId?:string;
+  onSend(input:InteractionReplyInput,key:string):Promise<unknown>;
+  onComposeMessage?:MessagePaneProps["onComposeMessage"];
+  onCredentialConverged?:MessagePaneProps["onCredentialConverged"];
+  historyProcess?: MessagePaneProps["historyProcess"];
+  availableMessageIds?:ReadonlySet<string>;
+  onNavigateMessage(id:string):void;
+  interactiveMentionIds?:ReadonlySet<string>;
+  onMentionClick?(targetId:string,element:HTMLElement):void;
+}) {
+  const {t} = useTranslation();
+  const isHuman = message.sender.type === "user";
+  const isAgent = message.sender.type === "agent";
+  const [shownAttachments, setShownAttachments] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const onAttachmentVisibility = useCallback((url: string, visible: boolean) => {
+    setShownAttachments(current => {
+      const next = new Map(current);
+      const count = (next.get(url) ?? 0) + (visible ? 1 : -1);
+      if (count > 0) next.set(url, count);
+      else next.delete(url);
+      return next;
+    });
+  }, []);
+  const fallbackAttachments = message.attachments?.map((attachment, index) => ({attachment, index}))
+    .filter(({attachment}) => !shownAttachments.has(attachment.url));
 
-function formatHM(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  const workspaceOwnerAgentId = message.pa_agent_id ?? (isAgent ? message.sender.id : null);
+
+  return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
+    {message.content && (
+      <div
+        ref={bodyRef}
+        data-history-chat={message.conversation_id}
+        data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
+          (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
+        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
+      >
+        {isHuman && !message.pa_agent_id
+          ? renderInlineContent(
+              message.content,
+              participants,
+              interactiveMentionIds,
+              onMentionClick,
+              onActorClick,
+              (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+            )
+          : <MarkdownContent content={message.content} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />}
+      </div>
+    )}
+    {!!message.task_cards?.length && (
+      <MessageTaskCards
+        refs={message.task_cards}
+        conversationId={message.conversation_id}
+        messageId={message.id}
+        canWrite={!readOnly}
+      />
+    )}
+    {message.interactive && <React.Suspense fallback={null}><InteractiveCard message={message} readOnly={interactiveReadOnly} isGroup={isGroup} submittedMessageId={submittedMessageId}
+      onSend={onSend} onComposeMessage={onComposeMessage} onAttachmentVisibility={onAttachmentVisibility} /></React.Suspense>}
+    {message.interaction_reply && <details className="interactive-snapshot" open>
+      <summary>{t("chat.interactive.choices")}</summary>
+      <dl>{message.interaction_reply.fields.map(field => <React.Fragment key={field.name}>
+        <dt>{field.label}</dt><dd>{field.display_value ?? (typeof field.value === 'string' ? field.value : JSON.stringify(field.value))}</dd>
+      </React.Fragment>)}</dl>
+    </details>}
+    {!!fallbackAttachments?.length && (() => {
+      const imageItems = fallbackAttachments.filter(({ attachment }) => isRasterImageMime(attachment.content_type));
+      const fileItems = fallbackAttachments.filter(({ attachment }) => !isRasterImageMime(attachment.content_type));
+      return (
+        <div className="chat-bubble-attachments">
+          {imageItems.length > 0 && (
+            <div className="chat-bubble-attachment-images">
+              {imageItems.map(({ attachment, index }) => (
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+              ))}
+            </div>
+          )}
+          {fileItems.length > 0 && (
+            <div className={`chat-bubble-attachment-files${fileItems.length === 1 ? " chat-bubble-attachment-files--single" : ""}`}>
+              {fileItems.map(({ attachment, index }) => (
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    })()}
+    {isAgent &&
+      (message.process_summary ||
+        (message.tool_calls && message.tool_calls.length > 0) ||
+        (message.thinking && message.thinking.length > 0) ||
+        (message.background_returns && message.background_returns.length > 0) ||
+        (message.reply_process && message.reply_process.length > 0)) && (
+        <ToolCallsPanel
+          toolCalls={message.tool_calls ?? []}
+          thinking={message.thinking}
+          backgroundReturns={message.background_returns}
+          replyProcess={message.reply_process}
+          summary={message.process_summary}
+          historyDetail={historyProcess && {
+            key: ["chat", "message-process", message.conversation_id, historyProcess.revision, historyProcess.accountId, message.id],
+            load: signal => historyProcess.load(message.id, signal)
+          }}
+          availableMessageIds={availableMessageIds}
+          onNavigateMessage={onNavigateMessage}
+        />
+      )}
+    {isAgent && message.delivery_status === "completed" && message.token_usage && (
+      <TokenChip usage={message.token_usage} dataTestId={`message-token-chip-${message.id}`} />
+    )}
+    {isAgent && (message.permission_requests ?? [])
+      .filter((req) => req.status !== "resolved")
+      .map((req) => (
+        <PermissionCard
+          key={req.request_id}
+          request={req}
+          readOnly={readOnly}
+          disabled={!!req.agent_id && !(participants ?? []).some(p => p.type === "agent" && p.id === req.agent_id)}
+          conversationId={message.conversation_id}
+          messageId={message.id}
+          onResolved={() => {/* WS event will update the message status */}}
+        />
+      ))}
+    {isAgent && (message.event_source_proposals ?? []).map((proposal) => (
+      <EventSourceProposalCard
+        key={proposal.proposal_id}
+        proposal={proposal}
+        readOnly={readOnly}
+      />
+    ))}
+    {isAgent && (message.credential_requests ?? []).map((credReq) => (
+      <CredentialRequestCard
+        key={credReq.request_id}
+        request={credReq}
+        readOnly={readOnly}
+        onConverged={onCredentialConverged ? (updated) => onCredentialConverged(message.id, updated) : undefined}
+      />
+    ))}
+  </WorkspaceAgentContext.Provider>;
 }

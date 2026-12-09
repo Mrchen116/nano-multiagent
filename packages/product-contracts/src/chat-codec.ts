@@ -1,4 +1,7 @@
+import { z } from 'zod';
 import type { AgentPublication, ChatAttachment, ChatPermission, ChatProcessItem, ChatStreamFact, ChatToolCall } from './chat.js';
+import { cliWorkerRuntimes } from './worker-runtimes.js';
+import { validateTaskCards, type TaskCardRef } from './task-graphs.js';
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('chat field must be an object');
@@ -17,8 +20,15 @@ function required(value: Record<string, unknown>, key: string): void {
 /** Validate attachment fields at transport entry without copying or normalizing extensions. */
 export function chatAttachments(value: unknown): ChatAttachment[] {
   if (!Array.isArray(value)) throw new Error('invalid chat attachments');
-  for (const item of value) { const row = object(item); required(row, 'url'); fields(row, ['content_type', 'file_name'], 'string'); }
+  for (const item of value) { const row = object(item); required(row, 'url'); fields(row, ['content_type', 'file_name', 'local_path'], 'string'); }
   return value as ChatAttachment[];
+}
+/** Validate top-level task_cards references at transport entry. */
+export function chatTaskCards(value: TaskCardRef[]): TaskCardRef[];
+export function chatTaskCards(value: unknown): TaskCardRef[] | undefined;
+export function chatTaskCards(value: unknown): TaskCardRef[] | undefined {
+  if (value === undefined) return undefined;
+  return validateTaskCards(value);
 }
 function tool(value: unknown): ChatToolCall {
   const row = object(value); required(row, 'id'); fields(row, ['name', 'status', 'approval', 'reason'], 'string'); fields(row, ['seq'], 'number');
@@ -33,10 +43,19 @@ function permission(value: unknown): ChatPermission {
   }
   return row as ChatPermission;
 }
-function process(value: unknown): ChatProcessItem {
-  const row = object(value); required(row, 'item_id'); fields(row, ['kind','run_id','draft_id','text','source','status','successor_message_id'], 'string'); fields(row, ['predecessor_message_id'], 'string', true);
-  if(row.source_messages!==undefined&&!Array.isArray(row.source_messages))throw new Error('invalid chat source_messages');
-  return row as unknown as ChatProcessItem;
+const processSources=z.array(z.object({message_id:z.string(),sender:z.string(),timestamp:z.string()}));
+const processStatus=z.enum(['running','completed','failed','stopped']).nullish();
+const processIdentity=z.object({item_id:z.string().min(1),run_id:z.string().min(1),seq:z.number().optional(),status:processStatus});
+export const replyProcessItem=z.discriminatedUnion('kind',[
+  processIdentity.extend({kind:z.literal('draft'),text:z.string(),source:z.string().nullish(),draft_id:z.string().nullish(),tool_call_id:z.string().nullish()}),
+  processIdentity.extend({kind:z.literal('revalidation'),predecessor_message_id:z.string().nullish(),status:processStatus,
+    source_messages:processSources}),
+  processIdentity.extend({kind:z.literal('segment_handoff'),successor_message_id:z.string().min(1)}),
+]);
+function process(value:unknown):ChatProcessItem {
+  const result=replyProcessItem.safeParse(value);
+  if (!result.success) throw new Error('invalid chat reply_process item');
+  return value as ChatProcessItem;
 }
 /** Decode stable fields before persistence/idempotency. Return the original wire object.
  * Args:
@@ -50,19 +69,29 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
   const row = object(value);
   fields(row, ['node_id', 'run_id', 'session_id', 'agent_id', 'request_id'], 'string'); fields(row, ['lifecycle_revision'], 'number', true);
   if (row.kind === 'turn_start') {
-    required(row, 'agent_id'); fields(row, ['agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply'], 'string');
+    required(row, 'agent_id'); fields(row, ['agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply', 'thread_root_message_id'], 'string');
     if (!row.conversation_id && !row.to_user_id) throw new Error('chat target required');
     if (row.background_returns !== undefined && !Array.isArray(row.background_returns)) throw new Error('invalid chat background_returns');
     if (row.reply_process_transition !== undefined) {
-      const transition = object(row.reply_process_transition); fields(transition, ['predecessor_message_id'], 'string', true); fields(transition, ['run_id'], 'string'); fields(transition, ['include_handoff'], 'boolean');
-      if (transition.source_messages !== undefined && !Array.isArray(transition.source_messages)) throw new Error('invalid chat source_messages');
+      const transition = object(row.reply_process_transition); fields(transition, ['predecessor_message_id'], 'string', true); required(transition,'run_id'); fields(transition, ['include_handoff'], 'boolean');
+      if (transition.source_messages !== undefined && !processSources.safeParse(transition.source_messages).success) throw new Error('invalid chat source_messages');
     }
+  } else if (row.kind === 'worker_permission_request') {
+    for (const key of ['agent_id', 'session_id', 'run_id']) required(row, key);
+    if (!Number.isSafeInteger(row.expires_at)) throw new Error('invalid chat expires_at');
+    const worker = object(row.worker);
+    for (const key of ['workerId', 'label']) required(worker, key);
+    if (!cliWorkerRuntimes.some(runtime => runtime === worker.runtime)) throw new Error('invalid chat worker runtime');
+    const request = object(row.permission_request);
+    for (const key of ['request_id', 'call_id', 'tool_name', 'question']) required(request, key);
+    object(request.tool_input);
   } else if (row.kind !== 'run_terminal_reconcile') {
     required(row, 'message_id'); fields(row, ['delivery_status'], 'string');
     switch (row.kind) {
       case 'message_delta': fields(row, ['delta_text', 'idempotency_key'], 'string'); break;
       case 'message_completed':
-        fields(row, ['final_content', 'idempotency_key', 'resolved_model'], 'string'); fields(row, ['kernel_message_id'], 'string', true); fields(row, ['elapsed_ms'], 'number', true);
+        fields(row, ['final_content', 'idempotency_key', 'resolved_model'], 'string'); fields(row, ['kernel_message_id','external_reply'], 'string', true); fields(row, ['elapsed_ms'], 'number', true);
+        if (row.attachments != null) chatAttachments(row.attachments);
         if (row.token_usage != null) fields(object(row.token_usage),['context_used','context_window','output','total','cache_read_tokens','cache_total_input_tokens'],'number');
         if (row.delivery_status !== undefined && !['completed', 'failed'].includes(String(row.delivery_status))) throw new Error('invalid delivery status');
         break;
@@ -86,10 +115,12 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
 export function decodeAgentPublication(value: unknown): AgentPublication {
   const row = object(value); required(row, 'from_session_id'); required(row, 'to');
   if (typeof row.text !== 'string') throw new Error('invalid_agent_message');
-  fields(row, ['node_id'], 'string'); fields(row, ['lifecycle_revision'], 'number', true);
+  fields(row, ['node_id','reply_to_message_id','in_thread_of'], 'string'); fields(row, ['lifecycle_revision'], 'number', true);
+  fields(row, ['internal_shadow_only'], 'boolean');
   if (row.attachments != null) chatAttachments(row.attachments);
+  if (row.task_cards != null) chatTaskCards(row.task_cards);
   if (row.background_returns != null && !Array.isArray(row.background_returns)) throw new Error('invalid chat background_returns');
-  if (!row.text.trim() && !(row.background_returns as unknown[] | undefined)?.length) throw new Error('invalid_agent_message');
+  if (!row.text.trim() && row.interactive === undefined && !(row.attachments as unknown[] | undefined)?.length && !(row.background_returns as unknown[] | undefined)?.length && !(row.task_cards as unknown[] | undefined)?.length) throw new Error('invalid_agent_message');
   if (row.reply_draft !== undefined) throw new Error('reply_draft is retired; use ComposeMessage');
   return row as unknown as AgentPublication;
 }

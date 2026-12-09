@@ -1,15 +1,57 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { cliWorkerRuntimes, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { tr } from "./agent-work-text";
 import { authFetch } from "../../auth/auth-fetch";
-import type { TokenUsage } from "../../chat/chat-types";
+import { readHttpError } from "../../auth/http-error";
+import type { WorkRead } from '@nano/product-contracts/im-work-http';
+export { workReads, type WorkRead, type WorkItemTarget } from '@nano/product-contracts/im-work-http';
+export type { WorkActivity, WorkActivitySession, WorkCatalogPage, WorkDelegationNode, WorkDelegationPage,
+  WorkExecutionLink, WorkFocus, WorkItem, WorkItemsPage, WorkSession, WorkTurn, WorkTurnPage, WorkView,
+} from '@nano/product-contracts/im-work-http';
 
-export interface WorkItem { item_id: string; seq: number; kind: string; observed_at?: string; payload: Record<string, unknown> }
-export interface WorkTurn { description?: string; session_id: string; turn_id: string; scope?: string; job_id?: string; run_id?: string; status: string; origin?: string | Record<string, unknown>; trigger?: Record<string, unknown>; model_id?: string; started_at?: string; finished_at?: string; elapsed_ms?: number; error?: {code?: string; message?: string}; usage: Partial<TokenUsage> | null; items: WorkItem[]; next_items_cursor: string | null; items_deferred?: boolean; tool_count?: number; has_background_returns?: boolean; background_task_type?: string | null }
-export interface WorkSession { session_id: string; scope: string; job_id?: string; trigger?: string; parent_session_id?: string; parent_tool_call_id?: string; child_agent_id?: string; description?: string; title?: string; status?: string }
-export interface WorkTurnPage { control_items?: WorkItem[]; turns: WorkTurn[]; next_cursor: string | null }
-export interface WorkView extends WorkTurnPage { root_agent_id: string; main_session_id: string | null; revision: number; node_connection_state: string; record_sync_state?: "current" | "catching_up" | "unknown"; main_execution: string; latest_main_usage: (Partial<TokenUsage> & { turn_id: string; model_id?: string }) | null; other_executions: WorkSession[] }
-export async function workRequest<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await authFetch(path, {signal});
-  if (!response.ok) throw new Error(`${tr("工作记录读取失败")} (${response.status})`);
-  return response.json() as Promise<T>;
+interface WorkerSessionFields {scope?:string; runtime?:WorkerRuntime; has_work_records?:boolean}
+
+export const workerRuntimeNames: Record<WorkerRuntime, string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  antigravity: "Antigravity",
+  dsh: "DSH",
+};
+
+export function isExternalCliWorker(runtime?: string): boolean {
+  return (cliWorkerRuntimes as readonly string[]).includes(runtime ?? "");
 }
-export const workBase = (agentId: string) => `/im/v1/agents/${encodeURIComponent(agentId)}/work`;
+
+export function hasSessionRecords(session: WorkerSessionFields) {
+  return session.scope !== "worker" || session.has_work_records === true;
+}
+
+export class WorkRequestError extends Error {
+  constructor(readonly status: number, message = `${tr("工作记录读取失败")} (${status})`) {
+    super(message);
+  }
+}
+
+export class AgentExecutionDeletedError extends WorkRequestError {
+  constructor() { super(410, tr("执行记录已删除")); }
+}
+
+export const workAccessLost = (error: unknown) =>
+  error instanceof WorkRequestError && [401, 403, 404, 409, 410].includes(error.status);
+
+/** Re-read an open view even when its first, pre-confirmation response is still in flight. */
+export async function refreshReadyWork(client: QueryClient, queryKey: QueryKey) {
+  const filter = {queryKey, type: "active" as const};
+  await client.cancelQueries(filter);
+  await client.refetchQueries(filter);
+}
+
+export async function workRequest<T>(request: WorkRead<T>, signal?: AbortSignal): Promise<T> {
+  const response = await authFetch(request.path, {...request.init,signal});
+  if (response.status === 410) {
+    const error = await readHttpError(response);
+    if (error.code === "agent_execution_deleted" || error.detail === "agent_execution_deleted") throw new AgentExecutionDeletedError();
+  }
+  if (!response.ok) throw new WorkRequestError(response.status);
+  return request.decode(await response.json());
+}

@@ -1,3 +1,7 @@
+import { testAuthUser } from "../../../test/auth-user";
+import { testConversation } from "../../../test/chat-records";
+// Load the renderer before test timers. These tests exercise attachment behavior after mount.
+import "../interactive/interactive-card";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,22 +11,15 @@ import { useAuthStore } from "../../auth/auth-store";
 import type { Conversation, Message } from "../chat-types";
 import { MessagePane } from "./message-pane";
 
-const user = {
-  id: "owner-a", username: "a", display_name: "A", owner_id: "owner-a", locale: "en",
-  default_entry_node_id: null, membership_status: "active" as const, is_company_admin: true, owned_node_ids: [], created_at: ""
-};
+const user = testAuthUser("owner-a", "a", "A");
 const imagePath = "/im/v1/conversations/c1/images/image-1";
-const conversation = {
-  id: "c1", title: "Planner", participants: [], participant_ids: [], type: "direct",
-  direct_kind: "agent", owner_id: "owner-a", creator_id: "owner-a", is_pinned: false,
-  is_muted: false, unread_count: 0, last_message_preview: null, last_message_at: null, created_at: ""
-} satisfies Conversation;
+const conversation = testConversation("c1", "Planner", "owner-a", { created_at: "" }) satisfies Conversation;
 
-function pane(content: string) {
+function pane(content: string, additions?: Partial<Message>) {
   const message: Message = {
     id: "m1", conversation_id: "c1", sender: { type: "agent", id: "agent-a" },
     sender_user_id: "owner-a", sender_type: "agent", content, attachments: [],
-    delivery_status: "completed", created_at: "2026-09-10T00:00:00Z", permission_requests: []
+    delivery_status: "completed", created_at: "2026-09-10T00:00:00Z", permission_requests: [], ...additions
   };
   return <MessagePane conversation={conversation} messages={[message]} mentionCandidates={[]} onSend={() => {}} />;
 }
@@ -60,6 +57,22 @@ describe("inline reply images", () => {
     expect(img.compareDocumentPosition(screen.getByText("After")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("waits until a protected thumbnail enters the viewport before fetching it", async () => {
+    let enter!: () => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: (entries: {isIntersecting: boolean}[]) => void) {
+        enter = () => callback([{isIntersecting: true}]);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    render(pane(`![screenshot](${imagePath})`));
+    expect(fetch).not.toHaveBeenCalled();
+    act(() => enter());
+    expect(await screen.findByRole("img", {name: "screenshot"})).toBeVisible();
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain("?view=thumbnail");
+  });
+
   it("refreshes an expired token through the existing auth flow and retries failed image GET in place", async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
@@ -79,15 +92,30 @@ describe("inline reply images", () => {
     fireEvent.error(await screen.findByRole("img", { name: "screenshot" }));
     await userEvent.click(screen.getByRole("button", { name: /retry|重试/i }));
     await screen.findByRole("img", { name: "screenshot" });
+    const requests = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(0);
+    expect(requests().some(url => url.endsWith(imagePath + "?view=thumbnail"))).toBe(true);
     const trigger = screen.getByRole("button", { name: /enlarge|放大/i });
     await userEvent.click(trigger);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await waitFor(() => expect(requests().filter(url => url.endsWith(imagePath))).toHaveLength(1));
     const close = screen.getByRole("button", { name: /close|关闭/i });
     expect(close.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(close).not.toHaveTextContent(/close|关闭/i);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+  });
+
+  it("keeps an authorized original available on demand when the thumbnail cannot be generated", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {status:500}));
+    render(pane(`![original](${imagePath})`));
+    const original = await screen.findByRole("button", {name: /view original|查看原图/i});
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringContaining("?view=thumbnail")]);
+    await userEvent.click(original);
+    await screen.findByRole("img", {name: "original"});
+    expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toMatch(/images\/image-1$/);
+    expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).get("Authorization")).toBe("Bearer token-a");
   });
 
   it("revokes displayed blobs on logout and prevents late image responses after unmount", async () => {
@@ -129,6 +157,43 @@ describe("inline reply images", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.queryByRole("img",{name:"attachment"})).toBeNull();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:private-image");
+  });
+
+  it("opens a protected attachment from a historical card and restores the fallback if its image stops rendering", async () => {
+    const attachment = { url: imagePath, file_name: "before.png", content_type: "image/png" };
+    const interactive = { format: "openui", catalog_version: "nano-iui-1", read_only: true, source: 'root = Col([AttachmentImage(1, "Before change")])' } as const;
+    vi.mocked(fetch).mockImplementation(async url => String(url).endsWith("/interaction-state")
+      ? Response.json({draft_revision: 0, state: {}, submission_message_id: null})
+      : new Response(new Blob(["image"], {type: "image/png"})));
+    render(pane("", {attachments: [attachment], interactive}));
+
+    const image = await screen.findByRole("img", {name: "Before change"});
+    expect(screen.getByRole("img", {name: "before.png"})).toBeInTheDocument();
+    fireEvent.load(image);
+    await waitFor(() => expect(screen.queryByRole("img", {name: "before.png"})).not.toBeInTheDocument());
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(imagePath))
+      .every(([, request]) => new Headers(request?.headers).get("Authorization") === "Bearer token-a")).toBe(true);
+
+    const trigger = screen.getByRole("button", {name: /enlarge.*Before change/i});
+    fireEvent.keyDown(trigger, {key: "Enter"});
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    fireEvent.error(image);
+    expect(await screen.findByRole("img", {name: "before.png"})).toBeVisible();
+  });
+
+  it("never searches for a missing same-message attachment by its caption", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({draft_revision: 0, state: {}, submission_message_id: null}));
+    const interactive = { format: "openui", catalog_version: "nano-iui-1", source: 'root = Col([AttachmentImage(5, "Unpublished screenshot")])' } as const;
+    render(pane("", {interactive}));
+
+    expect(await screen.findByText(/Image could not be displayed|加载失败/i)).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("img", {name: "Unpublished screenshot"})).not.toBeInTheDocument();
   });
 
   it("preserves remote images and code while allowing pending only on image sources", () => {

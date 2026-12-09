@@ -1,16 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatActor, ChatAttachment, ChatEvent, ChatMessage, ChatPermission, ChatProcessItem, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive } from '@nano/product-contracts';
+import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
+import { externalAvatarId } from './identity.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { fail, now, transaction } from './context.js';
+
+import { chatAllowed, type ProviderFacts } from './collaboration.js';
+import { isExternalPeerInboundMessage } from './notification-projector.js';
+import { discardThreadUnread, listUnread, recordThreadDelivery, threadAddressesAgent } from './threads.js';
+import { syncMessageFts } from './lexical-search.js';
 
 /** Fixed SQLite columns are distinct from the public JSON projection. */
 export interface MessageRecord {
   id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null;
-  content:string; attachments_json:string; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
+  content:string; attachments_json:string; task_cards_json:string|null; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
   caller_payload_json:string|null; sender_display_name:string|null; sender_source_id:string|null; timezone:string|null;
   tool_calls_json:string|null; thinking_json:string|null; background_returns_json:string|null; reply_process_json:string|null;
   permission_request_json:string|null; token_usage_json:string|null; system_notice_json:string|null; interaction_reply_json:string|null;
+  reply_to_json:string|null; thread_root_id:string|null;
   elapsed_ms:number|null; kernel_message_id:string|null; awaiting_permission_at:string|null;
 }
 interface MessageDelegation {agent_id:string;authorized_by:string;display_name:string;representation_operation_id:string|null}
@@ -19,6 +26,13 @@ interface MessageAuthorName {display_name:string}
 export interface PublicationRecord {dispatch_request_key:string;source_agent_id:string;target_kind:string;target_id:string;conversation_id:string;message_id:string;created_at:string}
 interface MessageUser {id:string; username:string; display_name:string; is_stale?:number}
 export interface MessageMetadata {
+  reply_to?:ChatMessage['reply_to'];
+  task_cards?:TaskCardRef[];
+  thread_root_id?:string;
+  skipThreadDelivery?: boolean;
+  trackReceipts?: boolean;
+  pendingRelayAgents?: string[];
+  provider_facts?: ProviderFacts;
   created_at?:string; sender_display_name?:string; sender_source_id?:string; timezone?:string|null;
   system_notice?:unknown; interactive?:unknown; interaction_reply?:InteractionSnapshot; publish?:boolean;
   personal_source?:{binding_id:string; agent_id:string; owner_user_id:string; display_name:string; operation_id?:string|null};
@@ -41,6 +55,32 @@ export function withHumanApproval(call:ChatToolCall, permissions:ChatPermission[
   return {...call,approval:decision==='allow_once'?'user_allow':'user_deny',...(decision==='deny'?{reason:'denied'}:{})};
 }
 
+function chatActor(user: MessageUser, profile?: {binding_id?: unknown; avatar_variant?: unknown}): ChatActor {
+  const agent = user.username.startsWith('agent:');
+  return {
+    type: agent ? 'agent' : 'user', id: agent ? user.username.slice(6) : user.id,
+    user_id: user.id, display_name: user.display_name, is_stale: user.is_stale ? true : null,
+    ...(profile?.binding_id ? {role:'personal'} : {}),
+    ...(typeof profile?.avatar_variant === 'number' ? {avatar_variant:profile.avatar_variant} : {}),
+  };
+}
+
+function ordinaryClientIdempotencyKey(m: {
+  sender_type: string;
+  sender_source_id?: string | null;
+  caller_idempotency_key?: string | null;
+}): string | undefined {
+  const key = m.caller_idempotency_key;
+  if (
+    m.sender_type !== 'user'
+    || m.sender_source_id
+    || !key
+    || key.startsWith('shadow:')
+    || key.startsWith('interaction:')
+  ) return undefined;
+  return key;
+}
+
 /** Own message SQL/JSON and projection; authorization and relay policy belong to callers. */
 export class MessageRecords {
   /** Bind persistence to the existing interaction owner and event delivery hooks. */
@@ -50,13 +90,22 @@ export class MessageRecords {
   /** Read a scoped send attempt without comparing or normalizing its immutable payload. */
   attempt(cid:string,key:string):MessageRecord|undefined {return this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND caller_idempotency_key=?').get(cid,key) as unknown as MessageRecord|undefined;}
   /** Project the stored author while preserving personal-Agent attribution. */
-  actor(u:MessageUser):ChatActor {return {type:u.username.startsWith('agent:')?'agent':'user',id:u.username.startsWith('agent:')?u.username.slice(6):u.id,display_name:u.display_name,user_id:u.id,is_stale:u.is_stale?true:null,...(u.username.startsWith('agent:')&&this.db.prepare('SELECT 1 FROM personal_agent_bindings WHERE agent_id=?').get(u.username.slice(6))?{role:'personal' as const}:{})};}
+  actor(u:MessageUser):ChatActor {
+    const profile = u.username.startsWith('agent:')
+      ? this.db.prepare('SELECT a.avatar_variant,b.binding_id FROM agent_profiles a LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id WHERE a.agent_id=?').get(u.username.slice(6))
+      : undefined;
+    return chatActor(u, profile);
+  }
   /** Persist original event data, then invoke the existing publish/wake policy.
    * Args:
    *   publish: False suppresses immediate broadcast; the durable event remains replayable.
    */
   event(id:string,messageId:string|null,type:string,data:object,status='completed',publish=true):MessageEventFrame {
-    const at=now(),payload={created_at:at,delivery_status:status,conversation_id:id,...(messageId?{message_id:messageId}:{}),...data};
+    const topic = (data as {thread_root_message_id?:string}).thread_root_message_id
+      ?? (messageId ? this.find(messageId)?.thread_root_id : undefined);
+    const notify = topic && messageId && this.db.prepare("SELECT 1 FROM conversations WHERE id=? AND type='group'").get(id)
+      ? this.db.prepare('SELECT user_id FROM thread_deliveries WHERE message_id=?').all(messageId).map(row=>row.user_id) : undefined;
+    const at=now(),payload={...(topic ? {thread_root_message_id:topic} : {}),...(notify ? {thread_notify_user_ids:notify} : {}),created_at:at,delivery_status:status,conversation_id:id,...(messageId?{message_id:messageId}:{}),...data};
     const result=this.db.prepare('INSERT INTO conversation_events(conversation_id,message_id,event_type,delivery_status,payload_json,created_at) VALUES(?,?,?,?,?,?)').run(id,messageId,type,status,JSON.stringify(payload),at);
     const frame:MessageEventFrame={op:'event',event_id:Number(result.lastInsertRowid),conversation_id:id,message_id:messageId,event_type:type,delivery_status:status,created_at:at,data:{...payload,event_id:Number(result.lastInsertRowid)}};
     this.ports.publish(frame,publish);return frame;
@@ -81,18 +130,33 @@ export class MessageRecords {
     if(!row)fail(404,'message not found');
     return {...row,sender:{id:row.username.startsWith('agent:')?row.username.slice(6):row.sender_user_id}};
   }
-  /** Consume a delta identity once and append only while running.
+  /** Append to a running message inside the caller's delta event transaction.
    * Returns:
-   *   False for a duplicate or terminal message; no event should be published.
+   *   False if this key already contributed to the projection.
    */
-  appendDelta(m:StreamMessageIdentity,text:string,key?:string):boolean {
-    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(m.id,key).changes)return false;
-    if(m.delivery_status!=='running')return false;
-    this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,m.id);return true;
+  appendDelta(messageId:string,text:string,key?:string):boolean {
+    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return false;
+    this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
+    syncMessageFts(this.db, messageId);
+    return true;
   }
   /** Store the producer's final text/statistics and release its permission wait. */
   complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):void {
-    this.db.prepare('UPDATE messages SET content=?,delivery_status=?,token_usage_json=?,elapsed_ms=?,kernel_message_id=?,awaiting_permission_at=NULL WHERE id=?').run(p.final_content??m.content,p.delivery_status??'completed',p.token_usage?JSON.stringify(p.token_usage):null,p.elapsed_ms??null,p.kernel_message_id??null,m.id);
+    let attachmentsJson: string | undefined;
+    if (p.attachments?.length) {
+      if (p.attachments.length > 5) fail(422, 'too many attachments');
+      const verified = p.attachments.map(({ url }) => {
+        const match = url?.match(/^\/im\/v1\/conversations\/([^/]+)\/(?:images|attachments)\/([\w-]+)$/);
+        if (!match || match[1] !== m.conversation_id) fail(422, 'attachment must belong to the destination conversation');
+        const row = this.db.prepare('SELECT file_name,content_type FROM message_images WHERE conversation_id=? AND image_id=?').get(m.conversation_id, match[2]!) as { file_name: string; content_type: string } | undefined;
+        if (!row) fail(404, 'attachment not found');
+        return { url, file_name: row.file_name, content_type: row.content_type };
+      });
+      attachmentsJson = JSON.stringify(verified);
+    }
+    this.db.prepare('UPDATE messages SET content=?,attachments_json=coalesce(?,attachments_json),delivery_status=?,token_usage_json=?,elapsed_ms=?,kernel_message_id=?,awaiting_permission_at=NULL WHERE id=?').run(p.final_content??m.content,attachmentsJson??null,p.delivery_status??'completed',p.token_usage?JSON.stringify(p.token_usage):null,p.elapsed_ms??null,p.kernel_message_id??null,m.id);
+    syncMessageFts(this.db, m.id);
+    if(m.thread_root_message_id) recordThreadDelivery(this.db,m.id);
   }
   /** Apply the existing provisional-message deletion semantics and roll back the projection it wrote on insert.
    * Notes:
@@ -100,25 +164,31 @@ export class MessageRecords {
    *   row was already discarded together with its rollback, so a replay never rolls back twice.
    */
   discard(id:string):void {
-    const row=this.db.prepare('SELECT rowid AS row_id,conversation_id,sender_user_id FROM messages WHERE id=?').get(id) as unknown as {row_id:number;conversation_id:string;sender_user_id:string}|undefined;
+    const row=this.db.prepare('SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?').get(id) as unknown as {row_id:number;conversation_id:string;sender_user_id:string;sender_type:string;sender_source_id:string|null;thread_root_id:string|null;type:string;external_source:string|null;config_agent_id:string|null;owner_id:string|null;external_chat_id:string|null}|undefined;
     if(!row)return;
+    const externalPeer=isExternalPeerInboundMessage(this.db,row as unknown as Record<string,unknown>,row.sender_type,row.sender_source_id,false,id)?1:0;
+    if(row.thread_root_id && !row.external_source){
+      discardThreadUnread(this.db,row.conversation_id,row.thread_root_id,id);
+      this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
+      return;
+    }
     this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
     // insert() writes the projection from the row it just stored, and ingress can backdate
     // created_at, so insertion order (rowid) is what "the message before this one" means.
-    const latest=this.db.prepare('SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1').get(row.conversation_id) as unknown as {content:string;attachments_json:string;created_at:string}|undefined;
+    const latest=this.db.prepare('SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1').get(row.conversation_id) as unknown as {content:string;attachments_json:string;created_at:string}|undefined;
     // Mirror insert() so the stored preview keeps the same shape as a normal last message.
     const preview=latest?latest.content.trim().slice(0,120)||(JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name||'':null;
     this.db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview,latest?.created_at??null,row.conversation_id);
     // unread_count is not a simple counter: read marks rewrite it from a watermark, so
     // rolling back by one for everybody would erase real unread and could go negative.
-    for(const p of this.db.prepare('SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=? AND p.user_id!=?').all(row.conversation_id,row.sender_user_id) as unknown as {user_id:string;unread_count:number;last_read_message_id:string|null;read_row_id:number|null}[]) {
+    for(const p of this.db.prepare('SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=? AND (p.user_id!=? OR ?=1)').all(row.conversation_id,row.sender_user_id,externalPeer) as unknown as {user_id:string;unread_count:number;last_read_message_id:string|null;read_row_id:number|null}[]) {
       // A participant who already marked something as read no longer counts this message;
       // recompute from that watermark so unread that arrived later survives. Only a
       // participant without a usable watermark still holds this message's own +1.
       const watermark=p.last_read_message_id===null?null:p.last_read_message_id===id?Number(row.row_id):p.read_row_id;
       const unread=watermark===null
         ?Math.max(p.unread_count-1,0)
-        :(this.db.prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id=? AND rowid>? AND sender_user_id!=?').get(row.conversation_id,watermark,p.user_id) as unknown as {count:number}).count;
+        :listUnread(this.db,row.conversation_id,p.user_id,watermark);
       if(unread!==p.unread_count)this.db.prepare('UPDATE conversation_participants SET unread_count=? WHERE conversation_id=? AND user_id=?').run(unread,row.conversation_id,p.user_id);
     }
   }
@@ -132,31 +202,224 @@ export class MessageRecords {
   process(id:string,items:ChatProcessItem[]):void {this.db.prepare('UPDATE messages SET reply_process_json=? WHERE id=?').run(JSON.stringify(items),id);}
   /** Refresh an already active permission wait after an authorized native heartbeat. */
   heartbeat(id:string):void {this.db.prepare('UPDATE messages SET awaiting_permission_at=? WHERE id=?').run(now(),id);}
+  /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
+  senderView<T extends ChatMessage>(message: T, viewerId: string): T {
+    let next: T = message;
+    if (viewerId && message.sender_user_id === viewerId) {
+      const clientKey = ordinaryClientIdempotencyKey(message);
+      if (clientKey) next = { ...next, client_idempotency_key: clientKey };
+    }
+    if (message.thread && viewerId) {
+      const row = this.db.prepare(
+        'SELECT unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?',
+      ).get(message.conversation_id, message.id, viewerId) as { unread_count?: number } | undefined;
+      next = { ...next, thread: { ...message.thread, unread_count: Number(row?.unread_count ?? 0) } };
+    }
+    if (!next.receipts_requested || next.sender_user_id !== viewerId) return next;
+    const receipts = this.db.prepare(`
+      SELECT r.recipient_id, u.username, a.avatar_variant, b.binding_id, coalesce(a.display_name,u.display_name) AS display_name,
+        CASE r.status WHEN 2 THEN 'read' WHEN 1 THEN 'received' ELSE 'sent' END AS status
+      FROM message_receipts r JOIN users u ON u.id=r.recipient_id
+      LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+      LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
+      WHERE r.message_id=? ORDER BY display_name,r.recipient_id
+    `).all(next.id).map(row => {
+      const recipient = chatActor({
+        id:String(row.recipient_id), username:String(row.username), display_name:String(row.display_name),
+      }, row);
+      return {recipient_id:recipient.user_id, display_name:recipient.display_name, recipient, status:row.status as 'sent'|'received'|'read'};
+    });
+    return {...next, receipts};
+  }
   /** Project public message data and non-enumerable internal details from stored columns.
    * Raises:
    *   Error: HTTP 404 if the message does not exist.
    */
   message(id:string):ChatMessage {
     const m=this.find(id);if(!m)fail(404,'message not found');
+    return this.projectMessage(m);
+  }
+  /** Read one full message within its already-authorized conversation. */
+  conversationMessage(conversationId:string,id:string):ChatMessage {
+    const m=this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=?').get(conversationId,id) as unknown as MessageRecord|undefined;
+    if(!m)fail(404,'message not found');
+    return this.projectMessage(m);
+  }
+  /** Project collapsed process facts in SQLite so terminal bodies never cross into JS. */
+  historySummary(conversationId:string,id:string):ChatHistoryMessage {
+    const m=this.db.prepare(`
+      WITH scoped AS (
+        SELECT *,sender_type='agent' AND delivery_status IN ('completed','failed') AS summarized
+        FROM messages WHERE conversation_id=? AND id=?
+      )
+      SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
+        delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
+        token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,thread_root_id,elapsed_ms,kernel_message_id,
+        awaiting_permission_at,
+        CASE WHEN summarized THEN (
+          SELECT json_group_array(json(CASE WHEN permission.value->>'status'='resolved' THEN
+            json_object('request_id',permission.value->>'request_id','call_id',permission.value->>'call_id',
+              'status','resolved','decision',permission.value->>'decision','decided_by',permission.value->>'decided_by')
+            ELSE permission.value END) ORDER BY permission.key)
+          FROM json_each(scoped.permission_request_json) permission
+        ) ELSE permission_request_json END AS permission_request_json,
+        CASE WHEN NOT summarized THEN tool_calls_json END AS tool_calls_json,
+        CASE WHEN NOT summarized THEN thinking_json END AS thinking_json,
+        CASE WHEN NOT summarized THEN background_returns_json END AS background_returns_json,
+        CASE WHEN NOT summarized THEN reply_process_json END AS reply_process_json,
+        CASE WHEN summarized THEN (
+          SELECT json_group_array(json_object('id', tool.value->>'id','status',tool.value->>'status',
+            'approval',tool.value->>'approval','reason',CASE WHEN tool.value->>'reason'='denied' THEN 'denied' END))
+          FROM json_each(scoped.tool_calls_json) tool
+        ) END AS tool_facts,
+        CASE WHEN summarized THEN coalesce(json_array_length(thinking_json),0) END AS thinking_count,
+        CASE WHEN summarized THEN coalesce(json_array_length(background_returns_json),0) END AS background_return_count,
+        CASE WHEN summarized THEN (
+          SELECT json_group_object(kind, item_count) FROM (
+            SELECT item.value->>'kind' AS kind, count(*) AS item_count
+            FROM json_each(scoped.reply_process_json) item
+            WHERE item.value->>'kind' IN ('draft','revalidation','segment_handoff')
+            GROUP BY kind
+          )
+        ) END AS reply_process_counts
+      FROM scoped
+    `).get(conversationId,id) as unknown as Omit<MessageRecord,'caller_payload_json'> & {
+      tool_facts: string|null; thinking_count: number|null; background_return_count: number|null; reply_process_counts: string|null;
+    } | undefined;
+    if(!m)fail(404,'message not found');
+    const message=this.projectMessage(m);
+    if(m.tool_facts===null)return message;
+    const tools=(JSON.parse(m.tool_facts) as ChatToolCall[])
+      .map(call=>withHumanApproval(call,message.permission_requests));
+    const summary:ChatProcessSummary={
+      tool_count:tools.length,
+      thinking_count:m.thinking_count!,
+      background_return_count:m.background_return_count!,
+      reply_process_counts:JSON.parse(m.reply_process_counts??'{}'),
+      has_running_tool:tools.some(call=>call.status==='running'),
+      approval_allow_count:tools.filter(call=>call.approval==='user_allow').length,
+      approval_deny_count:tools.filter(call=>call.approval!=='user_allow'&&(call.approval==='user_deny'||call.reason==='denied')).length,
+    };
+    return {...message,process_summary:summary};
+  }
+  private threadSummary(id:string):Pick<ChatMessage,'thread'> {
+    const count=this.db.prepare("SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
+    if(!count.count)return {};
+    const newest = this.db.prepare(`SELECT m.id, m.sender_user_id, coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS display_name,
+      m.content, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name
+      FROM messages m LEFT JOIN users u ON u.id=m.sender_user_id
+      WHERE m.thread_root_id=? AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed' ORDER BY m.rowid DESC LIMIT 2`).all(id) as {
+      id:string; sender_user_id:string; display_name:string; content:string; created_at:string; file_name:string|null;
+    }[];
+    const latest = newest[0]!;
+    const recent_replies = newest.reverse().map(row => ({
+      id:row.id, sender_user_id:row.sender_user_id, display_name:row.display_name,
+      preview:(row.content.trim() || row.file_name || '').replace(/\s+/g, ' ').slice(0, 160),
+    }));
+    const participants = this.db.prepare(`
+      SELECT m.sender_user_id, m.sender_source_id, m.conversation_id, u.username, a.avatar_variant, b.binding_id,
+        COALESCE(m.sender_display_name, u.display_name, m.sender_user_id) AS display_name
+      FROM messages m JOIN users u ON u.id=m.sender_user_id
+      LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+      LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id
+      WHERE m.thread_root_id=? AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed'
+      GROUP BY m.sender_user_id, m.sender_source_id ORDER BY max(m.rowid) DESC LIMIT 3
+    `).all(id).map(row => {
+      const actor = chatActor({id:String(row.sender_user_id), username:String(row.username), display_name:String(row.display_name)}, row);
+      if (row.sender_source_id) actor.avatar_id = externalAvatarId(`external:${row.conversation_id}:${row.sender_source_id}`);
+      return {id:actor.avatar_id ?? actor.user_id, display_name:actor.display_name, actor};
+    });
+    return {thread:{reply_count:count.count, latest_preview:latest.content.trim().slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
+  }
+  private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>):ChatMessage {
+    const {id}=m;
     const u=this.db.prepare('SELECT * FROM users WHERE id=?').get(m.sender_user_id) as unknown as MessageUser;
     const delegation=this.db.prepare('SELECT * FROM pa_delegated_messages WHERE message_id=?').get(id) as unknown as MessageDelegation|undefined;
+    const deletedWork=m.sender_type==='agent' && this.db.prepare(`SELECT 1 FROM deleted_agent_work_links w
+      JOIN agent_profiles a ON a.agent_id=w.agent_id AND a.work_mode='global'
+      WHERE w.agent_id=? AND w.kind='message' AND w.target_id=?`).get(u.username.slice(6),id);
     const updateWait=this.ports.messageWait?.(id),permissions:ChatPermission[]=JSON.parse(m.permission_request_json??'[]');
     // Retain the established wire property order as well as the original stored JSON values.
     const result:ChatMessage={
       id:m.id,conversation_id:m.conversation_id,sender_user_id:m.sender_user_id,sender_type:m.sender_type,
       lifecycle_revision:m.lifecycle_revision,content:m.content,delivery_status:m.delivery_status,created_at:m.created_at,
       timezone:m.timezone,elapsed_ms:m.elapsed_ms,kernel_message_id:m.kernel_message_id,
-      sender:{...this.actor(u),type:m.sender_type,display_name:m.sender_display_name??u.display_name},
+      sender:{...this.actor(u),type:m.sender_type,display_name:m.sender_display_name ?? (m.sender_source_id ? '?' : u.display_name),
+        ...(m.sender_source_id ? {avatar_id:externalAvatarId(`external:${m.conversation_id}:${m.sender_source_id}`)} : {})},
+      ...(deletedWork ? {work_record_deleted:true} : {}),
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
       ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
+      ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
+      ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
+      ...(!m.thread_root_id ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
+      ...(m.task_cards_json ? {task_cards:JSON.parse(m.task_cards_json)} : {}),
       tool_calls:(JSON.parse(m.tool_calls_json??'[]') as ChatToolCall[]).map(call=>withHumanApproval(call,permissions)),
       thinking:JSON.parse(m.thinking_json??'[]'),background_returns:JSON.parse(m.background_returns_json??'[]'),
       reply_process:JSON.parse(m.reply_process_json??'[]'),permission_requests:permissions,
       token_usage:JSON.parse(m.token_usage_json??'null'),system_notice:JSON.parse(m.system_notice_json??'null'),interaction_reply:JSON.parse(m.interaction_reply_json??'null'),
     };
+    if (m.sender_type === 'user' && this.db.prepare('SELECT 1 FROM message_receipts WHERE message_id=?').get(id))
+      result.receipts_requested = true;
+    const proposals = this.db.prepare(
+      `SELECT proposal_id,agent_id,action,target_source_id,source_type,display_name,summary_items_json,status,expires_at,resolved_at,created_source_id
+       FROM event_source_proposals WHERE message_id=? ORDER BY rowid ASC`,
+    ).all(id) as unknown as Array<{
+      proposal_id: string; agent_id: string; action: ChatEventSourceProposal['action'];
+      target_source_id: string | null; source_type: ChatEventSourceProposal['source_type'];
+      display_name: string; summary_items_json: string; status: ChatEventSourceProposal['status'];
+      expires_at: string; resolved_at: string | null; created_source_id: string | null;
+    }>;
+    if (proposals.length) {
+      result.event_source_proposals = proposals.map(row => ({
+        proposal_id: row.proposal_id,
+        agent_id: row.agent_id,
+        action: row.action,
+        target_source_id: row.target_source_id,
+        source_type: row.source_type,
+        display_name: row.display_name,
+        summary_items: JSON.parse(row.summary_items_json || '[]'),
+        status: row.status,
+        expires_at: row.expires_at,
+        resolved_at: row.resolved_at,
+        created_source_id: row.created_source_id,
+      }));
+    }
+    const credRows = this.db.prepare(
+      `SELECT r.*, k.key_id AS live_key_id, k.public_key AS live_public_key
+       FROM credential_requests r
+       LEFT JOIN node_credential_keys k ON k.node_id=r.node_id AND k.owner_id=r.owner_id
+       WHERE r.message_id=? ORDER BY r.rowid ASC`,
+    ).all(id) as unknown as Array<Record<string, unknown>>;
+    if (credRows.length) {
+      result.credential_requests = credRows.map(row => ({
+        request_id: String(row.request_id),
+        owner_id: String(row.owner_id),
+        agent_id: String(row.agent_id),
+        node_id: String(row.node_id),
+        consumer_id: String(row.consumer_id),
+        credential_slot: String(row.credential_slot),
+        delivery_mode: String(row.delivery_mode || 'mcp') as import('@nano/product-contracts').CredentialDeliveryMode,
+        ...(row.requester_display_name ? { requester_display_name: String(row.requester_display_name) } : {}),
+        ...(row.target_display ? { target_display: String(row.target_display) } : {}),
+        privacy_notice_kind: String(row.privacy_notice_kind || 'host_only') as import('@nano/product-contracts').CredentialPrivacyNoticeKind,
+        title: String(row.title),
+        description: String(row.description),
+        ...(row.official_url ? { official_url: String(row.official_url) } : {}),
+        fields: JSON.parse(String(row.fields_json || '[]')),
+        status: row.status as import('@nano/product-contracts').ChatCredentialRequestStatus,
+        expires_at: String(row.expires_at),
+        resolved_at: row.resolved_at ? String(row.resolved_at) : null,
+        credential_key_id: String(row.live_key_id ?? row.credential_key_id ?? ''),
+        credential_public_key: String(row.live_public_key ?? row.credential_public_key ?? ''),
+      }));
+    }
     const interactive=this.ports.interactions.message(id);if(interactive)result.interactive=interactive;
-    Object.defineProperties(result,{awaiting_permission_at:{value:m.awaiting_permission_at},sender_source_id:{value:m.sender_source_id}});
+    Object.defineProperties(result,{
+      awaiting_permission_at:{value:m.awaiting_permission_at},
+      sender_source_id:{value:m.sender_source_id},
+      caller_idempotency_key:{value:m.caller_idempotency_key ?? null},
+    });
     return result;
   }
   /** Create or reuse a scoped message, retaining interaction/provenance transaction ordering.
@@ -177,7 +440,7 @@ export class MessageRecords {
     status = "completed",
     extra: MessageMetadata = {},
   ): ChatMessage {
-    if ((extra.interactive || extra.personal_source) && !this.db.isTransaction)
+    if ((extra.interactive || extra.personal_source || extra.thread_root_id) && !this.db.isTransaction)
       return transaction(this.db, () => this.insert(cId, sender, type, content, attachments, key, status, extra));
     const old=key?this.attempt(cId,key):undefined;
     if (old) return this.message(old.id);
@@ -203,14 +466,32 @@ export class MessageRecords {
         extra.timezone ?? null,
         sourceAgent?lifecycle(this.db,sourceAgent.agent_id).revision:null,
       );
-    this.db
-      .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
-      .run(content.trim().slice(0, 120) || attachments[0]?.file_name || "", at, cId);
-    this.db
-      .prepare(
-        "UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND user_id!=?",
-      )
-      .run(cId, sender);
+    const convRow = this.db.prepare('SELECT * FROM conversations WHERE id=?').get(cId) as Record<string, unknown> | undefined;
+    const isInternalThread = Boolean(extra.thread_root_id && !convRow?.external_source);
+    const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
+    if (!extra.thread_root_id) {
+      this.db
+        .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
+        .run(content.trim().slice(0, 120) || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+    }
+    if (extra.task_cards?.length) {
+      this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
+    }
+    if (!isInternalThread && !extra.skipThreadDelivery) {
+      const externalPeer = isExternalPeerInboundMessage(
+        this.db,
+        convRow,
+        type,
+        extra.sender_source_id,
+        extra.provider_facts?.context_only === true,
+        id,
+      ) ? 1 : 0;
+      this.db
+        .prepare(
+          "UPDATE conversation_participants SET unread_count=unread_count+1 WHERE conversation_id=? AND (user_id!=? OR ?=1)",
+        )
+        .run(cId, sender, externalPeer);
+    }
     if (extra.system_notice) this.db.prepare("UPDATE messages SET system_notice_json=? WHERE id=?").run(JSON.stringify(extra.system_notice),id);
     // Controlled provenance must exist before card validation and message.created.
     if (extra.personal_source) {
@@ -221,10 +502,54 @@ export class MessageRecords {
     if (extra.interactive) {
       if (type !== 'agent' && !extra.personal_source?.operation_id) fail(403, 'Only Agent messages may contain interactive replies');
       this.ports.interactions.record(id, cId, extra.personal_source?.operation_id ? this.ports.agentUserId(extra.personal_source.agent_id) : sender, extra.interactive);
+    } else {
+      syncMessageFts(this.db, id);
     }
     if (extra.interaction_reply) this.db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(JSON.stringify(extra.interaction_reply), id);
+    if (extra.reply_to) this.db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(JSON.stringify(extra.reply_to),id);
+    if (extra.thread_root_id) {
+      this.db.prepare('UPDATE messages SET thread_root_id=? WHERE id=?').run(extra.thread_root_id,id);
+      if (isInternalThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);
+    }
+    if (extra.provider_facts) this.db.prepare('INSERT INTO provider_message_facts VALUES(?,?)').run(id,JSON.stringify(extra.provider_facts));
+    if (status==='pending' && extra.pendingRelayAgents && !extra.pendingRelayAgents.some(agentId=>chatAllowed(this.db,agentId,id) && (!groupedThread || threadAddressesAgent(this.db,id,agentId)))) {
+      status='completed';
+      this.db.prepare("UPDATE messages SET delivery_status='completed' WHERE id=?").run(id);
+    }
+    if (extra.trackReceipts) this.db.prepare(`
+      INSERT INTO message_receipts(message_id,recipient_id)
+      SELECT ?,p.user_id FROM conversation_participants p
+      JOIN conversations c ON c.id=p.conversation_id
+      JOIN users u ON u.id=p.user_id
+      LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+      WHERE c.id=? AND p.user_id<>?
+        AND (c.external_source IS NULL OR (
+          c.type='direct' AND a.agent_id IS NOT NULL AND a.agent_id=c.config_agent_id
+          AND EXISTS (SELECT 1 FROM owner_direct_agent_messages d WHERE d.message_id=? AND d.agent_id=a.agent_id)
+          AND NOT EXISTS (SELECT 1 FROM provider_message_facts f WHERE f.message_id=? AND (
+            coalesce(json_extract(f.facts_json,'$.scope_skipped'),0)=1 OR
+            coalesce(json_extract(f.facts_json,'$.context_only'),0)=1))))
+        AND (a.agent_id IS NULL OR a.collaboration_scope='team'
+          OR (a.collaboration_scope='project' AND c.external_source IS NULL AND c.visibility!='public')
+          OR EXISTS (SELECT 1 FROM owner_direct_agent_messages d WHERE d.message_id=? AND d.agent_id=a.agent_id)
+          OR (c.external_source IS NULL AND c.visibility!='public' AND NOT EXISTS (
+            SELECT 1 FROM conversation_participants cp2 JOIN users u2 ON u2.id=cp2.user_id
+            LEFT JOIN agent_profiles a2 ON u2.username='agent:'||a2.agent_id
+            WHERE cp2.conversation_id=c.id AND COALESCE(a2.owner_id, u2.owner_id)!=a.owner_id)))
+        AND (? IS NULL OR c.type<>'group' OR EXISTS (
+          SELECT 1 FROM thread_follows f WHERE f.conversation_id=c.id AND f.root_message_id=? AND f.user_id=p.user_id AND f.following=1))
+        AND
+        (c.type='group' OR (c.type='direct' AND (a.agent_id IS NULL OR a.work_mode='global')))
+    `).run(id,cId,sender,id,id,id,extra.thread_root_id ?? null,extra.thread_root_id ?? null);
     const m = this.message(id);
-    this.chatEvent(cId, id, {type:"message.created", data:{...m,message_id:id}}, status, extra.publish !== false);
+    const clientKey = ordinaryClientIdempotencyKey(m);
+    // Shadow messages store under the local owner even when the provider has no display name.
+    const data = {...m,message_id:id,
+      ...(clientKey ? {client_idempotency_key:clientKey} : {}),
+      ...(extra.sender_source_id
+        ? {sender_display_name:extra.sender_display_name?.trim() || extra.sender_source_id}
+        : {})};
+    this.chatEvent(cId, id, {type:"message.created", data}, status, extra.publish !== false);
     return m;
   }
 }

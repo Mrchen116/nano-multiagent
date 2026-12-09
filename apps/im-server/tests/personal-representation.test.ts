@@ -7,11 +7,12 @@ it('publishes reviewed owner identity atomically without treating it as original
   ctx.gateway.groupReply=vi.fn();
   const owner = ctx.messaging.insertMessage('chat', 'u1', 'user', 'Ask Bob to confirm Wednesday');
   const guard = service.authorizationGuard(service.authority(principal, args));
-  const proposal = service.actions.prepare(principal, {...args, representation:'owner', request_key:'owner-send', conversation_id:'peer', content:'Please confirm Wednesday'});
+  const topic = ctx.messaging.insertMessage('peer','u2','user','Wednesday timing');
+  const proposal = service.actions.prepare(principal, {...args, in_thread_of:topic.id, representation:'owner', request_key:'owner-send', conversation_id:'peer', content:'Please confirm Wednesday'});
   const reviewed = service.actions.review(principal, {...args, proposal_ref:proposal.proposal_ref, payload_digest:proposal.payload_digest, evidence_digest:proposal.evidence_digest, verdict:{decision:'allow'}});
   const receipt = service.actions.commit(principal, {...args, proposal_ref:proposal.proposal_ref, verdict_ref:reviewed.verdict_ref});
   const message = ctx.messaging.message(receipt.message_id);
-  expect(message).toMatchObject({sender_user_id:'u1', sender_type:'user', pa_agent_id:'a'});
+  expect(message).toMatchObject({thread_root_message_id:topic.id, sender_user_id:'u1', sender_type:'user', pa_agent_id:'a'});
   expect(message).not.toHaveProperty('delegation');
   const event = db.prepare("SELECT payload_json FROM conversation_events WHERE message_id=? AND event_type='message.created'").get(message.id)!;
   expect(JSON.parse(String(event.payload_json))).toMatchObject({sender_user_id:'u1', pa_agent_id:'a'});
@@ -35,7 +36,7 @@ it('requires the selected author to have current write access and freezes the se
 it('keeps the PA as card executor while the owner is its public author and rechecks participation',()=>{
   const {ctx,db,service,principal,args}=personalFixture();
   const interactive={format:'openui',catalog_version:'nano-iui-1',source:'$draft = "Wednesday"\nroot = Col([TextArea($draft), Button("Revise", @SendToChat("Revise"))])'};
-  const input={...args,representation:'owner',request_key:'card',conversation_id:'peer',content:'Please review',interactive};
+  const input={...args,representation:'owner',request_key:'card',conversation_id:'peer',content:'',interactive};
   expect(()=>service.actions.prepare(principal,input)).toThrow('owner_interactive_requires_pa_participant');
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
   const prepare=(value:any)=>{
@@ -51,7 +52,7 @@ it('keeps the PA as card executor while the owner is its public author and reche
   expect(ctx.messaging.interactions.readDraft(req)).toMatchObject({can_interact:true,read_only:false,superseded_by:null});
   const click=ctx.messaging.interactions.prepare({id:'u2',username:'bob'},'peer',{interaction_reply:{source_message_id:first.message_id,event:{type:'continue_conversation',label:'Revise',message:'Revise'},state:{'$draft':'Friday'}}},'click');
   expect(click.snapshot).toMatchObject({agent_id:'a',state:{'$draft':'Friday'}});
-  expect(ctx.messaging.interactions.contexts({id:'u2',username:'bob'},'peer',[{source_message_id:first.message_id,state:{'$draft':'Friday'}}])[0].agent_id).toBe('a');
+  expect(ctx.messaging.interactions.background({id:'u2',username:'bob'},'peer',first.message_id,'{"$draft":"Friday"}')?.agent_id).toBe('a');
   const replacement=prepare({...input,request_key:'replacement',interactive:{...interactive,supersedes_message_id:first.message_id}});
   db.prepare("DELETE FROM conversation_participants WHERE conversation_id='peer' AND user_id='a1'").run();
   expect(()=>service.actions.commit(principal,replacement)).toThrow('owner_interactive_requires_pa_participant');

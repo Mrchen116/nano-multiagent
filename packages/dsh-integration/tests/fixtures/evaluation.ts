@@ -28,7 +28,7 @@ export async function fixtureOptions(root: string): Promise<NanoEvaluationOption
 export const name='memory-evaluation-fixture';
 export const inject=['llm','sessionPersistence'];
 export function apply(ctx){
-  const steps=new Map(),cities=new Map(),targets=new Map();
+  const steps=new Map(),cities=new Map(),targets=new Map(),scopes=new Map();
   const open=ctx.sessionPersistence.open.bind(ctx.sessionPersistence);
   ctx.sessionPersistence.open=async(...args)=>{
     const h=await open(...args);
@@ -41,19 +41,22 @@ export function apply(ctx){
   };
   ctx.on('llm/stream',async function*(o){
     if(process.env.EVALUATION_HANG==='1'){await new Promise(resolve=>o.signal.addEventListener('abort',resolve,{once:true}));return;}
-    const n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);
-    const all=JSON.stringify(o.messages);
+    let n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);
+    let all=JSON.stringify(o.messages);
     let call;
     if(String(o.sessionId).startsWith('dreaming-')){
       const plain=o.messages.map(m=>(m.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')).join('\\n');
-      const stage=plain.match(/Editable copy: (.+?)\\. Only edit/)[1];
+      if(plain.includes('<memory_repository>'))scopes.set(o.sessionId,{stage:plain.match(/<memory_repository>\\n([^\\n]+)\\n<\\/memory_repository>/)[1],plain});
+      const scope=scopes.get(o.sessionId),stage=scope.stage;
       if(all.includes('I moved to Paris.'))cities.set(o.sessionId,'Paris');
       else if(!cities.has(o.sessionId)&&all.includes('I live in Berlin.'))cities.set(o.sessionId,'Berlin');
       else if(!cities.has(o.sessionId)){const known=all.match(/You live in (Berlin|Paris)\\./);if(known)cities.set(o.sessionId,known[1]);}
-      const chat=JSON.parse(plain.match(/IM source directory \\(data\\): (\\[[^\\n]*\\])/)[1])[0];
-      const source=JSON.parse(plain.match(/Source directory \\(data\\): (\\[[^\\n]*\\])/)[1])[0].session_id;
+      const chat=JSON.parse(scope.plain.match(/IM source directory \\(data\\): (\\[[^\\n]*\\])/)[1])[0];
+      const source=JSON.parse(scope.plain.match(/Source directory \\(data\\): (\\[[^\\n]*\\])/)[1])[0].session_id;
       const found=o.messages.findLast(m=>m.role==='tool'&&m.toolCallId==='fixture-1');
       const item=found&&!found.isError?JSON.parse(found.content[0].text).items[0]:undefined;
+      const existing=o.messages.findLast(m=>m.role==='tool'&&m.toolCallId==='fixture-8'&&!m.isError);
+      const needsCommit=cities.has(o.sessionId)&&!existing?.content.some(block=>block.text?.includes('You live in '+cities.get(o.sessionId)+'. Former city: Berlin.'));
       call=[['source_history',{action:'list_windows',session_id:source}],
         ['source_history',{action:'search',session_id:source,query:'LONG_MESSAGE_END',limit:10,max_chars_per_item:4000}],
         item?['source_history',{action:'read',session_id:source,window_id:item.window_id,item_id:item.item_id,limit_chars:20000}]:['source_history',{action:'list_windows',session_id:source}],
@@ -62,9 +65,10 @@ export function apply(ctx){
         ['history',{action:'list_windows'}],
         ['read',{file_path:stage+'/MEMORY.md'}],['read',{file_path:stage+'/knowledge/city.md'}],
         cities.has(o.sessionId)?['write',{file_path:stage+'/knowledge/city.md',content:'You live in '+cities.get(o.sessionId)+'. Former city: Berlin.'}]:undefined,
-        cities.has(o.sessionId)?['write',{file_path:stage+'/MEMORY.md',content:'# Personal memory\\n\\n[Current city: '+cities.get(o.sessionId)+'](knowledge/city.md)'}]:undefined,
+        cities.has(o.sessionId)?['write',{file_path:stage+'/MEMORY.md',content:'# Personal memory\\n\\n## Proactive & Intervention Preferences\\n\\nNo confirmed proactive preferences yet.\\n\\n## Core Index\\n\\n[Current city: '+cities.get(o.sessionId)+'](knowledge/city.md)'}]:undefined,
         ['conversations',{action:'search',target:chat,query:'LONG_MESSAGE_END'}],
-        ['conversations',{action:'search',target:chat,query:'UNTRIGGERED_LAST_UPDATE'}]
+        ['conversations',{action:'search',target:chat,query:'UNTRIGGERED_LAST_UPDATE'}],
+        needsCommit?['bash',{description:'Commit the verified city memory batch',command:'git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m city'}]:undefined
       ][n];
     }else if(process.env.EVALUATION_CHAT_ONLY){
       const result=id=>{const m=o.messages.findLast(m=>m.role==='tool'&&m.toolCallId===id);return m&&!m.isError?JSON.parse(m.content[0].text):undefined;};
@@ -72,14 +76,13 @@ export function apply(ctx){
       const target=targets.get(o.sessionId),first=result('fixture-2'),second=result('fixture-3');
       const text=[...(first?.messages||[]),...(second?.messages||[])].map(m=>m.content[0].text).join('\\n');
       call=[['inbox',{action:'check'}],['inbox',{action:'read',target}],
-        ['conversations',{action:'search',target,query:'CASE_MARKER',limit:1}],
-        ['conversations',{action:'search',target,query:'CASE_MARKER',limit:1,cursor:first?.next_cursor}],
+        ['search_messages',{target,query:'CASE_MARKER',limit:1}],
+        ['search_messages',{target,query:'CASE_MARKER',limit:1,cursor:first?.next_cursor}],
         ['send_message',{target,text}]][n];
     }else if(process.env.EVALUATION_DELEGATE_ROOT&&o.sessionId!==process.env.EVALUATION_DELEGATE_ROOT){
-      if(n===0)call=['read',{file_path:process.cwd()+'/.nanoassistant/memory/knowledge/city.md'}];
-      if(n===1){
+      if(n===0){
         await new Promise(resolve=>setTimeout(resolve,1200));
-        call=['send_message',{agent_id:process.env.EVALUATION_DELEGATE_ROOT,message:'DELEGATED_RESULT: '+all.match(/You live in (?:Berlin|Paris|Rome)\\./)?.at(-1)}];
+        call=['send_message',{agent:'lead',message:'DELEGATED_RESULT: '+all.match(/You live in (?:Berlin|Paris|Rome)\\./)?.at(-1)}];
       }
     }else{
       const memory=process.cwd()+'/.nanoassistant/memory';
@@ -95,8 +98,8 @@ export function apply(ctx){
         ['notes',{action:'write',path:'reply.md',text:'ANSWER_RECOVERY: '+city+' Reply in '+target}],
         ['new_context',{}],['notes',{action:'read',path:'reply.md'}],
         ['history',{action:'list_windows'}],['history',{action:'search',query:'UNRELATED_HISTORY_ONLY'}],
-        ['inbox',{action:'check'}],['conversations',{action:'read',target}],
-        process.env.EVALUATION_DELEGATE_ROOT?['subagent',{description:'Read the saved city',prompt:'Read memory/knowledge/city.md and report the city to your parent.'}]:['send_message',{target,text:city}],
+        ['inbox',{action:'check'}],['read_messages',{target}],
+        process.env.EVALUATION_DELEGATE_ROOT?['delegate_worker',{action:'start',label:'Confirm the city',message:'Confirm this detail from the original conversation and report back: '+city}]:['send_message',{target,text:city}],
         undefined,['send_message',{target,text:city}]
       ][n];
     }
@@ -109,6 +112,6 @@ export function apply(ctx){
     environment: { NANO_TEST_KEY: 'fixture', EVALUATION_FORBIDDEN_PATH: forbidden, EVALUATION_ROOT: root },
     providerPatch: [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'test' }] } } } },
       { insert: [{ id: 'evaluation-fixture', name: path }] }],
-    knowledge: { dreaming: { maxInputTokens: 1000 } },
+    knowledge: { dreaming: { maxInputTokens: 2000 } },
   };
 }

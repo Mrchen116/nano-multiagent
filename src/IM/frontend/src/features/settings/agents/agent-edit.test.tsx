@@ -6,7 +6,7 @@ import {useAuthStore} from "../../auth/auth-store";
 import {appRoutes} from "../../../app/router";
 import {renderRouter} from "../../../test/render-router";
 import type {UserStreamSubscriber} from "../../../realtime/user-stream";
-import type {AgentConfig} from "./im-agent-config-api";
+import type {AgentConfig, AgentRoleDocument} from "./im-agent-config-api";
 
 const stream = vi.hoisted(() => ({subscribers: new Set<UserStreamSubscriber>()}));
 vi.mock("../../../realtime/user-stream", () => ({subscribeUserStream: (subscriber: UserStreamSubscriber) => {
@@ -20,10 +20,11 @@ const capabilities = {
   skills: ["tdd-execution-worker", "playwright", "plan"].map(name => ({name, description: name})),
   tools: ["bash", "read_file", "task"].map(name => ({name, description: name})),
   inherited_approval_rules: "codex", features: [],
-  model_options: [{name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}}],
+  fixed_tools: [], models: [{name: "codex_oauth:gpt-5.5", provider: "openai_compat", reasoning: {kind: "selectable", default: "high", levels: ["high", "max"]}}],
   platform_default_model: "codex_oauth:gpt-5.5",
 };
 let config: AgentConfig;
+let role: AgentRoleDocument;
 let online: boolean;
 let pending: boolean;
 let settingsRead: () => Promise<Response>;
@@ -43,14 +44,16 @@ async function presence(status: "online" | "offline") {
   online = status === "online";
   await act(async () => { for (const s of stream.subscribers) s.onEvent({eventType: "agent.status_changed", payload: {agent_id: config.agent_id, status}}); });
 }
+const roleWrites = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/role` && init?.method === "PUT");
 const patches = () => fetchMock.mock.calls.filter(([url, init]) => url === `${path}/config` && init?.method === "PATCH");
 
 beforeEach(() => {
   online = true; pending = false;
+  role = {content: "", version: null};
   config = {
     agent_id: "agent-core-1", owner_id: "owner-1", display_name: "Core Planner", description: "Milestone execution coordinator",
-    skills: ["tdd-execution-worker", "playwright"], skills_selection_mode: "explicit_allowlist", tool_allowlist: ["bash", "read_file"],
-    group_reply_policy: "MENTION", default_model: null, model_fallbacks: [], reasoning_effort: null,
+    skills: ["plan"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["bash", "read_file"],
+    collaboration_scope: "team", default_model: null, model_fallbacks: [], reasoning_effort: null,
     workspace_root: "/Users/demo/nano-assistant/workspace/agent-core-1", workspace_is_default: true,
     profile_version: 12, node_id: "node-1", node_name: "MacBook", updated_at: "2026-03-13T10:00:00Z",
   };
@@ -63,11 +66,19 @@ beforeEach(() => {
     if (url === `${path}/capability-usage`) return json({checked_at: "now", active_tasks: 0, active_schedules: 0, busy: []});
     if (url === `${path}/settings`) return settingsRead();
     if (url === `${path}/settings?view=saved` && savedRead) return savedRead();
+    if (url === `${path}/role`) {
+      if (!online) return json({code:"role_unavailable", message:"Unavailable"}, 503);
+      if (init?.method !== "PUT") return json(role);
+      const update = JSON.parse(init.body) as AgentRoleDocument;
+      if (update.version !== role.version) return json({code:"role_conflict", message:"Role conflict"}, 409);
+      role = {...update, version:"next-role-version"};
+      return json(role);
+    }
     if (url === `${path}/config` && init?.method === "PATCH") return save(JSON.parse(init.body));
     if (url.includes("/settings/sections/")) return json({source: "current", captured_at: "2026-10-23T00:00:00Z", data: [], error: null});
     if (url.includes("/im/v1/contacts?")) return json({items: [{user_id: "agent-user", kind: "agent", agent_id: config.agent_id, display_name: "Core Planner", owner_id: useAuthStore.getState().user?.id, work_mode: config.work_mode ?? "single_thread", node_name: "MacBook", status: "online"}], next_cursor: null});
     if (url.includes('/work?view=summary')) return json({root_agent_id:config.agent_id,main_session_id:null,revision:1,node_connection_state:'online',main_execution:'idle',latest_main_usage:null,other_executions:[],turns:[],next_cursor:null});
-    if (url === "/im/v1/agents" || url === "/im/v1/nodes") return json([]);
+    if (url === "/im/v1/agents" || url.split("?")[0] === "/im/v1/nodes") return json([]);
     return new Response(null, {status: 404});
   });
 });
@@ -139,10 +150,11 @@ it("loads settings and saves edited profile, allowlists and the explicit model e
   fireEvent.change(input, {target: {value: "Core Planner X"}});
   await user.click(screen.getByRole("button", {name: /^playwright$/i}));
   await user.click(screen.getByRole("button", {name: /^plan$/i}));
+  await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   await user.click(screen.getByRole("button", {name: /^bash$/i}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(screen.getByLabelText("Profile Version")).toHaveValue("v13"));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["tdd-execution-worker", "plan"], skills_selection_mode: "explicit_allowlist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({profile_version: 12, display_name: "Core Planner X", approval_mode: "codex", skills: ["playwright"], skills_selection_mode: "explicit_denylist", tool_allowlist: ["read_file"], default_model: null, reasoning_effort: "max"});
 });
 
 it("keeps saved settings readable and blocks editing when live capabilities are unavailable", async () => {
@@ -303,21 +315,20 @@ it("lets offline users expand saved fallback models without editing", async () =
 
 it("retains missing catalog selections and requires explicit correction before save", async () => {
   config.default_model = "retired:primary"; config.model_fallbacks = ["retired:fallback"];
-  config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-skill"]; config.skills_selection_mode = "explicit_allowlist";
+  config.tool_allowlist = ["retired-tool"]; config.skills = ["retired-disabled-skill"]; config.skills_selection_mode = "explicit_denylist";
   const user = userEvent.setup(); open();
   fireEvent.change(await screen.findByLabelText("Display Name"), {target: {value: "Kept draft"}});
+  await user.click(screen.getByTestId("pill-selector-tools-toggle"));
   expect(screen.getByRole("button", {name: "retired-tool"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", {name: "retired-skill"})).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getAllByText(/No longer available/i)).toHaveLength(3);
+  expect(screen.getAllByText(/No longer available/i)).toHaveLength(2);
   expect(screen.getByRole("button", {name: /^Save Agent$/})).toBeDisabled();
   await user.selectOptions(screen.getByLabelText("Default Model"), "codex_oauth:gpt-5.5");
   await user.click(screen.getByRole("button", {name: /Fallbacks.*1/i}));
   await user.click(screen.getByRole("button", {name: /^Remove$/i}));
   await user.click(screen.getByRole("button", {name: "retired-tool"}));
-  await user.click(screen.getByRole("button", {name: "retired-skill"}));
   await user.click(screen.getByRole("button", {name: /^Save Agent$/}));
   await waitFor(() => expect(patches()).toHaveLength(1));
-  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: [], skills_selection_mode: "explicit_allowlist", tool_allowlist: [], model_fallbacks: []});
+  expect(JSON.parse(patches()[0][1].body)).toMatchObject({display_name: "Kept draft", skills: ["retired-disabled-skill"], skills_selection_mode: "explicit_denylist", tool_allowlist: [], model_fallbacks: []});
 });
 
 it("keeps independently captured heartbeat and prompt bodies after online read failures", async () => {
@@ -328,7 +339,7 @@ it("keeps independently captured heartbeat and prompt bodies after online read f
     const url = String(input);
     if (url.endsWith("/heartbeat-md") || url.endsWith("/prompt-preview")) {
       if (fail) return Promise.resolve(json({detail: "temporary read failure"}, 503));
-      return Promise.resolve(json(url.endsWith("/heartbeat-md") ? {node_online: true, content: "Remember weekly review"} : {prompt: "Confirmed stable prompt"}));
+      return Promise.resolve(json(url.endsWith("/heartbeat-md") ? {node_online: true, content: "Remember weekly review"} : {prompt:"Confirmed stable prompt",section_count:1}));
     }
     return original(input, init);
   });
@@ -353,7 +364,7 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
   let fail = false;
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((input, init) => {
-    if (String(input).endsWith("/settings/sections/usage")) return fail && failure === "transport" ? Promise.reject(new Error("usage transport failed")) : Promise.resolve(json({source: fail ? "last_known" : "current", captured_at: "2026-10-23T00:00:00Z", error: fail ? {code: "read_failed", message: "RPC timeout"} : null, data: {agent_id: config.agent_id, node_id: "node-1", node_online: true, skills: [], heatmap_data: [], health: {created_auto_total: 0, active_auto_total: 0, used_auto_total: 0}}}));
+    if (String(input).endsWith("/settings/sections/usage")) return fail && failure === "transport" ? Promise.reject(new Error("usage transport failed")) : Promise.resolve(json({source: fail ? "last_known" : "current", captured_at: "2026-10-23T00:00:00Z", error: fail ? {code: "read_failed", message: "RPC timeout"} : null, data: {agent_id: config.agent_id, node_id: "node-1", node_online:true,statistics_since:null,period_start:"2026-09-24",period_end:"2026-10-23",skills:[],heatmap_data:[],health: {created_auto_total: 0, active_auto_total: 0, used_auto_total: 0}}}));
     return original(input, init);
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
@@ -364,4 +375,124 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
   expect(within(screen.getByText("No skill usage yet").closest("section")!).getByRole("button", {name: /^Retry$/i})).toBeEnabled();
   expect(screen.getByText("No skill usage yet")).toBeInTheDocument();
   expect(screen.queryByText(/Gateway offline/i)).not.toBeInTheDocument();
+});
+
+
+it("saves role and ordinary configuration with one Save Agent action", async () => {
+  config.owner_id = "user-1";
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"}, {timeout: 5000});
+  expect(screen.queryByRole("button", {name: "Save role agreement"})).not.toBeInTheDocument();
+  fireEvent.change(editor, {target:{value:"Coordinate the team's long-term planning."}});
+  fireEvent.change(screen.getByLabelText("Display Name"), {target:{value:"New name"}});
+  const save = screen.getByRole("button", {name:"Save Agent"});
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.click(save);
+  await waitFor(() => expect(patches()).toHaveLength(1));
+  expect(roleWrites()).toHaveLength(1);
+  expect(JSON.parse(roleWrites()[0]![1].body)).toEqual({content:"Coordinate the team's long-term planning.", version:null});
+  await waitFor(() => expect(save).toBeDisabled());
+}, 15_000);
+
+it("blocks an oversized role draft until it fits the save limit", async () => {
+  config.owner_id = "user-1";
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"});
+  const save = screen.getByRole("button", {name: "Save Agent"});
+  fireEvent.change(editor, {target: {value: "💡".repeat(1000) + "x"}});
+  expect(editor).toHaveAttribute("aria-invalid", "true");
+  expect(save).toBeDisabled();
+  expect(roleWrites()).toHaveLength(0);
+  fireEvent.change(editor, {target: {value: "💡".repeat(1000)}});
+  expect(save).toBeEnabled();
+});
+
+it("keeps the role draft and shows the latest saved agreement after a conflict", async () => {
+  config.owner_id = "user-1";
+  role = {content:"Original role", version:"old"};
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"}, {timeout: 5000});
+  expect(editor).toHaveValue("Original role");
+  fireEvent.change(editor, {target:{value:"My draft"}});
+  role = {content:"Changed in chat", version:"current"};
+  fireEvent.click(screen.getByRole("button", {name:"Save Agent"}));
+  expect(await screen.findByText("Changed in chat", {}, {timeout: 5000})).toBeVisible();
+  expect(editor).toHaveValue("My draft");
+  expect(roleWrites()).toHaveLength(1);
+  const roleSave = screen.getByRole("button", {name:"Save Agent"});
+  await waitFor(() => expect(roleSave).toBeEnabled());
+  fireEvent.click(roleSave);
+  expect(await screen.findByText("Role agreement saved.", {}, {timeout: 5000})).toBeVisible();
+  expect(JSON.parse(roleWrites()[1]![1].body)).toEqual({content:"My draft", version:"current"});
+}, 15_000);
+
+it("keeps a role draft offline and refreshes the file before unlocking save", async () => {
+  config.owner_id = "user-1";
+  role = {content:"Original role", version:"old"};
+  open();
+  const editor = await screen.findByRole("textbox", {name:"Role agreement"}, {timeout: 5000});
+  fireEvent.change(editor, {target:{value:"Draft during outage"}});
+  await presence("offline");
+  await waitFor(() => expect(editor).toBeDisabled());
+  expect(editor).toHaveValue("Draft during outage");
+  expect(screen.getByText("Last read agreement")).toBeVisible();
+  role = {content:"Updated during outage", version:"after-outage"};
+  await presence("online");
+  expect(await screen.findByText("Updated during outage", {}, {timeout: 5000})).toBeVisible();
+  expect(editor).toHaveValue("Draft during outage");
+  expect(roleWrites()).toHaveLength(0);
+  await waitFor(() => expect(screen.getByRole("button", {name:"Save Agent"})).toBeEnabled());
+}, 15_000);
+
+it("saves a role-only change without resubmitting configuration and discards role edits", async () => {
+  config.owner_id = "user-1";
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"});
+  fireEvent.change(editor, {target: {value: "Help with long-term planning."}});
+  const save = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.click(save);
+  await waitFor(() => expect(roleWrites()).toHaveLength(1));
+  await waitFor(() => expect(save).toBeDisabled());
+  expect(patches()).toHaveLength(0);
+  fireEvent.change(editor, {target: {value: "Unsaved revision"}});
+  fireEvent.click(screen.getByRole("button", {name: /Discard/i}));
+  expect(editor).toHaveValue("Help with long-term planning.");
+  expect(save).toBeDisabled();
+});
+
+it("keeps both drafts after a role conflict without submitting ordinary configuration", async () => {
+  config.owner_id = "user-1";
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"});
+  fireEvent.change(editor, {target: {value: "Role draft"}});
+  fireEvent.change(screen.getByLabelText("Display Name"), {target: {value: "Name draft"}});
+  role = {content: "Updated elsewhere", version: "new-version"};
+  fireEvent.click(screen.getByRole("button", {name: "Save Agent"}));
+  expect(await screen.findByText("Updated elsewhere")).toBeVisible();
+  expect(editor).toHaveValue("Role draft");
+  expect(screen.getByLabelText("Display Name")).toHaveValue("Name draft");
+  expect(patches()).toHaveLength(0);
+});
+
+it("retries only unsaved configuration if it fails after the role was saved", async () => {
+  config.owner_id = "user-1";
+  const originalSave = save;
+  save = () => json({code: "config_save_failed", message: "Configuration save failed"}, 503);
+  open();
+  const editor = await screen.findByRole("textbox", {name: "Role agreement"});
+  fireEvent.change(editor, {target: {value: "Saved role"}});
+  fireEvent.change(screen.getByLabelText("Display Name"), {target: {value: "Name draft"}});
+  fireEvent.click(screen.getByRole("button", {name: "Save Agent"}));
+  expect(await screen.findByTestId("agent-save-error")).toHaveTextContent("Configuration save failed");
+  expect(roleWrites()).toHaveLength(1);
+  expect(editor).toHaveValue("Saved role");
+  expect(screen.getByLabelText("Display Name")).toHaveValue("Name draft");
+  save = originalSave;
+  const button = screen.getByRole("button", {name: "Save Agent"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(patches()).toHaveLength(2));
+  expect(roleWrites()).toHaveLength(1);
+  await waitFor(() => expect(button).toBeDisabled());
 });

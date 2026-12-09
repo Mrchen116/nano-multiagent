@@ -1,17 +1,21 @@
 import SwiftUI
 
 struct TaskEditorView: View {
+    @Environment(\.avatarDirectory) private var avatarDirectory
     let client: IMClient
     let node: TaskNode?
     let parentID: String?
     let completed: () -> Void
     private let initialDraft: TaskDraft
     private let initialConversationID: String
+    private let actionConversationID: String?
+    @State private var baselineConversationID: String
     @State private var graph: TaskGraph?
     @State private var baseline: TaskNode?
     @State private var draft: TaskDraft
     @State private var parentMode = "dag"
     @State private var conversations: [Conversation] = []
+    @State private var conversationsLoaded = false
     @State private var conversationID = ""
     @State private var participants: [ActorRef] = []
     @State private var error: String?
@@ -25,22 +29,59 @@ struct TaskEditorView: View {
     @State private var showingAssignee = false
     @State private var showingConversation = false
     @State private var showingNote = false
+    @State private var addingResult = false
     @State private var confirmLeave = false
     @State private var requestKey = UUID().uuidString
     @State private var submittedBody: [String: JSONValue]?
     @FocusState private var focusedField: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(client: IMClient, graph: TaskGraph?, node: TaskNode?, parentID: String?, conversationID: String? = nil, completed: @escaping () -> Void) {
+    init(client: IMClient, graph: TaskGraph?, node: TaskNode?, parentID: String?,
+         conversationID: String? = nil, initialMode: String? = nil, actionConversationID: String? = nil, completed: @escaping () -> Void) {
         self.client = client; self.node = node; self.parentID = parentID; self.completed = completed
-        initialDraft = TaskDraft(node: node)
+        self.actionConversationID = actionConversationID
+        initialDraft = TaskDraft(node: node, defaultMode: initialMode ?? "none")
         initialConversationID = graph?.conversation.id ?? conversationID ?? ""
+        _baselineConversationID = State(initialValue: initialConversationID)
         _graph = State(initialValue: graph); _baseline = State(initialValue: node)
         _draft = State(initialValue: initialDraft)
         _conversationID = State(initialValue: initialConversationID)
     }
-    private var dirty: Bool { draft != initialDraft || conversationID != initialConversationID || parentMode != "dag" }
+
+    private var dirty: Bool { draft != initialDraft || conversationID != baselineConversationID || parentMode != "dag" }
     private var reworking: Bool { baseline?.status == "done" && draft.status == "doing" }
+    private var showWaitingFields: Bool { node != nil && baseline?.status == "waiting" && draft.status == "waiting" }
+    private var proposalIncomplete: Bool {
+        guard draft.status == "proposed" else { return false }
+        return draft.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func parseWaitDate(_ iso: String?) -> Date? {
+        guard let iso, !iso.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = withFrac.date(from: iso) { return parsed }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: iso)
+    }
+
+    private static func formatWaitDate(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    private var waitExpiresBinding: Binding<Date> {
+        Binding(
+            get: { Self.parseWaitDate(draft.waitExpiresAt) ?? Date().addingTimeInterval(24 * 3600) },
+            set: { nextDate in
+                draft.waitExpiresAt = Self.formatWaitDate(nextDate)
+                draft.waitExpiresDirty = true
+            }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -59,10 +100,12 @@ struct TaskEditorView: View {
                     Button(L("继续确认更新", "Continue reviewing changes")) { focusedField = nil; showingComparison = true }.buttonStyle(.bordered)
                 }
                 VStack(alignment: .leading, spacing: 24) {
+                    field(L("任务标题", "Task title"), prompt: L("这项任务要完成什么？", "What needs to be done?"), text: $draft.title, key: "title", title: true)
                     if graph == nil {
                         Button { showingConversation = true } label: {
                             TaskPropertyRow(title: L("所属会话", "Conversation")) {
-                                Text(conversations.first { $0.id == conversationID }?.title ?? L("请选择", "Select"))
+                                Text(conversations.first { $0.id == conversationID }?.title
+                                     ?? (!conversationID.isEmpty && !conversationsLoaded ? L("读取中…", "Loading…") : L("请选择", "Select")))
                                     .foregroundStyle(NanoTheme.accent)
                             }
                         }.buttonStyle(.plain)
@@ -74,7 +117,6 @@ struct TaskEditorView: View {
                             }
                         }
                     }
-                    field(L("任务标题", "Task title"), prompt: L("这项任务要完成什么？", "What needs to be done?"), text: $draft.title, key: "title", title: true)
                     VStack(spacing: 0) {
                         Button { focusedField = nil; showingStatus = true } label: {
                             TaskPropertyRow(title: L("状态", "Status")) { TaskStatusBadge(status: draft.status) }
@@ -83,22 +125,79 @@ struct TaskEditorView: View {
                         Button { focusedField = nil; showingAssignee = true } label: {
                             TaskPropertyRow(title: L("负责人", "Assignee")) { TaskActorLabel(actor: draft.assignee) }
                         }.buttonStyle(.plain)
-                    }.padding(.horizontal, 16).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 14))
-                    field(L("任务说明", "Description"), prompt: L("补充目标与必要背景", "Add the goal and useful context"), text: $draft.description, key: "description")
-                    Divider()
-                    field(L("当前结果", "Result"), prompt: L("记录进展或交付结果", "Record progress or the outcome"), text: $draft.result, key: "result")
+                    }.padding(.vertical, 4)
+                        .overlay(alignment: .top) { Divider() }
+                        .overlay(alignment: .bottom) { Divider() }
+
+                    if showWaitingFields {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(L("等待条件设置", "Waiting settings"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(NanoTheme.ink)
+                            field(L("等待说明 · 必填", "Waiting reason · required"),
+                                  prompt: L("说明当前卡点、待回复问题或跟进背景", "Describe the blocker, question, or follow-up context"),
+                                  text: $draft.waitReason,
+                                  key: "waitReason")
+                            field(L("触发/解除条件", "Trigger / release condition"),
+                                  prompt: L("例如：明天对方发来消息或外部审批通过时", "e.g. When they reach out tomorrow or approval passes"),
+                                  text: $draft.waitCondition,
+                                  key: "waitCondition")
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L("截止时间", "Expires at")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                                if let exp = draft.waitExpiresAt, !exp.isEmpty {
+                                    DatePicker(
+                                        L("截止时间", "Expires at"),
+                                        selection: waitExpiresBinding,
+                                        in: Date()...Date().addingTimeInterval(180 * 86400),
+                                        displayedComponents: [.date, .hourAndMinute]
+                                    )
+                                        .labelsHidden()
+                                    Button(L("清除截止时间", "Clear deadline"), role: .destructive) {
+                                        draft.waitExpiresAt = nil
+                                        draft.waitExpiresDirty = true
+                                    }
+                                    .font(.caption)
+                                } else {
+                                    Button {
+                                        draft.waitExpiresAt = Self.formatWaitDate(Date().addingTimeInterval(24 * 3600))
+                                        draft.waitExpiresDirty = true
+                                    } label: {
+                                        Label(L("设置截止时间", "Set deadline"), systemImage: "calendar.badge.plus")
+                                            .font(.subheadline)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    field(draft.status == "proposed" ? L("任务说明 · 必填", "Task description · required") : L("任务说明", "Task description"),
+                          prompt: draft.status == "proposed" ? L("说明提议原因与批准后具体执行的动作", "State why this matters and what runs once approved") : L("补充背景要求与具体做法", "Add context and instructions"),
+                          text: $draft.description,
+                          key: "description")
+                    if node != nil || addingResult || !draft.result.isEmpty || draft.status == "done" {
+                        field(L("当前结果", "Result"), prompt: L("记录进展或交付结果", "Record progress or the outcome"), text: $draft.result, key: "result")
+                    } else {
+                        Button { addingResult = true; focusedField = "result" } label: {
+                            Label(L("添加已有进展", "Add existing progress"), systemImage: "plus").font(.subheadline)
+                        }
+                    }
                     if node == nil {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(L("子任务结构", "Subtask structure")).font(.subheadline).foregroundStyle(NanoTheme.muted)
-                            Picker(L("子任务结构", "Subtask structure"), selection: $draft.mode) {
-                                Text(L("计划", "Plan")).tag("dag"); Text(L("探索", "Exploration")).tag("explore")
+                            Text(L("任务结构", "Task structure")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                            Picker(L("任务结构", "Task structure"), selection: $draft.mode) {
+                                Text(L("单卡", "Single")).tag("none")
+                                Text(L("阶段计划", "Plan")).tag("dag")
+                                Text(L("探索选型", "Exploration")).tag("explore")
                             }.pickerStyle(.segmented)
                         }
                         if let graph, let parentID, graph.nodes.first(where: { $0.id == parentID })?.mode == "none" {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text(L("首次拆分的本层结构", "Structure for this first decomposition")).font(.subheadline).foregroundStyle(NanoTheme.muted)
+                                Text(L("父任务的拆分方式", "How to organize the parent task")).font(.subheadline).foregroundStyle(NanoTheme.muted)
                                 Picker(L("本层结构", "Parent structure"), selection: $parentMode) {
-                                    Text(L("计划", "Plan")).tag("dag"); Text(L("探索", "Exploration")).tag("explore")
+                                    Text(L("阶段计划", "Plan")).tag("dag")
+                                    Text(L("探索选型", "Exploration")).tag("explore")
                                 }.pickerStyle(.segmented)
                             }
                         }
@@ -118,7 +217,7 @@ struct TaskEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button { focusedField = nil; Task { await save() } } label: {
                         if busy { ProgressView() } else { Text(L("保存", "Save")).fontWeight(.semibold) }
-                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty)
+                    }.disabled(busy || needsRefresh || cannotSave || comparison != nil || proposalIncomplete || draft.needsWaitReason(after: baseline) || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || conversationID.isEmpty)
                 }
                 ToolbarItemGroup(placement: .keyboard) { Spacer(); Button(L("收起键盘", "Hide keyboard")) { focusedField = nil } }
             }
@@ -140,12 +239,24 @@ struct TaskEditorView: View {
             }
             .task {
                 if graph == nil {
-                    do { let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations"); conversations = page.items.filter { $0.can_write == true } }
-                    catch { self.error = error.localizedDescription }
+                    do {
+                        let page: ItemsPage<Conversation> = try await client.get("/im/v1/conversations")
+                        let writable = page.items.filter { $0.can_write == true && $0.dissolved_at == nil }
+                        conversations = writable
+                        conversationsLoaded = true
+                        if conversationID.isEmpty {
+                            let defaultID = writable.first(where: { $0.category == "agent" })?.id ?? writable.first?.id ?? ""
+                            conversationID = defaultID
+                            baselineConversationID = defaultID
+                        }
+                    } catch { conversationsLoaded = true; self.error = error.localizedDescription }
                 }
                 await loadMembers()
             }
-            .onChange(of: conversationID) { _, _ in draft.assignee = nil; Task { await loadMembers() } }
+            .onChange(of: conversationID) { old, next in
+                if !old.isEmpty && old != next { draft.assignee = nil }
+                Task { await loadMembers() }
+            }
     }
 
     private func field(_ label: String, prompt: String, text: Binding<String>, key: String, title: Bool = false) -> some View {
@@ -161,7 +272,7 @@ struct TaskEditorView: View {
             List(conversations) { chat in
                 Button { conversationID = chat.id; showingConversation = false } label: {
                     HStack {
-                        AvatarView(name: chat.title, kind: "group", size: 36)
+                        AvatarView(id: .conversation(chat, selfID: avatarDirectory.userID), size: 36)
                         Text(chat.title).foregroundStyle(NanoTheme.ink)
                         Spacer()
                         if conversationID == chat.id { Image(systemName: "checkmark") }
@@ -204,16 +315,37 @@ struct TaskEditorView: View {
             error = L("从完成恢复进行中，请填写返工原因。", "Provide a rework reason before reopening completed work.")
             showingNote = true; focusedField = "note"; return
         }
+        if draft.needsWaitReason(after: baseline) {
+            error = L("等待中状态需要填写等待说明。", "Waiting status requires a waiting reason.")
+            focusedField = "waitReason"; return
+        }
         busy = true; error = nil
         var body: [String: JSONValue]
         let path: String
         if let graph {
             var operations = draft.operations(node: baseline, parentID: parentID)
-            if node == nil, let parentID, graph.nodes.first(where: { $0.id == parentID })?.mode == "none" { operations.insert(.object(["op": .string("update_task"), "node_id": .string(parentID), "patch": .object(["mode": .string(parentMode)])]), at: 0) }
+            if node == nil, let parentID, graph.nodes.first(where: { $0.id == parentID })?.mode == "none" {
+                operations.insert(.object(["op": .string("update_task"), "node_id": .string(parentID), "patch": .object(["mode": .string(parentMode)])]), at: 0)
+            }
             body = ["base_revision": .number(Double(graph.revision)), "operations": .array(operations), "change_note": .string(draft.changeNote)]
+            if let actionConversationID, !actionConversationID.isEmpty {
+                body["conversation_id"] = .string(actionConversationID)
+            }
             path = "/im/v1/task-graphs/\(graph.graph_id.pathComponent)/apply"
         } else {
-            body = ["conversation_id": .string(conversationID), "title": .string(draft.title), "description": .string(draft.description), "mode": .string(draft.mode), "status": .string(draft.status), "result": .string(draft.result), "assignee": draft.assignee?.taskValue ?? .null]
+            var createBody: [String: JSONValue] = [
+                "conversation_id": .string(conversationID),
+                "title": .string(draft.title),
+                "description": .string(draft.description),
+                "mode": .string(draft.mode),
+                "status": .string(draft.status),
+                "result": .string(draft.result),
+                "assignee": draft.assignee?.taskValue ?? .null
+            ]
+            if let uid = draft.proposed_for_user_id, !uid.isEmpty {
+                createBody["proposed_for_user_id"] = .string(uid)
+            }
+            body = createBody
             path = "/im/v1/task-graphs"
         }
         // Preserve the key for an uncertain identical submission; edited drafts are new requests.
@@ -221,7 +353,11 @@ struct TaskEditorView: View {
         submittedBody = body; body["request_key"] = .string(requestKey)
         do {
             let receipt: JSONValue = try await client.send(path, body: body)
-            if let id = graph?.graph_id ?? receipt["graph_id"].stringValue { _ = try await client.taskGraph(id) }
+            if let id = graph?.graph_id ?? receipt["graph_id"].stringValue {
+                // Best-effort prefetch; do not turn a succeeded POST/PATCH into an error if the follow-up GET fails transiently.
+                _ = try? await client.taskGraph(id)
+                client.notifyTaskGraphChanged(id)
+            }
             busy = false; completed()
         } catch {
             self.error = error.localizedDescription

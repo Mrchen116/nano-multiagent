@@ -4,7 +4,10 @@ import { fixture, connectFixtureGateway } from './control-fixture.js';
 import {registerControlRoutes} from '../src/control-routes.js';
 import { Gateway } from '../src/gateway.js';
 import { Messaging, registerMessagingRoutes } from '../src/messaging.js';
+import { PersonalAgents } from '../src/personal-agent.js';
+import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { registerConversationActions } from '../src/conversation-actions.js';
+import { ChannelService } from '../src/channels.js';
 
 const apps: ReturnType<typeof Fastify>[]=[];
 afterEach(async()=>{for(const app of apps.splice(0))await app.close();});
@@ -36,7 +39,7 @@ it('persists human intent with CAS and request identity, separately confirms sto
   await expect(f.report(1,'enabled')).rejects.toThrow();
   await expect(f.report(2,'disabled','stale-process')).rejects.toThrow();
   await f.report(2,'stop_unconfirmed');
-  expect((await f.http('POST',{request_id:'retry'})).json()).toMatchObject({revision:2,desired:'disabled'});
+  expect((await f.http('POST',{request_id:'retry'})).json()).toMatchObject({revision:2,desired:'disabled',observed:'stopping'});
   await f.report(2,'disabled');
   expect((await f.http('PUT',off)).statusCode).toBe(200);
   expect((await f.http('PUT',{enabled:true,request_id:'on',expected_revision:2})).json()).toMatchObject({revision:3,desired:'enabled',disabled_through_revision:2});
@@ -152,4 +155,111 @@ it('keeps only old Task schedules frozen and releases the specific human-resumed
   expect((await frozen()).payload.schedule_ids).toEqual(['task-schedule']);
   tasks.execute(human,'apply',{graph_id:graph.graph_id,base_revision:2,request_key:'resume-one',change_note:'Resume',operations:[{op:'update_task',node_id:'n1',patch:{status:'doing'}}]});
   expect((await frozen()).payload.schedule_ids).toEqual([]);
+});
+
+it('requires confirmed stop, preserves chat history and rejects re-registration after deletion', async()=>{
+  const f=setup();
+  f.connection.agent_deletion_v1=true;
+  const path='/im/v1/agents/a/deletion';
+  const confirm={request_id:'delete-a',expected_revision:2,expected_profile_version:1};
+  const start=await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',agent_id:'a',conversation_id:'chat',kind:'turn_start',lifecycle_revision:1});
+  const messageId=start.payload.message_id;
+  const attachments=[{url:'/im/v1/conversations/chat/images/kept-image',file_name:'kept.png',content_type:'image/png'}];
+  f.db.prepare("UPDATE messages SET content='Published result',thinking_json='[{}]',attachments_json=? WHERE id=?").run(JSON.stringify(attachments),messageId);
+  f.ctx.messaging.event('chat',messageId,'permission.submitted',{request_id:'approval',decision:'allow_once'},'running');
+  f.db.prepare(`INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,created_at,updated_at)
+    SELECT 'b',owner_id,node_id,'Other Agent',created_at,updated_at FROM agent_profiles WHERE agent_id='a'`).run();
+  f.db.prepare(`INSERT INTO agent_settings_snapshots
+    SELECT agent_id,'cron',owner_id,node_id,1,workspace_root,profile_version,created_at,'[{"instruction":"Private schedule"}]'
+    FROM agent_profiles WHERE agent_id IN ('a','b')`).run();
+  f.db.prepare("INSERT INTO channel_manifest_heads(node_id,owner_id,manifest_revision,updated_at) VALUES('n','o1',1,datetime('now'))").run();
+  f.db.prepare(`INSERT INTO agent_channel_removals(channel_id,removal_token,owner_id,agent_id,node_id,provider,display_config_json,
+    deleted_channel_revision,deletion_manifest_revision,apply_state,expires_at,created_at,updated_at)
+    VALUES('a-channel','a-removal','o1','a','n','feishu','{"label":"old channel"}',1,1,'pending',datetime('now'),datetime('now'),datetime('now'))`).run();
+  f.db.prepare("INSERT INTO conversations(id,title,created_at) VALUES('empty','No Agent replies',datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('empty','u1'),('empty','a1')").run();
+  const del=(payload:object,user='u1')=>f.app.inject({method:'POST',url:path,headers:{'x-user':user},payload});
+  expect((await del(confirm)).statusCode).toBe(409);
+  expect((await del(confirm,'u2')).statusCode).toBe(403);
+  await f.report(1,'enabling');await f.report(1,'enabled');
+  await f.http('PUT',{enabled:false,request_id:'off',expected_revision:1});
+  expect((await del(confirm)).statusCode).toBe(409);
+  await f.report(2,'disabled');
+  const accepted=await del(confirm);
+  expect(accepted.statusCode,accepted.body).toBe(202);
+  const operation_id=accepted.json().operation.operation_id;
+  await f.ctx.gateway.handle(f.connection,'agent.deletion.report',{node_id:'n',agent_id:'a',operation_id,state:'deleting'});
+  f.frames.length = 0;
+  await f.ctx.gateway.handle(f.connection,'node.heartbeat',{node_id:'n'});
+  expect(f.frames).toContainEqual(expect.objectContaining({type:'agent.deletion.apply',payload:{agent_id:'a',operation_id,revision:2}}));
+  const reconnect=f.ctx.gateway.register(f.connection,{node_id:'n',agents:['b'],capabilities:{agent_lifecycle_v1:true,agent_deletion_v1:true}});
+  expect(reconnect.agent_deletions).toMatchObject([{agent_id:'a',operation_id}]);
+  expect((await f.app.inject({url:'/im/v1/agents',headers:{'x-user':'u1'}})).json()).toContainEqual(expect.objectContaining({agent_id:'a'}));
+  expect((await f.http('PUT',{enabled:true,request_id:'on',expected_revision:2})).statusCode).toBe(409);
+  const cursor = Number(f.db.prepare('SELECT MAX(event_id) AS id FROM conversation_events').get()!.id);
+  await f.ctx.gateway.handle(f.connection,'agent.deletion.report',{node_id:'n',agent_id:'a',operation_id,state:'deleted'});
+  expect(f.ctx.messaging.message(messageId)).toMatchObject({content:'Published result',attachments,thinking:[]});
+  expect(f.db.prepare('SELECT agent_id FROM agent_settings_snapshots ORDER BY agent_id').all()).toEqual([{agent_id:'b'}]);
+  const priorManifest=new ChannelService(f.db).recordReconcile({node_id:'n',manifest_revision:1,outcome:'retryable_failed',
+    failures:[{channel_id:'b-channel'}],removal_outcomes:[{channel_id:'a-channel',removal_token:'a-removal',deletion_manifest_revision:1,outcome:'applied'}]});
+  expect(priorManifest).toMatchObject({head_outcome:'accepted',removal_token_outcomes:[{outcome:'already_applied'}]});
+  expect(f.db.prepare("SELECT display_config_json FROM agent_channel_removals WHERE removal_token='a-removal'").get()).toEqual({display_config_json:'{}'});
+  expect(f.ctx.messaging.conversation('chat','u1')).toMatchObject({execution_cleanup_revision:1});
+  expect(f.db.prepare("SELECT event_id FROM conversation_events WHERE event_type='permission.submitted' AND message_id=?").get(messageId)).toBeUndefined();
+  const replayed: any[] = [];
+  f.ctx.gateway.replay({socket:{readyState:1,bufferedAmount:0,send:(frame:string)=>replayed.push(JSON.parse(frame))},
+    userId:'u1',cursor,ready:false} as any,cursor);
+  expect(replayed).toContainEqual(expect.objectContaining({event_type:'conversation.execution_cleanup',
+    conversation_id:'chat',data:expect.objectContaining({execution_cleanup_revision:1})}));
+  expect(replayed).toContainEqual(expect.objectContaining({event_type:'conversation.execution_cleanup',conversation_id:'empty'}));
+  expect(f.ctx.messaging.conversation('empty','u1').participants).toContainEqual(expect.objectContaining({id:'a',is_deleted:true}));
+  expect(f.ctx.gateway.register(f.connection,{node_id:'n',agents:['a'],capabilities:{agent_lifecycle_v1:true,agent_deletion_v1:true}}).agent_lifecycles).toEqual([]);
+  expect((await f.app.inject({url:path,headers:{'x-user':'u1'}})).json().operation.state).toBe('deleted');
+});
+
+it('validates invalidated permission cards across chat HTTP and PA observations without waking PA on disable teardown',async()=>{
+  const f=setup();
+  f.ctx.personal=new PersonalAgents(f.ctx);
+  f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('pa','o1','n','PA','global',datetime('now'),datetime('now'))").run();
+  f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES('pa1','agent:pa','PA','o1',datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversations(id,title,type,owner_id,created_at) VALUES('pa-chat','PA','direct','o1',datetime('now'))").run();
+  f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('pa-chat','u1'),('pa-chat','pa1')").run();
+  f.db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('b1','o1','u1','pa','n',1,'pa-chat','PA','rk','active',datetime('now'))").run();
+  f.db.prepare("INSERT INTO pa_policies(binding_id,revision,excluded_json) VALUES('b1',1,'[]')").run();
+  f.ctx.gateway.register(f.connection,{node_id:'n',agents:['a','pa'],capabilities:{agent_lifecycle_v1:true}});
+  const start=await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',agent_id:'a',conversation_id:'chat',kind:'turn_start',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_delta',message_id:start.payload.message_id,delta_text:'Checking workspace...',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_request',message_id:start.payload.message_id,run_id:'run',lifecycle_revision:1,permission_request:{request_id:'approve',tool_name:'bash',tool_input:{command:'ls'},question:'Allow bash?',options:[{id:'allow_once',label:'Allow once',description:'Allow'}]}});
+  // Also exercise a real approval submission without reason (persists `reason: null`) to ensure
+  // nullish reason values keep passing chat HTTP and PA observation contract validation.
+  const normalStart=await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',agent_id:'a',conversation_id:'chat',kind:'turn_start',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_delta',message_id:normalStart.payload.message_id,delta_text:'Running normal command...',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_request',message_id:normalStart.payload.message_id,run_id:'run-2',lifecycle_revision:1,permission_request:{request_id:'approve-null-reason',tool_name:'bash',tool_input:{command:'pwd'},question:'Allow pwd?',options:[{id:'allow_once',label:'Allow once',description:'Allow'}]}});
+  expect((await f.app.inject({method:'POST',url:'/im/v1/conversations/chat/permissions/approve-null-reason',headers:{'x-user':'u1'},payload:{message_id:normalStart.payload.message_id,decision:'allow_once'}})).statusCode).toBe(200);
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'permission_resolved',message_id:normalStart.payload.message_id,request_id:'approve-null-reason',decision:'allow_once',lifecycle_revision:1});
+  await f.ctx.gateway.handle(f.connection,'node.streaming_delta',{node_id:'n',kind:'message_completed',message_id:normalStart.payload.message_id,final_content:'Done',lifecycle_revision:1});
+  await f.report(1,'enabling');await f.report(1,'enabled');
+  expect((await f.http('PUT',{enabled:false,request_id:'off-pa',expected_revision:1})).statusCode).toBe(202);
+  // Disabling Agent `a` must not create a new PA observation event for the teardown completion.
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toEqual([]);
+  // Collaboration scope restriction teardown completions must likewise not wake PA.
+  f.ctx.messaging.event('chat',start.payload.message_id,'message.completed',{...f.ctx.messaging.message(start.payload.message_id),interruption_reason:'collaboration_scope_restricted'},'failed');
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toEqual([]);
+  // Normal message.completed events (without teardown interruption_reason) must still produce PA observations.
+  f.ctx.messaging.event('chat',start.payload.message_id,'message.completed',{...f.ctx.messaging.message(start.payload.message_id)},'completed');
+  expect(f.db.prepare("SELECT event_id,kind FROM pa_source_events WHERE message_id=? AND kind='message.completed'").all(start.payload.message_id)).toHaveLength(1);
+  // HTTP message history with invalidated and null-reason permissions must satisfy the shared contract schema.
+  const listed=await f.app.inject({method:'GET',url:'/im/v1/conversations/chat/messages',headers:{'x-user':'u1'}});
+  expect(listed.statusCode).toBe(200);
+  const decoded=chatHttp.listMessages.response.parse(listed.json());
+  const entry=decoded.items.find(item=>('message' in item ? item.message.id : item.id)===start.payload.message_id);
+  const invalidatedMsg=entry && ('message' in entry ? entry.message : entry);
+  expect(invalidatedMsg?.permission_requests).toMatchObject([{request_id:'approve',status:'invalidated',reason:'agent_disabled'}]);
+  // Even if PA observations reference invalidated or null-reason permission messages, pa.observations.read
+  // must pass Gateway.handle checkGatewayReply validation without throwing GatewayReplyError (WS 1011).
+  const obs=await f.ctx.gateway.handle(f.connection,'pa.observations.read',{node_id:'n',request_id:'obs-1',agent_id:'pa',binding_id:'b1',epoch:1,limit:10});
+  expect(obs.type).toBe('pa.observations.read.result');
+  expect(obs.payload.ok).toBe(true);
+  expect(obs.payload.result.items.some((item:any)=>item.message_id===start.payload.message_id && item.message?.permission_requests?.[0]?.status==='invalidated')).toBe(true);
+  expect(obs.payload.result.items.some((item:any)=>item.message_id===normalStart.payload.message_id && item.message?.permission_requests?.[0]?.reason===null)).toBe(true);
 });

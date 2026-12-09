@@ -1,23 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { all, type Row } from './context.js';
-import { canAccessSpace } from './identity.js';
+import { all, fail, type ImContext, type Row } from './context.js';
+import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
 
 const batchSize = 100;
 
-function candidates(db: DatabaseSync, where: string, args: string[]): Row[] {
-  return all(db, `SELECT u.id AS user_id,u.membership_status AS membership_status,
+function candidates(db: DatabaseSync, where: string, args: string[], limit = batchSize): Row[] {
+  return all(db, `SELECT u.id AS user_id,u.username AS username,u.membership_status AS membership_status,u.avatar_version AS user_avatar_version,
       CASE WHEN ap.agent_id IS NULL THEN 'human' ELSE 'agent' END AS kind,
-      COALESCE(ap.display_name,u.display_name) AS display_name,ap.agent_id,ap.owner_id,ap.space_id,
+      COALESCE(ap.display_name,u.display_name) AS display_name,ap.avatar_variant,ap.agent_id,ap.owner_id,ap.space_id,
+      ap.collaboration_scope,ap.is_stale,
       owner.display_name AS owner_display_name,COALESCE(NULLIF(n.alias,''),n.node_name) AS node_name,
-      COALESCE(n.status,'offline') AS status,ap.work_mode,pb.binding_id,pb.status AS personal_status
+      COALESCE(n.status,'offline') AS status,ap.work_mode,pb.binding_id,pb.status AS personal_status,
+      l.desired='disabled' AND l.observed='disabled' AND l.applied_revision=l.revision AS lifecycle_disabled
     FROM users u
     LEFT JOIN agent_profiles ap ON ap.agent_id=CASE WHEN substr(u.username,1,6)='agent:' THEN substr(u.username,7) END
     LEFT JOIN users owner ON owner.id=ap.owner_id
     LEFT JOIN nodes n ON n.node_id=ap.node_id
+    LEFT JOIN agent_lifecycle l ON l.agent_id=ap.agent_id
     LEFT JOIN personal_agent_bindings pb ON pb.agent_id=ap.agent_id
-    WHERE ((u.password_hash IS NOT NULL AND u.password_hash!='' AND ap.agent_id IS NULL)
+    WHERE ((${humanUserSql('u')} AND ap.agent_id IS NULL)
       OR (ap.agent_id IS NOT NULL AND ap.is_stale=0)) AND ${where}
-    ORDER BY u.id LIMIT ${batchSize}`, ...args);
+    ORDER BY u.id LIMIT ?`, ...args, limit);
 }
 
 function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
@@ -25,7 +28,7 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
   const owners = new Map<string, Row>();
   if (ownerIds.length) {
     // Match ownerAccount's first human row, including installations where owner_id differs from id.
-    for (const owner of all(db, `SELECT owner_id,membership_status,personal_space_enabled FROM users
+    for (const owner of all(db, `SELECT id,owner_id,display_name,membership_status,personal_space_enabled FROM users
       WHERE owner_id IN (${ownerIds.map(() => '?').join(',')})
       AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' ORDER BY rowid`, ...ownerIds)) {
       if (!owners.has(owner.owner_id)) owners.set(owner.owner_id, owner);
@@ -34,15 +37,87 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
   return rows.filter(row => {
     if (row.kind === 'human') return row.user_id === viewer.id || viewer.membership_status === 'active' && row.membership_status === 'active';
     const owner = owners.get(row.owner_id);
-    return canAccessSpace(owner, row.space_id) && (canAccessSpace(viewer, row.space_id)
-      || viewer.membership_status === 'active' && owner?.membership_status === 'active' && row.personal_status === 'active');
+    if (!canAccessSpace(owner, row.space_id)) return false;
+    if (row.owner_id === viewer.owner_id) return canAccessSpace(viewer, row.space_id);
+    return canCollaborateWithAgent(db, viewer, row);
   }).map(row => {
-    const {membership_status: _membership, binding_id, personal_status: _personal, ...contact} = row;
-    if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name};
+    const {membership_status: _membership, binding_id, personal_status: _personal, is_stale: _stale, username, user_avatar_version, ...contact} = row;
+    if (row.kind === 'human') return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,username,avatar_version:user_avatar_version ?? null};
+    const owner = owners.get(row.owner_id);
+    const owner_display_name = row.owner_display_name ?? owner?.display_name ?? null;
+    const owner_user_id = owner?.id;
+    const collaboration_scope = row.collaboration_scope ?? 'team';
     if (binding_id) return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,agent_id:row.agent_id,
-      owner_id:row.owner_id,owner_display_name:row.owner_display_name,role:'personal',status:row.status};
-    return contact;
+      owner_id:row.owner_id,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,avatar_variant:row.avatar_variant,role:'personal',
+      collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled};
+    return {...contact,collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled};
   });
+}
+
+const peoplePageSize = 50;
+type PeoplePosition = { name: string; id: string };
+
+function peoplePosition(cursor: string): PeoplePosition {
+  try {
+    const { name, id } = JSON.parse(Buffer.from(cursor, 'base64url').toString());
+    if (typeof name === 'string' && typeof id === 'string') return { name, id };
+  } catch { /* Invalid cursors use the normal request error below. */ }
+  return fail(400, 'invalid_cursor');
+}
+
+/** Read a page of visible people with all their visible assistants.
+ *
+ * Args:
+ *   db: IM database.
+ *   viewer: Current authenticated account.
+ *   options: A name, username or assistant search and an optional continuation.
+ * Returns:
+ *   Matching people in display order, with the viewer last and a continuation when available.
+ */
+export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; cursor?: string}): Row {
+  const items: {person: Row; agents: Row[]}[] = [];
+  const term = options.q?.trim().toLowerCase() ?? '';
+  const usernameTerm = term.replace(/^@/, '');
+  let position = options.cursor ? peoplePosition(options.cursor) : undefined;
+
+  while (items.length <= peoplePageSize) {
+    // Move the viewer behind teammates. The ID breaks name ties at page boundaries.
+    const after = position ? 'AND (u.id=?, u.display_name COLLATE NOCASE, u.id) > (?, ?, ?)' : '';
+    const afterArgs = position ? [viewer.id, Number(position.id === viewer.id), position.name, position.id] : [];
+    const people = all(db, `SELECT u.id AS user_id, u.display_name, u.username, u.owner_id, u.avatar_version
+      FROM users u WHERE ${humanUserSql('u')}
+      AND (u.id=? OR (u.membership_status='active' AND ?='active')) ${after}
+      ORDER BY u.id=?, u.display_name COLLATE NOCASE, u.id LIMIT ?`,
+      viewer.id, viewer.membership_status, ...afterArgs, viewer.id, peoplePageSize + 1);
+    if (!people.length) break;
+    const ownerIds = [...new Set(people.map(person => person.owner_id))];
+    const agents = candidates(db, `u.username IN (
+      SELECT 'agent:' || agent_id FROM agent_profiles WHERE owner_id IN (SELECT value FROM json_each(?))
+    )`, [JSON.stringify(ownerIds)], -1);
+    const byOwner = new Map<string, Row[]>();
+    for (const agent of visible(db, viewer, agents)) {
+      const ownerId = agent.owner_user_id ?? agent.owner_id;
+      const siblings = byOwner.get(ownerId);
+      if (siblings) siblings.push(agent);
+      else byOwner.set(ownerId, [agent]);
+    }
+    for (const { owner_id: _owner, ...person } of people) {
+      const linked = byOwner.get(person.user_id) ?? [];
+      if (term && !person.display_name.toLowerCase().includes(term)
+        && !(usernameTerm && person.username.toLowerCase().includes(usernameTerm))
+        && !linked.some(agent => agent.display_name.toLowerCase().includes(term))) continue;
+      items.push({person: {kind:'human', ...person}, agents:linked});
+      if (items.length > peoplePageSize) break;
+    }
+    if (people.length <= peoplePageSize) break;
+    const last = people[people.length - 1]!;
+    position = {name:last.display_name, id:last.user_id};
+  }
+
+  if (items.length <= peoplePageSize) return {items, next_cursor:null};
+  items.pop();
+  const last = items[items.length - 1]!.person;
+  return {items, next_cursor:Buffer.from(JSON.stringify({name:last.display_name, id:last.user_id})).toString('base64url')};
 }
 
 /** Read one contact with the same visibility and projection as the directory.
@@ -69,6 +144,7 @@ export function contactDetail(db: DatabaseSync, viewer: Row, id: string): Row | 
  */
 export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: string; kind?: string; q?: string}): Row {
   const result: Row[] = [], search = options.q?.trim().toLowerCase();
+  const usernameSearch = search?.startsWith('@') ? search.slice(1) : search;
   let cursor = options.cursor;
   while (result.length < 51) {
     const where: string[] = [], args: string[] = [];
@@ -77,7 +153,12 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     const batch = candidates(db, where.join(' AND ') || '1', args);
     for (const row of visible(db, viewer, batch)) {
       // SQLite lower() is ASCII-only; retain the directory's existing Unicode matching semantics.
-      if (search && ![row.display_name,row.user_id,row.agent_id ?? ''].some(value => value.toLowerCase().includes(search))) continue;
+      if (search) {
+        const matched = [row.display_name,row.user_id,row.agent_id,row.node_name,row.owner_display_name]
+          .some(value => typeof value === 'string' && value.toLowerCase().includes(search))
+          || (typeof row.username === 'string' && Boolean(usernameSearch) && (row.username.toLowerCase().includes(search) || row.username.toLowerCase().includes(usernameSearch!)));
+        if (!matched) continue;
+      }
       result.push(row);
       if (result.length === 51) break;
     }
@@ -85,4 +166,16 @@ export function contactPage(db: DatabaseSync, viewer: Row, options: {cursor?: st
     cursor = batch.at(-1)!.user_id;
   }
   return {items:result.slice(0,50),next_cursor:result.length > 50 ? result[49]!.user_id : null};
+}
+
+
+/** Ask connected team members to refresh their scoped directory after a visibility change. */
+export function broadcastContactDirectoryChange(ctx: ImContext): void {
+  const online = Array.from(ctx.gateway?.browsers ?? [], browser => browser.userId);
+  if (!online.length) return;
+  const audience = all(ctx.db, `SELECT id FROM users WHERE membership_status='active'
+    AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(online));
+  if (audience.length) ctx.gateway.broadcast(audience.map(row => row.id), {
+    op: 'event', event_type: 'contacts.changed', data: {},
+  });
 }

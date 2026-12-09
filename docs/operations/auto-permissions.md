@@ -12,7 +12,7 @@
 |---|---|---|
 | Personal Assistant | `~/.nanoassistant/config.yaml` | `<workspace>/.nanoassistant/config.yaml` |
 
-Gateway 的 `--config` 选择节点、Agent 和 provider 启动配置，不搬迁上述 Auto 全局根。每个 child 保留委派时的有效 Auto 配置及原始用户范围；后续委派不会把 Agent 自己声称的同意变成人工批准。
+Gateway 的 `--config` 选择节点、Agent 和 provider 启动配置，不搬迁上述 Auto 全局根。子会话创建时采用委派的有效 Auto 配置。普通可接续子会话恢复时，审批配置跟随所属 Agent 当前已生效的配置，原始授权仍按委派范围解释。
 
 相关默认值如下；已有配置无需为升级补写这些键：
 
@@ -43,7 +43,7 @@ auto_mode:
 
 `allow` 表达允许情形，`soft_deny` 表达可结合用户授权判断的限制，`hard_deny` 表达硬限制，`environment` 提供环境事实。规则文字交由 Auto 策略理解；工具本身的明确拒绝仍优先于宽工具许可。原生工具保留其参数和限制；Bash 仍按完整命令语法和参数检查。
 
-`rules: codex` 为默认规则；`rules: nano` 显式选择 CC 规则；`rules: dsh` 使用 DSH 规则。三种选择共享原生审批请求与 Nano 产品来源/有人值守分流，不建立第二条审批链。Agent 的 `approval_mode: cc` 或 `codex` 优先于节点规则，空值继承节点。修改节点规则后重启生效，独立审核模型仍由下述 `llm.tool_approval_model` 选择；模型名称不决定审核规则。
+`rules: codex` 为默认规则；`rules: cc` 显式选择 CC 规则（旧配置中的 `rules: nano` 读取时自动归一化为 `cc`）；`rules: dsh` 使用 DSH 规则。三种选择共享原生审批请求与 Nano 产品来源/有人值守分流，不建立第二条审批链。Agent 的 `approval_mode: cc` 或 `codex` 优先于节点规则，空值继承节点。修改节点规则后重启生效，独立审核模型仍由下述 `llm.tool_approval_model` 选择；模型名称不决定审核规则。
 
 ## 判断未执行的原因
 

@@ -113,3 +113,11 @@ Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, valu
 // jsdom has no object URL implementation for local clipboard previews.
 URL.createObjectURL = vi.fn(() => `blob:preview-${crypto.randomUUID()}`);
 URL.revokeObjectURL = vi.fn();
+
+// jsdom has no scrolling or pointer capture; Radix Select uses both when opening.
+if (typeof Element !== "undefined") {
+  Element.prototype.scrollIntoView = vi.fn();
+  if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = vi.fn(() => false);
+  if (!Element.prototype.setPointerCapture) Element.prototype.setPointerCapture = vi.fn();
+  if (!Element.prototype.releasePointerCapture) Element.prototype.releasePointerCapture = vi.fn();
+}

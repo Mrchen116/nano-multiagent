@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Routing and Delivery Specification
 
-> 对齐: refactor-653
+> 对齐: bugfix-914
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -11,9 +11,9 @@
 
 ## Requirements
 
-### Requirement: 当前会话的 Agent 图片回复具有统一交付语义
+### Requirement: 当前会话的 Agent 图片与文件回复具有统一交付语义
 
-Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺序交付到当前聊天；全局 Agent 向已有聊天显式调用 `send_message` 时沿用相同图片交付。支持本地 PNG/JPEG/WebP 产物和既有可获取网络图片。Agent 可直接引用获准读取并向目标发送的本地文件，不要求位于固定交付目录；图片引用本身不授予额外权限。显式发送沿用一次工具权限判断，普通图片回复执行同等发送权限判断。每气泡最多五个不同来源、单图最多 10 MiB；同来源重复引用不重复准备资源。
+Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺序交付到当前聊天；Agent 向已有原生 IM 聊天或已绑定的外部私聊通道（如飞书、个人微信）以自身身份显式调用 `send_message` 时，可在 `local_images` 中传入绝对路径发送本地光栅图片（单图最多 10 MiB，静态图片且宽高各不超过 4096 像素）；向已有原生 IM 聊天调用 `send_message` 时，亦可在 `local_files` 中传入绝对路径发送通用本地文件（单文件最多 25 MiB、光栅图片最多 10 MiB，拒绝 0 字节文件），作为受保护附件随一条消息发送。卡片可依附件顺序引用同条消息的图片。支持本地 PNG/JPEG/WebP 产物和既有可获取受控图片。Agent 可直接引用获准读取并向目标发送的本地文件，不要求位于固定交付目录；附件引用本身不授予额外权限。显式发送沿用工具权限判断（含私有证据人工审批保护与公开过程卡片本机路径脱敏），普通图片回复执行同等发送权限判断。普通回复每气泡最多五个不同来源，显式发送中的已有附件、`local_images` 与 `local_files` 按 `attachments → local_images → local_files` 顺序合计最多五个位置，重复位置也计入上限，同组内重复路径不重复上传，均支持 `receipt_of` 回执查询恢复。
 
 #### Scenario: 本地产物跨机器查看
 - **WHEN** 用户请求 Agent 展示其通过工具准备的本地图片
@@ -24,15 +24,15 @@ Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺�
 - **THEN** 图片不发送，失败反馈给 Agent 按现有权限规则处理，用户正文不出现内部失败占位。
 
 #### Scenario: 图文投递保持入口路由
-- **WHEN** 飞书触发的 run 产生中间或最终图文回复
-- **THEN** 原飞书聊天和内部影子会话收到等价内容，普通富文本和运行信息卡片均可显示图片
+- **WHEN** 飞书或个人微信触发的 run 产生中间或最终图文回复（含显式 `send_message(local_images)`）
+- **THEN** 原外部聊天和内部影子会话收到等价图文内容
 - **WHEN** 内部 IM 影子会话触发同类回复
-- **THEN** 只在内部 IM 显示，不回写飞书。
+- **THEN** 只在内部 IM 显示，不回写飞书或个人微信。
 
-#### Scenario: IM 离线不阻塞飞书图片
-- **GIVEN** 飞书可用、IM 暂不可用
-- **WHEN** Agent 产生图片回复，随后 IM 恢复
-- **THEN** 飞书先收到图文，IM 后续补齐相同图片的历史且不重复创建气泡。
+#### Scenario: IM 离线不阻塞飞书或微信图片
+- **GIVEN** 飞书或个人微信通道可用、中心 IM 暂不可用
+- **WHEN** 普通或全局 Agent 在外部会话产生图片回复，随后 IM 恢复
+- **THEN** 外部聊天先收到图文，节点本机暂存已验权图片并在 IM 恢复后幂等补齐相同图片的历史，不重复创建气泡。
 
 #### Scenario: 局部图片失败
 - **WHEN** 图片不可读、格式不支持、超限或上传失败
@@ -42,15 +42,33 @@ Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺�
 - **WHEN** Agent 回复纯文字或代码中的 Markdown 图片示例
 - **THEN** 保持原有文字，示例不触发文件读取或图片发送。
 
-#### Scenario: 全局 Agent 向已有聊天显式发送图片
-- **GIVEN** 全局 Agent 已有可投递的 IM 聊天目标
+#### Scenario: Agent 向已有聊天显式发送图片
+- **GIVEN** Agent 已有可投递的原生 IM 聊天目标或外部私聊目标
 - **WHEN** Agent 通过 `send_message` 发送其准备的本地图片及说明
-- **THEN** 有会话读取资格者直接看到保护后的图片，刷新后仍可回看；有效公司成员可读公开群图片，私密群/私聊非成员与其他无资格者持同一 URL 仍不能读取
+- **THEN** 目标会话与有读取资格的原生/影子会话成员可直接查看图片，刷新后仍可回看；有效公司成员可读公开群图片，私密群/私聊非成员与其他无资格者持同一 URL 仍不能读取
 - **AND** 同次投递重试复用原快照与上传回执，已知过时的群候选不准备外发资源；资源准备后提交前再次复核，过时草稿不公开，已准备资源不冒充已送达消息。
+
+#### Scenario: 卡片和附件对应同一批图片
+- **WHEN** Agent 显式提交本地图片及引用这些图片的解释卡片
+- **THEN** 图片以指定顺序随消息交付，重复引用同一来源时只准备一次，公开正文和发送过程不披露本地路径
+
+#### Scenario: PA 显式发送图片
+- **WHEN** PA 向非纯主人私有域原生 IM 会话发送本地图片或通过正文资源链接转发已上传静态图片
+- **THEN** 现有外发审核覆盖全部待发图片和真实受众，单条待审核静态图片支持最多 9 张、单张最多 10 MiB、合计最多 36 MiB（普通显式 `attachments`/`local_images`/`local_files` 数组槽位上限仍保持 5 个）。审核能看到卡片引用的实际图片位置、公开群的非成员可读范围与来源哈希溯源，并按需只读核查图片内容；审核通过且发送前的受众复核一致时才向目标会话交付
+- **WHEN** PA 向已绑定的主人原生私聊或主人飞书/微信外部单聊发送本地图片
+- **THEN** 按本人私聊权限直接投递至目标单聊并同步影子会话附件
+
+#### Scenario: 提交状态未知
+- **WHEN** Agent 在发图回执丢失后以相同目标和 `receipt_of` 查询原操作
+- **THEN** 已确认时返回原消息回执，未确认时保留真实状态，查询不重复发布消息
+
+#### Scenario: 发送本地图片需要人工确认
+- **WHEN** 本地图片发送的权限判定要求转人工且当前权限卡无法提供私有的待发证据
+- **THEN** Agent 得到未发送状态和原因，群友不会收到可在不知晓待发对象时放行的权限卡或包含本地路径的通知
 
 ### Requirement: PA 为每条真人消息固定模型侧发生时间与实际入口
 
-Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变用户可见正文的前提下，为送入 Agent 的每条新 user message 固定一个稀疏 context envelope。时间优先采用 Channel 提供的消息发生时间；来源没有合法时间时，采用 Gateway 同步接受该消息时一次固定的接收时间；已知用户时区时，两者都按该消息发生时固定的用户时区呈现为带 offset 的 ISO 时间；未获得用户时区时保留明确 UTC，不猜测用户所在地。入口按该条消息实际经过的 Channel 标为 `Web IM` 或 `Feishu`，不从共享 shadow conversation 推断，也不附加 Direct/Group、Bot ID、chat ID、host 或 IP。
+Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变用户可见正文的前提下，为送入 Agent 的每条新 user message 固定一个稀疏 context envelope。时间优先采用 Channel 提供的消息发生时间；来源没有合法时间时，采用 Gateway 同步接受该消息时一次固定的接收时间；已知用户时区时，两者都按该消息发生时固定的用户时区呈现为带 offset 的 ISO 时间；未获得用户时区时保留明确 UTC，不猜测用户所在地。入口按该条消息实际经过的 Channel 标为 `Web IM`、`Feishu` 或 `WeChat`，不从共享 shadow conversation 推断，也不附加 Direct/Group、Bot ID、chat ID、host 或 IP。
 
 同一消息在 group buffer、normal submit、active steer、retry 和 history replay 中复用同一个固定 envelope；本 requirement 不改变 active steer 的接受、消费、持久化、失败处理或恢复语义。群聊继续保留既有 `[sender]`；模型侧新增 context 不写入 IM message body。PA 顶层会话的 system prompt 只保留稳定 timezone，不再把 session 创建时刻称为当前时间；动态时间只随新真人 user message 追加。Heartbeat、cron、subagent 与内部通知不获得真人消息 envelope；没有选择该行为的 Coding CLI 保持既有 prompt/message semantics。
 
@@ -72,9 +90,9 @@ Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变�
 - **THEN** 该消息采用 provider create time，而不是本次补拉或触发发生的时间
 
 #### Scenario: 同一 shadow context 按逐消息实际入口标注
-- **GIVEN** 飞书聊天与 Web IM shadow conversation 共享同一 DSH session
-- **WHEN** 用户先从飞书发送消息，随后从 Web IM 继续
-- **THEN** Agent 看到前一条来自 `Feishu`、后一条来自 `Web IM`
+- **GIVEN** 飞书或个人微信聊天与 Web IM shadow conversation 共享同一 DSH session
+- **WHEN** 用户先从飞书或个人微信发送消息，随后从 Web IM 继续
+- **THEN** Agent 看到前一条来自 `Feishu` 或 `WeChat`、后一条来自 `Web IM`
 - **AND** 两条消息都不因 conversation 的外部来源属性而被标成同一入口
 
 #### Scenario: 群聊延续 sender 语义但不重复 chat type
@@ -84,7 +102,7 @@ Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变�
 - **AND** envelope 不额外输出 Direct/Group 或内部 routing identity
 
 #### Scenario: model envelope 不污染用户可见正文
-- **WHEN** 用户在 Web IM、飞书或 shadow conversation 查看、复制或搜索消息
+- **WHEN** 用户在 Web IM、飞书、个人微信或 shadow conversation 查看、复制或搜索消息
 - **THEN** message body 仍是用户原文，不含模型侧 time/Channel prefix
 
 #### Scenario: 功能启用前的旧历史不补造 context
@@ -93,12 +111,13 @@ Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变�
 - **THEN** 旧内容保持原样，不用当前时间或当前入口补 stamp
 - **AND** 此后新收到的真人消息开始使用固定 envelope
 
-#### Scenario: 非 PA 真人入口保持现状
-- **WHEN** Coding CLI、heartbeat、cron、subagent 或内部通知继续产生消息
-- **THEN** 它们不获得本 requirement 的 time/Channel envelope
-- **AND** 退役 Coding CLI 不再参与消息处理；heartbeat、cron、subagent 与内部通知保留各自的可信 message source/time 格式
+#### Scenario: 自动输入保留各自来源
+- **WHEN** Heartbeat、Cron、子 Agent 或内部通知产生消息
+- **THEN** 消息保留各自可信的来源与发生时间，不附加真人消息的 time/Channel envelope。
 
 ### Requirement: 入站消息按四步决策路由并回发原通道原目标
+
+聊天路由先应用协作范围。下列聊天触发和回发场景以消息已获准送达为前提。
 
 本条以下按聊天绑定、处理和自动展示的规则及 Scenario 适用于 `single_thread`。全局模式对应行为以 [global-agent](global-agent.md) 为准。 Agent 身份解析与未知 Agent 拒绝适用于两种模式；global 的入站持久接受后交 Inbox，不预建等待主模型回复的聊天消息。
 
@@ -109,13 +128,12 @@ Gateway 对来自内置 Web IM 或外部 Channel 的真人消息，在不改变�
 - **WHEN** 终端用户经某通道发来一条直聊消息
 - **THEN** 消息被路由到命中的 Agent(显式 `agent_id` → channel/chat 绑定 → 节点默认 Agent),交内核执行, 最终 Agent 回复经原通道的出站路由回发到发起会话
 
-#### Scenario: 同会话串行、跨会话并行
-- **GIVEN** 同一会话已有一轮在执行,另有一条属于不同会话的消息同时到达
-- **WHEN** 两条消息先后进入 Gateway
-- **THEN** 同一会话的消息排进串行 FIFO 队列、前一轮结束后才消费下一条;不同会话的消息并行推进,互不阻塞
+#### Scenario: 同会话轮次串行、不同会话并行
+- **WHEN** 一个会话已有回复在执行，其他会话也收到消息
+- **THEN** 同一会话中需要另起回复的消息按序处理，其他会话可独立推进。当前轮次采纳新输入的时机见[忙时插话](#requirement-agent-正在回复时用户仍能继续发消息并被及时采纳)。
 
 #### Scenario: 失去 liveness 后释放同会话队列
-- **GIVEN** 同一会话的前一轮已开始运行,但在判定窗口(120 秒)内既无业务事件也无任何 liveness 心跳,后一条消息正在 FIFO 中等待
+- **GIVEN** 同一会话的前一轮已开始运行,但在判定窗口(120 秒)内既无业务事件也无任何 liveness 心跳,另一条需要独立回复的消息仍在等待
 - **WHEN** Gateway 判定前一轮失去进展
 - **THEN** Gateway 取消前一轮并上报失败,随后消费后一条消息,不得让该会话永久阻塞
 
@@ -174,16 +192,16 @@ Gateway 在非用户终态前已接受、但尚未进入模型上下文的普通
 - **THEN** Gateway 分别保持既有停止或重开语义，并抑制已知恢复 run 的可见输出
 - **AND** 其他自然语言文本仍按普通消息处理，不触发停止或重开
 
-### Requirement: 群聊只在被 @提及 / 回复 Agent / 明确的全群控制命令时触发 Agent
+### Requirement: 群聊新消息按各 Agent 的接收策略触发，控制命令按目标生效
 
-MENTION/ALWAYS 和命令实际触达范围适用于两种模式。以下群 buffer 自动带入、按群创建 Session、普通正文/过程气泡和 `/new` 重开的 Scenario 适用于 `single_thread`；global 将可见更新存入 Inbox，仅有效实时触发推进唤醒，不自动摄取正文；命中的 global Agent 对 `/new` 在原聊天明确答复不支持。全局模式对应行为以 [global-agent](global-agent.md) 为准。
+两种模式先按协作范围过滤，再处理命令和优先级：处于「团队公开」（`team`）的 Agent 可接收所参与群的消息；处于「项目级」（`project`）的 Agent 可接收所参与未解散站内私密群的消息（不参与公开群）；处于「私有」（`owner_only`）的 Agent 仅接收同主人私密专属群（仅含主人本人及同主人名下 Agent）的消息，不接收任何含外部成员群聊的消息。下述群背景自动带入、按群创建 Session、普通正文/过程气泡及 `/new` 的重开效果适用于 `single_thread`；global 将可见更新存入 Inbox，仅有效实时触发推进唤醒，不自动摄取正文；命中的 global Agent 对 `/new` 在原聊天明确答复不支持。全局模式对应行为以 [global-agent](global-agent.md) 为准。
 
-群聊流量在分配任何内核会话或队列槽**之前**先过 @提及门控。未被点名的群聊消息不触发 Agent 执行;Agent 判断无需回复时输出约定 token(`NO_REPLY`)则不向用户发言。门控策略由各 Agent 的 `group_reply_policy`决定(默认 `MENTION`;`ALWAYS` 则有消息即回)。裸 `/stop` 与内置 Web IM 群聊中的精确裸 `/new` 不受 MENTION 门控：前者只中断正在运行的 Agent，后者为群内每个 Agent 重开各自的共同会话。`/compact`、`/compact <关注点>` 和 `/effort <level>` 仍必须以 mention 或 reply 明确指向 Agent，且不因该 Agent 或其他 Agent 的 `ALWAYS` 策略扩大成群组控制。
+允许接收该群消息时，私聊、真实提及、回复或引用本 Agent 及时触发，普通群消息累计到下次高优或十分钟。触发后仍可按相应工作模式保持静默。裸 `/stop` 与内置 Web IM 群聊中的精确裸 `/new` 独立于普通消息策略：前者中断实际触达的活动 Agent，后者按各 Agent 的工作模式处理。`/compact`、`/compact <关注点>` 和 `/effort <level>` 仍须明确指向目标 Agent。
 
-#### Scenario: 群聊未被 @提及的消息不触发 Agent
-- **GIVEN** 一个 `group_reply_policy=MENTION` 的 Agent 在某群聊中
-- **WHEN** 群里来了一条既未 @该 Agent、也非回复该 Agent、也非裸 `/stop` 的消息
-- **THEN** 不创建内核会话、不发起运行;该消息仅作为后台上下文缓冲到该 Agent 自己的群上下文 buffer, 待该 Agent 下次被点名时随当轮一并带入
+#### Scenario: 团队协作、项目级私密群与专属私密群下未点名的普通群消息作为背景
+- **GIVEN** 一个 `single_thread` Agent 在其有权接收的群中（「团队公开」群、「项目级」所参与的未解散私密群，或「私有」下的同主人私密专属群）
+- **WHEN** 群里来了一条未提及或回复该 Agent 的普通消息
+- **THEN** 暂存为该群背景。同群下一条高优或十分钟先到者使其取得积压；忙时在下一次模型请求前取得，空闲时有积压才启动。跨群正文分隔，同批只交付一次，且不将该群会话劫持绑定为主人心跳主会话。
 
 #### Scenario: 群聊被 @提及触发并把上下文带入当轮
 - **GIVEN** 该 Agent 的群上下文 buffer 里已缓冲了若干条未点名消息
@@ -200,21 +218,21 @@ MENTION/ALWAYS 和命令实际触达范围适用于两种模式。以下群 buff
 - **THEN** Gateway 对该 fan-out / 后台投递同样抑制,用户在群里看不到 `NO_REPLY` 字面量,该消息也不落库
 - **AND** 静默 token 不作为 Agent 发言继续 fan-out,其他 Agent 的群上下文 buffer / run 不得收到该 token
 
-#### Scenario: Web IM 群聊裸 `/new` 为每个 Agent 重开会话
-- **GIVEN** 一个 `group_reply_policy=MENTION` 的内置 Web IM 多 Agent 群聊
+#### Scenario: Web IM 群聊裸 `/new` 按各 Agent 工作模式处理
+- **GIVEN** 一个含 single_thread Agent 的内置 Web IM 群聊，其中该 Agent 有权接收该群消息
 - **WHEN** 用户发送精确的裸 `/new`
-- **THEN** Gateway 为群内每个 Agent 分别切换到新的 DSH session，并在同一群显示各 Agent 的控制确认
-- **AND** 后续面向每个 Agent 的普通消息不携带该 Agent 先前的群会话上下文
+- **THEN** 每个 single_thread Agent 分别重开自己的群会话并在原群确认；Global Agent 反馈不支持重置并保留其原工作上下文
+- **AND** 重开后，面向该 single_thread Agent 的普通消息不携带其旧群会话上下文
 
 #### Scenario: 群聊压缩仍需明确目标
-- **GIVEN** 一个 `group_reply_policy=MENTION` 的 Agent 在某群聊中
+- **GIVEN** 一个有权接收该群消息的 Agent 在某群聊中
 - **WHEN** 用户发送未 @该 Agent、也非回复该 Agent 的 `/compact` 或 `/compact <关注点>`
 - **THEN** Gateway 不压缩该 Agent 的群会话，也不发送控制确认
 - **WHEN** 用户通过结构化 mention、文本 `@Agent` 或回复该 Agent 发送 `/new`、`/compact` 或 `/compact <关注点>`
 - **THEN** Gateway 只在被指向 Agent 的群会话上执行命令，并在同一群返回控制确认
 
 #### Scenario: 群聊推理档位始终需要明确目标
-- **GIVEN** 群内一个或多个 Agent 的 `group_reply_policy=ALWAYS`
+- **GIVEN** 群内一个或多个 Agent 有权接收该群消息
 - **WHEN** 用户发送指向 Agent A 的 `/effort <level>`，Gateway 向参与者 fan-out relay
 - **THEN** 只有 Agent A 处理该命令；其他 Agent 不创建会话、不改写 session effort，也不把命令交给模型
 
@@ -291,6 +309,8 @@ Gateway 在已路由的聊天中把精确的 `/compact` 和 `/compact <关注点
 
 ### Requirement: /stop 控制命令中断当前运行
 
+聊天控制仅对当前协作范围内的输入生效。
+
 命令语法、实际触达范围和原聊天反馈适用于两种模式。以下“当前运行/会话”在 single_thread 指聊天绑定，在 global 指实际触达 Agent 的主工作上下文；global 控制记录归工作轨迹，停止不清 Inbox，也不新增对子任务的级联停止。全局模式对应行为以 [global-agent](global-agent.md) 为准。
 
 终端用户发 `/stop`(支持 `/stop`、`@agent /stop`、`/stop @agent` 形式)可中断该会话当前活动运行;无活动运行时返回友好提示而非报错。
@@ -305,7 +325,7 @@ Gateway 在已路由的聊天中把精确的 `/compact` 和 `/compact <关注点
 - **THEN** 用户收到「当前没有正在执行的操作。」,不抛错
 
 #### Scenario: 群聊裸 /stop 不受 @ 提及门控限制
-- **GIVEN** 群里某 Agent `group_reply_policy=MENTION` 且正在运行
+- **GIVEN** 群里某 Agent 使用团队协作 且正在运行
 - **WHEN** 用户发裸 `/stop`(不 @ 任何 Agent)
 - **THEN** 该 `/stop` 仍送达群内 Agent 并中断正在运行的那个;当前无运行的 Agent 不受影响、不在群里发任何反馈(幂等无副作用)
 
@@ -430,12 +450,17 @@ Gateway 持久化聊天与内核会话的绑定及该聊天实际采用的运行
 
 以下工具显式指定目标、权限校验和真实投递结果适用于两种模式。当前群来源的复核适用于 single_thread；global 按其目标群已接收范围复核，无隐含当前聊天。全局模式对应行为以 [global-agent](global-agent.md) 为准。
 
-内核中运行的产品工具(如 `send_message`)可把 Agent 产出的消息投递到另一目标会话;模型参数 `target` 使用聊天成员的短 `user_id` 或短 `conversation_id`，人和 Agent 均以 `user_id` 联系。外部 Inbox 在镜像尚未同步时返回的临时 `local:` 目标也可原样用于回复，Gateway 在同步恢复后解析到原聊天。Gateway 经 live IM 连接路由到目标会话,目标直聊不存在则创建、已存在则复用;IM 连接不可用时返回明确错误而非静默丢弃。
+内核中运行的产品工具(如 `send_message`)可把 Agent 产出的消息投递到另一目标会话;模型参数 `target` 使用聊天成员的短 `user_id` 或短 `conversation_id`，人和 Agent 均以 `user_id` 联系。外部 Inbox 在镜像尚未同步时返回的临时 `local:` 目标也可原样用于回复，Gateway 在同步恢复后解析到原聊天。Gateway 经 live IM 连接路由到目标会话,目标直聊不存在且符合该 Agent 可见与协作范围时创建、已存在则复用;当发送方 Agent 处于「私有」（`owner_only`）且目标为外部同事或含外部成员会话，或处于「项目级」（`project`）且目标为公开群或无共同未解散私密群的圈外成员时，IM 明确拒绝并返回对应范围限制说明；IM 连接不可用时返回明确错误而非静默丢弃。
 
 #### Scenario: IM 在线时投递成功并回执
-- **GIVEN** Gateway 的 IM 连接已激活
+- **GIVEN** Gateway 的 IM 连接已激活且目标符合发送方 Agent 的协作范围（「团队公开」、「项目级」下的同项目私密群/成员及内部会话，或「私有」下的主人及同主人内部会话）
 - **WHEN** 工具发起投递 `{target, text}`
 - **THEN** 消息经 IM 连接投递到目标会话,投递返回 `ok=True` 与目标会话标识
+
+#### Scenario: 私有或项目级助手向越界目标投递被明确拒绝
+- **GIVEN** 发送方 Agent 处于「私有」（`owner_only`）或「项目级」（`project`）
+- **WHEN** 「私有」助手尝试向外部成员或含外部成员会话投递，或「项目级」助手尝试向公开群或未共享任何未解散私密群的圈外成员发起投递
+- **THEN** 投递被拒绝且不产生对外消息，返回明确说明当前协作范围限制的错误信息
 
 #### Scenario: IM 连接不可用时返回明确错误
 - **WHEN** IM 连接缺失或未连接时收到投递请求
@@ -444,7 +469,6 @@ Gateway 持久化聊天与内核会话的绑定及该聊天实际采用的运行
 #### Scenario: 缺必填字段时拒绝投递
 - **WHEN** 投递请求缺 `text` 或 `target`
 - **THEN** 投递返回 `ok=False` 与字段校验错误
-
 
 #### Scenario: 当前群工具发送遇到尚未采纳的新消息
 - **GIVEN** 当前群运行的发送工具准备向同群投递正文
@@ -538,13 +562,13 @@ Gateway 只把含非空真实更新对象的 self-evolution structured result �
 
 仅内置普通群运行启用；普通正文、同群发送工具及回到该群继续运行的后台结果采用相同规则。复核只处理已按原策略被当前运行接受的新消息，不新增静默许可、触发条件或冲突暂停。
 
-#### Scenario: ALWAYS 群中的新更正进入回复
-- **GIVEN** Agent 正准备根据周四安排回复，另一 Agent 未提及它便更正为周五
-- **WHEN** 当前运行按 ALWAYS 接受更正，原正文尚未提交
+#### Scenario: 群内已接受的高优更正进入回复
+- **GIVEN** Agent 正准备根据周四安排回复，另一 Agent 回复它的原消息，更正为周五
+- **WHEN** 当前运行已接受该高优更正，原正文尚未提交
 - **THEN** 原正文保持未发送，Agent 有机会依据更正重新回复或解释分歧；只有原规则允许时才能静默
 
 #### Scenario: 真人补充多模态消息
-- **WHEN** 当前群运行准备回复时接收到用户的文本或图片更正
+- **WHEN** 当前群运行准备回复时接受了面向它的文本或图片更正
 - **THEN** 在公开旧正文之前结合完整新输入继续处理，不丢发言人或图片
 
 #### Scenario: 无新消息与提交后到达
@@ -552,7 +576,7 @@ Gateway 只把含非空真实更新对象的 self-evolution structured result �
 - **THEN** 发言正常发送；后到消息依原插话规则处理，不撤回已提交回复
 
 #### Scenario: 原规则与排除入口保持
-- **WHEN** 未 @ 的消息只进入 MENTION 背景缓冲，或用户使用 Open chat 单聊、外部渠道、跨群主动通知
+- **WHEN** 未 @ 的消息仅在普通背景批次中积累，或用户使用 Open chat 单聊、外部渠道、跨群主动通知
 - **THEN** 保持各自既有行为，不扩大唤醒范围，也不附加当前群复核交互
 
 #### Scenario: 后台返回后继续回复
@@ -563,6 +587,29 @@ Gateway 只把含非空真实更新对象的 self-evolution structured result �
 #### Scenario: 连续更新及显式控制
 - **WHEN** 复核期间又接收更新，或用户执行 /stop、/new
 - **THEN** 新更新继续遵守发言前复核；停止和新会话保持原有语义，不复活未发旧稿，不引入冲突次数后的暂停或强发
+
+### Requirement: 群聊 Agent 理解本地文件所在的执行环境
+
+产品 root Agent 获得自身执行节点身份与多机文件访问规则：向可能运行在不同节点的同伴分享本地产物时，图片优先经 `send_message(local_images)`、通用文件优先经 `send_message(local_files)` 作为受保护附件发送而非只发本地路径；收到原生会话附件时通过 `download_attachment(attachment_id)` 拉取到本地后再处理或交给子 Agent；普通与 Global 模式通过已启用的聊天详情查询获取原生群聊可见同伴的当前节点身份。
+
+#### Scenario: 复核另一 Agent 的本地文件
+
+- **WHEN** 用户要求在原生群聊中复核另一 Agent 给出的本地路径
+- **THEN** Agent 根据当前可见的节点身份和文件来源判断能否使用该路径。本机路径按实际权限和读取结果处理。不同节点、文件来源未知或读取失败时，请求有权读取的会话附件或可访问链接。
+- **AND** 获得有权读取的副本后，基于其实际内容复核。
+
+### Requirement: Agent 可通过短标识下载受保护会话附件
+
+产品根主 Agent 可使用 `download_attachment(attachment_id)`（`attachment_id` 为 `<= 8` 字符的 `a_xxxxxx` 引用，来自 `inbox`、`read_messages`、`search_messages` 或 SingleThread 入站消息）将当前仍有权读取的原生 Nano IM 附件，或本节点已验权入站持久化的当前 Agent 外部通道附件（如微信入站通用文件、视频及语音原声附件）下载到受控本地目录（`<workspace>/.nano-downloads/<attachment_id>-<sanitized_name>`，无 workspace 时落 `<nodeHome>/downloads/<agentId>/`），返回 `{ attachment_id, local_path, file_name, content_type, byte_size, sha256 }`。
+
+#### Scenario: 跨节点文件下载、本机外部通道入站附件落盘、文件名保留与幂等覆写
+- **WHEN** 节点 B 的根主 Agent 调用 `download_attachment(attachment_id)` 下载同一会话中节点 A 发送的原生通用文件或光栅图片，或本节点根主 Agent 下载本机外部通道已验权入站的附件
+- **THEN** 原生 IM 附件由宿主持当前 Gateway 凭据向 IM Server 发起实时鉴权流式下载（上限 25 MiB、超时 60 秒），本机已验权外部通道附件直接从当前 Agent 归属的受保护外部存储读取（即使中心 IM 暂不可达亦可用），均保留清理后的原始文件名与扩展名（无扩展名时按 MIME 兜底），经临时文件原子重命名落盘并逐字节还原原文件且返回精确 `sha256` 摘要；重复下载同一 `attachment_id` 幂等覆盖同一路径，不留半截临时文件。
+- **AND** 对不属于当前 Agent 的 `external:` 标识、任意外部网页 URL 或已失权会话附件一律拒绝下载并清理临时文件；下载路径始终受限于受控目录，防止路径穿越。
+
+#### Scenario: SingleThread 接收非图与图片附件不崩溃
+- **WHEN** SingleThread Agent 收到含通用非图附件（如 `.csv`、`.zip`、`.svg`、`.pdf`、`.wav`、`.mp4`）或光栅图片的入站消息
+- **THEN** 非光栅附件渲染为带文件名、MIME 与短 `attachment_id` 的文本条目（当 `download_attachment` 在当前工具集可用时附带调用提示），不再因非图片 MIME 抛错中断；原生光栅图片与已验权外部通道光栅图片保留内联多模态图片块并在前附带 `[Image attachment_id=<a_xxxxxx> (<name>)]` 标签。
 
 ### Requirement: Agent 获得执行环境与用户界面的背景
 
@@ -602,13 +649,11 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 
 复用现有消息／Inbox 与执行机制，群内可见不等于所有 Agent 立即执行。分配通知是可由负责人接手的交办信息，读取并领取后才表示开始推进。
 
-#### Scenario: always 与仅 @ 的 Agent 同群
-
-- **WHEN** 改派消息 @ A 和 B，群里另有 always 模式的 C、仅 @ 模式的 D
-- **THEN** A／B 因有效 @ 命中，C 按 always 命中，未被 @ 的 D 不因该消息主动运行，消息按已有背景／Inbox 机制保留。
+#### Scenario: 协作范围不同的 Agent 同群
+- **WHEN** 含外部成员的私密群内改派消息 @ A 和 B，A、B 处于团队公开或项目级，C 处于项目级，D 处于私有（仅在同主人私密专属群中与主人协作）
+- **THEN** 私密群的聊天提醒向群内团队公开及项目级成员按范围送达（A、B 被明确指向，C 的普通聊天消息按批次处理，D 不在含外部成员群接收聊天）；在仅含主人及同主人名下 Agent 的私密专属群中，私有 Agent 正常按群提及与批次策略接收提醒。任务原件及面向负责人的任务控制仍依其专有授权和触发规则。
 
 #### Scenario: 空闲、忙碌、离线与取消当前执行
-
 - **WHEN** 应处理通知的 Agent 空闲、忙碌或离线
 - **THEN** 分别采用主动触发、排队等待合适处理时机、保留待处理通知；不等用户必须再次发话，也不把已投递显示成已开工。
 - **AND** `/stop` 保持取消当前执行的语义；后续有效任务消息仍按既有群策略触发处理，不新增持久停止或等待真人恢复的状态。
@@ -642,3 +687,40 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 #### Scenario: 重启不维护旧可读副本
 - **WHEN** 节点启动并恢复已有会话，随后继续聊天或 fork
 - **THEN** 原生历史仍可恢复；缺少的 workspace 可读副本不创建，已有副本不重写也不删除
+
+### Requirement: 话题回复只把关注者及时叫醒
+
+有权接收群消息的群里（「团队公开」群、「项目级」Agent 所参与的未解散私密群，或「私有」Agent 所在的同主人私密专属群），未关注、未被 @、也未被引用的话题回复不中继。它不进入该 Agent 的群背景，也不在十分钟后并入下一次运行。私聊话题仍按私聊新消息及时到达。「私有」Agent 不在含外部成员的群中接收群话题，「项目级」Agent 不参与公开群话题；创建者、同主人名下 Agent 或所参与私密群中的已关注/被点名话题正常及时到达。
+
+#### Scenario: 未关注的群话题
+- **GIVEN** 有权接收该群消息的 Agent 没有关注这条群话题
+- **WHEN** 话题里出现没有 @ 它、也没有引用它的回复，无论发送者是人还是 Agent
+- **THEN** 不创建运行，群背景和十分钟积压里也没有这条消息
+
+#### Scenario: 已关注或被点名
+- **WHEN** 话题回复来自该 Agent 在有权接收群中已关注的话题，或 @ 了它，或引用了它
+- **THEN** 按现在的高优路径及时叫醒，并把话题根和这条回复交给该聊天现有的 session
+- **AND** 它随后要人看见的话写回这个话题，不另写一条主时间线消息
+
+#### Scenario: 私有与项目级档位下的话题边界
+- **WHEN** 外部会话话题尝试指向一个「私有」Agent，或公开群话题尝试指向一个「项目级」Agent，同时创建者在同项目私密群话题里 `@` 该「项目级」Agent、或在同主人私密专属群话题里 `@` 该「私有」Agent
+- **THEN** 越界群话题不叫醒对应 Agent，而在有权接收的私密群或私聊话题中正常到达并建立初始话题关注
+
+### Requirement: 自动正文和 send_message 能写进话题
+
+`send_message` 的 `target` 支持 `<chat_id>:<8位短消息id>`（single_thread 亦支持 `current:<8位短消息id>`）直接写入对应话题；传主时间线 `target` 则写入主时间线，不做静默改写。外部通道和内部子执行不能使用话题 target。SingleThread 由话题唤醒时自动正文写回该话题；由主时间线唤醒且本轮已显式向请求话题发过言时，随后的自动正文也写回该话题而不双写主时间线。
+
+#### Scenario: 一句回答留在主时间线
+- **GIVEN** single_thread 由一条主时间线消息叫醒，这一轮没有向它的话题发送过
+- **WHEN** 运行只产生一条最终正文
+- **THEN** 这条正文出现在主时间线，不创建话题
+
+#### Scenario: 多步发言只出现在请求的话题
+- **GIVEN** 同一轮已经用 `send_message` 向用户那条请求的话题 `target` 写入确认
+- **WHEN** 运行结束时还有自动正文
+- **THEN** 自动正文也进入该话题
+- **AND** 主时间线不再增加这一轮的气泡
+
+#### Scenario: 从话题叫醒就回到话题
+- **WHEN** single_thread Agent 由一条话题回复叫醒并输出自动正文
+- **THEN** 自动正文进入该话题；显式 `send_message` 传该话题 `target` 亦进入该话题，传主时间线 `target` 则发往主时间线

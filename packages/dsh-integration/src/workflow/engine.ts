@@ -27,6 +27,7 @@ import {
   type BudgetRecord,
 } from "./state.js";
 import { WorkflowCatalog } from "./catalog.js";
+import { resolveAgentHome } from "../agent-home.js";
 
 interface Options {
   configuration(agent: Agent): AgentConfiguration;
@@ -61,11 +62,12 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   private readonly host: Context;
   private readonly live = new Map<string, Live>();
   private readonly budgets = new Map<string, BudgetRecord>();
-  private readonly creating = new AsyncLocalStorage<AgentConfiguration>();
+  private readonly creating = new AsyncLocalStorage<{configuration: AgentConfiguration; record: WorkflowRecord}>();
+  private readonly workChildren = new Map<string, {parentSessionId: string; runId: string}>();
   private writes = Promise.resolve();
   private pendingWrites = 0;
   private readonly undelivered = new Set<string>();
-  private readonly ready: Promise<void>;
+  readonly ready: Promise<void>;
   private stopping = false;
   constructor(
     ctx: Context,
@@ -102,14 +104,29 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   /** A paused Workflow still owns unfinished work and blocks an update. */
   get busy(): boolean { return this.live.size > 0 || this.pendingWrites > 0 || this.undelivered.size > 0; }
   childConfiguration(parent: AgentConfiguration): AgentConfiguration {
-    return this.creating.getStore() ?? parent;
+    return this.creating.getStore()?.configuration ?? parent;
+  }
+  /** Persist the Work relationship before native creation publishes its parent catalog fact. */
+  async recordWorkChild(agent: Agent): Promise<void> {
+    const record = this.creating.getStore()?.record;
+    if (!record || agent.session.header.parentSession !== record.parentSessionId) return;
+    (record.workChildren ??= []).push(agent.id);
+    await this.save(record);
+    this.rememberWorkChild(record,agent.id);
+  }
+  private rememberWorkChild(record: WorkflowRecord, id: string): void {
+    if (!this.workChildren.has(id)) this.workChildren.set(id,{parentSessionId:record.parentSessionId,runId:record.id});
   }
   private async recover() {
     const storage = await this.storage;
     for (const [, budget] of storage.table("budgets").entries())
       this.budgets.set(budget.id, budget);
-    for (const [, record] of storage.table("runs").entries())
-      { this.recoveredRecords.set(record.id, record); if (record.result && !record.delivered && !record.cancelledByDisable) this.undelivered.add(record.id); }
+    for (const [, record] of storage.table("runs").entries()) {
+      this.recoveredRecords.set(record.id, record);
+      if (record.result && !record.delivered && !record.cancelledByDisable) this.undelivered.add(record.id);
+      for (const id of record.workChildren ?? []) this.rememberWorkChild(record,id);
+      for (const call of record.calls) for (const attempt of call.attempts) this.rememberWorkChild(record,attempt.id);
+    }
     for (const [id, record] of storage.table("runs").entries())
       if (record.state === "running" || record.state === "paused") {
         await storage.table("runs").put(id, {
@@ -181,12 +198,24 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     const spent = await this.spent(budget);
     return budget.target === null ? null : Math.max(0, budget.target - spent);
   }
-  /** Read child ownership without executing the budget's native history reads. */
-  async relationships(parentSessionId: string) {
+  /** Read one child association without enumerating historical Workflow runs. */
+  workRelationship(parentSessionId: string, id: string): string | undefined {
+    const link = this.workChildren.get(id);
+    return link?.parentSessionId === parentSessionId ? link.runId : undefined;
+  }
+  /** Check whether a child session ID or catalog name belongs to a Workflow step. */
+  async isWorkChild(parentSessionId: string, childIdOrName: string, parent?: Agent): Promise<boolean> {
     await this.ready;
-    return [...(await this.storage).table('runs').entries()]
-      .map(([, record]) => record).filter(record => record.parentSessionId === parentSessionId)
-      .map(record => ({id:record.id,calls:record.calls}));
+    if (this.workRelationship(parentSessionId, childIdOrName) !== undefined) return true;
+    if (!parent) return false;
+    const catalog = this.host.get("sessionProjections")?.snapshot(parent.session, ["subagentCatalog"])?.values.subagentCatalog ?? [];
+    const normalized = childIdOrName.replace(/^\/+/, "");
+    const matched = catalog.find(entry => entry.id === childIdOrName || ("name" in entry && (entry.name === childIdOrName || entry.name === normalized)));
+    return matched ? this.workRelationship(parentSessionId, matched.id) !== undefined : false;
+  }
+  /** Release derived links for permanently deleted native sessions. */
+  forgetWorkChildren(ids: Iterable<string>): void {
+    for (const id of ids) this.workChildren.delete(id);
   }
   async read(parent: Agent, id?: string) {
     await this.ready;
@@ -223,8 +252,9 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       const phase = call.options.phase ?? "";
       phases[phase] = (phases[phase] ?? 0) + call.outputTokens;
     }
+    const {workChildren: _workChildren, ...visible} = record;
     return {
-      ...record,
+      ...visible,
       calls,
       durationMs: (record.endedAt ?? Date.now()) - record.startedAt,
       usage: {
@@ -406,8 +436,10 @@ export class NanoWorkflowEngine extends WorkflowEngine {
           modelRouteFrozen: true,
           toolAllowlist: allowed,
         };
-        const child = await this.creating.run(config, () =>
-          this.host.subagents.start(request.subagentProvider ?? "fork", {
+        const child = await this.creating.run({configuration:config,record}, () =>
+          this.host.subagents.startActivation({
+            provider: request.subagentProvider ?? "fork",
+            delivery: "caller",
             parent: request.parent,
             prompt: [{ type: "text", text: prompt }],
             label: options.label ?? prompt.slice(0, 80),
@@ -418,35 +450,41 @@ export class NanoWorkflowEngine extends WorkflowEngine {
                 ? ReasoningEffortId(route.reasoningEffort)
                 : undefined,
             },
-            toolFilter: { allow: allowed },
             ...(options.schema
               ? { outputSchema: options.schema as ObjectJsonSchema }
               : {}),
           }),
         );
+        const onAbort = () => { void child.dispose().catch(() => {}); };
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        const childAgent = this.host.agents.get(child.childId);
         const childInfo = {
           seq: ++eventSeq,
           label: options.label ?? prompt.slice(0, 80),
           phase: options.phase,
-          childId: child.id,
+          childId: child.childId,
         };
         this.emitWorkflowEvent(
           "workflow/agent-start",
           { id, meta: record.meta },
           childInfo,
         );
-        budget!.sources[child.id] = { output: 0 };
-        if (child.localAgent)
-          this.observeBudget(budget!, child.localAgent.session);
+        budget!.sources[child.childId] = { output: 0 };
+        if (childAgent)
+          this.observeBudget(budget!, childAgent.session);
         await this.saveBudget(budget!);
         return {
-          id: child.id,
+          id: child.childId,
           dispose: () => child.dispose(),
-          result: child.result.then(
+          result: child.result.finally(() => {
+            signal.removeEventListener("abort", onAbort);
+          }).then(
             async (result) => {
-              if (child.localAgent) {
-                await this.host.sessions.flush(child.localAgent.session);
-                this.observeBudget(budget!, child.localAgent.session);
+              const liveChild = this.host.agents.get(child.childId) ?? childAgent;
+              if (liveChild) {
+                await this.host.sessions.flush(liveChild.session).catch(() => {});
+                this.observeBudget(budget!, liveChild.session);
                 await this.saveBudget(budget!);
               }
               this.emitWorkflowEvent(
@@ -712,13 +750,17 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     };
   }
   catalog(parent: Agent) {
+    const config = this.options.configuration(parent);
+    const cwd = parent.session.header.cwd!;
+    const agentHome = resolveAgentHome(config, cwd) ?? cwd;
     return new WorkflowCatalog(
-      parent.session.header.cwd!,
+      agentHome,
       process.env.NANO_OWNER_CONFIG_ROOT,
       this.namespaces,
+      cwd,
     );
   }
-  async control(parent: Agent, id: string, action: string, ordinal?: number) {
+  async control(parent: Agent, id: string, action: string, ordinal?: number, target?: (id:string) => void) {
     const record = (await this.read(parent, id))[0]!;
     const live = this.live.get(id);
     if (!live) {
@@ -734,6 +776,10 @@ export class NanoWorkflowEngine extends WorkflowEngine {
       });
       return { runId: run.id };
     }
+    if ((action === "restart_child" || action === "stop_child") && ordinal !== undefined) {
+      const child = live.record.calls.find(call => call.ordinal === ordinal && call.state === 'running')?.attempts.at(-1)?.id;
+      if (child) target?.(child);
+    }
     if (action === "pause") {
       live.control.pause();
       live.record.state = "paused";
@@ -747,14 +793,16 @@ export class NanoWorkflowEngine extends WorkflowEngine {
     else if (action === "stop_child") await live.control.stopChild(ordinal!);
     else throw new Error("Unknown Workflow control action");
     await this.save(live.record);
-    return structuredClone(live.record);
+    const {workChildren: _workChildren, ...visible} = live.record;
+    return structuredClone(visible);
   }
   async pending() {
     await this.ready;
-    return [...(await this.storage).table("runs").entries()]
-      .map(([, record]) => record)
-      .filter((record) => record.result && !record.delivered && !record.cancelledByDisable)
-      .map((record) => this.project(record));
+    return [...(await this.storage).table("runs").entries()].flatMap(([, record]) => {
+      if (!record.result || record.delivered || record.cancelledByDisable) return [];
+      if (record.endedAt === undefined) throw new Error("Settled Workflow is missing its end time");
+      return [{...this.project(record), result: record.result, endedAt: record.endedAt}];
+    });
   }
   async acknowledge(id: string) {
     const table = (await this.storage).table("runs");

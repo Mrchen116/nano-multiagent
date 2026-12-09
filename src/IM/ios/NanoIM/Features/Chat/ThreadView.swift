@@ -1,0 +1,913 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+struct TopicEntryButton: View {
+    let summary: ThreadSummary
+    let trailing: Bool
+    var participants: [ActorRef] = []
+    let open: () -> Void
+
+    private var unreadCount: Int { max(0, summary.unread_count ?? 0) }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                HStack(spacing: -5) {
+                    ForEach((summary.participants ?? []).prefix(3), id: \.id) { person in
+                        AvatarView(id: .threadParticipant(person), size: 18)
+                    }
+                }.accessibilityHidden(true)
+                if unreadCount > 0 {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(NanoTheme.accent)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(L(
+                            "\(summary.reply_count) 条回复 · \(unreadCount) 条新回复",
+                            "\(summary.reply_count) \(summary.reply_count == 1 ? "reply" : "replies") · \(unreadCount) new"
+                        ))
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(NanoTheme.accent)
+                        .fixedSize()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(NanoTheme.accent.opacity(0.14), in: Capsule())
+                } else {
+                    Text(L("\(summary.reply_count) 条回复", summary.reply_count == 1 ? "1 reply" : "\(summary.reply_count) replies"))
+                        .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent).fixedSize()
+                }
+                if let rawPreview = summary.latest_preview, !rawPreview.isEmpty {
+                    let cleaned = ChatText.plainPreview(rawPreview, participants: participants)
+                    if !cleaned.isEmpty {
+                        Text(cleaned).font(.caption2).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                    } else if let latest = summary.latest_at {
+                        NanoTimestamp(value: latest)
+                    }
+                } else if let latest = summary.latest_at {
+                    NanoTimestamp(value: latest)
+                }
+                Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(NanoTheme.muted)
+            }.frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
+        }.buttonStyle(.plain)
+    }
+}
+
+struct ThreadView: View {
+    @Bindable var store: ChatStore
+    let conversation: Conversation
+    let root: ChatMessage
+    let targetReply: String?
+    let openChat: (String) -> Void
+    @State private var work = ChatWorkNavigation()
+    @State private var workContacts: [String: Contact] = [:]
+    @State private var window = ThreadReplyWindow()
+    @State private var cached: [CachedThreadReply] = []
+    @State private var acceptedCleanup: Int?
+    @State private var confirmed = false
+    @State private var denied = false
+    @State private var visibleID: String?
+    @State private var paging: Task<Void, Never>?
+    @State private var pageOwner = UUID()
+    private struct QuoteDestination: Equatable {
+        let messageID: String
+        let requestID: UUID
+    }
+    @State private var destination: QuoteDestination?
+    @State private var retry: Retry = .latest
+    private enum Retry { case latest, earlier, quote(String) }
+    private struct Tail: Equatable {
+        let isLive: Bool
+        let messageID: String?
+    }
+    private struct Load: Equatable {
+        let revision: Int
+        let cleanup: Int
+        let checkingAccess: Bool
+    }
+    @State private var voice = VoiceDraft()
+    @State private var composing = false
+    @State private var draft = ""
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var editing = false
+    @State private var focusRequest: ComposerFocusRequest?
+    @State private var commands: [ChatCommandSet] = []
+    @State private var dismissedCompletion = false
+    @State private var copied = false
+    @State private var highlightedID: String?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var pickingPhoto = false
+    @State private var importing = false
+    @State private var draftPhotos: [DraftPhoto] = []
+    @State private var draftPhotoThumbnails: [UUID: UIImage] = [:]
+    @State private var uploadedFiles: [ChatAttachment] = []
+    @State private var uploadingFileCount = 0
+    @State private var previewDraftImage: UIImage?
+    @State private var quote: ChatReply?
+    @State private var confirmReeditKey: String?
+    @State private var changingFollow = false
+    @State private var followsTail = true
+    @State private var userScrolling = false
+    @State private var error: String?
+    @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
+    @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
+    private static let maxDraftPhotos = 9
+    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
+    private var liveConversation: Conversation {
+        (store.inspectedConversation?.id == conversation.id ? store.inspectedConversation : store.conversations.first { $0.id == conversation.id }) ?? conversation
+    }
+    private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
+    private var threadScopeKey: String { "\(conversation.id)::\(root.id)" }
+    private var unavailable: Bool {
+        denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
+            || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
+    }
+    private var offline: Bool {
+        if case .offline = store.connection { return true }
+        return false
+    }
+    private var writable: Bool {
+        // Keep an opened thread writable offline so users can enqueue optimistic replies (matching Web & iOS main chat).
+        (confirmed || window.root != nil) && !unavailable && acceptedCleanup == cleanup && liveConversation.can_write != false
+    }
+    private var items: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
+    }
+    private var tailOptimistic: [OptimisticMessage] {
+        guard !unavailable, acceptedCleanup == cleanup, window.root != nil else { return [] }
+        return store.optimisticTail(conversationID: conversation.id, threadRootID: root.id, confirmedMessages: items)
+    }
+    private var visibleMessages: [ChatMessage] {
+        guard !unavailable, acceptedCleanup == cleanup, let liveRoot = window.root else { return [] }
+        return [liveRoot] + items
+    }
+    private var cachedItems: [CachedThreadReply] {
+        guard !unavailable, acceptedCleanup == cleanup else { return [] }
+        return cached.filter { !store.isThreadMessageDiscarded($0.id) }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                if let error, !(offline && window.root == nil && !cachedItems.isEmpty) {
+                    VStack {
+                        ErrorNotice(message: error)
+                        if !unavailable {
+                            Button(L("重试", "Retry")) {
+                                switch retry {
+                                case .latest: store.threadRevision += 1
+                                case .earlier: readEarlier()
+                                case .quote(let id): locate(id)
+                                }
+                            }
+                            .buttonStyle(.crewdenSecondary)
+                        }
+                    }.padding(10)
+                }
+                if store.checkingAccess.contains(conversation.id) {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if unavailable {
+                    Text(L("这个话题已不可访问。", "This thread is no longer available."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    timeline(proxy)
+                }
+            }
+        }
+        .modifier(ChatWorkDestinations(navigation: work, store: store, openChat: openChat))
+        .chatWorkContacts(client: store.client, user: store.user, conversationID: conversation.id,
+                          participants: liveConversation.participants, messages: visibleMessages, contacts: $workContacts)
+        .transformEnvironment(\.avatarDirectory) { $0 = $0.includingHistory(visibleMessages) }
+        .onChange(of: unavailable) { _, inaccessible in
+            if inaccessible { work.activity = nil; work.destination = nil }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if writable {
+                composer
+            } else if !unavailable && !store.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
+                readOnlyFooter
+            }
+        }
+        .background(NanoTheme.surface)
+        .overlay(alignment: .top) {
+            if copied {
+                Label(L("已复制正文", "Message copied"), systemImage: "checkmark.circle.fill")
+                    .font(.callout).padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8)
+            }
+        }
+        .task(id: copied) {
+            if copied { try? await Task.sleep(for: .seconds(2)); if !Task.isCancelled { copied = false } }
+        }
+        .task(id: conversation.id) {
+            do {
+                let result: ItemsPage<ChatCommandSet> = try await store.client.get("/im/v1/conversations/\(conversation.id.pathComponent)/commands")
+                commands = result.items
+            } catch {}
+        }
+        .onChange(of: pickedPhotos) { _, selected in
+            guard !selected.isEmpty else { return }
+            Task { await addPickedPhotos(selected) }
+        }
+        .onChange(of: draft) { _, _ in dismissedCompletion = false }
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: max(1, remainingPhotoSlots), matching: .images)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
+        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
+            if let previewDraftImage {
+                ImagePreview(image: previewDraftImage)
+            }
+        }
+        .navigationTitle(L("话题", "Thread"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            if writable && conversation.type == "group" {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(window.following == true ? L("关注中", "Following") : L("关注", "Follow")) {
+                        Task { await toggle() }
+                    }.disabled(window.following == nil || changingFollow).accessibilityIdentifier("thread.follow")
+                }
+            }
+        }
+        .onChange(of: offline) { _, disconnected in
+            if !disconnected && !confirmed { store.threadRevision += 1 }
+        }
+        .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
+            let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
+            guard !updates.isEmpty else { return }
+            for msg in updates {
+                window.upsertLiveReply(msg)
+            }
+            window.following = true
+        }
+        .confirmationDialog(L("替换当前输入框中的草稿？", "Replace the current composer draft?"), isPresented: Binding(get: { confirmReeditKey != nil }, set: { if !$0 { confirmReeditKey = nil } }), titleVisibility: .visible) {
+            Button(L("替换草稿", "Replace draft"), role: .destructive) {
+                if let key = confirmReeditKey {
+                    applyReedit(key)
+                    confirmReeditKey = nil
+                }
+            }
+            Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
+        }
+        .onAppear {
+            store.openThreadRoot = root.id
+            let stored = store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)
+            if draft != stored { draft = stored }
+        }
+        .onChange(of: draft) { _, next in
+            if store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) != next {
+                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: next)
+            }
+        }
+        .onChange(of: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id)) { _, stored in
+            if draft != stored { draft = stored }
+        }
+        .onDisappear {
+            paging?.cancel()
+            if store.openThreadRoot == root.id { store.openThreadRoot = nil }
+        }
+        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
+            if !store.checkingAccess.contains(conversation.id) { await load() }
+        }
+    }
+
+    private func timeline(_ proxy: ScrollViewProxy) -> some View {
+        let replies = items
+        let timestampIDs = ChatTimelinePresentation.timestampMessageIDs(in: replies.map { TimelineItem(type: "message", message: $0) })
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if let liveRoot = window.root, acceptedCleanup == cleanup {
+                    row(liveRoot, showTimestamp: true)
+                    HStack {
+                        line
+                        let count = liveRoot.thread?.reply_count ?? replies.filter { $0.system_notice == nil }.count
+                        Text(L("\(count) 条回复", "\(count) replies")).font(.caption).foregroundStyle(NanoTheme.muted)
+                        line
+                    }
+                    if window.nextBefore != nil {
+                        Button(L("更早的回复", "Earlier replies")) { readEarlier() }
+                            .buttonStyle(.crewdenChip)
+                            .disabled(paging != nil)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("thread.earlier")
+                    }
+                    ForEach(replies) { message in
+                        row(message, showTimestamp: timestampIDs.contains(message.id))
+                            .id(store.visualKey(for: message))
+                            .onScrollVisibilityChange(threshold: 0.2) { visible in
+                                if visible, writable, message.id == window.tailID {
+                                    Task { await store.markRead(conversation.id, messageID: message.id) }
+                                }
+                            }
+                    }
+                    ForEach(tailOptimistic) { opt in
+                        OptimisticBubbleView(
+                            store: store,
+                            item: opt,
+                            participants: liveConversation.participants,
+                            showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
+                            onRetry: { store.retryOptimistic(opt.key) },
+                            onReedit: {
+                                if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty {
+                                    confirmReeditKey = opt.key
+                                } else {
+                                    applyReedit(opt.key)
+                                }
+                            },
+                            onDelete: { store.cancelOptimistic(opt.key) }
+                        )
+                        .id(opt.key)
+                    }
+                } else {
+                    if let localRoot = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message,
+                       !localRoot.content.isEmpty {
+                        Text(ChatText.display(localRoot.content, participants: liveConversation.participants))
+                    }
+                    if !cachedItems.isEmpty {
+                        Text(L("已缓存 \(cachedItems.count) 条回复", "\(cachedItems.count) cached replies"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(cachedItems) { reply in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(reply.senderName).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: reply.text.isEmpty ? L("附件", "Attachment") : reply.text)
+                            }.id(reply.id)
+                        }
+                    } else if error != nil || (offline && acceptedCleanup == cleanup) {
+                        Text(L("这个话题还没有已缓存的回复。", "No replies have been saved on this device."))
+                    } else { ProgressView() }
+                }
+            }.scrollTargetLayout().padding().id(window.root != nil)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(followsTail ? .bottom : nil, for: .sizeChanges)
+        .scrollPosition(id: $visibleID, anchor: .top)
+        .onScrollPhaseChange { _, phase, context in
+            let wasUserScrolling = userScrolling
+            userScrolling = phase == .interacting || phase == .decelerating
+            if userScrolling || (phase == .idle && wasUserScrolling) { followsTail = nearTail(context.geometry) }
+            if userScrolling && !followsTail { window.retainReadingPosition() }
+        }
+        .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
+            if userScrolling { followsTail = near }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !followsTail, let tailID = tailOptimistic.last?.key ?? replies.last?.id {
+                Button {
+                    followsTail = true
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tailID, anchor: .bottom) }
+                } label: {
+                    Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
+                        .overlay { Circle().strokeBorder(NanoTheme.border.opacity(0.5), lineWidth: 0.5) }
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                }
+                .padding()
+                .accessibilityLabel(L("最新回复", "Latest replies"))
+            }
+        }
+        .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
+            if let id { locate(id) }
+        }
+        .onChange(of: destination) { _, target in
+            if let target {
+                proxy.scrollTo(target.messageID, anchor: .center)
+                highlightedID = target.messageID
+                Task {
+                    try? await Task.sleep(for: .milliseconds(1800))
+                    if !Task.isCancelled && highlightedID == target.messageID { highlightedID = nil }
+                }
+            }
+        }
+        .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id ?? cachedItems.last?.id)) { _, tail in
+            if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+        }
+    }
+
+    private var line: some View { Rectangle().fill(.separator).frame(height: 1) }
+
+    private func nearTail(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 48
+    }
+
+    private func row(_ message: ChatMessage, showTimestamp: Bool) -> some View {
+        VStack(spacing: 10) {
+            if showTimestamp, let date = nanoDate(message.created_at) {
+                Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
+                    .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
+            }
+            ChatMessageView(client: store.client, chat: store, message: message, selfID: store.user.id,
+                            participants: liveConversation.participants, showSenderName: liveConversation.type == "group" || liveConversation.is_observer == true,
+                            readOnly: !writable, locateQuote: locate,
+                            openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
+                            refreshed: { store.threadRevision += 1 })
+        }
+        .background(RoundedRectangle(cornerRadius: 12).fill(highlightedID == message.id ? NanoTheme.accent.opacity(0.14) : .clear))
+        .animation(.easeInOut(duration: 0.25), value: highlightedID == message.id)
+        .id(message.id)
+        .contextMenu { threadMessageActions(message) }
+        .accessibilityElement(children: .contain)
+        .accessibilityActions { threadMessageActions(message) }
+    }
+
+    @ViewBuilder
+    private func threadMessageActions(_ message: ChatMessage) -> some View {
+        Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: liveConversation.participants))
+            copied = true
+        }
+        if writable && message.system_notice == nil && ["sent", "completed", "pending"].contains(message.delivery_status),
+           let available = message.availableReply {
+            Button(L("回复", "Reply"), systemImage: "arrowshape.turn.up.left") {
+                quote = available
+                focusRequest = ComposerFocusRequest(selection: selection)
+            }
+        }
+        MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
+    }
+
+    private var readOnlyFooter: some View {
+        VStack(spacing: 8) {
+            Text(liveConversation.is_observer == true
+                 ? L("Agent 协作 · 只读", "Agent collaboration · read only")
+                 : liveConversation.dissolved_at != nil
+                   ? L("已解散群历史 · 只读", "Dissolved group history · read only")
+                   : liveConversation.write_blocked_reason == "agent_private"
+                     ? L("该助手当前设为私有，暂不对外接收或发送消息", "This assistant is currently private and unavailable for external messages.")
+                     : liveConversation.write_blocked_reason == "agent_project_restricted"
+                       ? L("该助手仅面向同项目私密群成员开放，当前无法继续发送消息", "This assistant is open only to members sharing an active private project group and is currently read-only.")
+                       : L("公开群 · 加入后可参与", "Public group · join to participate"))
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if liveConversation.is_observer != true && liveConversation.dissolved_at == nil && liveConversation.visibility == "public" && liveConversation.is_member == false {
+                Button(L("加入群聊", "Join group")) {
+                    Task {
+                        do {
+                            let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversation.id.pathComponent)/join", body: EmptyResponse())
+                            await store.inspectConversation(conversation.id)
+                            await store.loadConversations()
+                            store.threadRevision += 1
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                .buttonStyle(.crewdenPrimary)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private var completion: ChatText.Completion? {
+        guard editing, !composing, !dismissedCompletion else { return nil }
+        return ChatText.completion(draft, selection: selection, mentions: liveConversation.type == "group")
+    }
+
+    private struct ThreadCommandChoice: Identifiable {
+        let id: String
+        let label: String
+        let source: String
+        let description: String
+        let insertion: String
+    }
+
+    private func commandChoices(_ query: String) -> [ThreadCommandChoice] {
+        let deletedAgents = Set(liveConversation.participants.filter { $0.is_deleted == true }.map(\.id))
+        return commands.filter { !deletedAgents.contains($0.agent_id) }.flatMap { group in
+            group.commands.map { command in
+                ThreadCommandChoice(
+                    id: "\(group.agent_id)/\(command.name)",
+                    label: "/" + command.name,
+                    source: group.display_name,
+                    description: command.description,
+                    insertion: ChatText.command(command.name, agentID: liveConversation.type == "group" ? group.agent_id : nil).trimmingCharacters(in: .whitespaces)
+                )
+            } + group.skills.map { skill in
+                ThreadCommandChoice(
+                    id: "\(group.agent_id)/skill:\(skill.skill_key)",
+                    label: "/skill:" + skill.name,
+                    source: group.display_name,
+                    description: skill.description,
+                    insertion: ChatText.skill(skill.name).trimmingCharacters(in: .whitespaces)
+                )
+            }
+        }.filter { query.isEmpty || $0.label.dropFirst().lowercased().hasPrefix(query.lowercased()) }
+    }
+
+    private func selectCompletion(_ completion: ChatText.Completion, value: String) {
+        let result = ChatText.replacing(draft, completion: completion, with: value)
+        draft = result.text
+        selection = result.selection
+        focusRequest = ComposerFocusRequest(selection: result.selection)
+    }
+
+    private func completionPanel(_ completion: ChatText.Completion) -> some View {
+        let members = liveConversation.participants.filter {
+            $0.is_deleted != true && ($0.user_id ?? $0.id) != store.user.id
+                && (completion.query.isEmpty || ($0.display_name ?? $0.id).localizedCaseInsensitiveContains(completion.query) || $0.id.localizedCaseInsensitiveContains(completion.query))
+        }
+        let choices = commandChoices(completion.query)
+        let height = min(200, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(completion.kind == .mention ? L("提及成员", "Mention a member") : L("命令", "Commands"))
+                    .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                Button { dismissedCompletion = true } label: { Image(systemName: "xmark").padding(10) }
+                    .accessibilityLabel(L("关闭候选", "Dismiss suggestions"))
+            }.padding(.leading, 12)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if completion.kind == .mention {
+                        ForEach(members, id: \.id) { actor in
+                            Button { selectCompletion(completion, value: ChatText.mention(actor, participants: liveConversation.participants)) } label: {
+                                HStack(spacing: 10) {
+                                    AvatarView(id: .actor(actor), size: 32)
+                                    Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
+                                    Spacer()
+                                    Text(actor.type == "agent" ? L("助手", "Assistant") : L("真人", "Person")).font(.caption).foregroundStyle(NanoTheme.muted)
+                                }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    } else {
+                        ForEach(choices) { choice in
+                            Button { selectCompletion(completion, value: choice.insertion) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack { Text(choice.label).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink); Spacer(); Text(choice.source).font(.caption).foregroundStyle(NanoTheme.muted) }
+                                    if !choice.description.isEmpty { Text(choice.description).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2) }
+                                }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if choices.isEmpty { Text(L("暂无匹配的命令", "No matching commands")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    }
+                }
+            }.frame(height: height)
+        }
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let quote {
+                HStack {
+                    ChatReplyLabel(reply: quote, participants: liveConversation.participants)
+                    Spacer()
+                    Button { self.quote = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
+                }
+            }
+            if !draftPhotos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(draftPhotos) { item in
+                            ZStack(alignment: .topTrailing) {
+                                if let uiImage = draftPhotoThumbnails[item.id] {
+                                    Button { previewDraftImage = uiImage } label: {
+                                        Image(uiImage: uiImage)
+                                            .resizable().scaledToFill()
+                                            .frame(width: 64, height: 64)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(NanoTheme.border, lineWidth: 0.5) }
+                                    }.buttonStyle(.plain)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(NanoTheme.canvas)
+                                        .frame(width: 64, height: 64)
+                                        .overlay { ProgressView().controlSize(.small) }
+                                }
+                                Button {
+                                    draftPhotos.removeAll { $0.id == item.id }
+                                    draftPhotoThumbnails.removeValue(forKey: item.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 22, height: 22)
+                                        .background(Color.black.opacity(0.75), in: Circle())
+                                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 8, y: -8)
+                                .accessibilityLabel(L("移除图片", "Remove photo"))
+                            }
+                            .frame(width: 64, height: 64)
+                        }
+                    }
+                    .padding(.top, 8)
+                    .padding(.trailing, 8)
+                }
+            }
+            if !uploadedFiles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(uploadedFiles) { item in
+                            HStack {
+                                Image(systemName: "paperclip")
+                                Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1)
+                                Button { uploadedFiles.removeAll { $0.id == item.id } } label: {
+                                    Image(systemName: "xmark.circle.fill").frame(width: 28, height: 28).contentShape(Rectangle())
+                                }.accessibilityLabel(L("移除附件", "Remove attachment"))
+                            }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+            if let completion { completionPanel(completion) }
+            VoiceDraftStatus(voice: voice, draft: draft)
+            let hasSendable = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftPhotos.isEmpty || !uploadedFiles.isEmpty
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Menu {
+                        Button(L("照片", "Photos"), systemImage: "photo") {
+                            if remainingPhotoSlots > 0 { pickingPhoto = true }
+                            else { error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.") }
+                        }
+                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
+                    } label: { Image(systemName: uploadingFileCount > 0 ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploadingFileCount > 0)
+                        .accessibilityLabel(L("添加附件", "Add attachment"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(text: $draft, selection: $selection, editing: $editing, composing: $composing, focusRequest: focusRequest, enabled: !voice.isRecording,
+                                         accessibilityName: L("写在话题里", "Reply in thread"), pastedImage: { image in addDraftImage(image) })
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.isEmpty {
+                                    Text(liveConversation.type == "group" ? L("写在话题里，@ 提及成员", "Reply in thread, @ to mention") : L("写在话题里", "Reply in thread"))
+                                        .foregroundStyle(NanoTheme.muted)
+                                        .padding(.top, 9).padding(.leading, 5).allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityIdentifier("thread.draft")
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: true, hasDraftPreview: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .padding(.bottom, 2)
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, hasSendable ? 4 : 10)
+                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button { send() } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
+                                .frame(width: 40, height: 40)
+                        }
+                        .disabled(voice.busy || uploadingFileCount > 0)
+                        .accessibilityLabel(L("发送", "Send")).accessibilityIdentifier("thread.send")
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: true, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
+                    }
+                }
+            }
+        }
+        .voiceDraftLifecycle(voice, draft: $draft, enabled: true, composing: composing, scopeID: root.id)
+        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+        .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
+    }
+
+    private func addPickedPhotos(_ selected: [PhotosPickerItem]) async {
+        pickedPhotos = []
+        error = nil
+        for item in selected {
+            guard remainingPhotoSlots > 0 else {
+                error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+                break
+            }
+            do {
+                if let rawData = try await item.loadTransferable(type: Data.self) {
+                    let prepared: (photo: MediaImageDownsampler.PreparedPhoto, preview: UIImage?)? = await Task.detached(priority: .userInitiated) {
+                        guard let photo = MediaImageDownsampler.prepareChatPhoto(from: rawData) else { return nil }
+                        return (photo, UIImage(data: photo.data))
+                    }.value
+                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
+                    if let prepared {
+                        let draft = DraftPhoto(data: prepared.photo.data, fileName: "photo-\(UUID().uuidString.prefix(8)).\(prepared.photo.fileExtension)", contentType: prepared.photo.contentType)
+                        if let preview = prepared.preview {
+                            draftPhotoThumbnails[draft.id] = preview
+                        }
+                        draftPhotos.append(draft)
+                    }
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func addDraftImage(_ image: UIImage) {
+        guard remainingPhotoSlots > 0 else {
+            error = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+            return
+        }
+        error = nil
+        Task {
+            let prepared: (photo: MediaImageDownsampler.PreparedPhoto, preview: UIImage?)? = await Task.detached(priority: .userInitiated) {
+                guard let photo = MediaImageDownsampler.prepareChatPhoto(from: image) else { return nil }
+                return (photo, UIImage(data: photo.data) ?? image)
+            }.value
+            guard !Task.isCancelled, remainingPhotoSlots > 0, let prepared else { return }
+            let draft = DraftPhoto(data: prepared.photo.data, fileName: "photo-\(UUID().uuidString.prefix(8)).\(prepared.photo.fileExtension)", contentType: prepared.photo.contentType)
+            if let preview = prepared.preview {
+                draftPhotoThumbnails[draft.id] = preview
+            }
+            draftPhotos.append(draft)
+        }
+    }
+
+    private func uploadFiles(_ result: Result<[URL], Error>) async {
+        do {
+            for url in try result.get() {
+                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.preferredMIMEType ?? "application/octet-stream"
+                let data = try Data(contentsOf: url)
+                uploadingFileCount += 1
+                defer { uploadingFileCount = max(0, uploadingFileCount - 1) }
+                let attachment = try await store.client.upload(data, fileName: url.lastPathComponent, contentType: type, conversationID: conversation.id)
+                guard !Task.isCancelled else { return }
+                uploadedFiles.append(attachment)
+            }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func load() async {
+        if acceptedCleanup != cleanup {
+            paging?.cancel()
+            window = ThreadReplyWindow()
+            cached = []
+            confirmed = false
+        }
+        if window.root == nil && !denied {
+            let saved = await store.cachedThreadReplies(conversationID: conversation.id, rootID: root.id)
+            guard !Task.isCancelled else { return }
+            cached = saved
+        }
+        acceptedCleanup = cleanup
+        do {
+            let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
+            repeat {
+                let plan = window.range
+                let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
+                    try await readPage(before: before, lower: lower, limit: limit)
+                }
+                try Task.checkCancellation()
+                if window.applyLive(page, bridge: bridge, for: plan) { break }
+                // A reader requested history during the refresh. Revalidate the retained range instead.
+            } while true
+            if (store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
+                store.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
+            } else {
+                for msg in store.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
+                    window.upsertLiveReply(msg)
+                }
+            }
+            confirmed = true; denied = false; cached = []
+            if case .latest = retry { error = nil }
+        } catch {
+            guard !Task.isCancelled else { return }
+            confirmed = false
+            readFailed(error, retry: .latest)
+        }
+    }
+
+    private func readPage(before: String?, lower: String? = nil, limit: Int = 15) async throws -> ThreadPage {
+        let revision = cleanup
+        func fetch() async throws -> ThreadPage {
+            try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
+                                           before: before, fromCursor: lower, limit: limit)
+        }
+        do { return try await fetch() }
+        catch is CancellationError {
+            try Task.checkCancellation()
+            // A discard in another conversation can invalidate the shared storage read generation.
+            guard cleanup == revision, !unavailable else { throw CancellationError() }
+            return try await fetch()
+        }
+    }
+
+    private func readFailed(_ failure: Error, retry action: Retry) {
+        if let api = failure as? APIError, api.isThreadUnavailable {
+            paging?.cancel()
+            denied = true; confirmed = false; window = ThreadReplyWindow(); cached = []
+        }
+        retry = action
+        error = failure.localizedDescription
+    }
+
+    private func readEarlier() {
+        guard paging == nil else { return }
+        followsTail = false
+        startPaging { _ = try await prepend() }
+    }
+
+    private func prepend() async throws -> Bool {
+        guard !unavailable, let before = window.nextBefore else { return false }
+        window.retainReadingPosition()
+        let page = try await readPage(before: before)
+        try Task.checkCancellation()
+        return window.prepend(page, before: before)
+    }
+
+    private func locate(_ id: String) {
+        followsTail = false
+        window.retainReadingPosition()
+        startPaging(retry: .quote(id)) {
+            while id != root.id && !items.contains(where: { $0.id == id }) {
+                if !(try await prepend()) {
+                    throw APIError(status: 0, detail: L("找不到这条原文。", "The original reply could not be found."))
+                }
+            }
+            try Task.checkCancellation()
+            // Scroll after SwiftUI has installed the final preceding page.
+            destination = QuoteDestination(messageID: id, requestID: pageOwner)
+        }
+    }
+
+    private func startPaging(retry action: Retry = .earlier, operation: @escaping @MainActor () async throws -> Void) {
+        paging?.cancel()
+        let owner = UUID()
+        pageOwner = owner
+        paging = Task {
+            defer { if pageOwner == owner { paging = nil } }
+            do {
+                try await operation()
+                if !Task.isCancelled { error = nil }
+            } catch {
+                if !Task.isCancelled { readFailed(error, retry: action) }
+            }
+        }
+    }
+
+    private func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let photos = draftPhotos
+        let files = uploadedFiles
+        guard writable, (!text.isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
+        let selectedQuote = quote
+        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
+        // 0ms composer release: clear immediately so user can keep typing without waiting on network.
+        draft = ""
+        draftPhotos = []
+        draftPhotoThumbnails = [:]
+        uploadedFiles = []
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "")
+        quote = nil
+        error = nil
+        followsTail = true
+    }
+
+    private func applyReedit(_ key: String) {
+        guard let payload = store.consumeOptimisticForReedit(key) else { return }
+        draft = payload.content
+        draftPhotos = payload.photos
+        draftPhotoThumbnails = [:]
+        for item in payload.photos {
+            Task {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: item.data)
+                }.value
+                if let decoded, draftPhotos.contains(where: { $0.id == item.id }) {
+                    draftPhotoThumbnails[item.id] = decoded
+                }
+            }
+        }
+        uploadedFiles = payload.attachments
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: payload.content)
+        quote = payload.reply
+        let end = (draft as NSString).length
+        selection = NSRange(location: end, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
+    }
+
+    private func toggle() async {
+        guard writable, let following = window.following, !changingFollow else { return }
+        changingFollow = true
+        defer { changingFollow = false }
+        do {
+            try await store.client.setThreadFollow(conversation.id, root: root.id, following: !following)
+            window.following = !following
+            error = nil
+            store.threadRevision += 1
+        } catch { self.error = error.localizedDescription }
+    }
+}

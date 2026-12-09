@@ -1,18 +1,21 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Link, createMemoryRouter, RouterProvider } from "react-router-dom";
+import { Link, createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
   getNodeCreateStateMock: vi.fn(),
   getNodeApprovalRulesMock: vi.fn(),
   createNodeAgentMock: vi.fn(),
+  createConversationMock: vi.fn(),
   listNodesMock: vi.fn(),
   listAgentSummariesMock: vi.fn(),
   promptPreviewMock: vi.fn(),
   nodePromptPreviewMock: vi.fn()
 }));
+
+vi.mock("../../chat/chat-api", () => ({ createConversation: apiMocks.createConversationMock }));
 
 vi.mock("./im-agent-config-api", () => ({
   getNodeCreateState: apiMocks.getNodeCreateStateMock,
@@ -37,13 +40,10 @@ vi.mock("../../chat/contacts-api", async importOriginal => ({
 }));
 
 import { AgentCreatePage } from "./agent-create-page";
+import { agentNode, nodeCapabilities, savedAgentConfig } from "../../../test/agent-settings-fixtures";
 
 function renderCreatePage() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false }
-    }
-  });
+  const queryClient = createTestQueryClient();
 
   const router = createMemoryRouter(
     [
@@ -58,7 +58,8 @@ function renderCreatePage() {
       },
       { path: "/settings/agents", element: <p>Agent list</p> },
       { path: "/settings/agents/:agentId", element: <p>Agent detail</p> },
-      { path: "/chat", element: <p>Chat</p> }
+      { path: "/chat", element: <p>Chat</p> },
+      { path: "/chat/:id", element: <p>Direct chat</p> }
     ],
     { initialEntries: ["/settings/nodes/node-1/agents/new"] }
   );
@@ -66,11 +67,7 @@ function renderCreatePage() {
   return {
     queryClient,
     router,
-    ...render(
-      <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    )
+    ...render(withDataRouter(queryClient, router))
   };
 }
 
@@ -78,6 +75,7 @@ afterEach(() => {
   apiMocks.getNodeCreateStateMock.mockReset();
   apiMocks.getNodeApprovalRulesMock.mockReset();
   apiMocks.createNodeAgentMock.mockReset();
+  apiMocks.createConversationMock.mockReset();
   apiMocks.listNodesMock.mockReset();
   apiMocks.listAgentSummariesMock.mockReset();
   apiMocks.promptPreviewMock.mockReset();
@@ -91,40 +89,22 @@ beforeEach(() => {
 
 function mockNodes() {
   apiMocks.listNodesMock.mockResolvedValue([
-    {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      alias: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-03-13T10:00:00Z",
-      agent_count: 0,
-      version: "1.0.0"
-    }
+    agentNode({ alias: "MacBook" })
   ]);
+}
+
+function creationCapabilities(fields: Parameters<typeof nodeCapabilities>[0] = {}) {
+  return nodeCapabilities({
+    model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
+    platform_default_model: "codex_oauth:gpt-5.5",
+    ...fields,
+  });
 }
 
 function mockCreateState() {
   apiMocks.getNodeCreateStateMock.mockResolvedValue({
-    node: {
-      node_id: "node-1",
-      owner_id: "owner-1",
-      node_name: "MacBook",
-      status: "online",
-      last_heartbeat_at: "2026-03-13T10:00:00Z",
-      agent_count: 0,
-      version: "1.0.0"
-    },
-    capabilities: {
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
-      capabilities_updated_at: "2026-03-13T10:00:00Z",
-      skills: [],
-      tools: [],
-      model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-      platform_default_model: "codex_oauth:gpt-5.5",
-    }
+    node: agentNode(),
+    capabilities: creationCapabilities()
   });
 }
 
@@ -163,20 +143,8 @@ describe("agent create page", () => {
     apiMocks.listNodesMock.mockResolvedValue([...nodes, {...nodes[0], node_id: "node-2", node_name: "Mini"}]);
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: nodeCapabilities({
         skills: [
           { name: "plan", description: "Plan work" },
           { name: "review", description: "Review work" }
@@ -198,8 +166,9 @@ describe("agent create page", () => {
           },
         ],
         platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
+    apiMocks.createConversationMock.mockResolvedValue({ id: "new-direct-chat" });
     apiMocks.createNodeAgentMock.mockResolvedValue({
       agent_id: "agent-new",
       owner_id: "",
@@ -207,7 +176,7 @@ describe("agent create page", () => {
       description: "runtime-created helper",
       skills: ["plan"],
       tool_allowlist: ["read"],
-      group_reply_policy: "MENTION",
+      collaboration_scope: "team",
       default_model: null,
       reasoning_effort: "max",
       workspace_root: "/tmp/agent-new-workspace",
@@ -238,7 +207,8 @@ describe("agent create page", () => {
     expect(await screen.findByRole("heading", { name: /New agent/i })).toBeInTheDocument();
 
     expect(screen.getByLabelText(/Owning Node/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^Custom Instructions/)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/^Initial role agreement/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Custom Instructions/i)).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Global mode/ })).toBeChecked();
     if (workMode === "global") {
       await user.click(screen.getByRole("radio", { name: /Global mode/ }));
@@ -252,46 +222,58 @@ describe("agent create page", () => {
 
     fireEvent.change(screen.getByLabelText(/^Agent ID/), { target: { value: "agent-new" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
+    fireEvent.click(screen.getByRole("button", {name:"Note"}));
+    fireEvent.click(screen.getByRole("button", {name:"Sky"}));
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "runtime-created helper" } });
-    fireEvent.change(screen.getByLabelText(/^Custom Instructions/), { target: { value: "You are Agent New." } });
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
     await user.click(screen.getByRole("button", { name: /plan/i }));
-    await user.click(screen.getByRole("button", { name: /read/i }));
+    await user.click(screen.getByTestId("pill-selector-tools-toggle"));
+    await user.click(screen.getByRole("button", { name: /^read$/i }));
     await user.selectOptions(screen.getByLabelText("Reasoning effort"), "max");
     await user.selectOptions(screen.getByLabelText("Approval strategy"), "cc");
+    const scope = screen.getByLabelText("Collaboration scope");
+    expect(scope).toHaveValue("team");
+    await user.selectOptions(scope, "owner_only");
+    expect(screen.getByText(/Hidden from teammates; collaborates only with you and your own assistants/i)).toBeInTheDocument();
 
     if (workMode === "global") {
       await user.click(screen.getByRole("radio", { name: /Global mode/ }));
-      for (const tool of ["inbox", "conversations", "send_message", "subagent"]) expect(screen.getByRole("button", { name: tool })).toHaveAttribute("aria-pressed", "true");
-      await user.click(screen.getByRole("button", { name: "subagent" }));
-      expect(screen.getByRole("button", { name: "subagent" })).toHaveAttribute("aria-pressed", "true");
+      for (const tool of ["inbox", "conversations", "read_messages", "search_messages", "threads", "send_message", "download_attachment", "delegate_worker", "read_worker"]) expect(screen.getByRole("button", { name: tool })).toHaveAttribute("aria-pressed", "true");
+      await user.click(screen.getByRole("button", { name: "delegate_worker" }));
+      expect(screen.getByRole("button", { name: "delegate_worker" })).toHaveAttribute("aria-pressed", "true");
+      await user.click(screen.getByRole("button", { name: "read_worker" }));
+      expect(screen.getByRole("button", { name: "read_worker" })).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByRole("status")).toBeInTheDocument();
     }
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     await waitFor(() => {
       expect(apiMocks.createNodeAgentMock).toHaveBeenCalledWith("node-1", {
+        avatar_variant:14,
         agent_id: "agent-new",
         owner_id: "",
         display_name: "Agent New",
         description: "runtime-created helper",
-        custom_prompt: "You are Agent New.",
+        initial_role: "You are Agent New.",
         features: {},
         skills: ["plan"],
         skills_selection_mode: "explicit_denylist",
         tool_allowlist: ["read"],
-        group_reply_policy: "MENTION",
+        collaboration_scope: "owner_only",
         default_model: null,
         model_fallbacks: [],
         reasoning_effort: "max",
         approval_mode: "cc",
         work_mode: workMode,
+        worker_policy: null,
         workspace_root: null,
         confirm_existing_workspace: false
       });
     });
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/agents/agent-new");
+      expect(router.state.location.pathname).toBe(workMode === "global" ? "/chat/new-direct-chat" : "/settings/agents/agent-new");
+      if (workMode === "global") expect(apiMocks.createConversationMock).toHaveBeenCalledWith({type:"direct",title:"Agent New",participants:[{type:"agent",id:"agent-new"}]});
     });
 
     expect(queryClient.getQueryData(["settings", "agents"])).toEqual([
@@ -307,30 +289,13 @@ describe("agent create page", () => {
     mockNodes();
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      node: agentNode(),
+      capabilities: creationCapabilities()
     });
 
     const { router } = renderCreatePage();
 
-    await screen.findByRole("heading", { name: /New agent/i });
+    await screen.findByLabelText(/^Initial role agreement/);
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     expect(await screen.findByText(/Agent ID is required/i)).toBeInTheDocument();
@@ -339,24 +304,35 @@ describe("agent create page", () => {
     expect(router.state.location.pathname).toBe("/settings/nodes/node-1/agents/new");
   });
 
+  it("rejects an initial role exceeding 2,000 UTF-16 units", async () => {
+    const user = userEvent.setup();
+    mockNodes();
+
+    apiMocks.getNodeCreateStateMock.mockResolvedValue({
+      node: agentNode(),
+      capabilities: creationCapabilities()
+    });
+
+    const { router } = renderCreatePage();
+
+    await screen.findByRole("heading", { name: /New agent/i });
+    fireEvent.change(screen.getByLabelText(/^Agent ID/), {target: {value: "role-agent"}});
+    fireEvent.change(screen.getByLabelText(/^Display Name/), {target: {value: "Role agent"}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "😀".repeat(1000) + "x"}});
+    await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
+
+    expect(screen.getByLabelText(/^Initial role agreement/)).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getAllByText(/initial role exceeds/i).length).toBeGreaterThan(0);
+    expect(apiMocks.createNodeAgentMock).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/settings/nodes/node-1/agents/new");
+  });
+
   it("enables discoverable skills with an empty denylist in the create payload", async () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: creationCapabilities({
         skills: [
           {
             name: "pa-global",
@@ -371,29 +347,15 @@ describe("agent create page", () => {
             location: "/Users/test/.claude/skills/compat-claude/SKILL.md"
           }
         ],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
-    apiMocks.createNodeAgentMock.mockResolvedValue({
+    apiMocks.createNodeAgentMock.mockResolvedValue(savedAgentConfig({
       agent_id: "agent-default-skills",
       owner_id: "",
       display_name: "Agent Default Skills",
-      description: "",
-      skills: [],
-      tool_allowlist: [],
-      group_reply_policy: "MENTION",
-      default_model: null,
       workspace_root: "/tmp/agent-default-skills",
-      workspace_is_default: false,
-      profile_version: 1,
-      node_id: "node-1",
-      node_name: "MacBook",
-      node_status: "online",
       bound_nodes: ["node-1"],
-      updated_at: "2026-03-13T10:00:00Z"
-    });
+    }));
 
     renderCreatePage();
 
@@ -421,42 +383,14 @@ describe("agent create page", () => {
   it("resets auto default skills when switching nodes", async () => {
     const user = userEvent.setup();
     apiMocks.listNodesMock.mockResolvedValue([
-      {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        alias: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      {
-        node_id: "node-2",
-        owner_id: "owner-1",
-        node_name: "Linux Box",
-        alias: "Linux Box",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      }
+      agentNode({ alias: "MacBook" }),
+      agentNode({ node_id: "node-2", node_name: "Linux Box", alias: "Linux Box" })
     ]);
     apiMocks.getNodeCreateStateMock.mockImplementation(async (nodeId: string) => ({
-      node: {
-        node_id: nodeId,
-        owner_id: "owner-1",
-        node_name: nodeId === "node-1" ? "MacBook" : "Linux Box",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
+      node: agentNode({ node_id: nodeId, node_name: nodeId === "node-1" ? "MacBook" : "Linux Box" }),
+      capabilities: creationCapabilities({
         node_id: nodeId,
         node_name: nodeId === "node-1" ? "MacBook" : "Linux Box",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
         skills:
           nodeId === "node-1"
             ? [
@@ -466,29 +400,17 @@ describe("agent create page", () => {
             : [
                 { name: "node-two-global", description: "", default_on: true, location: "/Users/test/.nanoassistant/skills/node-two-global/SKILL.md" }
               ],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     }));
-    apiMocks.createNodeAgentMock.mockResolvedValue({
+    apiMocks.createNodeAgentMock.mockResolvedValue(savedAgentConfig({
       agent_id: "agent-node-two",
       owner_id: "",
       display_name: "Agent Node Two",
-      description: "",
-      skills: [],
-      tool_allowlist: [],
-      group_reply_policy: "MENTION",
-      default_model: null,
       workspace_root: "/tmp/agent-node-two",
-      workspace_is_default: false,
-      profile_version: 1,
       node_id: "node-2",
       node_name: "Linux Box",
-      node_status: "online",
       bound_nodes: ["node-2"],
-      updated_at: "2026-03-13T10:00:00Z"
-    });
+    }));
 
     renderCreatePage();
 
@@ -525,25 +447,8 @@ describe("agent create page", () => {
     mockNodes();
 
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      node: agentNode(),
+      capabilities: creationCapabilities()
     });
     apiMocks.createNodeAgentMock.mockRejectedValue(
       new Error("POST /im/v1/nodes/node-1/agents failed: 409 (agent already exists)")
@@ -553,7 +458,9 @@ describe("agent create page", () => {
 
     fireEvent.change(await screen.findByLabelText(/^Agent ID/), { target: { value: "agent-new" } });
     fireEvent.change(screen.getByLabelText(/^Display Name/), { target: { value: "Agent New" } });
-    fireEvent.change(screen.getByLabelText(/^Custom Instructions/), { target: { value: "You are Agent New." } });
+    fireEvent.click(screen.getByRole("button", {name:"Note"}));
+    fireEvent.click(screen.getByRole("button", {name:"Sky"}));
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), { target: { value: "You are Agent New." } });
     await user.click(screen.getByRole("button", { name: /^Create agent$/i }));
 
     expect(await screen.findByText(/409.*agent already exists/i)).toBeInTheDocument();
@@ -564,15 +471,7 @@ describe("agent create page", () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0",
-      },
+      node: agentNode(),
       capabilities: {
         node_id: "node-1",
         node_name: "MacBook",
@@ -598,7 +497,7 @@ describe("agent create page", () => {
         description: "",
         skills: [],
         tool_allowlist: [],
-        group_reply_policy: "MENTION",
+        collaboration_scope: "team",
         default_model: "adjustable",
         reasoning_effort: "high",
         workspace_root: "/tmp/pending-agent",
@@ -718,20 +617,8 @@ describe("agent create page", () => {
 describe("agent create prompt preview", () => {
   function mockCreateState() {
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
+      node: agentNode(),
+      capabilities: creationCapabilities({
         skills: [
           { name: "plan", description: "Plan work" },
           { name: "review", description: "Review work" }
@@ -739,13 +626,30 @@ describe("agent create prompt preview", () => {
         tools: [
           { name: "read", description: "Read files" }
         ],
-        model_options: [{ name: "codex_oauth:gpt-5.5", provider: "openai_compat" }],
-        platform_default_model: "codex_oauth:gpt-5.5",
-      }
+      })
     });
   }
 
-  it("passes the draft skill selection to the preview API", async () => {
+  it("explains an existing ROLE conflict while preserving the creation draft", async () => {
+    mockNodes();
+    mockCreateState();
+    apiMocks.createNodeAgentMock.mockRejectedValue(Object.assign(new Error("create failed: 409"), {code: "role_conflict"}));
+    renderCreatePage();
+    await screen.findByRole("heading", {name: /New agent/i});
+    fireEvent.change(screen.getByLabelText(/^Agent ID/), {target: {value: "role-conflict"}});
+    fireEvent.change(screen.getByLabelText(/^Display Name/), {target: {value: "Role conflict"}});
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "New proposed responsibilities"}});
+    fireEvent.click(screen.getByRole("button", {name: /^Create agent$/i}));
+    expect(await screen.findByText(/This workspace already has a different role agreement/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Initial role agreement/)).toHaveValue("New proposed responsibilities");
+    expect(screen.queryByText(/configuration has changed/i)).not.toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: ""}});
+    fireEvent.click(screen.getByRole("button", {name: /^Create agent$/i}));
+    await waitFor(() => expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2));
+    expect(apiMocks.createNodeAgentMock.mock.calls[1][1].initial_role).toBeUndefined();
+  });
+
+  it("previews selected skills without sending the initial role", async () => {
     const user = userEvent.setup();
     mockNodes();
     mockCreateState();
@@ -755,6 +659,7 @@ describe("agent create prompt preview", () => {
     await screen.findByText(/Select a node/i);
 
     const previewToggle = await screen.findByRole("button", { name: /Preview stable system prompt/i });
+    fireEvent.change(await screen.findByLabelText(/^Initial role agreement/), {target: {value: "Unsaved initial role"}});
     await user.click(previewToggle);
 
     await waitFor(() => {
@@ -770,6 +675,8 @@ describe("agent create prompt preview", () => {
       workspace_mode?: string;
       workspace_root?: string | null;
     };
+    expect(body).not.toHaveProperty("initial_role");
+    expect(body).not.toHaveProperty("custom_prompt");
     expect(body).toHaveProperty("skill_ids");
     expect(body.work_mode).toBe("global");
     expect(body.workspace_mode).toBe("default");
@@ -780,28 +687,14 @@ describe("agent create prompt preview", () => {
     const user = userEvent.setup();
     mockNodes();
     apiMocks.getNodeCreateStateMock.mockResolvedValue({
-      node: {
-        node_id: "node-1",
-        owner_id: "owner-1",
-        node_name: "MacBook",
-        status: "online",
-        last_heartbeat_at: "2026-03-13T10:00:00Z",
-        agent_count: 0,
-        version: "1.0.0"
-      },
-      capabilities: {
-        node_id: "node-1",
-        node_name: "MacBook",
-        node_status: "online",
-        capabilities_updated_at: "2026-03-13T10:00:00Z",
-        skills: [],
-        tools: [],
+      node: agentNode(),
+      capabilities: nodeCapabilities({
         model_options: [
           { name: "codex_oauth:gpt-5.5", provider: "openai_compat" },
           { name: "glm-4.6", provider: "zhipu" }
         ],
-        platform_default_model: "codex_oauth:gpt-5.5"
-      }
+        platform_default_model: "codex_oauth:gpt-5.5",
+      })
     });
 
     renderCreatePage();
@@ -811,5 +704,37 @@ describe("agent create prompt preview", () => {
     await user.click(toggle);
     await user.click(await screen.findByRole("button", { name: /\+ Add fallback/i }));
     expect(screen.getByLabelText("Fallback 1")).toHaveValue("glm-4.6");
+  });
+
+  it("keeps loaded configuration sections and drafts mounted when a background create-state refetch fails", async () => {
+    const user = userEvent.setup();
+    mockNodes();
+    apiMocks.getNodeCreateStateMock.mockResolvedValue({
+      node: agentNode(),
+      capabilities: nodeCapabilities(),
+    });
+
+    const queryClient = createTestQueryClient();
+    const router = createMemoryRouter(
+      [
+        { path: "/settings/agents/new", element: <AgentCreatePage /> },
+        { path: "/settings/agents/:agentId", element: <div>Detail</div> },
+      ],
+      { initialEntries: ["/settings/agents/new"] },
+    );
+    render(withDataRouter(queryClient, router));
+
+    const roleInput = await screen.findByLabelText(/Role agreement/i);
+    await user.type(roleInput, "Keep my unsaved creation draft");
+    expect(roleInput).toHaveValue("Keep my unsaved creation draft");
+
+    apiMocks.getNodeCreateStateMock.mockRejectedValueOnce(new Error("GET create-state failed: 503"));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["settings", "nodes"] });
+    });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/503/);
+    expect(screen.getByLabelText(/Role agreement/i)).toHaveValue("Keep my unsaved creation draft");
+    expect(screen.getByRole("button", { name: /Create Agent/i })).toBeDisabled();
   });
 });

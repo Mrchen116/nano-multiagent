@@ -1,0 +1,250 @@
+import SwiftUI
+
+/// Native iOS screen for online node-level background execution engines and tool approval model (feat-850).
+struct NodeRuntimeSettingsView: View {
+    let client: IMClient
+    let node: SettingsNode
+    let canManage: Bool
+
+    @State private var capabilities: AgentCapabilities?
+    @State private var draft = NodeRuntimeSettingsDraft()
+    @State private var baseline = NodeRuntimeSettingsDraft()
+    @State private var loading = false
+    @State private var saving = false
+    @State private var refreshing = false
+    @State private var error: String?
+    @State private var success: String?
+
+    private var dirty: Bool { capabilities != nil && draft != baseline }
+    private var updateBlocked: Bool {
+        node.update?.operation?.switching == true || node.update?.operation?.relay_gated == true
+    }
+    private var editable: Bool { canManage && node.status == "online" && !updateBlocked }
+
+    var body: some View {
+        CrewdenFormPage {
+            CrewdenFeedbackBanner(error: error, notice: success)
+
+            if !editable {
+                CrewdenSection {
+                    CrewdenRow(
+                        node.status != "online" ? L("电脑当前离线", "Computer offline") : L("暂不可编辑", "Editing unavailable"),
+                        subtitle: node.status != "online"
+                            ? L("恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Reconnect to view or edit execution engines and approval model.")
+                            : updateBlocked
+                                ? L("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")
+                                : L("暂时无法编辑此电脑的运行设置，请刷新状态后重试。", "Unable to edit this computer's runtime settings right now. Refresh status and try again."),
+                        symbol: node.status != "online" ? "wifi.slash" : "clock",
+                        tone: .warm
+                    )
+                    CrewdenDivider()
+                    Button(L("重新检查", "Retry")) {
+                        Task { await load() }
+                    }
+                    .buttonStyle(.crewdenSecondaryFull)
+                    .disabled(loading)
+                    .padding(14)
+                }
+            } else if loading && capabilities == nil {
+                CrewdenLoadingCard(title: L("正在读取节点执行引擎与模型…", "Loading node execution engines and models…"))
+            } else if let capabilities {
+                let catalog = capabilities.worker_runtimes ?? []
+                let models = capabilities.models
+
+                CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L("修改后免重启即时生效，不会中断正在运行的助手与任务。", "Changes apply live without restarting the computer or interrupting running tasks."))
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            Task { await refreshWorkers() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if refreshing { ProgressView().controlSize(.mini).tint(NanoTheme.accent) }
+                                Text(refreshing ? L("正在刷新模型…", "Refreshing models…") : L("刷新节点可用模型", "Refresh available models"))
+                            }
+                        }
+                        .buttonStyle(.crewdenSecondaryFull)
+                        .disabled(saving || refreshing)
+                    }
+                }
+
+                CrewdenSection(L("节点开放的后台执行引擎", "Enabled background execution engines")) {
+                    ForEach(Array(WorkerRuntimeOrder.all.enumerated()), id: \.element) { index, rt in
+                        if index > 0 { CrewdenDivider() }
+                        let entry = catalog.first(where: { $0.runtime == rt })
+                        let available = rt == "dsh" ? true : (entry?.available ?? false)
+                        let status = entry?.model_probe_status ?? (rt == "dsh" ? "ready" : "unprobed")
+                        let count = rt == "dsh" ? max(entry?.models.count ?? 0, models.count) : (entry?.models.count ?? 0)
+                        let defModel = rt == "dsh" ? (capabilities.platform_default_model ?? entry?.default_model) : entry?.default_model
+                        let shownDefault = defModel.flatMap { $0 == "default" ? nil : $0 }
+                        let detailLine = !available
+                            ? L("本机尚未检测到该引擎 CLI", "CLI not detected on this computer yet")
+                            : (status == "ready" || status == "cached")
+                                ? L("已发现 \(count) 个模型", "\(count) models discovered") + (shownDefault.map { L(" · 默认 \($0)", " · default \($0)") } ?? "")
+                                : status == "unavailable"
+                                    ? L("暂无法列出模型（可使用默认模型或稍后刷新）", "Unable to list models right now (use CLI default or refresh later)")
+                                    : L("暂未探测模型列表（点击上方刷新模型）", "Models not probed yet (tap Refresh above)")
+
+                        Toggle(isOn: Binding(
+                            get: { draft.worker_runtimes.contains(rt) },
+                            set: { on in
+                                success = nil; error = nil
+                                if on {
+                                    if !draft.worker_runtimes.contains(rt) {
+                                        draft.worker_runtimes = WorkerRuntimeOrder.all.filter { $0 == rt || draft.worker_runtimes.contains($0) }
+                                    }
+                                } else {
+                                    draft.worker_runtimes.removeAll { $0 == rt }
+                                }
+                            }
+                        )) {
+                            HStack(alignment: .top, spacing: 10) {
+                                CrewdenIconBadge(symbol: rt == "dsh" ? "sparkles" : "terminal", tone: available ? .brand : .neutral)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(WorkerRuntimeOrder.displayName(rt)).font(.subheadline.weight(.semibold))
+                                        CrewdenStatusPill(text: available ? L("可用", "Ready") : L("未安装", "Not installed"), tone: available ? .success : .warm)
+                                    }
+                                    Text(detailLine)
+                                        .font(.caption)
+                                        .foregroundStyle(NanoTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .tint(NanoTheme.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .disabled(saving)
+                    }
+
+                    if let validationError = draft.validationError {
+                        CrewdenDivider()
+                        Text(validationError).font(.caption).foregroundStyle(.red).padding(14)
+                    }
+                }
+
+                let approvalModelLabel: String = {
+                    if draft.tool_approval_model.isEmpty {
+                        return L("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")
+                    }
+                    return models.first(where: { $0.name == draft.tool_approval_model })?.displayLabel ?? draft.tool_approval_model
+                }()
+
+                CrewdenSection(
+                    L("工具审批模型", "Tool approval model"),
+                    footer: L("开启自动审批策略时用于评估命令与文件操作；切回默认后可在「模型服务」安全移除原占用模型。", "Used to review automatic tool approval requests; switch back to default before removing an in-use model.")
+                ) {
+                    Menu {
+                        Picker(L("当前模型", "Model"), selection: Binding(
+                            get: { draft.tool_approval_model },
+                            set: { nextVal in
+                                success = nil; error = nil
+                                draft.tool_approval_model = nextVal
+                            }
+                        )) {
+                            Text(L("跟随各助手自身模型（默认）", "Follow each assistant's own model (default)")).tag("")
+                            if !draft.tool_approval_model.isEmpty && !models.contains(where: { $0.name == draft.tool_approval_model }) {
+                                Text(draft.tool_approval_model).tag(draft.tool_approval_model)
+                            }
+                            ForEach(models) { model in
+                                Text(model.displayLabel).tag(model.name)
+                            }
+                        }
+                    } label: {
+                        CrewdenRow(L("审批模型", "Approval model"), subtitle: approvalModelLabel, symbol: "checkmark.shield", tone: .warm) {
+                            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(saving)
+                }
+            } else {
+                Button(L("重试加载", "Retry")) {
+                    Task { await load() }
+                }
+                .buttonStyle(.crewdenSecondaryFull)
+            }
+        } footer: {
+            CrewdenSaveBar(
+                dirty: editable && dirty,
+                canSave: draft.validationError == nil,
+                busy: saving,
+                onDiscard: {
+                    draft = baseline
+                    error = nil
+                    success = nil
+                },
+                onSave: { Task { await save() } }
+            )
+        }
+        .navigationTitle(L("后台执行引擎与审批模型", "Engines & approval model"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .nanoUnsavedChanges(dirty)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(saving ? L("保存中…", "Saving…") : L("保存", "Save")) {
+                    Task { await save() }
+                }
+                .fontWeight(.semibold)
+                .disabled(!editable || !dirty || draft.validationError != nil || saving)
+            }
+        }
+        .task(id: "\(node.node_id):\(editable)") {
+            if editable { await load() }
+        }
+    }
+
+    @MainActor private func load() async {
+        loading = true; error = nil; defer { loading = false }
+        let wasDirty = dirty
+        do {
+            let caps = try await client.nodeCapabilities(nodeID: node.node_id)
+            capabilities = caps
+            let enabled = (caps.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+            let initial = NodeRuntimeSettingsDraft(
+                worker_runtimes: enabled.isEmpty ? ["dsh"] : WorkerRuntimeOrder.all.filter { enabled.contains($0) },
+                tool_approval_model: caps.tool_approval_model ?? ""
+            )
+            baseline = initial
+            if !wasDirty { draft = initial }
+        } catch {
+            self.error = settingsError(error)
+        }
+    }
+
+    @MainActor private func refreshWorkers() async {
+        refreshing = true; error = nil; defer { refreshing = false }
+        do {
+            let res = try await client.refreshNodeWorkers(nodeID: node.node_id)
+            capabilities?.worker_runtimes = res.worker_runtimes
+            success = L("已刷新节点可用模型。", "Refreshed available models.")
+        } catch {
+            self.error = settingsError(error)
+        }
+    }
+
+    @MainActor private func save() async {
+        guard draft.validationError == nil else { return }
+        saving = true; error = nil; success = nil; defer { saving = false }
+        do {
+            let res = try await client.updateNodeRuntimeSettings(nodeID: node.node_id, draft: draft)
+            capabilities?.worker_runtimes = res.worker_runtimes
+            capabilities?.tool_approval_model = res.tool_approval_model
+            let enabled = res.worker_runtimes.filter(\.enabled).map(\.runtime)
+            let committed = NodeRuntimeSettingsDraft(
+                worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.all.filter { enabled.contains($0) },
+                tool_approval_model: res.tool_approval_model ?? ""
+            )
+            baseline = committed
+            draft = committed
+            success = L("已免重启热更新生效。", "Saved and applied without restart.")
+        } catch {
+            self.error = settingsError(error)
+        }
+    }
+}

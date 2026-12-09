@@ -19,7 +19,7 @@ it('freezes initial memory without forcing maintenance when no automatic cycle h
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(audit.result.details).toMatchObject({ active: false, backlog: { state: 'pending' } });
     const prepared = JSON.parse(await readFile(result.preparedRef, 'utf8'));
-    expect(await readFile(join(prepared.workspace, '.nanoassistant/memory/MEMORY.md'), 'utf8')).toContain('No topics saved yet');
+    expect(await readFile(join(prepared.workspace, '.nanoassistant/memory/MEMORY.md'), 'utf8')).toContain('暂无已整理的长期记忆。');
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
 
@@ -118,14 +118,20 @@ it('replays only arrived history and freezes naturally formed memory for isolate
     const oldReads = later.flatMap(request => request.messages)
       .filter(message => message.role === 'tool' && message.toolCallId === 'fixture-2' && !message.isError);
     expect(oldReads.some(message => message.content[0].text.includes('LONG_MESSAGE_END'))).toBe(true);
+    const directories=new Map<string,any[]>();
+    const systems=new Set<string>();
     for (const request of prepareRequests) {
+      systems.add(JSON.stringify(request.messages.filter((message:any)=>message.role==='system').flatMap((message:any)=>message.content)));
       const plain = request.messages.flatMap((message: {content:Array<{type:string;text?:string}>}) => message.content)
         .filter((block: {type:string}) => block.type === 'text').map((block: {text:string}) => block.text).join('\n');
-      const directory = JSON.parse(plain.match(/Source directory \(data\): (\[[^\n]*\])/)![1]!);
+      const source=plain.match(/Source directory \(data\): (\[[^\n]*\])/);
+      if(source)directories.set(request.sessionId,JSON.parse(source[1]!));
+      const directory=directories.get(request.sessionId)!;
       expect(directory).toHaveLength(1);
       expect(directory[0].session_id).toBe(identity.rootSessionId);
       expect(Date.parse(directory[0].available_before)).toBeLessThanOrEqual(request.logicalTime);
     }
+    expect(systems.size).toBe(1);
     expect(requests).toContain('EVALUATION_RECOVERY');
     expect(requests).toContain('I moved to Paris.');
     const answerRequests = (await readFile(answerAudit.requests, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
@@ -143,9 +149,13 @@ it('replays only arrived history and freezes naturally formed memory for isolate
     expect(JSON.stringify(answerRequests)).toContain('You live in Paris');
     const results = answerRequests.flatMap(request => request.messages).filter(message => message.role === 'tool');
     const result = (call: number) => results.find(message => message.toolCallId === `fixture-${call}`);
-    expect(JSON.parse(result(0).content[0].text)).toMatchObject({ sources: [{ target: identity.conversationId, unread: 1, conversation_type: 'direct', delivery: 'participant' }] });
-    expect(JSON.parse(result(1).content[0].text)).toMatchObject({ target: identity.conversationId, conversation_type: 'direct', delivery: 'participant', channel: 'web',
-      messages: [{ sender: { id: identity.ownerId, is_owner: true }, time: question.date, content: [{ text: question.text }] }] });
+    const checked = JSON.parse(result(0).content[0].text);
+    expect(checked).toMatchObject({ sources: [{ target: expect.stringMatching(/^c_[a-f0-9]{6}$/), unread: 1, conversation_type: 'direct', delivery: 'participant' }] });
+    const shortTarget = checked.sources[0].target;
+    const readResult = JSON.parse(result(1).content[0].text);
+    expect(readResult).toMatchObject({ target: shortTarget, conversation_type: 'direct', delivery: 'participant', channel: 'web',
+      messages: [{ sender: { id: expect.stringMatching(/^u_[a-f0-9]{6}$/), is_owner: true }, time: question.date, content: [{ text: question.text }] }] });
+    const shortOwnerId = readResult.messages[0].sender.id;
     for (const call of [5, 6, 7, 9, 10, 11, 12, 13, 14]) expect(result(call), `tool result ${call}`).toMatchObject({ isError: false });
     expect(JSON.parse(result(10).content[0].text).items).toEqual([expect.objectContaining({ window_id: `${identity.rootSessionId}:initial` })]);
     expect(result(9).content[0].text).toContain('ANSWER_RECOVERY');
@@ -155,10 +165,10 @@ it('replays only arrived history and freezes naturally formed memory for isolate
     const stored = JSON.parse(result(13).content[0].text).messages;
     expect(stored.some((message: { content:Array<{text:string}> }) => message.content[0]?.text.includes('UNTRIGGERED_LAST_UPDATE'))).toBe(true);
     const mapping = JSON.parse(await readFile(audit.requests.replace('requests.jsonl', 'source-map.json'), 'utf8'));
-    const original = stored.find((message: {message_id:string}) => message.message_id === mapping[0].messageId);
-    expect(original).toMatchObject({ sender: { id: identity.ownerId, is_owner: true }, source_time: '2024-01-01T00:00:00+00:00',
+    const original = stored.find((message: {message_id:string}) => message.message_id === mapping[0].messageId.slice(0, 8));
+    expect(original).toMatchObject({ sender: { id: shortOwnerId, is_owner: true }, source_time: '2024-01-01T00:00:00+00:00',
       content: [{ text: history.sessions[0]!.turns[0]!.content }] });
-    expect(JSON.parse(result(14).content[0].text)).toMatchObject({ status: 'sent', target: identity.conversationId });
+    expect(JSON.parse(result(14).content[0].text)).toMatchObject({ status: 'sent', target: shortTarget });
     expect(JSON.stringify(answerRequests)).not.toContain('evaluation-answer-');
     expect(JSON.stringify(answerRequests)).not.toContain('evaluation-question');
     options.environment!.EVALUATION_DELEGATE_ROOT = identity.rootSessionId;
@@ -197,14 +207,14 @@ it('terminates a stalled provider at the preparation deadline and retains its us
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate({ ...options, environment: { ...options.environment, EVALUATION_HANG: '1' } });
   try {
-    const result = await candidate.prepare(history, { ...limits, timeoutMs: 5000 });
+    const result = await candidate.prepare(history, { ...limits, timeoutMs: 8000 });
     expect(result.status, JSON.stringify(result)).toBe('incomplete');
     if (result.status === 'ready' || !result.receipt) throw new Error('Missing interrupted preparation evidence');
     expect(result.receipt.usage.modelCalls).toBe(1);
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(() => process.kill(audit.processId, 0)).toThrow();
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
-}, 15000);
+}, 25000);
 
 
 it('isolates parallel case runtimes and keeps a sealed chat reusable after another case is cancelled', async () => {

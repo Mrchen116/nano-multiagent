@@ -1,25 +1,17 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { testAuthUser } from "../test/auth-user";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { vi } from "vitest";
 
 import { useAuthStore } from "../features/auth/auth-store";
 import { App } from "./App";
+import { PeopleDirectoryPage } from "../features/people/people-directory-page";
+import { interactionDraftRecord, noteDraftSaved, resetInteractionBackground } from "../features/chat/interaction-background";
 import { AppProviders } from "./providers";
 import * as streamModule from "../realtime/user-stream";
 
-const SAMPLE_USER = {
-  id: "user-1",
-  username: "you",
-  display_name: "You",
-  owner_id: "user-1",
-  locale: "en",
-  default_entry_node_id: null,
-  membership_status: "active" as const,
-  is_company_admin: true,
-  owned_node_ids: [],
-  created_at: ""
-};
+const SAMPLE_USER = testAuthUser("user-1", "you", "You");
 
 let capturedQueryClient: QueryClient | null = null;
 
@@ -32,10 +24,7 @@ describe("App shell", () => {
   beforeEach(() => {
     capturedQueryClient = null;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
-      new Response(JSON.stringify(String(input).endsWith("/nodes") ? [] : { items: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      })
+      Response.json(String(input).endsWith("/nodes") ? [] : { items: [] })
     );
     localStorage.clear();
     useAuthStore.getState().setSession({
@@ -45,7 +34,30 @@ describe("App shell", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    resetInteractionBackground();
+    vi.restoreAllMocks();
+  });
+
+  it("opens People through the app shell without starting a full avatar-directory fetch", async () => {
+    vi.spyOn(streamModule, "subscribeUserStream").mockImplementation(() => () => undefined);
+    const fetch = vi.mocked(globalThis.fetch).mockImplementation(async input => {
+      if (String(input).includes("/im/v1/people")) {
+        return Response.json({
+          items: [{person:{user_id:"peer",kind:"human",display_name:"Teammate",username:"peer"},agents:[]}],
+          next_cursor: "page-two",
+        });
+      }
+      return Response.json({items:[]});
+    });
+    render(<AppProviders><MemoryRouter initialEntries={["/people"]}>
+      <Routes><Route element={<App />}><Route path="/people" element={<PeopleDirectoryPage />} /></Route></Routes>
+    </MemoryRouter></AppProviders>);
+    expect(await screen.findByTestId("person-row-peer")).toBeVisible();
+    const requested = fetch.mock.calls.map(([input]) => String(input));
+    expect(requested.filter(path => path.includes("/im/v1/people"))).toHaveLength(1);
+    expect(requested.some(path => path.includes("/im/v1/contacts"))).toBe(false);
+  });
 
   it("shows shared-stream recovery and clears it when the connection returns", () => {
     const spy = vi.spyOn(streamModule, "subscribeUserStream").mockImplementation(() => () => undefined);
@@ -54,11 +66,31 @@ describe("App shell", () => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "cooldown", retryAt: Date.now() + 30000 });
     });
     expect(screen.getByRole("status")).toHaveTextContent("30");
-    expect(screen.getByRole("link", { name: /sign in again/i })).toHaveAttribute("href", "/login");
+    expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
+    act(() => {
+      for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.({ kind: "reconnecting", retryAt: Date.now() + 8000 });
+    });
+    expect(screen.getByRole("button", { name: /retry now|立即重试/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sign in again/i })).not.toBeInTheDocument();
     act(() => {
       for (const [subscriber] of spy.mock.calls) subscriber.onConnectionStatus?.(null);
     });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("discards this browser's pending card background when navigating out of chat", async () => {
+    vi.spyOn(streamModule, "subscribeUserStream").mockImplementation(() => () => undefined);
+    resetInteractionBackground(SAMPLE_USER.id);
+    const record = interactionDraftRecord("open-chat", "card");
+    record.update({ '$body': 'Private edit' }, true);
+    const through = "2026-11-09T11:00:00.000Z";
+    noteDraftSaved("open-chat", through);
+    render(<AppProviders><MemoryRouter initialEntries={["/chat/open-chat"]}><App /></MemoryRouter></AppProviders>);
+
+    fireEvent.click(screen.getByRole("link", { name: /agents|智能体/i }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/open-chat/interaction-background/discard"),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ through }) })));
+    expect(record.current).toBe(false);
   });
 
   it("clears inaccessible chat data after membership changes even off the chat route", async () => {

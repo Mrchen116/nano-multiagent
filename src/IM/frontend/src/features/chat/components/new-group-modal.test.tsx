@@ -82,4 +82,94 @@ describe("NewGroupModal", () => {
     await user.click(screen.getByRole("button", { name: /Cancel/ }));
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("groups human colleagues first and displays @username instead of internal UUIDs", async () => {
+    const user = userEvent.setup();
+    render(
+      <NewGroupModal
+        agents={[
+          { agent_id: "agent-a", display_name: "Assistant", kind: "agent", node_name: "mac-mini", status: "online" },
+          { agent_id: "uuid-9999-hidden", display_name: "Lin Xia", username: "linxia", kind: "human" }
+        ]}
+        onClose={() => {}}
+        onCreate={() => {}}
+      />
+    );
+    expect(screen.getByText("People")).toBeVisible();
+    expect(screen.getByText("My Agents")).toBeVisible();
+    expect(screen.getByText("@linxia")).toBeVisible();
+    expect(screen.queryByText("uuid-9999-hidden")).toBeNull();
+    await user.type(screen.getByRole("searchbox"), "@linxia");
+    expect(screen.getByLabelText("Lin Xia")).toBeVisible();
+    expect(screen.queryByLabelText("Assistant")).toBeNull();
+  });
+
+  it("enforces mutual exclusion between private (owner_only) agents and human teammates and locks visibility to private", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn();
+    render(
+      <NewGroupModal
+        agents={[
+          { agent_id: "u-colleague", display_name: "Lin Xia", username: "linxia", kind: "human" },
+          { agent_id: "priv-agent", display_name: "Secret Writer", kind: "agent", collaboration_scope: "owner_only" },
+          { agent_id: "team-agent", display_name: "Public Planner", kind: "agent", collaboration_scope: "team" }
+        ]}
+        onClose={() => {}}
+        onCreate={onCreate}
+      />
+    );
+    expect(screen.getByText("Private")).toBeVisible();
+    // Selecting a private agent locks visibility to private and disables human teammates, while allowing same-owner team agents.
+    await user.click(screen.getByLabelText("Secret Writer"));
+    expect(screen.getByLabelText("Visibility")).toHaveValue("private");
+    expect(screen.getByLabelText("Visibility")).toBeDisabled();
+    expect(screen.getByLabelText("Lin Xia")).toBeDisabled();
+    expect(screen.getByText("Unavailable while a private assistant is selected")).toBeVisible();
+    expect(screen.getByLabelText("Public Planner")).toBeEnabled();
+
+    // Unselecting the private agent and selecting a human teammate disables the private agent.
+    await user.click(screen.getByLabelText("Secret Writer"));
+    expect(screen.getByLabelText("Lin Xia")).toBeEnabled();
+    await user.click(screen.getByLabelText("Lin Xia"));
+    expect(screen.getByLabelText("Secret Writer")).toBeDisabled();
+    expect(screen.getByText("Unavailable while a teammate is selected")).toBeVisible();
+    await user.click(screen.getByLabelText("Public Planner"));
+    await user.click(screen.getByRole("button", { name: /Create group/ }));
+    expect(onCreate).toHaveBeenCalledWith({
+      agentIds: ["team-agent"],
+      userIds: ["u-colleague"],
+      visibility: "public",
+      name: "Lin Xia, Public Planner"
+    });
+  });
+
+  it("locks visibility to private when a project agent is selected while keeping human teammates selectable", async () => {
+    const user = userEvent.setup();
+    const onCreate = vi.fn();
+    render(
+      <NewGroupModal
+        agents={[
+          { agent_id: "u-colleague", display_name: "Lin Xia", username: "linxia", kind: "human" },
+          { agent_id: "proj-agent", display_name: "Alpha Analyst", kind: "agent", collaboration_scope: "project" }
+        ]}
+        onClose={() => {}}
+        onCreate={onCreate}
+      />
+    );
+    expect(screen.getByText("Project")).toBeVisible();
+    await user.click(screen.getByLabelText("Alpha Analyst"));
+    expect(screen.getByLabelText("Visibility")).toHaveValue("private");
+    expect(screen.getByLabelText("Visibility")).toBeDisabled();
+    expect(screen.getByText(/Groups with a project assistant stay private/)).toBeVisible();
+    // Human teammates remain selectable with a project assistant!
+    expect(screen.getByLabelText("Lin Xia")).toBeEnabled();
+    await user.click(screen.getByLabelText("Lin Xia"));
+    await user.click(screen.getByRole("button", { name: /Create group/ }));
+    expect(onCreate).toHaveBeenCalledWith({
+      agentIds: ["proj-agent"],
+      userIds: ["u-colleague"],
+      visibility: "private",
+      name: "Lin Xia, Alpha Analyst"
+    });
+  });
 });

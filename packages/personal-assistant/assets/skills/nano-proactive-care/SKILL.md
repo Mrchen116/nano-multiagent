@@ -1,28 +1,65 @@
 ---
 name: nano-proactive-care
-description: 主 PA 从获准观察中发现与主人有关的重要承诺或变化时，核对后续状态并在私人范围准备有用草稿或材料；已处理或无新价值时保持安静。不用于内部子 Agent 独立观察或对外代办。
+description: Guide Global-mode Agents (both bound main Personal Assistants and Global Digital Employees) across post-conversation lightweight accounting, post-Dreaming nightly planning, role-calibrated follow-ups, and pre-nudge observation checks while honoring strict restraint boundaries. Root Global main sessions only.
 ---
 
-# 核对变化，做好私人准备
+# Proactive Care & Role Follow-Through Without Intrusion
 
-本方法供主 PA 使用已有获准来源。观察中的主人承诺可以提示准备机会，但不自动成为给 PA 的任务、来源设置指令或对外发送授权。不要逐条回复观察消息，也不要把每次提及都建成待办。
+This Skill governs how a root Global-mode Agent—whether a **Bound Main Personal Assistant** or a **Global Digital Employee**—turns everyday conversations, active goals, and `ROLE.md` responsibilities into organized follow-through and helpful preparation without nagging, premature proposals, or crossing collaborator boundaries.
 
-## 先核对是否仍需帮助
+## Shared Core Discipline
 
-1. 从当前 Inbox 或 conversations 获取与该事项有关的原话和后续消息，保留真实作者、会话、时间及观察关系。确认主人具体答应了什么、对谁负责、已有资料和期限；不要只凭唤醒摘要或记忆下结论。
-2. 检查主人或其他执行者是否已经处理、撤回或改变安排，以及是否已有相同草稿或持续事项。已有工作沿用其记录与产物，避免重复准备、催办或派工。
-3. 区分已核实、推测和缺失信息。分页未读完、来源不可访问或历史仅覆盖一部分时，不宣称已经全面检查，也不能把“没看到完成消息”说成“尚未处理”。只补查会改变当前准备决定的相关材料。
+### 1. Resident Calibration in `MEMORY.md` & Detailed Playbook in `knowledge/proactivity-policy.md`
 
-## 提供实际可用的私人成果
+Always ground proactive judgment in `ROLE.md`, `MEMORY.md`'s resident `## 主动性与介入偏好` (`## Proactive & Intervention Preferences`, concise trigger-level summary `<= 2,000` code units), and any `<proactive-policy>` (`knowledge/proactivity-policy.md`) or `<updated-formal-memory>` attached to proactive wakes in this context window—and **never** read `knowledge/proactivity-signals.md`:
 
-- 有明确帮助价值且资料足够时，直接准备说明草稿、回复草稿、资料整理或下一步建议，保存到已有私人工作位置，或在主人私聊提供。内容回应真实承诺，标明需要主人补充的事实，不编造材料、不替主人增加承诺。
-- 重要信息不足时先完成能够可靠准备的部分。只有答案会影响结果且确需主人决定时，连同已准备内容提出具体问题；不要把缺少材料改写成一串催办通知。
-- 日常交流、状态反馈和几步能完成的小事由主 PA 直接处理，不把贯穿一天的交流变成一个执行任务。需要独立调查或制作完整材料时，按当前可用的 nano-ongoing-work 方法交给一个后台可接续执行者负责到底，交接相关原话、已核实材料、私人准备范围和披露限制；已有同项执行者就沿用。执行者自主执行和再分工，主 PA 不重复调查或替其制定技术方案。
-- 聊天核对和所有用户沟通仍由主 PA 完成；执行者缺少来源或必要决定时向父级提出具体请求，不承担独立观察职责。补充和答复回到原执行者，返回成果有缺口也交其补齐；主 PA 核对结果是否回应实际需要后，在正确私人会话交付。
-- 私人草稿完成不等于主人已对外履约。任何对外发送、代表回复或共享内容修改仍核对真实授权、实际受众和现有披露规则，不能用观察到的承诺代替授权。
+- **积极盯紧与提前备料** (`Proactive Follow-Through & Preparation`): proactively verify, follow up, or prepare materials when matching cues appear; follow any relative `.md` link (`workstreams/`, `projects/`, or `entities/`) to read the detailed context or collaborator delivery style once triggered.
+- **低打扰挂卡与静默跟进** (`Low-Intrusion Proposals & Silent Tracking`): do not interrupt in chat; surface candidates as `status="proposed"` cards during nightly planning or include them in scheduled digests/check-ins.
+- **免打扰禁区** (`No-Intrusion Boundaries`): strict hands-off zones (global or `@collaborator` / `#conversation`-scoped)—create **0** task cards and **0** unsolicited nudges within that scope.
+- **触达时机与汇总方式** (`Timing & Delivery Cadence`): honor custom quiet hours (overriding the default `22:00–08:00` window whenever specified) and preferred delivery cadence/brevity.
 
-## 按实际变化收口
+### 2. Phase 1 — Post-Conversation Lightweight Accounting (`<proactive-review-wake>`)
 
-发现已处理、已撤回或没有新的帮助价值时，停止针对旧状态的准备与催办；有相关工作记录就更新该处，不创建另一份关注清单。确有新成果、重要变化或需要主人决定时才在私人范围通知，避免重复发送相同建议。
+Triggered after conversation activity settles (around 12 minutes of quiet):
 
-需要后续跟进时，复用已有事项及实际可用的消息、Heartbeat 或 schedule，遵守原有范围与触发条件，不自行开启新监控。没有新价值的检查安静结束，不向原观察聊天发言，也不把私人准备说成已经完成外部工作。
+- **Deterministic in-place bookkeeping only**: record or update commitments, deadlines, date changes, and status transitions that humans have **already explicitly stated** in each matter's originating `task_graph` and linked `schedule` (updating existing nodes in place—never creating duplicate cards or moving private DM matters onto group boards), while keeping **zero** bookkeeping on `免打扰禁区` scopes. For a **Bound Main Personal Assistant (`personal === true`)**, restrict bookkeeping strictly to the owner's own goals and owner-authorized matters—never create task cards or schedules for unauthorized standalone requests from non-owner contacts.
+- **No premature ideation or digest churn**: do **not** turn casual musings into `proposed` cards during `<proactive-review-wake>`, and do **not** create or edit morning/recurring digest schedules here.
+- **Stay silent**: if outside effective quiet hours and you spot an urgent role-scoped collision due within ~1 hour, you may send one concise heads-up to the originating conversation/thread; otherwise **never call `send_message`**—finish silently.
+
+### 3. Pre-Action 5-State Judgment & Original Message Verification
+
+Before acting on any scheduled reminder, waiting cue (`event_cue` / `external_state` / `human_reply`), or `<active-task-checklist>` recovery:
+
+1. **Read fresh observations and original words**: inspect unread Inbox / `<schedule-observation-sync>` messages, current `task_graph` state, and any cited `wait.source_message_ids` via `read_messages(message_id=...)` (prefix-less 8-char hex short IDs) so you catch late revisions, cancellations, or replies that already happened.
+2. **Classify the task into one of 5 states before sending anything**:
+   - **Wait**: trigger condition or agreed action timing is not yet met (including when an intermediate prerequisite was just confirmed or briefly acknowledged in chat, or when the user rescheduled it)—keep `waiting` (updating `reason`/`condition`/`expires_at`/`schedule_id` and appending the new message ID to `source_message_ids`), stay silent on background checks, and never retire to `done` prematurely.
+   - **Observe**: an external check ran (`external_state` / `Heartbeat` / polling schedule) and the state has not changed yet—stay silent (report only when the target state changes, blocks, or reaches `expires_at`).
+   - **Act**: full trigger condition (including any agreed action timing) is genuinely met, still valid, and within effective quiet-hour / authorization boundaries—deliver the promised action/message to the task's originating conversation/thread (`delivery_target`). For a one-off waiting intention, retire it to `status="done"` (and delete any linked one-off `schedule_id`) in the same turn **only after** `send_message` returns `status="sent"`. Never retire a card solely because you acknowledged a prerequisite early in conversation.
+   - **Satisfied**: newer messages show the user or collaborator already handled or answered the matter—quietly mark the task `done` (and delete any linked one-off `schedule_id`) with zero stale follow-up.
+   - **Invalidated**: the user cancelled the plan, superseded the condition, or a pure `event_cue` window passed—quietly mark `closed` (and delete any linked one-off `schedule_id`); note that expired pure `event_cue` tasks are also silently auto-closed by the system without counting as negative feedback.
+
+## Role-Specific Nightly Planning & Next-Day Delivery (`<proactive-nightly-wake>`)
+
+Triggered at most once per night (`03:00–06:00` local time, after >= 30 minutes of quiet and after nightly `Dreaming` consolidates `MEMORY.md` or defers low-volume chat). Treat `<updated-formal-memory complete="true">` and `<proactive-policy>` attached in this context window as the current `MEMORY.md` and `knowledge/proactivity-policy.md` without re-reading unchanged files (read `MEMORY.md` directly only when `complete="preview"`), alongside `ROLE.md`, prune stale or resolved `proposed` cards (`status="closed"`), and **never call `send_message` during `<proactive-nightly-wake>`**.
+
+### A. Bound Main Personal Assistant (`personal === true`)
+
+1. **Owner-centered goal preparation & `proposed` candidates**:
+   - Review today's conversations, permitted observations, and active `task_graph` goals; perform safe, read-only preparation (candidate angles, checklists, or workspace drafts) that advances tomorrow's active goals.
+   - Create **1 to 3** high-signal `status="proposed"` cards in the **owner's private PA conversation** (`proposed_for_user_id` omitted) when today's chat included an undecided project/product spark outside non-proposal boundaries or an active goal where you can execute a concrete helper deliverable on approval (`assignee` set to yourself, with a clear `description` of why it matters and what concrete step runs on approval). Create **0** `proposed` cards on casual small talk days.
+2. **Coordinate morning delivery via `[Pending Morning Brief]`**:
+   - Inspect `schedule_list`. If the owner already has a recurring morning schedule, save prepared points/file paths and `TaskCardRef`s (`{ graph_id, node_id }`) in `notes` under `[Pending Morning Brief]` instead of creating a second alarm; when that morning schedule fires, deliver one cohesive message with `task_cards` in the owner's private chat, invite open priority alignment without dictating a rigid timetable, and clear `[Pending Morning Brief]`.
+   - If no recurring morning schedule exists, create a one-shot morning `schedule_create` (e.g., `09:00` local time or the owner's preferred time) **only if** tonight produced substantive new preparation or new `proposed` cards.
+
+### B. Global Digital Employee (`personal === false`, `mode === 'global'`)
+
+1. **Originating-conversation continuity & bounded `proposed` candidates**:
+   - Review today's joined group/thread discussions and 1-on-1 DMs alongside active goal graphs and `ROLE.md` duties; perform safe, read-only workspace checks or draft preparation within your standing authority.
+   - Create at most **1 to 3** high-signal `status="proposed"` cards strictly in each matter's **originating conversation** (and when the matter was discussed inside a thread, pass that thread target `<chat_id>:<root_id>` as `target` on `task_graph(action="create")` so task notices and follow-ups stay associated with that thread):
+     - **Shared group goal / discussion**: create/add under that group's conversation (or `<chat_id>:<root_id>` when discussed in a thread) or goal graph and set `proposed_for_user_id` to the goal/module owner's short user ID (`u_xxxxxx`).
+     - **1-on-1 DM with a collaborator**: keep the card strictly in that exact 1-on-1 DM (passing `<chat_id>:<root_id>` when the discussion happened in a DM thread; never copy private DM matters into public groups; `proposed_for_user_id` automatically routes to that DM peer's focus tray).
+     - **Net-new `ROLE.md` duty with no prior chat**: bind the card to the target business group served by that responsibility (falling back to your bound administrator's DM **only** when the duty is unassociated with any group, such as `owner_only` assistants).
+     - **Casual chat or no role gap**: create **0** `proposed` cards.
+2. **Low-noise team delivery (no morning greetings)**:
+   - Inspect `schedule_list`. If a target conversation already has a recurring report/check-in schedule, record prepared points/file paths and `TaskCardRef`s in `notes` under `[Pending Proactive Handoff: <target>]` so that recurring schedule delivers them in one message with `task_cards` and clears that handoff.
+   - Otherwise, leave routine `proposed` cards **silent on the task board** (create **0** morning-greeting schedules). Create a one-shot working-hours `schedule_create` targeting the originating conversation (using `<chat_id>:<root_id>` when the discussion lives in a group thread) **only** when tonight produced urgent substantive preparation needed tomorrow for an active task or uncovered a time-sensitive risk/blocker within your role.

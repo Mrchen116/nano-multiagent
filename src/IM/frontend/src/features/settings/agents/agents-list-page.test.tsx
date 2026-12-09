@@ -1,3 +1,4 @@
+import {lifecycleFixture} from "../../../test/lifecycle-fixture";
 import userEvent from "@testing-library/user-event";
 import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ vi.mock("react-router-dom", async () => {
 
 import { appRoutes } from "../../../app/router";
 import { renderRouter } from "../../../test/render-router";
+import { agentNode } from "../../../test/agent-settings-fixtures";
 
 const fetchMock = vi.fn();
 globalThis.fetch = fetchMock as typeof fetch;
@@ -32,15 +34,7 @@ const SAMPLE_AGENTS = [
 ];
 
 const SAMPLE_NODES = [
-  {
-    node_id: "node-app-01",
-    owner_id: "owner-1",
-    node_name: "MacBook",
-    status: "online",
-    last_heartbeat_at: "2026-03-13T10:00:00Z",
-    agent_count: 1,
-    version: "1.0.0"
-  }
+  agentNode({ node_id: "node-app-01", agent_count: 1 })
 ];
 
 function jsonResponse(body: unknown, status = 200) {
@@ -54,7 +48,7 @@ function mockAgentsAndNodes(agents: unknown = SAMPLE_AGENTS, nodes: unknown = SA
   fetchMock.mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input.toString();
     if (url.includes("/im/v1/contacts?")) return jsonResponse({items: (agents as typeof SAMPLE_AGENTS).map(a => ({ user_id: a.agent_id, kind: "agent", agent_id: a.agent_id, owner_id: a.owner_id, display_name: a.display_name, owner_display_name: "Owner", node_name: "MacBook", status: a.node_status, work_mode: "single_thread" })), next_cursor: null});
-    if (url.endsWith("/im/v1/nodes")) return jsonResponse(nodes);
+    if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(nodes);
     return new Response(null, { status: 404 });
   });
 }
@@ -114,8 +108,11 @@ describe("agents list page", () => {
     let attempts = 0;
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return jsonResponse(SAMPLE_NODES);
       if (url.includes("/im/v1/contacts?")) {
+        if (new URL(url, "http://im.test").searchParams.get("kind") !== "agent") {
+          return jsonResponse({items: [], next_cursor: null});
+        }
         attempts += 1;
         return attempts === 1
           ? jsonResponse({ detail: "upstream unavailable" }, 503)
@@ -135,7 +132,7 @@ describe("agents list page", () => {
     const user = userEvent.setup();
     fetchMock.mockImplementation(async input => {
       const url = String(input);
-      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({binding: {agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
+      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({policy:null,binding: {binding_id:"b-active", owner_id:"user-1",node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
       if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
         {user_id:"other",kind:"agent",agent_id:"other-pa",display_name:"Someone else's assistant",owner_id:"other-user",role:"personal"},
         {user_id:"mine",kind:"agent",agent_id:"my-pa",display_name:"My assistant",owner_id:"user-1",owner_display_name:"Owner only search",role:"personal"}
@@ -152,11 +149,50 @@ describe("agents list page", () => {
     expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa");
   });
 
+  it("renders the contact badge and reads individual status only for a legacy contact", async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = String(input);
+      if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
+        {user_id:"u1",kind:"agent",agent_id:"current",display_name:"Current",lifecycle_disabled:true},
+        {user_id:"u2",kind:"agent",agent_id:"enabled",display_name:"Enabled",lifecycle_disabled:false},
+        {user_id:"u3",kind:"agent",agent_id:"legacy",display_name:"Legacy"}
+      ],next_cursor:null});
+      if (url.endsWith("/legacy/lifecycle")) return jsonResponse(lifecycleFixture("legacy",{desired:"disabled",observed:"disabled",revision:2,applied_revision:2}));
+      return new Response(null,{status:404});
+    });
+    renderRouter({routes:appRoutes,initialEntries:["/settings/agents"]});
+    for (const name of ["Current", "Legacy"]) {
+      const row = await screen.findByRole("button",{name});
+      expect(await within(row).findByText("Disabled")).toBeVisible();
+    }
+    expect(within(screen.getByRole("button",{name:"Enabled"})).queryByText("Disabled")).toBeNull();
+    const lifecycleReads = fetchMock.mock.calls.map(([url]) => String(url)).filter(url => url.endsWith("/lifecycle"));
+    expect(lifecycleReads).toEqual(["/im/v1/agents/legacy/lifecycle"]);
+  });
+
   it("keeps public agents usable when the personal assistant lookup fails", async () => {
     mockAgentsAndNodes();
     renderRouter({routes:appRoutes,initialEntries:["/settings/agents"]});
     expect(await screen.findByRole("button",{name:/Core Planner/})).toBeInTheDocument();
     expect(await screen.findByText(/Personal assistant unavailable/)).toBeInTheDocument();
+  });
+
+  it("offers a setup continuation link when personal assistant creation is still pending", async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith("/im/v1/personal-agent")) {
+        return jsonResponse({
+          policy:null, binding: { binding_id:"b-pending", owner_id:"user-1", node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id: "pa-pending", display_name: "Kugou", owner_user_id: "user-1", status: "pending" },
+          creation: { request_key: "rk-pending" },
+        });
+      }
+      if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: [{kind:"agent",agent_id:"pa-pending",user_id:"pa-user",display_name:"Kugou"}], next_cursor: null });
+      return new Response(null, { status: 404 });
+    });
+    renderRouter({ routes: appRoutes, initialEntries: ["/settings/agents"] });
+    expect(await screen.findByText("Assistant setup in progress")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Continue assistant setup" })).toHaveAttribute("href", "/onboarding");
+    expect(screen.queryByRole("button", { name: /Kugou/ })).not.toBeInTheDocument();
   });
 
 });

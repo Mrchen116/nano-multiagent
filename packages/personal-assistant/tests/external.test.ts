@@ -1,3 +1,4 @@
+import { createExternalChannels, channelConnection } from './external-channel-fixture.js';
 import { expect, it, vi } from 'vitest';
 import { ExternalStore } from '../src/external-store.js';
 import { ExternalChannels } from '../src/external.js';
@@ -8,13 +9,13 @@ import { InboxStore } from '../src/inbox.js';
 it('routes external search and anchored reads to the authorized shadow while labeling cached history', async () => {
   const store = new NodeStore(':memory:', 'owner'), accepted: RelayInput[] = [], forwarded: Record<string, unknown>[] = [];
   let online = false;
-  const external = new ExternalChannels(':memory:', { nodeId: 'node', ownerId: 'owner', store,
+  const external = createExternalChannels(':memory:', { nodeId: 'node', store,
     relay: { get ready() { return online; }, async request(_type, payload) { forwarded.push(payload); return { type: 'result', payload: { ok: true, result: { messages: [] } } }; } },
     im: async path => ({ id: path.endsWith('find-or-create') ? 'shadow' : 'mirror' }),
-    receive: async input => { accepted.push(input); }, permission: async () => {}, onError: () => {},
+    receive: async input => { accepted.push(input); }
   });
-  external.add('a', { config: { appId: 'app' }, send: async () => 'sent', thinking: async () => undefined,
-    image: async () => ({ data: Buffer.alloc(0), mediaType: 'image/png' }), updateCard: async () => {} });
+  const connection = channelConnection({ config: { appId: 'app' }, send: async () => 'sent', });
+  external.add('a',connection);
   try {
     await external.receive('a', { messageId: 'input', chatId: 'group', senderId: 'ou-one', senderName: 'Alice', isGroup: true, mentioned: true, time: '1000', parts: [{ type: 'text', text: '发布' }] });
     const target = accepted[0]!.conversation_id;
@@ -28,17 +29,21 @@ it('routes external search and anchored reads to the authorized shadow while lab
     await external.request('conversation.query', { agent_id: 'a', action: 'read', target, around_message_id: 'mirror' });
     expect(forwarded.at(-1)).toMatchObject({ target: 'shadow', around_message_id: 'mirror' });
     expect((await external.request('conversation.query', { agent_id: 'a', action: 'read', target })).payload.result).toMatchObject({ messages: [{ source: { message_id: 'mirror' } }] });
+    expect(external.canRecoverConversation('a',target)).toBe(true);
+    external.add('a',{...connection,config:{appId:'replacement'}});
+    expect(external.available('a')).toBe(true);
+    expect(external.canRecoverConversation('a',target)).toBe(false);
   } finally { await external.stop(); store.close(); }
 });
 
 it('marks only the configured owner direct chat as an owner recipient, including shadow aliases', async () => {
   const store=new NodeStore(':memory:','owner'),accepted:RelayInput[]=[];
-  const external=new ExternalChannels(':memory:',{nodeId:'node',ownerId:'owner',store,
+  const external=createExternalChannels(':memory:',{nodeId:'node',store,
     relay:{ready:true,request:async()=>({type:'ack',payload:{}})},
     im:async(_path,options)=>({id:`shadow-${JSON.parse(String(options?.body)).external_chat_id}`}),
-    receive:async input=>{accepted.push(input);},permission:async()=>{},onError:()=>{}});
+    receive:async input=>{accepted.push(input);}});
   let sends=0;
-  const connection={config:{appId:'app',ownerOpenId:'owner-openid'},send:async()=>{sends++;return 'sent';},thinking:async()=>undefined,image:async()=>({data:Buffer.alloc(0),mediaType:'image/png'}),updateCard:async()=>{}};
+  const connection=channelConnection({config:{appId:'app',ownerOpenId:'owner-openid'},send:async()=>{sends++;return 'sent';}});
   external.add('a',connection);
   try{
     for(const [id,senderId,isGroup] of [['owner','owner-openid',false],['other','other-openid',false],['group','owner-openid',true]] as const){
@@ -60,11 +65,11 @@ it('marks only the configured owner direct chat as an owner recipient, including
 it('keeps external execution and confirmed sends available offline and does not resend on replay', async () => {
   const store = new NodeStore(':memory:', 'owner'); let sends = 0;
   const accepted: RelayInput[] = []; let online = false; const mirrored: Record<string, unknown>[] = []; const requests: unknown[] = [];
-  const external = new ExternalChannels(':memory:', { nodeId: 'node', ownerId: 'owner', store,
+  const external = createExternalChannels(':memory:', { nodeId: 'node', store,
     relay: { get ready() { return online; }, async request(_type, payload) { mirrored.push(payload); return { type: 'ack', payload: { message_id: 'im-bubble' } }; } },
-    im: async (path, options) => { if (!online) throw new Error('offline'); requests.push(JSON.parse(String(options?.body))); return { id: path.endsWith('find-or-create') ? 'shadow-chat' : 'shadow-input' }; }, receive: async input => { accepted.push(input); }, permission: async () => {}, onError: () => {},
+    im: async (path, options) => { if (!online) throw new Error('offline'); requests.push(JSON.parse(String(options?.body))); return { id: path.endsWith('find-or-create') ? 'shadow-chat' : 'shadow-input' }; }, receive: async input => { accepted.push(input); }
   });
-  external.add('a', { config: { appId: 'app', botOpenId: 'bot', ownerOpenId: 'human' }, async send() { sends++; return 'platform-result'; }, async thinking() { return undefined; }, async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; }, async updateCard() {} });
+  external.add('a', channelConnection({ config: { appId: 'app', botOpenId: 'bot', ownerOpenId: 'human' }, async send() { sends++; return 'platform-result'; } }));
   const message = { messageId: 'source', chatId: 'chat', senderId: 'human', isGroup: false, mentioned: false, time: '1000', parts: [{ type: 'text' as const, text: 'hello' }] };
   try {
     await external.receive('a', message); await external.receive('a', message);
@@ -110,12 +115,11 @@ it('gives Feishu Inbox the original occurrence and the owner timezone captured a
   store.setOwnerTimezone('Asia/Shanghai');
   const inbox = new InboxStore(':memory:');
   let accepted: RelayInput | undefined;
-  const external = new ExternalChannels(':memory:', { nodeId: 'node', ownerId: 'owner', store,
+  const external = createExternalChannels(':memory:', { nodeId: 'node', store,
     relay: { ready: false, async request() { throw new Error('offline'); } }, im: async () => { throw new Error('offline'); },
-    receive: async input => { accepted = input; inbox.receive(input, true); }, permission: async () => {}, onError: () => {},
+    receive: async input => { accepted = input; inbox.receive(input, true); }
   });
-  external.add('a', { config: { appId: 'app', ownerOpenId: 'human' }, async send() { return 'sent'; },
-    async thinking() { return undefined; }, async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; }, async updateCard() {} });
+  external.add('a', channelConnection({ config: { appId: 'app', ownerOpenId: 'human' }, async send() { return 'sent'; }, }));
   const message = { messageId: 'morning', chatId: 'chat', senderId: 'human', senderName: '你', isGroup: false, mentioned: false,
     time: String(Date.parse('2026-10-14T01:00:00Z')), parts: [{ type: 'text' as const, text: '早，今天有什么安排？' }] };
   try {
@@ -133,11 +137,11 @@ it('gives Feishu Inbox the original occurrence and the owner timezone captured a
 
 it('keeps group approval values private and accepts only the bound owner on the actual card', async () => {
   const store = new NodeStore(':memory:', 'owner'); const inputs: RelayInput[] = []; let decisions = 0,updates=0; let card: unknown;
-  const external = new ExternalChannels(':memory:', { nodeId: 'node', ownerId: 'owner', store,
+  const external = createExternalChannels(':memory:', { nodeId: 'node', store,
     relay: { ready: false, async request() { throw new Error('offline'); } }, im: async () => { throw new Error('offline'); },
-    receive: async input => { inputs.push(input); }, permission: async () => { decisions++; }, onError: () => {},
+    receive: async input => { inputs.push(input); }, permission: async () => { decisions++; }
   });
-  external.add('a', { config: { appId: 'app', botOpenId: 'bot', ownerOpenId: 'owner-openid' }, async send(_chat, _text, _key, payload) { card = payload; return 'card'; }, async thinking() { return undefined; }, async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; }, async updateCard() {updates++;} });
+  external.add('a', channelConnection({ config: { appId: 'app', botOpenId: 'bot', ownerOpenId: 'owner-openid' }, async send(_chat, _text, _key, payload) { card = payload; return 'card'; }, async updateCard() {updates++;} }));
   try {
     await external.receive('a', { messageId: 'group-input', chatId: 'group', senderId: 'member', isGroup: true, mentioned: true, time: '1000', parts: [{ type: 'text', text: 'request' }] });
     const input = inputs[0]!;
@@ -162,7 +166,7 @@ it('never reports completed before the platform response and preserves unknown o
     relay: { ready: true, async request(_type: string, payload: Record<string, unknown>) { frames.push(payload); return { type: 'ack', payload: { message_id: 'mirror' } }; } },
     im: async (path: string) => ({ id: path.endsWith('find-or-create') ? 'shadow' : 'input' }), receive: async (input: RelayInput) => { accepted.push(input); }, permission: async () => {}, onError: () => {},
   };
-  const connection = { config: { appId: 'app', botOpenId: 'bot' }, send() { sends++; return new Promise<string>((_resolve, reject) => { rejectSend = reject; }); }, async thinking() { return undefined; }, async image() { return { data: Buffer.alloc(0), mediaType: 'image/png' }; }, async updateCard() {} };
+  const connection = channelConnection({ config: { appId: 'app', botOpenId: 'bot' }, send() { sends++; return new Promise<string>((_resolve, reject) => { rejectSend = reject; }); } });
   let external = new ExternalChannels(path, options); external.add('a', connection);
   try {
     await external.receive('a', { messageId: 'source', chatId: 'chat', senderId: 'human', isGroup: false, mentioned: false, time: '1000', parts: [{ type: 'text', text: 'hello' }] });
@@ -188,12 +192,12 @@ it('mirrors personal inputs once for observation without blocking them on failed
  const store=new NodeStore(':memory:','owner'),calls:{type:string;payload:any}[]=[],mirrors:string[]=[],errors:unknown[]=[];
  let received=0,sent=0,removed=0;
  let external:ExternalChannels;
- external=new ExternalChannels(':memory:',{nodeId:'node',ownerId:'owner',store,personalAgent:()=>true,
+ external=createExternalChannels(':memory:',{nodeId:'node',store,personalAgent:()=>true,
   relay:{ready:true,request:async(type,payload)=>{calls.push({type,payload});if(type==='node.streaming_delta')throw new Error('old output projection failed');return {type:type+'.result',payload:{ok:true,result:{allowed:true}}};}},
   im:async(path,options)=>{if(path.endsWith('find-or-create'))return {id:'shadow-chat'};const content=JSON.parse(String(options?.body)).content;mirrors.push(content);return {id:`shadow-${content}`};},
   personalDelivery:delivery=>delivery.dispatch(delivery.text),
-  receive:async()=>{received++;},permission:async()=>{},onError:error=>{errors.push(error);}});
- external.add('pa',{config:{appId:'app'},send:async()=>{sent++;return 'om_actual';},thinking:async(_id,reaction)=>{if(reaction)removed++;return 'thinking';},image:async()=>({data:Buffer.alloc(0),mediaType:'image/png'}),updateCard:async()=>{}});
+  receive:async()=>{received++;},onError:error=>{errors.push(error);}});
+ external.add('pa',channelConnection({config:{appId:'app'},send:async()=>{sent++;return 'om_actual';},reaction:async(_id,reaction)=>{if(reaction)removed++;return 'thinking';}}));
  try {
   const message={messageId:'m',chatId:'dm',senderId:'peer',isGroup:false,mentioned:false,time:'1000',parts:[{type:'text' as const,text:'first'}]};
   await external.receive('pa',message);
@@ -237,9 +241,9 @@ it('decodes only the requested external messages while keeping pending work and 
 
 it('describes selected external targets in chat order with aliases, deduplication and Agent scope', async () => {
   const store=new NodeStore(':memory:','owner');
-  const external=new ExternalChannels(':memory:',{nodeId:'n',ownerId:'owner',store,
+  const external=createExternalChannels(':memory:',{nodeId:'n',store,
     relay:{ready:false,request:async()=>({type:'result',payload:{ok:true,result:{forwarded:true}}})},
-    im:async()=>({}),receive:async()=>{},permission:async()=>{},onError:error=>{throw error;}});
+    im:async()=>({}),onError:error=>{throw error;}});
   const state=(external as unknown as {state:ExternalStore}).state;
   for (const [id,agentId] of [['first','a'],['second','a'],['other','b']]) state.saveChat({id,agentId,appId:'app',chatId:id,sourceId:id,isGroup:true,shadowId:'shadow-'+id});
   const query=(payload:Record<string,unknown>)=>external.request('conversation.query',{agent_id:'a',...payload});
@@ -250,5 +254,71 @@ it('describes selected external targets in chat order with aliases, deduplicatio
     expect((await query({action:'info',target:'conversation:first'})).payload.result).toMatchObject({id:'first'});
     expect((await query({action:'info',target:'shadow-first'})).payload.result).toMatchObject({id:'first'});
     expect((await query({action:'info',target:'conversation:shadow-first'})).payload.result).toEqual({forwarded:true});
+  } finally {await external.stop();store.close();}
+});
+
+it('sets a Global Feishu receipt after model delivery and replaces it only on read', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const inbox = new InboxStore(':memory:');
+  const reactions = vi.fn(async (_messageId: string, prior?: string, emoji?: string) => prior ? undefined : `reaction-${emoji}`);
+  const external = createExternalChannels(':memory:', {
+    nodeId: 'node', store, globalAgent: () => true,
+    relay: { ready: false, request: async () => { throw new Error('Center unavailable'); } },
+    im: async () => { throw new Error('Center unavailable'); },
+    receive: async input => { inbox.acceptRelay(input, true); },
+  });
+  external.add('a', channelConnection({
+    config: { appId: 'app' }, reaction: reactions, send: async () => 'reply',
+  }));
+  try {
+    await external.receive('a', {
+      messageId: 'message', chatId: 'chat', senderId: 'human', isGroup: false, mentioned: false,
+      time: '1000', parts: [{type: 'text', text: 'hello'}],
+    });
+    expect(reactions).not.toHaveBeenCalled();
+    const received = inbox.pendingRelays('feishu')[0]!;
+    expect(received.status).toBe('accepted');
+    const deliver = (status: string) => external.request('node.delivery_receipt', {
+      relay_task_id: received.input.relay_task_id, delivery_status: status,
+    });
+    await deliver(received.status);
+    inbox.confirmRelay(received.input.relay_task_id, received.status);
+    expect(reactions).not.toHaveBeenCalled();
+    inbox.notification('a','main','inbox-wake:a:1',snapshot=>JSON.stringify(snapshot));
+    inbox.deliverNotifications('a','main',['inbox-wake:a:1']);
+    await deliver('sent');
+    inbox.confirmRelay(received.input.relay_task_id,'sent');
+    expect(reactions.mock.calls).toEqual([['message', undefined, 'CRY']]);
+
+    const page = inbox.read('a', 'main', 'read', {target: received.input.conversation_id});
+    expect(inbox.commitRead('main', 'read', [{type: 'text', text: JSON.stringify(page)}], false, 1)).toBe(true);
+    inbox.projectReadReceipts([{sessionId:'main',callId:'read'}]);
+    const read = inbox.pendingRelays('feishu')[0]!;
+    expect(read.status).toBe('read');
+    await deliver(read.status);
+    await deliver('completed');
+    await deliver('read');
+    expect(reactions.mock.calls).toEqual([
+      ['message', undefined, 'CRY'], ['message', 'reaction-CRY'], ['message', undefined, 'Get'],
+    ]);
+  } finally { await external.stop(); inbox.close(); store.close(); }
+});
+
+it('uses the final chat trigger even if a shared shadow placeholder opened on the other channel', async () => {
+  const store=new NodeStore(':memory:','owner');
+  const sent:string[]=[];
+  const accepted:RelayInput[]=[];
+  const external=createExternalChannels(':memory:',{nodeId:'n',store,
+    relay:{ready:false,request:async()=>({type:'ack',payload:{}})},im:async()=>({}),
+    receive:async item=>{accepted.push(item);}});
+  external.add('a',channelConnection({config:{appId:'app',ownerOpenId:'owner'},send:async(_chat,text)=>{sent.push(text);return 'sent';}}));
+  try {
+    await external.receive('a',{chatId:'chat',messageId:'source',isGroup:false,senderId:'owner',mentioned:false,time:'1',parts:[{type:'text',text:'question'}]});
+    const source=accepted[0]!;
+    for(const [id,first,last] of [['web-first',undefined,source.metadata.external_reply],['feishu-first',source.metadata.external_reply,null]]){
+      const start=await external.request('node.streaming_delta',{kind:'turn_start',agent_id:'a',idempotency_key:id,conversation_id:source.conversation_id,external_reply:first});
+      await external.request('node.streaming_delta',{kind:'message_completed',message_id:start.payload.message_id,final_content:id,external_reply:last});
+    }
+    expect(sent).toEqual(['web-first']);
   } finally {await external.stop();store.close();}
 });

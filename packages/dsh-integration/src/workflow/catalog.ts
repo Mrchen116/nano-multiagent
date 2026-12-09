@@ -28,30 +28,23 @@ const exists = async (path: string) => {
   }
 };
 
-/** Discovers one JavaScript catalog, with nearest project definitions taking precedence. */
+/** Discovers one JavaScript catalog, with Agent-home definitions taking precedence over personal/builtin definitions. */
 export class WorkflowCatalog {
   private readonly personal: string;
+  private readonly projectRoot: string;
+  private readonly resolveBase: string;
   constructor(
-    private readonly cwd: string,
+    agentHome: string,
     ownerRoot = join(homedir(), ".nanoassistant"),
     private readonly namespaces: { name: string; path: string }[] = [],
+    cwd?: string,
   ) {
+    this.projectRoot = join(resolve(agentHome), "workflows");
     this.personal = join(ownerRoot, "workflows");
+    this.resolveBase = resolve(cwd ?? agentHome);
   }
   private async roots() {
-    const ancestors: string[] = [];
-    let current = resolve(this.cwd);
-    while (true) {
-      ancestors.push(current);
-      if (await exists(join(current, ".git"))) break;
-      const parent = dirname(current);
-      if (parent === current) {
-        ancestors.splice(1);
-        break;
-      }
-      current = parent;
-    }
-    return ancestors.map((path) => join(path, ".nanoassistant", "workflows"));
+    return [this.projectRoot];
   }
   async read(path: string, scope = "path"): Promise<WorkflowDefinition> {
     const source = await readFile(path, "utf8");
@@ -103,7 +96,7 @@ export class WorkflowCatalog {
       reference.startsWith(".") ||
       reference.endsWith(".js")
     )
-      return this.read(resolve(this.cwd, reference));
+      return this.read(resolve(this.resolveBase, reference));
     const definition = (await this.list()).find(
       (item) => item.name === reference,
     );

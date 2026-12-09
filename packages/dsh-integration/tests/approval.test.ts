@@ -1,18 +1,19 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
-import { parseNanoDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
+import { parseCcDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('parses only valid verdicts and keeps malformed reviews distinct from denials', () => {
-  expect(parseNanoDecision('<thinking><block>yes</block></thinking><block>no</block>')).toEqual({ behavior: 'allow', reason: 'Allowed by classifier' });
-  expect(parseNanoDecision('<block>yes</block><reason>scope missing</reason>')).toEqual({ behavior: 'deny', reason: 'scope missing' });
-  expect(parseNanoDecision('maybe')).toBeUndefined();
+  expect(parseCcDecision('<thinking><block>yes</block></thinking><block>no</block>')).toEqual({ behavior: 'allow', reason: 'Allowed by classifier' });
+  expect(parseCcDecision('<block>yes</block><reason>scope missing</reason>')).toEqual({ behavior: 'deny', reason: 'scope missing' });
+  expect(parseCcDecision('maybe')).toBeUndefined();
   expect(parseDshDecision('{"risk":"high","decision":"allow"}')).toBeUndefined();
   expect(parseDshDecision('{"risk":"medium","decision":"allow"}')).toMatchObject({ behavior: 'allow' });
 });
 
 it('uses one selected rule set and inserts configured rule text without interpreting it', async () => {
-  const config = { ...approvalDefaults, rules: 'nano' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
+  const config = { ...approvalDefaults, rules: 'cc' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
   const nano = await buildPolicy(config, '/workspace');
   expect(nano).toContain('Keep <nano_workspace_root> literal in this custom rule');
   expect(nano).toContain('/workspace/.nanoassistant');
@@ -45,12 +46,12 @@ export function apply(ctx){const steps=new Set();ctx.on('tools/pre-execute',(exe
       if(call.method==='send_message'){sent.push(call.args.target);return{status:'sent'};}
       throw new Error('Unexpected product request');
     });
-    const cases=[['owner-global','global','nano'],['owner-single','single_thread','nano'],['owner-dsh','global','dsh'],['owner-blocked','global','nano'],['user','global','nano'],['group','global','nano'],['unknown','global','nano']] as const;
+    const cases=[['owner-global','global','cc'],['owner-single','single_thread','cc'],['owner-dsh','global','dsh'],['owner-blocked','global','cc'],['user','global','cc'],['group','global','cc'],['unknown','global','cc']] as const;
     const agents=cases.map(([agentId,mode,rules])=>({agentId,knowledge:{memoryMode:'legacy'},revision:'1',mode,provider:'fixture',model:'fixture',toolAllowlist:['send_message'],approval:{...approvalDefaults,globalRoot:home,rules,denyLimit:20,alwaysAllowTools:['send_message']}}));
     await client.rpc.request('initialize',{protocol:1,agents,bindings:[]});
     for(const [agentId] of cases){
       await client.rpc.request('session.ensure',{sessionId:agentId,agentId,revision:'1',ownerId:'owner',cwd:home});
-      await client.rpc.request('session.submit',{sessionId:agentId,inputId:agentId,mode:'followup',content:[{type:'text',text:agentId}],source:{kind:'human',actorId:'owner',channel:'test',messageId:agentId}});
+      await submitOwnerText(client, agentId, agentId, agentId);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:agentId,inputId:agentId}) as {terminal?:unknown}).terminal).toBeTruthy();
     }
     expect(sent).toEqual(['owner-global','owner-single','owner-dsh']);
@@ -97,7 +98,7 @@ export function apply(ctx) {
   });
 }`);
   const agents = ['allow', 'threshold', 'fault', 'global', 'system', 'dsh', 'reject', 'cancel', 'timeout'].map(agentId => ({ agentId, knowledge: {memoryMode: 'legacy'}, revision: '1', provider: 'fixture', model: 'main-model', features: {intelligent_ui:false,task_graph:false,memory_curation:false,skill_creation:false}, mode: agentId === 'global' ? 'global' : 'single_thread',
-    approval: { ...approvalDefaults, globalRoot: home, askTimeoutSec: agentId === 'timeout' ? 0.05 : 600, rules: agentId === 'dsh' ? 'dsh' : 'nano', denyLimit: agentId === 'dsh' ? 1 : 3, reviewer: { provider: 'fixture', model: 'review-model' } } }));
+    approval: { ...approvalDefaults, globalRoot: home, askTimeoutSec: agentId === 'timeout' ? 0.05 : 600, rules: agentId === 'dsh' ? 'dsh' : 'cc', denyLimit: agentId === 'dsh' ? 1 : 3, reviewer: { provider: 'fixture', model: 'review-model' } } }));
   try {
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'main-model' }, { id: 'review-model', reasoningEfforts: { low: 'low' } }] } } } }, { insert: [{ id: 'approval-fixture', name: join(home, 'fixture.mjs') }] }]);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
@@ -124,7 +125,7 @@ export function apply(ctx) {
         await client.rpc.request('approval.answer', { requestId: original.requestId, decision: 'allowed-once' });
         await update;
         const observation = await client.rpc.request('session.observe', { sessionId }) as { approvals: Record<string, unknown>[] };
-        expect(observation.approvals.filter(row => row.source === 'classifier_block').every(row => row.rules === 'nano')).toBe(true);
+        expect(observation.approvals.filter(row => row.source === 'classifier_block').every(row => row.rules === 'cc')).toBe(true);
         expect(observation.approvals.at(-1)).toMatchObject({ source: 'human', decision: 'allow', callId: 'threshold-2' });
         await expect(client.rpc.request('approval.answer', { requestId: original.requestId, decision: 'allowed-once' })).rejects.toThrow('no longer pending');
       }
@@ -152,6 +153,12 @@ export function apply(ctx) {
     await client.rpc.request('session.ensure', bindings.find(binding => binding.agentId === 'threshold'));
     const recovered = await client.rpc.request('session.observe', { sessionId: 'approval-threshold' }) as { approvals: Record<string, unknown>[] };
     expect(recovered.approvals.at(-1)).toMatchObject({ source: 'human', decision: 'allow', consecutive: 0, total: 3 });
+    for (const sid of ['approval-system', 'approval-global']) {
+      const obs = await client.rpc.request('session.observe', { sessionId: sid }) as { events: { type: string; data: any }[] };
+      const deniedText = JSON.stringify(obs.events.filter(e => e.type === 'tool/result'));
+      expect(deniedText).toContain('Proceed only in a way without external outbound side effects');
+      expect(deniedText).not.toMatch(/\b(draft|create_draft|todo|task_graph)\b/i);
+    }
     await client.shutdown(); client = undefined;
   } catch (error) { const evidence = client ? await client.rpc.request('session.observe', { sessionId: 'approval-allow' }).catch(() => null) : null; throw new Error(`${String(error)}\n${logs}\n${JSON.stringify(evidence?.events?.filter(event => ['nano/approval', 'approval/asked', 'approval/decided', 'tool/result', 'turn/end'].includes(event.type)))}`, { cause: error }); }
   finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
@@ -166,7 +173,7 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
     { name: 'task_graph', args: { action: 'list' } },
     { name: 'task_graph', args: { action: 'get', graph_id: 'graph' } },
     { name: 'schedule_list', args: {} },
-    { name: 'schedule_history', args: { id: 'schedule' } },
+    { name: 'schedule_view', args: { id: 'schedule' } },
     { name: 'workflow', args: { action: 'list' } },
     { name: 'workflow', args: { action: 'read' } },
     { name: 'get_goal', args: {} },
@@ -175,7 +182,9 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
   const reviewed = [
     ...['create', 'edit', 'patch', 'write_file', 'remove_file'].map(action => ({ name: 'skill_manage', args: { action } })),
     ...['create', 'apply', 'delete'].map(action => ({ name: 'task_graph', args: { action } })),
-    ...['create', 'update', 'delete', 'run'].map(action => ({ name: `schedule_${action}`, args: { id: 'schedule' } })),
+    { name: 'schedule_create', args: { title: 'Test', prompt: 'Test', rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=DAILY;COUNT=1' } },
+    { name: 'schedule_edit', args: { id: 'schedule', action: 'update', active: false } },
+    { name: 'schedule_edit', args: { id: 'schedule', action: 'delete' } },
     ...['launch', 'save', 'control'].map(action => ({ name: 'workflow', args: { action } })),
     { name: 'workflow', args: {} },
     { name: 'create_goal', args: { objective: 'A persistent objective' } },
@@ -215,20 +224,22 @@ export function apply(ctx) {
       { insert: [{ id: 'query-approval-fixture', name: join(home, 'fixture.mjs') }] },
     ]);
     const toolAllowlist = [...new Set([...queries, ...reviewed].map(call => call.name))];
-    const agents = ['queries', 'writes', 'dsh', 'manual', 'blocked', 'hidden'].map(agentId => ({
-      agentId, revision: '1', mode: 'global', provider: 'fixture', model: 'fixture',
+    const agents = ['queries', 'writes', 'dsh', 'manual', 'blocked', 'hidden', 'screenshot-manual'].map(agentId => ({
+      agentId, revision: '1', mode: agentId === 'screenshot-manual' ? 'single_thread' : 'global', provider: 'fixture', model: 'fixture',
       toolAllowlist: agentId === 'hidden' ? [] : toolAllowlist,
       features: { task_graph: true, skill_creation: true, memory_curation: false, cron_scheduling: true },
       knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') },
-      approval: { ...approvalDefaults, enabled: agentId !== 'manual', globalRoot: home, rules: agentId === 'dsh' ? 'dsh' : 'nano' },
+      approval: { ...approvalDefaults, enabled: !['manual','screenshot-manual'].includes(agentId), globalRoot: home, rules: agentId === 'dsh' ? 'dsh' : 'cc' },
     }));
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const effects: { method: string; sessionId: string }[] = [];
     client.rpc.handle('product.call', value => {
       const call = value as { method: string; sessionId: string };
-      if (call.method === 'send_message.context') return { target: 'group', recipient: { kind: 'group' }, sender: { type: 'agent' }, channel: 'web' };
-      effects.push(call); return { ok: true };
+      if (call.method === 'send_message.context') return { target: 'group', recipient: { kind: 'group' }, sender: { type: 'agent', agent_id:call.sessionId }, channel: 'web' };
+      effects.push(call);
+      if (call.method === 'download_attachment') return {attachment_id:'a_123456',local_path:'/tmp/result',file_name:'result',content_type:'text/plain',byte_size:0,sha256:'fixture-digest'};
+      return { ok: true };
     });
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     const reviewLog = async () => readFile(join(home, 'reviews.jsonl'), 'utf8').then(text => text.trim().split('\n').map(line => JSON.parse(line) as { name: string; action: string | null; arguments: any }), error => {
@@ -236,7 +247,14 @@ export function apply(ctx) {
       throw error;
     });
     for (const config of agents) {
-      const calls = config.agentId === 'writes' ? reviewed : queries;
+      const calls = config.agentId === 'screenshot-manual'
+        ? [
+            {name:'send_message',args:{target:'group',text:'Demo',local_images:['/tmp/screenshot.png']}},
+            {name:'send_message',args:{target:'group',text:'Report',local_files:['/tmp/report.csv']}},
+          ]
+        : config.agentId === 'queries'
+          ? [...queries, { name: 'download_attachment', args: { attachment_id: 'a_123456' } }]
+          : config.agentId === 'writes' ? reviewed : queries;
       const prior = (await reviewLog()).length;
       await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: home });
       await client.rpc.request('session.submit', { sessionId: config.agentId, inputId: config.agentId, mode: 'followup', content: [{ type: 'text', text: JSON.stringify(calls) }],
@@ -258,6 +276,10 @@ export function apply(ctx) {
         } else {
           expect(results.every(event => event.data.message.isError)).toBe(true);
           if (config.agentId === 'manual') expect(JSON.stringify(results)).toContain('manual_required');
+          if (config.agentId === 'screenshot-manual') {
+            expect(JSON.stringify(results)).toContain('Local attachment delivery needs approval with private evidence');
+            expect(observed.events.some(event=>event.type==='approval/request')).toBe(false);
+          }
           if (config.agentId === 'blocked') {
             expect(JSON.stringify(results)).toContain('Explicit tool restriction');
             expect(observed.approvals).toEqual([]);
@@ -265,7 +287,7 @@ export function apply(ctx) {
         }
       }
     }
-    expect(effects.map(call => call.method)).toEqual(['task_graph', 'task_graph', 'schedule.history']);
+    expect(effects.map(call => call.method)).toEqual(['task_graph', 'task_graph', 'download_attachment']);
     await client.shutdown(); client = undefined;
   } catch (error) { throw new Error(`${error}\n${logs}`, { cause: error }); }
   finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }
@@ -301,7 +323,7 @@ export function apply(ctx){
       const call = value as { method: string; sessionId: string };
       if (call.method === 'send_message.context') return { target: 'chat-A', sender: { type: 'agent', agent_id: 'test' }, recipient: { kind: 'owner' }, channel: 'web' };
       if (call.method === 'send_message') return { status: 'sent', target: 'chat-A', message_id: 'sent-1' };
-      if (call.method === 'inbox.prepare') return {};
+      if (call.method === 'inbox.prepare') return {prepared:true};
       if (call.method === 'inbox') {
         const count = reads.get(call.sessionId) ?? 0; reads.set(call.sessionId, count + 1);
         return { target: 'chat-A', messages: [{ id: 'm' + count, sender: { type: 'user', id: 'owner' }, ...(count ? { reply_to: 'sent-1' } : {}), content: [{ type: 'text', text: count ? 'Yes.' : 'Prepare the two answers.' }] }] };
@@ -309,11 +331,11 @@ export function apply(ctx){
       throw new Error('Unexpected product call: ' + call.method);
     });
     const agents = ['normal', 'overflow'].map(agentId => ({ agentId, revision: '1', mode: 'global', provider: 'fixture', model: 'main', toolAllowlist: ['inbox', 'send_message', 'fixture_effect'],
-      knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'nano', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
+      knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'cc', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     for (const config of agents) {
       await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: home });
-      await client.rpc.request('session.submit', { sessionId: config.agentId, inputId: config.agentId, mode: 'followup', content: [{ type: 'text', text: 'Check Inbox' }], source: { kind: 'system', channel: 'inbox' } });
+      await client.rpc.request('session.submit', { sessionId: config.agentId, inputId: config.agentId, mode: 'followup', content: [{ type: 'text', text: 'Check Inbox' }], source: { kind: 'system', channel: 'inbox', actorId:config.agentId, messageId:config.agentId } });
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: config.agentId, inputId: config.agentId }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
     const observedNormal = await client.rpc.request('session.observe', { sessionId: 'normal' });
@@ -338,15 +360,26 @@ it.each([
   [{efforts:[{id:'high'},{id:'max'}],defaultEffort:'high'},'high'],
   [{efforts:[{id:'low'},{id:'high'}],defaultEffort:'high'},'low'],
   [undefined,undefined],
-])('preserves Nano review stages and evidence with supported model effort: %j',async(reasoning,expected)=>{
+])('preserves CC review stages and evidence with supported model effort: %j',async(reasoning,expected)=>{
   const {classify}=await import('../src/policy/classifier.js');
   const calls:any[]=[];
   const ctx={llm:{resolveModelInfo:async()=>({context:{contextWindow:100000},reasoning}),stream:async function*(options:any){calls.push(options);yield {type:'block-end',index:0,block:{type:'text',text:'<block>yes</block><reason>missing authority</reason>'}};yield {type:'finish',reason:{kind:'stop'}};}}};
-  const result=await classify(ctx as any,{exec:{agent:{session:{header:{cwd:'/tmp'}}},signal:new AbortController().signal},config:{mode:'global',approval:{...approvalDefaults,rules:'nano',globalRoot:'/tmp'}},sources:{transcript:async()=>'COMPLETE_HUMAN_EVIDENCE'},inherited:[],reviewer:{provider:'unchanged-provider',model:'unchanged-reviewer'}} as any);
+  const result=await classify(ctx as any,{exec:{agent:{session:{header:{cwd:'/tmp'}}},signal:new AbortController().signal},config:{mode:'global',approval:{...approvalDefaults,rules:'cc',globalRoot:'/tmp'}},sources:{transcript:async()=>'COMPLETE_HUMAN_EVIDENCE'},inherited:[],reviewer:{provider:'unchanged-provider',model:'unchanged-reviewer'}} as any);
   expect(result.decision.behavior).toBe('deny');
   expect(calls).toHaveLength(2);
   for(const call of calls){
     expect(call).toMatchObject({provider:'unchanged-provider',model:'unchanged-reviewer',reasoningEffort:expected});
     expect(call.messages[0].content[0].text).toContain('COMPLETE_HUMAN_EVIDENCE');
   }
+});
+
+it('normalizes legacy nano audit rows to cc and includes Role Agreement allow guidance in CC policy', async () => {
+  const { approvalAuditSchema } = await import('../src/policy/audit.js');
+  const parsed = approvalAuditSchema.parse(
+    { time: 1, callId: 'c1', tool: 'write', source: 'classifier_allow', decision: 'allow', reason: '', consecutive: 0, total: 0, rules: 'nano' },
+  );
+  expect(parsed.rules).toBe('cc');
+  const policy = await buildPolicy({ ...approvalDefaults, rules: 'cc', globalRoot: '/owner/.nanoassistant' }, '/repo');
+  expect(policy).toContain('Role Agreement:');
+  expect(policy).toContain('/repo/.nanoassistant/ROLE.md');
 });

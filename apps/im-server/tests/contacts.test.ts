@@ -11,8 +11,8 @@ function setup() {
   registerMessagingRoutes(app, f.ctx);
   f.db.exec("UPDATE users SET password_hash='registered',personal_space_enabled=1 WHERE username NOT LIKE 'agent:%'");
   const get = async (url: string) => app.inject({method:'GET',url,headers:{'x-user':'u1'}});
-  const agent = (id: string, space = 'company:default', owner = 'o2') => {
-    f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,created_at,updated_at) VALUES(?,?,'n',?,?, '2026-01-01','2026-01-01')").run(id, owner, `Älpha ${id}`, space);
+  const agent = (id: string, space = 'company:default', owner = 'o2', scope: 'team' | 'owner_only' = 'team') => {
+    f.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,space_id,collaboration_scope,created_at,updated_at) VALUES(?,?,'n',?,?,?, '2026-01-01','2026-01-01')").run(id, owner, `Älpha ${id}`, space, scope);
     f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?, '2026-01-01')").run(id, `agent:${id}`, id, owner);
   };
   return {...f,app,get,agent};
@@ -23,12 +23,15 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
   const expected: string[] = [];
   for (let i = 0; i < 180; i++) {
     const id = `p${String(i).padStart(3,'0')}`;
-    agent(id, i % 3 === 0 ? 'company:default' : 'personal:o2');
-    if (i % 3 === 0) expected.push(id);
+    const visibleToTeam = i % 3 === 0;
+    agent(id, i % 2 === 0 ? 'company:default' : 'personal:o2', 'o2', visibleToTeam ? 'team' : 'owner_only');
+    if (visibleToTeam) expected.push(id);
   }
   const first = (await get('/im/v1/contacts?kind=agent&q=%C3%A4LPHA')).json();
   expect(first.items.map((r:any)=>r.user_id)).toEqual(expected.slice(0,50));
   expect(first.next_cursor).toBe(expected[49]);
+  const owned = (await get('/im/v1/contacts?kind=agent&q=u2')).json();
+  expect(owned.items.map((r:any)=>r.user_id)).toEqual(expected.slice(0,50));
   const second = (await get(`/im/v1/contacts?kind=agent&q=%C3%A4LPHA&cursor=${first.next_cursor}`)).json();
   expect(second.items.map((r:any)=>r.user_id)).toEqual(expected.slice(50));
   expect(second.next_cursor).toBeNull();
@@ -36,7 +39,14 @@ it('paginates visible contacts without gaps across hidden candidates and keeps U
   expect((await get('/im/v1/contacts/p001')).statusCode).toBe(404);
   expect((await get('/im/v1/contacts/absent')).statusCode).toBe(404);
   const humans = (await get('/im/v1/contacts?kind=human')).json();
-  expect(humans.items.map((r:any)=>r.user_id)).toEqual(['u1','u2']);
+  expect(humans.items).toEqual([
+    {user_id:'u1',kind:'human',display_name:'u1',username:'alice',avatar_version:null},
+    {user_id:'u2',kind:'human',display_name:'u2',username:'bob',avatar_version:null},
+  ]);
+  expect((await get('/im/v1/contacts?kind=human&q=bob')).json().items.map((r:any)=>r.user_id)).toEqual(['u2']);
+  expect((await get('/im/v1/contacts?kind=human&q=%40bob')).json().items.map((r:any)=>r.user_id)).toEqual(['u2']);
+  expect((await get('/im/v1/contacts/u2')).json()).toEqual({user_id:'u2',kind:'human',display_name:'u2',username:'bob',avatar_version:null});
+  expect((await get('/im/v1/contacts/a1')).json()).toMatchObject({user_id:'a1',agent_id:'a',owner_id:'o1',owner_user_id:'u1',owner_display_name:'u1'});
   expect((await get('/im/v1/contacts?kind=invalid')).statusCode).toBe(400);
 });
 
@@ -45,7 +55,8 @@ it('shares live owner and personal-agent eligibility between list and detail', a
   agent('pa','personal:o2'); agent('stale'); agent('own','personal:o1','o1');
   db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='stale'").run();
   db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o2','u2','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
-  expect((await get('/im/v1/contacts/pa')).json()).toMatchObject({user_id:'pa',role:'personal'});
+  db.prepare("UPDATE agent_lifecycle SET desired='disabled',observed='disabled',applied_revision=revision WHERE agent_id='pa'").run();
+  expect((await get('/im/v1/contacts/pa')).json()).toMatchObject({user_id:'pa',role:'personal',lifecycle_disabled:true});
   expect((await get('/im/v1/contacts/pa')).json()).not.toHaveProperty('space_id');
   expect((await get('/im/v1/contacts/stale')).statusCode).toBe(404);
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u2'").run();
@@ -54,4 +65,55 @@ it('shares live owner and personal-agent eligibility between list and detail', a
   db.prepare("UPDATE users SET membership_status='none' WHERE id='u1'").run();
   expect((await get('/im/v1/contacts?kind=agent')).json().items.map((r:any)=>r.user_id)).toEqual(['own']);
   expect((await get('/im/v1/contacts/own')).statusCode).toBe(200);
+});
+
+it('preserves personal-agent work mode in list and detail for chat work entry points', async () => {
+  const {db,get,agent} = setup();
+  agent('pa','personal:o1','o1');
+  db.prepare("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='pa'").run();
+  db.prepare("INSERT INTO personal_agent_bindings(binding_id,owner_id,owner_user_id,agent_id,node_id,node_epoch,conversation_id,display_name,request_key,status,created_at) VALUES('pa','o1','u1','pa','n',1,'pa-chat','PA','pa','active','2026-01-01')").run();
+  const detail = (await get('/im/v1/contacts/pa')).json();
+  expect(detail).toMatchObject({agent_id:'pa',role:'personal',work_mode:'global'});
+  expect((await get('/im/v1/contacts?kind=agent')).json().items.find((row:any) => row.agent_id === 'pa')).toEqual(detail);
+  expect(detail).not.toHaveProperty('space_id');
+});
+
+it('publishes the directory badge only for a confirmed stop in the current generation', async () => {
+  const {db,get} = setup();
+  const badge = async () => (await get('/im/v1/contacts?kind=agent')).json().items[0].lifecycle_disabled;
+  const update = db.prepare('UPDATE agent_lifecycle SET desired=?,observed=?,revision=2,applied_revision=? WHERE agent_id=?');
+  update.run('disabled','stopping',1,'a');
+  expect(await badge()).toBe(false);
+  update.run('disabled','disabled',1,'a');
+  expect(await badge()).toBe(false);
+  update.run('disabled','disabled',2,'a');
+  expect(await badge()).toBe(true);
+  update.run('enabled','disabled',2,'a');
+  expect(await badge()).toBe(false);
+});
+
+it('pages by human, searches unseen owners by username or visible assistant, and rechecks visibility', async () => {
+  const {db,get,agent} = setup();
+  const insert = db.prepare(`INSERT INTO users(id,username,display_name,owner_id,password_hash,membership_status,created_at)
+    VALUES(?,?,?,?,'registered','active','2026-01-01')`);
+  const ids = Array.from({length:55}, (_, i) => 'p' + String(i).padStart(2,'0'));
+  for (const id of ids) insert.run(id,id,'A teammate','owner-' + id);
+  agent('linked','company:default','owner-p54');
+  agent('secret','company:default','owner-p54','owner_only');
+  db.prepare("UPDATE users SET avatar_version='photo-v1' WHERE id='p54'").run();
+  const first = (await get('/im/v1/people')).json();
+  expect(first.items.map((row:any) => row.person.user_id)).toEqual(ids.slice(0,50));
+  const next = (await get('/im/v1/people?cursor=' + first.next_cursor)).json();
+  expect(next.items.map((row:any) => row.person.user_id)).toEqual([...ids.slice(50),'u2','u1']);
+  expect(next.next_cursor).toBeNull();
+  const matched = (await get('/im/v1/people?q=' + encodeURIComponent('älpha linked'))).json().items;
+  expect(matched).toEqual([{person:{kind:'human',user_id:'p54',display_name:'A teammate',username:'p54',avatar_version:'photo-v1'},
+    agents:[(await get('/im/v1/contacts/linked')).json()]}]);
+  expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual(matched);
+  expect((await get('/im/v1/people?q=secret')).json().items).toEqual([]);
+  db.prepare("UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE agent_id='linked'").run();
+  expect((await get('/im/v1/people?q=linked')).json().items).toEqual([]);
+  db.prepare("UPDATE users SET membership_status='suspended' WHERE id='p54'").run();
+  expect((await get('/im/v1/people?q=%40P54')).json().items).toEqual([]);
+  expect((await get('/im/v1/people?cursor=invalid')).statusCode).toBe(400);
 });

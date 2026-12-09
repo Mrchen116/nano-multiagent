@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -48,41 +48,59 @@ const CONVS: Conversation[] = [
 
 describe("ConversationSidebar", () => {
   it('shows message matches alongside conversations, pages and opens the original', async () => {
-    const user = userEvent.setup(), select = vi.fn();
+    const select = vi.fn();
     const searchMessages = vi.fn(async (_q:string, _kind:string, cursor?:string) => cursor
-      ? {messages:[{message_id:'m2',conversation_id:'c2',conversation_name:'Sprint Planning',sender_name:'Bob',created_at:'2026-01-01T00:00:00Z',snippet:'plan older'}]}
+      ? {messages:[{message_id:'m2',thread_root_message_id:'root',conversation_id:'c2',conversation_name:'Sprint Planning',sender_name:'Bob',created_at:'2026-01-01T00:00:00Z',snippet:'plan older'}]}
       : {messages:[{message_id:'m1',conversation_id:'c2',conversation_name:'Sprint Planning',sender_name:'Alice',created_at:'2025-02-01T00:00:00Z',snippet:'plan approved'}],next_cursor:'next'});
     render(<ConversationSidebar conversations={CONVS} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} searchMessages={searchMessages} onSelectMessage={select} />);
-    await user.type(screen.getByRole('searchbox'), 'plan');
-    expect(await screen.findByRole('button', {name:/Alice: plan approved/})).toBeVisible();
-    expect(screen.getByRole('button', {name:/Alice: plan approved/})).toHaveTextContent('2025');
-    expect(screen.getByText('Conversations')).toBeVisible();
-    await user.click(screen.getByRole('button', {name:'Load more'}));
-    expect(await screen.findByRole('button', {name:/Bob: plan older/})).toBeVisible();
-    await user.click(screen.getByRole('button', {name:/Alice: plan approved/}));
-    expect(select).toHaveBeenCalledWith('c2','m1');
-    await user.click(screen.getByRole('tab', {name:'Group'}));
-    await waitFor(() => expect(searchMessages).toHaveBeenLastCalledWith('plan', 'group', undefined, expect.any(AbortSignal)));
+    vi.useFakeTimers();
+    try {
+      const input = screen.getByRole('searchbox');
+      fireEvent.focus(input);
+      fireEvent.change(input, {target: {value: 'plan'}});
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      const ordinary = screen.getByRole('button', {name:/Alice: plan approved/});
+      expect(ordinary).toHaveTextContent('2025');
+      expect(screen.getByText('Conversations')).toBeVisible();
+      await act(async () => { fireEvent.click(screen.getByRole('button', {name:'Load more'})); });
+      fireEvent.click(ordinary);
+      expect(select).toHaveBeenCalledWith('c2','m1');
+      fireEvent.click(screen.getByRole('button', {name:/Bob: plan older/}));
+      expect(select).toHaveBeenCalledWith('c2','m2','root');
+      fireEvent.click(screen.getByRole('tab', {name:'Group'}));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(searchMessages).toHaveBeenLastCalledWith('plan', 'group', undefined, expect.any(AbortSignal));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('restores a search and category after the sidebar is remounted', async () => {
-    const user = userEvent.setup();
     let saved: {query:string; filter:'all' | 'group'; pages:number; scrollTop:number} = {query:'',filter:'all',pages:1,scrollTop:0};
     const searchMessages = vi.fn(async (_query:string, _kind:string, cursor?:string) => cursor
       ? {messages:[{message_id:'m2',conversation_id:'c2',conversation_name:'Team',sender_name:'Bob',created_at:'2025-01-01',snippet:'plan second'}]}
       : {messages:[{message_id:'m1',conversation_id:'c2',conversation_name:'Team',sender_name:'Alice',created_at:'2025-01-01',snippet:'plan first'}],next_cursor:'next'});
     const props = {conversations:CONVS, activeConversationId:null, onSelect:() => {}, onNewGroup:() => {}, searchMessages};
     const view = render(<ConversationSidebar {...props} onSearchChange={state => { if (state.filter === 'all' || state.filter === 'group') saved = {...state, filter:state.filter}; }} />);
-    await user.type(screen.getByRole('searchbox'), 'plan');
-    await user.click(screen.getByRole('tab', {name:'Group'}));
-    await user.click(await screen.findByRole('button', {name:'Load more'}));
-    expect(await screen.findByRole('button', {name:/Bob: plan second/})).toBeVisible();
-    view.unmount();
-    render(<ConversationSidebar {...props} initialSearch={saved} />);
-    expect(screen.getByRole('searchbox')).toHaveValue('plan');
-    expect(screen.getByRole('tab', {name:'Group'})).toHaveAttribute('aria-selected','true');
-    expect(await screen.findByRole('button', {name:/Bob: plan second/})).toBeVisible();
-    await waitFor(() => expect(searchMessages).toHaveBeenLastCalledWith('plan','group','next',expect.any(AbortSignal)));
+    vi.useFakeTimers();
+    try {
+      const search = screen.getByRole('searchbox');
+      fireEvent.focus(search);
+      fireEvent.change(search, {target: {value: 'plan'}});
+      fireEvent.click(screen.getByRole('tab', {name:'Group'}));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      await act(async () => {fireEvent.click(screen.getByRole('button', {name:'Load more'}));});
+      expect(screen.getByRole('button', {name:/Bob: plan second/})).toBeVisible();
+      view.unmount();
+      render(<ConversationSidebar {...props} initialSearch={saved} />);
+      expect(screen.getByRole('searchbox')).toHaveValue('plan');
+      expect(screen.getByRole('tab', {name:'Group'})).toHaveAttribute('aria-selected','true');
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(screen.getByRole('button', {name:/Bob: plan second/})).toBeVisible();
+      expect(searchMessages).toHaveBeenLastCalledWith('plan','group','next',expect.any(AbortSignal));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts at the top when search changes before a saved position is restored', async () => {
@@ -155,11 +173,30 @@ describe("ConversationSidebar", () => {
   it("includes two-Agent directs in Network alongside Agent groups", async () => {
     const user = userEvent.setup();
     const observed = conv({id:"observation",title:"Atlas ↔ Scout",direct_kind:"agent-agent",is_observer:true,can_write:false,participants:[{type:"agent",id:"atlas"},{type:"agent",id:"scout"}]});
-    render(<ConversationSidebar conversations={[...CONVS,observed]} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} />);
+    const paObserved = conv({id:"pa-observation",title:"Bob ↔ My PA",direct_kind:"user-agent",is_observer:true,can_write:false,participants:[{type:"user",id:"bob"},{type:"agent",id:"my-pa",role:"personal"}]});
+    render(<ConversationSidebar conversations={[...CONVS,observed,paObserved]} activeConversationId={null} onSelect={() => {}} onNewGroup={() => {}} />);
+
+    // Default All tab excludes all read-only observer conversations
+    expect(screen.queryByRole("button", {name:/Atlas ↔ Scout/})).toBeNull();
+    expect(screen.queryByRole("button", {name:/Bob ↔ My PA/})).toBeNull();
+    expect(screen.getByRole("button", {name:/Assistant/})).toBeVisible();
+
+    // Agent tab excludes observer PA directs
+    await user.click(screen.getByRole("tab", {name:"Agent"}));
+    expect(screen.queryByRole("button", {name:/Bob ↔ My PA/})).toBeNull();
+    expect(screen.getByRole("button", {name:/Assistant/})).toBeVisible();
+
+    // Network tab gathers all observer conversations alongside agent-only groups
     await user.click(screen.getByRole("tab", {name:"Network"}));
     expect(screen.getByRole("button", {name:/Atlas ↔ Scout/})).toBeVisible();
+    expect(screen.getByRole("button", {name:/Bob ↔ My PA/})).toBeVisible();
     expect(screen.getByRole("button", {name:/Deploy: agent network/})).toBeVisible();
     expect(screen.queryByRole("button", {name:/Assistant/})).toBeNull();
+
+    // Searching in All still finds observer conversations
+    await user.click(screen.getByRole("tab", {name:"All"}));
+    await user.type(screen.getByRole("searchbox"), "Bob");
+    expect(screen.getByRole("button", {name:/Bob ↔ My PA/})).toBeVisible();
   });
 
   it("filters by search query against title + preview", async () => {
@@ -370,6 +407,129 @@ describe("ConversationSidebar", () => {
     const row = screen.getByRole("button", { name: /Assistant/ });
     expect(within(row).getByText("2")).toBeInTheDocument();
   });
+
+  it("focuses search via Cmd/Ctrl+K unless a dialog or distill mode is active, and recalls unchatted contacts", async () => {
+    const user = userEvent.setup();
+    const startDirect = vi.fn();
+    const externalShadow = conv({
+      id: "ext-dm",
+      title: "Lin Xia (Feishu)",
+      type: "direct",
+      direct_kind: "user-user",
+      external_source: { provider: "feishu", chat_id: "oc_1" } as unknown as Conversation["external_source"],
+      participants: [{ type: "user", id: "u1" }, { type: "user", id: "u-lin", display_name: "Lin Xia" }]
+    });
+    const observedAgentChat = conv({
+      id: "obs-agents",
+      title: "Atlas ↔ Lin Ops",
+      type: "direct",
+      direct_kind: "agent-agent",
+      is_observer: true,
+      can_write: false,
+      participants: [{ type: "agent", id: "atlas" }, { type: "agent", id: "lin-ops", display_name: "Lin Ops" }]
+    });
+    render(
+      <ConversationSidebar
+        conversations={[...CONVS, externalShadow, observedAgentChat]}
+        selfUserId="u1"
+        activeConversationId={null}
+        onSelect={() => {}}
+        onNewGroup={() => {}}
+        searchMessages={async () => ({ messages: [] })}
+        contacts={[
+          { user_id: "u1", kind: "human", display_name: "Me", username: "me" },
+          { user_id: "a-ops", kind: "agent", agent_id: "lin-ops", display_name: "Lin Ops", owner_display_name: "Lin Xia" },
+          { user_id: "u-lin", kind: "human", display_name: "Lin Xia", username: "linxia" }
+        ]}
+        onStartDirectChat={startDirect}
+      />
+    );
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const input = screen.getByRole("searchbox");
+    expect(input).toHaveFocus();
+    await user.type(input, "@linxia");
+    expect(screen.getByText("Contacts")).toBeVisible();
+    const linBtn = screen.getByRole("button", { name: /Lin Xia.*@linxia/i });
+    expect(linBtn).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(startDirect).toHaveBeenCalledWith(expect.objectContaining({ user_id: "u-lin", username: "linxia" }));
+
+    await user.clear(input);
+    await user.type(input, "Lin Ops");
+    expect(screen.getByRole("button", { name: /Atlas ↔ Lin Ops/ })).toBeVisible();
+    // Agent-to-agent observer stream must not suppress direct 1:1 contact recall for Lin Ops.
+    expect(screen.getByRole("button", { name: /Lin Ops.*Lin Xia/i })).toBeVisible();
+  });
+
+  it("lists unchatted colleagues under the People tab in browse mode", async () => {
+    const user = userEvent.setup();
+    const startDirect = vi.fn();
+    render(
+      <ConversationSidebar
+        conversations={CONVS}
+        selfUserId="u1"
+        activeConversationId={null}
+        onSelect={() => {}}
+        onNewGroup={() => {}}
+        contacts={[
+          { user_id: "u1", kind: "human", display_name: "Me", username: "me" },
+          { user_id: "u-chen", kind: "human", display_name: "Chen Ming", username: "chenming" },
+          { user_id: "pa-chen", kind: "agent", role: "personal", agent_id: "pa-c", owner_id: "o-chen", owner_user_id: "u-chen", display_name: "Ming PA" }
+        ]}
+        onStartDirectChat={startDirect}
+      />
+    );
+    await user.click(screen.getByRole("tab", { name: "People" }));
+    expect(screen.queryByText("No conversations")).toBeNull();
+    expect(screen.getByText("Teammates")).toBeVisible();
+    const row = screen.getByRole("button", { name: /Chen Ming/ });
+    expect(row).toHaveTextContent("@chenming");
+    expect(row).toHaveTextContent("PA: Ming PA");
+    await user.click(row);
+    expect(startDirect).toHaveBeenCalledWith(expect.objectContaining({ user_id: "u-chen" }));
+  });
+
+  it("caps search contact matches to top 5 with inline expand and caps People tab unchatted colleagues with directory link", async () => {
+    const user = userEvent.setup();
+    const openDirectory = vi.fn();
+    const contacts = [
+      { user_id: "u1", kind: "human" as const, display_name: "Me", username: "me" },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        user_id: `u-team-${idx + 1}`,
+        kind: "human" as const,
+        display_name: `Teammate ${idx + 1}`,
+        username: `mate${idx + 1}`
+      }))
+    ];
+    render(
+      <ConversationSidebar
+        conversations={CONVS}
+        selfUserId="u1"
+        activeConversationId={null}
+        onSelect={() => {}}
+        onNewGroup={() => {}}
+        contacts={contacts}
+        onStartDirectChat={vi.fn()}
+        onOpenPeopleDirectory={openDirectory}
+        searchMessages={async () => ({ messages: [] })}
+      />
+    );
+
+    // 1. Browse mode under People tab caps unchatted teammates to 6 and shows People directory jump.
+    await user.click(screen.getByRole("tab", { name: "People" }));
+    expect(screen.getByRole("button", { name: /Teammate 6/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Teammate 7/ })).toBeNull();
+    const dirBtn = screen.getByRole("button", { name: /View all in People \(8\)/ });
+    await user.click(dirBtn);
+    expect(openDirectory).toHaveBeenCalledTimes(1);
+
+    // 2. Search mode caps matched contacts to 5 until expanded in place.
+    await user.type(screen.getByRole("searchbox"), "Teammate");
+    expect(screen.getByRole("button", { name: /Teammate 5/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Teammate 6/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show all 8 contacts" }));
+    expect(screen.getByRole("button", { name: /Teammate 8/ })).toBeVisible();
+  });
 });
 
 it.each([false, true])("resolves agent/user mentions in preview and search (distill=%s)", async (distillMode) => {
@@ -388,6 +548,24 @@ it.each([false, true])("resolves agent/user mentions in preview and search (dist
   expect(view.container.textContent).not.toContain("<mention");
 });
 
+
+it("renders titled and untitled cards in the conversation list in the selected language", async () => {
+  const conversations = [
+    conv({id:"titled",title:"Reading group",type:"group",last_message_card:{title:"读书会预算"},last_message_sender_name:"读书会助手"}),
+    conv({id:"untitled",title:"Weekend plans",last_message_card:{title:null},last_message_sender_name:"读书会助手"}),
+    conv({id:"text",title:"Plans",type:"group",last_message_preview:"周六见",last_message_sender_name:"林悦"})
+  ];
+  try {
+    await act(async()=>{await i18n.changeLanguage("zh");});
+    render(<ConversationSidebar conversations={conversations} activeConversationId={null} onSelect={()=>{}} onNewGroup={()=>{}} />);
+    expect(screen.getByText("读书会助手: 互动卡片 · 读书会预算")).toBeVisible();
+    expect(screen.getByText("互动卡片")).toBeVisible();
+    expect(screen.getByText("林悦: 周六见")).toBeVisible();
+    await act(async()=>{await i18n.changeLanguage("en");});
+    expect(screen.getByText("读书会助手: Interactive card · 读书会预算")).toBeVisible();
+    expect(screen.getByText("Interactive card")).toBeVisible();
+  } finally {await act(async()=>{await i18n.changeLanguage("en");});}
+});
 
 it("renders structured notice previews in the selected language and updates after a normal message", async () => {
   const conversation = conv({id:"notice-chat",title:"Notices",last_message_preview:"· background self-evolution review: skills updated",

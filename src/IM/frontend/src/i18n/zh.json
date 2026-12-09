@@ -1,4 +1,18 @@
 {
+  "app": {
+    "routeError": {
+      "title": "页面遇到了一些问题",
+      "descriptionReloadOnly": "当前页面加载或渲染失败，请刷新页面重试。",
+      "descriptionWithChats": "当前页面加载或渲染失败，请刷新页面或返回聊天重试。",
+      "descriptionWithHome": "当前页面加载或渲染失败，请刷新页面或返回首页重试。",
+      "chunkTitle": "页面资源加载失败",
+      "chunkDescription": "应用可能已更新或网络连接中断，请刷新页面重试。",
+      "reload": "刷新页面",
+      "backToChats": "返回聊天",
+      "backToHome": "返回首页",
+      "details": "技术详情"
+    }
+  },
   "httpErrors": {
     "responseUnavailable": "暂时无法获取服务器响应（HTTP {{status}}），请稍后查看操作结果。"
   },
@@ -6,18 +20,16 @@
     "language": {
       "label": "语言"
     },
-    "context": {
-      "eyebrow": "你的个人助手空间",
-      "title": "让人与 Agent 在一个工作区协作",
-      "body": "从聊天开始，在不同设备上连接你的 Agent，一起跟进长期任务。",
-      "people": "与团队成员共同使用 Agent",
-      "agents": "在同一个聊天里协作多个 Agent",
-      "devices": "在你的设备上管理和运行"
-    },
     "common": {
       "optional": "可选",
       "showPassword": "显示密码",
-      "hidePassword": "隐藏密码"
+      "hidePassword": "隐藏密码",
+      "restoring": "正在恢复你的登录…",
+      "or": "或",
+      "backToLogin": "返回登录",
+      "retry": "重试",
+      "copy": "复制",
+      "copied": "已复制"
     },
     "feedback": {
       "usernameRequired": "请填写用户名。",
@@ -31,23 +43,64 @@
       "reservedUsername": "请更换一个用户名。",
       "usernameTaken": "该用户名已被占用。",
       "invalidCredentials": "用户名或密码错误。",
-      "serviceUnavailable": "认证服务暂时不可用，请稍后重试。"
+      "setupAlreadyCompleted": "此实例已完成管理员初始化，请前往登录。",
+      "serviceUnavailable": "认证服务暂时不可用，请稍后重试。",
+      "recoveryTitle": "暂时无法连接到服务",
+      "recoverySubtitle": "请检查网络连接，或稍后重试恢复当前页面。",
+      "identifierTooLong": "账号不能超过 254 个字符。",
+      "emailRequired": "请填写邮箱地址。",
+      "emailInvalid": "请输入有效的邮箱地址。",
+      "emailTaken": "该邮箱已被注册。",
+      "emailCodeRequired": "请填写 6 位验证码。",
+      "emailCodeInvalid": "验证码无效或已过期。",
+      "inviteCodeRequired": "请填写邀请码后再注册。",
+      "inviteCodeInvalid": "邀请码无效、已过期或次数已用尽。",
+      "registrationClosed": "当前实例已关闭公开注册。",
+      "oauthCancelled": "已取消第三方授权，可随时重试。",
+      "oauthStateInvalid": "登录会话已过期，请重新尝试。",
+      "oauthProviderError": "第三方登录暂时失败，请稍后重试。",
+      "oauthMissingEmail": "你的第三方账号缺少可用的已验证主邮箱，无法完成登录。",
+      "oauthEmailUnverifiedConflict": "该邮箱对应账号尚未验证邮箱，为保护账号安全请先用原密码登录后再绑定。",
+      "oauthCodeInvalid": "授权凭证已过期，请重新登录。",
+      "oauthAlreadyLinked": "该第三方账号已被绑定。",
+      "currentPasswordRequired": "请输入当前密码。",
+      "currentPasswordInvalid": "当前密码不正确。",
+      "lastAuthMethod": "这是当前唯一可用的登录方式，请先设置密码或绑定其他方式后再解绑。",
+      "resetLinkInvalid": "该密码重置链接无效或已过期。"
     },
     "login": {
-      "kicker": "欢迎回来",
-      "title": "登录",
-      "subtitle": "继续你的对话和 Agent 工作。",
+      "title": "欢迎回来",
+      "subtitle": "登录 Crewden，继续你的工作。",
       "username": "用户名",
       "password": "密码",
       "submit": "登录",
       "submitting": "登录中…",
       "noAccount": "还没有账号?",
-      "registerLink": "创建一个"
+      "registerLink": "创建账号",
+      "emailOrUsername": "邮箱或用户名",
+      "forgotPassword": "忘记密码？",
+      "continueGoogle": "使用 Google 继续",
+      "continueGithub": "使用 GitHub 继续",
+      "configError": "暂时无法加载登录方式，请重试。"
+    },
+    "setup": {
+      "title": "初始化 Crewden",
+      "subtitle": "创建首个管理员账号，完成当前自部署实例的初始化。",
+      "username": "管理员用户名",
+      "displayName": "显示名",
+      "displayHint": "留空时使用用户名。",
+      "password": "密码",
+      "passwordHint": "至少 8 位。",
+      "submit": "创建管理员",
+      "submitting": "正在初始化实例…",
+      "loading": "正在检查实例初始化状态…",
+      "configError": "暂时无法读取实例初始化状态，请重试。",
+      "oneTimeNote": "创建首个管理员后，此初始化页面将永久关闭。",
+      "goToLogin": "前往登录"
     },
     "register": {
-      "kicker": "开始使用",
-      "title": "创建账号",
-      "subtitle": "创建账号后即可使用自己的个人空间，无需等待审批。",
+      "title": "创建你的账号",
+      "subtitle": "先拥有自己的空间，再开始设置你的个人助手。",
       "username": "用户名",
       "password": "密码",
       "displayName": "显示名",
@@ -56,14 +109,77 @@
       "submit": "创建账号",
       "submitting": "创建中…",
       "haveAccount": "已有账号?",
-      "loginLink": "去登录"
+      "loginLink": "去登录",
+      "email": "邮箱",
+      "emailCode": "邮箱验证码",
+      "sendCode": "发送验证码",
+      "resendIn": "{{seconds}} 秒后重发",
+      "codeSent": "验证码已发送到你的邮箱。",
+      "inviteCode": "邀请码",
+      "inviteCodeHint": "当前实例需要有效邀请码才能注册。",
+      "closedTitle": "已关闭公开注册",
+      "closedDescription": "当前实例暂不开放新账号公开注册。",
+      "continueGoogle": "使用 Google 继续",
+      "continueGithub": "使用 GitHub 继续",
+      "displayHintEmail": "留空时默认使用邮箱前缀。",
+      "continueEmail": "继续",
+      "sendingCode": "发送验证码中…",
+      "verifyTitle": "验证你的邮箱",
+      "verifySubtitlePrefix": "我们已向 ",
+      "verifySubtitleSuffix": " 发送了 6 位验证码。",
+      "changeEmail": "修改",
+      "resendCode": "重新发送",
+      "emailCodePlaceholder": "6 位验证码"
     },
-    "logout": "退出登录"
+    "logout": "退出登录",
+    "scene": {
+      "title": "你的工作，\n有人一起推进。",
+      "intro": "从一句讨论，到准备好的成果。让个人助手和数字同事，接住接下来的工作。",
+      "description": "协作示意：你提出发布变更，个人助手、工程与 QA 分工协作，带回等待你审阅的发布说明。",
+      "you": "你",
+      "request": "发布改到周五，帮我把相关工作一起跟上。",
+      "assistant": "你的助手",
+      "colleague": "工程同事",
+      "quality": "QA 同事",
+      "document": "发布更新说明",
+      "result": "新时间、客户说明与验证结果，已经整理在一起。",
+      "review": "准备好了，等你确认",
+      "caption": "协作示意 · 注册后可设置自己的助手"
+    },
+    "forgot": {
+      "title": "找回密码",
+      "subtitle": "输入你的注册邮箱以接收 6 位重置验证码。",
+      "adminSubtitle": "当前实例的密码找回由管理员协助处理。",
+      "adminNotice": "当前实例未开启邮件找回，请联系管理员重置密码。",
+      "email": "邮箱",
+      "sendCode": "发送重置验证码",
+      "sending": "发送中…",
+      "sentNotice": "如果该已验证邮箱已注册，我们已向其发送 6 位重置验证码。",
+      "code": "6 位验证码",
+      "newPassword": "新密码",
+      "submit": "重置密码",
+      "submitting": "重置中…",
+      "success": "密码已重置，现在可以使用新密码登录。"
+    },
+    "resetLink": {
+      "title": "设置新密码",
+      "subtitle": "为你的 Crewden 账号设置一个新的登录密码。",
+      "checking": "正在验证重置链接…",
+      "targetAccount": "正在为 {{name}}（@{{username}}）重设密码",
+      "newPassword": "新密码",
+      "submit": "保存新密码",
+      "submitting": "保存中…",
+      "success": "密码已更新，请使用新密码重新登录。"
+    },
+    "oauth": {
+      "completing": "正在完成登录…"
+    }
   },
   "shell": {
-    "appName": "nano IM",
+    "appName": "Crewden",
     "tabs": {
       "chat": "聊天",
+      "people": "同事",
       "agents": "智能体",
       "me": "我",
       "tasks": "任务"
@@ -71,11 +187,34 @@
     "userMenu": {
       "newAgent": "新建 Agent",
       "nodes": "节点",
+      "models": "AI 模型与 API",
       "account": "账号",
-      "policies": "策略",
+      "policies": "用量与团队规则",
       "language": "语言",
+      "downloadApps": "下载客户端",
       "signOut": "退出登录"
-    }
+    },
+    "home": "Crewden 工作空间"
+  },
+  "people": {
+    "loadedCount": "已显示 {{count}} 人",
+    "loadMore": "加载更多",
+    "title": "同事",
+    "subtitle": "查看团队成员、公开个人助手与负责的数字员工，直接发起沟通。",
+    "search": "按姓名或 @用户名搜索同事…",
+    "count": "{{count}} 位成员",
+    "you": "你",
+    "accountLink": "个人资料",
+    "manageMembers": "成员与审批",
+    "message": "发消息",
+    "personalAssistant": "公开个人助手",
+    "managedAgents": "负责的数字员工",
+    "noSearchResults": "没有找到匹配的同事",
+    "loadError": "暂时无法加载团队成员列表。",
+    "retry": "重试",
+    "personalSpaceTitle": "你当前处于个人空间",
+    "personalSpaceBody": "加入团队并通过管理员批准后，可在这里看到团队同事、他们的公开个人助手与共享数字员工，并直接发起协作。",
+    "openTeamAccess": "查看团队资格"
   },
   "me": {
     "title": "我",
@@ -83,7 +222,14 @@
       "account": "账号",
       "accountSubtitle": "个人资料与空间",
       "nodes": "节点",
-      "nodesSubtitle": "资料与网关",
+      "nodesSubtitle": "运行助手的电脑与服务器",
+      "nodesConnectedPrefix": "运行助手的电脑与服务器",
+      "models": "AI 模型与 API",
+      "modelsSubtitle": "模型接入与 API 密钥配置",
+      "policies": "用量与团队规则",
+      "policiesSubtitle": "附件存储用量与团队运行预设",
+      "companySubtitle": "成员审批与团队访问权限",
+      "downloadAppsSubtitle": "获取 macOS、Windows 与手机客户端",
       "language": "语言",
       "notifications": "通知",
       "signOut": "退出登录"
@@ -105,6 +251,7 @@
     "cancel": "取消",
     "create": "创建",
     "delete": "删除",
+    "close": "关闭",
     "back": "返回",
     "retry": "重试",
     "empty": "暂无内容。",
@@ -116,11 +263,16 @@
     "nav": {
       "agents": "智能体",
       "nodes": "节点",
-      "account": "账户"
+      "account": "账号"
+    },
+    "models": {
+      "title": "AI 模型与 API",
+      "subtitle": "配置助手使用的 AI 模型与 API 密钥。",
+      "backToModels": "← AI 模型与 API"
     },
     "nodes": {
-      "title": "电脑",
-      "subtitle": "管理已连接的电脑和电脑端更新。",
+      "title": "节点",
+      "subtitle": "管理已连接的节点（电脑与服务器）及更新。",
       "loading": "节点加载中…",
       "empty": "还没有绑定设备",
       "emptyBody": "绑定设备后，就可以在上面运行和管理自己的 Agent。",
@@ -167,6 +319,25 @@
         "createdAt": "加入时间",
         "displayNameHint": "显示在聊天、任务和成员列表中。",
         "details": "账号详情"
+      },
+      "avatar": {
+        "upload": "上传头像",
+        "change": "更换头像",
+        "remove": "移除",
+        "changeTrigger": "更换个人头像",
+        "cropTitle": "调整头像",
+        "cropDescription": "拖拽平移并缩放图片以设置圆形个人头像。",
+        "zoomLabel": "缩放比例",
+        "reselect": "重新选择",
+        "cancel": "取消",
+        "close": "关闭",
+        "invalidFileError": "仅支持 5 MB 以内的静态 PNG、JPEG 或 WebP 图片，当前已生效头像保持不变。",
+        "emptyError": "所选图片文件为空，请选择有效的静态图片。",
+        "decodeError": "图片无法解码，请选择其他静态图片。",
+        "rateLimitedError": "头像操作过于频繁，请稍后再试。",
+        "saveError": "头像更新失败，当前已生效头像保持不变。",
+        "updatedStatus": "个人头像已更新。",
+        "removedStatus": "已移除自定义头像，恢复默认圆章。"
       },
       "defaults": {
         "heading": "设备",
@@ -228,12 +399,43 @@
         "summary_other": "已连接 {{count}} 台电脑",
         "empty": "还没有连接电脑，连接后即可运行助手。",
         "manage": "管理电脑"
+      },
+      "security": {
+        "heading": "登录与安全",
+        "subtitle": "管理你的邮箱、密码与第三方快捷登录方式。",
+        "loadFailed": "暂时无法读取登录与安全设置。",
+        "emailLabel": "邮箱",
+        "emailUnlinked": "未绑定邮箱",
+        "emailVerified": "已验证",
+        "emailUnverified": "未验证",
+        "bindEmail": "绑定邮箱",
+        "changeEmail": "更换邮箱",
+        "newEmail": "新邮箱地址",
+        "emailSaved": "邮箱已验证并更新。",
+        "passwordLabel": "密码",
+        "passwordSet": "已设置密码",
+        "passwordNotSet": "尚未设置密码",
+        "changePassword": "修改密码",
+        "setPassword": "设置密码",
+        "currentPassword": "当前密码",
+        "newPassword": "新密码",
+        "savePassword": "保存密码",
+        "savingPassword": "保存中…",
+        "passwordSaved": "密码已更新，其他设备的旧会话已退出。",
+        "oauthLabel": "第三方登录",
+        "linked": "已绑定",
+        "notLinked": "未绑定",
+        "linkAction": "绑定",
+        "unlinkAction": "解绑",
+        "oauthLinkedFeedback": "已成功绑定 {{provider}} 账号。",
+        "oauthUnlinkedFeedback": "已解绑 {{provider}} 账号。",
+        "lastMethodHint": "请至少保留一种可用的登录方式。"
       }
     },
     "policies": {
-      "title": "策略",
-      "subtitle": "查看实际存储状态，维护团队策略预设。",
-      "loading": "加载策略中…",
+      "title": "用量与团队规则",
+      "subtitle": "查看实际附件存储用量，维护团队运行与安全策略预设。",
+      "loading": "加载中…",
       "fields": {
         "defaultModel": "默认模型",
         "defaultModelHint": "未设置 agent 级覆盖时使用的模型。",
@@ -261,7 +463,7 @@
       "presetsSubtitle": "保存的是预设值，尚未接入执行。",
       "notAppliedTitle": "这些预设目前不会改变实际运行",
       "notAppliedHint": "模型、轮次、审计、限流、附件大小和留存预设目前仅保存记录。实际模型在助手设置中管理；实际附件限制以服务端为准。",
-      "manageModels": "管理模型服务",
+      "manageModels": "管理 AI 模型与 API",
       "groups": {
         "runtime": {
           "title": "运行预设",
@@ -320,6 +522,10 @@
       "retained": "已保留当前功能需要的能力，其余选择已取消",
       "activeTasks": "还有进行中或等待中的任务，请先暂停或结束这些任务，再关闭 Task",
       "activeSchedules": "还有生效中的定时任务，请先停用或删除这些安排，再关闭 Cron",
+      "providedByPlugin": "此工具由插件「{{plugin}}」提供，请在「插件」页关闭",
+      "providedByPluginGeneric": "此工具由当前 Agent 已启用的插件提供，请在「插件」页关闭",
+      "pluginRequiresManager": "此工具由插件「{{plugin}}」提供，需先开启「插件开发与管理」或 plugin_manager",
+      "pluginRequiresManagerGeneric": "此 Agent 插件工具需先开启「插件开发与管理」或 plugin_manager",
       "fixed": "这是当前模式的基础能力，不能关闭",
       "busy": "该能力正在使用中，请稍后再试",
       "unavailable": "暂时无法确认能力状态，请稍后再试"
@@ -331,11 +537,12 @@
     "title": "Agents",
     "newButton": "创建 Agent",
     "loadError": "无法加载 Agent 列表。",
+    "unavailablePrivate": "该助手不存在或当前未对外开放。",
     "retry": "重试",
     "openNodes": "前往节点",
     "empty": {
       "title": "还没有 Agent",
-      "body": "前往节点页,在在线的已绑定节点上创建第一个运行时配置。"
+      "body": "前往节点页，在已连接且在线的节点上创建第一个助手。"
     },
     "rowStatus": {
       "online": "{{id}} 在线",
@@ -361,12 +568,166 @@
         "overview": "概览",
         "config": "配置",
         "channels": "通道",
+        "events": "事件源",
         "skills": "技能",
         "sessions": "会话",
         "overviewPlaceholder": "本期不设计概览页。保持空态，后续单独设计。",
         "channelsPlaceholder": "本期不设计通道页。保持空态，后续单独设计。",
         "sessionsPlaceholder": "本期不设计会话页。保持空态，后续单独设计。",
         "plugins": "插件"
+      }
+    },
+    "eventSources": {
+      "title": "外部事件源",
+      "subtitle": "接入 Gmail、通用 Webhook 或本机监听程序，让助手在空闲时静默沉淀信息，紧急事项及时唤醒。",
+      "chatAssist": "去聊天让助手帮我接入",
+      "addButton": "+ 添加事件源",
+      "addFirstButton": "+ 添加第一个事件源",
+      "offlineBanner": "当前设备离线或处于只读状态，仅支持查看事件源与最近记录；设备恢复在线后可新增、编辑或重启事件源。",
+      "oauthSuccess": "Gmail 授权已完成，节点正在启动增量监听。",
+      "oauthError": "Gmail 授权未完成{{reason}}，请稍后重试。",
+      "dismiss": "知道了",
+      "loading": "正在加载外部事件源…",
+      "loadError": "无法加载外部事件源：{{error}}",
+      "retry": "重试",
+      "emptyTitle": "尚未配置外部事件源",
+      "emptyDesc": "你可以接入个人 Gmail 邮箱、创建专属 Webhook 地址供手机快捷指令推送，或在聊天中让助手帮你编写并注册本机 SDK 监听脚本。",
+      "type": {
+        "gmail": "Gmail 邮箱",
+        "gmailDesc": "内置官方源 · 授权接入与增量监听",
+        "webhook": "通用外部推送",
+        "webhookDesc": "专属推送地址 + 令牌（快捷指令/Webhook）",
+        "local_plugin": "节点本地监听",
+        "local_pluginDesc": "受管本地程序（局域网/自定义脚本）"
+      },
+      "status": {
+        "disabled": "已停用",
+        "auth_expired": "需重新授权",
+        "error": "运行异常",
+        "starting": "启动中",
+        "running": "运行中"
+      },
+      "delivery": {
+        "silent_inbox": "静默入箱",
+        "immediate_wake": "及时唤醒",
+        "defaultLabel": "默认投递：",
+        "defaultSilent": "静默入箱（默认）",
+        "defaultWake": "及时唤醒",
+        "overrideLabel": "强制覆写策略（可选）",
+        "overrideNone": "不覆写（按推送请求自身设置）",
+        "overrideSilent": "全部强制静默入箱",
+        "overrideWake": "全部强制及时唤醒"
+      },
+      "meta": {
+        "account": "账号：{{email}}",
+        "interval": "检查间隔：{{seconds}} 秒",
+        "wakeKeywords": "唤醒词：{{keywords}}",
+        "token": "令牌：{{preview}}",
+        "rejected": "已拦截无效请求 {{count}} 次",
+        "cwd": "目录：{{cwd}}",
+        "secretConfigured": "已配置环境变量凭据",
+        "lastActivity": "最近活跃：{{time}}"
+      },
+      "actions": {
+        "enable": "启用",
+        "disable": "停用",
+        "copyUrl": "复制地址",
+        "copied": "已复制",
+        "rotateToken": "轮换令牌",
+        "edit": "编辑",
+        "delete": "删除",
+        "authorize": "前往授权",
+        "reauthorize": "重新授权",
+        "retryNow": "立即重试",
+        "showRecent": "▸ 查看最近事件",
+        "hideRecent": "▾ 收起最近事件",
+        "cancel": "取消",
+        "close": "关闭",
+        "save": "保存",
+        "saving": "保存中…",
+        "saveAndAuthorize": "保存并前往 Google 授权",
+        "confirmDelete": "确认删除"
+      },
+      "banner": {
+        "authExpired": "授权已失效或尚未完成，事件监听已暂停。完成授权后将自动恢复。",
+        "runtimeError": "事件源运行出现异常，请检查配置或尝试重新启动。",
+        "diagnostics": "查看诊断详情",
+        "gmailNotConfigured": "当前服务端尚未配置 Google OAuth 凭据，保存后暂无法跳转授权，请联系管理员配置。",
+        "gmailSavedNoOAuth": "Gmail 事件源已保存，但服务端尚未配置 Google OAuth 凭据，暂无法发起授权。"
+      },
+      "recent": {
+        "loading": "正在加载最近事件…",
+        "error": "无法加载最近事件：{{error}}",
+        "empty": "暂无已接收事件。"
+      },
+      "modal": {
+        "createTitle": "添加外部事件源",
+        "editTitle": "编辑外部事件源",
+        "typeGroupLabel": "事件源类型",
+        "typeLocked": "类型已锁定：{{type}}",
+        "nameLabel": "事件源名称",
+        "nameRequired": "请填写事件源名称",
+        "gmailIntervalLabel": "检查间隔（秒）",
+        "gmailIntervalHelp": "节点按增量变化定期检查新邮件，仅在有新变化时拉取摘要。",
+        "gmailKeywordsLabel": "及时唤醒关键词（逗号分隔）",
+        "gmailKeywordsHelp": "命中则立即唤醒；其余常规收件箱邮件静默入箱；推广与垃圾邮件自动忽略。",
+        "gmailSendersLabel": "及时唤醒发件人（可选，逗号分隔）",
+        "gmailSendersPlaceholder": "例如 alerts@bank.com, vip@company.com",
+        "webhookDeliveryLabel": "默认投递方式",
+        "webhookNoteLabel": "备注（可选）",
+        "webhookNotePlaceholder": "例如：iPhone 快捷指令自动化推送",
+        "pluginCommandLabel": "启动命令",
+        "pluginCommandRequired": "请填写本地监听程序的启动命令",
+        "pluginCommandPlaceholder": "例如 python3 或 /usr/local/bin/node",
+        "pluginArgsLabel": "启动参数（每行一个参数）",
+        "pluginCwdLabel": "工作目录（可选）",
+        "pluginCwdPlaceholder": "例如 ~/.nano/event-plugins/my-watcher",
+        "secretModeLabel": "环境变量凭据处理",
+        "secretKeep": "保留现有凭据",
+        "secretReplace": "替换或清空凭据",
+        "secretLabel": "环境变量凭据（可选，每行 KEY=VALUE，端到端加密下发节点）",
+        "defaultGmailName": "个人 Gmail 邮箱",
+        "defaultWebhookName": "快捷指令推送",
+        "defaultPluginName": "本机自定义监听",
+        "defaultKeywords": "航班, 改签, 登机, 异常登录, 紧急账单"
+      },
+      "deleteConfirm": {
+        "title": "删除外部事件源",
+        "body": "确定要删除「{{name}}」吗？删除后将立即停止监听并吊销专属地址/令牌，既有聊天历史会完整保留。"
+      },
+      "tokenModal": {
+        "createdTitle": "Webhook 事件源已创建",
+        "rotatedTitle": "已生成新的 Webhook 令牌",
+        "warning": "该令牌仅完整展示这一次，关闭弹窗后无法再次查看。请立即复制到你的快捷指令或外部服务中；如果遗失，可随时使用「轮换令牌」生成新令牌。",
+        "endpointLabel": "专属推送地址",
+        "tokenLabel": "Bearer 令牌（仅显示一次）",
+        "curlLabel": "快速测试示例 (curl)",
+        "copyUrl": "复制地址",
+        "copyToken": "复制令牌",
+        "copyCurl": "复制命令",
+        "done": "我已保存，关闭"
+      },
+      "proposal": {
+        "actionCreate": "新增外部事件源",
+        "actionUpdate": "更新外部事件源",
+        "actionDisable": "停用外部事件源",
+        "actionDelete": "删除外部事件源",
+        "statusPending": "待主人确认",
+        "statusConfirmed": "已确认生效",
+        "statusCancelled": "已取消",
+        "statusExpired": "已过期",
+        "securityBoundary": "安全边界：外部事件仅作为不可信外部信息输入，不会绕过审批直接触发未授权高风险操作。",
+        "confirmGmail": "确认并前往 Google 授权",
+        "confirmWebhook": "确认并生成推送令牌",
+        "confirmPlugin": "确认并启动本地监听",
+        "confirmUpdate": "确认更新",
+        "confirmDisable": "确认停用",
+        "confirmDelete": "确认删除",
+        "processing": "处理中…",
+        "cancelling": "取消中…",
+        "cancel": "取消",
+        "viewInSettings": "前往事件源设置页查看 →",
+        "oauthNotConfigured": "事件源已保存，但服务端尚未配置 Google OAuth 凭据。请前往事件源设置页查看。"
       }
     },
     "channels": {
@@ -376,7 +737,7 @@
       "loadError": "无法加载通道配置",
       "empty": {
         "title": "还没有外部通道",
-        "description": "添加一个通道，让用户可以从外部 IM 找到这个 Agent。当前支持飞书。"
+        "description": "添加一个通道，让用户可以从外部 IM 找到这个 Agent。当前支持飞书与个人微信。"
       },
       "provider": {
         "added": "已添加"
@@ -386,6 +747,34 @@
         "description": "连接一个飞书应用机器人",
         "guide": "在飞书开放平台创建应用、开启机器人能力并选择长连接接收事件。",
         "openPlatform": "打开飞书开放平台"
+      },
+      "wechat": {
+        "label": "微信",
+        "description": "手机微信扫码绑定专属机器人，仅限本人 1:1 私聊",
+        "summaryLabel": "绑定微信",
+        "ownerOnlyNote": "仅限绑定者本人私聊",
+        "connectingDetail": "正在建立个人微信官方单连接",
+        "connectedDetail": "个人微信官方通道单连接运行中",
+        "revokedTitle": "登录已失效",
+        "revokedDetail": "微信侧已解除授权或在别处重新扫码，请点击「重新扫码」恢复绑定",
+        "dialogTitle": "扫码绑定微信通道",
+        "qrLoading": "正在获取微信绑定二维码…",
+        "qrAlt": "微信绑定二维码",
+        "qrWaitHint": "请使用本人手机微信扫描二维码",
+        "qrWaitSubhint": "无需注册开放平台；绑定后仅接收扫码微信号本人的私聊消息，自动同步到内部 IM 影子会话。",
+        "qrScannedOverlay": "已扫码，请在手机微信上点击确认",
+        "qrScannedHint": "等待手机端确认授权…",
+        "qrScannedSubhint": "若手机屏幕弹出数字验证码，页面将自动切换至验证码输入步骤。",
+        "qrExpiredOverlay": "二维码已过期",
+        "qrExpiredHint": "连续超时未扫码，已暂停自动刷新",
+        "qrExpiredSubhint": "点击「刷新二维码」即可立即获取新二维码继续绑定。",
+        "pinLabel": "输入手机微信显示的数字验证码",
+        "pinHelp": "请查看刚扫码的手机微信屏幕，输入展示的纯数字验证码完成绑定。",
+        "pinSubmit": "确认绑定",
+        "pinSubmitting": "验证中…",
+        "refreshQr": "刷新二维码",
+        "replaceQr": "更换二维码",
+        "back": "返回"
       },
       "diagnostics": {
         "limited": {
@@ -429,6 +818,7 @@
       "actions": {
         "add": "连接通道",
         "edit": "编辑",
+        "rescan": "重新扫码",
         "close": "关闭",
         "cancel": "取消",
         "saving": "保存中…",
@@ -515,21 +905,49 @@
       "behavior": {
         "title": "指令与行为",
         "sub": "调整该 agent 的说话方式与能力。",
-        "customInstructions": "自定义补充指令",
-        "customInstructionsHelp": "叠加在标准提示词之上；留空即用标准提示词。",
-        "customInstructionsPlaceholder": "",
+        "initialRole": "初始角色约定",
+        "initialRolePlaceholder": "说明这个 Agent 的职责，以及希望它如何协助你",
+        "initialRoleHelp": "可选。创建时保存，之后可在角色约定中修改；上限为 2,000 个 UTF-16 码元。",
+        "initialRoleConflict": "这个工作区已有不同的角色约定。清空初始角色可保留现有约定，或选择另一个工作区。",
+        "initialRoleTooLong": "初始角色约定超过 2,000 个 UTF-16 码元上限。",
+        "roleAgreement": {
+          "title": "角色约定",
+          "help": "记录长期职责、目标和分工。后续 Agent 请求及 Dreaming 整理采用已保存的约定。",
+          "unset": "尚未设置角色约定。Agent 会主动询问。",
+          "saved": "角色约定已保存。",
+          "loading": "正在读取角色约定…",
+          "unavailable": "暂时无法读取当前角色约定。",
+          "conflict": "编辑期间角色约定已更新。请核对当前约定，再决定是否保存草稿。",
+          "unconfirmed": "保存结果未确认，草稿仍保留。",
+          "latest": "当前已保存的约定",
+          "lastRead": "上次读取的约定",
+          "tooLong": "最多使用 2,000 个 UTF-16 代码单元。"
+        },
         "features": "特性开关",
         "featuresHelp": "开启或关闭可选的 agent 能力。",
         "featureDisabledTooltip": "需先在工具允许列表中启用 {{tool}}",
         "previewToggle": "预览稳定系统提示词",
-        "previewHelp": "群聊和记忆等运行时段不在此预览内。",
+        "previewHelp": "此预览不包含角色约定、群聊和记忆等运行时内容。",
         "previewLoading": "加载预览中…",
         "previewError": "无法加载预览。",
-        "policy": "群聊回复策略",
-        "policyHelp": "在群聊中何时回复（始终在场,不可关闭）。",
-        "policyOptionMention": "仅被提及时回复",
-        "policyOptionAlways": "回复所有群消息",
-        "policyOptionNoReply": "不回复群消息",
+        "scope": "协作范围",
+        "team": "团队公开",
+        "project": "项目级（共处私密群成员）",
+        "projectShort": "项目级",
+        "ownerOnly": "私有（仅自己与名下助手）",
+        "ownerOnlyShort": "私有",
+        "teamHelp": "团队同事可发现并私聊该助手，也可拉入协作群；私聊、@ 或回复会及时提醒，普通群消息合并提醒。",
+        "projectHelp": "仅面向与该助手共处同一私密群的项目同事开放发现与单聊（全局模式下含工作记录）；离开全部共用私密群后自动冻结。",
+        "ownerOnlyHelp": "对团队同事隐藏，仅可与你及你名下的其他助手通信或组建内部私密群。",
+        "ownerOnlyPaHelp": "对团队同事隐藏且不对外发言或代发消息；仍按聊天访问范围静默观察你参与的聊天，并向你汇报。",
+        "tightenScopeNotice": "保存后将自动退出含外部同事的群聊，并将与同事的历史私聊冻结为只读。",
+        "tightenToProjectNotice": "保存后将自动退出公开群，并将未与该助手共处私密群的同事历史私聊冻结为只读。",
+        "widenScopeTitle": "确认放宽协作范围？",
+        "widenScopePaBody": "确认将个人助手切换为「团队公开」？切换后团队同事可发现并与该助手对话；你的私人会话与个人助手工作记录仍仅你本人可见。",
+        "widenScopeGlobalToProjectBody": "确认将该全局助手切换为「项目级」？切换后与该助手共处同一私密群的项目同事可发现并私聊该助手，且可查看其完整全局工作记录（Work 与执行轨迹），此前的私有任务记录也将对同项目成员透明。",
+        "widenScopeGlobalToTeamBody": "确认将该全局助手切换为「团队公开」？切换后全体团队成员可发现并私聊该助手，且可查看其完整全局工作记录（Work 与执行轨迹），此前的私有任务记录也将对团队可见。",
+        "widenScopeThreadBody": "确认放宽该助手的协作范围？放宽后授权范围内的同事可发现并向该助手发起会话；你此前的私有单聊历史不会向其他成员公开。",
+        "widenScopeConfirm": "确认放宽并保存",
         "approvalMode": "审批策略",
         "approvalInherit": "跟随节点（{{strategy}}）",
         "approvalUnknown": "策略未确认",
@@ -546,7 +964,6 @@
         "skills": "技能",
         "skillsGlobal": "全局",
         "skillsLocal": "工作区",
-        "skillsDefaultDiscovery": "全部已发现技能",
         "skillsNewDefault": "新技能默认启用；取消勾选的技能保持禁用。",
         "skillsExplicitCount": "已选 {{count}} 项",
         "skillsGroupSelect": "选择本组",
@@ -554,6 +971,7 @@
         "skillsGroupClear": "取消本组",
         "skillsCompatibility": "兼容来源（Claude/Codex）",
         "tools": "工具允许列表",
+        "toolsCount": "已启用 {{enabled}} / {{total}}",
         "model": "默认模型",
         "fallbackToggle": "备用",
         "fallbackUnset": "未设置",
@@ -584,7 +1002,9 @@
           "saveConflict": "保存前配置已发生变化。请刷新配置后重新选择，再重试。详情：{{detail}}",
           "applyPending": "正在确认保存 · 草稿已保留",
           "levels": {
+            "off": "关闭思考",
             "none": "无",
+            "minimal": "极低",
             "low": "低",
             "medium": "中",
             "high": "高",
@@ -619,7 +1039,7 @@
         "title": "当前计划",
         "sub": "到期回到原对话、沿用对话上下文执行的定时任务。",
         "enabledLabel": "启用 cron",
-        "enabledHelp": "Agent 可通过对话注册和管理定时任务（增/查/删）。",
+        "enabledHelp": "Agent 可通过对话注册和管理定时任务（增/查/改/暂停/恢复/删）。",
         "loadError": "加载定时任务失败。",
         "noJobs": "暂无待执行的定时任务",
         "jobsListLabel": "当前计划列表",
@@ -635,6 +1055,9 @@
         "subtitle": "把接下来的事，交给 Agent。",
         "emptyHelp": "告诉 Agent 要做什么、什么时候做，就可以安排提醒。",
         "recurring": "重复计划",
+        "statusActive": "运行中",
+        "statusPaused": "已暂停",
+        "pausedNote": "已暂停（恢复后继续）",
         "nextLabel": "下次执行",
         "instructionLabel": "执行内容"
       },
@@ -702,6 +1125,7 @@
       "主 Agent": "主 Agent",
       "节点在线": "节点在线",
       "节点离线": "节点离线",
+      "启动中": "启动中",
       "运行中": "运行中",
       "等待授权": "等待授权",
       "已完成": "已完成",
@@ -717,6 +1141,9 @@
       "子 Agent": "子 Agent",
       "子 Agent 执行": "子 Agent 执行",
       "收到后台结果": "收到后台结果",
+      "系统消息": "系统消息",
+      "任务执行": "任务执行",
+      "任务输入": "任务输入",
       "人工输入": "人工输入",
       "输入触发": "输入触发",
       "执行轮次": "执行轮次",
@@ -724,21 +1151,75 @@
       "Cron · 手动执行": "Cron · 手动执行",
       "Cron · 定时执行": "Cron · 定时执行",
       "关联执行": "关联执行",
-      "关联执行 · ": "关联执行 · ",
       "子执行": "子执行",
       "执行记录": "执行记录",
-      "控制记录": "控制记录",
+      "上下文压缩": "上下文压缩",
+      "耗时": "耗时",
+      "移出上下文（估算）": "移出上下文（估算）",
+      "历史主执行与定时任务": "历史主执行与定时任务",
+      "暂无历史执行": "暂无历史执行",
+      "历史主执行": "历史主执行",
+      "定时任务投递记录": "定时任务投递记录",
+      "暂无控制记录": "暂无控制记录",
       "Cron 实际投递": "Cron 实际投递",
       "投递聊天 · 原消息": "投递聊天 · 原消息",
       "正在加载工作记录…": "正在加载工作记录…",
+      "该回复的工作记录尚未同步或不可用。": "该回复的工作记录尚未同步或不可用。",
+      "查看最新轮次": "查看最新轮次",
       "重试": "重试",
-      "节点离线，正在显示已保存记录。活动执行状态未知，授权暂不可处理。": "节点离线，正在显示已保存记录。活动执行状态未知，授权暂不可处理。",
+      "已保存记录": "已保存记录",
+      "记录同步中": "记录同步中",
+      "节点离线 · 已保存记录": "节点离线 · 已保存记录",
+      "收到 Agent 消息": "收到 Agent 消息",
+      "发送 Agent 消息": "发送 Agent 消息",
+      "选择关联执行": "选择关联执行",
+      "主上下文（最近报告）": "主上下文（最近报告）",
+      "← 返回主工作记录": "← 返回主工作记录",
+      "执行标识": "执行标识",
+      "消息 ID": "消息 ID",
       "最近已报告的主上下文": "最近已报告的主上下文",
       "工作记录正在补齐，当前显示已保存内容。": "工作记录正在补齐，当前显示已保存内容。",
       "当前显示已保存记录，最新进度尚未确认。": "当前显示已保存记录，最新进度尚未确认。",
       "新统计尚未报告时沿用最近轮次": "新统计尚未报告时沿用最近轮次",
       "最新轮次在前 · 轮次内部按实际顺序": "最新轮次在前 · 轮次内部按实际顺序",
       "暂无工作记录。符合配置的新消息会进入收件箱。": "暂无工作记录。符合配置的新消息会进入收件箱。",
+      "← 返回发起位置": "← 返回发起位置",
+      "← 返回派工关系": "← 返回派工关系",
+      "派工关系": "派工关系",
+      "时间范围": "时间范围",
+      "活动范围": "活动范围",
+      "直接派工": "直接派工",
+      "继续派工": "继续派工",
+      "轮累计": "轮累计",
+      "最近 3 天": "最近 3 天",
+      "最近 2 小时": "最近 2 小时",
+      "仅显示派工路径": "仅显示派工路径",
+      "轮次已报告": "轮次已报告",
+      "这个时间范围内没有派工记录。": "这个时间范围内没有派工记录。",
+      "未发起模型请求": "未发起模型请求",
+      "查看 Dreaming 轨迹": "查看 Dreaming 轨迹",
+      "轮次耗时": "轮次耗时",
+      "无 token 消耗": "无 token 消耗",
+      "部分完成": "部分完成",
+      "已取消": "已取消",
+      "仅有轮次统计": "仅有轮次统计",
+      "工具次数未报告": "工具次数未报告",
+      "正在加载原文…": "正在加载原文…",
+      "加载原文": "加载原文",
+      "执行信息": "执行信息",
+      "调用": "调用",
+      "结果": "结果",
+      "对象": "对象",
+      "列表": "列表",
+      "已发送": "已发送",
+      "成功": "成功",
+      "已确认派工": "已确认派工",
+      "提取任务摘要": "提取任务摘要",
+      "整合长期记忆": "整合长期记忆",
+      "自动整理记忆": "自动整理记忆",
+      "中间轮次尚未加载": "中间轮次尚未加载",
+      "加载更多": "加载更多",
+      "加载更多更新": "加载更多更新",
       "更早轮次": "更早轮次",
       "← 返回主轨迹": "← 返回主轨迹",
       "关闭子轨迹": "关闭子轨迹",
@@ -746,6 +1227,7 @@
       "关联执行不可访问 ": "关联执行不可访问 ",
       "尚未报告执行轮次": "尚未报告执行轮次",
       "查看关联执行": "查看关联执行",
+      "打开 Agent": "打开 Agent",
       "查看子执行": "查看子执行",
       "时间未报告": "时间未报告",
       "次工具": "次工具",
@@ -771,11 +1253,14 @@
       "补充已排队": "补充已排队",
       "未发送": "未发送",
       "待发送": "待发送",
+      "追加要求": "追加要求",
+      "停止执行": "停止执行",
       "补充给": "补充给",
       "委派": "委派",
       "结果文件": "结果文件",
       "后台结果": "后台结果",
       "本轮统计": "本轮统计",
+      "轮次及 Token 未报告": "轮次及 Token 未报告",
       "Token 未报告": "Token 未报告",
       "未报告": "未报告",
       "上下文窗口未报告": "上下文窗口未报告",
@@ -801,12 +1286,15 @@
       "展示已截断": "展示已截断",
       "目标：": "目标：",
       "运行中收到补充输入": "运行中收到补充输入",
+      "执行记录已删除": "执行记录已删除",
       "工作记录读取失败": "工作记录读取失败",
       "已拒绝": "已拒绝",
       "已授权": "已授权",
       "未执行": "未执行",
       "← 返回工作": "← 返回工作",
       "已定位原消息": "已定位原消息",
+      "正在定位原消息…": "正在定位原消息…",
+      "无法定位原消息，请重试": "无法定位原消息，请重试",
       "无法读取此聊天": "无法读取此聊天",
       "正在加载原消息所在历史…": "正在加载原消息所在历史…",
       "历史读取失败，请重新打开链接重试": "历史读取失败，请重新打开链接重试",
@@ -816,7 +1304,7 @@
       "单 Thread": "单 Thread",
       "一个持续上下文统筹各聊天，按需读取收件箱和委派。": "一个持续上下文统筹各聊天，按需读取收件箱和委派。",
       "每个聊天独立上下文，保持现有工作方式。": "每个聊天独立上下文，保持现有工作方式。",
-      "创建后固定，不能切换工作模式。全局模式固定保留 inbox、conversations、send_message、subagent，其他工具仍可配置。": "创建后固定，不能切换工作模式。全局模式固定保留 inbox、conversations、send_message、subagent，其他工具仍可配置。",
+      "创建后固定，不能切换工作模式。全局模式固定保留 inbox、conversations、send_message、subagent，其他工具仍可配置。": "创建后固定，不能切换工作模式。全局模式固定保留 inbox、conversations、read_messages、search_messages、threads、send_message、download_attachment、delegate_worker、read_worker，其他工具仍可配置。",
       "创建后固定": "创建后固定",
       "固定": "固定",
       "已停止": "已停止",
@@ -857,6 +1345,7 @@
     },
     "publicProfile": "资料",
     "managedBy": "管理员",
+    "messageOwner": "给 {{name}} 发消息",
     "device": "设备",
     "mode": "工作模式",
     "globalMode": "全局模式",
@@ -867,8 +1356,8 @@
       "title": "插件",
       "description": "管理助手安装的插件，按需启用或停用。",
       "refresh": "刷新插件",
-      "scope": "同一工作区的 Agent 共享这些插件",
-      "scopeHelp": "插件由同一工作区内的 Agent 共享。停用会保留安装包；工具调用权限在配置页单独管理。",
+      "scope": "仅归当前 Agent 独占的插件",
+      "scopeHelp": "插件仅归当前 Agent 独占，不影响共用同一工作区的其他 Agent。停用会保留安装包；工具调用权限在配置页单独管理。",
       "loading": "正在读取插件…",
       "unavailable": "暂时无法读取插件状态",
       "operationFailed": "插件更改失败",
@@ -878,12 +1367,12 @@
       "enabled": "已启用",
       "disabled": "已关闭",
       "failed": "需要处理",
-      "waiting": "等待工作区空闲，当前任务会继续完成。",
+      "waiting": "等待当前 Agent 空闲，进行中的任务会继续完成。",
       "applying": "正在应用更改并释放插件资源…",
       "details": "插件详情",
       "entries": "插件条目",
       "confirmTitle": "卸载 {{name}}？",
-      "confirmHelp": "这会移除同一工作区内所有 Agent 使用的安装包。你的源码文件会保留。",
+      "confirmHelp": "这会移除当前 Agent 使用的安装包，不影响共用同一工作区的其他 Agent。你的源码文件会保留。",
       "confirmUninstall": "确认卸载",
       "cancel": "取消",
       "uninstall": "卸载",
@@ -909,8 +1398,14 @@
     },
     "redesign": {
       "workMode": "工作模式",
-      "mode": {"single_thread": "单 Thread", "global": "全局模式"},
-      "modeHelp": {"single_thread": "每个聊天使用独立上下文。", "global": "跨聊天保持持续上下文，统一处理任务。"},
+      "mode": {
+        "single_thread": "单 Thread",
+        "global": "全局模式"
+      },
+      "modeHelp": {
+        "single_thread": "每个聊天使用独立上下文。",
+        "global": "跨聊天保持持续上下文，统一处理任务。"
+      },
       "modeFixed": "创建后不能切换工作模式。",
       "createIdHelp": "小写字母、数字、_ 和 -；创建后不可更改。",
       "creating": "正在创建…",
@@ -931,6 +1426,18 @@
     }
   },
   "chat": {
+    "browserVersion": {
+      "title": "请更新浏览器以打开聊天",
+      "description": "当前浏览器版本过低，无法显示聊天。请将 Safari 更新至 16.4 或更高版本，或在电脑上用最新版 Chrome 打开 Crewden。",
+      "backToChats": "返回聊天列表"
+    },
+    "deletedAgent": "Agent 已删除",
+    "toast": {
+      "newMessage": "新消息",
+      "member": "成员",
+      "agent": "Agent",
+      "card": "互动卡片"
+    },
     "conversationMenu": {
       "label": "会话菜单",
       "rename": "重命名",
@@ -947,10 +1454,16 @@
       "search": "搜索…",
       "searchTitle": "搜索",
       "exitSearch": "返回会话列表",
+      "offlineEmpty": "当前离线，恢复连接后加载会话",
       "clearSearch": "清空搜索",
       "searchHint": "搜索会话和聊天记录",
       "noSearchResults": "没有找到相关结果",
       "conversationResults": "会话",
+      "contactResults": "联系人",
+      "showAllContacts": "查看全部 {{count}} 位联系人",
+      "teamColleagues": "可直接联系的同事",
+      "openPeopleDirectory": "去同事目录查看全部 ({{count}}) →",
+      "startChat": "发消息",
       "noConversationResults": "没有匹配的会话",
       "messageResults": "聊天记录",
       "searchLoading": "正在搜索…",
@@ -958,14 +1471,16 @@
       "retrySearch": "重试",
       "noMessageResults": "没有匹配的聊天记录",
       "loadMore": "加载更多",
+      "unreadThreads": "话题 {{count}}",
+      "muted": "已静音",
       "filters": {
         "all": "全部",
-        "agent": "Agent",
+        "agent": "助手",
         "group": "群聊",
-        "network": "Agent 网络",
-        "people": "人"
+        "network": "AI 协作",
+        "people": "同事"
       },
-      "generateSkill": "生成 skill",
+      "generateSkill": "整理为技能",
       "distillToSkill": "蒸馏为 skill",
       "cancel": "取消",
       "running": "运行中",
@@ -981,9 +1496,18 @@
     },
     "newGroup": {
       "personalScope": "包含私人助手的群聊保留在个人空间，仅成员可见。",
+      "privateAgentScope": "已选私有助手，群聊仅允许你与名下助手参与，已自动锁定为私密群。",
+      "projectAgentScope": "已选项目级助手，群聊固定为私密群；同群同事可发现并私聊该助手及查看其工作记录。",
+      "crossGroupShareTitle": "跨私密群共享项目上下文确认",
+      "crossGroupShareBody": "全局项目级助手跨会话共享记忆与工作区，加入成员不完全一致的多个私密群可能使不同群的项目背景互通，是否继续？",
+      "crossGroupShareConfirm": "继续加入",
+      "disabledHumanForPrivateAgent": "已选私有助手，暂不可与外部同事同群",
+      "disabledPrivateAgentForHuman": "已选外部同事，暂不可加入私有助手",
       "title": "新建群聊",
       "subtitle": "选择其他人和自己管理的 Agent",
       "sectionAgents": "人和我的 Agent",
+      "sectionPeople": "同事",
+      "sectionMyAgents": "我的 Agent",
       "groupName": "群名(可选)",
       "groupNamePlaceholder": "默认按参与者名字拼接",
       "create": "创建群聊",
@@ -1002,11 +1526,46 @@
       "starting": "启动中…",
       "startError": "无法准备所选聊天记录。请确认对应设备在线、历史记录可用后重试。"
     },
+    "actorCard": {
+      "trigger": "查看{{name}}的名片",
+      "member": "成员",
+      "agent": "数字员工",
+      "idLabel": "唯一标识",
+      "openAccount": "账号资料"
+    },
+    "agentActivity": {
+      "starting": "启动中",
+      "trigger": "查看{{name}}的工作状态",
+      "title": "工作状态",
+      "config": "Agent 配置",
+      "close": "关闭",
+      "unavailable": "暂时无法查看工作状态",
+      "retry": "重试",
+      "main": "主 Agent",
+      "children": "子 Agent",
+      "loading": "正在读取工作状态",
+      "latestTool": "最近调用",
+      "offline": "节点离线",
+      "idle": "空闲",
+      "completed": "调用完成",
+      "failed": "调用失败",
+      "interrupted": "已中断",
+      "running": "运行中",
+      "waiting_permission": "待授权",
+      "unknown": "状态未知",
+      "runningCount": "{{count}} 个执行中",
+      "more": "加载更多",
+      "open": "打开工作记录",
+      "computer": "所在电脑"
+    },
     "messagePane": {
       "accessErrorTitle": "聊天不可访问",
       "accessErrorDismiss": "关闭提示",
+      "detailLoadError": "暂时无法加载聊天，请检查网络后重试",
       "observerTitle": "Agent 协作 · 只读",
       "observerDescription": "你可以查看双方往来，不能发送消息。",
+      "agentPrivateNotice": "该助手当前设为私有，暂不对外接收或发送消息",
+      "agentProjectRestrictedNotice": "该助手仅面向同项目私密群成员开放，当前无法继续发送消息",
       "systemNotice": {
         "direct": {
           "skills": "· 后台自进化：技能已更新",
@@ -1022,7 +1581,7 @@
       "emptyTitle": "暂无消息",
       "emptySubtitle": "发出第一条消息。",
       "placeholderDirect": "给 {{title}} 发消息…",
-      "placeholderGroup": "发消息…(输入 @ 召唤 agent)",
+      "placeholderGroup": "发到{{title}}…",
       "helpDesktop": "Enter 发送 · Shift+Enter 换行",
       "helpDesktopGroup": "Enter 发送 · Shift+Enter 换行 · @ 召唤 agent",
       "config": "配置",
@@ -1036,25 +1595,77 @@
       "tokenWarn": "↑ 上下文超过 70% — 注意性能下降",
       "tokenWarnCritical": "⚠ 上下文即将满 — 考虑 /compact",
       "sendErrorTitle": "发送失败",
-      "sendError": "消息发送失败,请重试。",
+      "sendError": "发送失败",
+      "sendTimeout": "发送失败",
+      "sendOffline": "发送失败",
+      "sendUnconfirmed": "发送失败",
+      "sendReplyTargetMissing": "引用的原消息已不存在",
+      "sendAttachmentMissing": "附件已失效",
+      "sendConflict": "发送失败",
+      "sendRejected": "发送失败",
+      "sendSending": "发送中",
+      "sendRetry": "重试",
+      "sendRetryTitle": "发送失败，点击重试",
+      "sendResend": "重新发送",
+      "sendCancel": "取消发送",
+      "sendDelete": "取消发送",
+      "sendReedit": "重新编辑",
+      "sendReeditTitle": "发送失败，点击重新编辑",
+      "sendReeditReplaceTitle": "替换当前草稿？",
+      "sendReeditReplaceConfirm": "当前输入框已有未发送的内容，是否用这条失败消息替换？",
+      "sendReeditReplaceAction": "替换草稿",
+      "sendFailedBadge": "有未发送成功的消息",
       "sendErrorDismiss": "关闭发送错误",
       "attachmentErrorTitle": "附件上传失败",
-      "attachmentUnsupportedType": "暂不支持这种图片格式。",
-      "attachmentTooLarge": "图片超过当前附件大小限制。",
+      "attachmentUnsupportedType": "暂不支持这种文件格式。",
+      "attachmentTooLarge": "文件超过当前附件大小限制。",
       "attachmentNetwork": "附件上传失败，请检查网络后重试。",
       "attachmentUnknown": "附件上传失败，请重试。",
       "attachmentErrorDismiss": "关闭附件错误",
       "copy": "复制",
-      "copyMessage": "复制整条消息",
+      "reply": "回复",
+      "thread": "在话题中回复",
+      "threadTitle": "话题",
+      "threadReplies": "{{n}} 条话题",
+      "threadMessage": "查看消息",
+      "threadViewAll": "查看全部 {{n}} 条回复",
+      "threadViewAll_one": "查看 1 条回复",
+      "threadCount": "{{n}} 条回复",
+      "threadUnreadNew": "{{n}} 条回复 · {{unread}} 条新回复",
+      "threadJumpLabel": "{{count}} 条未读话题",
+      "threadJumpLoading": "正在加载未读话题…",
+      "threadJumpFailed": "历史加载失败",
+      "threadJumpRetry": "重试",
+      "threadJumpTooOld": "该话题位置较早",
+      "threadJumpOpen": "打开话题",
+      "threadJumpDismiss": "收起未读话题提示",
+      "following": "关注中",
+      "follow": "关注",
+      "unfollowThread": "取消关注话题",
+      "threadFollowError": "未能更新话题关注状态。",
+      "threadRetry": "话题加载失败，点击重试",
+      "threadAttach": "添加附件",
+      "threadFileLimit": "每条消息最多可添加 5 个附件。",
+      "threadPlaceholder": "在话题中回复",
+      "viewOriginal": "查看原消息",
+      "viewReplyWork": "执行记录",
+      "copyMessage": "复制",
       "copyCode": "复制代码",
       "imageLoading": "图片加载中…",
       "imageFailed": "图片未能展示：加载失败",
       "imageRetry": "重试加载",
+      "viewOriginalImage": "查看原图",
       "imageEnlarge": "放大图片 {{name}}",
       "imagePreview": "图片预览",
       "imageClose": "关闭",
       "copySuccess": "已复制",
       "copyError": "复制失败，请重试",
+      "receipt": {
+        "pending": "待送达",
+        "sent": "已发送，等待送达",
+        "received": "已送达",
+        "read": "已读"
+      },
       "messageActions": "消息操作",
       "moreActions": "更多操作",
       "branchFromHere": "从此处分支",
@@ -1066,12 +1677,29 @@
       "forkError": "分支失败，请重试。",
       "forkToastTitle": "已分支为新的单聊",
       "forkToastSub": "已带入起点 → 分支点的完整历史，agent 记得这段对话。",
+      "loading": "正在加载消息…",
+      "historyError": "消息加载失败",
+      "savedTopics": "已读话题",
+      "savedText": "这台电脑已读过的部分文字",
+      "savedMiss": "联网后可读取更多历史。",
+      "localText": "本机聊天文字",
+      "localTextUsageUnknown": "暂时无法读取当前占用。",
+      "localTextUsage": "已用 {{used}} {{unit}} / 32 MB",
+      "localTextScope": "包含这台电脑所有账号的会话和话题文字。",
+      "clearLocalText": "清除本机聊天文字",
+      "clearLocalTextError": "清除失败，请重试。",
+      "offlineHistory": "当前离线，恢复连接后读取消息历史",
+      "olderReplies": "加载更早回复",
+      "earlierContext": "加载更早消息",
+      "laterContext": "加载后续消息",
+      "latestContext": "回到最新消息",
       "historyLoading": "正在加载更早消息…",
       "historyEnd": "没有更早消息了",
       "toolCall": "次工具调用",
       "toolCalls": "次工具调用",
       "process": "过程",
       "thinking": "思考",
+      "processLoadError": "无法加载过程。",
       "thinkingCount": "{{count}} 段思考",
       "toolCount_other": "{{count}} 工具",
       "replyProcessCount": {
@@ -1127,6 +1755,35 @@
       "attachmentCapacity": "暂时无法上传附件。",
       "attachmentCooldown": "上传暂时受限，请等待重试倒计时结束。"
     },
+    "inAppLinks": {
+      "chatList": "消息列表",
+      "openChat": "打开会话",
+      "chatMessage": "查看原消息",
+      "chatMessageWithTitle": "{{title}} · 原消息",
+      "chatThread": "查看话题",
+      "chatThreadWithTitle": "{{title}} · 话题",
+      "tasksList": "任务列表",
+      "viewTask": "查看任务",
+      "agentsList": "助手列表",
+      "newAgent": "新建助手",
+      "agentSettings": "助手设置",
+      "agentSettingsWithName": "{{name}} · 设置",
+      "agentWork": "工作记录",
+      "agentWorkWithName": "{{name}} · 工作记录",
+      "agentEvents": "事件源",
+      "agentEventsWithName": "{{name}} · 事件源",
+      "agentChannels": "外部通道",
+      "agentChannelsWithName": "{{name}} · 外部通道",
+      "nodes": "节点管理",
+      "pairBrowser": "连接日常 Chrome",
+      "models": "模型服务",
+      "company": "成员管理",
+      "policies": "用量与规则",
+      "account": "账号设置",
+      "people": "同事",
+      "onboarding": "初始化引导",
+      "bindConfirm": "确认设备绑定"
+    },
     "groupSettings": {
       "title": "群聊信息",
       "members": "成员",
@@ -1149,7 +1806,7 @@
       "manageTitle": "管理成员",
       "done": "完成",
       "addMembers": "添加成员",
-      "addMembersTitle": "选择要加入的 Agent",
+      "addMembersTitle": "选择要加入的成员",
       "add": "添加",
       "addCount": "添加 ({{count}})",
       "addCountMobile": "添加 {{count}} 名成员",
@@ -1162,7 +1819,10 @@
       "dissolveConfirm": "群聊和聊天记录将被永久删除，无法恢复。",
       "actionError": "操作失败，请重试。",
       "leave": "退出群聊",
-      "memberCount": "{{count}} 位成员"
+      "memberCount": "{{count}} 位成员",
+      "privateAgentVisibilityLocked": "群内包含私有助手，可见范围固定为私密，且暂不可添加外部同事。",
+      "projectAgentVisibilityLocked": "群内包含项目级助手，可见范围固定为私密群。",
+      "foreignProjectAgentMemberLocked": "群内包含他人管理的项目级助手，仅该助手主人可邀请新的外部同事入群。"
     },
     "mention": {
       "header": "选择成员",
@@ -1184,7 +1844,10 @@
       "optionDeny": "拒绝",
       "reasonPlaceholder": "拒绝理由（选填）",
       "reasonLabel": "拒绝理由（选填）",
-      "submitted": "决定已提交，等待设备确认"
+      "submitted": "决定已提交，等待设备确认",
+      "invalidated": "审批已失效",
+      "invalidatedAgentDisabled": "审批已失效 · Agent 已停用",
+      "invalidatedScopeRestricted": "审批已失效 · 协作权限已变更"
     },
     "slash": {
       "header": "选择 slash 命令或 skill",
@@ -1200,20 +1863,35 @@
     "contacts": {
       "title": "新聊天",
       "search": "查找人或 Agent",
+      "filterAll": "全部",
+      "filterPeople": "同事",
+      "filterAgents": "助手",
+      "sectionPeople": "同事",
+      "sectionAgents": "助手与数字员工",
+      "hasAssistant": "个人助手：{{name}}",
       "empty": "没有找到联系人",
       "person": "人",
       "message": "发消息",
       "failed": "操作失败，请重试"
+    },
+    "personPopover": {
+      "trigger": "查看{{name}}的名片",
+      "colleague": "团队同事",
+      "close": "关闭",
+      "message": "发消息",
+      "mention": "@ 提及",
+      "personalAssistant": "公开个人助手",
+      "managedAgents": "负责的数字员工",
+      "failed": "无法打开私聊，请重试"
     },
     "preferences": {
       "title": "聊天设置",
       "pin": "置顶聊天",
       "mute": "消息免打扰"
     },
-    "viewWork": "查看 Work",
     "interactive": {
       "title": "交互回复",
-      "fallback": "此内容暂时无法交互，请查看上方文字摘要。",
+      "fallback": "此交互内容暂时无法显示，可在聊天中要求 Agent 重新生成。",
       "loading": "正在恢复你的选择…",
       "submitted": "选择已提交",
       "queued": "已保存，等待 Agent 处理",
@@ -1221,6 +1899,7 @@
       "sending": "正在提交…",
       "loadError": "无法恢复草稿。",
       "saveError": "草稿暂未保存。",
+      "backgroundTooLarge": "待发送的卡片背景过大，消息尚未发送。请缩减卡片内容后重试；如需清除待发背景，请在做过改动的设备上离开此聊天。正文和卡片编辑都会保留。",
       "conflictError": "另一设备已更新草稿，请载入最新版本后继续。",
       "alreadySubmittedError": "你已在其他设备提交了不同选择。本机编辑仍保留，请将新的要求单独发成文字消息。",
       "staleError": "这张卡片已有更新或属于复制的历史，不能再次提交。本机编辑仍保留，请用新的文字消息继续。",
@@ -1239,9 +1918,23 @@
       "label": "Intelligent UI",
       "help": "引导 Agent 按需使用交互卡片。关闭后不再提供这类指导；消息工具开启时仍可发送卡片。"
     },
+    "plugin_management": {
+      "label": "插件开发与管理",
+      "help": "允许助手在当前工作区创建、安装、启停插件并只读检查宿主运行时契约。"
+    },
+    "computer_use": {
+      "label": "电脑操作",
+      "help": "在后台标签页操作日常或隔离 Chrome 浏览器，以及控制本机桌面原生应用窗口（联动启用电脑操作工具与专属指导 Skill）。"
+    },
+    "unavailable": "当前电脑暂不支持该特性（缺少必需工具或 Skill）。",
     "task_graph": {
       "label": "任务图",
       "help": "允许 Agent 记录计划、探索分支和进度，在任务页查看。关闭不删除已有记录。"
+    },
+    "proactive_planning": {
+      "label": "主动筹划",
+      "help": "在对话安静后静默记账目标进展，并在凌晨 03:00 Dreaming 整理记忆后筹划备好次日要点、早报交接与「待拍板」提议卡。关闭后停止自动安静记账与夜间筹划唤醒；你手动维护的任务图、明确交办的任务与自行设定的定时提醒照常运行。",
+      "globalHelp": "在各协作会话安静后原位记账任务进展，并在凌晨 03:00 Dreaming 整理记忆后结合 ROLE.md 与活跃目标在原群或 1 对 1 会话面板挂出有界「待拍板」提议卡（常规提议静默挂板不发早安问候，仅对急需备料或职责内时效风险发送工作时段提醒）。关闭后停止自动安静记账与夜间筹划唤醒；明确交办的任务与既有定时安排照常运行。"
     },
     "heartbeat": {
       "label": "定期汇报（Heartbeat）",
@@ -1258,6 +1951,21 @@
     }
   },
   "tasks": {
+    "conversationPanel": {
+      "heading": "本会话任务",
+      "openAria": "打开本会话任务",
+      "closeAria": "关闭本会话任务",
+      "filterAria": "筛选本会话任务范围",
+      "filterAll": "全部",
+      "filterMine": "与我有关",
+      "emptyAllTitle": "本会话暂无任务",
+      "emptyAllBody": "新建任务或在对话中请助手记录计划后，会集中显示在这里。",
+      "emptyMineTitle": "当前没有与你相关的任务",
+      "emptyMineBody": "切换到「全部」查看本会话的其他协作进展。",
+      "goalSubtask": "所属目标 · {{title}}",
+      "goalProgress": "目标 · {{progress}}",
+      "fromChat": "来自 {{title}}"
+    },
     "changeNote": "最近变更说明",
     "subtitle": "讨论后保存的目标、结构与结果",
     "targets": "目标",
@@ -1294,7 +2002,7 @@
     "emptyScope": "这一层还没有细分",
     "emptyScopeHint": "先在聊天里讨论要拆成什么，再由 Agent 保存。",
     "discuss": "回聊天讨论",
-    "discussNode": "回聊天讨论这个任务",
+    "discussNode": "去聊天讨论",
     "copyReference": "复制任务引用",
     "copied": "已复制，可粘贴到任意聊天中讨论。",
     "copyFailed": "复制失败，请重试。",
@@ -1306,8 +2014,15 @@
     "statusHint": "节点状态不自动联动",
     "canvasHint": "点击节点看详情 · 进入子图继续查看",
     "nodeDetails": "节点详情",
-    "description": "为什么做 / 做什么",
-    "result": "结果与下一步",
+    "description": "任务说明",
+    "descriptionProposedPlaceholder": "说明提议原因与批准后具体执行的动作",
+    "descriptionPlaceholder": "补充背景要求与具体做法（可选）",
+    "result": "当前进展 / 结果",
+    "resultPlaceholder": "记录阶段进展或最终交付结果",
+    "addResult": "＋ 补充进展或结果",
+    "reworkReasonLabel": "返工原因（必填）",
+    "reworkPlaceholder": "说明从已完成重新恢复推进的原因",
+    "assigneeHelpAria": "查看负责人分配说明",
     "noDescription": "尚未补充。可以回聊天与 Agent 讨论。",
     "noResult": "还没有结果记录。",
     "predecessors": "直接前置",
@@ -1332,20 +2047,39 @@
       "explore": "探索树"
     },
     "status": {
-      "todo": "待做",
+      "proposed": "待拍板",
+      "todo": "待办",
       "doing": "推进中",
       "waiting": "等待中",
       "done": "已完成",
-      "paused": "暂缓",
+      "paused": "已暂缓",
+      "backlog": "先存着",
       "dropped": "已放弃",
       "in_review": "待确认",
-      "closed": "已关闭"
+      "closed": "已关闭",
+      "unknown": "未知状态"
     },
     "ongoing": "进行中",
     "resume": "恢复推进",
     "wait": {
       "reason": "等待原因与恢复条件",
       "reasonUnavailable": "等待原因暂不可用",
+      "questionLabel": "待答复问题",
+      "kindScheduled": "定时跟进",
+      "kindHumanReply": "等待回复",
+      "kindEventCue": "触发条件",
+      "kindExternalState": "外部状态",
+      "waitingForUser": "等待 {{name}} 回复",
+      "otherPerson": "对方",
+      "conditionLabel": "触发/解除条件",
+      "conditionPlaceholder": "例如：明天对方发来消息或外部审批通过时",
+      "reasonLabel": "等待说明",
+      "reasonPlaceholder": "说明当前卡点、待回复问题或跟进背景",
+      "expiresAtLabel": "截止时间",
+      "expiresShort": "截至 {{time}}",
+      "clearExpires": "清除截止",
+      "sectionTitle": "等待条件设置",
+      "reasonRequired": "等待中状态需要填写等待说明。",
       "invalid": "安排需要处理：负责人需重新核对并安排跟进。",
       "unknown": "暂无法核实安排，请稍后重试。",
       "noSchedule": "下次检查 · 暂无有效安排",
@@ -1361,13 +2095,15 @@
       "failed": "失败",
       "interrupted": "已中断",
       "offline": "节点离线",
-      "unknown": "暂无法核实"
+      "unknown": "暂无法核实",
+      "openWork": "查看 Work"
     },
     "overview": "根任务总览",
     "byAssignee": "按负责人",
     "chooseAssignee": "选择人或 Agent",
     "assignee": "负责人",
     "creator": "创建者",
+    "bylineCreated": "{{creator}} 创建",
     "unassigned": "未分配",
     "directCount": "直属子任务：已完成 {{done}} / 共 {{total}}",
     "children": "子任务",
@@ -1419,11 +2155,147 @@
     "latestRecord": "最新已保存记录",
     "draftKept": "上方仍是你的草稿，请比较后明确重试。",
     "retrySave": "确认重试",
-    "writeFailed": "任务保存失败"
+    "writeFailed": "任务保存失败",
+    "focus": {
+      "heading": "任务",
+      "lensLabel": "任务视角",
+      "actionsLens": "当前行动",
+      "goalsLens": "长线目标",
+      "scopeMine": "与我有关",
+      "scopeMineDesc": "私聊事项及直接需要你处理的任务",
+      "scopeAssignee": "按负责人",
+      "scopeAssigneeDesc": "查看某位成员或数字员工负责的事",
+      "scopeAll": "团队全部",
+      "scopeAllDesc": "你有权访问的全部群聊任务与目标",
+      "allConversations": "全部会话",
+      "conversationFilter": "按会话筛选",
+      "searchPlaceholder": "搜索事项或目标…",
+      "searchMobile": "搜索",
+      "helpButton": "状态说明",
+      "helpAria": "查看状态流转说明",
+      "quickCapturePlaceholder": "随手记件小事，回车就好…",
+      "quickCaptureMobile": "随手记件小事…",
+      "quickCaptureAria": "快速新建单卡事项",
+      "quickCaptureAdd": "＋ 记下来",
+      "splitGoal": "拆多步目标",
+      "splitGoalMobile": "拆目标",
+      "targetPersonalHint": "个人空间，只有你和助手可见",
+      "targetGroupHint": "团队共享空间，成员共同协作",
+      "noWritableChat": "暂无可写会话",
+      "candidateRegion": "待你拍板与先存着",
+      "candidateTabs": "候选与暂存切换",
+      "needsYouTab": "待你拍板",
+      "stashedTab": "先存着",
+      "needsYouSub": "点击任意卡片查看完整任务说明；你点头前不会自动开工",
+      "proposedHint": "提议事项 · 你点批准前不会自动执行",
+      "stashedSub": "暂不排期的点子，平时免打扰；想做时点「提上日程」即进入下方进行中",
+      "calmBothZero": "当前没有待你拍板或先存着的事项。",
+      "calmNeedsYouZero": "当前没有待你拍板的事项，可以切到旁边「先存着 ({{count}})」看看备选点子。",
+      "calmStashedZero": "还没有「先存着」的点子；遇到暂不急做的提议点「先存着」就会收在这里。",
+      "approveStart": "批准开工",
+      "approveQueue": "批准立项",
+      "stashAction": "先存着",
+      "closeAction": "关闭",
+      "dismissProposal": "不采纳",
+      "confirmDone": "确认完成",
+      "activateTodo": "↑ 提上日程",
+      "expandGoal": "展开成目标图",
+      "replyInChat": "回聊天答复",
+      "viewDetail": "查看详情 ›",
+      "openGoal": "看所属目标",
+      "crumbGoal": "所属目标：{{title}}",
+      "crumbSingle": "单卡 · {{chat}}",
+      "crumbGroupSingle": "群聊：{{chat}} · 单卡",
+      "crumbGroup": "归属：{{chat}}",
+      "activeSection": "进行中",
+      "activeSub": "点击卡片右侧滑出完整背景要求、阶段结果与前后置脉络",
+      "activeEmpty": "当前没有进行中的事项，随手在上方记一件小事或新建长线目标吧。",
+      "prereqWaiting": "等待前置阶段完成后启动",
+      "stashedMutedHint": "平时免打扰 · 负责人：{{assignee}}",
+      "assigneeLabel": "负责人：{{assignee}}",
+      "completedFolded": "查看已完结记录 ({{count}}) ▾",
+      "completedRegion": "已完结记录抽屉",
+      "completedTitle": "已完结 ({{count}})",
+      "completedSub": "已完成或主动关闭的历史事项",
+      "collapse": "收起 ▴",
+      "goalsTitle": "正在推进与跟进的长线目标",
+      "goalsSub": "跨周多阶段大事的总盘子；当前具体步骤已自动同步在「当前行动」页签中",
+      "goalsEmpty": "还没有多阶段长线目标；可以把单卡展开成目标图，或点上方「拆多步目标」。",
+      "stageProgress": "阶段进度：已完成 {{done}} / 共 {{total}} 阶段",
+      "openPanorama": "打开阶段全景图 ›",
+      "northStarPrefix": "目标说明：{{summary}}",
+      "toastCaptured": "已记入进行中：{{title}}",
+      "toastApprovedStart": "已批准开工：{{title}}",
+      "toastApprovedQueue": "已批准立项（转入待办）：{{title}}",
+      "toastStashed": "已收进「先存着」：{{title}}",
+      "toastActivated": "已提上日程：{{title}}",
+      "toastClosed": "已关闭：{{title}}",
+      "toastDone": "已确认完成：{{title}}"
+    },
+    "help": {
+      "dialogAria": "任务状态与页面分区说明",
+      "title": "一张图看懂任务状态与页面分区",
+      "subtitle": "彩色状态框固定只有以下 9 个状态词；等待原因、复查时间与负责人统一显示在状态框右侧。",
+      "close": "关闭 ✕",
+      "trackTitle": "1. 状态流转主线（从想法到完成）",
+      "subProposed": "助手提议 · 未批不执行",
+      "edgeApprove": "—批准→",
+      "subTodo": "已定要做 · 排队待开工",
+      "edgeStart": "—动手→",
+      "subDoing": "你或助手正在干",
+      "edgeSubmit": "—交成果→",
+      "subReview": "等你扫一眼验收",
+      "edgeConfirm": "—确认→",
+      "subDone": "彻底搞定",
+      "branchProposedTitle": "来自「待拍板」的旁路处理",
+      "branchBacklogDesc": "暂不排期、收进「待你拍板」旁边的「先存着」（随时可点「提上日程」回待办）",
+      "branchClosedDesc": "决定不做，或探索后放弃的分支",
+      "branchProgressTitle": "推进途中的等待与暂停",
+      "branchWaitingDesc": "卡在外部条件（如「等周四复查」或「等你回话拍板」）",
+      "branchPausedDesc": "做到一半被人工喊停（如 /stop），等你恢复",
+      "zonesTitle": "2. 页面怎么摆放？（顶栏分「当前行动」与「长线目标」两个视角）",
+      "zone1Title": "① 顶部候选池（待你拍板 ⇄ 先存着）",
+      "zone1Desc": "等拿主意的事项，与暂不急做「先存着」的点子并列一键切换。",
+      "zone2Title": "② 进行中（当前行动主区）",
+      "zone2Desc": "已经在日程上的具体步骤（含挂了时间自动复查的等待项）。",
+      "zone3Title": "③ 底部折叠（已完结）",
+      "zone3Desc": "已完成或关闭的历史记录收在最底，平时不占视线。",
+      "lensTip": "💡 「当前行动」和「长线目标」是什么关系？「长线目标」页签专门看分好几个阶段推进的跨周大事总进度；而它当下正在干的那个阶段步骤会自动出现在「当前行动」里（卡片顶部标有 所属目标：…），不用你在两边重复维护。"
+    },
+    "panorama": {
+      "backFocus": "‹ 返回任务聚焦",
+      "backToChat": "‹ 返回原聊天",
+      "northStarLabel": "目标说明",
+      "goalBannerLabel": "长线目标 · {{title}}",
+      "northStarEmpty": "尚未填写目标说明，点击详情可补充。",
+      "enterSubscope": "进入子脉络",
+      "enterSubscopeCount": "进入子脉络 ({{count}}) ›",
+      "mobileSpine": "纵向阶段脉络流",
+      "spineView": "纵向脉络",
+      "earlierStages": "前序 {{count}} 个已完成阶段",
+      "expandEarlier": "展开查看 ›",
+      "collapseEarlier": "收起",
+      "stageLabel": "阶段 {{index}}",
+      "frontierBadge": "当前前沿",
+      "sproutStage": "候选下一步",
+      "detailEdit": "详情/编辑 ›",
+      "backgroundReq": "任务说明",
+      "finalResult": "最终结果",
+      "currentProgress": "当前进展",
+      "stageRelations": "所属目标前后置阶段",
+      "splitSingleCard": "拆成多步目标"
+    },
+    "cards": {
+      "unavailable": "该任务已删除或你无权查看",
+      "approvedDoing": "已批准开工，正在推进",
+      "approvedTodo": "已批准立项，排入待办",
+      "stashedNote": "已收进任务页「先存着」，平时免催促",
+      "openTask": "去任务查看 ›"
+    }
   },
   "company": {
     "suspendAction": "停用",
-    "subtitle": "审核新成员加入，管理公司工作区的访问权限。",
+    "subtitle": "审核新成员加入，管理团队工作区的访问权限。",
     "refreshList": "刷新",
     "member": "成员",
     "role": "角色",
@@ -1442,7 +2314,7 @@
       "active": "已加入",
       "suspended": "已停用"
     },
-    "title": "公司成员",
+    "title": "成员管理",
     "pending": "等待管理员批准",
     "pendingHint": "注册成功。管理员批准后即可进入公司工作区。",
     "suspended": "成员资格已停用",
@@ -1481,12 +2353,43 @@
     "notJoined": "尚未加入团队",
     "notJoinedHint": "个人空间已可用。申请加入团队后，由管理员批准团队访问。",
     "join": "申请加入团队",
-    "continuePersonal": "继续个人使用"
+    "continuePersonal": "继续个人使用",
+    "resetLinkAction": "重置链接",
+    "resetLinkTitle": "一次性密码重置链接",
+    "resetLinkDescription": "将下方链接发给 {{name}}，15 分钟内有效且仅可使用一次。",
+    "resetLinkCopy": "复制链接",
+    "resetLinkCopied": "已复制重置链接。",
+    "resetLinkFailed": "无法生成密码重置链接，请重试。",
+    "invitesTitle": "注册邀请码",
+    "invitesSubtitle": "创建并管理用于新账号注册的邀请码与邀请链接。",
+    "invitesModeHint": "当前实例注册模式为 {{mode}}；切换为邀请码模式后新注册将校验邀请码。",
+    "invitesCreate": "新建邀请码",
+    "invitesCreating": "创建中…",
+    "invitesNote": "备注",
+    "invitesNotePlaceholder": "例如：设计团队成员",
+    "invitesMaxUses": "最多使用次数",
+    "invitesMaxUsesPlaceholder": "留空则不限次数",
+    "invitesExpiresHours": "有效期（小时）",
+    "invitesExpiresPlaceholder": "留空则永不过期",
+    "invitesEmpty": "暂无邀请码。",
+    "invitesCopyLink": "复制链接",
+    "invitesRevoke": "撤销",
+    "invitesUsage": "已用 {{used}} / {{max}}",
+    "invitesUsageUnlimited": "已用 {{used}} 次",
+    "invitesStatus": {
+      "active": "有效",
+      "exhausted": "已用尽",
+      "expired": "已过期",
+      "revoked": "已撤销"
+    }
   },
   "realtime": {
-    "reconnecting": "实时连接已断开，请检查网络；将在 {{seconds}} 秒后自动重试。",
+    "reconnecting": "网络连接不稳定，将在 {{seconds}} 秒后自动重试。",
     "cooldown": "实时更新暂时繁忙，将在 {{seconds}} 秒后自动重试。",
-    "retrying": "正在恢复实时连接；若持续未恢复，请检查网络。",
+    "retrying": "正在恢复连接…",
+    "offlineCached": "当前离线，正在浏览本地缓存；将在 {{seconds}} 秒后自动重连。",
+    "offlineRetrying": "当前离线，正在尝试恢复连接…",
+    "retryNow": "立即重试",
     "signInAgain": "重新登录"
   },
   "onboarding": {
@@ -1497,7 +2400,28 @@
     "transferHistory": "设备、助手及助手工作历史将转交给当前账号；私人助手进入接收人的个人空间。原私人聊天、附件和任务不会转交。",
     "bindTitle": "连接你的电脑",
     "bindDescription": "确认后，这台电脑会连接到你的个人空间，用于运行你创建的助手。",
-    "bindAccept": "确认连接这台电脑"
+    "bindAccept": "确认连接这台电脑",
+    "bindAccount": "当前登录账号",
+    "bindComplete": "账号和电脑均已确认。",
+    "bindWorkspace": "你的电脑，\n助手的工作台。",
+    "bindSceneDetail": "让想法有地方落地，让工作持续推进。",
+    "bindSceneFoot": "只有经你确认，电脑才会加入当前账号。",
+    "bindComputer": "正在连接的电脑",
+    "bindLoading": "正在读取电脑信息…",
+    "bindConfirmLabel": "确认连接",
+    "bindConnectingLabel": "连接进行中",
+    "bindConnectedLabel": "绑定完成",
+    "bindConnectingTitle": "正在为助手准备工作台",
+    "bindConnectedTitle": "这台电脑已绑定到你的账号",
+    "bindConnectedNote": "回到设置页查看连接状态。电脑上线后，就可以为助手连接模型。",
+    "bindWaitingNote": "账号已确认。保持电脑上的安装窗口打开，连接完成后即可继续。",
+    "bindProgress": "连接进度",
+    "bindAccountCheck": "确认接收账号",
+    "bindAccountHint": "请确认这是你想连接到的账号",
+    "bindAccountDone": "已获得你的确认",
+    "bindComputerCheck": "等待电脑连接",
+    "bindComputerHint": "电脑端完成连接后，这里会自动更新",
+    "bindComputerDone": "电脑端已确认"
   },
   "nodeUpdate": {
     "available": {
@@ -1558,7 +2482,7 @@
     },
     "offline": {
       "title": "电脑上线后可更新",
-      "body": "在这台电脑上打开 Nano 后，再回来更新。"
+      "body": "在这台电脑上打开 Crewden 后，再回来更新。"
     },
     "current": {
       "title": "已是最新版本",
@@ -1596,6 +2520,27 @@
     "waitRecovery": "电脑恢复后继续处理，无需重发"
   },
   "computers": {
+    "operatingSystem": "电脑系统",
+    "reconnectAction": "重新连接这台电脑",
+    "recoveryBody": "电脑尚未恢复。请在这台电脑上重新打开 Crewden，聊天和文件会保留。",
+    "windows": {
+      "unavailable": "Windows 安装包暂不可用",
+      "unavailableHelp": "当前服务尚未提供可用的 Windows 安装入口。你可以稍后回来继续。",
+      "checkAgain": "重新检查",
+      "download": "下载 Windows 安装包",
+      "redownload": "重新下载",
+      "alreadyInstalled": "已安装，连接这台电脑",
+      "reopen": "重新打开 Crewden",
+      "open": "打开 Crewden 连接",
+      "initialTitle": "安装 Windows 电脑端",
+      "initialHelp": "双击下载的安装包，完成后回到此页连接。",
+      "downloadedTitle": "连接这台电脑",
+      "downloadedHelp": "在这台电脑上完成安装后，打开 Crewden 连接当前账号。",
+      "waitingTitle": "确认你的账号和电脑",
+      "waitingHelp": "请在打开的窗口核对连接地址，再到浏览器确认账号。如果没有打开，可以重试。",
+      "waiting": "等待电脑上线",
+      "online": "现在可以为这台电脑连接模型。"
+    },
     "account": "我的账号",
     "summary": "{{total}} 台电脑 · {{online}} 台在线",
     "subtitle": "你的电脑与助手",
@@ -1614,11 +2559,11 @@
     "assistantCount_other": "{{count}} 个助手",
     "assistantCount": "{{count}} 个助手",
     "lastSeen": "上次在线于 {{time}}",
-    "reconnect": "打开电脑上的 Nano 即可重新连接",
+    "reconnect": "打开电脑上的 Crewden 即可重新连接",
     "noConnection": "暂无连接记录",
-    "help": "助手在你的电脑上工作。保持 Nano 运行，就能随时继续对话。",
+    "help": "助手在你的电脑上工作。保持 Crewden 运行，就能随时继续对话。",
     "emptyTitle": "连接第一台电脑",
-    "emptyBody": "把 Nano 安装到电脑上，\n你的助手就有了可以工作的地方。",
+    "emptyBody": "把 Crewden 安装到电脑上，\n你的助手就有了可以工作的地方。",
     "loadHelp": "请检查网络连接，然后重新试一次。",
     "stale": "刷新失败，以下是上次读取的状态。",
     "name": "电脑名称",
@@ -1627,7 +2572,7 @@
     "nameRequired": "请输入电脑名称",
     "saveFailed": "暂时无法保存，请稍后重试。输入已保留。",
     "saved": "电脑名称已更新",
-    "offlineManage": "请在这台电脑上打开 Nano。重新连接后，就可以改名或创建助手。",
+    "offlineManage": "请在这台电脑上打开 Crewden。重新连接后，就可以改名或创建助手。",
     "updateManage": "电脑恢复后可改名或创建助手。",
     "lastOnline": "最后在线",
     "assistantsHere": "在这台电脑上工作的助手",
@@ -1639,12 +2584,12 @@
     "connectionLog": "连接记录",
     "noError": "无异常记录",
     "notFound": "这台电脑已不在列表中，请返回刷新。",
-    "releaseReady": "Nano {{version}} 已就绪",
+    "releaseReady": "Crewden {{version}} 已就绪",
     "updateStages": "更新阶段",
     "continueOnComputer": "到这台电脑上继续",
     "getStarted": "让助手开始工作",
     "recoveryOn": "请在「{{name}}」上完成以下步骤。电脑恢复连接后，页面会更新状态。",
-    "connectBody": "在你想运行助手的电脑上安装 Nano，再用当前账号确认连接。",
+    "connectBody": "在你想运行助手的电脑上安装 Crewden，再用当前账号确认连接。",
     "installFailed": "暂时无法读取安装说明，请重试。",
     "noInstaller": "管理员尚未发布可用的电脑端安装包，请稍后再试。",
     "installMethod": "安装方式",
@@ -1661,13 +2606,13 @@
     "copyFailed": "无法自动复制，请选中上方内容手动复制。",
     "platforms": "支持 macOS / Linux，Windows 可在 WSL 中运行。",
     "refreshList": "已在电脑上完成，刷新列表",
-    "agentInstructions": "请帮我安装或恢复 Nano 电脑端，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
+    "agentInstructions": "请帮我安装或恢复 Crewden 电脑端，连接 {{origin}}。先等待当前任务结束，再运行此服务提供的命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认绑定时由我操作，不要索取密码或模型密钥。",
     "stage": {
       "prepare": "准备",
       "idle": "等待空闲",
       "switch": "切换"
     },
-    "agentRecoveryInstructions": "请帮我恢复这台电脑上的 Nano。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
+    "agentRecoveryInstructions": "请帮我恢复这台电脑上的 Crewden。先等待当前任务结束，再运行此服务提供的恢复命令：\n{{command}}\n保留已有配置、身份、凭据和工作文件；不要部署 IM 服务。需要确认时由我操作，不要索取密码或模型密钥。",
     "title": "电脑"
   },
   "pa": {
@@ -1739,5 +2684,832 @@
     "senderLabel": "{{name}}，由 PA 代发",
     "sentOnBehalf": "PA 代发",
     "composeUnavailable": "目标聊天不可用，或你没有发送权限。"
+  },
+  "firstUse": {
+    "eyebrow": "欢迎来到你的个人空间",
+    "title": "你的个人助手，从这里开始。",
+    "intro": "先给助手准备一个工作位置，再聊聊你想做的事。我们一步一步来。",
+    "setupTitle": "为助手准备一个位置",
+    "accountReady": "账号已创建，个人空间已就绪",
+    "done": "已完成",
+    "continue": "继续设置助手",
+    "resume": "不用一次做完，随时回来接着设置。",
+    "progressError": "暂时无法确认设置进度。",
+    "steps": {
+      "computer": {
+        "title": "连接工作电脑",
+        "body": "让助手有一个执行任务、保存文件的地方。"
+      },
+      "model": {
+        "title": "连接模型",
+        "body": "使用你的 API 服务或支持的订阅授权。"
+      },
+      "assistant": {
+        "title": "开始和助手合作",
+        "body": "给它起个名字，聊聊你想完成的第一件事。"
+      }
+    },
+    "actions": {
+      "computer": "连接第一台电脑",
+      "model": "继续连接模型",
+      "assistant": "创建个人助手"
+    },
+    "examplesLabel": "设置好之后，可以这样开始",
+    "examplesTitle": "从一件具体的小事开始。",
+    "examplesIntro": "不必写复杂的指令，先说说你想做什么。",
+    "examples": {
+      "plan": {
+        "title": "安排接下来的一周",
+        "prompt": "“这周有学习、运动和一个截止任务，帮我安排一下。”"
+      },
+      "organize": {
+        "title": "把零散想法理清楚",
+        "prompt": "“我有几个想做的项目，帮我梳理优先级和下一步。”"
+      },
+      "start": {
+        "title": "把目标拆成行动",
+        "prompt": "“我想做一个个人网站，先帮我列出一个可执行的计划。”"
+      }
+    },
+    "examplesNote": "以上是提问示例。设置完成后，由你决定发送什么。",
+    "peopleHint": "也可以先与联系人交流。",
+    "newChat": "发起聊天"
+  },
+  "publicHome": {
+    "skip": "跳到主要内容",
+    "home": "Crewden 首页",
+    "navigation": "产品导航",
+    "signIn": "登录"
+  },
+  "cooperation": {
+    "chatOpenFailed": "数字员工已创建，但私聊暂未打开。请点击“发消息”重试。",
+    "label": "合作约定",
+    "eyebrow": "从认识彼此开始",
+    "step1": "聊聊背景",
+    "step2": "对齐长期职责",
+    "step3": "确认并开始合作",
+    "note": "点击只会填入输入框，你可以修改后发送。背景留在对话中；长期职责经你确认后才保存。",
+    "later": "先处理一件事，稍后再聊",
+    "personal": {
+      "title": "先让{{name}}了解你",
+      "intro": "说说你目前在忙什么、想实现什么，或最希望得到怎样的帮助。我们可以从一个具体困扰开始，慢慢找到适合你的长期协作方式。",
+      "introduceLabel": "先介绍一下自己",
+      "responsibilityLabel": "我已有想交给你的长期职责",
+      "introduce": "我想先让你了解我，再一起讨论你可以怎样长期帮助我。请从我目前的工作、目标或困扰开始，一次问我一个问题。",
+      "responsibility": "我想和你约定一项长期职责。请先听我介绍希望你持续负责的事情和协作边界，整理后交给我确认，再保存。"
+    },
+    "global": {
+      "title": "先和{{name}}对齐职责",
+      "intro": "告诉它你希望它长期负责什么结果，以及怎样与你和其他伙伴分工。从一项有用的职责开始，不必一次写完岗位说明。",
+      "introduceLabel": "聊聊工作背景和目标",
+      "responsibilityLabel": "我已有明确的职责安排",
+      "introduce": "我们先对齐你的工作职责。请了解工作背景、我希望你负责的结果，以及与其他人的分工，一次只问一个关键问题。",
+      "responsibility": "我有明确的长期职责安排要交给你。请先听我介绍职责范围、交付标准和协作边界，整理成约定供我确认，再保存。"
+    }
+  },
+  "crewdenHome": {
+    "titleFirst": "从一问一答，",
+    "titleSecond": "到长期共事。",
+    "intro": "不再关掉窗口就失忆。你的个人助手与专职 AI 同事记住前因后果、主动跟进，在同一个房间持续把事往前推。",
+    "watch": "看一次协作",
+    "scenario": "一次发布改期，如何一起推进",
+    "navigation": "协作演示阶段",
+    "steps": {
+      "change": "接住变化",
+      "progress": "一起推进",
+      "ready": "带回成果"
+    },
+    "next": "下一步",
+    "restart": "重新演示",
+    "actors": {
+      "human": "你和同事",
+      "personal": "你的个人助手",
+      "specialist": "专业数字员工"
+    },
+    "stageLabel": "你的团队，正在一起工作",
+    "example": "互动场景示例",
+    "person": "林岚",
+    "initial": "林",
+    "message": "发布改到周五。客户说明和回归验证，也按新时间准备。",
+    "workLabel": "协作进展",
+    "roles": {
+      "personal": "个人助手",
+      "engineering": "工程同事",
+      "quality": "QA 同事"
+    },
+    "document": "发布计划",
+    "project": "轻记 / 新版本",
+    "documentTitleFirst": "周五发布",
+    "documentTitleSecond": "准备清单",
+    "newDate": "新的发布时间",
+    "wednesday": "周三",
+    "friday": "周五",
+    "updated": "已更新",
+    "dateChange": "发布从周三调整到周五",
+    "week": {
+      "mon": "周一",
+      "tue": "周二",
+      "wed": "周三",
+      "thu": "周四",
+      "fri": "周五"
+    },
+    "original": "原定",
+    "launch": "发布",
+    "deliverables": {
+      "customer": "客户说明",
+      "customerNote": "新时间 / 版本变化",
+      "verification": "回归验证",
+      "verificationNote": "导出修复 / 权限检查"
+    },
+    "openDocument": "打开发布计划",
+    "dialogTitle": "轻记 · 新版本发布计划",
+    "deliverableList": "交付清单",
+    "releaseDecision": "发布操作：等待负责人确认",
+    "disclosure": "这是协作场景与成果示例，未运行真实 Agent 或执行发布。",
+    "close": "关闭发布计划",
+    "receiptTitle": "成果带回原来的聊天",
+    "receiptNote": "最后的发布决定，留给你。",
+    "footer": "让人和 AI，一起把事情做好。",
+    "scenes": {
+      "change": {
+        "work": {
+          "personal": "已接住变化",
+          "engineering": "正在对齐",
+          "quality": "正在对齐"
+        },
+        "version": "修订中",
+        "state": "正在准备",
+        "customer": "正在更新",
+        "verification": "正在确认",
+        "note": "时间已更新，客户说明与验证记录正在准备。",
+        "detail": "发布计划已更新为周五。客户说明与回归验证的进度仍待确认。"
+      },
+      "progress": {
+        "work": {
+          "personal": "正在更新说明",
+          "engineering": "正在确认修复",
+          "quality": "正在验证"
+        },
+        "version": "协作中",
+        "state": "正在推进",
+        "customer": "修改中",
+        "verification": "验证中",
+        "note": "两项工作并行推进，结果会汇总到这里。",
+        "detail": "个人助手正在更新客户说明。工程同事确认导出修复，QA 同事进行回归验证。"
+      },
+      "ready": {
+        "work": {
+          "personal": "说明已准备好",
+          "engineering": "修复已确认",
+          "quality": "验证已完成"
+        },
+        "version": "已更新",
+        "state": "待你确认",
+        "customer": "草稿已就绪",
+        "verification": "验证已完成",
+        "note": "材料已经备齐，等待林岚确认后发布。",
+        "detail": "客户说明草稿已完成；导出问题回归和权限检查已通过。材料准备完成，尚未发布，等待负责人确认。"
+      }
+    },
+    "definition": "人和 AI 一起工作的聊天空间。",
+    "watchWalkthrough": "观看产品实录",
+    "exploreCapabilities": "了解核心特性",
+    "video": {
+      "posterAlt": "阳光工作室橡木桌面与树影墙面 — Crewden 品牌影片封面",
+      "triggerAria": "播放 Crewden 品牌影片（1 分钟）",
+      "plaqueLabel": "观看影片",
+      "duration": "01:00",
+      "modalTitle": "Crewden 品牌影片",
+      "closeLabel": "关闭",
+      "closeAria": "关闭品牌影片播放器",
+      "fallbackCaption": "人和 AI 长期共事的聊天空间",
+      "fallbackAction": "了解核心协作特性 ↓"
+    },
+    "walkthrough": {
+      "title": "看真实团队怎样在 Crewden 协作。",
+      "subtitle": "2 分钟完整研发实录：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付，零概念剪辑。",
+      "subtitleFallback": "四阶段真实研发协作脉络：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付。",
+      "badge": "真实界面实录 · 02:08",
+      "posterAlt": "Crewden 真实群聊协作界面 — 2 分钟研发实录封面",
+      "playAt": "播放实录 · {{timecode}}",
+      "chaptersAria": "实录章节导航",
+      "chaptersFallbackAria": "研发协作四阶段摘要",
+      "chapters": {
+        "gap": {
+          "title": "单窗口工具的断层",
+          "desc": "编码终端很强，但脱离群聊背景、换窗失忆，任务一结束就停住。"
+        },
+        "memory": {
+          "title": "群聊共创与长期记忆",
+          "desc": "产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用队列。"
+        },
+        "parallel": {
+          "title": "连通本机并行开发与 QA 抓虫",
+          "desc": "在独立分支协同 Claude Code / Codex 开发，小衡主动回归拦截弱网 Bug。"
+        },
+        "proactive": {
+          "title": "次日晨间主动巡检与私聊草稿",
+          "desc": "无人发新消息，小衡发来过夜灰度报告，小满把老客户回访草稿放进私聊。"
+        }
+      }
+    },
+    "capabilities": {
+      "title": "为长期协作而设计。",
+      "subtitle": "不是把聊天框做得更花哨，而是从共享房间、角色分工、长期记忆到本机执行，重新设计人与 AI 的共事方式。",
+      "room": {
+        "eyebrow": "01 · 共享房间",
+        "title": "一句话，真人与多位 AI 并肩推进。",
+        "body": "告别把同一段需求反复复制给不同窗口。真人同事、你的个人助手和专职 AI 同事都在同一个群里看清上下文，各自接手推进，最后带着成果等你拍板。",
+        "takeaway": "关键决策与对外发送，始终由你亲自确认",
+        "windowTitle": "# 产品研发群",
+        "windowMeta": "2 位同事 · 3 位 AI 在线",
+        "statusPending": "待你拍板",
+        "statusApproved": "已由你确认",
+        "humanInitial": "林",
+        "humanName": "林岚",
+        "humanRole": "产品",
+        "humanMessage": "客户周五要看大表导出方案，我们按异步后台导出 + 进度提醒来改。",
+        "lanes": {
+          "pa": {
+            "initial": "满",
+            "name": "小满",
+            "tag": "你的个人助手",
+            "action": "已调取上月队列约定，按你的习惯改好客户说明草稿并放进你的私聊"
+          },
+          "dev": {
+            "initial": "辰",
+            "name": "阿辰",
+            "tag": "专职研发",
+            "action": "在独立分支协同本机 Claude Code 完成流式分片导出（+420 / ‑68）"
+          },
+          "qa": {
+            "initial": "衡",
+            "name": "小衡",
+            "tag": "专职 QA",
+            "action": "自动补跑 18 项弱网回归（18/18 全绿），提前拦截 1 处超时重试 Bug"
+          }
+        },
+        "decisionPending": "合并异步导出分支，并按草稿同步客户",
+        "decisionDone": "已锁定发布方案，小满与小衡已按你的确认收口",
+        "approveAction": "确认拍板",
+        "approvedState": "已确认",
+        "resetAction": "重置"
+      },
+      "pa": {
+        "eyebrow": "02 · 你的个人助手",
+        "title": "跨聊天记住你，私聊绝不越界。",
+        "body": "同一位个人助手陪你跨过工作群与私人日常，记住你的偏好与承诺；所有草稿和生活安排只送回你的私聊，加入团队绝不暴露。",
+        "switchAria": "切换个人助手示例场景",
+        "contexts": {
+          "work": {
+            "tab": "# 新版本发布",
+            "event": "群里同步发布从周三移到周五，客户端和客户说明需要联动调整。",
+            "memoryLabel": "记住你的偏好",
+            "memoryBody": "「客户说明先写结论，再列时间节点。」",
+            "vault": "仅送回「你与小满的私聊」待确认 · 绝不越权自动外发"
+          },
+          "life": {
+            "tab": "周末活动群",
+            "event": "朋友临时改到周六上午 9:30 在滨江入口集合。",
+            "memoryLabel": "记住你的习惯",
+            "memoryBody": "「行程改期时顺手更新出发时间与随身清单。」",
+            "vault": "仅存你的私人日程清单 · 团队群与同事完全不可见"
+          }
+        },
+        "identityPill": "小满 · 你的个人助手",
+        "scopeNote": "默认仅你可见"
+      },
+      "specialist": {
+        "eyebrow": "03 · 专职同事与主动推进",
+        "title": "不用每次催促，离开时工作仍在往前走。",
+        "body": "专职 AI 同事常驻固定岗位、跨天保留项目背景；发现变化或等到条件就绪时自动推进，醒来就能直接看成果。",
+        "roster": {
+          "dev": "阿辰 · 专职研发",
+          "qa": "小衡 · 专职 QA"
+        },
+        "timeline": {
+          "memory": {
+            "time": "上周二",
+            "label": "沉淀长期记忆",
+            "detail": "记住群里定下的架构约束：「大表导出必须复用现有异步队列」。"
+          },
+          "overnight": {
+            "time": "昨晚 23:40",
+            "label": "无人发消息，主动巡检",
+            "detail": "小衡自动跑完过夜灰度压测，定位 1 处弱网断连重复入队缺陷。"
+          },
+          "morning": {
+            "time": "今早 09:00",
+            "label": "带着成果回来",
+            "detail": "灰度报告已在研发群就绪，客户回访草稿静静躺在你的私聊里。"
+          }
+        }
+      },
+      "node": {
+        "eyebrow": "04 · 本机执行与边界",
+        "title": "连上你的电脑真实干活，边界清清楚楚。",
+        "body": "安装桌面端即自带常驻本机节点，AI 同事可在你授权的工作目录里改文件、跑测试，或协同本机 Claude Code / Codex 并行开发。",
+        "boundaries": {
+          "byok": "模型由你自备（API 或已支持的订阅授权）",
+          "confirm": "敏感命令与对外发送始终需要你确认",
+          "privacy": "个人上下文与团队频道天然隔离"
+        },
+        "consoleName": "MacBook Pro · 本机节点",
+        "toggleAria": "切换电脑在线状态",
+        "onlineButton": "在线运行",
+        "offlineButton": "关机 / 离线",
+        "workspaceLabel": "授权目录",
+        "workspacePath": "~/Repos/your-project",
+        "tools": {
+          "claude": "Claude Code",
+          "codex": "Codex",
+          "branch": "独立分支隔离"
+        },
+        "onlineLabel": "在线运行中",
+        "onlineDesc": "即使你离开工位，只要连接的电脑在线，AI 同事就会在授权目录里继续执行并实时同步进展到手机与网页端；高风险操作仍会弹出确认。",
+        "offlineLabel": "离线自动暂停",
+        "offlineDesc": "电脑关机或断网时，依赖该电脑的本地代码与文件任务会自动暂停，重新上线后无缝续跑；历史记录与消息仍可随时从手机或网页查看。"
+      }
+    },
+    "seo": {
+      "title": "Crewden — 从一问一答，到长期共事",
+      "description": "人和 AI 一起工作的聊天空间。你的个人助手与专职 AI 同事记住前因后果、主动跟进，在同一个房间持续把事往前推。"
+    }
+  },
+  "crewdenDownload": {
+    "macUnnotarized": "未经 Apple 公证",
+    "macNotarized": "已通过 Apple 公证",
+    "macTestPackage": "测试包 · 未经 Apple 公证",
+    "installGuide": "安装说明",
+    "macInstallTitle": "Mac 安装说明",
+    "macInstallSteps": "打开下载的 DMG，将 Crewden Desktop 拖到「应用程序」，再从那里打开。",
+    "macFirstOpen": "首次打开时，macOS 可能提示无法验证开发者。如果你确认安装包来自 Crewden 官方下载页，可以在「系统设置 → 隐私与安全性」中选择「仍要打开」。",
+    "heroWindows": "下载 Windows 客户端",
+    "heroIos": "获取 iOS 客户端",
+    "useInBrowser": "打开网页版",
+    "openWorkspace": "进入工作空间",
+    "heroMetaMac": "macOS 15.0+ · Apple Silicon",
+    "heroMetaWindows": "适配 Windows 10 / 11 x64 (.exe) · 零命令行开箱即用",
+    "heroMetaIos": "适配 iPhone (iOS 17+) · 原生流畅体验",
+    "iosSoonHeroHint": "iOS 客户端即将上线 · 可先打开网页版",
+    "otherFromMac": "Windows / iOS / 全部版本 ↓",
+    "otherFromWindows": "macOS / iOS / 全部版本 ↓",
+    "otherFromIos": "查看 macOS / Windows 桌面端 ↓",
+    "allPlatformsLink": "下载客户端（macOS · Windows · iOS）↓",
+    "sectionTitle": "装进你的常用设备",
+    "sectionSubtitle": "桌面端内置聊天工作台与常驻节点；手机端随时查看进展、审批操作与接续对话。",
+    "currentDevice": "当前设备",
+    "macosReq": "macOS 15.0+ · Apple Silicon (M 系列) · DMG",
+    "macosDesc": "自带本机节点与菜单栏常驻，工作区文件与执行记录直读秒开。",
+    "macosAction": "下载 Mac 版",
+    "windowsReq": "Windows 10 / 11 (x64) · EXE",
+    "windowsDesc": "免装命令行环境点开即用，支持系统托盘常驻、开机自启与弹窗提醒。",
+    "windowsConnect": "安装后连接当前工作空间",
+    "windowsAction": "下载 Windows 版",
+    "desktopUnpublished": "暂未发布安装包",
+    "iosReq": "iPhone · iOS 17+",
+    "iosDesc": "原生流畅聊天体验，离桌也能随时查看任务进度、回复同伴与审批权限。",
+    "iosAction": "获取 iOS 版",
+    "iosComingSoon": "即将上线",
+    "headlessPrompt": "使用 Intel 芯片 Mac、Linux / WSL，或只需在服务器后台挂接节点？",
+    "headlessToggle": "查看轻量后台节点安装方式",
+    "headlessBody": "不在桌面打开独立窗口，仅在后台运行本机节点并继续使用网页版聊天：",
+    "headlessWindowsPrefix": "Windows 电脑也可直接下载：",
+    "headlessWindowsLink": "Windows 轻量后台节点安装包 (.exe)"
+  },
+  "crewdenBlog": {
+    "eyebrow": "CREWDEN ENGINEERING",
+    "title": "技术博客",
+    "subtitle": "记录 Crewden 在多 Agent 协同、上下文工程、长期记忆与本机安全执行背后的架构取舍与一线实践。",
+    "filterAria": "按主题筛选技术文章",
+    "categories": {
+      "all": "全部主题",
+      "architecture": "系统架构",
+      "context": "上下文工程",
+      "local": "本机执行",
+      "product": "产品思考"
+    },
+    "plate": {
+      "pillLeft": "多 Agent 上下文协同",
+      "pillRight": "本机节点与安全边界"
+    },
+    "empty": {
+      "badge": "首期筹备中",
+      "edition": "Issue 01 · 即将上线",
+      "title": "首批工程长文正在整理发布",
+      "description": "我们正在把 Crewden 真实研发过程中的架构笔记、缓存前缀实验与多端协同设计整理成公开技术文章。首期发布前，你可以先观看 2 分钟真实产品实录，或直接体验核心机制。",
+      "primaryCta": "观看 2 分钟产品实录",
+      "secondaryCta": "返回产品首页"
+    },
+    "archiveTitle": "全部文章",
+    "archiveSubtitle": "按发布时间倒序归档的工程与产品笔记。",
+    "emptyFilter": "当前分类暂无已发布文章。",
+    "readingTime": "约 {{minutes}} 分钟阅读",
+    "upcoming": {
+      "title": "首批筹备中的专题",
+      "subtitle": "以下方向正在结合真实生产轨迹整理写作，后续将陆续在本页公开发布。",
+      "note": "尚未公开发布 · 敬请期待",
+      "statusLabel": "筹备中 · 即将发布",
+      "topics": {
+        "shared-rooms": {
+          "title": "为什么多 Agent 协作需要共享聊天房间，而不是又一个单人终端",
+          "summary": "从人机共同可见的上下文出发，拆解多人与多位 AI 同事在同一房间持续推进任务的状态流转与路由设计。"
+        },
+        "context-cache": {
+          "title": "持久记忆与 Prompt Cache 前缀稳定性的工程取舍",
+          "summary": "在跨会话唤起长期记忆的同时，如何保持系统提示与工具前缀可复现、可命中缓存，避免上下文漂移与成本失控。"
+        },
+        "local-nodes": {
+          "title": "常驻本机节点：如何让 Claude Code 与 Codex 在显式边界内真实干活",
+          "summary": "介绍 stdio 运行时隔离、独立分支并行开发、离线暂停语义以及高风险动作回归人类确认的完整链路。"
+        },
+        "assistant-boundaries": {
+          "title": "个人助手 vs 专职 AI 同事：共享连贯性，严守私聊边界",
+          "summary": "为什么一个人需要跨越工作与生活的长期个人助手，而团队需要职责稳定的专职数字员工，以及两者的数据隔离模型。"
+        }
+      }
+    }
+  },
+  "crewdenStory": {
+    "nav": {
+      "product": "产品",
+      "blog": "博客",
+      "walkthrough": "产品实录",
+      "download": "下载",
+      "how": "认识 AI 伙伴",
+      "capabilities": "核心特性",
+      "start": "如何开始",
+      "faq": "常见问题",
+      "menu": "打开网站导航",
+      "menuClose": "关闭网站导航",
+      "team": "团队如何协作"
+    },
+    "example": "产品使用示例",
+    "setup": {
+      "title": "先拥有自己的空间。",
+      "intro": "先和自己的个人助手开始合作，需要时再邀请同事和专职 AI 同事。",
+      "account": {
+        "title": "创建账号",
+        "body": "拥有个人空间。可以先进去看看，稍后继续设置。"
+      },
+      "computer": {
+        "title": "连接一台电脑",
+        "body": "为助手提供执行任务、处理文件的工作环境。"
+      },
+      "assistant": {
+        "title": "接入模型，认识助手",
+        "body": "连接模型服务，为助手命名，在聊天里约定它如何帮你。"
+      },
+      "requirements": "开始运行助手，需要一台可以保持在线的电脑，以及模型 API 或支持的订阅授权。模型费用由对应服务商收取。"
+    },
+    "questions": {
+      "title": "开始之前，你可能想知道",
+      "intro": "把使用条件和边界说清楚，再决定如何开始。",
+      "solo": {
+        "question": "只有我一个人，也能用吗？",
+        "answer": "可以。你可以先使用私人空间和个人助手，让它协助自己的工作。以后参加团队时，继续使用同一个个人助手；专职 AI 同事则按需要配置和协作。"
+      },
+      "ready": {
+        "question": "注册后就能直接让助手工作吗？",
+        "answer": "注册会创建账号和个人空间。要运行自己的助手，还需要连接电脑、接入模型服务，再完成助手设置。设置过程有引导，也可以中途离开，之后继续。"
+      },
+      "models": {
+        "question": "模型需要自己准备吗？",
+        "answer": "需要。你可以连接模型 API，或使用当前产品支持的订阅授权。具体可用方式会在设置中列出，费用由对应模型服务商收取。"
+      },
+      "privacy": {
+        "question": "我的私人聊天会被团队看到吗？",
+        "answer": "参加团队不会自动公开你的个人助手私聊和私人工作。团队协作遵循聊天成员与资源权限；助手代表你向其他人发送内容时，还需要符合你的授权和信息披露范围。"
+      },
+      "offline": {
+        "question": "关掉电脑后，助手还会工作吗？",
+        "answer": "助手在连接的电脑上执行。电脑离线时，依赖它的执行会暂停或不可用；恢复连接后才能继续处理。你可以从手机或其他浏览器查看与沟通，但执行电脑仍需要在线。"
+      },
+      "roles": {
+        "question": "专职 AI 同事是已经配置好的岗位吗？",
+        "answer": "你可以根据工作需要创建和配置专职 AI 同事，设定职责、模型、工作环境与工具能力。官网中的研发、QA 等角色用于解释协作方式，不表示注册后已自动配置或验证了这些岗位。"
+      }
+    },
+    "companions": {
+      "title": "你有自己的助手，\n也有各有所长的 AI 同事。",
+      "intro": "都能长期记住背景、主动跟进，跨聊天同时推进多件事。",
+      "rolePicker": "认识两种长期 AI 伙伴",
+      "workspace": "在 Crewden 里，一起把事情往前推",
+      "example": "可交互的协作示意",
+      "chats": "相关聊天",
+      "chatPicker": "切换聊天，查看同一个 Agent 如何跟进",
+      "switchHint": "点开聊天，看看它如何跟进",
+      "sharedChat": "群聊中的新变化",
+      "earlier": "之前已经约定",
+      "newMessage": "刚刚",
+      "proactive": "有了新变化，按约定主动接着做",
+      "continued": "接着推进",
+      "returnTo": "成果带回",
+      "ongoing": "同时照看的事",
+      "memory": "从之前的合作中记住",
+      "sameAgent": "换个聊天，还是同一个伙伴",
+      "remember": "记住背景，接着合作",
+      "notice": "有新变化，主动跟进",
+      "coordinate": "多个聊天，多件事一起推进",
+      "scope": "以上为使用示意。AI 伙伴只在可访问的聊天和你的授权范围内工作；运行时需要电脑在线。",
+      "personal": {
+        "title": "个人助手",
+        "subtitle": "围绕你，照应工作与生活",
+        "name": "小满",
+        "identity": "你的个人助手",
+        "duty": "跟进我的承诺，也帮我照应日常安排。",
+        "memory": "给客户的更新，先讲结论再讲细节。",
+        "chats": {
+          "first": {
+            "channel": "产品发布",
+            "preview": "发布改到周五",
+            "author": "林岚",
+            "agreement": "“发布有变化时，帮我把客户更新跟上。”",
+            "message": "发布时间改到周五，客户说明也要跟着调整。",
+            "result": "客户说明已经按新时间更新，草稿放在我们的私聊里了。",
+            "artifact": "客户更新说明.md",
+            "destination": "你与小满的私聊",
+            "task": "客户更新",
+            "progress": "已更新，待你审阅"
+          },
+          "second": {
+            "channel": "周末出行",
+            "preview": "集合时间有变化",
+            "author": "陈澄",
+            "agreement": "“行程有变化时，帮我更新出发前的清单。”",
+            "message": "周六改成上午集合，住的地方也换了，我把地址发这里。",
+            "result": "出发清单已按新时间和地点整理，和客户更新一起放在私聊里。",
+            "artifact": "周末出发清单.md",
+            "destination": "你与小满的私聊",
+            "task": "出行准备",
+            "progress": "清单已准备好"
+          },
+          "third": {
+            "channel": "方案讨论",
+            "preview": "新增一个备选方案",
+            "author": "周乔",
+            "agreement": "“持续整理这些方案，帮我把比较依据留下。”",
+            "message": "第二个方案降价了，这个预算下也值得考虑。",
+            "result": "我已补上新的价格和差异，比较表会和你手上的其他事一起跟进。",
+            "artifact": "方案比较表.md",
+            "destination": "你与小满的私聊",
+            "task": "方案调研",
+            "progress": "新信息已合并"
+          }
+        }
+      },
+      "specialist": {
+        "title": "专职 Agent",
+        "subtitle": "围绕职责，与不同的人协作",
+        "name": "小衡",
+        "identity": "负责产品质量的 AI 同事",
+        "duty": "持续负责版本质量，跟进问题直到复验。",
+        "memory": "每次回归都要检查导出和权限。",
+        "chats": {
+          "first": {
+            "channel": "轻记 · 发布",
+            "preview": "本周版本待验证",
+            "author": "产品同事",
+            "agreement": "“后续版本的回归验证，请你持续负责。”",
+            "message": "这周要上线导出功能，重点关注权限相关的变化。",
+            "result": "回归清单已更新。我会在质量群跟进验证，把结果带回发布群。",
+            "artifact": "版本回归清单.md",
+            "destination": "轻记 · 发布群",
+            "task": "轻记版本回归",
+            "progress": "验证清单已更新"
+          },
+          "second": {
+            "channel": "轻记 · 工程",
+            "preview": "导出修复已提交",
+            "author": "工程同事",
+            "agreement": "“修复后接着验证，有问题及时和工程对齐。”",
+            "message": "导出问题修好了，验证版本已经发到质量群。",
+            "result": "已开始复验，并把这次修复接到原来的质量记录里。",
+            "artifact": "导出问题复验记录.md",
+            "destination": "轻记 · 质量群",
+            "task": "导出修复复验",
+            "progress": "收到修复，继续验证"
+          },
+          "third": {
+            "channel": "轻账 · 发布",
+            "preview": "新增批量上传",
+            "author": "项目同事",
+            "agreement": "“这个项目的版本质量，也由你长期跟进。”",
+            "message": "这版新增了批量上传，测试范围需要加一下。",
+            "result": "已把批量上传加入验证项，和轻记的复验并行推进。",
+            "artifact": "轻账版本验证计划.md",
+            "destination": "轻账 · 发布群",
+            "task": "轻账版本验证",
+            "progress": "新增验证项已安排"
+          }
+        }
+      }
+    },
+    "team": {
+      "title": "你开个头，\n整个团队就动起来。",
+      "intro": "一条消息，几位伙伴，一起把事情往前推。",
+      "channel": "客户方案群",
+      "example": "协作演示",
+      "you": "你",
+      "lanInitial": "岚",
+      "requestTo": "你发给小满",
+      "request": "客户想看手机端，帮我们准备明天的演示。",
+      "start": "交给小满",
+      "received": "小满接住了，开始协调",
+      "parallel": "几件事，一起准备",
+      "working": "准备中",
+      "suggestionFrom": "阿岚带回一个建议",
+      "suggestion": "手机看数据。\n桌面做导出。",
+      "risk": "手机导出还需修复。",
+      "approve": "就按这个方案",
+      "sharedResult": "回到项目群",
+      "artifact": "明天的演示方案",
+      "together": "你和阿岚，都准备好了",
+      "aligning": "把决定同步到每一份材料",
+      "continue": "继续",
+      "pause": "暂停演示",
+      "play": "继续播放",
+      "replay": "重播",
+      "scope": "场景演示 · 按已约定的职责与授权协作 · 不会发送真实消息",
+      "actors": {
+        "you": {
+          "name": "你",
+          "role": "客户负责人"
+        },
+        "milo": {
+          "name": "小满",
+          "role": "你的 PA"
+        },
+        "qing": {
+          "name": "晴晴",
+          "role": "团队测试 Agent"
+        },
+        "noah": {
+          "name": "阿舟",
+          "role": "阿岚的 PA"
+        },
+        "lan": {
+          "name": "阿岚",
+          "role": "产品负责人"
+        }
+      },
+      "packets": {
+        "request": "客户需求",
+        "check": "验证路径",
+        "scope": "对齐范围",
+        "result": "验证结果",
+        "plan": "产品方案"
+      },
+      "work": {
+        "brief": "小满准备客户材料",
+        "scope": "阿舟核对产品范围",
+        "check": "晴晴验证演示路径"
+      },
+      "deliverables": {
+        "steps": "演示步骤",
+        "proof": "验证记录",
+        "brief": "客户说明"
+      },
+      "captions": {
+        "0": "你说一句，伙伴们接上。",
+        "1": "你的 PA，把相关的人连接起来。",
+        "2": "准备与验证，同时向前。",
+        "3": "需要取舍时，你和同事来决定。",
+        "4": "一个决定，大家接着往下做。",
+        "5": "同一份方案，整个团队准备就绪。"
+      },
+      "states": {
+        "0": {
+          "you": "提出目标",
+          "milo": "随时接力",
+          "qing": "负责测试",
+          "noah": "了解产品进展",
+          "lan": "负责产品判断"
+        },
+        "1": {
+          "you": "目标已交接",
+          "milo": "理解需求",
+          "qing": "负责测试",
+          "noah": "收到协作请求",
+          "lan": "负责产品判断"
+        },
+        "2": {
+          "you": "准备客户沟通",
+          "milo": "准备客户材料",
+          "qing": "检查演示路径",
+          "noah": "核对可用范围",
+          "lan": "了解验证结果"
+        },
+        "3": {
+          "you": "等你确认",
+          "milo": "带回可行方案",
+          "qing": "发现导出风险",
+          "noah": "整理产品约束",
+          "lan": "给出替代方案"
+        },
+        "4": {
+          "you": "范围已确认",
+          "milo": "更新客户说明",
+          "qing": "复验演示路径",
+          "noah": "同步产品范围",
+          "lan": "范围已确认"
+        },
+        "5": {
+          "you": "去见客户",
+          "milo": "材料已就绪",
+          "qing": "验证已通过",
+          "noah": "方案已同步",
+          "lan": "准备产品问答"
+        }
+      }
+    }
+  },
+  "workspaceWelcome": {
+    "title": "今天，想一起做点什么？",
+    "intro": "一个小问题，或一个大想法。都可以从这里聊起。",
+    "setup": "认识你的个人助手",
+    "personal": "计划、琐事，或一个还没理清的想法。",
+    "newChat": "找同事聊聊",
+    "team": "找一位同事或 Agent，一起往前推进。",
+    "returnTitle": "回来啦，接着往前走。",
+    "returnIntro": "接上之前的聊天，或者带来一个新想法。",
+    "recent": "上次聊到"
+  },
+  "assistantStart": {
+    "label": "和助手开始一件小事",
+    "title": "和{{name}}，从一件小事开始。",
+    "intro": "不用想好所有细节。一个零散的念头，或者一句“帮我理理”，就可以开始。",
+    "note": "点一下填入草稿，改好后再发送。也可以直接写你想说的。",
+    "keepDraft": "输入框里已有内容时，可以先接着写；这些灵感随时都在。",
+    "agreement": "也可以先认识彼此，聊聊长期合作",
+    "openError": "暂时没能打开聊天，请再试一次。",
+    "untangle": {
+      "title": "理清一个想法",
+      "hint": "脑子有点乱？一起捋捋。",
+      "prompt": "我有个还没想清楚的想法，想和你一起理一理。请先问我想做什么，一次问一个问题。"
+    },
+    "plan": {
+      "title": "安排接下来的一周",
+      "hint": "把想做的事放进日程。",
+      "prompt": "帮我安排接下来的一周吧。先问我有哪些想做的事、截止时间和可用时间，再一起排个轻松可行的计划。"
+    },
+    "next": {
+      "title": "找到第一步",
+      "hint": "先走一小步也很好。",
+      "prompt": "我想推进一件事，但不知道从哪里开始。先问问我的目标和现在的情况，再帮我找到今天就能做的第一步。"
+    }
+  },
+  "avatarPicker": {
+    "title": "选个喜欢的形象",
+    "style": "头像样式",
+    "color": "头像颜色",
+    "personal": [
+      "小圆",
+      "软糖",
+      "花朵",
+      "水滴"
+    ],
+    "agent": [
+      "拱形",
+      "菱形",
+      "纸片",
+      "星芒"
+    ],
+    "colors": [
+      "紫藤",
+      "薄荷",
+      "晴空",
+      "杏桃",
+      "玫瑰",
+      "麦穗"
+    ]
+  },
+  "credentialRequest": {
+    "requesterLabel": "请求方：{{name}}",
+    "targetLabel": "凭据使用目标",
+    "statusPending": "待填写",
+    "statusVerified": "已接通",
+    "statusCancelled": "已取消",
+    "statusExpired": "已过期",
+    "officialGuideLink": "前往官方获取凭据",
+    "insecureOriginWarning": "当前连接不是 HTTPS，为保护密钥已禁止提交，请通过 HTTPS 打开后再填写。",
+    "localMaybeExpiredHint": "该卡片按本机时间可能已超过有效期，你仍可尝试提交，最终以服务端校验为准。",
+    "privacyHostOnly": "仅用于建立此服务连接，不会进入聊天记录、模型上下文或本地命令。",
+    "privacyControlledCli": "不会进入聊天记录或模型上下文，但将仅提供给本次指定命令执行使用。",
+    "privacySshLocal": "不会进入聊天记录或模型上下文，仅用于本机建立指定 SSH 连接。",
+    "submit": "验证并保存",
+    "submitSave": "保存",
+    "submitting": "正在验证...",
+    "cancel": "取消",
+    "cancelling": "正在取消...",
+    "clearAndRefill": "清空重填",
+    "showSecret": "显示密钥",
+    "hideSecret": "隐藏密钥",
+    "errorMissingFields": "请完整填写所需凭据字段。",
+    "errorOwnerMismatch": "当前登录账号与卡片归属主人不一致，无法提交。",
+    "errorNetwork": "网络或节点连接异常，你的输入已保留，请稍后重试。",
+    "terminalVerifiedNote": "凭据已验证并安全保存在节点本地，助手将继续处理你的原请求。",
+    "terminalCancelledNote": "已取消本次凭据配置，如需继续可再次向助手发起请求。",
+    "terminalExpiredNote": "该凭据卡片已失效或过期，如需配置请重新向助手发起请求。"
   }
 }

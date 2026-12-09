@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { addAbortListener } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { ModelRunProjection } from '@nano/product-contracts';
 import {
   defineDomain,
   domainTable,
@@ -12,7 +16,10 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import { z } from 'zod';
 import type { AgentConfiguration } from './index.js';
 import type { ModelRoute } from './model-policy.js';
-import { inputEvidence, inputIdsForTurn } from './input-evidence.js';
+import { indexedInputs, inputEvidence, inputIdsForTurn, interruptedByHost } from './input-evidence.js';
+import { ModelRunIndex } from './model-run-index.js';
+import { RecordWrites } from './record-writes.js';
+import { isModelStreamIdleTimeout } from './model-connection-retry.js';
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -25,6 +32,8 @@ interface Attempt {
   inputIds?: string[];
   error?: { message: string; code: string; status?: number };
 }
+const terminalSchema = z.looseObject({kind: z.string()});
+type Terminal = z.infer<typeof terminalSchema>;
 export interface ModelRun {
   id: string;
   sessionId: string;
@@ -33,7 +42,7 @@ export interface ModelRun {
   inputs: string[];
   attempts: Attempt[];
   state: 'running' | 'switching' | 'completed';
-  terminal?: unknown;
+  terminal?: Terminal;
   pending?: { route: ModelRoute; messages: UserMessage[] };
   switched?: string;
   withdrawn?: string[];
@@ -68,7 +77,7 @@ export const modelRunsDomain: RunDomain = defineDomain({
           }),
         ),
         state: z.enum(['running', 'switching', 'completed']),
-        terminal: z.unknown().optional(),
+        terminal: terminalSchema.optional(),
         pending: z.object({ route, messages: z.array(z.custom<UserMessage>()) }).optional(),
         switched: z.string().optional(),
         withdrawn: z.array(z.string()).optional(),
@@ -109,33 +118,45 @@ interface Host {
 export class ModelFallback {
   private readonly storage: Promise<Domain<RunDomain>>;
   private readonly runs = new Map<string, ModelRun>();
-  private readonly runsBySession = new Map<string, Map<string, ModelRun>>();
+  private readonly runsBySession = new Map<string, ModelRunIndex>();
+  private readonly workModels = new Map<string, {byTurn: Map<number, ModelRunProjection>; hashes: Map<string, bigint>; digest: bigint}>();
   readonly ready: Promise<void>;
   private readonly agents = new Map<string, { agent: Agent; config: AgentConfiguration }>();
+  private readonly attachedSessions = new Set<string>();
   private readonly tasks = new Map<string, Promise<void>>();
   private readonly epochs = new Map<string, number>();
-  private writes: Promise<void> = Promise.resolve();
-  private pendingWrites = 0;
-  private failure: unknown;
+  private readonly writes: RecordWrites<ModelRun>;
   private stopped = false;
   constructor(
     private readonly ctx: Context,
     private readonly host: Host,
   ) {
     this.storage = ctx.storageDomain.open(modelRunsDomain);
-    this.ready = this.storage.then(storage => { for (const [,run] of storage.table('runs').entries()) this.remember(this.runs.get(run.id) ?? run); });
+    this.writes = new RecordWrites(async (id, snapshot) => {
+      await (await this.storage).table('runs').put(key(id), snapshot);
+    });
+    this.ready = this.storage.then(storage => {
+      for (const [, record] of storage.table('runs').entries()) {
+        const run = this.runs.get(record.id) ?? record;
+        this.remember(run);
+        this.updateWorkModel(run);
+      }
+    });
     ctx.on('session/event', (session, event) => {
       const item = this.agents.get(session.id);
       if (item) this.observe(item.agent, item.config, event);
     });
   }
   /** Includes continuation work that may outlive the public Agent running state. */
-  get busy(): boolean { return this.pendingWrites > 0 || this.tasks.size > 0 || [...this.runs.values()].some(run => run.state !== 'completed'); }
+  get busy(): boolean {
+    // Cold sidecars are historical evidence until their Session attaches.
+    return this.writes.busy || this.tasks.size > 0 || [...this.attachedSessions].some(id => this.hasActive(id));
+  }
   async attach(agent: Agent, config: AgentConfiguration) {
     this.agents.set(agent.id, { agent, config });
     await this.ready;
-    for (const run of this.list(agent.id)) this.runs.set(run.id, run);
-    const active = this.list(agent.id).findLast((run) => run.state !== 'completed');
+    this.attachedSessions.add(agent.id);
+    const active = this.runsBySession.get(agent.id)?.latestActive(() => true);
     if (active) {
       const history = agent.session.snapshotEvents();
       const end = history.findLast(
@@ -143,16 +164,19 @@ export class ModelFallback {
       );
       if (active.revision !== config.revision) this.finish(active, { kind: 'cancelled' });
       else if (active.pending) {
-        const evidence = active.pending.messages.map((message) => inputEvidence(history, message.id));
+        const inputs = config.mode === 'global' ? indexedInputs(agent.session) : undefined;
+        const evidence = active.pending.messages.map((message) => inputs?.evidence(message.id) ?? inputEvidence(history, message.id));
         const consumed = evidence.find((item) => item.turn !== undefined && item.turn !== active.attempts.at(-1)?.turn);
         if (consumed) {
           active.attempts.push({ turn: consumed.turn!, route: active.pending.route });
           active.state = 'running';
           delete active.pending;
+          this.remember(active);
+          this.updateWorkModel(active);
           const terminal = history.findLast((event) => event.type === 'turn/end' && event.data.turn === consumed.turn);
           if (terminal) this.observe(agent, config, terminal);
         } else if (
-          evidence.some((item) => (item.terminal as { kind?: string })?.kind === 'cancelled-before-consumption')
+          evidence.some((item) => item.terminal?.kind === 'cancelled-before-consumption')
         )
           this.finish(active, { kind: 'cancelled' });
         else {
@@ -167,17 +191,50 @@ export class ModelFallback {
     });
   }
   list(sessionId: string) {
-    return [...(this.runsBySession.get(sessionId)?.values() ?? [])];
+    return this.runsBySession.get(sessionId)?.all() ?? [];
   }
+
+  hasActive(sessionId: string): boolean {
+    return this.runsBySession.get(sessionId)?.hasActive ?? false;
+  }
+
   private remember(run: ModelRun) {
+    this.runs.set(run.id, run);
     let runs = this.runsBySession.get(run.sessionId);
-    if (!runs) { runs = new Map(); this.runsBySession.set(run.sessionId, runs); }
-    runs.set(run.id, run);
+    if (!runs) this.runsBySession.set(run.sessionId, runs = new ModelRunIndex());
+    runs.update(run);
   }
+
+  /** Return immutable Work metadata, excluding the retry's model input and other internal state. */
+  workModel(sessionId: string, turn: number): ModelRunProjection | undefined {
+    return this.workModels.get(sessionId)?.byTurn.get(turn);
+  }
+
+  /** Order-independent version of the projected model runs, stable across reload. */
+  workVersion(sessionId: string): string {
+    const state = this.workModels.get(sessionId);
+    return `work:${state?.hashes.size ?? 0}:${state?.digest.toString(16) ?? '0'}`;
+  }
+
+  private updateWorkModel(run: ModelRun): void {
+    const {id, sessionId, turn, state, attempts, terminal, switched} = run;
+    const projection: ModelRunProjection = structuredClone({id, sessionId, turn, state, terminal, switched,
+      attempts: attempts.map(({turn, route:{provider, model}, error}) => ({turn, route:{provider, model}, error}))});
+    let index = this.workModels.get(sessionId);
+    if (!index) {
+      index = {byTurn:new Map(), hashes:new Map(), digest:0n};
+      this.workModels.set(sessionId, index);
+    }
+    const hash = BigInt('0x' + createHash('sha256').update(JSON.stringify(projection)).digest('hex'));
+    index.digest ^= (index.hashes.get(id) ?? 0n) ^ hash;
+    index.hashes.set(id, hash);
+    for (const attempt of projection.attempts) index.byTurn.set(attempt.turn, projection);
+  }
+
   evidence(agent: Agent, inputId: string) {
-    const evidence = inputEvidence(agent.session.snapshotEvents(), inputId);
-    const run = this.list(agent.id).findLast((run) => run.inputs.includes(inputId));
-    return run
+    const evidence = this.nativeEvidence(agent, inputId);
+    const run = this.runsBySession.get(agent.id)?.forInput(inputId);
+    const result = run
       ? {
           ...evidence,
           turn: run.turn,
@@ -185,10 +242,24 @@ export class ModelFallback {
           terminal: run.state === 'completed' ? run.terminal : undefined,
         }
       : evidence;
+    return {
+      ...result,
+      hostInterrupted: interruptedByHost(
+        result.terminal,
+        run?.attempts.at(-1)?.turn ?? evidence.turn,
+        () => agent.session.snapshotEvents(),
+      ),
+    };
   }
+  nativeEvidence(agent: Agent, inputId: string) {
+    return this.agents.get(agent.id)?.config.mode === 'global'
+      ? indexedInputs(agent.session).evidence(inputId)
+      : inputEvidence(agent.session.snapshotEvents(), inputId);
+  }
+
   interrupt(agent: Agent) {
     this.epochs.set(agent.id, (this.epochs.get(agent.id) ?? 0) + 1);
-    for (const run of this.list(agent.id))
+    for (const run of this.runsBySession.get(agent.id)?.active() ?? [])
       if (
         run.state === 'switching' ||
         (run.state === 'running' &&
@@ -207,26 +278,18 @@ export class ModelFallback {
       }
   }
   async checkpoint() {
-    await this.writes;
-    if (this.failure) throw this.failure;
+    await this.writes.flush();
   }
   allowed(agent: Agent, messages: UserMessage[]) {
-    const runs = this.list(agent.id);
-    return messages.filter((message) => !runs.some((run) => run.withdrawn?.includes(message.id)));
+    const runs = this.runsBySession.get(agent.id);
+    return messages.filter((message) => !runs?.wasWithdrawn(message.id));
   }
   private save(run: ModelRun) {
-    this.pendingWrites++;
-    const snapshot = structuredClone(run);
-    const task = this.writes.then(async () => {
-      if (this.failure) throw this.failure;
-      await (await this.storage).table('runs').put(key(run.id), snapshot);
-    }).finally(() => { this.pendingWrites--; });
-    this.writes = task.catch((error) => {
-      this.failure ??= error;
-    });
-    return task;
+    this.remember(run);
+    this.updateWorkModel(run);
+    return this.writes.put(run.id, structuredClone(run));
   }
-  private finish(run: ModelRun, terminal: unknown) {
+  private finish(run: ModelRun, terminal: ModelRun['terminal']) {
     run.state = 'completed';
     run.terminal = terminal;
     delete run.pending;
@@ -236,8 +299,9 @@ export class ModelFallback {
     );
   }
   private observe(agent: Agent, config: AgentConfiguration, event: SessionEvent) {
+    const runs = this.runsBySession.get(agent.id);
     if (event.type === 'turn/start') {
-      const pending = this.list(agent.id).findLast((run) => run.state === 'switching' && run.pending);
+      const pending = runs?.latestActive(run => run.state === 'switching' && !!run.pending);
       if (pending) {
         pending.attempts.push({
           turn: event.data.turn,
@@ -257,32 +321,27 @@ export class ModelFallback {
           attempts: [{ turn: event.data.turn, route: this.host.route(agent) }],
           state: 'running',
         };
-        this.runs.set(run.id, run);
-        this.remember(run);
         void this.save(run);
       }
       return;
     }
     if (event.type !== 'turn/end') return;
-    const run = this.list(agent.id).findLast((run) => run.attempts.some((attempt) => attempt.turn === event.data.turn));
+    const run = runs?.forAttempt(event.data.turn);
     if (!run || run.state === 'completed') return;
-    const history = agent.session.snapshotEvents();
-    for (const id of inputIdsForTurn(history, event.data.turn))
+    const ids = config.mode === 'global'
+      ? indexedInputs(agent.session).idsForTurn(event.data.turn)
+      : inputIdsForTurn(agent.session.snapshotEvents(), event.data.turn);
+    const count = run.inputs.length;
+    for (const id of ids)
       if (!id.startsWith('nano-fallback:') && !run.inputs.includes(id)) run.inputs.push(id);
+    if (run.inputs.length !== count) this.remember(run);
     const attempt = run.attempts.at(-1)!;
     const reason = event.data.reason;
     if (reason.kind === 'error') attempt.error = reason.error;
-    const candidates = this.candidates(config, run);
-    const newer = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(
-      (message) => !run.inputs.includes(message.id) && message.source.kind !== 'nano-fallback',
-    );
     if (
       reason.kind === 'error' &&
       available(reason.error) &&
-      candidates.length &&
-      !newer &&
-      !this.stopped &&
-      !history.some(event => event.type === 'tool/call' && run.attempts.some(attempt => attempt.turn === event.data.turn))
+      this.canSwitch(agent, config, run)
     ) {
       run.state = 'switching';
       run.terminal = reason;
@@ -291,9 +350,41 @@ export class ModelFallback {
     } else if (reason.kind === 'completed' && run.attempts.length > 1) {
       this.scheduleSuccess(agent, run, attempt.route, reason);
     } else {
-      this.host.select(agent, undefined);
       this.finish(run, reason);
+      this.host.select(agent, undefined);
     }
+  }
+  /** Check whether a stalled request can safely use the remaining configured backup chain. */
+  async canSwitchAfterFailure(agent: Agent, turn: number, signal: AbortSignal): Promise<boolean> {
+    const config = this.agents.get(agent.id)?.config;
+    const run = this.runsBySession.get(agent.id)?.forAttempt(turn);
+    if (!config || !run || !this.canSwitch(agent, config, run)) return false;
+    try {
+      return !(await this.checkPublished(agent, run, signal)).published;
+    } catch {
+      // An offline delivery host cannot establish that switching is safe; keep the live task waiting.
+      return false;
+    }
+  }
+  private async checkPublished(agent: Agent, run: ModelRun, signal: AbortSignal): Promise<{ published: boolean }> {
+    signal.throwIfAborted();
+    let listener: ReturnType<typeof addAbortListener> | undefined;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      listener = addAbortListener(signal, () => reject(signal.reason));
+    });
+    try {
+      return await Promise.race([this.host.check(agent, run), cancelled]);
+    } finally {
+      listener?.[Symbol.dispose]();
+    }
+  }
+  private canSwitch(agent: Agent, config: AgentConfiguration, run: ModelRun): boolean {
+    const newer = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(
+      message => !run.inputs.includes(message.id) && message.source.kind !== 'nano-fallback',
+    );
+    return !!this.candidates(config, run).length && !newer && !this.stopped &&
+      !agent.session.snapshotEvents().some(event => event.type === 'tool/call' &&
+        run.attempts.some(attempt => attempt.turn === event.data.turn));
   }
   private candidates(config: AgentConfiguration, run: ModelRun) {
     return (config.modelFallbacks ?? []).filter(
@@ -303,13 +394,13 @@ export class ModelFallback {
         ),
     );
   }
-  private scheduleSuccess(agent: Agent, run: ModelRun, route: ModelRoute, reason: unknown) {
+  private scheduleSuccess(agent: Agent, run: ModelRun, route: ModelRoute, reason: Terminal) {
     const task = (async () => {
       await this.host.sticky(agent, route);
       run.switched = route.model;
       this.host.select(agent, undefined);
       this.finish(run, reason);
-      await this.writes;
+      await this.writes.settled();
     })().catch((error) => {
       this.finish(run, { kind: 'error', error: { code: 'PERSISTENCE', message: String(error) } });
     });
@@ -332,10 +423,25 @@ export class ModelFallback {
       if (!valid()) return;
       await agent.runMaintenance(async (signal) => {
         if (!valid() || signal.aborted) return;
+        // Recovery must see the failed native turn as well as its switching sidecar.
+        if (!(await this.ctx.sessions.flush(agent.session)))
+          throw new Error('Fallback turn has no persistence barrier');
         await this.checkpoint();
         if (!valid() || signal.aborted) return;
-        const published = await this.host.check(agent, run);
-        if (!valid() || signal.aborted) return;
+        let published: { published: boolean } | undefined;
+        let retryDelayMs = 5000;
+        while (valid() && !signal.aborted && !published) {
+          try {
+            published = await this.checkPublished(agent, run, signal);
+          } catch (error) {
+            if (!valid() || signal.aborted) return;
+            if (!isModelStreamIdleTimeout(run.attempts.at(-1)?.error)) throw error;
+            // Delivery can disconnect between the request precheck and the persisted handoff.
+            await delay(retryDelayMs, undefined, { signal });
+            retryDelayMs = Math.min(retryDelayMs * 2, 60000);
+          }
+        }
+        if (!valid() || signal.aborted || !published) return;
         if (published.published) {
           this.host.select(agent, undefined);
           this.finish(run, run.terminal);
@@ -377,7 +483,7 @@ export class ModelFallback {
         }
         this.host.select(agent, run.pending.route);
         for (const message of run.pending.messages) {
-          const evidence = inputEvidence(agent.session.snapshotEvents(), message.id);
+          const evidence = this.nativeEvidence(agent, message.id);
           if (!evidence.pending && evidence.consumedSeq === undefined) agent.followup(freezeMessage(message));
         }
         if (!(await this.ctx.sessions.flush(agent.session)))
@@ -388,6 +494,7 @@ export class ModelFallback {
         }
       });
     })().catch((error) => {
+      if (!valid()) return;
       this.host.select(agent, undefined);
       this.finish(run, { kind: 'error', error: { code: 'PERSISTENCE', message: String(error) } });
     });
@@ -399,23 +506,35 @@ export class ModelFallback {
     });
   }
   /** Invalidate durable unfinished attempts before any restored Agent can attach. */
-  async cancelPersisted(owns: (sessionId: string) => boolean = () => true): Promise<void> {
+  async cancelPersisted(owns: (sessionId: string) => boolean = () => true,
+    coldOwns?: (sessionId: string) => Promise<boolean>): Promise<void> {
     await this.ready;
     for (const {agent} of this.agents.values()) if (owns(agent.id)) this.interrupt(agent);
     await Promise.allSettled([...this.tasks].filter(([id]) => {
       const run = this.runs.get(id);
       return run && owns(run.sessionId);
     }).map(([, task]) => task));
-    for (const runs of this.runsBySession.values()) for (const run of runs.values()) {
-      if (owns(run.sessionId) && run.state !== 'completed') this.finish(run, {kind: 'cancelled', reason: 'agent_disabled'});
+    for (const runs of this.runsBySession.values()) for (const run of runs.active()) {
+      if ((owns(run.sessionId) || await coldOwns?.(run.sessionId)) && run.state !== 'completed') this.finish(run, {kind: 'cancelled', reason: 'agent_disabled'});
     }
     await this.checkpoint();
+  }
+  /** Discard snapshots and in-memory records for the retired Sessions. */
+  async forget(sessionIds: ReadonlySet<string>): Promise<void> {
+    await this.writes.forget((_, run) => sessionIds.has(run.sessionId));
+    for (const id of sessionIds) {
+      for (const run of this.list(id)) this.runs.delete(run.id);
+      this.runsBySession.delete(id);
+      this.attachedSessions.delete(id);
+      this.workModels.delete(id);
+      this.epochs.delete(id);
+    }
   }
   async stop() {
     this.stopped = true;
     for (const { agent } of this.agents.values()) this.interrupt(agent);
     await Promise.allSettled(this.tasks.values());
-    await this.writes;
+    await this.writes.settled();
     await (await this.storage).close();
   }
 }

@@ -1,3 +1,4 @@
+import { relatedToolTargets } from '../tool-presentation.js';
 import {
   freezeMessage,
   MessageId,
@@ -12,7 +13,7 @@ import { isHumanSource } from "../input-source.js";
 
 /** Keep replay/accounting identities in storage, outside model-facing run results. */
 function presentRun(record: WorkflowRecord) {
-  const { parentSessionId: _parent, inputIds: _inputs, budgetId: _budget, ...run } = record;
+  const { parentSessionId: _parent, inputIds: _inputs, budgetId: _budget, workChildren: _children, ...run } = record;
   return { ...run, calls: run.calls.map(({ key: _key, attempts, ...call }) => ({
     ...call, attempts: attempts.map(({ id: _id, ...attempt }) => attempt),
   })) };
@@ -47,7 +48,7 @@ export function registerWorkflowTool(
         .filter((message) => isHumanSource(message.source))
         .map((message) => ({
           id: message.id as string,
-          text: message.content
+          text: (isHumanSource(message.source) ? message.source.directHumanText : undefined) ?? message.content
             .filter((block) => block.type === "text")
             .map((block) => block.text)
             .join("\n"),
@@ -166,7 +167,7 @@ export function registerWorkflowTool(
       if (args.action === "read")
         return { runs: (await engine.read(parent, args.runId)).map(presentRun) };
       if (args.action === "control") {
-        const result = await engine.control(parent, args.runId!, args.control!, args.ordinal);
+        const result = await engine.control(parent, args.runId!, args.control!, args.ordinal, id => relatedToolTargets.set(exec, id));
         return 'runId' in result ? result : presentRun(result);
       }
       if (args.action === "save")

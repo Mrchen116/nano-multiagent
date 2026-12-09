@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { renderAgentChannels } from "./agent-channels-test-fixture";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,6 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("./im-agent-config-api", () => apiMocks);
 
-import { AgentChannelsPanel } from "./agent-channels-panel";
 import type { AgentChannel, ChannelDiagnosticCheck } from "./im-agent-config-api";
 
 function check(
@@ -72,17 +71,6 @@ function channel(overrides: Partial<AgentChannel> = {}): AgentChannel {
   };
 }
 
-function renderPanel() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <AgentChannelsPanel agentId="agent-1" nodeStatus="online" />
-    </QueryClientProvider>,
-  );
-}
-
 beforeEach(() => {
   setLanguage("zh");
   Object.values(apiMocks).forEach((mock) => mock.mockReset());
@@ -96,7 +84,7 @@ describe("AgentChannelsPanel diagnostics", () => {
   it("keeps the connection usable while showing actionable limited and unknown checks", async () => {
     apiMocks.listAgentChannels.mockResolvedValue([channel()]);
 
-    renderPanel();
+    renderAgentChannels();
 
     expect(await screen.findByText("连接受限")).toBeInTheDocument();
     expect(screen.getByText("已连接")).toBeInTheDocument();
@@ -126,7 +114,7 @@ describe("AgentChannelsPanel diagnostics", () => {
       }),
     ]);
 
-    renderPanel();
+    renderAgentChannels();
 
     expect(await screen.findByText("权限状态暂时无法确认")).toBeInTheDocument();
     expect(screen.getAllByText("连接失败")).not.toHaveLength(0);
@@ -139,7 +127,7 @@ describe("AgentChannelsPanel diagnostics", () => {
       .mockRejectedValueOnce(new Error("GET failed: service unavailable"))
       .mockResolvedValueOnce([channel()]);
 
-    renderPanel();
+    renderAgentChannels();
 
     expect(await screen.findByRole("heading", { name: "无法加载通道配置" })).toBeInTheDocument();
     expect(screen.queryByText("还没有外部通道")).toBeNull();

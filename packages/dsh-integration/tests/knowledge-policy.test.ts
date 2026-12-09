@@ -1,3 +1,4 @@
+import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,9 +23,10 @@ it('freezes memory lazily, inherits the fork snapshot, refreshes after compactio
     const events: any[] = [];
     const parent = { session: { header: {}, snapshotEvents: () => events } } as unknown as Agent;
     const child = { session: { header: { parentSession: 'parent' }, snapshotEvents: () => events } } as unknown as Agent;
+    const worker = {session:child.session} as Agent;
     apply({ on: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler),
       agents: { get: () => parent }, tools: { register: () => {} },
-      nanoKnowledge: { subscribe: () => {}, config: () => ({ knowledge: { memoryMode: enabled ? 'legacy' : 'document' } }), files: () => files },
+      nanoKnowledge: { isWorkWorker:(agent:Agent)=>agent===worker, subscribe: () => {}, config: () => ({ knowledge: { memoryMode: enabled ? 'legacy' : 'document' } }), files: () => files },
     } as unknown as Context, { agentId: 'a' });
     const assemble = (agent = parent) => handlers.get('system-prompt/assemble')!({}, { scope: agent }, async () => ({ contexts: [] }));
     expect(read).not.toHaveBeenCalled();
@@ -33,6 +35,8 @@ it('freezes memory lazily, inherits the fork snapshot, refreshes after compactio
     expect(JSON.stringify(await assemble())).not.toContain('AFTER');
     handlers.get('agent/created')!({ agent: child });
     expect(JSON.stringify(await assemble(child))).toContain('BEFORE');
+    handlers.get('agent/created')!({agent:worker});
+    expect((await assemble(worker)).contexts).toEqual([]);
     expect(read).toHaveBeenCalledTimes(2);
     events.push({ type: 'compaction/end', seq: 7 });
     expect(JSON.stringify(await assemble())).toContain('AFTER');
@@ -89,7 +93,7 @@ export function apply(ctx){let first;let reads=0;ctx.on('llm/stream',async funct
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     const submit = async (id: string) => {
-      await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode:'followup',content:[{type:'text',text:id}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});
+      await submitOwnerText(client!, binding.sessionId, id, id);
       await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:id}) as {terminal?:unknown}).terminal).toBeTruthy();
     };
     const reviews = async () => (await client!.rpc.request('knowledge.facts',{}) as {reviews:{status:string;diagnostic?:string}[]}).reviews;
@@ -143,7 +147,7 @@ it('requires complete current raw files, accumulates pages and advances only con
     await files.skill({action:'create',scope:'global',name:'verified',content:text},'F3');
     await expect(files.skill({...patch,scope:'global'},'F4',undefined,target)).rejects.toThrow('only patch');
     // Source can change after selection; the write boundary must recheck it.
-    const usagePath=join(files.skillRoot,'.usage.json');
+    const usagePath=await files.usagePath(files.skillRoot);
     const usage=JSON.parse(await readFile(usagePath,'utf8'));
     usage.verified.source='F1';await writeFile(usagePath,JSON.stringify(usage));
     await expect(files.skill({...patch,old_string:'Final method.'},'F4',undefined,target)).rejects.toThrow('manual or unknown-source');
