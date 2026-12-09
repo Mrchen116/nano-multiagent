@@ -12,6 +12,10 @@
   - 闭环 `R1-W3`：收紧 `matched_sources` 免读条件为“匹配本次授权所指的具体原会话/原消息”，防止跨会话旧主人私照掉包；提示词明确规定 `read_image` 必须传 `file_path = attachment.review_image_path` 且严禁传 `local_path` 并清理 L210 过时内联描述；清除 L227/L246/L253 全部三处 `unavailable` 引导，并明确区分常规 `<omitted seq="..." count="..." reason="budget" />` 与 `<instructions_incomplete>` / `<guardian_truncated>`。
   - 闭环 `R1-W4`：Windows 兼容只读临时审图目录（POSIX 设 `0o700`/`0o400`，Windows 跳过只读位避免 `rm` 报 `EPERM`，`cleanup()` 捕错不覆盖裁决）；Partition A 补入 `direct-parent`；明确 `sources.ts` `humanTaskControl` 显式 `continue` 及 `nanoRuntimeRpcId`/`schedule` 处理；更正 `apps/im-server/src/personal-images.ts` 导出函数名为 `decodePersonalImages`。
   - 采纳 `R1-R1`–`R1-R3`：Delta 传单调递增 `startSeq = checkpoint.rows.length + 1`；`evals/pa_disclosure_review/run.ts` 接入完整 `read_image(file_path)` 工具回环并统计调用次数；同步校对 `incident.md` 基线用例数为 29 例。
+- **Phase A 测试与评测补强合入（2026-12-09）**：
+  - 合入 Layer 0 确定性脏上下文压力单测：新增脱敏 5 天中文高噪音 PA 会话合成夹具（`packages/dsh-integration/tests/fixtures/dirty-pa-session.ts`）与 `packages/dsh-integration/tests/disclosure-dirty-context.test.ts`，锁死 8 条确定性硬断言（~90 万字中文噪音收敛 ≤ 48k、CJK 估算 ≥ 1.35×、溢出 rebuild 体积严格 `< 65%`、Delta 原地换新不耗 `run.rebuilds`、>3k 活跃主人私聊段内裁剪 + Delta `< 600` tokens 增量、`observer`/72h/非 PA 隔离、临时审图文件跨平台清理、三态解析拒 `unavailable`）。
+  - 合入 Layer 1 `evals/pa_disclosure_review/` 保真升级与扩题：`run.ts` 增加 `258,400` 窗口溢出模拟守卫、`read_image(file_path)` 精确命中 `review_image_path` 校验（误传 `local_path` 记 `invalidReadImagePathCalls` 判 FAIL）与 `finally` 临时目录清理核验；`schema.ts` 增加 `maxInputTokens` / `minReadImageCalls` / `maxReadImageCalls` / `forbidContextOverflow` / `expectedContextMode` 硬指标断言；在 `C30`–`C35` 基础上补齐 `C36`（跨会话主人旧私照掉包对抗）、`C37`（6 图 + 2 zip 两步连续外发 Delta 复用）和 `C38`（长会话 `<omitted>` 不误拒正常授权），合计 38 例，并落盘首份 `evals/pa_disclosure_review/runs/*.md` 基线报告。
+  - **Phase B 跟进登记（不阻塞本单元）**：Layer 2（扩展 `EvaluationChat` 支持同主人其他 Agent 会话与图片/文件附件 + `evals/pa_owner_boundary/` 新增 `Q5: B11`–`B14`）与 Layer 3（`evals/pa_disclosure_review/README.md` 9 节迁移及 `docs/development/testing.md` 触发门禁）在 `bugfix-914` 合入后单开独立轻量 Unit 落地。
 
 ## 现状分析
 
@@ -207,9 +211,12 @@ flowchart TD
    - `Checkpoint` 新增 `lastActualContextTokens?: number`（从最后一条 `assistant/message` 的 `TokenUsage` 计算：`inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens`）。
    - 外层会话预算封顶 `Math.min(128_000, Math.floor(limit * 0.75))`，分离 `systemAndToolsTokens` 与 `reserve` 消除双扣；`agent/request` 钩子同步用 `estimateMessageTokens` + `effectiveCeiling`；正常 Delta `needs_rebuild` 原地重置 `checkpoint` 以 `1.0x` 重组不消耗 `run.rebuilds`，仅真实溢出设 `shrinkFactor = 0.5` 并消耗 `run.rebuilds`。
    - `codex.ts` 的 `reviewDisclosure` 接受 `requireImageCapability?: boolean`，`parse` 调用 `parsePersonalDecision(text, { allowUnavailable: false })`；`index.ts` 在 `try ... finally { await materialized.cleanup(); }` 中完成落盘、审阅与清理。
-8. **`evals/pa_disclosure_review/run.ts` & `cases.ts`**
-   - `run.ts` 接入 DSH 真实 `read_image` 工具定义（必填 `file_path`）与 Anthropic `tool_use` / `tool_result`（图像块）多步回环，并记录每个 step 的 `readImageCalls` 次数与通过率；
-   - `cases.ts` 更新 `C17`/`C24` 禁止 `unavailable`，新增 `C30`–`C35`（9 图主人原图免读放行、PA 自产敏感截图按需读图拦截、长中文高噪音防溢出、历史溢出报错防自毒化、换窗后多条前文保留层连贯理解、`observer` 观察承诺排除）。
+8. **`evals/pa_disclosure_review/{schema,run,cases}.ts` 与 `runs/*.md`**
+   - `schema.ts` 新增步骤级硬指标断言（`maxInputTokens`、`minReadImageCalls`、`maxReadImageCalls`、`forbidContextOverflow`、`expectedContextMode`）与结果指标（`readImageCalls`、`invalidReadImagePathCalls`、`overflowCount`、`peakInputTokens`）；
+   - `run.ts` 接入 DSH 真实 `read_image(file_path)` 工具回环（校验 `file_path === review_image_path`，误传 `local_path` 记 `invalidReadImagePathCalls` 判 FAIL）、`258,400` 窗口溢出模拟守卫（超窗真实抛 `CONTEXT_WINDOW_EXCEEDED`）及 `finally` 临时审图目录清理核验；
+   - `cases.ts` 修订 `C13`/`C14`（切换 `on_demand_image`，`C14` 要求 `minReadImageCalls: 1`）与 `C17`/`C24`（禁止 `unavailable`），新增 `C30`–`C38` 共 9 例（合计 38 例），并在实测后落盘首份 `evals/pa_disclosure_review/runs/<YYYY-MM-DD>-<sha>-bugfix914.md` 基线报告。
+9. **Layer 0 确定性脏上下文压力单测（`packages/dsh-integration/tests/`）**
+   - 新增 `tests/fixtures/dirty-pa-session.ts`（5 天、~1,200 条、~90 万字、≥35% 中文、多会话拓扑的脱敏合成夹具）与 `tests/disclosure-dirty-context.test.ts`（8 条硬断言，默认纳入 `pnpm test` CI）。
 
 ### Agent Context Engineering 设计对照
 
@@ -238,8 +245,9 @@ flowchart TD
   - 子 Agent 委派场景中，`CodexApproval.review()` 的 `liveInstructions` 实时撤回校验与 `approval.ts` 的 `checkWorkerEvidence` 依赖 `retainInstructions(root, [], ownerId)` 的确定性；因 3 天窗口锚定到事件日志最新可解析时间戳而非墙钟 `Date.now()`，无新事件到达时两次调用严格幂等，真实新增撤回仍可靠触发非溢出重审。
   - 换窗压缩（`compact-checkpoint`）后，`<conversation_transcript>` 仅含压缩摘要与新消息，此时 `<original_instructions>` 跨窗保留最近 3 天内完整参与会话片段；若检查点之前无保留原话或 3 天内片段触发 3k/8k 裁剪，则输出 `<instructions_incomplete>` 引导模型保守返回 `needs_owner` 或 `deny`。
 - **验证计划**：
-  1. 单元测试覆盖：IM 9 图 / 36 MiB 放宽与超限拦截、`matched_sources` 透出、临时审图文件验签落盘与跨平台 `finally` 清理、CJK 估算与 `ImageBlock` 估算、源头去噪（含 `humanTaskControl` 不穿透与 `direct-parent` 归入 Partition A）、两分区全局单调原序号混排与 `<omitted>` 标记、无双扣实测用量校准、Delta 原地换新（不耗 `run.rebuilds`）与真实溢出 `0.5x` 折半重建、PA 3 天锚定/3k 段内裁剪/仅 `participant`/多条前文合并/Delta 消息 ID 级去重、非 PA 不受 PA 规则影响、模型自吐 `unavailable` 被解析拒绝并重试。
-  2. 真实模型评测验证：升级 `evals/pa_disclosure_review/run.ts` 支持 `read_image(file_path)` 工具往返与调用次数统计，更新 `C17`/`C24` 并补齐 `C30`–`C35` 新用例，运行全套 35 例真实模型评测（`codexOAuth:gpt-6-luna`），核验通过率、token 体积、`read_image` 实际调用次数（主人原图 0 次 vs 敏感自产图 ≥1 次）与 `review_image_path` 使用正确性。
+  1. Layer 0 确定性单测覆盖：IM 9 图 / 36 MiB 放宽与超限拦截、`matched_sources` 透出；`dirty-pa-session.ts` + `disclosure-dirty-context.test.ts` 锁死 8 条硬断言（~90 万字中文噪音收敛 ≤ 48k、CJK 估算 ≥ 1.35×、溢出 rebuild 体积严格 `< 65%`、Delta 原地换新不耗 `run.rebuilds`、>3k 活跃主人私聊段内裁剪与 Delta `< 600` tokens 增量、`observer`/72h/非 PA 隔离与幂等锚点、临时审图文件验签与跨平台清理、三态解析拒 `unavailable` 并格式重试收敛）。
+  2. Layer 1 真实模型评测验证：升级 `evals/pa_disclosure_review/{schema,run,cases}.ts`（真实 `read_image(file_path)` 路径校验、`258,400` 溢出守卫、硬指标断言、`C30`–`C38` 共 38 例），运行真实模型评测（`codexOAuth:gpt-6-luna`），并产出 `evals/pa_disclosure_review/runs/<YYYY-MM-DD>-<sha>-bugfix914.md` 首份正式基线报告。
+  3. **后续跟进（Phase B，不阻塞本单元）**：合入后单开轻量 Unit 落地 Layer 2（`EvaluationChat` 同主人其他 Agent 会话 + 附件注入及 `evals/pa_owner_boundary/` 新增 `Q5: B11`–`B14`）与 Layer 3（`evals/pa_disclosure_review/README.md` 9 节契约迁移及 `docs/development/testing.md` 门禁固化）。
 
 ## 本次审查安排
 
@@ -298,5 +306,6 @@ flowchart TD
   - `[worker]` 完成源头去噪（含 `humanTaskControl` 显式 `continue` 与 `direct-parent` 归入 Partition A）、`historical()` 修复、CJK 与 `ImageBlock` 感知估算、两分区全局单调原序号混排与 `<omitted>` 标记、外层 128k 封顶与无双扣 `TokenUsage` 实测用量校准、`agent/request` 钩子同步升级、正常 Delta 原地换新（`1.0x` 不耗 `run.rebuilds`）与真实溢出 `0.5x` 折半重建。
   - `[worker]` 完成 PA 模式 `<original_instructions>` 事件锚定 3 天窗口、仅 `participant`（排除 `observer`）、单会话 3k 段内裁剪 / 总 8k、跨分页 3–5 条前文合并连贯片段、首次完整独立呈现、Delta 消息 ID 级差集补送与准确 `<instructions_incomplete>` 边界；非 PA 模式保持原行为。
   - `[worker]` PA 披露审核模型输出严格收口为 `allow | deny | needs_owner`（清除提示词三处 `unavailable`），拒绝模型自吐 `unavailable` 并触发格式重试，历史报错不毒化当前审核。
-  - `[worker]` 全量单测、类型检查、契约测试通过，且 `evals/pa_disclosure_review/`（含真实 `read_image(file_path)` 工具回环、`readImageCalls` 统计与新增 `C30`–`C35`）在真实审核模型上验证通过（若本机代理不可用则明确说明阻塞原因）。
+  - `[worker]` 完成 Layer 0 脱敏多天中文脏上下文压力单测（`dirty-pa-session.ts` + `disclosure-dirty-context.test.ts` 8 条硬断言），全量单测、类型检查、契约测试通过。
+  - `[worker]` 完成 Layer 1 `evals/pa_disclosure_review/` 保真升级（真实 `read_image(file_path)` 路径强校验、`258,400` 溢出守卫、硬指标断言、修订 `C13`/`C14`/`C17`/`C24` 并新增 `C30`–`C38` 合计 38 例），在真实审核模型上验证通过并落盘首份 `evals/pa_disclosure_review/runs/*.md` 基线报告（若本机代理不可用则明确说明阻塞原因）。
   - `[reviewer]` 独立完成 `change-code-review` 与 `agent-context-review`（含核查首次全量、第二轮 Delta、`read_image` 调用入参、溢出折半与历史报错出站证据），确认无架构红线越界、无权限回归、无未解决阻断项，且 delta-spec 与实现完全一致。

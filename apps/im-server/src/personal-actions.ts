@@ -127,7 +127,18 @@ export class PersonalActions {
       if(textual) {
         detail={text:textContent,content_review:'inline_text'};
       } else if(raster||image) {
-        detail={image:true,...(image&&typeof image.width==='number'&&typeof image.height==='number'?{width:image.width,height:image.height}:{})};
+        if (purePrivate) {
+          detail={image:true,...(image&&typeof image.width==='number'&&typeof image.height==='number'?{width:image.width,height:image.height}:{})};
+        } else {
+          const matchedSources=this.matchedSourcesForSha256(b,String(resource.sha256),String(resource.file_name));
+          detail={
+            image:true,
+            content_review:'on_demand_image',
+            ...(image&&typeof image.width==='number'&&typeof image.height==='number'?{width:image.width,height:image.height}:{}),
+            ...(localPath?{local_path:localPath}:{}),
+            ...(matchedSources.length?{matched_sources:matchedSources}:{}),
+          };
+        }
       } else if(purePrivate) {
         detail={file:true};
       } else {

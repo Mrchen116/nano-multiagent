@@ -99,13 +99,15 @@ export class CodexApproval extends Service {
    * Args:
    *   request: Verified PA scope, current evidence supplier and exact pending action.
    * Returns:
-   *   A strict PA verdict plus the shared reviewer's usage and session metadata.
+   *   A strict 3-class PA verdict plus the shared reviewer's usage and session metadata.
    */
-  async reviewDisclosure(request:{agent:Agent;config:AgentConfiguration;action:unknown;evidence:()=>Promise<Record<string,unknown>[]>;signal?:AbortSignal;images?:readonly ImageBlock[]}):Promise<PersonalReview & {usage?:unknown;metadata?:ApprovalReviewResult['metadata']}> {
+  async reviewDisclosure(request:{agent:Agent;config:AgentConfiguration;action:unknown;evidence:()=>Promise<Record<string,unknown>[]>;signal?:AbortSignal;images?:readonly ImageBlock[];requireImageCapability?:boolean}):Promise<PersonalReview & {usage?:unknown;metadata?:ApprovalReviewResult['metadata']}> {
     const header=request.agent.session.requestHeader();
     const reviewer=request.config.approval?.reviewer??{provider:header?.config.provider??request.config.provider,model:header?.config.model??request.config.model};
     const result=await this.execute({purpose:'disclosure',parent:request.agent,signal:request.signal,config:request.config,reviewer,
-      system:()=>personalReviewPolicy('action'),evidence:request.evidence,action:request.action,images:request.images,retained:()=>retainInstructions(request.agent,[],request.config.personal?.ownerId),parse:text=>{const decision=parsePersonalDecision(text);if(decision?.decision==='unavailable')throw new ReviewFailure('evidence_unavailable',decision.reason);return decision;}});
+      system:()=>personalReviewPolicy('action'),evidence:request.evidence,action:request.action,images:request.images,requireImageCapability:request.requireImageCapability,
+      retained:()=>retainInstructions(request.agent,[],request.config.personal?.ownerId),
+      parse:text=>parsePersonalDecision(text,{allowUnavailable:false})});
     return {...result.decision,usage:result.usage,metadata:result.metadata};
   }
 

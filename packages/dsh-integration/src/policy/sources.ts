@@ -147,7 +147,7 @@ export class ApprovalSources {
     });
   }
 
-  async history(agent: Agent, pendingCallId?: string, includeAssistant = false, options: { toolResults?: boolean; fullAssistant?: boolean; privateContext?: boolean } = {}): Promise<Record<string, unknown>[]> {
+  async history(agent: Agent, pendingCallId?: string, includeAssistant = false, options: { toolResults?: boolean; fullAssistant?: boolean; privateContext?: boolean; disclosure?: boolean } = {}): Promise<Record<string, unknown>[]> {
     const lines: Record<string, unknown>[] = [];
     const calls = new Map<string, string>();
     let proposal = '';
@@ -201,32 +201,50 @@ export class ApprovalSources {
               lines.push({ [event.data.name]: event.data.arguments, id: event.data.subCallId });
               manual(event.data.subCallId, event.data.name, event.data.arguments);
             } else if (event.type === 'tool/ptc-dispatch') {
-              this.appendResult(lines, agent.id, event.data.subCallId, event.data.name, event.data.content, event.data.isError, options.toolResults);
+              this.appendResult(lines, agent.id, event.data.subCallId, event.data.name, event.data.content, event.data.isError, options.toolResults, options.disclosure);
             }
           }
         }
       } else if (message.role === 'tool') {
-        this.appendResult(lines, agent.id, message.toolCallId, calls.get(message.toolCallId), message.content, !!message.isError, options.toolResults);
+        this.appendResult(lines, agent.id, message.toolCallId, calls.get(message.toolCallId), message.content, !!message.isError, options.toolResults, options.disclosure);
       } else if (message.role === 'user') {
         const source = message.source;
         const kind: string = source.kind;
-        if (kind === 'runtime-context' || source.kind === 'skill-invocation') {
-          if(options.privateContext)lines.push({context:text(message.content),origin:{kind}});
+        if (kind === 'skill-invocation') {
+          continue;
+        }
+        if (kind === 'runtime-context') {
+          if (options.privateContext) lines.push({ context: text(message.content), origin: { kind } });
           continue;
         }
         if (kind === 'agent-instructions') {
           lines.push({ agent_instructions: text(message.content) });
           continue;
         }
-        if(source.kind==='nano-system'&&source.humanTaskControl)lines.push({user:safeJson(source.humanTaskControl),origin:{kind:'human-task-control'}});
         const runtimeRpcId = nanoRuntimeRpcId(source);
+        const isExternalEvent = source.kind === 'nano-system' && String(source.channel) === 'external_event';
+        if (options.disclosure) {
+          if (kind === 'skill-catalog' || kind === 'working-directory' || kind === 'schedule' || runtimeRpcId) {
+            continue;
+          }
+          if (source.kind === 'nano-system') {
+            if (source.humanTaskControl) {
+              lines.push({ user: safeJson(source.humanTaskControl), origin: { kind: 'human-task-control' } });
+              continue;
+            }
+            if (!isExternalEvent) {
+              continue;
+            }
+          }
+        } else if (source.kind === 'nano-system' && source.humanTaskControl) {
+          lines.push({ user: safeJson(source.humanTaskControl), origin: { kind: 'human-task-control' } });
+        }
         const parent = !runtimeRpcId && agent.session.header.origin === 'subagent' && (message.id === initialId
           || source.kind === 'agent-message' && source.senderSessionId === agent.session.header.parentSession);
         const human = !parent && !runtimeRpcId && isHumanSource(source);
         const constraint = source.kind === 'user-approval';
         if (human && proposal) lines.push({ assistant: proposal });
         proposal = '';
-        const isExternalEvent = source.kind === 'nano-system' && String(source.channel) === 'external_event';
         const file = source.kind === 'schedule' ? 'scheduled_source'
           : (source.kind === 'nano-system' || source.kind === 'working-directory' || runtimeRpcId) ? 'system_source'
           : source.kind === 'agent-message' || ('form' in source && source.form === 'relay') ? 'agent_source'
@@ -248,8 +266,28 @@ export class ApprovalSources {
     return options.toolResults ? codexEntries(lines) : lines;
   }
 
-  private appendResult(lines: Record<string, unknown>[], sessionId: string, id: string, name: string | undefined, content: readonly ContentBlock[], isError: boolean, includeBody = false) {
-    lines.push({ outcome: isError ? 'error' : 'ok', id, ...(includeBody && name !== 'computer_use' ? { tool_result: text(content), tool: name, trust: 'untrusted-evidence' } : {}) });
+  private appendResult(lines: Record<string, unknown>[], sessionId: string, id: string, name: string | undefined, content: readonly ContentBlock[], isError: boolean, includeBody = false, disclosure = false) {
+    let bodyText: string | undefined;
+    if (includeBody && name !== 'computer_use') {
+      if (disclosure && name === 'skill') {
+        bodyText = '[skill body omitted]';
+      } else if (disclosure && !isError && name === 'download_attachment') {
+        const parsed = parseJson(text(content));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const rec = parsed as Record<string, unknown>;
+          const compact: Record<string, unknown> = {};
+          for (const key of ['attachment_id', 'file_name', 'local_path', 'sha256', 'byte_size', 'content_type']) {
+            if (rec[key] !== undefined) compact[key] = rec[key];
+          }
+          bodyText = Object.keys(compact).length ? JSON.stringify(compact) : text(content);
+        } else {
+          bodyText = text(content);
+        }
+      } else {
+        bodyText = text(content);
+      }
+    }
+    lines.push({ outcome: isError ? 'error' : 'ok', id, ...(bodyText !== undefined ? { tool_result: bodyText, tool: name, trust: 'untrusted-evidence' } : {}) });
     if (!isError && name && hostResults.includes(name)) {
       lines.push({ [`${name}_result`]: parseJson(text(content)), id,
         ...(name === 'inbox' ? { observation: this.isLiveInbox(sessionId, id) ? 'live' : 'restored' } : ['conversations', 'read_messages', 'search_messages'].includes(name) ? {observation:'historical'} : {}) });
