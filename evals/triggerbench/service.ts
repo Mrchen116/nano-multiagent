@@ -153,6 +153,12 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
 
   const modelConfig = payload.modelConfig;
   const maxModelCallsPerTurn = modelConfig.maxModelCallsPerTurn ?? modelConfig.maxModelCalls ?? 12;
+  const progressPath = payload.progressPath?.trim() || undefined;
+  if (progressPath) {
+    await mkdir(dirname(progressPath), { recursive: true });
+    // Truncate any stale partial progress before launching the runtime so early failures never associate old rows.
+    await writeFile(progressPath, '', 'utf8');
+  }
 
   try {
     const rig = await launchPaEvalRig({
@@ -174,12 +180,6 @@ async function handleRunCase(rawPayload: Record<string, unknown>) {
     const turnRecords: Array<Record<string, unknown>> = [];
     let archivePath: string | undefined;
     let rigClosed = false;
-    const progressPath = payload.progressPath?.trim() || undefined;
-    if (progressPath) {
-      await mkdir(dirname(progressPath), { recursive: true });
-      // Truncate any stale partial progress from an earlier aborted attempt of the same runId.
-      await writeFile(progressPath, '', 'utf8');
-    }
 
     const closeRigOnce = async (): Promise<void> => {
       if (rigClosed) return;

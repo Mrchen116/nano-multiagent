@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -365,7 +366,11 @@ def main(argv: list[str] | None = None) -> int:
                 pass
 
         run_id = _tb_dataset.anonymous_run_id(entry)
-        archive_dir = str(archives_dir / run_id) if args.archive_sandboxes else None
+        archive_path_obj = archives_dir / run_id if args.archive_sandboxes else None
+        if archive_path_obj is not None and archive_path_obj.exists():
+            # Remove stale archive from an earlier failed attempt so a 0-turn retry failure never links old data.
+            shutil.rmtree(archive_path_obj, ignore_errors=True)
+        archive_dir = str(archive_path_obj) if archive_path_obj is not None else None
         progress_file = progress_dir / f"{run_id}.turns.jsonl"
         progress_path = str(progress_file)
         payload = _tb_dataset.build_worker_payload(
