@@ -584,8 +584,41 @@ export function ChatWorkspacePage() {
     mountedVisitKeyRef.current = visitKey;
   }
   const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
-  const savedChat = conversationId && membershipReady && !accessDenied && deniedConversation.current !== conversationId
-    ? desktopHistory?.visible(conversationId) : null;
+  const canPreviewConversation = Boolean(
+    conversationId
+    && membershipReady
+    && !accessDenied
+    && deniedConversation.current !== conversationId
+  );
+  const savedChat = canPreviewConversation
+    ? desktopHistory?.visible(conversationId!) : null;
+  const pendingConversation = useMemo(
+    () => (canPreviewConversation ? localConversations.find(chat => chat.id === conversationId) ?? null : null),
+    [canPreviewConversation, localConversations, conversationId],
+  );
+  const provisionalSavedConversation = useMemo<Conversation | null>(() => {
+    if (activeConversation || pendingConversation || !canPreviewConversation || !savedChat) return null;
+    return {
+      id: savedChat.conversation_id,
+      title: savedChat.title,
+      type: "direct",
+      direct_kind: null,
+      owner_id: "",
+      creator_id: "",
+      participants: [],
+      participant_ids: [],
+      is_pinned: false,
+      is_muted: false,
+      unread_count: 0,
+      last_message_preview: null,
+      last_message_at: null,
+      created_at: "",
+      is_member: savedChat.role === "member",
+      is_observer: savedChat.role === "observer",
+      can_write: savedChat.role === "member",
+    };
+  }, [activeConversation, pendingConversation, canPreviewConversation, savedChat]);
+  const displayConversation = activeConversation ?? pendingConversation ?? provisionalSavedConversation;
   useWarmRecentDesktopChat(conversationId);
   useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
@@ -681,8 +714,8 @@ export function ChatWorkspacePage() {
   }, [contactsQuery.data, activeConversation]);
 
   const mentionCandidates = useMemo(() => {
-    if (!activeConversation) return [];
-    return activeConversation.participants.filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user")).map((p) => ({
+    if (!displayConversation) return [];
+    return displayConversation.participants.filter((p) => !p.is_deleted && p.type !== "system" && (p.user_id || p.type === "user")).map((p) => ({
       user_id: p.user_id || p.id,
       agent_id: p.type === "agent" ? p.id : undefined,
       role:p.role, avatar_variant:p.avatar_variant,
@@ -690,7 +723,7 @@ export function ChatWorkspacePage() {
       initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
       status: p.type === "agent" ? publicAgents.find(a => a.agent_id === p.id)?.status ?? "offline" : "online" as const
     }));
-  }, [activeConversation, contactsQuery.data]);
+  }, [displayConversation, contactsQuery.data]);
 
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),
@@ -731,10 +764,10 @@ export function ChatWorkspacePage() {
     nodeId?: string | null;
     nodeUpdate?: NodeUpdateView;
   }>(() => {
-    if (!activeConversation) {
+    if (!displayConversation) {
       return { agentId: null, nodeName: null, nodeStatus: "offline" };
     }
-    const agentParticipant = activeConversation.participants.find((p) => p.type === "agent");
+    const agentParticipant = displayConversation.participants.find((p) => p.type === "agent");
     if (!agentParticipant) {
       return { agentId: null, nodeName: null, nodeStatus: "offline" };
     }
@@ -748,9 +781,9 @@ export function ChatWorkspacePage() {
       nodeId: node?.node_id,
       nodeUpdate: node?.update,
     };
-  }, [activeConversation, contactsQuery.data, agentsQuery.data, nodesQuery.data]);
+  }, [displayConversation, contactsQuery.data, agentsQuery.data, nodesQuery.data]);
 
-  const ownedDirectAgent = activeConversation?.type === "direct"
+  const ownedDirectAgent = displayConversation?.type === "direct"
     && publicAgents.find(agent => agent.agent_id === headerAgentContext.agentId && (agent.owner_user_id ?? agent.owner_id) === selfUserId && agent.work_mode === "global");
   const cooperationAgent = isPersonalConversation && personalBinding ? {
     id: personalBinding.agent_id, name: personalBinding.display_name, personal: true,
@@ -763,13 +796,13 @@ export function ChatWorkspacePage() {
   // feat-438 决策 2: the ⚙ entry dispatches by conversation kind. Group /
   // agent-network open the in-place GroupSettings surface; direct-agent keeps
   // navigating to the single agent's config page.
-  const conversationKind = activeConversation
-    ? classifyConversationKind(activeConversation)
+  const conversationKind = displayConversation
+    ? classifyConversationKind(displayConversation)
     : null;
   const [desktopTasksOpen, setDesktopTasksOpen] = useState(() => readConversationTaskPrefs(selfUserId).desktopOpen);
   const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
   const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
-  const isGroupKind = activeConversation?.type === "group";
+  const isGroupKind = displayConversation?.type === "group";
   const supportsConversationTasks = isConversationTasksEligible(activeConversation);
   const isTasksRailVisible = resolveConversationTasksVisible({
     eligible: supportsConversationTasks,
@@ -2138,34 +2171,45 @@ export function ChatWorkspacePage() {
       )}
       {isMobile && conversationId && !threadLocator && <button className="chat-pane-back chat-workspace-back" type="button"
         aria-label={t("common.back")} onClick={() => navigate("/chat")}><ArrowLeft size={20} /></button>}
-      {!showFirstUseWelcome && showDetail && (
-        activeConversation ? (
+      {!showFirstUseWelcome && showDetail && (() => {
+        const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
+        const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
+        const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
+        const pendingEmpty = historyStatus ?? offlineMissing;
+        const hasConversationMetadata = Boolean(activeConversation || pendingConversation);
+        if (displayConversation) {
+          return (
           <MessagePane
-            key={`messages:${activeConversation.id}`}
+            key={`messages:${displayConversation.id}`}
             readingPositions={canTrackLiveReading ? readingPositions : undefined}
-            initialHistoryStatus={showContext || !historyReady || historyError
-              ? savedChat && !explicitLocator
+            remoteEnabled={Boolean(isOnlineAuth && activeConversation)}
+            allowSavedHistory={showSavedHistory}
+            isOffline={isOffline}
+            initialHistoryStatus={!activeConversation || showContext || !historyReady || historyError
+              ? showSavedHistory && savedChat
                 ? <DesktopHistoryRows
-                    id={activeConversation.id}
-                    participants={activeConversation.participants}
+                    id={savedChat.conversation_id}
+                    participants={displayConversation.participants}
                     selfUserId={selfUserId}
-                    isGroup={activeConversation.type === "group"}
-                    showSender={activeConversation.type === "group" || Boolean(activeConversation.is_observer)}
-                    empty={historyStatus}
+                    isGroup={hasConversationMetadata ? displayConversation.type === "group" : undefined}
+                    showSender={hasConversationMetadata ? displayConversation.type === "group" || Boolean(displayConversation.is_observer) : true}
+                    empty={pendingEmpty}
                   />
                 : <>{historyStatus}</>
               : undefined}
-            savedTopicLinks={savedChat && <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
+            savedTopicLinks={showSavedHistory && savedChat ? <DesktopTopicLinks topics={savedChat.topics.filter(topic =>
               !displayedTimeline.some(item => item.type === "message" && item.message.id === topic.root_id && item.message.thread))}
-              onOpen={openThread}/>}
-            lifecycleNotice={activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
-              ? undefined
-              : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)}
-            onJoin={async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); }}
+              onOpen={openThread}/> : undefined}
+            lifecycleNotice={activeConversation && isOnlineAuth
+              ? activeConversation.write_blocked_reason === 'agent_private' || activeConversation.write_blocked_reason === 'agent_project_restricted'
+                ? undefined
+                : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)
+              : undefined}
+            onJoin={activeConversation && isOnlineAuth ? async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); } : undefined}
             onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
             tasksOpen={isTasksRailVisible}
-            conversation={activeConversation}
-            historyProcess={selfUserId ? {
+            conversation={displayConversation}
+            historyProcess={activeConversation && selfUserId ? {
               accountId: selfUserId,
               revision: cleanupRevision,
               load: async (messageId, signal) => {
@@ -2188,31 +2232,31 @@ export function ChatWorkspacePage() {
               }
             } : undefined}
             timeline={displayedTimeline}
-            directReadThroughId={activeConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
+            directReadThroughId={displayConversation.type === "direct" ? streamState.readThroughMessageId : undefined}
             focusMessageId={locatorMessageId}
-            initialThreadId={threadLocator}
+            initialThreadId={activeConversation || showSavedHistory ? threadLocator : null}
             threadMessageId={explicitLocator}
             unreadThreads={showContext ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={openThread}
             onCloseLocatedThread={closeThread}
-            cooperationAgent={messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
+            cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}
-            collaborationContent={isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
-            onReadMessage={!canTrackLiveReading ? undefined : (messageId) => {
+            collaborationContent={activeConversation && isPersonalConversation && personalAgent.data ? <PersonalAgentCollaboration state={personalAgent.data} pendingOwnerInput={streamState.messages.some(m=>m.sender_type==='user'&&m.sender_user_id===selfUserId&&m.delivery_status==='pending')}/> : undefined}
+            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
               void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
             }}
-            onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then(updated => {
+            onPreferenceChange={activeConversation && isOnlineAuth ? patch => updateConversation(activeConversation.id, patch).then(updated => {
               queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);
               return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-            })}
+            }) : undefined}
             onCredentialConverged={(messageId, credentialRequest) => {
-              const cid = activeConversation.id;
+              const cid = displayConversation.id;
               dispatch({ type: "converge_credential_request", conversationId: cid, messageId, credentialRequest });
             }}
             agentNodeNames={Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!]))}
@@ -2234,14 +2278,14 @@ export function ChatWorkspacePage() {
             nodeId={headerAgentContext.nodeId}
             nodeUpdate={headerAgentContext.nodeUpdate}
             onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId) => sendMutation.mutateAsync({
-              conversationId: activeConversation.id,
+              conversationId: displayConversation.id,
               text,
               attachments, interactionReply, idempotencyKey, replyToMessageId
             })}
             useDirectOutbox
             onRecovered={acceptCreatedMessage}
             onSendFailure={() => setWorkspaceError({
-              conversationId: activeConversation.id,
+              conversationId: displayConversation.id,
               kind: "send",
               message: t("chat.messagePane.sendError")
             })}
@@ -2249,15 +2293,15 @@ export function ChatWorkspacePage() {
             selfUserId={selfUserId}
             isSending={
               sendMutation.isPending
-              && sendMutation.variables?.conversationId === activeConversation.id
+              && sendMutation.variables?.conversationId === displayConversation.id
             }
             onDraftSeedConsumed={() => setDraftSeed(null)}
             isDirectChat={conversationKind === "direct-agent"}
             agentOnline={headerAgentContext.nodeStatus === "online"}
-            onFork={(messageId) => forkMutation.mutate({
+            onFork={activeConversation && isOnlineAuth ? (messageId) => forkMutation.mutate({
               conversationId: activeConversation.id,
               messageId
-            })}
+            }) : undefined}
             forkPending={forkMutation.isPending}
             hasMoreHistory={showContext ? (context.data ? context.hasPreviousPage : null) : hasMoreHistory}
             isLoadingHistory={showContext ? context.isFetchingPreviousPage : isLoadingHistory}
@@ -2267,9 +2311,9 @@ export function ChatWorkspacePage() {
               } else void loadOlderMessages();
             }}
             isMobile={isMobile}
-            onRename={activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
+            onRename={!activeConversation || !isOnlineAuth || activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
             onOpenConfig={
-              activeConversation.is_observer ? undefined : isPersonalConversation
+              !activeConversation || activeConversation.is_observer ? undefined : isPersonalConversation
                 ? () => personalBinding && !personalAgent.data?.creation ? navigate(`/settings/agents/${personalBinding.agent_id}`) : setShowPersonalAgentSetup(true)
                 : isGroupKind
                 ? () => setShowGroupSettings(true)
@@ -2278,70 +2322,22 @@ export function ChatWorkspacePage() {
                   : undefined
             }
           />
-        ) : conversationId ? (() => {
-          const pendingConversation = localConversations.find(chat => chat.id === conversationId);
-          const waitingCachedAnchor = Boolean(cachedConversation && waitingForFreshAnchor);
-          const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
-          const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
-          const pendingEmpty = historyStatus ?? offlineMissing;
+          );
+        }
+        if (conversationId) {
           return (
-            <PendingConversationPane
-              isMobile={isMobile}
-              conversation={pendingConversation}
-              fallbackTitle={savedChat ? savedChat.title : undefined}
-              selfUserId={selfUserId}
-              threadPane={showSavedHistory && savedChat && threadLocator ? (
-                <aside className="chat-thread-column" aria-label={t("chat.messagePane.threadTitle")}>
-                  <header className="chat-pane-header">
-                    <h2 className="chat-pane-title">{t("chat.messagePane.threadTitle")}</h2>
-                    <button type="button" className="chat-pane-back" onClick={closeThread} aria-label={t("common.close")}>×</button>
-                  </header>
-                  <div className="chat-pane-messages">
-                    <div className="chat-pane-message-list">
-                      <DesktopHistoryRows
-                        id={savedChat.conversation_id}
-                        onlyId={threadLocator}
-                        participants={pendingConversation?.participants}
-                        selfUserId={selfUserId}
-                        showSender
-                      />
-                      <DesktopHistoryRows
-                        id={savedChat.conversation_id}
-                        root={threadLocator}
-                        participants={pendingConversation?.participants}
-                        selfUserId={selfUserId}
-                        showSender
-                        empty={offlineMissing}
-                      />
-                    </div>
-                  </div>
-                </aside>
-              ) : undefined}
-            >
-              {showSavedHistory && savedChat ? (
-                <>
-                  <DesktopHistoryRows
-                    id={savedChat.conversation_id}
-                    participants={pendingConversation?.participants}
-                    selfUserId={selfUserId}
-                    isGroup={pendingConversation ? pendingConversation.type === "group" : undefined}
-                    showSender={pendingConversation ? pendingConversation.type === "group" || Boolean(pendingConversation.is_observer) : true}
-                    empty={pendingEmpty}
-                  />
-                  <DesktopTopicLinks topics={savedChat.topics} onOpen={openThread} />
-                </>
-              ) : historyStatus}
+            <PendingConversationPane>
+              {historyStatus}
             </PendingConversationPane>
           );
-        })() : (
-          !isMobile && (
-            <WorkspaceWelcome assistant={personalBinding ?? null} setupPending={personalSetupPending}
-              conversation={localConversations.find(c => c.id === personalBinding?.conversation_id)}
-              onStart={text => personalBinding ? handleComposeMessage(personalBinding.conversation_id, text) : Promise.resolve()}
-              onNewChat={() => setShowNewChat(true)} />
-          )
-        )
-      )}
+        }
+        return !isMobile ? (
+          <WorkspaceWelcome assistant={personalBinding ?? null} setupPending={personalSetupPending}
+            conversation={localConversations.find(c => c.id === personalBinding?.conversation_id)}
+            onStart={text => personalBinding ? handleComposeMessage(personalBinding.conversation_id, text) : Promise.resolve()}
+            onNewChat={() => setShowNewChat(true)} />
+        ) : null;
+      })()}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {isTasksRailVisible && activeConversation && (
         <ConversationTasksPanel

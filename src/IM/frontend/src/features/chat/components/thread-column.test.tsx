@@ -154,7 +154,7 @@ it("restores the draft and quote only in their original topic", async () => {
   const original = open(root.id);
   const input = await screen.findByRole("textbox");
   expect(input).toHaveFocus();
-  fireEvent.click(screen.getByRole("button", {name: /Reply|回复/}));
+  fireEvent.click(await screen.findByRole("button", {name: /Reply|回复/}));
   fireEvent.change(input, {target: {value: "Half a thought"}});
   original.unmount();
 

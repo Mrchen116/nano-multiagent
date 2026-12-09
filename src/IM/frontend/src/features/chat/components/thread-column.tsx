@@ -82,6 +82,12 @@ interface ThreadColumnProps {
   slashCommands?: SlashCommandCandidate[];
   uploadAttachment?(file: File): Promise<Attachment>;
   isMobile: boolean;
+  /** Gate remote thread fetches until auth and conversation detail are ready (defaults to true). */
+  remoteEnabled?: boolean;
+  /** Allow Desktop read-history fallback rows before online replies arrive (defaults to true). */
+  allowSavedHistory?: boolean;
+  /** Explicit offline signal so pending threads only show offline copy when actually offline. */
+  isOffline?: boolean;
   readOnlyNotice?: ReactNode;
   threadInputRef?: RefObject<HTMLTextAreaElement | null>;
   activeMenuMessageId?: string | null;
@@ -244,6 +250,9 @@ export function ThreadColumn({
   slashCommands = [],
   uploadAttachment,
   isMobile,
+  remoteEnabled = true,
+  allowSavedHistory = true,
+  isOffline = false,
   readOnlyNotice,
   threadInputRef,
   activeMenuMessageId,
@@ -274,6 +283,7 @@ export function ThreadColumn({
   const retry = (count: number, error: Error) => ![403, 404, 422].includes((error as { status?: number }).status ?? 0) && count < 3;
   const latest = useQuery({
     queryKey: key,
+    enabled: remoteEnabled,
     gcTime: 0,
     retry,
     queryFn: async ({ signal }) => {
@@ -293,6 +303,7 @@ export function ThreadColumn({
   const older = useQueries({
     queries: cursors.map((before) => ({
       queryKey: [...key, before],
+      enabled: remoteEnabled,
       gcTime: 0,
       retry,
       queryFn: ({ signal }: { signal: AbortSignal }) => readPage(signal, before),
@@ -305,7 +316,7 @@ export function ThreadColumn({
   const olderError = older.find((query) => query.isError);
   const pausedOlder = older.some((query) => query.isPending && query.fetchStatus === "paused");
   const fetchingOlder = pausedOlder || older.some((query) => query.isPending && query.isFetching);
-  const needsConnection = desktopHistory && (latest.fetchStatus === "paused" || !navigator.onLine || latest.isError);
+  const needsConnection = desktopHistory && (!remoteEnabled ? isOffline : (latest.fetchStatus === "paused" || !navigator.onLine || latest.isError));
   const rejectedPage = [latest, ...older].find((query) => {
     const status = (query.error as { status?: number } | null)?.status;
     return status === 403 || status === 404 || (status === 422 && query.error?.message.endsWith("thread root is not available"));
@@ -422,10 +433,10 @@ export function ThreadColumn({
     });
   }, [optimisticOwner, conversation.id, rootId, queryClient]);
 
-  const ready = Boolean(data && canWrite);
+  const composerVisible = Boolean(canWrite && !denied);
   useLayoutEffect(() => {
-    if (ready && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
-  }, [ready, isMobile, targetId, inputRef]);
+    if (composerVisible && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
+  }, [composerVisible, isMobile, targetId, inputRef]);
 
   function markVisibleTail() {
     if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
@@ -483,7 +494,13 @@ export function ThreadColumn({
     setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
   }
   useLayoutEffect(() => {
-    if (!data) return;
+    if (!data) {
+      const node = scrollerRef.current;
+      if (node && tailOptimistic.length > 0 && stickRef.current) {
+        node.scrollTop = node.scrollHeight;
+      }
+      return;
+    }
     if (pendingTarget && pendingTarget !== locatedRef.current) {
       if (locate(pendingTarget)) {
         locatedRef.current = targetId ?? null;
@@ -785,6 +802,46 @@ export function ThreadColumn({
   const selfParticipant = conversation.participants.find(
     (p) => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId),
   );
+  const renderOptimisticRow = (item: (typeof tailOptimistic)[number]) => {
+    const projected = optimisticItemToMessage(item, selfParticipant);
+    return (
+      <OptimisticMessageRow
+        key={item.key}
+        variant="thread"
+        item={item}
+        projected={projected}
+        avatar={renderAvatar(projected)}
+        quote={
+          projected.reply_to ? (
+            <button
+              type="button"
+              className="chat-message-quote"
+              onClick={() => {
+                const id = projected.reply_to!.message_id;
+                if (!locate(id)) {
+                  locatedRef.current = null;
+                  setQuoteTarget({ id, route: targetId });
+                }
+              }}
+            >
+              <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+              <span>{renderQuote(projected.reply_to)}</span>
+            </button>
+          ) : undefined
+        }
+        body={renderBody(projected, sendCard, undefined, locate, {
+          availableMessageIds,
+          replacedIds,
+          onCopyCode: onCopyRequest
+            ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
+            : undefined,
+        })}
+        onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
+        onReedit={() => handleReedit(item.key)}
+        onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
+      />
+    );
+  };
   const actors = data
     ? [data.root, ...data.items.map((item) => item.message)].map((message) => ({
         ...message.sender,
@@ -876,49 +933,10 @@ export function ThreadColumn({
                     </React.Fragment>
                   );
                 })}
-                {tailOptimistic.map((item) => {
-                  const projected = optimisticItemToMessage(item, selfParticipant);
-                  return (
-                    <OptimisticMessageRow
-                      key={item.key}
-                      variant="thread"
-                      item={item}
-                      projected={projected}
-                      avatar={renderAvatar(projected)}
-                      quote={
-                        projected.reply_to ? (
-                          <button
-                            type="button"
-                            className="chat-message-quote"
-                            onClick={() => {
-                              const id = projected.reply_to!.message_id;
-                              if (!locate(id)) {
-                                locatedRef.current = null;
-                                setQuoteTarget({ id, route: targetId });
-                              }
-                            }}
-                          >
-                            <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
-                            <span>{renderQuote(projected.reply_to)}</span>
-                          </button>
-                        ) : undefined
-                      }
-                      body={renderBody(projected, sendCard, undefined, locate, {
-                        availableMessageIds,
-                        replacedIds,
-                        onCopyCode: onCopyRequest
-                          ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
-                          : undefined,
-                      })}
-                      onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
-                      onReedit={() => handleReedit(item.key)}
-                      onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
-                    />
-                  );
-                })}
+                {tailOptimistic.map(renderOptimisticRow)}
               </>
             )}
-            {!data && !denied && (
+            {!data && !denied && allowSavedHistory && (
               <DesktopHistoryRows
                 id={conversation.id}
                 onlyId={rootId}
@@ -927,7 +945,7 @@ export function ThreadColumn({
                 showSender
               />
             )}
-            {!data && !denied && (
+            {!data && !denied && allowSavedHistory && (
               <DesktopHistoryRows
                 id={conversation.id}
                 root={rootId}
@@ -938,11 +956,12 @@ export function ThreadColumn({
                   needsConnection ? (
                     <p role="status">{t("chat.messagePane.savedMiss")}</p>
                   ) : (
-                    !latest.isError && <p role="status">{t("common.loading")}</p>
+                    remoteEnabled && !latest.isError && <p role="status">{t("common.loading")}</p>
                   )
                 }
               />
             )}
+            {!data && !denied && tailOptimistic.map(renderOptimisticRow)}
             {(latest.isError || olderError) && (
               <button className="tasks-button" onClick={() => void (rejectedPage ?? olderError ?? latest).refetch()}>
                 {t("chat.messagePane.threadRetry")}
@@ -956,11 +975,11 @@ export function ThreadColumn({
           </p>
         )}
         {!canWrite && Boolean(data) && !denied && readOnlyNotice}
-        {canWrite && data && (
+        {composerVisible && (
           <ChatComposer
             isGroup={isGroup}
             isMobile={isMobile}
-            visible={ready}
+            visible={composerVisible}
             placeholder={t("chat.messagePane.threadPlaceholder")}
             title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
             inputAriaLabel={t("chat.messagePane.threadTitle")}
