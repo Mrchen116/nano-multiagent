@@ -292,7 +292,8 @@ export class GlobalAgent {
       ? this.options.store.threadDelegations.activeByTarget(config.agentId, delegatedTarget)
       : undefined;
     const isTaskNotice = (input.message.system_notice as { kind?: string } | undefined)?.kind === 'task_graph';
-    const isDelegatedStopCommand = !!activeDelegation && input.message.sender_type === 'user' && command === '/stop';
+    const addressedOnlyElsewhere = this.isAddressedOnlyElsewhere(config, input);
+    const isDelegatedStopCommand = !!activeDelegation && !addressedOnlyElsewhere && input.message.sender_type === 'user' && command === '/stop';
     const isRootOnlyControl = input.message.sender_type === 'user' && (command === '/new' || (!activeDelegation && command === '/stop') || sessionControl(input,config)!==undefined);
     if (activeDelegation && !isRootOnlyControl && !isTaskNotice) {
       const saved = structuredClone(input);
@@ -2810,7 +2811,7 @@ export class GlobalAgent {
       node_id: this.options.nodeId,
       to: `conversation:${delegation.conversationId}`,
       in_thread_of: delegation.threadRootMessageId,
-      text: '已停止该话题的专项执行并交还主助手处理。',
+      text: '已停止当前操作。',
       from_session_id: `${config.agentId}|tool_call:thread_stop:${input.message.id}`,
     });
     const replayedIds = new Set<string>();
@@ -2834,6 +2835,19 @@ export class GlobalAgent {
     if (this.options.inbox.wakePending(config.agentId) !== undefined) await this.wake(config, binding);
   }
 
+  private isAddressedOnlyElsewhere(config: AgentConfiguration, input: RelayInput): boolean {
+    const rawContent = String(input.message.content ?? '');
+    const explicitMentions = Array.isArray(input.metadata.explicit_mentioned_agent_ids)
+      ? (input.metadata.explicit_mentioned_agent_ids as unknown[]).filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+    const xmlMentionTargetIds = [...rawContent.matchAll(/<mention\s+type="user"\s+target_id="([^"<>]+)"\s*\/>/g)].map(m => m[1]);
+    const selfUserId =
+      input.participants?.find(member => member.type === 'agent' && member.id === config.agentId)?.user_id
+      ?? (typeof input.metadata.agent_user_id === 'string' && input.metadata.agent_user_id ? input.metadata.agent_user_id : undefined);
+    return (explicitMentions.length > 0 && !explicitMentions.includes(config.agentId))
+      || (xmlMentionTargetIds.length > 0 && !!selfUserId && !xmlMentionTargetIds.includes(selfUserId) && !explicitMentions.includes(config.agentId));
+  }
+
   private async ingestDelegatedMessage(
     config: AgentConfiguration,
     delegation: ThreadDelegationRecord,
@@ -2841,7 +2855,8 @@ export class GlobalAgent {
   ): Promise<void> {
     const binding = await this.main(config);
     const now = this.clockNow();
-    if (input.message.sender_type === 'user' && matchDelegatedStopPhrase(String(input.message.content ?? ''))) {
+    const rawContent = String(input.message.content ?? '');
+    if (!this.isAddressedOnlyElsewhere(config, input) && input.message.sender_type === 'user' && matchDelegatedStopPhrase(rawContent)) {
       const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
         config.agentId,
         { workerId: delegation.workerId },

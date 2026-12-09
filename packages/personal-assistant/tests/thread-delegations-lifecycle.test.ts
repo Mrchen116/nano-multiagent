@@ -97,7 +97,7 @@ describe('GlobalAgent thread delegation lifecycle, evidence, and PA replay', () 
       await product.receive(makeInput({ metadata: { thread_root_message_id: 'r1' }, message: { id: 'm-biz-1', content: 'please check auth' } }));
       await product.receive(makeInput({ metadata: { thread_root_message_id: 'r1' }, message: { id: 'm-cmd-stop', content: '/stop' } }));
       expect(stopCalls.at(-1)).toMatchObject({ workerId: 'w-stop', reason: 'stop_command' });
-      expect(published.some(p => String(p.text).includes('已停止该话题'))).toBe(true);
+      expect(published.some(p => String(p.text) === '已停止当前操作。')).toBe(true);
       expect(store.threadDelegations.activeByTarget('a', 'conv-dm:r1')).toBeUndefined();
       const page1 = inbox.read('a', 'main', 'r-1', { target: 'conv-dm:r1' });
       expect(page1.messages.map((m: any) => m.id)).toEqual(['m-biz-1']);
@@ -252,6 +252,83 @@ describe('GlobalAgent thread delegation lifecycle, evidence, and PA replay', () 
       expect(readPage.delivery).toBe('participant');
       expect(readPage.messages).toHaveLength(1);
       expect(readPage.messages[0].sender).toMatchObject({ is_owner: true });
+    } finally {
+      await product.stop();
+      inbox.close();
+      store.close();
+    }
+  });
+
+  it('ignores stop phrases explicitly mentioning another agent in a multi-agent group thread and uses unified /stop text', async () => {
+    const { store, inbox } = agentSessionStores();
+    const stopCalls: Array<Record<string, unknown>> = [];
+    const deliverCalls: Array<Record<string, unknown>> = [];
+    const publishedTexts: string[] = [];
+    const product = createGlobalAgent({
+      store,
+      inbox,
+      agents: [{ ...testAgent('global'), collaborationScope: 'team' }],
+      runtime: {
+        request: async (method, payload) => {
+          if (method === 'session.ensure') return { sessionId: 'main' };
+          if (method === 'worker.thread.stop') { stopCalls.push(payload); return { stopped: true, state: 'interrupted' }; }
+          if (method === 'worker.thread.deliver') { deliverCalls.push(payload); return { delivered: true, state: 'running' }; }
+          return { events: [], durable: true, status: 'idle', accepted: true, acceptedSeq: 1 };
+        },
+        notify: () => {},
+      },
+      relay: {
+        request: async (type, payload) => {
+          if (type === 'conversation.query') {
+            if (payload.action === 'info') {
+              return { type: 'conversation.query.result', payload: { ok: true, result: { id: 'grp-1', name: 'Team', type: 'group', channel: 'web' } } };
+            }
+            if (payload.action === 'describe') {
+              return { type: 'conversation.query.result', payload: { ok: true, result: { conversations: ((payload.targets as string[]) ?? []).map(target => ({ target, name: 'Team' })) } } };
+            }
+            return { type: 'conversation.query.result', payload: { ok: true, result: { ok: true } } };
+          }
+          if (type === 'agent.message' && typeof payload.text === 'string') publishedTexts.push(payload.text);
+          return { type: 'ack', payload: { message_id: 'ack-1' } };
+        },
+      },
+    });
+    const participants = [
+      { type: 'user' as const, id: 'u-1', user_id: 'u-1', display_name: 'Owner' },
+      { type: 'agent' as const, id: 'a', user_id: 'ua', display_name: 'Agent A' },
+      { type: 'agent' as const, id: 'b', user_id: 'ub', display_name: 'Agent B' },
+    ];
+    try {
+      await product.call(callOf('thread_delegation.bind', {
+        worker_id: 'w-grp', label: 'Group task', runtime: 'dsh', thread_target: 'grp-1:root-g',
+      }));
+      // @AgentB 停下 and @AgentB /stop must NOT stop Agent A's worker
+      await product.receive(makeInput({
+        conversation_id: 'grp-1',
+        participants,
+        metadata: { conversation_type: 'group', channel: 'web', thread_root_message_id: 'root-g', explicit_mentioned_agent_ids: ['b'] },
+        message: { id: 'm-stop-b', conversation_id: 'grp-1', content: '<mention type="user" target_id="ub"/> 停下' },
+      }));
+      await product.receive(makeInput({
+        conversation_id: 'grp-1',
+        participants,
+        metadata: { conversation_type: 'group', channel: 'web', thread_root_message_id: 'root-g', explicit_mentioned_agent_ids: ['b'] },
+        message: { id: 'm-cmd-b', conversation_id: 'grp-1', content: '<mention type="user" target_id="ub"/> /stop' },
+      }));
+      expect(stopCalls).toHaveLength(0);
+      expect(deliverCalls).toHaveLength(2);
+      expect(store.threadDelegations.activeByTarget('a', 'grp-1:root-g')?.workerId).toBe('w-grp');
+
+      // @AgentA /stop stops Agent A's worker with unified non-leaking confirmation text
+      await product.receive(makeInput({
+        conversation_id: 'grp-1',
+        participants,
+        metadata: { conversation_type: 'group', channel: 'web', thread_root_message_id: 'root-g', explicit_mentioned_agent_ids: ['a'] },
+        message: { id: 'm-cmd-a', conversation_id: 'grp-1', content: '<mention type="user" target_id="ua"/> /stop' },
+      }));
+      expect(stopCalls).toEqual([expect.objectContaining({ workerId: 'w-grp', reason: 'stop_command' })]);
+      expect(publishedTexts).toContain('已停止当前操作。');
+      expect(publishedTexts.join('\n')).not.toContain('主助手');
     } finally {
       await product.stop();
       inbox.close();
