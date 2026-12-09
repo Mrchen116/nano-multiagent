@@ -68,11 +68,11 @@
   - 源头去噪、CJK/`ImageBlock` 感知估算、两分区时序混排与 `<omitted>`、128k 封顶与无双扣 `TokenUsage` 校准、正常 Delta 换新与真实溢出 `0.5x` 折半：完整覆盖并验证通过。
   - `<original_instructions>` 3 天事件锚定、仅 `participant`、跨分页按时间戳排序、单会话 3k 段内裁剪与准确警告升级、Delta 宿主块隔离去重、子 Agent 活态撤回保序与非 PA 隔离：完整覆盖并验证通过。
   - 3 态模型裁决收口与历史报错防自毒化：完整覆盖并验证通过。
-- **开放问题 / pending / inconclusive**：无 `inconclusive` 项，无阻塞开放问题；仅 `F6` 为非阻塞评测夹具优化项（已登记 Phase B）。
+- **开放问题 / pending / inconclusive**：无
 - **最终 delta 校对**：
   - `specs/gateway/personal-agent.md`：`aligned`（注：归档合入 `docs/specs/gateway/personal-agent.md` 时将 L10 相对路径从活动态 `../../../../specs/im/auth-tenancy.md#...` 还原为规范目录相对路径 `../im/auth-tenancy.md#...` 并再跑 `./scripts/docs-check`）。
   - `specs/gateway/tool-approval.md`：`aligned`。
   - `specs/gateway/routing-delivery.md`：`aligned`。
 - **版本变化后保留 / 补验的判断与依据**：`20bed0ae9..ba43d364a` 仅修复 `F1`–`F5`，未变更 `personal-security.ts` 系统策略、`codex-context.ts`、`sources.ts` 或 `read_image` 流程；经增量代码审查、复现脚本重跑、5 个核心 vitest 文件（44/44 通过）、架构契约测试（15/15 通过）与 `./scripts/docs-check`（exit 0）补验后，与 Round 1 的 IM 测试、全量上下文审查及 38 例 × 2 轮真实模型评测基线完整衔接，无需重跑真实模型评测。
 - **测试资源回收结果**：审查全程只读（未启动后台服务、未修改任何源码/测试/规格文件）；临时诊断脚本留存于隔离目录 `/Users/czj/.gemini/antigravity/brain/f79812a8-46c7-4497-a367-e2188699f89a/scratch/`。
-- **交付范围与剩余事项**：已满足 `Approved` 门禁，可按 `change-workflow.md` 合入 canonical specs、归档本 unit 并提交面向 `develop` 的 PR。
+- **交付范围与剩余事项**：已满足 `Approved` 门禁，可按 `change-workflow.md` 合入 canonical specs、归档本 unit 并提交面向 `develop` 的 PR；非阻塞评测夹具优化 `F6` 与 Phase B（Layer 2 `EvaluationChat` / `pa_owner_boundary` `Q5` + Layer 3 README/门禁）留待合入后单开轻量 Unit 跟进。
