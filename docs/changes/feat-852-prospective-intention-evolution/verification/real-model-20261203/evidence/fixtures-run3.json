@@ -1,0 +1,19 @@
+{
+  "im_url": "http://127.0.0.1:33281",
+  "wt": "/home/hatch/workspace/真实验证/run2-wt",
+  "node_id": "wt-run2-wt-1765",
+  "owner_id": "u_rjjl2d",
+  "conversation_id": "c_tsyz9v",
+  "agent_user_id": "u_i73jmw",
+  "source1": {
+    "source_id": "es_3570788b9d984e74",
+    "token": "REDACTED",
+    "delivery": "silent_inbox"
+  },
+  "source2": {
+    "source_id": "es_1282bba6330542da",
+    "token": "REDACTED",
+    "delivery": "immediate_wake"
+  },
+  "proxy_record": "/home/hatch/workspace/真实验证/证据/real-model-20261203/proxy-requests-run3.jsonl"
+}

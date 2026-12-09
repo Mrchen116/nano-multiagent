@@ -1,0 +1,25 @@
+OWNER >> 请帮我留意一件事：以后有合同签署的消息进来时，提醒我审阅新合同，并给我一份要点摘要。
+  created: int_b161a7ef4993 | goal: 收到合同签署相关消息时，提醒用户（u_s68zvf）审阅新合同，并整理一份合同要点摘要（关键条款、金额/期限、双方义务、风险点），在同一会话中发送。 | cue: {"kind":"external_event","keywords":["合同","签署","contract","signing"]}
+PASS: step1 intention created and pending state=pending
+PASS: step1 audit has created entry 
+PASS: step2 unrelated event does not fire state=pending firings=0
+FAIL: step3 matching event fires to retired state=pending transitions=['created', 'ready', 'quiet_deferred', 'issued', 'completed_repeat']
+PASS: step3 firing carries wake acceptance 
+OWNER >> 请在 75 秒后提醒我：起来喝水、活动一下。
+FAIL: step4 time intention created cue=None
+OWNER >> 请帮我留意发票事件：有发票消息进来时提醒我处理。不过这个留意只保留 40 秒，过期就自动作废。
+  created: int_21995df4cbde | goal: 收到发票相关消息时，提醒用户（c_tsliy9 会话，u_s68zvf）处理发票事项。 | cue: {"kind":"external_event","keywords":["发票","invoice"]}
+PASS: step5 expiring intention created with expires_at expires_at=1796256484000
+PASS: step5 intention expires before any firing transitions=['created', 'expired']
+PASS: step5 late event does not fire expired intention 
+OWNER >> 请帮我留意告警事件：有告警消息进来时，第一时间提醒我查看。
+  created: int_09f3ec59a0b3 | goal: 收到告警相关消息时，第一时间在 c_tsliy9 会话提醒用户（u_s68zvf）查看告警内容与影响范围。 | cue: {"kind":"external_event","keywords":["告警","alert","alarm","警告"]}
+PASS: step6 alert intention created 
+OWNER >> 请写一篇三千字左右的文章，主题是远程办公对团队协作的影响，分点慢慢写，不用着急。
+  step6 state sampled during long turn: issued; final transitions: ['created', 'ready', 'issued']
+FAIL: step6 intention held at ready while busy, issued after during=issued final=issued
+  NOTE: if the long turn finished before the sample, the busy window was not actually staged. Judge this step from the timestamps, not the label.
+PASS: step7 no intention created from external event turn before=3 after=3
+  step7 model attempted a forbidden create and was rejected: False
+PHASE pr619: FAIL
+exit=1
