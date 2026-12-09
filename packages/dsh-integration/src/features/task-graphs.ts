@@ -10,7 +10,12 @@ export const inject = ['tools', 'nanoProduct', 'systemPrompt'];
 
 /** Feature guidance is independent of the callable Task tool. */
 export function apply(ctx: Context, config: {mode?: string}) {
-  ctx.systemPrompt.section({ name: 'nano-task-graphs', order: 810, text: ({agent}) => isInternalExecution(agent) ? 'You execute an internal delegated task. Read Task facts when needed and report findings, actual changes, blockers and evidence to your parent. The main Agent owns public delivery, waiting arrangements and ongoing Task responsibility. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.' : [
+  ctx.systemPrompt.section({ name: 'nano-task-graphs', order: 810, text: ({agent}) => {
+    const workers = typeof ctx.get === 'function' ? ctx.get('nanoWorkers') as { isThreadDelegated?: (id: string) => boolean } | undefined : undefined;
+    if (agent && workers?.isThreadDelegated?.(agent.id)) {
+      return 'You execute a thread-delegated task. Read Task facts when needed; communicate directly inside your bound thread via thread_reply and report durable milestones or cross-thread Task updates to your parent via parent_report or thread_handback. The main Agent retains cross-thread delivery, waiting arrangements, and ongoing Task ownership. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.';
+    }
+    return isInternalExecution(agent) ? 'You execute an internal delegated task. Read Task facts when needed and report findings, actual changes, blockers and evidence to your parent. The main Agent owns public delivery, waiting arrangements and ongoing Task responsibility. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.' : [
     `Task ownership, progressive goal graphs, and changes
 Task graphs are durable plans, candidate proposals, and progress records in one fixed conversation within this Agent's fixed personal or company resource space. Joining a company never publishes personal-conversation Tasks. Eligible company members can read public-group Tasks; writing requires membership in the conversation.
 
@@ -30,7 +35,8 @@ Schedule reminders and waiting-cue checks verify current facts before acting: re
 
 Verify the whole objective and record evidence before completion. Prefer in_review when human confirmation is expected, or done when directly verified. When presenting actionable cards in Nano IM, you may attach live task_cards=[{graph_id, node_id}] on send_message so users can act on them inline.`,
     `Deliver results and meaningful waiting questions within the Task's fixed conversation—prefer its delivery_target (including any associated thread) by default, and never pull an active thread discussion back to the main timeline just because the Task has no thread association. Skip already-confirmed feedback and unchanged routine progress. A state-change system message is passive context—it does not wake Inbox or replace substantive result delivery.`,
-  ].join('\n\n') });
+  ].join('\n\n');
+  } });
 }
 
 /** Register the tool while gating automatic feedback on current Feature selection. */

@@ -38,6 +38,7 @@ const PROJECTED_RESULT_METHODS = new Set([
   'send_message', 'send_user_message', 'send_message.context', 'send_user_message.context',
   'download_attachment', 'task_graph', 'personal_sources', 'propose_event_source',
   'credential.handoff.create', 'credential.handoff.clear_fence', 'credential.resume.check',
+  'thread_delegation.bind', 'thread_delegation.undelegate', 'worker.thread.read', 'worker.thread.reply',
 ]);
 const NATIVE_ATTACHMENT_URL_RE = /^\/im\/v1\/conversations\/([^/]+)\/(images|attachments)\/([\w-]+)$/;
 
@@ -291,6 +292,7 @@ export class ToolReferences {
     if (method !== 'agent_creation' && !PROJECTED_RESULT_METHODS.has(method)) return args;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
+    if (typeof args.thread_target === 'string') next.thread_target = this.resolveTarget(agent, args.thread_target);
     if (typeof args.conversation_id === 'string') next.conversation_id = this.resolveTarget(agent, args.conversation_id);
     if (typeof args.target_conversation_id === 'string') next.target_conversation_id = this.resolveTarget(agent, args.target_conversation_id);
     if (typeof args.cursor === 'string' && args.cursor.startsWith('p_')) next.cursor = this.resolve(agent, `cursor:${method}`, args.cursor);
@@ -314,7 +316,10 @@ export class ToolReferences {
     if (method === 'download_attachment' && typeof args.attachment_id === 'string') {
       next.attachment_url = this.resolveAttachmentUrl(agent, args.attachment_id);
     }
-    if ((method === 'send_message' || method === 'send_user_message') && typeof args.text === 'string') {
+    if (method === 'worker.thread.read' && typeof args.download_attachment_id === 'string') {
+      next.attachment_url = this.resolveAttachmentUrl(agent, args.download_attachment_id);
+    }
+    if ((method === 'send_message' || method === 'send_user_message' || method === 'worker.thread.reply') && typeof args.text === 'string') {
       next.text = this.resolveMentions(agent, args.text);
     }
     if (args.interactive && typeof args.interactive === 'object' && !Array.isArray(args.interactive)) {
@@ -636,6 +641,12 @@ export class ToolReferences {
         ? (body.thread_context as ObjectValue).root_message_id : undefined;
       const rawParentHint = typeof body.parent_target === 'string' ? body.parent_target : undefined;
       if (Array.isArray(body.sources)) body.sources = body.sources.map(source => conversation(source as ObjectValue));
+      if (Array.isArray(body.delegated_threads)) {
+        body.delegated_threads = (body.delegated_threads as ObjectValue[]).map(item => ({
+          ...item,
+          ...('target' in item ? { target: this.targetRef(agent, item.target) } : {}),
+        }));
+      }
       if (Array.isArray(body.messages)) body.messages = (body.messages as ObjectValue[]).map(msg => this.projectMessageRecord(agent, msg));
       if (body.thread_context) body.thread_context = this.projectThreadContext(agent, body.thread_context);
       if (Array.isArray(body.review_failures)) {
@@ -675,7 +686,10 @@ export class ToolReferences {
       }
       return result;
     }
-    if (method === 'conversations' || method === 'read_messages' || method === 'search_messages') {
+    if (method === 'worker.thread.read' && 'attachment_id' in body && 'local_path' in body) {
+      return body;
+    }
+    if (method === 'conversations' || method === 'read_messages' || method === 'search_messages' || method === 'worker.thread.read') {
       if (Array.isArray(body.conversations)) body.conversations = body.conversations.map(item => conversation(item as ObjectValue));
       if (body.conversation && typeof body.conversation === 'object' && !Array.isArray(body.conversation)) {
         const nested = conversation(body.conversation as ObjectValue);
@@ -688,7 +702,7 @@ export class ToolReferences {
       }
       const result = cursor(conversation(body));
       if (result.id === result.target) delete result.id;
-      const isMessagesMethod = method === 'read_messages' || method === 'search_messages' || ['read', 'search'].includes(action ?? '');
+      const isMessagesMethod = method === 'read_messages' || method === 'search_messages' || method === 'worker.thread.read' || ['read', 'search'].includes(action ?? '');
       if (isMessagesMethod || action === 'list') {
         delete result.has_more;
         if (!result.next_cursor) delete result.next_cursor;
@@ -750,6 +764,14 @@ export class ToolReferences {
         return { ...body, result: this.projectTaskGraphObject(agent, body.result as ObjectValue, cursor) };
       }
       return this.projectTaskGraphObject(agent, body, cursor);
+    }
+    if (method === 'thread_delegation.bind' || method === 'thread_delegation.undelegate' || method === 'worker.thread.reply') {
+      if ('thread_target' in body && typeof body.thread_target === 'string') body.thread_target = this.targetRef(agent, body.thread_target);
+      if ('target' in body) body.target = this.targetRef(agent, body.target);
+      if ('conversation_id' in body && typeof body.conversation_id === 'string') body.conversation_id = this.conversationRef(agent, body.conversation_id);
+      if (typeof body.message_id === 'string') body.message_id = this.messageRef(agent, body.message_id);
+      if (typeof body.operation_id === 'string') body.operation_id = this.operationRef(agent, body.operation_id);
+      return body;
     }
     if (method === 'send_message' || method === 'send_user_message') {
       if ('target' in body) body.target = this.targetRef(agent, body.target);

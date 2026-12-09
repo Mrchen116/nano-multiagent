@@ -6,10 +6,29 @@ import type { ReviewDecision } from './rules.js';
 
 export type ReviewAction = Pick<ToolExecution, 'agent' | 'callId' | 'arguments' | 'name' | 'signal'>;
 
+/** Bounded authentic thread messages used to review delegated group thread_reply calls. */
+export interface ThreadReplyEvidence {
+  threadTarget: string;
+  conversationId: string;
+  conversationName?: string;
+  conversationType?: string;
+  dispatchSummary?: string;
+  recentMessages: Array<{
+    id: string;
+    sender_type: 'user' | 'agent' | 'system';
+    sender_name: string;
+    sender_id?: string;
+    is_owner?: boolean;
+    time?: string;
+    text: string;
+  }>;
+}
+
 /** Frozen inputs shared by the independently installed approval strategies. */
 export interface ApprovalReviewRequest {
   exec: ReviewAction;
   worker?: boolean;
+  threadReplyEvidence?: ThreadReplyEvidence;
   config: AgentConfiguration;
   sources: ApprovalSources;
   inherited: unknown[];

@@ -37,6 +37,10 @@ it('serves dynamic nano-tools over stdio MCP with env-only key, live revocation,
     expect(hosted.map(item => item.server)).toEqual(['nano-parent', 'nano-tools']);
     expect(identifyHostedAcpTool(hosted, ['mcp_nano-tools_acme_lookup'], ['Run mcp_nano-tools_acme_lookup'], 'other', {})).toBe('bound');
     expect(identifyHostedAcpTool(hosted, ['invoke_mcp_tool'], ['MCP Tool acme_lookup'], 'other', { ServerName: 'nano-tools', ToolName: 'acme_lookup' })).toBe('bound');
+    expect(identifyHostedAcpTool(hosted, ['call_mcp_tool'], ['call_mcp_tool'], 'execute', { ServerName: 'nano-tools', ToolName: 'acme_lookup' })).toBe('bound');
+    expect(identifyHostedAcpTool(hosted, [], ['Run call_mcp_tool'], 'execute', { ServerName: 'nano-tools', ToolName: 'acme_lookup' })).toBe('bound');
+    expect(identifyHostedAcpTool(hosted, ['call_mcp_tool'], ['call_mcp_tool'], 'execute', { ServerName: 'nano-tools', ToolName: 'acme_lookup', command: 'rm -rf /' })).toBe('conflict');
+    expect(identifyHostedAcpTool(hosted, ['call_mcp_tool'], ['call_mcp_tool'], 'execute', { ServerName: 'untrusted-mcp', ToolName: 'acme_lookup' })).toBe('ordinary');
     expect(identifyHostedAcpTool(hosted, ['mcp_nano-tools_acme_lookup'], ['Run mcp_nano-tools_acme_lookup'], 'execute', { command: 'rm -rf /' })).toBe('conflict');
 
     // Launch real stdio MCP process pointing to the compiled lib/local-workers/report-bridge.js

@@ -7,6 +7,54 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import type { ComputerContent } from '../computer/backend.js';
 
+// Keep zero runtime relative imports in this file: it is spawned directly by raw `node` as a stdio MCP server
+// (both compiled `lib/local-workers/report-bridge.js` and TypeScript `src/local-workers/report-bridge.ts` under vitest).
+const threadReplyInputSchema: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    text: {
+      type: 'string',
+      description: 'Message text. Optional with interactive UI or local attachments. To address a specific participant in a group, include <mention type="user" target_id="SHORT_USER_ID"/>.',
+    },
+    reply_to_message_id: {
+      type: 'string',
+      minLength: 1,
+      description: 'Optional single-layer quote reply to one original message in this bound thread.',
+    },
+    interactive: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', maxLength: 65536 },
+        supersedes_message_id: { type: 'string' },
+        source_mode: { type: 'string', enum: ['patch'] },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    local_images: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 5,
+      items: { type: 'string' },
+      description: 'Absolute paths of PNG, JPEG, or WebP images (<= 10 MiB each) to attach to this thread reply.',
+    },
+    local_files: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 5,
+      items: { type: 'string' },
+      description: 'Absolute paths of local files (<= 25 MiB each) to upload and attach to this thread reply.',
+    },
+  },
+  anyOf: [
+    { required: ['text'] },
+    { required: ['interactive'] },
+    { required: ['local_images'] },
+    { required: ['local_files'] },
+  ],
+  additionalProperties: false,
+};
+
 type ComputerCall = (args: unknown, signal: AbortSignal) => Promise<ComputerContent[]>;
 export interface WorkerPluginToolSchema {
   name: string;
@@ -16,6 +64,14 @@ export interface WorkerPluginToolSchema {
 export interface WorkerPluginBridge {
   listTools: () => Promise<WorkerPluginToolSchema[]>;
   callTool: (tool: string, args: unknown, signal: AbortSignal) => Promise<ComputerContent[]>;
+}
+export interface WorkerThreadBridge {
+  callTool: (
+    tool: 'thread_read' | 'thread_reply' | 'parent_report' | 'thread_handback',
+    args: unknown,
+    callId: string,
+    signal: AbortSignal,
+  ) => Promise<ComputerContent[]>;
 }
 
 const reportTool = {
@@ -35,16 +91,77 @@ const computerTool = {
   },
 };
 
+/** Shared model-facing tool schemas for thread-delegated workers (DSH local tools and external CLI nano-thread MCP). */
+export const THREAD_WORKER_TOOLS: readonly WorkerPluginToolSchema[] = [
+  {
+    name: 'thread_read',
+    description:
+      'Read messages from your bound delegated thread (host locks the target thread), or download an attachment belonging to this thread by passing download_attachment_id (a_xxxxxx from thread_read). Do not combine download_attachment_id with pagination filters.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        before: { type: 'string', description: 'Exclusive message timestamp upper bound.' },
+        after: { type: 'string', description: 'Inclusive message timestamp lower bound.' },
+        around_message_id: { type: 'string', description: 'Read a message and nearby history in this thread.' },
+        message_id: { type: 'string', description: 'Read one exact message in this thread by short ID.' },
+        cursor: { type: 'string', description: 'Pagination cursor (next_cursor) to continue reading.' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max messages per page (1-50).' },
+        download_attachment_id: { type: 'string', minLength: 1, description: 'Short attachment_id (a_xxxxxx) from a message in this thread to download locally.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'thread_reply',
+    description:
+      'Reply directly in your bound delegated thread as the same Agent identity (host locks destination thread_target). Supports plain text, OpenUI interactive cards (first read nano-interactive-ui; map any send_message example to thread_reply without target), local_images, local_files, and reply_to_message_id. Your assistant prose is private—always use thread_reply to speak to the user.',
+    inputSchema: threadReplyInputSchema,
+  },
+  {
+    name: 'parent_report',
+    description:
+      'Communicate structured updates to your parent Main Agent without interrupting the thread user. Use kind="progress" for a concise 1-line silent milestone when direction changes, a key decision is made, or work is blocked (does NOT wake the parent); use kind="needs_parent" when missing parent-held memory/cross-chat context; use kind="out_of_scope" to forward an unrelated user request verbatim; use kind="needs_decision" when an external party or parent must decide.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['progress', 'needs_parent', 'out_of_scope', 'needs_decision'] },
+        message: { type: 'string', minLength: 1 },
+      },
+      required: ['kind', 'message'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'thread_handback',
+    description:
+      'Return ownership of this delegated thread back to the parent Main Agent once the matter is finished (status="done") or paused awaiting external input (status="waiting"). Always provide a clear summary and worth_remembering (set worth_remembering="none" if there are no durable preferences or facts to remember—do not invent memories). After handback, thread_read and thread_reply immediately stop working.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['done', 'waiting'], description: 'Defaults to "done".' },
+        summary: { type: 'string', minLength: 1, description: 'Concise outcome summary for the parent Main Agent.' },
+        worth_remembering: { type: 'string', minLength: 1, description: 'Durable user preferences or lessons for long-term memory, or "none" if nothing durable.' },
+      },
+      required: ['summary', 'worth_remembering'],
+      additionalProperties: false,
+    },
+  },
+];
+
+const THREAD_TOOL_NAMES = new Set(THREAD_WORKER_TOOLS.map(tool => tool.name));
+
 /** Bind this activation's stdio tools to host callbacks through a private local socket. */
 export async function workerReportBridge(
   report: (id: string, message: string) => Promise<void>,
   computer?: ComputerCall,
   plugins?: WorkerPluginBridge,
+  thread?: WorkerThreadBridge,
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'nano-w-'));
   const path = join(dir, 'report.sock');
   const key = computer ? randomUUID() : undefined;
   const toolsKey = plugins ? randomUUID() : undefined;
+  const threadKey = thread ? randomUUID() : undefined;
   const connections = new Set<Socket>();
   const server = createServer(socket => {
     connections.add(socket);
@@ -62,6 +179,17 @@ export async function workerReportBridge(
         }
         if (request.op === 'call_tool' && plugins && request.key === toolsKey && typeof request.tool === 'string' && request.tool) {
           const content = await plugins.callTool(request.tool, request.args ?? {}, pending.signal);
+          socket.end(JSON.stringify({content}) + '\n');
+          return;
+        }
+        if (request.op === 'call_thread_tool' && thread && request.key === threadKey && typeof request.tool === 'string' && THREAD_TOOL_NAMES.has(request.tool)) {
+          const callId = typeof request.id === 'string' && request.id ? request.id : randomUUID();
+          const content = await thread.callTool(
+            request.tool as 'thread_read' | 'thread_reply' | 'parent_report' | 'thread_handback',
+            request.args ?? {},
+            callId,
+            pending.signal,
+          );
           socket.end(JSON.stringify({content}) + '\n');
           return;
         }
@@ -100,6 +228,7 @@ export async function workerReportBridge(
     mcp: {command, args: [script, '--mcp', path], env: {}},
     computer: key ? {command, args: [script, '--computer-mcp', path], env: {NANO_WORKER_MCP_KEY: key}} : undefined,
     tools: toolsKey ? {command, args: [script, '--tools-mcp', path], env: {NANO_WORKER_TOOLS_KEY: toolsKey}} : undefined,
+    thread: threadKey ? {command, args: [script, '--thread-mcp', path], env: {NANO_WORKER_THREAD_KEY: threadKey}} : undefined,
     close: async () => {
       server.close();
       for (const socket of connections) socket.destroy();
@@ -108,7 +237,7 @@ export async function workerReportBridge(
   };
 }
 
-async function serveStdio(path: string, mode: 'parent' | 'computer' | 'tools') {
+async function serveStdio(path: string, mode: 'parent' | 'computer' | 'tools' | 'thread') {
   const connection = randomUUID();
   const singleTool = mode === 'computer' ? computerTool : mode === 'parent' ? reportTool : undefined;
   const sockets = new Map<string | number, Socket>();
@@ -144,15 +273,24 @@ async function serveStdio(path: string, mode: 'parent' | 'computer' | 'tools') {
       if (method === 'notifications/cancelled') sockets.get(params?.requestId)?.destroy();
       if (typeof id !== 'string' && typeof id !== 'number') continue;
       if (method === 'initialize') {
+        const serverName = mode === 'computer'
+          ? 'nano-computer'
+          : mode === 'tools'
+            ? 'nano-tools'
+            : mode === 'thread'
+              ? 'nano-thread'
+              : 'nano-parent';
         output(id, {result: {
           protocolVersion: params.protocolVersion, capabilities: {tools: {}},
-          serverInfo: {name: mode === 'computer' ? 'nano-computer' : mode === 'tools' ? 'nano-tools' : 'nano-parent', version: '1'},
+          serverInfo: {name: serverName, version: '1'},
         }});
       } else if (method === 'tools/list') {
         if (mode === 'tools') {
           sendIpc(id, {op: 'list_tools', key: process.env.NANO_WORKER_TOOLS_KEY}, reply => {
             output(id, {result: {tools: Array.isArray(reply.tools) ? reply.tools : []}});
           });
+        } else if (mode === 'thread') {
+          output(id, {result: {tools: THREAD_WORKER_TOOLS}});
         } else {
           output(id, {result: {tools: [singleTool]}});
         }
@@ -164,6 +302,17 @@ async function serveStdio(path: string, mode: 'parent' | 'computer' | 'tools') {
           }
           sendIpc(id, {
             op: 'call_tool', id: connection + ':' + id, key: process.env.NANO_WORKER_TOOLS_KEY,
+            tool: params.name, args: params.arguments ?? {},
+          }, reply => {
+            output(id, {result: {content: reply.content}});
+          });
+        } else if (mode === 'thread') {
+          if (typeof params?.name !== 'string' || !THREAD_TOOL_NAMES.has(params.name)) {
+            output(id, {error: {code: -32601, message: 'Unknown MCP tool'}});
+            continue;
+          }
+          sendIpc(id, {
+            op: 'call_thread_tool', id: connection + ':' + id, key: process.env.NANO_WORKER_THREAD_KEY,
             tool: params.name, args: params.arguments ?? {},
           }, reply => {
             output(id, {result: {content: reply.content}});
@@ -186,7 +335,13 @@ async function serveStdio(path: string, mode: 'parent' | 'computer' | 'tools') {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url) && ['--mcp', '--computer-mcp', '--tools-mcp'].includes(process.argv[2]!)) {
-  const mode = process.argv[2] === '--computer-mcp' ? 'computer' : process.argv[2] === '--tools-mcp' ? 'tools' : 'parent';
+if (process.argv[1] === fileURLToPath(import.meta.url) && ['--mcp', '--computer-mcp', '--tools-mcp', '--thread-mcp'].includes(process.argv[2]!)) {
+  const mode = process.argv[2] === '--computer-mcp'
+    ? 'computer'
+    : process.argv[2] === '--tools-mcp'
+      ? 'tools'
+      : process.argv[2] === '--thread-mcp'
+        ? 'thread'
+        : 'parent';
   await serveStdio(process.argv[3]!, mode);
 }
