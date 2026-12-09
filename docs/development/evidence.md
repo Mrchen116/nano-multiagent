@@ -14,7 +14,7 @@
 | code review 结果 | 对指定 diff range 的 correctness 与维护风险判定 | 产品旅程或未进入该 diff 的代码 | `change-code-review`，由 orchestrator 执行和判真 | unit `review.md`；PR 引用摘要 |
 | 本地 runtime state 与服务日志 | 某次运行的进程、连接、事件和错误 | 长期规范或其他时间点的系统状态 | [`../operations/`](../operations/README.md) | gitignored state/log/DB；unit 中记录定位信息和必要摘要 |
 | LLM 交互日志 | 实际发给 provider 的请求和返回链路 | 应用已正确消费、消息已送达用户 | [`llm-integration.md`](llm-integration.md) | `LLM_PROXY/logs/session/*_<session_id>/`，仓内只记录 locator |
-| Agent 评测运行报告 | 指定 commit 下的基准指标、较上轮 Delta、bad case 现场原文与根因归类 | 替代常规单测/CI，或覆盖未测切片 | [`evals/README.md`](../../evals/README.md#正式评测运行报告runs) | 结论与根因存 `evals/<suite>/runs/*.md` 并索引于 `README.md` §8；大体积原始归档留本机 `~/.cache/nano-evals/runs/` |
+| Agent 评测运行报告 | 指定 commit 下的基准指标、较上轮 Delta、暴露的核心问题与根因分析（含现场原文） | 替代常规单测/CI，或覆盖未测切片 | [`evals/README.md`](../../evals/README.md#正式评测运行报告runs) | 结论与根因存 `evals/<suite>/runs/*.md` 并索引于 `README.md` §8；大体积原始归档留本机 `~/.cache/nano-evals/runs/` |
 | GitHub CI | PR head 在 CI 环境通过仓库定义的 jobs | 未进入 CI 的 E2E、外部凭据和人工体验 | `.github/workflows/ci.yml`、`gh pr checks` | GitHub check/run URL 与 PR Validation Summary |
 
 ## 反馈层与交付门禁
