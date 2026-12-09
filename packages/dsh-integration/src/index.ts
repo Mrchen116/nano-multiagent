@@ -1,6 +1,6 @@
 import {ComputerHost} from './computer/host.js';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
-import { buildDisclosureEvidence, personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
+import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
@@ -1379,18 +1379,34 @@ export default class NanoRuntime {
         if(kind==='input')return reviewPersonal(ctx,config,'input',evidence);
         if(kind!=='action'||!sessionId)throw new RpcError(-32602,'Personal disclosure requires a bound session');
         const {lineage}=await personalScopes(agentId,sessionId);
+        let materialized: Awaited<ReturnType<typeof materializeReviewImages>> | undefined;
         try {
-          return await (await codex).reviewDisclosure({agent:lineage[0]!,config,action:personalReviewAction(evidence),images:await personalReviewImages(ctx,evidence),
-            evidence:async()=>{
+          materialized = await materializeReviewImages(evidence);
+          return await (await codex).reviewDisclosure({
+            agent: lineage[0]!,
+            config,
+            action: personalReviewAction(evidence, materialized.paths),
+            requireImageCapability: materialized.count > 0,
+            evidence: async () => {
               const multiScope = lineage.length > 1;
-              const scopes=await Promise.all([...lineage].reverse().map(async scope=>{
-                const assembly=await assembleAgentPrompt(ctx, scope);
-                const rows=await (await approval).sources.history(scope,scope.id===sessionId?callId:undefined,false,{toolResults:true,fullAssistant:true,privateContext:true});
-                return buildDisclosureEvidence({scopeId:scope.id,contextSnapshot:renderContextSnapshot(assembly),rows,multiScope});
+              const scopes = await Promise.all([...lineage].reverse().map(async scope => {
+                const assembly = await assembleAgentPrompt(ctx, scope);
+                const rows = await (await approval).sources.history(scope, scope.id === sessionId ? callId : undefined, false, {
+                  toolResults: true,
+                  fullAssistant: true,
+                  privateContext: true,
+                  disclosure: true,
+                });
+                return buildDisclosureEvidence({ scopeId: scope.id, contextSnapshot: renderContextSnapshot(assembly), rows, multiScope });
               }));
               return scopes.flat();
-            }});
-        } catch(error) {return {decision:'unavailable',reason:`Independent review unavailable: ${String(error)}`};}
+            },
+          });
+        } catch (error) {
+          return { decision: 'unavailable', reason: `Independent review unavailable: ${String(error)}` };
+        } finally {
+          await materialized?.cleanup();
+        }
       },
       'task.context.passive': async value=>{
         const {agentId,sessionId,messages,revoked}=value;

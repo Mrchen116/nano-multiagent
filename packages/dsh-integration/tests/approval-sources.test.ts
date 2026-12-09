@@ -20,7 +20,7 @@ it('includes private snapshots only for disclosure without upgrading them to hum
   const disclosure=await sources.history(fixture(messages),undefined,false,{toolResults:true,fullAssistant:true,privateContext:true});
   expect(JSON.stringify(ordinary)).not.toContain('PRIVATE_MEMORY');
   expect(disclosure).toContainEqual({context:'PRIVATE_MEMORY',origin:{kind:'runtime-context'}});
-  expect(disclosure).toContainEqual({context:'SKILL_INSTRUCTIONS',origin:{kind:'skill-invocation'}});
+  expect(JSON.stringify(disclosure)).not.toContain('SKILL_INSTRUCTIONS');
   expect(disclosure.filter(row=>(row.origin as any)?.kind==='human')).toHaveLength(1);
   expect(JSON.stringify(disclosure)).toContain('FULL_PRIVATE_SOURCE');
 });

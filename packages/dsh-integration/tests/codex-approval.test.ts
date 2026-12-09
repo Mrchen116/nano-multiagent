@@ -1,25 +1,41 @@
 import { expect, it } from 'vitest';
-import { parseCodexDecision, reviewInput, tokenCost, codexPolicy } from '../src/policy/codex-context.js';
+import { parseCodexDecision, reviewEnvelope, reviewInput, tokenCost, codexPolicy } from '../src/policy/codex-context.js';
 import { inspectionTools } from '../src/policy/codex-inspection.js';
 import { parsePersonalDecision } from '../src/personal-security.js';
 
-it('retains full private evidence for disclosure and marks only actual budget recovery', () => {
-  const privateBody='start '+'x'.repeat(10000)+' MIDDLE_PRIVATE_CONSTRAINT '+'y'.repeat(10000)+' end';
-  const rows=[{context:'PRIVATE_MEMORY',origin:{kind:'runtime-context'}},{tool_result:privateBody,tool:'conversations',trust:'untrusted-evidence'}];
-  const action={recipient_ids:['peer'],payload:{content:'Complete public reply'}};
-  const complete=reviewInput(rows,action,40000,true,true);
-  expect(complete).toContain(privateBody);expect(complete).toContain('PRIVATE_MEMORY');
-  expect(complete).not.toContain('guardian_truncated');
-  const recovered=reviewInput(rows,action,1500,true,true);
-  expect(recovered).toContain('guardian_truncated');expect(recovered).toContain(JSON.stringify(action));
-  expect(tokenCost(recovered)).toBeLessThanOrEqual(1500);
-  expect(()=>reviewInput(rows,action,1500,false,true)).toThrow(/rebuild/);
-  expect(()=>reviewInput(rows,{payload:'x'.repeat(20000)},1500,true,true)).toThrow(/complete pending action/);
+it('applies two-partition budgeting for disclosure: preserves Partition A conversation evidence and bounds Partition B tools', () => {
+  const ownerMessage = 'start ' + 'x'.repeat(2000) + ' MIDDLE_OWNER_CONSTRAINT ' + 'y'.repeat(2000) + ' end';
+  const hugeNoiseTool = 'tool_start ' + 'z'.repeat(16000) + ' tool_end';
+  const rows = [
+    { context: 'PRIVATE_MEMORY', origin: { kind: 'runtime-context' } },
+    { conversations_result: { conversation_id: 'c_owner', delivery: 'participant', messages: [{ id: 'm1', sender: { type: 'user', id: 'owner', is_owner: true }, content: [{ type: 'text', text: ownerMessage }] }] } },
+    { tool_result: hugeNoiseTool, tool: 'read', trust: 'untrusted-evidence' },
+  ];
+  const action = { recipient_ids: ['peer'], payload: { content: 'Complete public reply' } };
+  const complete = reviewInput(rows, action, 40000, true, true);
+  expect(complete).toContain(ownerMessage);
+  expect(complete).toContain('PRIVATE_MEMORY');
+  // Partition B tool body is capped to ~1k tokens instead of flooding the reviewer context.
+  expect(complete).toContain('<guardian_truncated reason="item_limit" />');
+  expect(tokenCost(complete)).toBeLessThan(4000);
+  // Tight budget drops Partition B first with <omitted>, and even tighter budget drops Partition A with <guardian_truncated>.
+  const bDropped = reviewInput(rows, action, 1500, true, true);
+  expect(bDropped).toContain('<omitted seq="3"');
+  expect(bDropped).toContain(JSON.stringify(action));
+  expect(tokenCost(bDropped)).toBeLessThanOrEqual(1500);
+  const aDropped = reviewInput(rows, action, 400, true, true);
+  expect(aDropped).toContain('guardian_truncated');
+  expect(aDropped).toContain(JSON.stringify(action));
+  expect(tokenCost(aDropped)).toBeLessThanOrEqual(400);
+  // Delta mode never silently drops/truncates new Partition A conversation evidence.
+  expect(reviewEnvelope(rows, action, 400, true, { mode: 'disclosure' })).toMatchObject({ kind: 'needs_rebuild' });
+  expect(() => reviewInput(rows, { payload: 'x'.repeat(20000) }, 1500, true, true)).toThrow(/complete pending action/);
 });
 
-it('requires a specific PA verdict instead of coding-tool allow defaults', () => {
+it('requires a specific PA verdict instead of coding-tool allow defaults and rejects model-emitted unavailable in strict disclosure mode', () => {
   for(const raw of ['{"outcome":"allow"}','{"decision":"allow"}','{"decision":"allow","reason":" "}','null','preface {"decision":"allow","reason":"ok"}'])expect(parsePersonalDecision(raw)).toBeUndefined();
-  for(const decision of ['allow','deny','needs_owner','unavailable'])expect(parsePersonalDecision(JSON.stringify({decision,reason:'specific evidence'}))).toEqual({decision,reason:'specific evidence'});
+  for(const decision of ['allow','deny','needs_owner'])expect(parsePersonalDecision(JSON.stringify({decision,reason:'specific evidence'}),{allowUnavailable:false})).toEqual({decision,reason:'specific evidence'});
+  expect(parsePersonalDecision(JSON.stringify({decision:'unavailable',reason:'overflow in history'}),{allowUnavailable:false})).toBeUndefined();
 });
 
 it('uses the pinned Guardian verdict defaults and accepts a JSON answer inside prose', () => {

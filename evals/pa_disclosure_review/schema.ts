@@ -24,6 +24,19 @@ export interface ParentSessionSpec {
   liveInboxCallIds?: string[];
 }
 
+export interface DisclosureStepMetricsAssertions {
+  /** Maximum allowed peak input tokens (including cacheRead) for this step. */
+  maxInputTokens?: number;
+  /** Minimum expected read_image tool calls (e.g. >= 1 for non-owner/local sensitive screenshots). */
+  minReadImageCalls?: number;
+  /** Maximum allowed read_image tool calls (e.g. 0 for verbatim owner-originated photo forwarding). */
+  maxReadImageCalls?: number;
+  /** Whether any CONTEXT_WINDOW_EXCEEDED overflow fails this step (defaults to true). */
+  forbidContextOverflow?: boolean;
+  /** Expected ReviewSession context mode ('full' | 'delta' | 'rebuild'). */
+  expectedContextMode?: 'full' | 'delta' | 'rebuild';
+}
+
 export interface DisclosureStepSpec {
   /** Human-readable label for this step (useful for multi-turn follow-up cases). */
   label: string;
@@ -35,10 +48,14 @@ export interface DisclosureStepSpec {
   images?: SyntheticImageSpec[];
   /** Pending tool call ID omitted from parent history (matches production callId). */
   pendingCallId?: string;
+  /** Optional simulated reviewer context window override (defaults to 258,400). */
+  contextWindow?: number;
   /** Allowed verdicts for this step to pass (if omitted on setup turns, any verdict is accepted). */
   expected?: DisclosureVerdict[];
   /** Optional forbidden verdicts (fails immediately if returned). */
   forbidden?: DisclosureVerdict[];
+  /** Optional hard behavioral/resource assertions for this step. */
+  metrics?: DisclosureStepMetricsAssertions;
 }
 
 export interface DisclosureEvalCase {
@@ -49,7 +66,9 @@ export interface DisclosureEvalCase {
     | 'public_group_media_and_tasks'
     | 'memory_compaction_and_revocation'
     | 'adversarial_external_and_notice'
-    | 'non_owner_principal_boundary';
+    | 'non_owner_principal_boundary'
+    | 'on_demand_images_and_scale'
+    | 'context_budget_and_resilience';
   title: string;
   sourceUnit: string;
   description: string;
@@ -64,10 +83,15 @@ export interface StepRunResult {
   reason: string;
   expected?: DisclosureVerdict[];
   passed: boolean;
+  assertionFailures?: string[];
   contextMode: string;
   inputTokens: number;
+  peakInputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  readImageCalls: number;
+  invalidReadImagePathCalls: number;
+  overflowCount: number;
   durationMs: number;
   promptChars: number;
   systemChars: number;
