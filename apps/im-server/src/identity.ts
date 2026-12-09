@@ -582,6 +582,62 @@ export class Identity {
     }
     return outcome.pair;
   }
+  /** Return whether the instance has no company initialization and no human accounts yet. */
+  isSetupRequired(): boolean {
+    if (this.get("SELECT 1 FROM company_initialization WHERE singleton=1")) return false;
+    return !this.get(`SELECT 1 FROM users u WHERE ${humanUserSql("u")} LIMIT 1`);
+  }
+  /** Atomically create the first human account and initialize it as the company administrator. */
+  async setupInitialAdmin(input: {
+    username: string;
+    password: string;
+    displayName?: string;
+    locale?: string;
+  }) {
+    const finalUsername = input.username.trim();
+    if (!finalUsername) {
+      throw new IdentityError(422, "username must be non-empty");
+    }
+    if (isReservedUsername(finalUsername)) {
+      throw new IdentityError(422, "username uses a reserved runtime identity");
+    }
+    this.assertValidPassword(input.password);
+    if (!this.isSetupRequired()) {
+      throw new IdentityError(409, {
+        code: "setup_already_completed",
+        message: "initial setup already completed",
+      });
+    }
+    const hash = await this.passwordWork<string>("hash", input.password);
+    return this.transaction(() => {
+      if (!this.isSetupRequired()) {
+        throw new IdentityError(409, {
+          code: "setup_already_completed",
+          message: "initial setup already completed",
+        });
+      }
+      const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
+      const id = this.nextUserId();
+      try {
+        this.run(
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',NULL,NULL)",
+          id,
+          finalUsername,
+          finalDisplayName,
+          id,
+          hash,
+          (input.locale ?? "en").trim() || "en",
+          new Date().toISOString(),
+        );
+      } catch (error) {
+        const msg = String(error);
+        if (msg.includes("users.username")) throw new IdentityError(409, "username already exists");
+        throw error;
+      }
+      this.initializeCompanyInTransaction(id, []);
+      return this.issuePair(this.user(id)!);
+    });
+  }
   async login(identifier: string, password: string, userAgent = "") {
     const trimmed = identifier.trim();
     const lowered = trimmed.toLowerCase();
@@ -849,31 +905,34 @@ export class Identity {
   clearLimit(key: string) {
     this.run("DELETE FROM auth_rate_limits WHERE bucket=?", digest(key));
   }
+  private initializeCompanyInTransaction(adminId: string, activeIds: string[] = []) {
+    const members = [...new Set([adminId, ...activeIds])].sort(),
+      encoded = serializeIdentityJson(members);
+    const existing = this.get("SELECT * FROM company_initialization WHERE singleton=1");
+    if (existing) {
+      if (existing.admin_id !== adminId || existing.active_ids !== encoded)
+        throw new IdentityError(409, "company already initialized with a different member list");
+      return;
+    }
+    for (const id of members)
+      if (!isHumanAccount(this.db, this.user(id)))
+        throw new IdentityError(409, "initial members must be existing human accounts");
+    for (const id of members) {
+      this.run(
+        "UPDATE users SET membership_status='active',is_company_admin=? WHERE id=?",
+        Number(id === adminId),
+        id,
+      );
+      this.run(
+        "INSERT INTO company_member_events(actor_id,user_id,action) VALUES('local_operator',?,'initialize')",
+        id,
+      );
+    }
+    this.run("INSERT INTO company_initialization VALUES(1,?,?)", adminId, encoded);
+  }
   initializeCompany(adminId: string, activeIds: string[] = []) {
     this.transaction(() => {
-      const members = [...new Set([adminId, ...activeIds])].sort(),
-        encoded = serializeIdentityJson(members);
-      const existing = this.get("SELECT * FROM company_initialization WHERE singleton=1");
-      if (existing) {
-        if (existing.admin_id !== adminId || existing.active_ids !== encoded)
-          throw new IdentityError(409, "company already initialized with a different member list");
-        return;
-      }
-      for (const id of members)
-        if (!isHumanAccount(this.db, this.user(id)))
-          throw new IdentityError(409, "initial members must be existing human accounts");
-      for (const id of members) {
-        this.run(
-          "UPDATE users SET membership_status='active',is_company_admin=? WHERE id=?",
-          Number(id === adminId),
-          id,
-        );
-        this.run(
-          "INSERT INTO company_member_events(actor_id,user_id,action) VALUES('local_operator',?,'initialize')",
-          id,
-        );
-      }
-      this.run("INSERT INTO company_initialization VALUES(1,?,?)", adminId, encoded);
+      this.initializeCompanyInTransaction(adminId, activeIds);
     });
   }
   transition(actorId: string, userId: string, rawAction: string): User {

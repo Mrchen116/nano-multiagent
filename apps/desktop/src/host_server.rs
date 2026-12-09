@@ -2145,6 +2145,14 @@ async fn handle_im_auth_register(
     forward_im_auth_establish(state, headers, desktop_http::AUTH_REGISTER, body).await
 }
 
+async fn handle_im_auth_setup(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_SETUP, body).await
+}
+
 /// Share one upstream exchange among concurrent consumers of the same rotating credential.
 pub async fn refresh_stored_session_serialized(
     state: &Arc<HostSharedState>,
@@ -2857,6 +2865,32 @@ mod tests {
                 Json(json!({"id": "u-1", "owner_id": "u-1"}))
             }))
             .route(
+                "/im/v1/auth/setup",
+                post(|headers: HeaderMap| async move {
+                    // Verify Desktop NEVER sends browser cookie session header!
+                    assert!(headers.get("x-im-session").is_none());
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "access_token": "acc-setup-1",
+                            "refresh_token": "ref-1",
+                            "user": {
+                                "id": "u-admin",
+                                "owner_id": "u-admin",
+                                "username": "root",
+                                "display_name": "Root",
+                                "membership_status": "active",
+                                "is_company_admin": true,
+                                "locale": "en",
+                                "default_entry_node_id": null,
+                                "owned_node_ids": [],
+                                "created_at": "2026-11-25T00:00:00Z"
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route(
                 "/im/v1/auth/login",
                 post(|headers: HeaderMap| async move {
                     // Verify Desktop NEVER sends browser cookie session header!
@@ -3496,6 +3530,76 @@ mod tests {
             .await
             .unwrap();
         assert!(html_v2.contains("upgraded-v2"));
+    }
+
+    #[tokio::test]
+    async fn initial_setup_persists_session_and_strips_refresh_token_from_webview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>setup-ready</body></html>",
+        )
+        .unwrap();
+
+        let fail_503 = Arc::new(Mutex::new(false));
+        let revoke_401 = Arc::new(Mutex::new(false));
+        let im_port = spawn_fake_im(fail_503, revoke_401).await;
+        let im_origin = format!("http://127.0.0.1:{im_port}");
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            im_origin: Some(im_origin.clone()),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths, Some(&im_origin), Some(fake_repo), ui).await.unwrap();
+        let port = host.port;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let setup_res = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/setup"))
+            .header("Cookie", &cap_pair)
+            .header("X-IM-Session", "browser")
+            .json(&json!({ "username": "root", "password": "strong-password-123", "display_name": "Root" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), reqwest::StatusCode::CREATED);
+        let setup_body: Value = setup_res.json().await.unwrap();
+        assert_eq!(setup_body["access_token"], "acc-setup-1");
+        assert_eq!(setup_body["user"]["is_company_admin"], true);
+        assert!(setup_body.get("refresh_token").is_none());
+
+        // Stored refresh_token allows subsequent Desktop-managed session refresh.
+        let refreshed = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/refresh"))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), reqwest::StatusCode::OK);
+        let refreshed_body: Value = refreshed.json().await.unwrap();
+        assert!(refreshed_body.get("refresh_token").is_none());
     }
 
     #[tokio::test]

@@ -14,6 +14,7 @@ import { conversationAccess, conversationReaderIds, conversationRowAccess, direc
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { ChatMessage } from '@nano/product-contracts';
 import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
+import { allowedBrowserOrigins } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1216,12 +1217,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
   });
   app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
     const origin = req.headers.origin;
-    if (
-      ![
-        new URL(ctx.publicUrl).origin,
-        ...(process.env.IM_BROWSER_ORIGINS ?? "").split(",").map((s) => s.trim()),
-      ].includes(origin ?? "")
-    ) {
+    if (!allowedBrowserOrigins(ctx.publicUrl).includes(origin ?? "")) {
       socket.close(1008);
       return;
     }

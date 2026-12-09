@@ -43,6 +43,7 @@
       "reservedUsername": "Choose a different username.",
       "usernameTaken": "That username is already taken.",
       "invalidCredentials": "The username or password is incorrect.",
+      "setupAlreadyCompleted": "This instance already has an administrator. Sign in with your account to continue.",
       "serviceUnavailable": "The authentication service is temporarily unavailable. Try again shortly.",
       "recoveryTitle": "Unable to reach Crewden",
       "recoverySubtitle": "Check your network connection and retry to continue.",
@@ -81,6 +82,21 @@
       "continueGoogle": "Continue with Google",
       "continueGithub": "Continue with GitHub",
       "configError": "Could not load sign-in options. Try again."
+    },
+    "setup": {
+      "title": "Set up Crewden",
+      "subtitle": "Create the first administrator account to initialize this self-hosted workspace.",
+      "username": "Admin username",
+      "displayName": "Display name",
+      "displayHint": "Defaults to your username if left blank.",
+      "password": "Password",
+      "passwordHint": "At least 8 characters.",
+      "submit": "Create administrator",
+      "submitting": "Initializing workspace…",
+      "loading": "Checking instance setup status…",
+      "configError": "Could not verify instance setup status. Try again.",
+      "oneTimeNote": "This setup page closes permanently once the first administrator is created.",
+      "goToLogin": "Go to sign in"
     },
     "register": {
       "title": "Create your account",

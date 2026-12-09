@@ -11,6 +11,7 @@ import {
   classifyOriginSecurity,
   type ParseReleaseManifestOptions,
 } from '@nano/product-contracts';
+import type { OfficialReleaseRegistry } from './official-release.js';
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export const defaultReleaseDirectory = fileURLToPath(new URL('../../../dist/node-release/', import.meta.url));
@@ -18,6 +19,7 @@ export const defaultReleaseDirectory = fileURLToPath(new URL('../../../dist/node
 export interface InstallReleaseOptions {
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
+  officialReleases?: OfficialReleaseRegistry;
 }
 
 const desktopManifests = {
@@ -70,8 +72,24 @@ export function releaseManifest(directory: string, platform?: string, options?: 
   const filename = declaration.route.url.split('/').at(-1)!;
   try {
     const data: unknown = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
-    return declaration.decode(data,manifestParseOptions(options));
-  } catch { return null; }
+    const local = declaration.decode(data, manifestParseOptions(options));
+    if (local) return local;
+  } catch { /* Fall through to optional official release registry. */ }
+  return options?.officialReleases?.get(platform) ?? null;
+}
+
+/** Return whether the local release directory currently holds any valid release manifest. */
+export function hasLocalReleaseManifest(directory: string, options?: InstallReleaseOptions): boolean {
+  const localOnly: InstallReleaseOptions = {
+    allowPrivateHttp: options?.allowPrivateHttp,
+    releaseBaseUrl: options?.releaseBaseUrl,
+  };
+  return (
+    releaseManifest(directory, undefined, localOnly) !== null ||
+    releaseManifest(directory, 'win32-x64', localOnly) !== null ||
+    releaseManifest(directory, 'desktop-darwin-arm64', localOnly) !== null ||
+    releaseManifest(directory, 'desktop-win32-x64', localOnly) !== null
+  );
 }
 
 /** Format the Unix recovery command using the configured public IM origin. */
@@ -141,8 +159,15 @@ export function installMaterials(
  *   iosDownloadUrl: Optional HTTPS store/distribution URL for the iOS client.
  */
 export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, directory: string, iosDownloadUrl?: string) {
-  const opts: InstallReleaseOptions = { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl };
-  app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: (_req, reply) => {
+  const opts: InstallReleaseOptions = {
+    allowPrivateHttp: ctx.allowPrivateHttp,
+    releaseBaseUrl: ctx.releaseBaseUrl,
+    officialReleases: ctx.officialReleases,
+  };
+  app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: async (_req, reply) => {
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, opts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
     return reply.header('Cache-Control', 'no-store').send(installMaterials(ctx.publicUrl, directory, iosDownloadUrl, opts));
   } });
   app.get(serviceHttp.script.url, (_req, reply) => {

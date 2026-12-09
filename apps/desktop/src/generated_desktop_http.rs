@@ -38,6 +38,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
+        .route("/im/v1/auth/setup", post(handle_im_auth_setup))
         .route("/im/v1/auth/refresh", post(handle_im_auth_refresh))
         .route("/im/v1/auth/logout", post(handle_im_auth_logout))
         .route("/im/ws/*path", get(handle_im_ws_proxy))
@@ -45,7 +46,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -137,6 +138,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/desktop/ws/trajectory"),
     ("POST", "/im/v1/auth/login"),
     ("POST", "/im/v1/auth/register"),
+    ("POST", "/im/v1/auth/setup"),
     ("POST", "/im/v1/auth/refresh"),
     ("POST", "/im/v1/auth/logout"),
     ("GET", "/im/ws/*path"),
@@ -236,6 +238,7 @@ pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, 
 pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
 pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
 pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
+pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };

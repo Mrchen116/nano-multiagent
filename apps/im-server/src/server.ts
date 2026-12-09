@@ -8,6 +8,7 @@ import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
 import { checkErrorResponse, jsonRouteOptions } from './json-response.js';
 import { agentPage as agentPageBootstrap, publicInstall, publicMedia, renderBootstrap } from '@nano/product-contracts/im-bootstrap';
+import { classifyOriginSecurity } from '@nano/product-contracts';
 import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
@@ -15,11 +16,12 @@ import {registerMessageAttemptRoutes} from './message-attempts.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, createReadStream, mkdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname, join, extname } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
-import { defaultReleaseDirectory, installMaterials, registerInstallRoutes } from "./install.js";
+import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes } from "./install.js";
+import { OfficialReleaseRegistry, type OfficialReleaseRegistryOptions } from "./official-release.js";
 import { registerDesktopDownloads } from "./desktop-downloads.js";
 import { inspectPublicMedia, registerPublicMedia } from "./public-media.js";
 import { registerNodeUpdateRoutes } from './node-updates.js';
@@ -62,12 +64,75 @@ export interface ServerOptions {
   authConfig?: Partial<AuthServerConfig>;
   mailer?: Mailer | null;
   oauthClient?: OAuthClient;
+  officialReleaseFallback?: boolean;
+  officialReleaseOptions?: OfficialReleaseRegistryOptions;
 }
-export function resolveSecret() {
+/** Build the exact browser Origin allowlist, pairing same-port loopback aliases when local HTTP is used. */
+export function allowedBrowserOrigins(
+  publicUrl: string,
+  extraOrigins = process.env.IM_BROWSER_ORIGINS ?? "",
+): string[] {
+  const parsed = new URL(publicUrl);
+  const origins = new Set<string>([parsed.origin]);
+  if (classifyOriginSecurity(parsed.origin).kind === "loopback_http") {
+    if (parsed.hostname === "localhost") {
+      origins.add(`http://127.0.0.1${parsed.port ? `:${parsed.port}` : ""}`);
+    } else if (parsed.hostname === "127.0.0.1") {
+      origins.add(`http://localhost${parsed.port ? `:${parsed.port}` : ""}`);
+    }
+  }
+  for (const item of extraOrigins
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    origins.add(item);
+  }
+  return [...origins];
+}
+/** Resolve the JWT signing secret, persisting an auto-generated secret beside file-backed SQLite databases. */
+export function resolveSecret(dbPath?: string): string {
   const secret = process.env.IM_JWT_SECRET?.trim();
-  if (process.env.IM_PUBLIC_MODE === "1" && (!secret || secret.length < 32))
-    throw Error("public mode requires IM_JWT_SECRET with at least 32 characters");
-  return secret || randomBytes(32).toString("base64url");
+  if (process.env.IM_PUBLIC_MODE === "1") {
+    if (!secret || secret.length < 32) {
+      throw Error("public mode requires IM_JWT_SECRET with at least 32 characters");
+    }
+    return secret;
+  }
+  if (secret) return secret;
+  if (!dbPath || dbPath === ":memory:") {
+    return randomBytes(32).toString("base64url");
+  }
+  const dir = dirname(resolve(dbPath));
+  const secretPath = join(dir, ".im_jwt_secret");
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (err: any) {
+    throw Error(`unable to create IM data directory ${dir}: ${err?.message ?? String(err)}`);
+  }
+  const generated = randomBytes(32).toString("base64url");
+  try {
+    const fd = openSync(secretPath, "wx", 0o600);
+    try {
+      writeFileSync(fd, generated + "\n", "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    return generated;
+  } catch (err: any) {
+    if (err?.code !== "EEXIST") {
+      throw Error(`unable to persist IM JWT secret at ${secretPath}: ${err?.message ?? String(err)}`);
+    }
+  }
+  let existing: string;
+  try {
+    existing = readFileSync(secretPath, "utf8").trim();
+  } catch (err: any) {
+    throw Error(`unable to read persisted IM JWT secret at ${secretPath}: ${err?.message ?? String(err)}`);
+  }
+  if (existing.length < 32) {
+    throw Error(`persisted IM JWT secret at ${secretPath} is empty or shorter than 32 characters`);
+  }
+  return existing;
 }
 /** Build the standalone center. No Agent runtime or Python process is loaded. */
 export async function createServer(options: ServerOptions = {}) {
@@ -92,11 +157,14 @@ export async function createServer(options: ServerOptions = {}) {
     process.env.WEB_CONCURRENCY !== "1"
   )
     throw Error("public mode supports exactly one IM worker");
-  const dbPath = resolve(options.dbPath ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3"),
+  const rawDbPath = options.dbPath ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
+    dbPath = rawDbPath === ":memory:" ? ":memory:" : resolve(rawDbPath),
     uploadDir = resolve(
-      options.uploadDir ?? process.env.IM_UPLOAD_DIR ?? join(dirname(dbPath), "uploads"),
+      options.uploadDir ??
+        process.env.IM_UPLOAD_DIR ??
+        (dbPath === ":memory:" ? "data/uploads" : join(dirname(dbPath), "uploads")),
     ),
-    secret = options.jwtSecret ?? resolveSecret();
+    secret = options.jwtSecret ?? resolveSecret(dbPath);
   mkdirSync(uploadDir, { recursive: true });
   const db = openDatabase(dbPath);
   const app = Fastify({
@@ -116,6 +184,20 @@ export async function createServer(options: ServerOptions = {}) {
   app.server.headersTimeout = 100000;
   const allowPrivateHttp = options.allowPrivateHttp ?? (process.env.IM_ALLOW_PRIVATE_HTTP === "1");
   const releaseBaseUrl = options.releaseBaseUrl ?? process.env.IM_RELEASE_BASE_URL?.trim();
+  const explicitLocalRelease = Boolean(
+    options.nodeReleaseDir ||
+      process.env.IM_NODE_RELEASE_DIR?.trim() ||
+      releaseBaseUrl,
+  );
+  const officialFallbackEnabled =
+    options.officialReleaseFallback ??
+    (!explicitLocalRelease &&
+      process.env.IM_OFFICIAL_RELEASE_FALLBACK !== "0" &&
+      !process.env.VITEST);
+  const officialReleases = officialFallbackEnabled
+    ? new OfficialReleaseRegistry(options.officialReleaseOptions)
+    : undefined;
+  officialReleases?.warmUp();
   const authConfig = resolveAuthConfig(process.env, options.authConfig);
   const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
   const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
@@ -130,6 +212,7 @@ export async function createServer(options: ServerOptions = {}) {
     oauthClient,
     allowPrivateHttp,
     releaseBaseUrl,
+    officialReleases,
     identity: createIdentity(db, secret, messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); }),
   } as ImContext;
   ctx.messaging = new Messaging(ctx);
@@ -141,16 +224,20 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("preClose", async () => {
     ctx.gateway.shutdown();
   });
-  const allowed = [
-    parsed.origin,
-    ...(process.env.IM_BROWSER_ORIGINS ?? "")
-      .split(",")
-      .map((x) => x.trim())
-      .filter(Boolean),
-  ];
+  const wsProtocol = parsed.protocol === "https:" ? "wss" : "ws";
+  const connectHosts = new Set<string>([`${wsProtocol}://${parsed.host}`]);
+  if (classifyOriginSecurity(parsed.origin).kind === "loopback_http") {
+    if (parsed.hostname === "localhost") {
+      connectHosts.add(`ws://127.0.0.1${parsed.port ? `:${parsed.port}` : ""}`);
+    } else if (parsed.hostname === "127.0.0.1") {
+      connectHosts.add(`ws://localhost${parsed.port ? `:${parsed.port}` : ""}`);
+    }
+  }
+  const connectSrc = [...connectHosts].join(" ");
   const publicIdentity = new Set<string>([
     identityHttp.config.route.url,
     identityHttp.sendEmailCode.route.url,
+    identityHttp.setup.route.url,
     identityHttp.register.route.url,
     identityHttp.login.route.url,
     identityHttp.confirmPasswordReset.route.url,
@@ -196,7 +283,7 @@ export async function createServer(options: ServerOptions = {}) {
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
-    if (allowed.includes(req.headers.origin ?? ""))
+    if (allowedBrowserOrigins(publicUrl!).includes(req.headers.origin ?? ""))
       reply
         .header("Access-Control-Allow-Origin", req.headers.origin!)
         .header("Access-Control-Allow-Credentials", "true")
@@ -211,7 +298,7 @@ export async function createServer(options: ServerOptions = {}) {
     if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy"))
       reply.header(
         "Content-Security-Policy",
-        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${parsed.protocol === "https:" ? "wss" : "ws"}://${parsed.host}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
+        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
       );
     if (
       reply.statusCode < 400 &&
@@ -465,12 +552,23 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
+      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {
+        if (path === "/" && ctx.identity.isSetupRequired()) {
+          return reply.header("Cache-Control", "no-store").redirect("/setup", 302);
+        }
         reply.header('Cache-Control','private, no-store').header('Vary','Cookie');
-        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, { allowPrivateHttp: ctx.allowPrivateHttp, releaseBaseUrl: ctx.releaseBaseUrl }));
+        const installOpts = {
+          allowPrivateHttp: ctx.allowPrivateHttp,
+          releaseBaseUrl: ctx.releaseBaseUrl,
+          officialReleases: ctx.officialReleases,
+        };
+        if ((path === "/" || path === "/about") && ctx.officialReleases && !hasLocalReleaseManifest(releaseDirectory, installOpts)) {
+          await ctx.officialReleases.waitInitial(1_500);
+        }
+        const publicInstallScript = renderBootstrap(publicInstall, installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, installOpts));
         const publicMediaScript = renderBootstrap(publicMedia, await inspectPublicMedia(publicMediaDir));
         const sharedScripts = `${publicInstallScript}${publicMediaScript}`;
         const agentPage = /^\/settings\/agents\/([^/]+)$/.exec(path);
@@ -575,6 +673,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("onClose", async () => {
     clearInterval(guard);
     clearInterval(watchdog);
+    officialReleases?.close();
     eventDeliveries.stop();
     db.close();
   });

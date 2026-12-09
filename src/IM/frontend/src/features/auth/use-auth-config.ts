@@ -8,9 +8,20 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   email_verification_required: false,
   password_reset_mode: "admin",
   oauth_providers: [],
+  setup_required: false,
 };
 
 let cachedConfig: AuthConfig | null = null;
+
+/** Read the currently cached instance auth config without triggering a network request. */
+export function getCachedAuthConfig(): AuthConfig | null {
+  return cachedConfig;
+}
+
+/** Mark initial setup as completed in the local auth config cache so auth pages never loop back to /setup. */
+export function markAuthSetupCompleted() {
+  cachedConfig = { ...(cachedConfig ?? DEFAULT_AUTH_CONFIG), setup_required: false };
+}
 
 /** Reset cached auth config (used by tests to isolate scenarios). */
 export function resetAuthConfigCache() {

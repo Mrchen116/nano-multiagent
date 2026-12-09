@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { OAuthProviderName } from "@nano/product-contracts/im-identity-http";
 
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
@@ -284,6 +284,10 @@ export function RegisterPage() {
       </Link>
     </>
   );
+
+  if (loadedConfig?.setup_required) {
+    return <Navigate to="/setup" replace />;
+  }
 
   if (config.registration_mode === "closed") {
     return (

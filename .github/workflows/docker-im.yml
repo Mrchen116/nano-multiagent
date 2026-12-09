@@ -1,0 +1,107 @@
+name: Build and Publish Crewden IM Docker Image
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'packages/product-contracts/**'
+      - 'packages/trajectory-ui/**'
+      - 'packages/dsh-trajectory-viewer/**'
+      - 'apps/im-server/**'
+      - 'src/IM/frontend/**'
+      - '.github/workflows/docker-im.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional custom image tag (e.g. 2.6.2 or edge)
+        type: string
+        required: false
+      publish_latest:
+        description: Also move the latest tag on GHCR
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-im-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/crewden-im
+
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        if: github.event_name != 'pull_request'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image tags
+        id: tags
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PUBLISH_LATEST: ${{ inputs.publish_latest }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          IMAGE_LOWER="$(printf '%s/%s' "$REGISTRY" "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          echo "image=$IMAGE_LOWER" >> "$GITHUB_OUTPUT"
+          TAGS=""
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == v* ]]; then
+            SEMVER="${REF_NAME#v}"
+            TAGS="${IMAGE_LOWER}:${REF_NAME},${IMAGE_LOWER}:${SEMVER},${IMAGE_LOWER}:latest"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            CUSTOM="${INPUT_TAG:-sha-${SHORT_SHA:0:7}}"
+            TAGS="${IMAGE_LOWER}:${CUSTOM}"
+            if [[ "$PUBLISH_LATEST" == "true" ]]; then
+              TAGS="${TAGS},${IMAGE_LOWER}:latest"
+            fi
+          else
+            TAGS="${IMAGE_LOWER}:pr-check"
+          fi
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Crewden IM image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.title=Crewden IM
+            org.opencontainers.image.description=Self-hostable Agent-Native IM server for Crewden
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT

@@ -52,6 +52,7 @@ export class NodeUpdates {
     const target = releaseManifest(this.directory, current?.platform, {
       allowPrivateHttp: this.ctx.allowPrivateHttp,
       releaseBaseUrl: this.ctx.releaseBaseUrl,
+      officialReleases: this.ctx.officialReleases,
     });
     const installation = current?.kind === 'source' ? 'source' : current?.updater_protocol === 1 ? 'managed' : 'legacy';
     let reason: NodeUpdateView['reason'];

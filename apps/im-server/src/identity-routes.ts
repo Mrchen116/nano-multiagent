@@ -31,6 +31,7 @@ import {
 } from "./identity.js";
 import { renderEmailCodeMessage, renderPasswordChangedNotice } from './mailer.js';
 import { oauthNonceCookieName, sanitizeReturnTo } from './oauth.js';
+import { allowedBrowserOrigins } from './server.js';
 
 type Row = Record<string, any>;
 function string(input: Row, key: string, minimum = 0, maximum = Infinity): string {
@@ -92,6 +93,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     operation:
       | typeof identityHttp.login
       | typeof identityHttp.register
+      | typeof identityHttp.setup
       | typeof identityHttp.refresh
       | typeof identityHttp.changePassword,
     pair: ReturnType<typeof identity.refresh>,
@@ -157,6 +159,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     return {
       ...base,
       oauth_providers: oauthClient.enabledProviders(),
+      setup_required: identity.isSetupRequired(),
     };
   };
 
@@ -186,6 +189,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   };
 
   const browserOriginProtected = (path: string) =>
+    path === identityHttp.setup.route.url ||
     path === identityHttp.register.route.url ||
     path === identityHttp.login.route.url ||
     path === identityHttp.refresh.route.url ||
@@ -196,7 +200,9 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
 
   app.addHook("preHandler", async (request) => {
     const path = request.url.split("?")[0]!;
-    if (path === identityHttp.register.route.url) {
+    if (path === identityHttp.setup.route.url) {
+      identity.rateLimit("setup:source:" + source(request), 10, 900);
+    } else if (path === identityHttp.register.route.url) {
       identity.rateLimit("register:source:" + source(request), 5, 900);
       identity.rateLimit("register:service", 100, 3600);
     } else if (path === identityHttp.login.route.url) {
@@ -222,13 +228,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     }
 
     if (browser(request) && browserOriginProtected(path)) {
-      const allowed = [
-        new URL(ctx.publicUrl).origin,
-        ...(process.env.IM_BROWSER_ORIGINS ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      ];
+      const allowed = allowedBrowserOrigins(ctx.publicUrl);
       if (typeof request.headers.origin !== "string" || !allowed.includes(request.headers.origin))
         throw new IdentityError(403, "browser origin not allowed");
     }
@@ -296,6 +296,21 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         }),
       );
       return identityHttp.sendEmailCode.response.parse({ ok: true, cooldown_seconds: 60 });
+    },
+  });
+
+  app.route({
+    ...identityHttp.setup.route,
+    handler: async (request, reply) => {
+      const payload = decodeInput(identityHttp.setup.body, body(request));
+      const pair = await identity.setupInitialAdmin({
+        username: payload.username,
+        password: payload.password,
+        displayName: payload.display_name,
+        locale: payload.locale ?? "en",
+      });
+      reply.code(201);
+      return respond(identityHttp.setup, pair, request, reply);
     },
   });
 

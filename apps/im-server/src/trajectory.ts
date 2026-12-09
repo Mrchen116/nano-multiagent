@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
 import { TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, TrajectoryValueDecoder, type TrajectoryRequest, type TrajectoryScope } from '@nano/product-contracts';
 import { one, body, params, fail, query, type ImContext, type Row } from './context.js';
+import { allowedBrowserOrigins } from './server.js';
 import type { Connection } from './gateway.js';
 
 interface Observer {
@@ -311,7 +312,7 @@ export function registerTrajectorySockets(app: FastifyInstance, ctx: ImContext):
     return trajectoryHttp.workspace.response.parse(ctx.gateway.trajectory.authorizeWorkspaceOpen(user.id, params(request).agent_id));
   }});
   app.get(trajectoryHttp.browser.route.url, { websocket: true }, (socket, request) => {
-    const allowed = [new URL(ctx.publicUrl).origin, ...(process.env.IM_BROWSER_ORIGINS ?? '').split(',').map(value => value.trim())];
+    const allowed = allowedBrowserOrigins(ctx.publicUrl);
     if (!allowed.includes(request.headers.origin ?? '')) { socket.close(1008); return; }
     const input = query(request, trajectoryHttp.browser.route);
     ctx.gateway.trajectory.browser(socket, input.ticket, input.agent_id, input.session_id);
