@@ -2145,6 +2145,14 @@ async fn handle_im_auth_register(
     forward_im_auth_establish(state, headers, desktop_http::AUTH_REGISTER, body).await
 }
 
+async fn handle_im_auth_setup(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_SETUP, body).await
+}
+
 /// Share one upstream exchange among concurrent consumers of the same rotating credential.
 pub async fn refresh_stored_session_serialized(
     state: &Arc<HostSharedState>,
@@ -2851,32 +2859,79 @@ mod tests {
     async fn spawn_fake_im(fail_refresh_503: Arc<Mutex<bool>>, revoke_refresh_401: Arc<Mutex<bool>>) -> u16 {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let default_user = json!({
+            "id": "u-1",
+            "owner_id": "u-1",
+            "username": "xiaolin",
+            "display_name": "小林",
+            "membership_status": "active",
+            "is_company_admin": false,
+            "locale": "zh",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let admin_user = json!({
+            "id": "u-admin",
+            "owner_id": "u-admin",
+            "username": "root",
+            "display_name": "Root",
+            "membership_status": "active",
+            "is_company_admin": true,
+            "locale": "en",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let active_user = Arc::new(Mutex::new(default_user.clone()));
         let app = Router::new()
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer acc-1");
                 Json(json!({"id": "u-1", "owner_id": "u-1"}))
             }))
             .route(
-                "/im/v1/auth/login",
-                post(|headers: HeaderMap| async move {
-                    // Verify Desktop NEVER sends browser cookie session header!
-                    assert!(headers.get("x-im-session").is_none());
-                    Json(json!({
-                        "access_token": "acc-1",
-                        "refresh_token": "ref-1",
-                        "user": {
-                            "id": "u-1",
-                            "owner_id": "u-1",
-                            "username": "xiaolin",
-                            "display_name": "小林",
-                            "membership_status": "active",
-                            "is_company_admin": false,
-                            "locale": "zh",
-                            "default_entry_node_id": null,
-                            "owned_node_ids": [],
-                            "created_at": "2026-11-25T00:00:00Z"
+                "/im/v1/auth/setup",
+                post({
+                    let active_user = active_user.clone();
+                    let admin_user = admin_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let admin_user = admin_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = admin_user.clone();
+                            (
+                                StatusCode::CREATED,
+                                Json(json!({
+                                    "access_token": "acc-setup-1",
+                                    "refresh_token": "ref-1",
+                                    "user": admin_user
+                                })),
+                            )
                         }
-                    }))
+                    }
+                }),
+            )
+            .route(
+                "/im/v1/auth/login",
+                post({
+                    let active_user = active_user.clone();
+                    let default_user = default_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let default_user = default_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = default_user.clone();
+                            Json(json!({
+                                "access_token": "acc-1",
+                                "refresh_token": "ref-1",
+                                "user": default_user
+                            }))
+                        }
+                    }
                 }),
             )
             .route(
@@ -2884,10 +2939,12 @@ mod tests {
                 post({
                     let f503 = fail_refresh_503.clone();
                     let f401 = revoke_refresh_401.clone();
+                    let active_user = active_user.clone();
                     let expected_ref = Arc::new(Mutex::new(("ref-1".to_string(), 1u64)));
                     move |Json(body): Json<Value>| {
                         let f503 = f503.clone();
                         let f401 = f401.clone();
+                        let active_user = active_user.clone();
                         let expected_ref = expected_ref.clone();
                         async move {
                             if *f503.lock().unwrap() {
@@ -2902,21 +2959,11 @@ mod tests {
                                 guard.0 = format!("ref-{}", guard.1);
                                 guard.0.clone()
                             };
+                            let user = active_user.lock().unwrap().clone();
                             Json(json!({
                                 "access_token": "acc-2",
                                 "refresh_token": next_ref,
-                                "user": {
-                                    "id": "u-1",
-                                    "owner_id": "u-1",
-                                    "username": "xiaolin",
-                                    "display_name": "小林",
-                                    "membership_status": "active",
-                                    "is_company_admin": false,
-                                    "locale": "zh",
-                                    "default_entry_node_id": null,
-                                    "owned_node_ids": [],
-                                    "created_at": "2026-11-25T00:00:00Z"
-                                }
+                                "user": user
                             }))
                             .into_response()
                         }
@@ -3496,6 +3543,78 @@ mod tests {
             .await
             .unwrap();
         assert!(html_v2.contains("upgraded-v2"));
+    }
+
+    #[tokio::test]
+    async fn initial_setup_persists_session_and_strips_refresh_token_from_webview() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>setup-ready</body></html>",
+        )
+        .unwrap();
+
+        let fail_503 = Arc::new(Mutex::new(false));
+        let revoke_401 = Arc::new(Mutex::new(false));
+        let im_port = spawn_fake_im(fail_503, revoke_401).await;
+        let im_origin = format!("http://127.0.0.1:{im_port}");
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            im_origin: Some(im_origin.clone()),
+            dev_repo_root: Some(fake_repo.clone()),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server(paths, Some(&im_origin), Some(fake_repo), ui).await.unwrap();
+        let port = host.port;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let setup_res = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/setup"))
+            .header("Cookie", &cap_pair)
+            .header("X-IM-Session", "browser")
+            .json(&json!({ "username": "root", "password": "strong-password-123", "display_name": "Root" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), reqwest::StatusCode::CREATED);
+        let setup_body: Value = setup_res.json().await.unwrap();
+        assert_eq!(setup_body["access_token"], "acc-setup-1");
+        assert_eq!(setup_body["user"]["is_company_admin"], true);
+        assert!(setup_body.get("refresh_token").is_none());
+
+        // Stored refresh_token allows subsequent Desktop-managed session refresh.
+        let refreshed = client
+            .post(format!("http://127.0.0.1:{port}/im/v1/auth/refresh"))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), reqwest::StatusCode::OK);
+        let refreshed_body: Value = refreshed.json().await.unwrap();
+        assert_eq!(refreshed_body["user"]["id"], "u-admin");
+        assert_eq!(refreshed_body["user"]["is_company_admin"], true);
+        assert!(refreshed_body.get("refresh_token").is_none());
     }
 
     #[tokio::test]

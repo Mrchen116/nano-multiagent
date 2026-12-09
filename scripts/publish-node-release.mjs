@@ -126,12 +126,17 @@ try {
       throw new Error(`Anonymous Release download checksum does not match: ${asset.name}`);
   }
   const verified = join(temporary, 'manifest.json');
+  const uploadedManifests = [join(directory, 'manifest.json')];
   await writeFile(verified, JSON.stringify(manifest, null, 2) + '\n');
   await rename(verified, join(directory, 'manifest.json'));
   for (const item of promotedManifests) {
     await writeFile(join(temporary, item.name), JSON.stringify(item.payload, null, 2) + '\n');
-    await rename(join(temporary, item.name), join(directory, item.name));
+    const dest = join(directory, item.name);
+    await rename(join(temporary, item.name), dest);
+    uploadedManifests.push(dest);
   }
+  // Upload verified manifests only after anonymous asset downloads and SHA-256 checks succeed.
+  execFileSync('gh', ['release', 'upload', tag, ...uploadedManifests, '--repo', repository], { stdio: 'inherit' });
   console.log(`Verified IM manifest ready: ${join(directory, 'manifest.json')}`);
 } finally {
   await rm(temporary, { recursive: true, force: true });

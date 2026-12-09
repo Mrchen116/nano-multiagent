@@ -60,6 +60,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
         allowPrivateHttp: ctx.allowPrivateHttp,
         releaseBaseUrl: ctx.releaseBaseUrl,
+        officialReleases: ctx.officialReleases,
       }),
     };
   } });

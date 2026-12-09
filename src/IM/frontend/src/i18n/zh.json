@@ -43,6 +43,7 @@
       "reservedUsername": "请更换一个用户名。",
       "usernameTaken": "该用户名已被占用。",
       "invalidCredentials": "用户名或密码错误。",
+      "setupAlreadyCompleted": "此实例已完成管理员初始化，请前往登录。",
       "serviceUnavailable": "认证服务暂时不可用，请稍后重试。",
       "recoveryTitle": "暂时无法连接到服务",
       "recoverySubtitle": "请检查网络连接，或稍后重试恢复当前页面。",
@@ -81,6 +82,21 @@
       "continueGoogle": "使用 Google 继续",
       "continueGithub": "使用 GitHub 继续",
       "configError": "暂时无法加载登录方式，请重试。"
+    },
+    "setup": {
+      "title": "初始化 Crewden",
+      "subtitle": "创建首个管理员账号，完成当前自部署实例的初始化。",
+      "username": "管理员用户名",
+      "displayName": "显示名",
+      "displayHint": "留空时使用用户名。",
+      "password": "密码",
+      "passwordHint": "至少 8 位。",
+      "submit": "创建管理员",
+      "submitting": "正在初始化实例…",
+      "loading": "正在检查实例初始化状态…",
+      "configError": "暂时无法读取实例初始化状态，请重试。",
+      "oneTimeNote": "创建首个管理员后，此初始化页面将永久关闭。",
+      "goToLogin": "前往登录"
     },
     "register": {
       "title": "创建你的账号",

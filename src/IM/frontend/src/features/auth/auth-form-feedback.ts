@@ -32,6 +32,7 @@ export type AuthFeedbackCode =
   | "currentPasswordInvalid"
   | "lastAuthMethod"
   | "resetLinkInvalid"
+  | "setupAlreadyCompleted"
   | "serviceUnavailable";
 
 export type FieldErrors<Field extends string> = Partial<Record<Field, AuthFeedbackCode>>;
@@ -114,6 +115,7 @@ export function registrationFeedbackForApiError(
   if (error.code === "invalid_email_code") return { field: "emailCode", code: "emailCodeInvalid" };
   if (error.code === "invite_code_required") return { field: "inviteCode", code: "inviteCodeRequired" };
   if (error.code === "invite_code_invalid") return { field: "inviteCode", code: "inviteCodeInvalid" };
+  if (error.code === "setup_already_completed") return null;
   if (error.status === 409) return { field: "username", code: "usernameTaken" };
   if (error.status !== 422) return null;
   if (error.detail === "username must be non-empty") return { field: "username", code: "usernameRequired" };

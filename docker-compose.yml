@@ -1,0 +1,30 @@
+services:
+  crewden-im:
+    image: ghcr.io/mrchen116/crewden-im:latest
+    # To build locally from source instead of pulling the published image, uncomment:
+    # build: .
+    container_name: crewden-im
+    restart: unless-stopped
+    ports:
+      - "${IM_PORT:-8011}:8011"
+    environment:
+      # Must match the exact origin your browser visits:
+      # - Local machine: http://localhost:8011 (127.0.0.1:8011 is also accepted automatically)
+      # - HTTPS domain behind reverse proxy: https://im.example.com
+      # - Private LAN / NAS plain HTTP: http://192.168.1.10:8011 (also set IM_ALLOW_PRIVATE_HTTP=1)
+      IM_PUBLIC_URL: ${IM_PUBLIC_URL:-http://localhost:${IM_PORT:-8011}}
+      IM_ALLOW_PRIVATE_HTTP: ${IM_ALLOW_PRIVATE_HTTP:-0}
+
+      # Registration policy: open | invite | closed
+      IM_REGISTRATION_MODE: ${IM_REGISTRATION_MODE:-open}
+
+      # Optional: leave unset to auto-generate and persist a secret in /data/.im_jwt_secret.
+      # IM_JWT_SECRET: replace-with-at-least-32-random-characters
+
+      # Optional: set to 0 on air-gapped networks to skip GitHub Releases manifest sync.
+      IM_OFFICIAL_RELEASE_FALLBACK: ${IM_OFFICIAL_RELEASE_FALLBACK:-1}
+    volumes:
+      - crewden-data:/data
+
+volumes:
+  crewden-data:

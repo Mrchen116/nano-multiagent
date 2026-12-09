@@ -116,8 +116,9 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         email_verification_required: true,
         password_reset_mode: 'email',
         oauth_providers: [],
+        setup_required: true,
       });
-      for (const route of ['/forgot-password', '/reset-password', '/auth/oauth/complete']) {
+      for (const route of ['/setup', '/forgot-password', '/reset-password', '/auth/oauth/complete']) {
         const res = await app.inject({ method: 'GET', url: route });
         expect(res.statusCode, route).toBe(200);
         expect(res.headers['content-type']).toMatch(/text\/html/);

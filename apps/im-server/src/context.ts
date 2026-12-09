@@ -28,6 +28,7 @@ export interface ImContext {
   credentialRequests?: import("./credential-requests.js").CredentialRequestsService;
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
+  officialReleases?: import("./official-release.js").OfficialReleaseRegistry;
   /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */
   now?: () => number;
 }

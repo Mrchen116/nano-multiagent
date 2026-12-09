@@ -31,7 +31,13 @@ async function fixture(failure = '') {
   const prelude = `#!${process.execPath}\nconst fs=require('node:fs'); const args=process.argv.slice(2); const dir=${JSON.stringify(directory)};\n`;
   const helpers = {
     git: `if(process.cwd()!==fs.realpathSync(dir)) process.exit(4); if(args[0]==='rev-parse') console.log('${version}');`,
-    gh: `if(args[0]==='repo') console.log('PUBLIC'); else {
+    gh: `if(args[0]==='repo') console.log('PUBLIC');
+    else if(args[0]==='release'&&args[1]==='upload') {
+      if(args[2]!=='v${releaseVersion}'||!fs.existsSync(dir+'/uploaded')) process.exit(2);
+      const repoIdx = args.indexOf('--repo');
+      if(repoIdx < 4) process.exit(2);
+      for (const path of args.slice(3, repoIdx)) fs.copyFileSync(path, dir+'/uploads/'+require('node:path').basename(path));
+    } else {
       if(fs.existsSync(dir+'/uploaded')) process.exit(1);
       if(args[0]!=='release'||args[1]!=='create'||args[2]!=='v${releaseVersion}'||args[args.indexOf('--title')+1]!=='Nano Node v${releaseVersion}'||args[args.indexOf('--target')+1]!=='${version}') process.exit(2);
       if(args.includes('--latest=false')) throw Error('Stable releases must be eligible for GitHub Latest');
@@ -69,6 +75,7 @@ it('promotes only the same uploaded and anonymously verified bytes, without over
       `- 安装包 [nano-node.tgz](${f.published.download_url})\n- 源码提交 [\`${f.published.source_commit}\`](https://github.com/Mrchen116/nano-multiagent/commit/${f.published.source_commit})\n- SHA-256 \`${f.candidate.sha256}\``,
     ].join('\n\n'));
     expect(JSON.parse(await readFile(join(f.directory, 'manifest.json'), 'utf8'))).toEqual(f.published);
+    expect(JSON.parse(await readFile(join(f.directory, 'uploads', 'manifest.json'), 'utf8'))).toEqual(f.published);
     const published = await readFile(join(f.directory, 'manifest.json'), 'utf8');
     expect(f.run().status).not.toBe(0);
     expect(await readFile(join(f.directory, 'uploaded'))).toEqual(f.bytes);
@@ -152,6 +159,7 @@ it.each(['download', 'checksum'])('keeps the prior IM manifest after anonymous %
   try {
     expect(f.run().status).not.toBe(0);
     expect(await readFile(join(f.directory, 'manifest.json'), 'utf8')).toBe('previous verified manifest');
+    await expect(readFile(join(f.directory, 'uploads', 'manifest.json'))).rejects.toThrow();
     expect(await readFile(join(f.directory, 'uploaded'))).toEqual(f.bytes);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
 });

@@ -9,6 +9,7 @@ import {
   type LoginInput,
   type OAuthProviderName,
   type RegisterInput,
+  type SetupInput,
 } from '@nano/product-contracts/im-identity-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { authFetch } from './auth-fetch';
@@ -112,6 +113,10 @@ export function login(input: LoginInput) {
 
 export function register(input: RegisterInput) {
   return sendSession(identityRequests.register(input));
+}
+
+export function setupInitialAdmin(input: SetupInput) {
+  return sendSession(identityRequests.setup(input));
 }
 
 export function confirmPasswordReset(input: { email: string; code: string; new_password: string }) {

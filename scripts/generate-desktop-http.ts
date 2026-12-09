@@ -24,7 +24,7 @@ const handlers = {
   localRefreshWorkers: 'handle_local_refresh_workers', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
   trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
-  authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
+  authSetup: 'handle_im_auth_setup', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
 } satisfies Record<DesktopHttpOperation, string>;
 
@@ -46,7 +46,7 @@ const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').t
 const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}) =>
   `pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
 const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','context',
-  'authLogin','authRegister','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
+  'authLogin','authRegister','authSetup','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {
     const start = name === 'nodeUpdate';

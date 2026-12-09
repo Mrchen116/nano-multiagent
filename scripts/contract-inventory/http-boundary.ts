@@ -12,6 +12,7 @@ const transportModules = new Set([
   'apps/im-server/src/audio-transcriptions.ts', // OpenAI file transcription for IM voice drafts.
   'apps/im-server/src/mailer.ts', // Resend transactional email HTTP API.
   'apps/im-server/src/oauth.ts', // GitHub OAuth profile and verified email lookup.
+  'apps/im-server/src/official-release.ts', // Official GitHub Releases fallback metadata sync.
   'packages/personal-assistant/src/gmail-event-source.ts',
   'packages/channels/src/wechat/ilink.ts',
   'packages/channels/src/wechat/inbound.ts',

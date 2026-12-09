@@ -115,5 +115,6 @@ export function publicAuthCapabilities(config: AuthServerConfig, emailEnabledOve
     email_verification_required: emailEnabled,
     password_reset_mode: emailEnabled ? 'email' : 'admin',
     oauth_providers: providers,
+    setup_required: false,
   };
 }

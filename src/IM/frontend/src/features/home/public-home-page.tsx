@@ -10,6 +10,7 @@ import { BrandCinemaStage, WalkthroughShowcase, usePublicMediaMaterials } from '
 import { FeatureShowcase } from './feature-showcase';
 import { isDesktopClient } from '../../desktop/desktop-context';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
+import { getCachedAuthConfig } from '../auth/use-auth-config';
 import './public-home.css';
 
 type ActiveVideo = 'none' | 'hero' | 'walkthrough';
@@ -59,13 +60,16 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   const media = usePublicMediaMaterials();
   const [activeVideo, setActiveVideo] = useState<ActiveVideo>('none');
   const desktop = isDesktopClient();
+  const cachedAuthConfig = getCachedAuthConfig();
 
   const redirectTo =
     (restoreSession || desktop) && (hydrated || sessionMode === 'offline_cached') && user
       ? (accountEnabled(user) ? '/chat' : '/membership')
-      : desktop && !user && (hydrated || hydrationError)
-        ? '/login'
-        : null;
+      : restoreSession && !user && cachedAuthConfig?.setup_required
+        ? '/setup'
+        : desktop && !user && (hydrated || hydrationError)
+          ? '/login'
+          : null;
 
   useEffect(() => {
     if ((restoreSession || desktop) && !hydrated) void useAuthStore.getState().hydrate();

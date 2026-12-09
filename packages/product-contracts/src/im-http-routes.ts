@@ -94,6 +94,7 @@ const routes = {
   '/im/v1/auth/password-reset/link/inspect': route({ POST: 'json' }),
   '/im/v1/auth/refresh': route({ POST: 'json' }),
   '/im/v1/auth/register': route({ POST: 'json' }),
+  '/im/v1/auth/setup': route({ POST: 'json' }),
   '/im/v1/auth/ws-ticket': route({ POST: 'json' }),
   '/im/v1/bind': route({ POST: 'json' }),
   '/im/v1/company/invites': route({ ...get, POST: 'json' }),

@@ -126,6 +126,9 @@ export function LoginPage() {
   if (!signOut && !loginSubmitted.current && user && (accessToken || sessionMode === "offline_cached")) {
     return <Navigate to={accountEnabled(user) ? "/chat" : "/membership"} replace />;
   }
+  if (!signOut && !loginSubmitted.current && loadedConfig?.setup_required) {
+    return <Navigate to="/setup" replace />;
+  }
 
   const showRegisterFooter = config.registration_mode !== "closed";
 
