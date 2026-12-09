@@ -49,7 +49,7 @@ pnpm memory-eval --config evals/memory/examples/plan.json --ids evals/memory/exa
 | 原始经历 | 数据集双方文本按已确认的固定原生窗口导入，带原时间/来源映射；没有真实前台执行、子任务轨迹或自动压力换窗。 |
 | 冷上下文 | 保留关系和 session 标识，去掉原活动历史、原 Inbox 及维护恢复状态，首轮不直接注入原始历史，随后允许正常聊天检索。 |
 | 聊天服务 | PA 代码及 IM 的 `MessageRecords` / `Work.query` 真实运行；离线 transport 只连接本题 SQLite 私聊，无 HTTP 监听或公网连接。`conversations` 可查询全部已到达的历史和当前问答，复用正文/时间过滤、分页及 Dreaming cutoff；回复落本地数据库与回执。不开放其他聊天、创建/加入群或来源变更。 |
-| 能力与限额 | 不加载私人技能；答题不启动 Dreaming、Task、定时任务或 Heartbeat。可见的当前上下文工具与内部委派沿原生路径运行，所有模型请求共享阶段限额；普通文件读受上述隔离约束。 |
+| 能力与限额 | 不加载私人技能；答题不启动 Dreaming、Task、定时任务或 Heartbeat。答题沙盒通过 `hideEvaluationSandboxTools` 同步隐藏被执行期 `guard` 禁用的 `external_credential` / `dynamic_mcp`（不改动生产 `fixedTools`）；可见的当前上下文工具与内部委派沿原生路径运行，所有模型请求共享阶段限额；普通文件读受上述隔离约束。 |
 | 时间与资源 | 历史按 session 精度推进逻辑时钟，问题保留原日期；执行时长、取消和外部请求限额使用真实时间。实验目录可见，但阶段名称不再充当 Agent 身份。 |
 
 v3 开放了正常聊天历史检索，衡量的是持久记忆与聊天检索的共同效果，不能与旧 memory-only protocol v2 混算或单独归因于 Dreaming。Nano adapter v6 的准备/答题均用同一 IM 查询路径；旧 v5 及更早轨迹、配置、封存文件保持原样，不支持把旧快照改名后恢复为新候选。后续真实复跑须生成新 run。本轮确定性接线通过不等于真实模型分数改善。

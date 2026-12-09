@@ -1,5 +1,10 @@
 import { evaluationApps } from './mcp-apps.js';
-import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import {
+  capEvaluationOutput,
+  hideEvaluationSandboxTools,
+  listenForEvaluationControl,
+  SANDBOX_HIDDEN_INFRA_TOOLS,
+} from './control.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -184,6 +189,10 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
 
   ctx.on('agent/request', async (_payload, next) =>
     capEvaluationOutput(await next(), config), { prepend: true });
+
+  hideEvaluationSandboxTools(ctx, SANDBOX_HIDDEN_INFRA_TOOLS, {
+    shouldHide: agent => !String(agent.id).startsWith('dreaming-'),
+  });
 
   ctx.on('llm/stream', async function* (options, next) {
     if (insideApprovalStream.getStore()) {
@@ -539,6 +548,22 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
           ...(saved.lastSuccessAutomatic !== undefined ? { lastSuccessAutomatic: saved.lastSuccessAutomatic } : {}),
         },
       };
+    });
+
+    peer.handle('nextDreamingAt', async value => {
+      const requestedAgentId = (value as { agentId?: string } | undefined)?.agentId ?? config.agentId;
+      const rootId = SessionId(config.rootSessionId);
+      // Align strictly with Dreaming.tick() activatability guards so we never return a timestamp
+      // that tick() would silently skip or prematurely initialize a cold owner.
+      const hasLiveAgent = Boolean(ctx.agents.get(rootId));
+      if (!hasLiveAgent) {
+        const savedOwner = await ctx.nanoKnowledge.dreaming.ownerState(requestedAgentId);
+        if (!savedOwner) return { nextAt: undefined };
+        const persisted = await ctx.sessionPersistence.stat(rootId);
+        if (!persisted) return { nextAt: undefined };
+      }
+      const nextAt = await ctx.nanoKnowledge.dreaming.nextAutomaticAt(requestedAgentId);
+      return { nextAt };
     });
   });
 }

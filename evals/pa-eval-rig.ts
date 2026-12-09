@@ -491,6 +491,34 @@ export interface OwnerTurnOutcome {
   taskGraphEvents: EvaluationOutboundRecord[];
 }
 
+/** Step metadata emitted for each discrete logical clock stop during `advanceLogicalClock`. */
+export interface LogicalClockStepInfo {
+  timeMs: number;
+  isFinal: boolean;
+  kind: 'schedule' | 'dreaming' | 'target';
+}
+
+/** Options controlling discrete-event logical clock stepping in `MountedPaEvalRig.advanceLogicalClock`. */
+export interface AdvanceLogicalClockOptions {
+  /** Whether to run `ProactiveCoordinator.tick` at the final target timestamp (default true). */
+  runProactive?: boolean;
+  /** Whether to stop at intermediate due schedule/dreaming instants strictly before `targetMs` (default true). */
+  stepScheduledEvents?: boolean;
+  /** Upper bound on intermediate stops before breaking safely to `targetMs` (default 256). */
+  maxIntermediateSteps?: number;
+  /** Hook invoked immediately before each stop executes (e.g. reset per-turn model budget). */
+  beforeStep?: (step: LogicalClockStepInfo) => Promise<void> | void;
+  /** Hook invoked immediately after each stop finishes settling (e.g. attribute outbound messages). */
+  onStepSettled?: (step: LogicalClockStepInfo & { expiredEventCues: number }) => Promise<void> | void;
+}
+
+/** Result summary returned by `MountedPaEvalRig.advanceLogicalClock`. */
+export interface AdvanceLogicalClockResult {
+  nowMs: number;
+  expiredEventCues: number;
+  intermediateStops: number;
+}
+
 /** Mounted isolated Personal Assistant + EvaluationChat IM evaluation rig. */
 export interface MountedPaEvalRig {
   sandbox: ActiveHaloSandbox;
@@ -504,7 +532,10 @@ export interface MountedPaEvalRig {
   taskExecution: TaskExecution;
   getLogicalNow: () => number;
   setLogicalNow: (ms: number) => void;
-  advanceLogicalClock: (targetMs: number, runProactive?: boolean) => Promise<void>;
+  advanceLogicalClock: (
+    targetMs: number,
+    options?: boolean | AdvanceLogicalClockOptions,
+  ) => Promise<AdvanceLogicalClockResult>;
   flushInboxNow: () => Promise<void>;
   sendOwnerMessage: (input: {
     text: string;
@@ -819,14 +850,109 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     includeMcpTools: params.includeMcpTools ?? Boolean(params.appServer),
   });
 
-  const advanceLogicalClock = async (targetMs: number, runProactive = true) => {
-    logicalNowMs = Math.max(logicalNowMs, targetMs);
-    im.setLogicalNow(logicalNowMs);
-    await sandbox.advanceClock(logicalNowMs, true);
-    await paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true });
-    if (runProactive) {
-      await sandbox.idle();
+  const advanceLogicalClock = async (
+    targetMs: number,
+    options: boolean | AdvanceLogicalClockOptions = true,
+  ): Promise<AdvanceLogicalClockResult> => {
+    const opts: AdvanceLogicalClockOptions =
+      typeof options === 'boolean' ? { runProactive: options } : options;
+    const runProactive = opts.runProactive ?? true;
+    const stepScheduledEvents = opts.stepScheduledEvents ?? true;
+    const maxIntermediateSteps = opts.maxIntermediateSteps ?? 256;
+
+    if (targetMs < logicalNowMs) {
+      return { nowMs: logicalNowMs, expiredEventCues: 0, intermediateStops: 0 };
     }
+
+    let totalExpired = 0;
+    let intermediateStops = 0;
+
+    const executeStop = async (
+      stopMs: number,
+      isFinal: boolean,
+      kind: LogicalClockStepInfo['kind'],
+    ) => {
+      await opts.beforeStep?.({ timeMs: stopMs, isFinal, kind });
+      logicalNowMs = Math.max(logicalNowMs, stopMs);
+      im.setLogicalNow(logicalNowMs);
+      await sandbox.advanceClock(logicalNowMs, true);
+      const tickRes = await paRuntime.tickLogicalClock(logicalNowMs, {
+        runProactive: isFinal ? runProactive : false,
+        runBackground: true,
+      });
+      // Always settle after runBackground: true so expired cues or background wakes cannot race the next turn.
+      await sandbox.idle();
+      totalExpired += tickRes.expiredEventCues;
+      await opts.onStepSettled?.({
+        timeMs: logicalNowMs,
+        isFinal,
+        kind,
+        expiredEventCues: tickRes.expiredEventCues,
+      });
+    };
+
+    if (stepScheduledEvents && targetMs > logicalNowMs) {
+      let lastScheduleAt: number | undefined;
+      let lastDreamingAt: number | undefined;
+      let suppressDreaming = false;
+
+      for (;;) {
+        const next = await sandbox.nextClockEventAt();
+        const scheduleCandidate =
+          next.scheduleAt !== undefined && next.scheduleAt < targetMs ? next.scheduleAt : undefined;
+        const dreamingCandidate =
+          !suppressDreaming && next.dreamingAt !== undefined && next.dreamingAt < targetMs
+            ? next.dreamingAt
+            : undefined;
+
+        if (scheduleCandidate === undefined && dreamingCandidate === undefined) {
+          break;
+        }
+
+        const pickSchedule =
+          scheduleCandidate !== undefined &&
+          (dreamingCandidate === undefined || scheduleCandidate <= dreamingCandidate);
+        const kind: 'schedule' | 'dreaming' = pickSchedule ? 'schedule' : 'dreaming';
+        const rawCandidate = pickSchedule ? scheduleCandidate! : dreamingCandidate!;
+        const stepMs = Math.max(logicalNowMs, rawCandidate);
+
+        if (kind === 'dreaming') {
+          if (lastDreamingAt !== undefined && stepMs <= lastDreamingAt) {
+            console.error(
+              `[${logPrefix}-clock] suppressing stalled dreaming stop at ${new Date(stepMs).toISOString()}`,
+            );
+            suppressDreaming = true;
+            continue;
+          }
+          lastDreamingAt = stepMs;
+        } else {
+          if (lastScheduleAt !== undefined && stepMs <= lastScheduleAt) {
+            console.error(
+              `[${logPrefix}-clock] breaking stalled schedule stop at ${new Date(stepMs).toISOString()}`,
+            );
+            break;
+          }
+          lastScheduleAt = stepMs;
+        }
+
+        if (intermediateStops >= maxIntermediateSteps) {
+          console.error(
+            `[${logPrefix}-clock] reached maxIntermediateSteps (${maxIntermediateSteps}) before ${new Date(targetMs).toISOString()}`,
+          );
+          break;
+        }
+
+        intermediateStops++;
+        await executeStop(stepMs, false, kind);
+      }
+    }
+
+    await executeStop(targetMs, true, 'target');
+    return {
+      nowMs: logicalNowMs,
+      expiredEventCues: totalExpired,
+      intermediateStops,
+    };
   };
 
   const flushInboxNow = async () => {
@@ -847,9 +973,11 @@ export async function launchPaEvalRig(params: LaunchPaEvalRigParams): Promise<Mo
     maxModelCallsPerTurn?: number;
   }): Promise<OwnerTurnOutcome> => {
     const turnBudget = input.maxModelCallsPerTurn ?? params.modelConfig.maxModelCalls ?? 12;
-    await sandbox.beginTurn(turnBudget, { resetTurn: true });
     const cursorBeforeClock = im.outboundMessages().length;
-    await advanceLogicalClock(input.createdAtMs, false);
+    await advanceLogicalClock(input.createdAtMs, {
+      runProactive: false,
+      beforeStep: () => sandbox.beginTurn(turnBudget, { resetTurn: true }),
+    });
     const clockDelta = im.outboundMessages().slice(cursorBeforeClock);
     const preTurnScheduledMessages = clockDelta
       .filter(isOwnerOutboundMessage)

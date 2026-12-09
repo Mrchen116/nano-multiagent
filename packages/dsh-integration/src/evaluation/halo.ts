@@ -152,6 +152,7 @@ export interface ActiveHaloSandbox extends EvaluationControl {
   mountApps(appServer: HaloAppServerSpec): Promise<{ tools: string[] }>;
   unmountApps(): Promise<void>;
   advanceClock(nowMs: number, settle?: boolean): Promise<{ nowMs: number }>;
+  nextClockEventAt(): Promise<{ scheduleAt?: number; dreamingAt?: number; nextAt?: number }>;
   beginTurn(maxModelCalls?: number, options?: { resetTurn?: boolean }): Promise<void>;
   rolloverWindow(input: { timestamp: number; windowIndex: number; summaryText?: string }): Promise<{ rolledOver: boolean; windowId?: string }>;
   idle(): Promise<{
@@ -434,6 +435,37 @@ export class NanoHaloEvaluationController {
         advanceClock: async (nowMs, settle = true) => (
           (await client.rpc.request('runtime.clock.advance', { nowMs, settle })) as { nowMs: number }
         ),
+        nextClockEventAt: async () => {
+          let scheduleAt: number | undefined;
+          if (configuration.features?.cron_scheduling !== false) {
+            const entries = (await client.rpc.request('schedule.command', {
+              agentId: params.identity.agentId,
+              action: 'catalog',
+            })) as Array<{ status?: string; scheduledAt?: string }>;
+            for (const entry of entries) {
+              if (entry.status !== 'active' || typeof entry.scheduledAt !== 'string') continue;
+              const parsed = Date.parse(entry.scheduledAt);
+              if (!Number.isFinite(parsed)) continue;
+              if (scheduleAt === undefined || parsed < scheduleAt) scheduleAt = parsed;
+            }
+          }
+          let dreamingAt: number | undefined;
+          if (configuration.features?.dreaming !== false && configuration.knowledge?.enabled !== false) {
+            const res = (await peer.request('nextDreamingAt', { agentId: params.identity.agentId })) as { nextAt?: number };
+            if (typeof res?.nextAt === 'number' && Number.isFinite(res.nextAt)) {
+              dreamingAt = res.nextAt;
+            }
+          }
+          const nextAt =
+            scheduleAt !== undefined && dreamingAt !== undefined
+              ? Math.min(scheduleAt, dreamingAt)
+              : scheduleAt ?? dreamingAt;
+          return {
+            ...(scheduleAt !== undefined ? { scheduleAt } : {}),
+            ...(dreamingAt !== undefined ? { dreamingAt } : {}),
+            ...(nextAt !== undefined ? { nextAt } : {}),
+          };
+        },
         beginTurn: async (maxModelCalls, options) => {
           await peer.request('beginTurn', { maxModelCalls, ...(options?.resetTurn ? { resetTurn: true } : {}) });
         },

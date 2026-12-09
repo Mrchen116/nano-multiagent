@@ -1,5 +1,10 @@
 import { evaluationApps } from './mcp-apps.js';
-import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import {
+  capEvaluationOutput,
+  hideEvaluationSandboxTools,
+  listenForEvaluationControl,
+  SANDBOX_HIDDEN_INFRA_TOOLS,
+} from './control.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
@@ -133,6 +138,10 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
   ctx.on('agent/request', async (_payload, next) =>
     capEvaluationOutput(await next(), config), { prepend: true });
 
+  hideEvaluationSandboxTools(ctx, SANDBOX_HIDDEN_INFRA_TOOLS, {
+    shouldHide: agent => !inDreaming && !String(agent.id).startsWith('dreaming-'),
+  });
+
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembly = await next();
     const agent = (context.agent ?? context.scope) as { id?: string } | undefined;
@@ -173,7 +182,8 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
       appendFileSync(join(config.audit, 'requests.jsonl'), JSON.stringify({
         logicalTime, stage: isDream ? 'dreaming' : isApproval ? 'approval' : config.stage,
         sessionId: options.sessionId, model: options.model,
-        toolCount: Array.isArray(options.tools) ? options.tools.length : 0, maxTokens: options.maxTokens,
+        toolCount: Array.isArray(options.tools) ? options.tools.length : 0,
+        tools: options.tools, maxTokens: options.maxTokens,
         messages: options.messages,
       }) + '\n');
     }
