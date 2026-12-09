@@ -431,7 +431,7 @@ Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话
 - **GIVEN** Global Agent 拥有一条 Nano IM 私聊或群聊话题，或 PA 拥有主人 1:1 私聊内的一条话题，且主 Inbox 中该话题当前无未读消息
 - **WHEN** 主 Agent 调用 `delegate_worker(action="start", label, message, thread_target="<chat_id>:<root_id>")` 将该话题移交给一级 Worker（覆盖 DSH 与外部 CLI 运行时）
 - **THEN** 宿主通过服务端校验根消息与写权限（群聊话题同步自动跟进）并持久化记录移交，后续发往该话题的新消息、OpenUI 卡片交互载荷（`interaction_reply`/`interaction_contexts`）、引用与附件直接投递给该 Worker（保留真实发送者身份与短发送者 ID，不进入主 Agent 普通未读队列，也不因 Worker 常规对话回合结束唤醒主 Agent），主 Agent 继续在主时间线与其他话题正常工作
-- **AND** 该 Worker 获得宿主锁死当前话题的最小作用域工具（读本话题历史与受限附件、直接回复文字/规范化 OpenUI 交互卡片/本地图片与文件、向主 Agent 结构化上报、交还话题），直接以同一 Agent 身份无损交付；非绑定本人私聊的 Global 群聊直交回复仍遵守既有宿主出站审核（自动审核开启时按保留真实发送者身份的有界话题证据分类审核，关闭时 fail-closed 拒绝），绑定本人私聊免 LLM 审核
+- **AND** 该 Worker 获得宿主锁死当前话题的最小作用域工具（读本话题历史与受限附件、直接回复文字/规范化 OpenUI 交互卡片/本地图片与文件、向主 Agent 结构化上报、交还话题），直接以同一 Agent 第一人称身份无损交付（除非用户明确追问内部机制，否则不暴露 Worker / 主助手 / 移交拆层）；非绑定本人私聊的 Global 群聊直交回复仍遵守既有宿主出站审核（自动审核开启时按保留真实发送者身份的有界话题证据分类审核，关闭时 fail-closed 拒绝），绑定本人私聊免 LLM 审核
 - **AND** 移交期间主 Agent（含普通 Global 与 PA）尝试向该话题直接调用 `send_message` 会被统一前置写锁确定性拒绝（2 分钟超时回弹开放的一次性补答名额除外，且该名额仅在真实 `sent` 后扣减），但主 Agent 仍可只读查看该话题历史，或随时调用 `delegate_worker(action="undelegate"|"stop")` 收回或停止
 
 #### Scenario: 拒绝越界移交并保持普通后台 Worker 边界不变

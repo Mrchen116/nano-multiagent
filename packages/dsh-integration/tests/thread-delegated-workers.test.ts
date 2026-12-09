@@ -244,9 +244,12 @@ export function apply(ctx) {
       for (const name of ['thread_read', 'thread_reply', 'parent_report', 'thread_handback']) {
         expect(afterTurn1.workerToolsTurn1).toContain(name);
       }
-      // PA prompt does NOT contain the conflicting "Only the bound root PA ... delivers public replies" sentence.
+      // PA prompt does NOT contain the conflicting "Only the bound root PA ... delivers public replies" sentence,
+      // and enforces single first-person identity without leaking "the main assistant" to users.
       expect(afterTurn1.workerSystemTurn1).toContain('bound owner 1:1 DM thread');
       expect(afterTurn1.workerSystemTurn1).not.toContain('Only the bound root PA queries product conversations, delivers public replies');
+      expect(afterTurn1.workerSystemTurn1).toContain('Single visible identity:');
+      expect(afterTurn1.workerSystemTurn1).not.toContain('that the main assistant will handle it');
       // Routine worker turn completion did NOT wake root again (only turn 1 dispatch + turn 2 post-tool ack).
       expect(afterTurn1.rootTurns).toBeLessThanOrEqual(2);
 
