@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis';
 import { describe, expect, it, vi } from 'vitest';
 import { NanoApproval } from '../src/policy/approval.js';
+import { CodexApproval } from '../src/policy/codex.js';
 
 function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbox') {
   const events = [
@@ -165,6 +166,69 @@ describe('thread-delegated worker approval invariants', () => {
       ]);
     } finally {
       await dispose();
+    }
+  });
+
+  it('builds iterable RetainedInstructions ({ units, incomplete: false }) inside CodexApproval.review for threadReplyEvidence', async () => {
+    const ctx = new Context();
+    ctx.provide('agents' as any, {});
+    ctx.provide('llm' as any, {});
+    ctx.provide('tools' as any, { schemas: () => [] });
+    ctx.provide('systemPrompt' as any, {});
+    ctx.provide('approval' as any, {});
+    ctx.provide('workingDirectory' as any, { get: () => '/tmp' });
+    const fiber = ctx.plugin(CodexApproval, { boundRoot: () => undefined });
+    await fiber.await();
+    try {
+      const codex = ctx.get('codexApproval') as any;
+      const captured: any[] = [];
+      codex.sessions = {
+        run: vi.fn(async (plan: any) => {
+          captured.push(plan);
+          const retained = plan.retained();
+          expect(Array.isArray(retained.units)).toBe(true);
+          expect(retained.incomplete).toBe(false);
+          expect([...retained.units]).toEqual([
+            { source: 'delegated_thread_dispatch', text: 'Inspect checklist' },
+            { source: 'delegated_thread_human:0', text: '[Owner (owner)] Check checklist.md' },
+          ]);
+          const evidence = await plan.evidence();
+          expect(evidence.some((row: any) => row.thread_message?.sender_type === 'user' && row.thread_message?.is_owner === true)).toBe(true);
+          return {
+            kind: 'decision',
+            value: { behavior: 'allow', reason: 'Matches request', risk: 'low', authorization: 'explicit' },
+            metadata: { sessionId: 'rev-1', contextMode: 'full' },
+          };
+        }),
+        release: vi.fn(),
+        dispose: vi.fn(),
+      };
+      const res = await codex.review({
+        exec: { agent: fakeRootAgent('inbox'), callId: 'c1', signal: new AbortController().signal, name: 'thread_reply', arguments: { text: 'Checked!' } },
+        config: {
+          agentId: 'a', mode: 'global', provider: 'p', model: 'm',
+          approval: { enabled: true, rules: 'codex', dangerouslySkipPermissions: false, alwaysAllowTools: [], denyLimit: 3, totalDenyLimit: 20, askTimeoutSec: 30, unattendedFallback: 'deny', allow: [], softDeny: [], hardDeny: [], environment: [], globalRoot: '/tmp' },
+        },
+        sources: {} as any,
+        inherited: [],
+        messageContext: { target: 'conv-grp:root-1', sender: { type: 'agent', agent_id: 'a' }, recipient: { kind: 'group' }, channel: 'web' },
+        reviewer: { provider: 'p', model: 'm' },
+        worker: true,
+        threadReplyEvidence: {
+          threadTarget: 'conv-grp:root-1',
+          conversationId: 'conv-grp',
+          conversationName: 'Eng',
+          conversationType: 'group',
+          dispatchSummary: 'Inspect checklist',
+          recentMessages: [
+            { id: 'm1', sender_type: 'user', sender_name: 'Owner', is_owner: true, text: 'Check checklist.md' },
+          ],
+        },
+      });
+      expect(res.decision.behavior).toBe('allow');
+      expect(captured[0].purpose).toBe('thread-reply');
+    } finally {
+      await fiber.dispose();
     }
   });
 });

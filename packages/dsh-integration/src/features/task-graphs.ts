@@ -11,8 +11,8 @@ export const inject = ['tools', 'nanoProduct', 'systemPrompt'];
 /** Feature guidance is independent of the callable Task tool. */
 export function apply(ctx: Context, config: {mode?: string}) {
   ctx.systemPrompt.section({ name: 'nano-task-graphs', order: 810, text: ({agent}) => {
-    const workers = typeof ctx.get === 'function' ? ctx.get('nanoWorkers') as { isThreadWorker?: (id: string) => boolean } | undefined : undefined;
-    if (agent && workers?.isThreadWorker?.(agent.id)) {
+    const workers = typeof ctx.get === 'function' ? ctx.get('nanoWorkers') as { isThreadDelegated?: (id: string) => boolean } | undefined : undefined;
+    if (agent && workers?.isThreadDelegated?.(agent.id)) {
       return 'You execute a thread-delegated task. Read Task facts when needed; communicate directly inside your bound thread via thread_reply and report durable milestones or cross-thread Task updates to your parent via parent_report or thread_handback. The main Agent retains cross-thread delivery, waiting arrangements, and ongoing Task ownership. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.';
     }
     return isInternalExecution(agent) ? 'You execute an internal delegated task. Read Task facts when needed and report findings, actual changes, blockers and evidence to your parent. The main Agent owns public delivery, waiting arrangements and ongoing Task responsibility. Inherited Task state is context, not a fresh assignment; respect corrections and stops. Do not fabricate human consent or claim completion from a draft or internal handoff.' : [

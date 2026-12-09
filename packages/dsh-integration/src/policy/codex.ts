@@ -72,14 +72,12 @@ export class CodexApproval extends Service {
           recipient: request.messageContext,
         },
         retained: () => ({
-          instructions: retainedItems.map(item => ({
-            id: item.source,
-            turn: 0,
+          units: retainedItems.map(item => ({
             source: item.source,
             text: item.text,
           })),
-          omitted: 0,
-        }) as unknown as ReturnType<typeof retainInstructions>,
+          incomplete: false,
+        }),
         parse: parseCodexDecision,
       });
       return { ...result, metadata: { ...result.metadata, risk: result.decision.risk, authorization: result.decision.authorization } };
