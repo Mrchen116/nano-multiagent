@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ModelOption, ModelReasoningDescriptor } from "./im-agent-config-api";
 
-const KNOWN_REASONING_LEVELS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
+const KNOWN_REASONING_LEVELS = new Set(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 export function reasoningLevelLabel(level: string, t: TFunction): string {
   return KNOWN_REASONING_LEVELS.has(level)

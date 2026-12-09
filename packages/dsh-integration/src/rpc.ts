@@ -11,9 +11,35 @@ interface Frame { value: unknown; resolve(): void; reject(error: Error): void; k
 export type RpcFailureSource = 'input_closed' | 'input_error' | 'output_closed' | 'output_error' | 'protocol';
 const queueLimit = 256;
 
+/** Whitelisted scalar diagnostic metadata safe to cross the private stdio seam. */
+export interface RpcDiagnosticData {
+  diagnostic_code: string;
+  http_status?: number;
+  failed_model?: string;
+}
+
+function sanitizeRpcData(value: unknown): RpcDiagnosticData | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.diagnostic_code !== 'string' || !/^[a-z0-9_]{1,64}$/.test(raw.diagnostic_code)) return undefined;
+  const out: RpcDiagnosticData = { diagnostic_code: raw.diagnostic_code };
+  if (typeof raw.http_status === 'number' && Number.isInteger(raw.http_status) && raw.http_status >= 100 && raw.http_status <= 599) {
+    out.http_status = raw.http_status;
+  }
+  if (typeof raw.failed_model === 'string' && raw.failed_model.trim().length > 0 && raw.failed_model.length <= 200) {
+    out.failed_model = raw.failed_model;
+  }
+  return out;
+}
+
 /** A protocol failure retains its stable code without prescribing a retry. */
 export class RpcError extends Error {
-  constructor(readonly code: number, message: string) { super(message); this.name = 'RpcError'; }
+  readonly data?: RpcDiagnosticData;
+  constructor(readonly code: number, message: string, data?: RpcDiagnosticData) {
+    super(message);
+    this.name = 'RpcError';
+    this.data = sanitizeRpcData(data);
+  }
 }
 
 /** Keep response dispatch independent from handlers awaiting reverse calls. */
@@ -179,9 +205,11 @@ export class RpcPeer {
           const result = await entry.handler(message.params);
           response = {jsonrpc:'2.0', id:message.id, result:result ?? null};
         } catch (error) {
+          const data = error instanceof RpcError ? sanitizeRpcData(error.data) : undefined;
           response = {jsonrpc:'2.0', id:message.id, error:{
             code:error instanceof RpcError ? error.code : -32000,
             message:error instanceof Error ? error.message : 'Runtime operation failed',
+            ...(data ? { data } : {}),
           }};
         }
         await this.send(response).catch(error => this.fail(error));
@@ -203,8 +231,8 @@ export class RpcPeer {
       if (!pending) return;
       this.pending.delete(message.id);
       if (message.error && typeof message.error === 'object') {
-        const failure = message.error as { code: number; message: string };
-        pending.reject(new RpcError(failure.code, failure.message));
+        const failure = message.error as { code: number; message: string; data?: unknown };
+        pending.reject(new RpcError(failure.code, failure.message, sanitizeRpcData(failure.data)));
       } else pending.resolve(message.result);
     }
   }

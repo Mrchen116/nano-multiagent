@@ -914,10 +914,10 @@ struct AgentCreateView: View {
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
                 return draft.reasoning_effort.isEmpty
-                    ? (L("模型默认", "Model default") + (reasoning?.default.map { " · \($0)" } ?? ""))
-                    : draft.reasoning_effort
+                    ? (L("模型默认", "Model default") + (reasoning?.default.map { " · \(reasoningLevelLabel($0))" } ?? ""))
+                    : reasoningLevelLabel(draft.reasoning_effort)
             }
-            return draft.reasoning_effort.isEmpty ? L("模型固定或未报告", "Fixed or unreported") : draft.reasoning_effort
+            return draft.reasoning_effort.isEmpty ? L("模型固定或未报告", "Fixed or unreported") : reasoningLevelLabel(draft.reasoning_effort)
         }()
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
@@ -951,11 +951,11 @@ struct AgentCreateView: View {
             if reasoning?.kind == "selectable" {
                 Menu {
                     Picker(L("推理强度", "Reasoning effort"), selection: $draft.reasoning_effort) {
-                        Text(L("模型默认", "Model default") + (reasoning?.default.map { " · \($0)" } ?? "")).tag("")
+                        Text(L("模型默认", "Model default") + (reasoning?.default.map { " · \(reasoningLevelLabel($0))" } ?? "")).tag("")
                         if !draft.reasoning_effort.isEmpty && !(reasoning?.levels ?? []).contains(draft.reasoning_effort) {
-                            Text(draft.reasoning_effort + L("（原配置）", " (stored)")).tag(draft.reasoning_effort)
+                            Text(reasoningLevelLabel(draft.reasoning_effort) + L("（原配置）", " (stored)")).tag(draft.reasoning_effort)
                         }
-                        ForEach(reasoning?.levels ?? [], id: \.self) { Text($0).tag($0) }
+                        ForEach(reasoning?.levels ?? [], id: \.self) { Text(reasoningLevelLabel($0)).tag($0) }
                     }
                 } label: {
                     CrewdenRow(L("推理强度", "Reasoning effort"), subtitle: reasoningDisplay, symbol: "gauge.with.dots.needle.67percent", tone: .neutral) {

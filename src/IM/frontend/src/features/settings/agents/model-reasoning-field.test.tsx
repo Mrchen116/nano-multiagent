@@ -147,4 +147,48 @@ describe("ModelReasoningField", () => {
     expect(reasoningEffortAfterModelChange(nextOptions, "second-adjustable", "low")).toBe("medium");
     expect(reasoningEffortAfterModelChange(nextOptions, "fixed", "high")).toBeNull();
   });
+
+  it("localizes off and minimal reasoning levels in both English and Chinese", async () => {
+    const options: ModelOption[] = [
+      {
+        name: "claude-adaptive",
+        provider: "custom",
+        reasoning: { kind: "selectable", default: "medium", levels: ["off", "minimal", "medium", "max"] },
+      },
+    ];
+    const { rerender } = render(
+      <ModelReasoningField
+        idPrefix="eff"
+        modelOptions={options}
+        selectedModel="claude-adaptive"
+        value={null}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Off",
+      "Minimal",
+      "Medium",
+      "Maximum",
+    ]);
+
+    await act(async () => {
+      await i18n.changeLanguage("zh");
+    });
+    rerender(
+      <ModelReasoningField
+        idPrefix="eff"
+        modelOptions={options}
+        selectedModel="claude-adaptive"
+        value={null}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "关闭思考",
+      "极低",
+      "中",
+      "最大",
+    ]);
+  });
 });

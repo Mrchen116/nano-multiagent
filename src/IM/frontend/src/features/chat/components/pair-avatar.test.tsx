@@ -7,7 +7,6 @@ import { AvatarIdentities, ConversationAvatar, pairAvatarIds } from "./avatar";
 import { clearAvatarBlobStore } from "./avatar-blob-store";
 import { ConversationSidebar } from "./conversation-sidebar";
 import { pane } from "./message-pane-test-fixture";
-import { PendingConversationPane } from "./pending-conversation-pane";
 
 const SELF: Actor = { type: "user", id: "u-self", user_id: "u-self", display_name: "陈先生" };
 const PA: Actor = { type: "agent", id: "pa-main", user_id: "u-pa", display_name: "Personal Agent", role: "personal", avatar_variant: 3 };
@@ -157,7 +156,7 @@ describe("ConversationAvatar & PairAvatar", () => {
   });
 });
 
-describe("Sidebar, MessagePane, and PendingConversationPane integration", () => {
+describe("Sidebar and MessagePane pair-avatar integration", () => {
   it("renders pair avatars in AI collab sidebar rows and search hits, and disables single-agent activity trigger in observer headers", async () => {
     const agentCollab = makeConversation({
       id: "c-collab", title: "Personal Agent ↔ 家庭健康助手", type: "direct",
@@ -189,14 +188,10 @@ describe("Sidebar, MessagePane, and PendingConversationPane integration", () => 
           {pane(normalPa, { selfUserId: SELF.id, globalAgentIds: [PA.id] })}
         </div>
         <div data-testid="pending-observer">
-          <PendingConversationPane conversation={humanCollab} selfUserId={SELF.id} isMobile={false}>
-            <div />
-          </PendingConversationPane>
+          {pane(humanCollab, { selfUserId: SELF.id, messages: [], initialHistoryStatus: <div />, isMobile: false })}
         </div>
         <div data-testid="pending-mobile">
-          <PendingConversationPane conversation={humanCollab} selfUserId={SELF.id} isMobile={true}>
-            <div />
-          </PendingConversationPane>
+          {pane(humanCollab, { selfUserId: SELF.id, messages: [], initialHistoryStatus: <div />, isMobile: true })}
         </div>
       </AvatarIdentities>,
     );
@@ -221,7 +216,7 @@ describe("Sidebar, MessagePane, and PendingConversationPane integration", () => 
     expect(normalHeader.querySelector(".chat-pair-avatar")).toBeNull();
     expect(normalHeader.querySelector(".chat-agent-activity-trigger")).not.toBeNull();
 
-    // PendingConversationPane: pair avatar on desktop, hidden on mobile
+    // Unified loading-state MessagePane: pair avatar on desktop, hidden on mobile
     expect(screen.getByTestId("pending-observer").querySelector(".chat-pair-avatar")).not.toBeNull();
     expect(screen.getByTestId("pending-mobile").querySelector(".chat-pair-avatar")).toBeNull();
     expect(container).toBeTruthy();

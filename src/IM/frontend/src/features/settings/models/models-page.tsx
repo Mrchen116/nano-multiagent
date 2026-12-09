@@ -6,6 +6,7 @@ import { getCurrentLanguage, useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import { getOnboarding } from '../../onboarding/onboarding-api';
 import { ModelServicesPanel } from './model-services-panel';
+import { ModelSelect } from './model-select';
 
 /** Provide a permanent, computer-scoped home for model service management. */
 export function ModelsPage() {
@@ -27,7 +28,14 @@ export function ModelsPage() {
       <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={setEditing}>
         <div className="model-device">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
-          <label><span className="sr-only">{text('选择电脑', 'Choose computer')}</span><select disabled={editing} value={node.node_id} onChange={e => setNodeId(e.target.value)}>{state.data?.nodes.map(n => <option key={n.node_id} value={n.node_id}>{n.alias || n.node_name}</option>)}</select></label>
+          <ModelSelect
+            ariaLabel={text('选择电脑', 'Choose computer')}
+            disabled={editing}
+            value={node.node_id}
+            triggerClassName="model-device-select"
+            options={(state.data?.nodes ?? []).map(n => ({ value: n.node_id, label: n.alias || n.node_name }))}
+            onValueChange={setNodeId}
+          />
           <span className={`model-device-status ${node.status !== 'online' ? 'offline' : ''}`}>{node.status === 'online' ? text('在线', 'Online') : text('离线', 'Offline')}</span>
         </div>
         {staleNotice}

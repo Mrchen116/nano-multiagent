@@ -5,11 +5,122 @@ import type { CredentialRecord } from '@deepseek-ai/dsh-credentials';
 import type {} from '@deepseek-ai/dsh-settings';
 import { recordKeyFor, type PiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai';
 import { BlockAssembler } from '@deepseek-ai/dsh-llm';
-import type { RpcPeer } from './rpc.js';
+import { RpcError, type RpcDiagnosticData, type RpcPeer } from './rpc.js';
 
 type Profiles = Record<string, PiAiProviderProfile>;
 interface Candidate { id: string; providers: Profiles; provider: string; model?: string; models?: string[]; login?: boolean; api_key?: string }
+interface DiscoverInput { base_url: string; protocol: 'openai-completions' | 'anthropic-messages' | 'openai-responses' | 'google-generative-ai'; api_key?: string }
 interface Transaction { abort: AbortController; previous: Profiles; candidate: Candidate; tested: boolean; keyWritten: boolean; record?: CredentialRecord }
+
+export interface ResolvedModelReasoning {
+  id: string;
+  reasoning?: { default?: string; levels: string[] };
+}
+
+/** Classify upstream verification or discovery errors into redacted, closed-set diagnostics. */
+export function classifyModelError(
+  error: unknown,
+  context: { protocol?: string; baseURL?: string; model?: string; operation: 'test' | 'discover' },
+): RpcDiagnosticData {
+  const rec = error && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const code = typeof rec?.code === 'string' ? rec.code : '';
+  const rawMessage = typeof rec?.message === 'string'
+    ? rec.message
+    : error instanceof Error
+      ? error.message
+      : '';
+  let httpStatus: number | undefined;
+  if (typeof rec?.status === 'number' && Number.isInteger(rec.status) && rec.status >= 100 && rec.status <= 599) {
+    httpStatus = rec.status;
+  } else {
+    const statusMatch = /^([45]\d\d)\b/.exec(rawMessage.trim())
+      ?? /\banswered\s+([45]\d\d)\b/i.exec(rawMessage)
+      ?? /\bstatus(?:\s+code)?[:\s]+([45]\d\d)\b/i.exec(rawMessage);
+    if (statusMatch) {
+      const parsed = Number(statusMatch[1]);
+      if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) httpStatus = parsed;
+    }
+  }
+  const withMeta = (diagnostic_code: string, includeModel = false): RpcDiagnosticData => ({
+    diagnostic_code,
+    ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+    ...(includeModel && context.model ? { failed_model: context.model } : {}),
+  });
+
+  if (context.operation === 'discover' && code === 'DISCOVERY_UNSUPPORTED') {
+    return withMeta('discovery_unsupported');
+  }
+
+  const isAnthropicTrailingV1 = context.protocol === 'anthropic-messages'
+    && typeof context.baseURL === 'string'
+    && /\/v1\/?$/i.test(context.baseURL.trim());
+  const nonJsonHtml = /did not answer with json|<html\b|<!doctype\b|\bnginx\b|basic realm/i.test(rawMessage);
+  if (isAnthropicTrailingV1 && (httpStatus === 404 || httpStatus === 405 || nonJsonHtml)) {
+    return withMeta('anthropic_base_url_v1');
+  }
+
+  const isModelNotFound = (httpStatus === 400 || httpStatus === 404 || code === 'INVALID_REQUEST' || code === 'PI_AI_ERROR')
+    && (/\bmodel_not_found\b|\bunknown model\b|\bunsupported model\b|\binvalid model\b|\bmodel\b[^.\n]{0,80}\b(?:not found|does not exist|not available|not supported|not allowed|unavailable)\b|\b(?:not found|does not exist)\b[^.\n]{0,80}\bmodel\b/i.test(rawMessage));
+  if (isModelNotFound) {
+    return withMeta('model_not_found', true);
+  }
+
+  if (code === 'AUTH' || code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL' || httpStatus === 401 || httpStatus === 403) {
+    return withMeta('auth_failed');
+  }
+
+  if (httpStatus === 404 || httpStatus === 405 || (context.operation === 'discover' && /did not answer with json/i.test(rawMessage))) {
+    return withMeta('endpoint_not_found');
+  }
+
+  if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA' || code === 'RATE_LIMIT' || httpStatus === 429) {
+    return withMeta('quota_or_rate_limited');
+  }
+
+  if (code === 'INVALID_REQUEST' || httpStatus === 400 || httpStatus === 422) {
+    return withMeta('invalid_request', true);
+  }
+
+  if (code === 'SERVER' || (httpStatus !== undefined && httpStatus >= 500)) {
+    return withMeta('upstream_server_error');
+  }
+
+  if (code === 'TIMEOUT' || /\btime(?:d)?\s*out\b|\btimeout\b/i.test(rawMessage)) {
+    return withMeta('verification_timeout');
+  }
+
+  if (code === 'TRANSPORT' || /could not reach|\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|\bEHOSTUNREACH\b|\bENETUNREACH\b|\bECONNRESET\b|\bCERT_|TLS|SSL|fetch failed/i.test(rawMessage)) {
+    return withMeta('network_unreachable');
+  }
+
+  if (code === 'EMPTY_RESPONSE' || rawMessage === 'Model did not return text') {
+    return withMeta('empty_response', true);
+  }
+
+  return withMeta('connection_failed', true);
+}
+
+/** Resolve DSH-reported reasoning metadata for one configured provider/model pair. */
+export async function resolveModelReasoningInfo(
+  ctx: Context,
+  provider: string,
+  modelId: string,
+): Promise<{ default?: string; levels: string[] } | undefined> {
+  if (typeof ctx.llm?.resolveModelInfo !== 'function') return undefined;
+  try {
+    const info = await ctx.llm.resolveModelInfo(provider, modelId);
+    const efforts = info?.reasoning?.efforts;
+    if (!efforts?.length) return undefined;
+    const levels = efforts.map(effort => String(effort.id));
+    const defaultEffort = info.reasoning?.defaultEffort ? String(info.reasoning.defaultEffort) : undefined;
+    return {
+      ...(defaultEffort && levels.includes(defaultEffort) ? { default: defaultEffort } : {}),
+      levels,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 /** Expose native model configuration/authentication through the existing stdio seam. */
 export class NativeModelSetup {
@@ -21,6 +132,7 @@ export class NativeModelSetup {
   constructor(private readonly ctx: Context, private readonly peer: Pick<RpcPeer, 'handle' | 'notify'>,
     private readonly onChanged?: (providers: Profiles) => Promise<void> | void) {
     peer.handle('model.setup.catalog', () => this.catalog());
+    peer.handle('model.setup.discover', value => this.discoverEndpoint(value as DiscoverInput));
     peer.handle('model.setup.snapshot', () => this.snapshot());
     peer.handle('model.setup.sync', value => this.sync(value as Awaited<ReturnType<NativeModelSetup['snapshot']>>));
     peer.handle('model.setup.credential', async value => {
@@ -81,6 +193,40 @@ export class NativeModelSetup {
       .map(model => ({...model, inputModalities: ['text', 'image'],
         reasoning: {default: 'low', levels: ['low', 'medium', 'high', 'xhigh', 'max']}}))];
   }
+  private async discoverEndpoint(input: DiscoverInput) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), 20_000);
+    try {
+      const discovered = await this.ctx.llm.discoverModels(
+        'llm-pi-ai',
+        {
+          baseURL: input.base_url,
+          api: input.protocol,
+          ...(input.api_key ? { apiKey: input.api_key } : {}),
+        },
+        controller.signal,
+      );
+      return {
+        models: discovered.map(model => {
+          const inputModalities = model.inputModalities?.filter((m): m is 'text' | 'image' => m === 'text' || m === 'image');
+          return {
+            id: model.id,
+            ...(model.name ? { name: model.name } : {}),
+            ...(typeof model.contextWindow === 'number' && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? { context_window: model.contextWindow } : {}),
+            ...(typeof model.maxTokens === 'number' && Number.isSafeInteger(model.maxTokens) && model.maxTokens > 0 ? { max_tokens: model.maxTokens } : {}),
+            ...(inputModalities && inputModalities.length > 0 ? { input: inputModalities } : {}),
+          };
+        }),
+      };
+    } catch (error) {
+      const diagnostic = controller.signal.aborted
+        ? { diagnostic_code: 'verification_timeout' }
+        : classifyModelError(error, { protocol: input.protocol, baseURL: input.base_url, operation: 'discover' });
+      throw new RpcError(-32000, 'Model discovery failed', diagnostic);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   private async catalog() {
     const entries = this.ctx.llm.listConfigurableProviders().filter(item => item.settingsNs === 'llm-pi-ai' && !item.declared);
     return Promise.all(entries.map(async item => ({provider: item.provider, display_name: item.displayName,
@@ -111,12 +257,14 @@ export class NativeModelSetup {
   private notice(candidate: Candidate, state: 'waiting' | 'testing', data: { message?: string; code?: string; url?: string } = {}) {
     this.peer.notify('model.setup.notice', { id: candidate.id, state, ...data });
   }
-  private async test(candidate: Candidate): Promise<{ cancelled?: boolean }> {
+  private async test(candidate: Candidate): Promise<{ cancelled?: boolean; resolved_models?: ResolvedModelReasoning[] }> {
     if (this.transaction) throw new Error('A model setup operation is already running');
     // The first-run path adds routes; editing one used by an Agent belongs to configuration management.
     if (Object.hasOwn(this.providers, candidate.provider)) throw new Error('This provider is already configured');
     const transaction: Transaction = { abort: new AbortController(), previous: structuredClone(this.providers), candidate, tested: false, keyWritten: false };
     this.transaction = transaction;
+    const providerProfile = candidate.providers[candidate.provider] as { api?: string; baseURL?: string } | undefined;
+    let currentModel: string | undefined;
     try {
       if (candidate.login) {
         if (candidate.provider !== 'openai-codex') throw new Error('Unsupported subscription provider');
@@ -146,27 +294,44 @@ export class NativeModelSetup {
       transaction.abort.signal.throwIfAborted();
       await this.apply(candidate.providers);
       this.notice(candidate, 'testing');
-      for (const model of candidate.models ?? [candidate.model!]) {
-      const assembly = new BlockAssembler();
-      await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification' }, async () => {
-        for await (const chunk of this.ctx.llm.stream({
-          provider: candidate.provider, model, maxTokens: 128,
-          messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word READY.' }] }],
-          signal: transaction.abort.signal,
-        })) assembly.push(chunk);
-      });
-      if (assembly.finish.kind === 'error' || assembly.finish.kind === 'aborted' || !assembly.blocks().some(block => block.type === 'text' && block.text.trim())) throw new Error('Model did not return text');
+      const models = candidate.models ?? [candidate.model!];
+      for (const model of models) {
+        currentModel = model;
+        const assembly = new BlockAssembler();
+        await withStandaloneRetry({ timeoutMs: 45_000, purpose: 'model-verification' }, async () => {
+          for await (const chunk of this.ctx.llm.stream({
+            provider: candidate.provider, model, maxTokens: 128,
+            messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with the single word READY.' }] }],
+            signal: transaction.abort.signal,
+          })) assembly.push(chunk);
+        });
+        if (assembly.finish.kind === 'error') throw assembly.finish.failure;
+        if (assembly.finish.kind === 'aborted') throw new Error('Model verification aborted');
+        if (!assembly.blocks().some(block => block.type === 'text' && block.text.trim())) {
+          throw { code: 'EMPTY_RESPONSE', message: 'Model did not return text' };
+        }
       }
       transaction.abort.signal.throwIfAborted();
+      const resolvedModels: ResolvedModelReasoning[] = [];
+      for (const model of models) {
+        const reasoning = await resolveModelReasoningInfo(this.ctx, candidate.provider, model);
+        if (reasoning) resolvedModels.push({ id: model, reasoning });
+      }
       transaction.tested = true;
-      return {};
-    } catch {
+      return resolvedModels.length > 0 ? { resolved_models: resolvedModels } : {};
+    } catch (error) {
       delete candidate.api_key;
       const cancelled = transaction.abort.signal.aborted;
       await this.finish(false);
       if (cancelled) return { cancelled: true };
-      // Provider exceptions can include request headers or body. Never serialize them into product RPC.
-      throw new Error('Model connection verification failed');
+      const diagnostic = classifyModelError(error, {
+        protocol: providerProfile?.api,
+        baseURL: providerProfile?.baseURL,
+        model: currentModel,
+        operation: 'test',
+      });
+      // Provider exceptions can include request headers or body. Never serialize raw text into product RPC.
+      throw new RpcError(-32000, 'Model connection verification failed', diagnostic);
     }
   }
   private async finish(commit: boolean): Promise<void> {

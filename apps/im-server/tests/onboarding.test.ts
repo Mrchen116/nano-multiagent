@@ -215,6 +215,93 @@ it('projects nested model metadata and dependency errors without returning crede
   expect((await app.inject({method: 'POST', url: '/im/v1/nodes/mine/setup', headers, payload: {action: 'save', models: [{id: 'm', context_window: -1}]}})).statusCode).toBe(422);
 });
 
+it('relays discover, validates and projects reasoning_efforts, discovered_models and redacted error diagnostics without leaking credentials', async () => {
+  const { app, headers, owner } = await fixture();
+  app.im.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES('mine',?,'Laptop','online','',0,'')").run(owner);
+  const rpc = vi.spyOn(app.im.gateway, 'request').mockResolvedValue({
+    revision: 'r2',
+    services: [{
+      provider: 'custom-1',
+      display_name: 'Claude Proxy',
+      protocol: 'anthropic-messages',
+      base_url: 'https://claude.example',
+      credential_stored: true,
+      models: [{
+        name: 'custom-1/claude-opus',
+        id: 'claude-opus',
+        reasoning_efforts: { off: null, low: 'low', high: 'max', api_key: 'never-leak-nested' },
+      }],
+    }],
+    models: [{ provider: 'custom-1', model: 'custom-1/claude-opus' }],
+    catalog: [],
+    discovered_models: [{ id: 'claude-opus', name: 'Claude Opus', context_window: 200000, secret: 'never-leak-discover' }],
+    default_model: 'custom-1/claude-opus',
+    workspace_base: '/w',
+    error: { code: 'model_not_found', message: 'Missing', http_status: 404, failed_model: 'ghost', raw: 'never-leak-raw' },
+  });
+
+  // Discover action passes through and returns full SetupStatus + discovered_models.
+  const discoverRes = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'discover', protocol: 'anthropic-messages', base_url: 'https://claude.example', api_key: 'write-only' },
+  });
+  expect(discoverRes.statusCode).toBe(200);
+  expect(discoverRes.body).not.toContain('never-leak');
+  expect(discoverRes.json().discovered_models).toEqual([{ id: 'claude-opus', name: 'Claude Opus', context_window: 200000 }]);
+  expect(discoverRes.json().services[0].models[0].reasoning_efforts).toEqual({ off: null, low: 'low', high: 'max' });
+  expect(discoverRes.json().error).toEqual({ code: 'model_not_found', message: 'Missing', http_status: 404, failed_model: 'ghost' });
+  expect(rpc).toHaveBeenCalledWith('mine', 'node.setup.request', {
+    action: 'discover',
+    protocol: 'anthropic-messages',
+    base_url: 'https://claude.example',
+    api_key: 'write-only',
+  });
+
+  // Save accepts valid reasoning_efforts (both object and null) and rejects invalid level/value with 422.
+  const saveOk = await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: {
+      action: 'save',
+      revision: 'r2',
+      source: 'custom',
+      protocol: 'google-generative-ai',
+      base_url: 'https://generativelanguage.googleapis.com/v1beta',
+      api_key: 'gm-key',
+      models: [
+        { id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', high: 'high' } },
+        { id: 'gemini-2.5-flash', reasoning_efforts: null },
+      ],
+    },
+  });
+  expect(saveOk.statusCode).toBe(200);
+  expect(rpc.mock.calls.at(-1)?.[2]).toMatchObject({
+    action: 'save',
+    protocol: 'google-generative-ai',
+    models: [
+      { id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', high: 'high' } },
+      { id: 'gemini-2.5-flash', reasoning_efforts: null },
+    ],
+  });
+
+  expect((await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'save', revision: 'r2', models: [{ id: 'm', reasoning_efforts: { bogus: 'x' } }] },
+  })).statusCode).toBe(422);
+
+  expect((await app.inject({
+    method: 'POST',
+    url: '/im/v1/nodes/mine/setup',
+    headers,
+    payload: { action: 'save', revision: 'r2', models: [{ id: 'm', reasoning_efforts: { low: '' } }] },
+  })).statusCode).toBe(422);
+});
+
 it('enforces strict HTTPS by default and enables self-contained Desktop materials only under IM_ALLOW_PRIVATE_HTTP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'nano-private-install-'));
   const privateBase = 'http://10.24.8.15:9000/releases/v0.2.0/';

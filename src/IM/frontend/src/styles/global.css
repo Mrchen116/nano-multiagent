@@ -1732,8 +1732,6 @@ body {
 }
 
 .chat-pane-pending-header { min-height: 67px; }
-/* Reserve the single-draft composer footprint until writing permissions are confirmed. */
-.chat-pane-pending-composer { min-height: 7.9rem; }
 
 .chat-pane-back {
   display: inline-flex;
@@ -5525,7 +5523,6 @@ a.im-md-link--in-app:hover {
     padding: 0;
     cursor: pointer;
   }
-  .chat-pane-pending-composer { min-height: 5.65rem; }
   .chat-workspace-back { position: absolute; top: 10px; left: 14px; z-index: 1; }
   .chat-workspace-back + .chat-pane .chat-pane-header { padding-left: 68px; min-height: 65px; }
   .chat-pane-messages {

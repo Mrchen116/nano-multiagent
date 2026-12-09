@@ -156,3 +156,66 @@ it('projects computer_use feature as default_on=false with default_on=false nano
   );
   expect(missingSkill.features.find(f => f.key === 'computer_use')).toMatchObject({ default_on: false, available: false });
 });
+
+it('projects custom reasoning_efforts and runtime catalog model_reasoning fallback into models and /effort', () => {
+  const node = {
+    llm: {
+      default_model: 'openai/o3',
+      providers: [
+        {
+          name: 'openai',
+          native: true,
+          models: [{ name: 'openai/o3', id: 'o3' }],
+        },
+        {
+          name: 'custom-anth',
+          protocol: 'anthropic-messages' as const,
+          base_url: 'https://claude.example',
+          models: [{ name: 'custom-anth/claude-4', id: 'claude-4', reasoning_efforts: { off: null, low: 'low', high: 'max' } }],
+        },
+      ],
+    },
+  } as NodeConfigurationFile;
+
+  const catalog = {
+    tools: [],
+    skills: [],
+    model_reasoning: {
+      'openai\u0000o3': { default: 'medium', levels: ['low', 'medium', 'high'] },
+    },
+  };
+
+  const projected = projectCapabilities(catalog, node, {
+    agentId: 'a1',
+    revision: '1',
+    provider: 'openai',
+    model: 'o3',
+    toolAllowlist: [],
+  });
+  expect(projected.models).toEqual([
+    {
+      name: 'openai/o3',
+      provider: 'openai',
+      display_name: 'o3',
+      provider_display_name: 'openai',
+      reasoning: { kind: 'selectable', default: 'medium', levels: ['low', 'medium', 'high'] },
+    },
+    {
+      name: 'custom-anth/claude-4',
+      provider: 'custom-anth',
+      display_name: 'claude-4',
+      provider_display_name: 'custom-anth',
+      reasoning: { kind: 'selectable', default: 'high', levels: ['off', 'low', 'high'] },
+    },
+  ]);
+  expect(projected.commands.find(c => c.name === 'effort')?.description).toContain('low, medium, high');
+
+  const customAgent = projectCapabilities(catalog, node, {
+    agentId: 'a2',
+    revision: '1',
+    provider: 'custom-anth',
+    model: 'claude-4',
+    toolAllowlist: [],
+  });
+  expect(customAgent.commands.find(c => c.name === 'effort')?.description).toContain('off, low, high');
+});

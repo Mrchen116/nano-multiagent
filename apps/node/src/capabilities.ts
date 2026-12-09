@@ -1,5 +1,6 @@
 import {definitionsForRole, featureClosure, fixedTools} from '@nano/product-contracts/capabilities';
 import type { AgentConfiguration, WorkerRuntimeCatalogItem } from "@nano/product-contracts";
+import { resolveModelReasoning, type RuntimeModelReasoningFallback } from "./providers.js";
 import type { NodeConfigurationFile } from "./configuration.js";
 
 function isDefaultOnBuiltinSkill(name: string, agent?: AgentConfiguration): boolean {
@@ -19,6 +20,7 @@ function projectSkillSourceGroup(source?: string): string | undefined {
 
 interface Catalog {
   workflows?: { name: string; description: string }[];
+  model_reasoning?: Record<string, RuntimeModelReasoningFallback>;
   tools: {
     name: string;
     description: string;
@@ -46,11 +48,25 @@ export function projectCapabilities(
     (!agent ||
       agent.toolAllowlist === undefined ||
       agent.toolAllowlist.includes("workflow"));
-  const model = agent
-    ? node.llm.providers.find(provider => provider.name === agent.provider)?.models.find(model => (model.id ?? model.name) === agent.model)
-    : node.llm.providers.flatMap(provider => provider.models).find(model => model.name === node.llm.default_model);
-  const levels =
-    typeof model?.reasoning === "object" ? (model.reasoning.levels ?? []) : [];
+  const resolvedEntry = agent
+    ? (() => {
+        const provider = node.llm.providers.find(p => p.name === agent.provider);
+        const found = provider?.models.find(m => (m.id ?? m.name) === agent.model);
+        return provider && found ? { provider, model: found } : undefined;
+      })()
+    : (() => {
+        for (const provider of node.llm.providers) {
+          const found = provider.models.find(m => m.name === node.llm.default_model);
+          if (found) return { provider, model: found };
+        }
+        return undefined;
+      })();
+  const reasoningFor = (providerName: string, entry: NodeConfigurationFile["llm"]["providers"][number]["models"][number]) => {
+    const fallback = catalog.model_reasoning?.[`${providerName}\u0000${entry.id ?? entry.name}`];
+    return resolveModelReasoning(entry, fallback);
+  };
+  const activeReasoning = resolvedEntry ? reasoningFor(resolvedEntry.provider.name, resolvedEntry.model) : undefined;
+  const levels = activeReasoning?.kind === "selectable" ? activeReasoning.levels : [];
   return {
     relay: true,
     send_message: true,
@@ -60,17 +76,20 @@ export function projectCapabilities(
     tool_approval_model: node.llm.tool_approval_model ?? null,
     ...(workerRuntimesCatalog ? { worker_runtimes: [...workerRuntimesCatalog] } : {}),
     models: node.llm.providers.flatMap((provider) =>
-      provider.models.map((model) => ({
-        name: model.name,
-        provider: provider.name,
-        display_name: model.display_name ?? model.id ?? model.name,
-        provider_display_name: provider.display_name ?? provider.name,
-        ...(typeof model.reasoning === "object"
-          ? { reasoning: { kind: "selectable", ...model.reasoning } }
-          : model.reasoning
-            ? { reasoning: { kind: "fixed" } }
-            : {}),
-      })),
+      provider.models.map((model) => {
+        const reasoning = reasoningFor(provider.name, model);
+        return {
+          name: model.name,
+          provider: provider.name,
+          display_name: model.display_name ?? model.id ?? model.name,
+          provider_display_name: provider.display_name ?? provider.name,
+          ...(reasoning?.kind === "selectable"
+            ? { reasoning: { kind: "selectable", default: reasoning.default, levels: reasoning.levels } }
+            : reasoning?.kind === "fixed"
+              ? { reasoning: { kind: "fixed" } }
+              : {}),
+        };
+      }),
     ),
     tools: catalog.tools.filter(tool => tool.name !== 'memory').map((tool) => ({
       name: tool.name,
