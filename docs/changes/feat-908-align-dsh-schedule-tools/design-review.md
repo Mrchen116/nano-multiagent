@@ -226,3 +226,108 @@ Round 1 提出的全部 3 项 CRITICAL、5 项 WARNING 及 2 项 Recommendations
 ### Recommendations
 
 无。
+
+
+## Round 3
+
+- **Reviewer target**: Independent Gate 2 Design Reviewer (`subagent:self`, conversation `2b6be8f3-db66-4030-95ed-b75728ce6b05`, same reviewer as Rounds 1–2, independent of author `d8bb0e83-776c-423a-99e6-4b4ef259a595`)
+- **review_mode**: `full`
+- **mode_reason**: Round 2 之后用户变更了需求与核心工具面边界（Q3 决定下线 `schedule_run` 与 `schedule_history`，将模型侧定时工具面由 6 项收口为与 DSH `0.2.2` 一致的 4 项），波及 `spec.md`、`product-contracts`、`personal-assistant`（`global-agent.ts`/`store.ts`）、`dsh-integration`、`deployment-prompt.md` 与 3 份 delta-spec，按 `change-design-reviewer` 规则启用 `full` 模式重审全链路。
+- **started_at**: `2026-12-09T15:36:45+09:00`
+- **completed_at**: `2026-12-09T15:38:30+09:00`
+- **duration**: `1m45s`
+
+### Verdict
+
+**Issues Found** — `1 CRITICAL / 0 WARNING`（另附 `1 Recommendation`）
+
+下线 `schedule_run` 与 `schedule_history` 收口为 DSH `0.2.2` 四工具面的整体方案、`deployment-prompt.md` 的 4 旧工具确定性迁移/防提权规则、以及 3 份 delta-spec 均与 `spec.md` 高度一致；但在 `packages/personal-assistant/src/store.ts` 移除 `schedule_runs` 建表与清理的设计处存在 **SQLite 外键约束缺陷**（`R3-C1`），若按当前写法实施将导致存量生产节点删除曾运行过 `schedule_run` 的 Agent 时 `purgeAgent` 报 `FOREIGN KEY constraint failed`。
+
+### Coverage 与证据
+
+1. **4 工具收口与全仓清理链路核实（发现 1 CRITICAL → R3-C1）**
+   - `packages/product-contracts/src/capabilities.ts:64`（4 工具 `schedule_create`/`list`/`view`/`edit`）、`runtime-rpc-schedule.ts:47`（移除 `scheduleActions.run`，保留 `scheduleActions.history` 仅作内部测试/评测只读诊断 RPC）、`runtime-product-call.ts:55–56`（移除 `'schedule.run'` 与 `'schedule.history'`）：核对无跨包遗留调用方；`evals/pa-eval-rig.test.ts` 与 `packages/product-contracts/tests/runtime-rpc.test.ts` 的诊断调用由保留的 `scheduleActions.history` 继续承接。
+   - `packages/dsh-integration/src/`：`features/cron.ts`（仅注册 4 工具）、`index.ts:1077–1095`（移除 `scheduleHandlers.run`）、`capabilities.ts:27,167`（`MAIN_AGENT_EXCLUSIVE_TOOLS` 与 `isOrdinaryChild || workRole` 均收口为 4 工具）、`capability-state.ts:33`（撤回锁更新为 `['schedule_create', 'schedule_edit']`）、`policy/approval.ts:300`（只读免审更新为 `['schedule_list', 'schedule_view']`）、`evaluation/{halo,halo-runtime}.ts` 与 `apps/node/src/migration.ts:13` 均已覆盖。
+   - 历史事件只读兼容面（`schedule-evidence.ts:15,24`、`work-projection.ts:29,32`、`AgentWorkModels.swift:61`）保留对既有 JSONL 轨迹中历史 `triggerKind: 'manual'` 记录的只读投影，不破坏旧工作历史渲染。
+   - **`packages/personal-assistant/src/store.ts`（L65, L77, L271–290）发现缺陷**：`NodeStore` 开启了 `PRAGMA foreign_keys=ON;`（L65），历史建表 `schedule_runs` 含无级联外键 `session_id TEXT NOT NULL REFERENCES sessions(session_id)`（L77），`purgeAgent`（L271–289）先删 `schedule_runs` 再删 `sessions`。`design.md` L221 误将方法名写为 `deleteAgent` 且给出“移除对 `schedule_runs` 的强假定清理，或仅在旧库存在该表时条件跳过”——两条路径都会在存量生产库执行 `DELETE FROM sessions` 时触发外键约束失败（→ **R3-C1**）。
+
+2. **`deployment-prompt.md` 4 旧工具清退与防提权算法核实（通过）**
+   - 核对 `deployment-prompt.md`（L12–22, L32–52, L64–90, L108–112）：`RETIRED = {'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'}`，`EDIT_LEGACY = {'schedule_update', 'schedule_delete'}`。
+   - 边界推演验证通过：含 `update`/`delete`（含同时含 `run`/`history`）在 `firstEditIdx` 原地插入 `schedule_view`/`schedule_edit` 并剔除全部 4 个 `RETIRED` 后按首次出现去重；仅含 `run`/`history`（`firstEditIdx === -1`）仅移除这两项而不额外赋予 `schedule_view`/`schedule_edit`；已迁移数组二次执行零变更；IM DB 与节点 `config.yaml` 数组顺序及 `agentConfigurationFingerprint` 完全一致；Step 1/3 SQL 均完整覆盖 4 个旧工具名及 `json_type(value, '$.status') IS NULL`。
+
+3. **Agent Context Engineering 专项审查（设计模式，本轮增量核实，通过）**
+   - 主会话模型工具集从 6 项净减为 4 项（与 DSH `0.2.2` 同构），降低首轮 Tool Schema Token 并消除 `schedule_run` 诱导异步自触发原地等待的隐患；`schedule_list` / `schedule_view` 自带 `lastDelivery` 覆盖最近一次触发核对诉求；内置 Skills（含 `nano-plugin-development/references/verification.md:9` 旧 `schedule_run` 指引与 `nanoassistant-docs/references/{automation,skills-tools-memory}.md`）已纳入同步清单。
+   - 普通子 Agent、Worker 与 Auto 审批模型边界均同步收口为 4 工具（`schedule_list`、`schedule_view` 只读免审；`schedule_create`、`schedule_edit` 过审批）。
+
+4. **Delta-spec 核实（通过，附 1 条合并清晰度建议 → R3-R1）**
+   - `specs/gateway/heartbeat-cron.md`：更新了 `Heartbeat 由 Feature 启停，Cron 按有效工具与已保存安排执行`（主段 + `关闭两项 Feature...` + `配置与任务管理即时生效` + 明确移除 `立即运行与执行历史` Scenario）、`自动任务执行保留配置任务与实时人工同意的区别`（移除手动运行）、`Cron SHALL 保护生效安排并兑现单工具操作`；核对 canonical `docs/specs/gateway/heartbeat-cron.md` 全文无残留 `schedule_run` / `schedule_history` / 手动运行矛盾条款。
+   - `specs/gateway/agent-capabilities.md`：两处 Requirement（L11–14 与 L20–24）均已同步收口为 4 工具 `schedule_create/list/view/edit`。
+   - `specs/gateway/tool-approval.md`：两处 Scenario（L11–21）均已移除 `schedule_history` 与 `schedule_run`。
+
+5. **未受影响范围（`retained_from: Round 1 & Round 2`）**
+   - 上游 `@deepseek-ai/dsh-schedule@0.2.2-rc.5` 与 `@deepseek-ai/dsh-util-time@0.2.2-rc.5` 公开导出与逻辑时钟设计（Round 1）、`ScheduleDeletions` 乐观锁与冲突清理状态机（Round 2）、`apps/im-server/src/agent-settings.ts` 投影与旧快照降级（Round 2）、Web/Desktop/iOS 设置页 `rrule` 格式化与暂停态时间隐藏及 `specs/im/{agents-nodes,ios-client}.md`（Round 2）、以及 iOS `build.sh unit-test` 与 `project.pbxproj` 注册规范（Round 2）均保持有效，沿用前两轮核实证据。
+
+### 历史问题闭环
+
+Round 1 全部问题已于 Round 2 `closed`；Round 2 无遗留问题。
+
+### Issues
+
+#### `R3-C1` [CRITICAL] `NodeStore` 移除 `schedule_runs` 建表后，`purgeAgent` 若移除或跳过清理会在存量生产库触发 `FOREIGN KEY constraint failed`
+
+- **位置**：`design.md` §关键决策 #1（L118）、§接口与数据流 §3（L221）
+- **证据**：
+  1. 实际 `packages/personal-assistant/src/store.ts:65` 开启了 `PRAGMA foreign_keys=ON;`。
+  2. `packages/personal-assistant/src/store.ts:77` 在所有既有生产节点 `node.sqlite3` 中已创建表 `schedule_runs (input_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, schedule_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(session_id), requested_at TEXT NOT NULL)`——**引用 `sessions(session_id)` 且未声明 `ON DELETE CASCADE`**。
+  3. `packages/personal-assistant/src/store.ts:271–289` 的清理方法名为 **`purgeAgent`**（而非 `design.md` L221 所写的 `deleteAgent`），当前在 L273 先 `DELETE FROM schedule_runs WHERE agent_id=?`，再于 L289 执行 `DELETE FROM sessions WHERE agent_id=?`。
+  4. `design.md` L221 写作：“移除 `store.ts` 的 `prepareScheduleRun` / `scheduleRuns` 与新建表 `schedule_runs`（`deleteAgent` 移除对 `schedule_runs` 的强假定清理，或仅在旧库存在该表时条件跳过，避免新库报错）”——无论是“移除清理”还是“旧库存在该表时跳过”，只要存量 `node.sqlite3` 的 `schedule_runs` 中存在该 Agent 的任意历史记录，执行 `purgeAgent` 时 L289 `DELETE FROM sessions WHERE agent_id=?` 就会因外键约束直接抛 `SQLITE_CONSTRAINT_FOREIGNKEY`。
+- **未修后果**：升级后的生产节点删除历史上曾触发过 `schedule_run` 的 Agent 时，`NodeStore.purgeAgent` 事务直接报错失败，导致 Agent 永久无法完成清理删除。
+- **修订要求**：
+  - 将 `design.md` L118 与 L221 中的方法名更正为 `NodeStore.purgeAgent`；
+  - 明确规定安全行为：新库不再创建 `schedule_runs` 表，但 `purgeAgent` 在删除 `sessions` 之前**必须检查旧库是否存在 `schedule_runs` 表**（`SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'`），**存在时必须执行 `DELETE FROM schedule_runs WHERE agent_id=?`**（仅在表不存在时跳过），确保新库不报 `no such table`、存量生产库不报 `FOREIGN KEY constraint failed` 且不破坏版本回退。
+
+### Recommendations
+
+- **`R3-R1`**：在 `specs/gateway/heartbeat-cron.md` L25（`### Requirement: 自动任务执行保留配置任务与实时人工同意的区别` 下）明确标注 `替换原 Cron及手动运行的来源 Scenario`，与 L9（`移除原 立即运行与执行历史 Scenario`）写法保持一致，防止归并 canonical spec 时因 Scenario 改名误保留旧条目。
+
+
+### Author Resolutions
+
+- **`R3-C1`** — `accepted`：核实 `packages/personal-assistant/src/store.ts:65,77,271–289` 启用了 `PRAGMA foreign_keys=ON` 且 `schedule_runs.session_id REFERENCES sessions(session_id)` 无 `ON DELETE CASCADE`，清理方法为 `NodeStore.purgeAgent`。已修订 `design.md`（§关键决策 #1、§接口与数据流 §3、§Runbook for Reviewer）：修正方法名为 `NodeStore.purgeAgent`，明确新库停止创建 `schedule_runs` 表，在 `purgeAgent` 删除 `sessions` 前查询 `sqlite_master`，存在遗留 `schedule_runs` 表时必须先执行 `DELETE FROM schedule_runs WHERE agent_id=?`（仅在表不存在时跳过），并在单测中覆盖新库与含 `schedule_runs` 行旧库的 `purgeAgent` 回归验证。
+- **`R3-R1`** — `accepted`：已在 `specs/gateway/heartbeat-cron.md` 明确标注 `Cron 到期运行的来源` 替换原 `Cron及手动运行的来源` Scenario，确保 delta-spec 归并无歧义。
+
+
+## Round 4
+
+- **Reviewer target**: Independent Gate 2 Design Reviewer (`subagent:self`, conversation `2b6be8f3-db66-4030-95ed-b75728ce6b05`, same reviewer as Rounds 1–3, independent of author `d8bb0e83-776c-423a-99e6-4b4ef259a595`)
+- **review_mode**: `closure`
+- **mode_reason**: 本轮仅修订 Round 3 遗留的 1 项 CRITICAL（`R3-C1` `NodeStore.purgeAgent` 遗留 `schedule_runs` 外键清理）与 1 项 Recommendation（`R3-R1` `heartbeat-cron.md` 替换标注），无其他需求、边界、接口或 Milestone 变化；采用 `closure` 模式核实闭环，未受影响范围沿用 Round 3 `full` 审查证据。
+- **started_at**: `2026-12-09T15:39:53+09:00`
+- **completed_at**: `2026-12-09T15:40:13+09:00`
+- **duration**: `20s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL / 0 WARNING`
+
+`R3-C1` 与 `R3-R1` 均已准确闭环，无未解决缺陷；本 unit（4 工具对齐 DSH `0.2.2`、下线 `schedule_run`/`schedule_history`、逻辑时钟 `rrule`、三端设置页与一次性部署迁移）通过 Gate 2 设计审查，可进入 `M1-align-dsh-schedule-tools` 实施阶段。
+
+### Coverage 与证据
+
+- **闭环范围**：逐行核查 `design.md`（L118, L221, L304）与 `specs/gateway/heartbeat-cron.md`（L25），确认 `NodeStore.purgeAgent` 命名修正、遗留 `schedule_runs` 表存在性检查与先删后清 `sessions` 的外键安全顺序、双库（新库 + 含遗留 `schedule_runs` 行旧库）单测验证要求以及 delta-spec 替换说明均已落实。
+- **未受影响范围（`retained_from: Round 3`）**：4 工具契约、`deployment-prompt.md`、Agent Context、前端三端展示、iOS `build.sh unit-test` 及全部其余 delta-spec 均未再修改，沿用 Round 3 `full` 审查（及 Round 1–2）已核实证据。
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | Round 4 核实证据 | 状态 |
+|---|---|---|---|
+| `R3-C1` | `accepted` | `design.md` L118, L221 更正方法名为 `NodeStore.purgeAgent`，明确新库停止建表，在 `purgeAgent` 删除 `sessions` 前查询 `sqlite_master` 并在遗留 `schedule_runs` 存在时必须先执行 `DELETE FROM schedule_runs WHERE agent_id=?`（仅表不存在时跳过）；L304 Runbook 同步纳入新库与含遗留 `schedule_runs` 行旧库清理单测 | `closed` |
+| `R3-R1` | `accepted` | `specs/gateway/heartbeat-cron.md` L25 明确标注 `下方 Cron 到期运行的来源 替换原 Cron及手动运行的来源 Scenario` | `closed` |
+
+### Issues
+
+无（`0 CRITICAL / 0 WARNING`）。
+
+### Recommendations
+
+无。
