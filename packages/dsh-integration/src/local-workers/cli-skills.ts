@@ -45,6 +45,7 @@ function clipDescription(raw: string): string {
 function isSkillAllowed(config: AgentConfiguration | undefined, name: string, source: string): boolean {
   if (name === 'skill-creator') return false;
   if (name === 'nano-computer-use') return source === 'builtin' && allowsComputerUseSkill(config);
+  if (name === 'nano-interactive-ui' && config?.features?.intelligent_ui === false) return false;
   return !config?.skillSelection?.names.includes(name);
 }
 

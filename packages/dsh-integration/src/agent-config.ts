@@ -283,7 +283,14 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     scope.skills = agent.ctx.plugin(Skills, {config, isWorkWorker, isInternalChild: internal}); await scope.skills.await();
     const isThreadWorker = role === 'worker' && this.host.get('nanoWorkers')?.isThreadDelegated(agent.id) === true;
     if (internal && role !== 'subagent') {
-      scope.disposeThreadTools = GlobalMode.registerChildGuidance(agent.ctx, config.mode !== 'global', role === 'worker' || role === 'worker-fork', this.host.tools.get('send_message'), isThreadWorker);
+      scope.disposeThreadTools = GlobalMode.registerChildGuidance(
+        agent.ctx,
+        config.mode !== 'global',
+        role === 'worker' || role === 'worker-fork',
+        this.host.tools.get('send_message'),
+        isThreadWorker,
+        config.features?.intelligent_ui !== false,
+      );
     }
     else if (!internal && config.mode === 'global') {
       await this.mountDelegation(scope);

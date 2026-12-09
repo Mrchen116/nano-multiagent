@@ -358,4 +358,144 @@ describe('GlobalAgent thread delegation routing, guardrails, and lifecycle', () 
       store.close();
     }
   });
+
+  it('parses real conversation.query(action=read) shape chronologically in worker.thread.reply.evidence and preserves PA replay owner provenance', async () => {
+    const { store, inbox } = agentSessionStores();
+    const paConfig: AgentConfiguration = {
+      ...testAgent('global'),
+      personal: { ownerId: 'owner', ownerName: 'Owner', conversationId: 'conv-owner-dm', sources: { revision: 1, excludedConversationIds: [] } } as any,
+    };
+    const stopCalls: Array<Record<string, unknown>> = [];
+    const product = createGlobalAgent({
+      agents: [paConfig],
+      store,
+      inbox,
+      runtime: {
+        request: async (method, args: any) => {
+          if (method === 'worker.thread.deliver') return { delivered: true, state: 'running' };
+          if (method === 'worker.thread.stop') { stopCalls.push(args); return { stopped: true, state: 'interrupted' }; }
+          if (method === 'session.submit') return { accepted: true, durable: true, acceptedSeq: 1 };
+          return { events: [], durable: true, status: 'idle', children: [] };
+        },
+      },
+      relay: {
+        request: async (type, payload: any) => {
+          if (type === 'conversation.query') {
+            if (payload.action === 'info') {
+              return {
+                type: 'conversation.query.result',
+                payload: {
+                  ok: true,
+                  result: {
+                    id: 'conv-owner-dm',
+                    name: 'Owner DM',
+                    type: 'direct',
+                    channel: 'web',
+                    members: [{ type: 'user', user_id: 'owner' }, { type: 'agent', user_id: 'a' }],
+                  },
+                },
+              };
+            }
+            if (payload.action === 'read') {
+              // Exact IM conversation.query(action="read") newest-first block-array format.
+              return {
+                type: 'conversation.query.result',
+                payload: {
+                  ok: true,
+                  result: {
+                    thread_root: {
+                      message_id: 'root-ev',
+                      sender: { id: 'owner', name: 'Test User', kind: 'user', is_owner: true },
+                      source_time: '2026-12-09T06:00:00Z',
+                      content: [{ type: 'text', text: 'Root topic from owner' }],
+                    },
+                    messages: [
+                      {
+                        message_id: 'm-reply-2',
+                        sender: { id: 'u_alice', name: 'Alice', kind: 'user' },
+                        source_time: '2026-12-09T06:02:00Z',
+                        content: [{ type: 'text', text: 'Second reply' }],
+                      },
+                      {
+                        message_id: 'm-reply-1',
+                        sender: { id: 'agent:a', name: 'PA', kind: 'agent' },
+                        source_time: '2026-12-09T06:01:00Z',
+                        content: [{ type: 'text', text: 'First agent reply' }],
+                      },
+                    ],
+                  },
+                },
+              };
+            }
+            if (payload.action === 'describe') {
+              return {
+                type: 'conversation.query.result',
+                payload: { ok: true, result: { conversations: (payload.targets ?? []).map((target: string) => ({ target, name: 'Owner DM' })) } },
+              };
+            }
+            return { type: 'conversation.query.result', payload: { ok: true, result: { ok: true } } };
+          }
+          return { type: 'ack', payload: { message_id: 'ack-1' } };
+        },
+      },
+    });
+    try {
+      await product.call(callOf('thread_delegation.bind', {
+        worker_id: 'w-ev', label: 'Evidence & PA replay', runtime: 'dsh', thread_target: 'conv-owner-dm:root-ev',
+      }));
+
+      // 1. worker.thread.reply.evidence normalizes real IM read response chronologically with authentic sender_type/is_owner/text.
+      const ev = await product.call(callOf('worker.thread.reply.evidence', { worker_id: 'w-ev' }, 'w-ev')) as any;
+      expect(ev.recent_messages).toEqual([
+        {
+          id: 'root-ev',
+          sender_type: 'user',
+          sender_name: 'Test User',
+          sender_id: 'owner',
+          is_owner: true,
+          time: '2026-12-09T06:00:00Z',
+          text: 'Root topic from owner',
+        },
+        {
+          id: 'm-reply-1',
+          sender_type: 'agent',
+          sender_name: 'PA',
+          sender_id: 'agent:a',
+          time: '2026-12-09T06:01:00Z',
+          text: 'First agent reply',
+        },
+        {
+          id: 'm-reply-2',
+          sender_type: 'user',
+          sender_name: 'Alice',
+          sender_id: 'u_alice',
+          is_owner: false,
+          time: '2026-12-09T06:02:00Z',
+          text: 'Second reply',
+        },
+      ]);
+
+      // 2. PA replay via explicit stop-word preserves personal_delivery='participant' and sender.is_owner=true in inbox.check & inbox.read.
+      await product.receive(makeInput({
+        conversation_id: 'conv-owner-dm',
+        metadata: { conversation_type: 'direct', channel: 'web', thread_root_message_id: 'root-ev' },
+        message: { id: 'm-pa-stop', conversation_id: 'conv-owner-dm', content: '停下，帮我发给团队' },
+      }));
+      expect(stopCalls.at(-1)).toMatchObject({ workerId: 'w-ev', reason: 'stop_word' });
+      const checked = inbox.check('a', true);
+      expect(checked.sources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ target: 'conv-owner-dm:root-ev', delivery: 'participant' }),
+        ]),
+      );
+      const readPage = inbox.read('a', 'main', 'r-pa-replay', { target: 'conv-owner-dm:root-ev' }) as any;
+      expect(readPage.delivery).toBe('participant');
+      expect(readPage.messages).toHaveLength(1);
+      expect(readPage.messages[0].sender).toMatchObject({ is_owner: true });
+    } finally {
+      await product.stop();
+      inbox.close();
+      store.close();
+    }
+  });
 });

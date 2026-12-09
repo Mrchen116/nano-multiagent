@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
 import { describe, expect, it, vi } from 'vitest';
-import { NanoApproval } from '../src/policy/approval.js';
+import { NanoApproval, classifyDispatchTurn } from '../src/policy/approval.js';
 import { CodexApproval } from '../src/policy/codex.js';
 
 function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbox') {
@@ -189,10 +189,10 @@ describe('thread-delegated worker approval invariants', () => {
           expect(Array.isArray(retained.units)).toBe(true);
           expect(retained.incomplete).toBe(false);
           expect([...retained.units]).toEqual([
-            { source: 'delegated_thread_dispatch', text: 'Inspect checklist' },
-            { source: 'delegated_thread_human:0', text: '[Owner (owner)] Check checklist.md' },
+            { source: 'delegated_thread_human:m1', text: '[Owner (owner)] Check checklist.md' },
           ]);
           const evidence = await plan.evidence();
+          expect(evidence.some((row: any) => row.delegated_thread_dispatch?.parent_assignment_context === 'Inspect checklist')).toBe(true);
           expect(evidence.some((row: any) => row.thread_message?.sender_type === 'user' && row.thread_message?.is_owner === true)).toBe(true);
           return {
             kind: 'decision',
@@ -230,5 +230,14 @@ describe('thread-delegated worker approval invariants', () => {
     } finally {
       await fiber.dispose();
     }
+  });
+
+  it('classifies external_event and heartbeat dispatch turns fail-closed without fabricating interactive=true', () => {
+    const ext = classifyDispatchTurn(fakeRootAgent('external_event'));
+    expect(ext).toMatchObject({ interactive: false, externalEvent: true, unattended: true });
+    const hb = classifyDispatchTurn(fakeRootAgent('heartbeat'));
+    expect(hb).toMatchObject({ interactive: false, externalEvent: false, unattended: true });
+    const inbox = classifyDispatchTurn(fakeRootAgent('inbox'));
+    expect(inbox).toMatchObject({ interactive: true, externalEvent: false, unattended: false });
   });
 });

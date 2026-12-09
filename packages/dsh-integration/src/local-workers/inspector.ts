@@ -240,8 +240,10 @@ function decodeCursor<T>(cursor: string): T {
 export function computeDshUsage(
   events: readonly SessionEvent[],
   inheritedEventCount: number,
+  includeInFlightTurn = false,
 ): WorkerUsageSnapshot {
   const turnTokens = new Map<number, { sum: number; missing: boolean; seen: boolean }>();
+  const settledTurns = new Set<number>();
   let turnCount = 0;
   let totalTokens: number | undefined;
   let tokensPartial = false;
@@ -262,8 +264,22 @@ export function computeDshUsage(
       turnTokens.set(turn, bucket);
     } else if (event.type === 'turn/end') {
       turnCount++;
+      settledTurns.add(event.data.turn);
       const bucket = turnTokens.get(event.data.turn);
       if (bucket?.seen) {
+        totalTokens = (totalTokens ?? 0) + bucket.sum;
+        if (bucket.missing) tokensPartial = true;
+      } else {
+        tokensPartial = true;
+      }
+    }
+  }
+
+  if (includeInFlightTurn) {
+    for (const [turn, bucket] of turnTokens) {
+      if (settledTurns.has(turn)) continue;
+      turnCount++;
+      if (bucket.seen) {
         totalTokens = (totalTokens ?? 0) + bucket.sum;
         if (bucket.missing) tokensPartial = true;
       } else {

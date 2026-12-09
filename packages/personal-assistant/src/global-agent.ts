@@ -942,10 +942,7 @@ export class GlobalAgent {
       const replayedIds = new Set<string>();
       for (const msg of item.unanswered) {
         replayedIds.add(msg.message.id);
-        if (config.personal) {
-          this.personal.admitTrusted(config, binding, msg);
-        }
-        inbox.receive(msg, true, now, true);
+        this.replayDelegatedMessage(config, binding, msg, now);
       }
       for (const msgId of item.settledMessageIds) {
         if (!replayedIds.has(msgId)) inbox.settleMessageRelays(config.agentId, msgId, 'completed');
@@ -1073,7 +1070,19 @@ export class GlobalAgent {
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender}};
               if (obsDelegated && !this.options.inbox.input(config.agentId, message.id)) {
-                await this.ingestDelegatedMessage(config, obsDelegated, obsInput);
+                const obsCommand = controlText(obsInput);
+                const obsIsTaskNotice = (obsInput.message.system_notice as { kind?: string } | undefined)?.kind === 'task_graph';
+                const obsIsDelegatedStop = obsInput.message.sender_type === 'user' && obsCommand === '/stop';
+                const obsIsRootOnlyControl =
+                  obsInput.message.sender_type === 'user'
+                  && (obsCommand === '/new' || sessionControl(obsInput, config) !== undefined);
+                if (obsIsDelegatedStop) {
+                  await this.handleDelegatedStopCommand(config, obsDelegated, obsInput);
+                } else if (!obsIsRootOnlyControl && !obsIsTaskNotice) {
+                  await this.ingestDelegatedMessage(config, obsDelegated, obsInput);
+                } else {
+                  await this.ingest(obsInput, true);
+                }
               } else {
                 await this.ingest(obsInput, true);
               }
@@ -1772,7 +1781,7 @@ export class GlobalAgent {
       if(previous.state==='unknown' || previous.state==='sending') {
         const status=await this.options.relay.request('agent.message.status',{node_id:this.options.nodeId,agent_id:binding.agentId,operation_id:call.operationId});
         if(status.payload.found===true) {
-          return confirm(status.payload,previous.source ? JSON.parse(previous.source) as PublicationPosition : savedCall());
+          return finalizeSendResult(confirm(status.payload,previous.source ? JSON.parse(previous.source) as PublicationPosition : savedCall()));
         }
       }
     }
@@ -2452,8 +2461,8 @@ export class GlobalAgent {
     const replayedIds = new Set<string>();
     for (const msg of released.unanswered) {
       replayedIds.add(msg.message.id);
-      if (config?.personal) this.personal.admitTrusted(config, binding, msg);
-      this.options.inbox.receive(msg, true, now, true);
+      if (config) this.replayDelegatedMessage(config, binding, msg, now);
+      else this.options.inbox.receive(msg, true, now, true);
     }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
@@ -2488,15 +2497,27 @@ export class GlobalAgent {
       if (!url.startsWith(`/im/v1/conversations/${active.conversationId}/`)) {
         throw new Error('Attachment does not belong to the delegated thread conversation');
       }
-      const page = await this.query(binding, { action: 'read', target: active.threadTarget, limit: 50 });
-      const allMessages = [
-        ...(page.thread_root && typeof page.thread_root === 'object' ? [page.thread_root as Record<string, unknown>] : []),
-        ...(Array.isArray(page.messages) ? (page.messages as Record<string, unknown>[]) : []),
-      ];
-      const matchesThread = allMessages.some(msg => {
-        const atts = Array.isArray(msg.attachments) ? (msg.attachments as { url?: unknown }[]) : [];
-        return atts.some(att => att?.url === url);
-      });
+      let matchesThread = false;
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < 5 && !matchesThread; pageIndex++) {
+        const page = await this.query(binding, {
+          action: 'read',
+          target: active.threadTarget,
+          limit: 50,
+          ...(cursor ? { cursor } : {}),
+        });
+        const allMessages = [
+          ...(pageIndex === 0 && page.thread_root && typeof page.thread_root === 'object' ? [page.thread_root as Record<string, unknown>] : []),
+          ...(Array.isArray(page.messages) ? (page.messages as Record<string, unknown>[]) : []),
+        ];
+        matchesThread = allMessages.some(msg => {
+          const atts = Array.isArray(msg.attachments) ? (msg.attachments as { url?: unknown }[]) : [];
+          return atts.some(att => att?.url === url);
+        });
+        const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor ? page.next_cursor : undefined;
+        if (!nextCursor || nextCursor === cursor) break;
+        cursor = nextCursor;
+      }
       if (!matchesThread) {
         throw new Error('Attachment was not found in the delegated thread');
       }
@@ -2543,42 +2564,75 @@ export class GlobalAgent {
       time?: string;
       text: string;
     }> = [];
+    const extractEvidenceText = (content: unknown): string => {
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        const parts: string[] = [];
+        for (const block of content) {
+          if (typeof block === 'string') {
+            if (block.trim()) parts.push(block);
+            continue;
+          }
+          if (!block || typeof block !== 'object') continue;
+          const item = block as Record<string, unknown>;
+          if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
+            parts.push(item.text);
+          } else if (typeof item.text === 'string' && item.text.trim()) {
+            parts.push(item.text);
+          } else if (typeof item.file_name === 'string' && item.file_name) {
+            parts.push(`[Attachment: ${item.file_name}]`);
+          } else if (typeof item.type === 'string' && item.type) {
+            parts.push(`[${item.type}]`);
+          }
+        }
+        return parts.join('\n');
+      }
+      return content == null ? '' : JSON.stringify(content);
+    };
     try {
       const page = await this.query(binding, { action: 'read', target: active.threadTarget, limit: 15 });
-      const rawMessages = [
-        ...(page.thread_root && typeof page.thread_root === 'object' ? [page.thread_root as Record<string, unknown>] : []),
-        ...(Array.isArray(page.messages) ? (page.messages as Record<string, unknown>[]) : []),
-      ].slice(-15);
+      // conversation.query(action="read") returns newest-first messages; normalize to chronological order and keep thread_root first.
+      const repliesChronological = (Array.isArray(page.messages) ? (page.messages as Record<string, unknown>[]) : []).slice().reverse();
+      const rootMsg = page.thread_root && typeof page.thread_root === 'object' ? (page.thread_root as Record<string, unknown>) : undefined;
+      const rootId = rootMsg ? String(rootMsg.message_id ?? rootMsg.id ?? '') : '';
+      const dedupedReplies = repliesChronological.filter(msg => {
+        const mid = String(msg.message_id ?? msg.id ?? '');
+        return !rootId || mid !== rootId;
+      });
+      const rawMessages = rootMsg
+        ? [rootMsg, ...dedupedReplies.slice(-14)]
+        : dedupedReplies.slice(-15);
       for (const msg of rawMessages) {
         const sender = (msg.sender && typeof msg.sender === 'object' ? msg.sender : {}) as Record<string, unknown>;
-        const rawType = String(msg.sender_type ?? sender.type ?? 'system');
+        const rawType = String(sender.kind ?? sender.type ?? msg.sender_type ?? 'system').toLowerCase();
         const senderType: 'user' | 'agent' | 'system' =
-          rawType === 'user' || rawType === 'agent' || rawType === 'system' ? rawType : 'system';
+          rawType === 'user' || rawType === 'human' ? 'user' : rawType === 'agent' ? 'agent' : 'system';
         const senderId = typeof sender.id === 'string' ? sender.id : typeof msg.sender_user_id === 'string' ? msg.sender_user_id : undefined;
-        const senderName = String(sender.display_name ?? sender.username ?? senderId ?? senderType);
+        const senderName = String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType);
         const isOwner = senderType === 'user' && (sender.is_owner === true || senderId === binding.ownerId);
-        const contentText = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+        const time = typeof msg.source_time === 'string' ? msg.source_time : typeof msg.created_at === 'string' ? msg.created_at : undefined;
+        const contentText = extractEvidenceText(msg.content);
         recent.push({
-          id: String(msg.id ?? msg.message_id ?? ''),
+          id: String(msg.message_id ?? msg.id ?? ''),
           sender_type: senderType,
           sender_name: senderName,
           ...(senderId ? { sender_id: senderId } : {}),
           ...(senderType === 'user' ? { is_owner: isOwner } : {}),
-          ...(typeof msg.created_at === 'string' ? { time: msg.created_at } : {}),
+          ...(time ? { time } : {}),
           text: contentText.slice(0, 1600),
         });
       }
     } catch {
       for (const item of this.options.store.threadDelegations.recentMessages(binding.agentId, workerId, 15)) {
-        const rawType = item.message.sender_type;
+        const rawType = String(item.message.sender_type ?? 'system').toLowerCase();
         const senderType: 'user' | 'agent' | 'system' =
-          rawType === 'user' || rawType === 'agent' || rawType === 'system' ? rawType : 'system';
+          rawType === 'user' || rawType === 'human' ? 'user' : rawType === 'agent' ? 'agent' : 'system';
         const sender = (item.message.sender ?? {}) as Record<string, unknown>;
         const senderId = typeof sender.id === 'string' ? sender.id : item.message.sender_user_id;
         recent.push({
           id: item.message.id,
           sender_type: senderType,
-          sender_name: String(sender.display_name ?? sender.username ?? senderId ?? senderType),
+          sender_name: String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType),
           ...(senderId ? { sender_id: senderId } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
@@ -2710,8 +2764,8 @@ export class GlobalAgent {
     const replayedIds = new Set<string>();
     for (const msg of released.unanswered) {
       replayedIds.add(msg.message.id);
-      if (config?.personal) this.personal.admitTrusted(config, binding, msg);
-      this.options.inbox.receive(msg, true, now, true);
+      if (config) this.replayDelegatedMessage(config, binding, msg, now);
+      else this.options.inbox.receive(msg, true, now, true);
     }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
@@ -2762,8 +2816,7 @@ export class GlobalAgent {
     const replayedIds = new Set<string>();
     for (const msg of released.unanswered) {
       replayedIds.add(msg.message.id);
-      if (config.personal) this.personal.admitTrusted(config, binding, msg);
-      this.options.inbox.receive(msg, true, now, true);
+      this.replayDelegatedMessage(config, binding, msg, now);
     }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(config.agentId, msgId, 'completed');
@@ -2806,8 +2859,7 @@ export class GlobalAgent {
       const replayedIds = new Set<string>();
       for (const msg of replayList) {
         replayedIds.add(msg.message.id);
-        if (config.personal) this.personal.admitTrusted(config, binding, msg);
-        this.options.inbox.receive(msg, true, now, true);
+        this.replayDelegatedMessage(config, binding, msg, now);
       }
       for (const msgId of released.settledMessageIds) {
         if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(config.agentId, msgId, 'completed');
@@ -2954,8 +3006,7 @@ export class GlobalAgent {
     if (!claimed.length) return;
     const binding = await this.main(config);
     for (const item of claimed) {
-      if (config.personal) this.personal.admitTrusted(config, binding, item.input);
-      this.options.inbox.receive(item.input, true, now, true);
+      this.replayDelegatedMessage(config, binding, item.input, now);
       const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, item.delegation.threadTarget);
       const shortMsgId = this.options.store.toolReferences.messageRef(config.agentId, item.messageId);
       await this.submitThreadDelegationNotice(
@@ -3002,6 +3053,30 @@ export class GlobalAgent {
     );
   }
 
+  /** Replay an unanswered delegated-thread message to the main Inbox while preserving trusted PA owner-DM provenance. */
+  private replayDelegatedMessage(
+    config: AgentConfiguration,
+    binding: SessionBinding,
+    msg: RelayInput,
+    now: number,
+  ): void {
+    const replayed = structuredClone(msg);
+    if (config.personal) {
+      delete replayed.metadata.personal_unclassified;
+      replayed.metadata.personal_delivery = 'participant';
+      replayed.metadata.personal_is_owner =
+        replayed.message.sender_type === 'user' && replayed.message.sender_user_id === config.personal.ownerId;
+      replayed.metadata.owner_direct = true;
+      replayed.metadata.addressed_to_agent = true;
+      replayed.metadata.conversation_type = replayed.metadata.conversation_type ?? 'direct';
+      replayed.metadata.channel = replayed.metadata.channel ?? 'web';
+      this.options.inbox.receive(replayed, true, now, true);
+      this.options.store.receive(binding.sessionId, replayed);
+      return;
+    }
+    this.options.inbox.receive(replayed, true, now, true);
+  }
+
   private async releaseDelegationAndReplayToMain(
     config: AgentConfiguration,
     binding: SessionBinding,
@@ -3020,8 +3095,7 @@ export class GlobalAgent {
     const replayedIds = new Set<string>();
     for (const msg of released.unanswered) {
       replayedIds.add(msg.message.id);
-      if (config.personal) this.personal.admitTrusted(config, binding, msg);
-      this.options.inbox.receive(msg, true, now, true);
+      this.replayDelegatedMessage(config, binding, msg, now);
     }
     for (const msgId of released.settledMessageIds) {
       if (!replayedIds.has(msgId)) this.options.inbox.settleMessageRelays(config.agentId, msgId, 'completed');

@@ -8,7 +8,7 @@ export function apply(ctx: Context, config: {mode?: string}) {
     const internal = isInternalExecution(agent);
     const isThreadWorker = Boolean(internal && agent && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id));
     if (isThreadWorker) {
-      return `Choose the format that reduces the user's effort to understand and act. Proactively use Intelligent UI for complex information, comparisons, forms, or decision cards. Load nano-interactive-ui before generating UI, then deliver directly in your bound thread using thread_reply(interactive={ source }) (map any send_message example in the skill to thread_reply without target). You can send the UI on its own; use verified data, and remember UI interactions do not grant new business permissions.`;
+      return `Proactively use Intelligent UI for complex comparisons, forms, or decision cards in your bound thread: load nano-interactive-ui first and send via thread_reply(interactive={ source }). You can send the UI on its own; use verified data, and remember UI interactions do not grant new business permissions.`;
     }
     if (internal && config.mode === 'global') return `For an interactive deliverable, load nano-interactive-ui and follow the requested format. Return the prepared source to your parent for delivery. Use verified data; UI interactions do not grant business permissions.`;
     return [`Choose the format that reduces the user's effort to understand and act. Follow task-specific delivery guidance and respect requested formats. Otherwise, prefer text for brief answers, emotional conversation, and standalone writing.

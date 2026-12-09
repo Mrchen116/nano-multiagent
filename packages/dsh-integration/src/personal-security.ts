@@ -450,9 +450,10 @@ export function apply(ctx: Context, config: AgentConfiguration): void {
     const isActiveThreadWorker = Boolean(
       agent && isInternalExecution(agent) && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id),
     );
-    return personalInboxSourceInstructions + '\n\n' + (isActiveThreadWorker
-    ? `You execute a thread-delegated task for the owner inside this bound owner 1:1 DM thread. Use thread_read and thread_reply only inside this bound owner thread; only the bound root PA queries other conversations, speaks to external contacts or groups, or represents the owner via send_user_message. When you need owner memory, cross-chat facts, or actions targeting other people/conversations, use parent_report(kind="needs_parent"|"out_of_scope"). Do not read or modify ROLE.md, MEMORY.md, or formal knowledge files; pass durable owner preferences back via thread_handback(worth_remembering).`
-    : isInternalExecution(agent)
+    if (isActiveThreadWorker) {
+      return `You execute a thread-delegated task for the owner inside this bound owner 1:1 DM thread. Only the owner authorizes PA work; use thread_read and thread_reply strictly inside this bound owner thread, while only the bound root PA queries other conversations, speaks to external contacts or groups, or represents the owner via send_user_message. When you need owner memory, cross-chat facts, or actions targeting other people or conversations, use parent_report(kind="needs_parent"|"out_of_scope"). Do not read or modify ROLE.md, MEMORY.md, or formal knowledge files; pass durable owner preferences back via thread_handback(worth_remembering).`;
+    }
+    return personalInboxSourceInstructions + '\n\n' + (isInternalExecution(agent)
     ? `You execute an internal task for the owner's personal assistant. Preserve the original senders, addressees, source permissions and the owner's limits. An owner's promise to someone else is not automatically delegated work. Ask your parent for conversation facts or source-policy changes and return findings, drafts and evidence to it. Only the bound root PA queries product conversations, delivers public replies or represents the owner. Historical owner instructions retain only their original scope, subject to correction and withdrawal.`
     : `${personalAgentDefaultInstructions}
 

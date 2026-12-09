@@ -75,6 +75,32 @@ export type NanoApprovalOptions =
       readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
     };
 
+/** Classify the latest root turn's dispatch attendance and provenance from durable session events. */
+export function classifyDispatchTurn(agent: Agent): {
+  dispatchTurn?: number;
+  dispatchSeq?: number;
+  externalEvent: boolean;
+  unattended: boolean;
+  interactive: boolean;
+} {
+  const events = agent.session.snapshotEvents();
+  const dispatch = events.findLast(event => event.type === 'turn/start');
+  const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
+    .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
+  const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
+  const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
+    && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
+  const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
+    source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+  return {
+    ...(dispatch?.data.turn !== undefined ? { dispatchTurn: dispatch.data.turn } : {}),
+    ...(dispatch?.seq !== undefined ? { dispatchSeq: dispatch.seq } : {}),
+    externalEvent,
+    unattended,
+    interactive,
+  };
+}
+
 /** One automatic reviewer; native dispatch, approval audit and cancellation stay native. */
 export class NanoApproval extends Service {
   static inject = ['tools', 'approval', 'permissionPresets', 'llm', 'agents', 'storageDomain', 'nanoProduct', 'ccApproval', 'codexApproval', 'workingDirectory'];
@@ -461,27 +487,19 @@ export class NanoApproval extends Service {
       };
     }
     const config = this.config(agent);
-    const events = agent.session.snapshotEvents();
-    const dispatch = events.findLast(event => event.type === 'turn/start');
-    const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
-      .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
-    const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
-    const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
-      && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
-    const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
-      source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+    const classified = classifyDispatchTurn(agent);
     const owner = config?.personal?.ownerId;
     return {
       agent,
       row,
       assignment,
       dispatchCallId,
-      dispatchTurn: dispatch?.data.turn,
-      dispatchSeq: dispatch?.seq,
-      externalEvent,
-      unattended,
-      interactive,
-      humanEvidence: dispatch ? retainInstructions(agent, [], owner, dispatch.seq) : undefined,
+      dispatchTurn: classified.dispatchTurn,
+      dispatchSeq: classified.dispatchSeq,
+      externalEvent: classified.externalEvent,
+      unattended: classified.unattended,
+      interactive: classified.interactive,
+      humanEvidence: classified.dispatchSeq !== undefined ? retainInstructions(agent, [], owner, classified.dispatchSeq) : undefined,
       ask,
     };
   }

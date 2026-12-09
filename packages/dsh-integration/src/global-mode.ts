@@ -3,7 +3,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type {} from './product-bridge.js';
-import { THREAD_WORKER_INSTRUCTIONS, ThreadDelegationRefusalError } from './local-workers/manager.js';
+import { threadWorkerInstructions, ThreadDelegationRefusalError } from './local-workers/manager.js';
 import { THREAD_WORKER_TOOLS } from './local-workers/report-bridge.js';
 import { isRasterImageMime, workerRuntimes, type WorkerRuntime } from '@nano/product-contracts';
 import type { AgentConfiguration } from './index.js';
@@ -169,7 +169,7 @@ Use read_worker(action="list"|"summary"|"read") for read-only inspection of all 
 
 All workers (DSH and external CLI alike) work in your workspace by default and receive its repository instructions. They do not inherit your conversations or memory and have no access to Main-Agent-exclusive capabilities: cross-chat IM history, attachment downloads, and general public IM messaging (inbox, conversations, read_messages, search_messages, threads, download_attachment, public send_message), formal memory and ROLE.md maintenance (memory_maintenance), host management and orchestration (events, propose_event_source, plugin_manager, workflow, task_graph, schedule_*, delegate_worker, read_worker)${paExclusiveNote}. Handle tasks that require Main-Agent-exclusive tools yourself. When a delegated task depends on chat evidence, memory points, or management/diagnostic facts that only you can inspect, gather those facts and usable materials in the main session first and include them in the handoff rather than dispatching a worker empty-handed.
 
-Direct thread delegation (optional): When a matter lives inside a Nano IM thread and benefits from lossless multi-turn back-and-forth, interactive OpenUI cards, or deep iterative collaboration without relaying every turn through you, pass thread_target="<chat_id>:<root_message_id>" on delegate_worker(action="start", ...) (${config.personal ? 'for Personal Assistants, ONLY Owner 1:1 DM threads are eligible; external group threads, main timelines, and external channels are rejected' : 'Global supports Nano IM web DM and group threads; main timelines and threads with unread messages are rejected'}). Omit thread_target for ordinary background tasks.
+Direct thread delegation (optional): When a matter lives inside a Nano IM thread and benefits from lossless multi-turn back-and-forth, interactive OpenUI cards, or deep iterative collaboration without relaying every turn through you, pass thread_target="<chat_id>:<root_message_id>" on delegate_worker(action="start", ...) (${config.personal ? 'for Personal Assistants, ONLY Owner 1:1 DM threads are eligible; external group threads, main timelines, external channels, and threads with unread messages are rejected' : 'Global supports Nano IM web DM and group threads; main timelines and threads with unread messages are rejected'}). Omit thread_target for ordinary background tasks.
 - Opening message order: Either send your brief opening acknowledgment to that thread via send_message BEFORE calling delegate_worker(action="start", thread_target=...), OR skip sending one and let the worker post the first reply directly. Once delegated, the thread is write-locked against concurrent main-Agent send_message (except when a 2-minute unanswered-message fallback opens 1 temporary reply slot), while read_messages and read_worker remain available.
 - While delegated, subsequent human messages, card clicks, quotes, and attachments in that thread route directly to the worker and do not wake you. Respond promptly when the worker wakes you with needs_parent (supply the missing memory/context via delegate_worker(action="send", worker_id, message)), handle out_of_scope requests in the main session, and use delegate_worker(action="undelegate"|"stop", worker_id) to reclaim thread control whenever needed. When the worker finishes and calls thread_handback, review its summary and worth_remembering without re-sending what it already replied in the thread.
 
@@ -431,7 +431,7 @@ export function registerUserMessage(ctx: Context): void {
  *   completeTaskOwner: Whether this ordinary Global/PA first-level child owns the
  *     complete delegated matter. Defaults to the existing child guidance.
  */
-export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition, isThreadWorker = false): (() => void) | undefined {
+export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition, isThreadWorker = false, intelligentUiEnabled = true): (() => void) | undefined {
   if (inheritedProductSend) {
     if (nativeSend) ctx.tools.register(nativeSend);
     else {
@@ -453,7 +453,7 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
           if (!agent) throw new Error('Thread worker tool requires an active Agent');
           const workers = typeof ctx.get === 'function' ? ctx.get('nanoWorkers') : undefined;
           if (!workers) throw new Error('Worker host is unavailable');
-          return workers.invokeThreadTool(
+          const result = await workers.invokeThreadTool(
             agent,
             agent.id,
             toolName,
@@ -462,6 +462,11 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
             exec.signal,
             { runReplyApproval: false, isDshWorker: true },
           );
+          // End the DSH worker's turn immediately on thread_handback so it neither pays an uncached post-flip step nor obeys ordinary-child closing instructions.
+          if (toolName === 'thread_handback') {
+            exec.concludeTurn?.();
+          }
+          return result;
         },
       });
       if (typeof dispose === 'function') threadDisposers.push(dispose);
@@ -469,7 +474,7 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
   }
   ctx.systemPrompt.section({ name: 'nano-global-child', order: 800, text: ({ agent }) => {
     if (isThreadWorker && agent && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id)) {
-      return THREAD_WORKER_INSTRUCTIONS;
+      return threadWorkerInstructions({ runtime: 'dsh', intelligentUiEnabled });
     }
     return completeTaskOwner
     ? `You own the complete delegated matter end-to-end. Choose the approach, follow applicable workspace or project workflows, carry out and verify the work, and organize your own internal helpers or subagents (including independent reviews or parallel checks when needed) instead of bouncing internal workflow stages back to your parent to split across another worker. Handle routine decisions and recoverable problems yourself. Whenever the task has material ambiguities, requires a user decision, or hits a workflow checkpoint that requires user confirmation before proceeding, pause and ask your parent to confirm with the user rather than assuming or skipping ahead. Apply the parent's corrections and stops to your work and helpers.
