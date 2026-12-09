@@ -134,6 +134,12 @@ struct TaskGraphView: View {
             guard (note.object as? IMClient) === client || note.object == nil else { return }
             Task { await load() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+            guard (note.object as? IMClient) === client || note.object == nil else { return }
+            selected = nil
+            creating = false
+            showingHelp = false
+        }
         .task(id: "\(phase == .active)-\(visible)") {
             guard phase == .active, visible else { return }
             while !Task.isCancelled {
@@ -613,6 +619,7 @@ struct TaskNodeView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.inAppLinkDirectory) private var inAppLinkDirectory
     @State private var updatedGraph: TaskGraph?
     @State private var editing = false
     @State private var confirmDelete = false
@@ -856,8 +863,9 @@ struct TaskNodeView: View {
                                 Text(node.selection_reason).textSelection(.enabled)
                             }
                             ForEach(node.links, id: \.self) { text in
-                                if let url = URL(string: text), ["http", "https"].contains(url.scheme ?? "") {
-                                    Link(text, destination: url)
+                                if let url = InAppIMLinkResolver.resolveOpenURL(text, origin: client.baseURL) {
+                                    let label = InAppIMRoute.parse(url, origin: client.baseURL)?.friendlyLabel(directory: inAppLinkDirectory) ?? text
+                                    Link(label, destination: url)
                                 }
                             }
                         }
@@ -898,6 +906,10 @@ struct TaskNodeView: View {
                         Task { await refresh() }
                     }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+                guard (note.object as? IMClient) === client || note.object == nil else { return }
+                editing = false
             }
             .confirmationDialog(L("删除任务及整个子树？", "Delete this task and its entire subtree?"), isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button(L("删除 \(subtreeCount) 个节点", "Delete \(subtreeCount) nodes"), role: .destructive) { Task { await delete() } }
