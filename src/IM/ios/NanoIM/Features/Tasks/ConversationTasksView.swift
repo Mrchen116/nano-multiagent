@@ -180,6 +180,10 @@ struct ConversationTasksView: View {
             guard (note.object as? IMClient) === client || note.object == nil else { return }
             Task { await load() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+            guard (note.object as? IMClient) === client || note.object == nil else { return }
+            creating = false
+        }
         .task(id: conversationID) {
             items = []
             loaded = false
@@ -365,6 +369,10 @@ struct ConversationTasksSheetModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+                guard (note.object as? IMClient) === store.client || note.object == nil else { return }
+                isPresented = false
+            }
             .sheet(isPresented: $isPresented) {
                 NavigationStack {
                     ConversationTasksView(

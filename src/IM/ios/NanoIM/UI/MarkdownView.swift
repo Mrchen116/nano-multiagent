@@ -23,28 +23,120 @@ struct MarkdownView: View, Equatable {
 
 enum MarkdownContent {
     enum Piece { case text(AttributedString), image(source: String, label: String), attachment(ChatAttachment) }
-    /// Splits at images before rendering, keeping text and nested linked images in source order.
-    static func pieces(_ node: any Markup, baseURL: URL) -> [Piece] {
+    /// Splits at images and protected attachments before rendering, keeping text, bare URLs,
+    /// and nested linked images in source order.
+    static func pieces(_ node: any Markup, baseURL: URL, directory: InAppLinkDirectory = .init(), locale: String? = nil) -> [Piece] {
+        pieces(node, baseURL: baseURL, directory: directory, locale: locale, insideLink: false)
+    }
+
+    private static func pieces(_ node: any Markup, baseURL: URL, directory: InAppLinkDirectory, locale: String?, insideLink: Bool) -> [Piece] {
         if let image = node as? Markdown.Image { return image.source.map { [.image(source: $0, label: image.plainText)] } ?? [] }
-        // Conversation resources require the current login; Safari cannot carry that authorization.
-        if let link = node as? Markdown.Link, let destination = link.destination,
-           let url = URL(string: destination, relativeTo: baseURL)?.absoluteURL,
-           ServerOrigin.same(url, baseURL),
-           url.path.range(of: #"^/im/v1/conversations/[^/]+/attachments/[^/]+$"#, options: .regularExpression) != nil {
-            return [.attachment(ChatAttachment(url: url.absoluteString, file_name: link.plainText))]
+        if let link = node as? Markdown.Link {
+            if let destination = link.destination {
+                let rawDest = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+                let decodedDest = rawDest.removingPercentEncoding ?? rawDest
+                let visible = link.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedURL = URL(string: destination, relativeTo: baseURL)?.absoluteURL
+                let isTextOnly = link.children.allSatisfy { $0 is Markdown.Text }
+                let isBareLink = isTextOnly && !visible.isEmpty && (
+                    visible == rawDest ||
+                    visible == decodedDest ||
+                    (resolvedURL != nil && visible == resolvedURL!.absoluteString)
+                )
+
+                if isBareLink {
+                    // Bare autolinks (including cmark-gfm autolinks that may have swallowed trailing CJK punctuation)
+                    // are re-tokenized through the bare URL scanner so punctuation and friendly labels stay consistent.
+                    if visible.lowercased().hasPrefix("http://") || visible.lowercased().hasPrefix("https://") {
+                        let scanned = piecesForPlainText(visible, baseURL: baseURL, directory: directory, locale: locale)
+                        if !scanned.isEmpty { return scanned }
+                    } else if let url = resolvedURL {
+                        return [pieceForBareURL(raw: visible, url: url, baseURL: baseURL, directory: directory, locale: locale)]
+                    }
+                }
+
+                // Conversation resources require the current login; Safari cannot carry that authorization.
+                if let url = resolvedURL,
+                   ServerOrigin.same(url, baseURL),
+                   url.user == nil, url.password == nil,
+                   InAppIMLinkScanner.isProtectedAttachmentPath(url.path) {
+                    let name = isBareLink ? nil : link.plainText
+                    return [.attachment(ChatAttachment(url: url.absoluteString, file_name: name))]
+                }
+            }
+
+            var result: [Piece] = []
+            for child in link.children {
+                for piece in pieces(child, baseURL: baseURL, directory: directory, locale: locale, insideLink: true) {
+                    appendPiece(piece, styledWith: link, baseURL: baseURL, to: &result)
+                }
+            }
+            return result
+        }
+        if let text = node as? Markdown.Text {
+            if insideLink {
+                return [.text(AttributedString(text.string))]
+            }
+            return piecesForPlainText(text.string, baseURL: baseURL, directory: directory, locale: locale)
         }
         if node.childCount == 0 { return [.text(inline(node, baseURL: baseURL))] }
         var result: [Piece] = []
         for child in node.children {
-            for piece in pieces(child, baseURL: baseURL) {
-                if case .text(let text) = piece {
-                    let styled = style(text, node: node, baseURL: baseURL)
-                    if case .text(let previous) = result.last { result[result.count - 1] = .text(previous + styled) }
-                    else { result.append(.text(styled)) }
-                } else { result.append(piece) }
+            for piece in pieces(child, baseURL: baseURL, directory: directory, locale: locale, insideLink: insideLink) {
+                appendPiece(piece, styledWith: node, baseURL: baseURL, to: &result)
             }
         }
         return result
+    }
+
+    private static func appendPiece(_ piece: Piece, styledWith node: any Markup, baseURL: URL, to result: inout [Piece]) {
+        if case .text(let text) = piece {
+            let styled = style(text, node: node, baseURL: baseURL)
+            if case .text(let previous) = result.last { result[result.count - 1] = .text(previous + styled) }
+            else { result.append(.text(styled)) }
+        } else {
+            result.append(piece)
+        }
+    }
+
+    private static func piecesForPlainText(_ text: String, baseURL: URL, directory: InAppLinkDirectory, locale: String?) -> [Piece] {
+        let segments = InAppIMLinkScanner.splitText(text)
+        guard !segments.isEmpty else { return [.text(AttributedString(""))] }
+        var result: [Piece] = []
+        for segment in segments {
+            let piece: Piece
+            switch segment {
+            case .plain(let plain):
+                piece = .text(AttributedString(plain))
+            case .url(let raw, let url):
+                piece = pieceForBareURL(raw: raw, url: url, baseURL: baseURL, directory: directory, locale: locale)
+            }
+            if case .text(let current) = piece, case .text(let previous) = result.last {
+                result[result.count - 1] = .text(previous + current)
+            } else {
+                result.append(piece)
+            }
+        }
+        return result
+    }
+
+    private static func pieceForBareURL(raw: String, url: URL, baseURL: URL, directory: InAppLinkDirectory, locale: String?) -> Piece {
+        if ServerOrigin.same(url, baseURL), url.user == nil, url.password == nil {
+            if InAppIMLinkScanner.isProtectedAttachmentPath(url.path) {
+                return .attachment(ChatAttachment(url: url.absoluteString, file_name: nil))
+            }
+            if InAppIMLinkScanner.isProtectedImagePath(url.path) {
+                return .image(source: url.absoluteString, label: "")
+            }
+            if let route = InAppIMRoute.parse(url, origin: baseURL) {
+                var attr = AttributedString(route.friendlyLabel(directory: directory, locale: locale))
+                attr.link = url
+                return .text(attr)
+            }
+        }
+        var attr = AttributedString(raw)
+        attr.link = url
+        return .text(attr)
     }
     static func inline(_ node: any Markup, baseURL: URL) -> AttributedString {
         if let text = node as? Markdown.Text { return AttributedString(text.string) }
@@ -149,6 +241,7 @@ private struct MarkdownBlockView: View {
     let node: any Markup
     let client: IMClient
     let baseFont: Font
+    @Environment(\.inAppLinkDirectory) private var inAppLinkDirectory
     var body: some View { block(node) }
     private func block(_ node: any Markup) -> AnyView {
         if let code = node as? CodeBlock {
@@ -197,7 +290,7 @@ private struct MarkdownBlockView: View {
     }
     private func renderPieces(_ node: any Markup, font: Font) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL).enumerated()), id: \.offset) { _, piece in
+            ForEach(Array(MarkdownContent.pieces(node, baseURL: client.baseURL, directory: inAppLinkDirectory).enumerated()), id: \.offset) { _, piece in
                 switch piece {
                 case .text(let text): SwiftUI.Text(text).font(font).tint(NanoTheme.accent).fixedSize(horizontal: false, vertical: true)
                 case .image(let source, let label): ProtectedImageView(client: client, source: source, label: label)

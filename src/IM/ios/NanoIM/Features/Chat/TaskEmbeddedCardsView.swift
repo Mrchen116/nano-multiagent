@@ -52,6 +52,10 @@ struct TaskEmbeddedCardsView: View {
             guard (note.object as? IMClient) === client || note.object == nil else { return }
             Task { await loadCards() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+            guard (note.object as? IMClient) === client || note.object == nil else { return }
+            inspectedRef = nil
+        }
         .sheet(item: $inspectedRef, onDismiss: { Task { await loadCards() } }) { target in
             NavigationStack {
                 TaskDetailLoader(

@@ -4,8 +4,7 @@ import { contactAvatarActor, listContacts } from "../features/chat/contacts-api"
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
-import { openDesktopExternal } from "../desktop/desktop-api";
-import { desktopScopedKey, isDesktopClient, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
+import { desktopScopedKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
 import { DesktopServerSwitchModal } from "../desktop/desktop-server-switch-modal";
 import { useMobileViewport } from "../hooks/use-mobile-viewport";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
@@ -104,25 +103,6 @@ export function AppProviders({ children }: PropsWithChildren) {
 
   useEffect(() => {
     syncDesktopDocumentAttribute();
-    if (!isDesktopClient()) return;
-    const onDocClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!anchor) return;
-      const rawHref = anchor.getAttribute("href") ?? "";
-      if (!/^https?:\/\//i.test(rawHref)) return;
-      try {
-        const parsed = new URL(rawHref, window.location.href);
-        if (parsed.origin !== window.location.origin) {
-          event.preventDefault();
-          void openDesktopExternal(parsed.href).catch(() => {});
-        }
-      } catch {
-        // Ignore malformed URLs.
-      }
-    };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
   }, []);
 
   return (

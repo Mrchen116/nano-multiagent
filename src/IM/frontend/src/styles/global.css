@@ -2551,20 +2551,60 @@ body {
   color: oklch(0.45 0.01 240);
 }
 
-.im-md a {
+.im-md a,
+a.im-md-link {
   color: oklch(0.50 0.18 255);
   text-decoration: underline;
   word-break: break-all;
 }
 
-.im-md a:hover {
+.im-md a:hover,
+a.im-md-link:hover {
   color: oklch(0.42 0.18 255);
 }
 
-.im-md-link--external {
+.im-md-link--external:has(.im-md-link-indicator) {
   display: inline-flex;
   align-items: center;
   gap: 0.15em;
+}
+
+.im-md a.im-md-link--in-app,
+a.im-md-link--in-app {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+  max-width: min(100%, 26ch);
+  padding: 0.04em 0.45em;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, oklch(0.50 0.18 255) 10%, transparent);
+  color: oklch(0.46 0.17 255);
+  font-size: 0.94em;
+  font-weight: 500;
+  line-height: 1.45;
+  text-decoration: none;
+  vertical-align: -0.08em;
+  word-break: normal;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.im-md a.im-md-link--in-app:hover,
+a.im-md-link--in-app:hover {
+  background: color-mix(in srgb, oklch(0.50 0.18 255) 17%, transparent);
+  color: oklch(0.40 0.18 255);
+  text-decoration: none;
+}
+
+.im-md-link-icon {
+  flex: none;
+  opacity: 0.85;
+}
+
+.im-md-link-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24ch;
 }
 
 .im-md-link-indicator::after {

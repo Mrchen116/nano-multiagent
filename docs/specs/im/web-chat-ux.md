@@ -1,6 +1,6 @@
 # IM - Web Chat UX Specification
 
-> 对齐: feat-874
+> 对齐: bugfix-911
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -412,19 +412,27 @@ Web IM SHALL 让消息正文的文本选择、链接和代码优先使用浏览�
 
 ### Requirement: Web IM 聊天链接按目标类型自然导航
 
-Web IM SHALL 让外部网页链接在新标签页打开并保留当前聊天状态，让 IM 内链在当前产品内导航，同时保留浏览器原生链接操作。
+Web IM SHALL 让外部网页链接在新标签页打开并保留当前聊天状态，让当前 IM 的主应用内链（含聊天中的 Agent 回复与人类手贴链接、来源消息定位、任务详情、Agent Work 面板、交互卡片及附件 Markdown 预览内的站内链接）在当前产品内平滑导航，将裸写的当前 IM 应用内链接渲染为友好可读标签，同时保留浏览器原生链接操作、具名链接原文、代码原文与复制完整真实 URL 的语义。
 
 #### Scenario: 普通点击外部网页链接
-- **GIVEN** Agent 消息包含跨 origin 的 HTTP 或 HTTPS 链接
+- **GIVEN** Agent 消息、人类消息或交互卡片包含跨 origin（含非当前已连接 IM 服务）的 HTTP 或 HTTPS 链接
 - **WHEN** 终端用户普通点击该链接
 - **THEN** 浏览器在新标签页打开目标
 - **AND** 当前聊天、阅读位置和未发送输入保持不变
 
-#### Scenario: 普通点击 IM 内链或同源资源
-- **GIVEN** Agent 消息包含相对地址、hash 或与当前 IM 同源的 HTTP/HTTPS 地址
+#### Scenario: 普通点击 IM 应用内链或同源资源
+- **GIVEN** 消息正文（含 Agent 与人类消息）、任务详情、Agent Work 面板、交互卡片或附件 Markdown 预览包含指向当前 IM 服务主应用路由的相对或绝对链接（含普通会话 `/chat/<id>`、来源消息定位、任务与各类设置页面），或包含未知同源文档/API/下载地址
 - **WHEN** 终端用户普通点击该链接
-- **THEN** 浏览器使用真实 anchor 在当前标签导航
-- **AND** Web IM 不把未知同源文档、API 或下载地址强制交给 SPA Router
+- **THEN** 指向主应用路由的链接在当前应用内直接导航，保留既有草稿与来源返回上下文，且不渲染外链箭头图标
+- **AND** 指向受保护附件或图片的当前 IM 绝对链接走端内已认证加载/预览，不裸跳未鉴权新标签页
+- **AND** Web IM 不把未知同源文档、API 或下载地址强制交给 SPA Router，保留真实 anchor 在当前标签原生导航
+
+#### Scenario: 裸写的当前 IM 应用内链接以友好标签呈现并保持复制保真
+- **GIVEN** 消息正文（含 Agent 回复与人类手贴消息）中包含裸写的当前 IM 应用内链接（链接可见文字即网址本身，如 `https://im.nanoim.win/chat/<id>` 或 `https://im.nanoim.win/settings/agents/<agent_id>`）
+- **WHEN** 用户阅读该消息，或执行整条消息复制、悬停查看目标或右键复制链接地址
+- **THEN** 界面渲染为轻量的友好站内链接标签（优先使用本地已加载的会话或助手名称，缓存异步就绪后自动更新，未缓存时展示清晰中英文页面兜底文案且不发起额外网络请求）
+- **AND** 具名 Markdown 链接保持作者原文字不被覆盖，行内代码与代码块中的 URL 保持原样，外链不套用站内友好样式
+- **AND** 悬停、右键复制链接地址与整条消息复制保留完整、真实可分享的当前 IM URL
 
 #### Scenario: 外链提示不重复网址
 - **WHEN** 外链使用具名文字

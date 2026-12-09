@@ -1600,7 +1600,9 @@ describe("ChatWorkspacePage — integration", () => {
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
     await user.type(composer, "optimistic survives stale history");
     await user.click(screen.getByRole("button", { name: /Send/i }));
-    expect(await screen.findByText("optimistic survives stale history",{selector:"span"})).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText("optimistic survives stale history", { selector: "span" })).toBeInTheDocument();
+    });
 
     await act(async () => {
       resolveRaced(historyPage(staleItems));

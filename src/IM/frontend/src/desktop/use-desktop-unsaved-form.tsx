@@ -1,7 +1,12 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { reportDesktopAttention } from "./desktop-api";
-import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
+import { openDesktopExternal, reportDesktopAttention } from "./desktop-api";
+import { getDesktopBootContext, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
+import { protectedResourceUrl } from "../features/chat/components/message-image";
+import {
+  resolveDesktopExternalFallbackUrl,
+  resolveInAppImRoute,
+} from "../features/navigation/in-app-im-link";
 
 const dirtySources = new Set<symbol>();
 const subscribers = new Set<() => void>();
@@ -82,8 +87,64 @@ export function useDesktopAttentionReporter(): void {
   }, [hasUnsavedForm, location.pathname, location.search, navigate]);
 }
 
+function useDesktopGlobalLinkNavigation() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!isDesktopClient()) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.hasAttribute("download")) return;
+      const rawHref = anchor.getAttribute("href") ?? "";
+      if (!rawHref.trim()) return;
+
+      const desktopImOrigin = getDesktopImOrigin();
+      const inAppRoute = resolveInAppImRoute(rawHref, window.location.href, desktopImOrigin);
+      if (inAppRoute) {
+        event.preventDefault();
+        if (inAppRoute.hasMessageLocation) {
+          navigate(inAppRoute.appPath, {
+            state: { sourceReturnUrl: `${location.pathname}${location.search}` },
+          });
+        } else {
+          navigate(inAppRoute.appPath);
+        }
+        return;
+      }
+
+      if (protectedResourceUrl(rawHref)) {
+        return;
+      }
+
+      const externalUrl = resolveDesktopExternalFallbackUrl(
+        rawHref,
+        window.location.href,
+        desktopImOrigin,
+      );
+      if (externalUrl) {
+        event.preventDefault();
+        void openDesktopExternal(externalUrl).catch(() => {});
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [location.pathname, location.search, navigate]);
+}
+
 /** Root router layout wrapper ensuring standalone routes outside `AppShell` report Desktop route & dirty form state. */
 export function DesktopRouteAttentionLayout() {
   useDesktopAttentionReporter();
+  useDesktopGlobalLinkNavigation();
   return <Outlet />;
 }

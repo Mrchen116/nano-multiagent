@@ -1,5 +1,18 @@
-import { Fragment, type ReactNode } from "react";
-import { webUrl } from "./style";
+import { Fragment, useContext, type ReactNode } from "react";
+import { InteractiveLinkContext } from "./link-context";
+import { linkUrl } from "./style";
+
+function CardMarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+  const renderLink = useContext(InteractiveLinkContext);
+  if (renderLink) {
+    return <>{renderLink({ href, children, showExternalArrow: false })}</>;
+  }
+  return (
+    <a className="iui-link" href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
 
 // A small Markdown renderer that builds React elements and never injects HTML.
 // Inline: **bold**, *italic*, ~~strike~~, `code`, [text](https://...).
@@ -27,12 +40,12 @@ export function inline(text: string, key = "i"): ReactNode {
     else {
       const close = token.indexOf("](");
       const label = token.slice(1, close);
-      const href = webUrl(token.slice(close + 2, -1));
+      const href = linkUrl(token.slice(close + 2, -1));
       out.push(
         href ? (
-          <a key={k} className="iui-link" href={href} target="_blank" rel="noopener noreferrer">
+          <CardMarkdownLink key={k} href={href}>
             {inline(label, k)}
-          </a>
+          </CardMarkdownLink>
         ) : (
           <Fragment key={k}>{inline(label, k)}</Fragment>
         ),
