@@ -124,6 +124,10 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
         return !participants.isEmpty && participants.allSatisfy { $0.type == "agent" } ? "network" : "group"
     }
     var peerAgent: ActorRef? { type == "direct" ? participants.first { $0.type == "agent" } : nil }
+    var directActivityAgentID: String? {
+        guard type == "direct", is_observer != true, direct_kind != "agent-agent" else { return nil }
+        return participants.first(where: { $0.type == "agent" })?.id
+    }
 
     func rowUnreadBadge(localUnseen: Bool = false) -> Int {
         let base = max(0, unread_count)

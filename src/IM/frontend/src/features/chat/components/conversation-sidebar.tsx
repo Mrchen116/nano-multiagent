@@ -6,7 +6,7 @@ import type { MessageSearchResult } from '../chat-api';
 import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
-import { Avatar, directAvatarId, GroupAvatar } from "./avatar";
+import { Avatar, ConversationAvatar } from "./avatar";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -116,8 +116,7 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
   const {t} = useTranslation();
   const date = formatConversationDate(chat.last_message_at);
   return <SidebarRowContents
-    avatar={chat.type === "group" ? <GroupAvatar groupId={chat.id} size={36} label={t("chat.list.filters.group")} />
-      : <Avatar id={directAvatarId(chat,selfUserId)} size={36} status={agentStatus} />}
+    avatar={<ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} status={agentStatus} groupLabel={t("chat.list.filters.group")} />}
     avatarTestId={`conv-avatar-${chat.id}`}
     title={query ? highlightMatch(chat.title,query) : chat.title}
     titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
@@ -564,7 +563,7 @@ export function ConversationSidebar({
             <button type="button" className="chat-sidebar-row chat-search-result" onClick={() => message.thread_root_message_id
               ? onSelectMessage?.(message.conversation_id, message.message_id, message.thread_root_message_id)
               : onSelectMessage?.(message.conversation_id, message.message_id)}>
-              <span className="chat-sidebar-row-avatar">{chat?.type === 'group' ? <GroupAvatar groupId={message.conversation_id} size={36} label={t("chat.list.filters.group")} /> : <Avatar id={chat ? directAvatarId(chat, selfUserId) : ""} size={36} />}</span>
+              <span className="chat-sidebar-row-avatar"><ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} groupLabel={t("chat.list.filters.group")} /></span>
               <span className="chat-sidebar-row-body"><span className="chat-sidebar-row-title-line"><span className="chat-sidebar-row-title">{message.conversation_name}</span><span className="chat-sidebar-row-time">{formatSearchDate(message.created_at)}</span></span>
                 <span className="chat-search-snippet">{message.sender_name}: {highlightMatch(message.snippet, search)}</span></span>
             </button>

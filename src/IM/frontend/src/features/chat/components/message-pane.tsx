@@ -59,7 +59,7 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar } from "./avatar";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -1140,14 +1140,19 @@ export function MessagePane({
     return avatar;
   }
 
-  const directAgent = conversation.type === "direct" ? conversation.participants.find(participant =>
-    participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id)) : undefined;
+  const directAgent = conversation.type === "direct"
+    && !conversation.is_observer
+    && conversation.direct_kind !== "agent-agent"
+    ? conversation.participants.find(participant =>
+        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+    : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
     ...conversation.participants,
   ], [messages, conversation.participants]);
-  const headerAvatar = <Avatar id={directAvatarId(conversation, selfUserId)} size={34}
+  const headerAvatar = <ConversationAvatar chat={conversation} selfUserId={selfUserId} size={34}
     status={kind === "direct-agent" ? nodeStatus : null}
+    groupLabel={t("chat.list.filters.group")}
   />;
 
   const agentActivityTrigger = directAgent && (
@@ -1237,9 +1242,7 @@ export function MessagePane({
             </svg>
           </button>
         )}
-        {!isMobile && (conversation.type === "group"
-          ? <GroupAvatar groupId={conversation.id} size={34} label={t("chat.list.filters.group")} />
-          : agentActivityTrigger ?? headerAvatar)}
+        {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
           <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
           {isGroup && <div className="chat-pane-header-meta">
