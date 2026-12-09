@@ -55,8 +55,30 @@
 
 ## 修复
 
-<!-- 实施完成后回填 -->
+- **统一聊天页与真实输入框连续性（移除纯白占位块）**：
+  - 在 [`chat-workspace-page.tsx`](../../../../../src/IM/frontend/src/features/chat/chat-workspace-page.tsx) 中将界面渲染使用的 `displayConversation` 与服务端已复核状态 `activeConversation` 解耦：只要 `canPreviewConversation`（`membershipReady && !accessDenied && deniedConversation.current !== conversationId`）成立，即依次回退使用 `activeConversation ?? pendingConversation ?? provisionalSavedConversation`，始终以稳定的 `key={`messages:${displayConversation.id}`}` 挂载统一的 `<MessagePane>`，使真实 `<ChatComposer>` 在在线切换与离线浏览中保持连续、不卸载不失焦；同时将 `lifecycleNotice`、`onJoin`、`historyProcess`、`onReadMessage`、`onPreferenceChange`、`onFork`、`onRename`、`onOpenConfig`、`supportsConversationTasks` 与 `ThreadColumn` 远端查询（`remoteEnabled`）严格门控在 `activeConversation` / `isOnlineAuth` 下，守住离线零远端请求与撤权隔离。
+  - 在 [`message-pane.tsx`](../../../../../src/IM/frontend/src/features/chat/components/message-pane.tsx) 中：
+    - 保留 `initialHistoryStatus` 与 `savedTopicLinks` 在离线/历史未就绪时发送乐观消息（`messages.length === 0 && tailOptimistic.length > 0`）场景下不消失；
+    - 在无在线消息时保护 `returnPosition.current` 不被提前清空，并在用户主动发送（`forceScrollToBottomRef.current`）时跳过旧桌面阅读锚点恢复以便滚至新乐观气泡；
+    - 仅在 `directAvatarId()` 非空时渲染单聊顶栏头像，避免仅本地缓存会话出现 `"?"` 头像；仅在 `onJoin` 可用时渲染公开群加入按钮，避免离线/过渡态按钮点击后永久置灰。
+  - 在 [`thread-column.tsx`](../../../../../src/IM/frontend/src/features/chat/components/thread-column.tsx) 中新增 `remoteEnabled`、`allowSavedHistory`、`isOffline` 控制离线与未就绪时的远端门控与本地缓存回退；将话题栏 `<ChatComposer>` 可见性与桌面自动聚焦统一至 `composerVisible = Boolean(canWrite && !denied)`，消除 `remoteEnabled: false -> true` 时的重挂闪烁；复用 `renderOptimisticRow` 使离线话题回复同步支持引用与自动滚底。
+  - 在 [`pending-conversation-pane.tsx`](../../../../../src/IM/frontend/src/features/chat/components/pending-conversation-pane.tsx) 与 [`global.css`](../../../../../src/IM/frontend/src/styles/global.css) 中彻底删除 `.chat-pane-pending-composer` 纯白占位块与无用 props，仅保留极少数无任何元数据路由的极简加载壳。
+- **相关提交**：
+  - `2331eb9fd`: `docs(bugfix-912): record root cause and scope for continuous chat composer across switches and offline`
+  - `5b1886e17`: `fix(im): keep unified MessagePane and interactive composer across chat switches and offline reads (bugfix-912)`
+  - `bea61ae20`: `fix(im): close review findings for thread composer continuity, saved-only metadata, and offline Join gating (bugfix-912)`
 
 ## 验证
 
-<!-- 实施完成后回填 -->
+- **红测复现 → 绿测通过**：
+  - 修复前在 [`desktop-read-history.test.tsx`](../../../../../src/IM/frontend/src/features/chat/desktop-read-history.test.tsx) 与 [`chat-offline-cache.test.tsx`](../../../../../src/IM/frontend/src/features/chat/chat-offline-cache.test.tsx) 新增并更新 5 项回归断言，均稳定失败于仅存在 `<div class="chat-pane-composer chat-pane-pending-composer" />` 而缺少真实 `textbox` 输入框。
+  - 修复并关闭独立审查 Round 1 发现的 F1–F5 后，补充覆盖话题栏 `remoteEnabled: false -> true` 连续性、仅桌面缓存会话保留发言人与无 `"?"` 头像、离线公开群不渲染失效 Join 按钮、列表缓存 `can_write: true` 被服务端降级为只读时立即撤下输入框等回归用例。
+- **自动化测试与构建（`bea61ae20`）**：
+  - `npx vitest run src/features/chat/components/thread-column.test.tsx src/features/chat/desktop-read-history.test.tsx src/features/chat/chat-offline-cache.test.tsx src/features/chat/chat-background-recovery.test.tsx`：4 个文件 34/34 通过（其中 `desktop-read-history.test.tsx` 13/13、`thread-column.test.tsx` 11/11）。
+  - 扩展回归套件（`thread-chat-parity.test.tsx` 4/4、`message-pane-composer-draft.test.tsx` 20/20、`message-pane.test.tsx` 119/119、`optimistic-send-recovery.test.tsx` 3/3、`chat-workspace.integration.test.tsx` 单独复跑 87/87）：共 9 个文件 267/267 全部通过。
+  - `npm run build`（`tsc -b && vite build`）与 `npm run check:interactive-assets` 通过。
+- **真实浏览器渲染与视觉核验（`bea61ae20`）**：
+  - 使用 Playwright 在真实无头 Chromium 中加载构建后的 `dist/` 产物并模拟 Desktop 引导上下文与本地已读历史桥接：
+    - 在线切换至 `Personal Agent · wechat` 且详情/消息接口保持挂起时，真实输入框立即可见、可聚焦输入（`hasPendingComposer: false`，`rect: {top: 743, height: 40, width: 769}`），接口返回后保持同一 DOM 节点（`sameNode: true`）、焦点与草稿完整且 0px 跳变；
+    - 离线冷启动（`offline_cached`）下无任何远端 IM 请求（`remoteCallsWhileOffline: []`），顶栏无 `"?"` 头像，气泡保留发言人名，真实输入框可直接输入草稿。
+- **独立审查**：详见 [review.md](review.md)（Round 1 `Changes Requested` → 修复 F1–F5 并补充真实视觉证据 → Round 2 `Approved`）。
