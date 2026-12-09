@@ -2551,17 +2551,19 @@ body {
   color: oklch(0.45 0.01 240);
 }
 
-.im-md a {
+.im-md a,
+a.im-md-link {
   color: oklch(0.50 0.18 255);
   text-decoration: underline;
   word-break: break-all;
 }
 
-.im-md a:hover {
+.im-md a:hover,
+a.im-md-link:hover {
   color: oklch(0.42 0.18 255);
 }
 
-.im-md-link--external {
+.im-md-link--external:has(.im-md-link-indicator) {
   display: inline-flex;
   align-items: center;
   gap: 0.15em;

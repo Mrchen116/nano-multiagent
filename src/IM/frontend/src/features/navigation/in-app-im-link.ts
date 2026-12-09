@@ -88,7 +88,7 @@ const TRAILING_PUNCTUATION = new Set([
   "?",
 ]);
 
-const BARE_URL_RE = /https?:\/\/[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+/gi;
+const BARE_URL_RE = /https?:\/\/[^\s<>"'`\u2018\u2019\u201C\u201D\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+/gi;
 
 function countChar(text: string, ch: string): number {
   let n = 0;
@@ -557,7 +557,7 @@ function visitChildren(parent: MdastNode) {
       child.children[0]?.type === "text" &&
       child.children[0].value === child.url
     ) {
-      const cjkIdx = child.url.search(/[\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]/);
+      const cjkIdx = child.url.search(/[\u2018\u2019\u201C\u201D\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]/);
       const rawHead = cjkIdx > 0 ? child.url.slice(0, cjkIdx) : child.url;
       const tailAfterCjk = cjkIdx > 0 ? child.url.slice(cjkIdx) : "";
       const { url, trailing } = stripTrailingUrlPunctuation(rawHead);

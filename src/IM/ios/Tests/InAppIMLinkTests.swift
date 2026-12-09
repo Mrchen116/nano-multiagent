@@ -267,6 +267,21 @@ final class InAppIMLinkTests: XCTestCase {
 
         // Mid-ASCII-word token is ignored.
         XCTAssertEqual(InAppIMLinkScanner.splitText("foohttps://im.nanoim.win/chat/c1"), [.plain("foohttps://im.nanoim.win/chat/c1")])
+
+        // Chinese curly quotes and immediately following Han characters must not be swallowed.
+        let quotedSegments = InAppIMLinkScanner.splitText("详情见“https://im.nanoim.win/chat/c_a3lezz”")
+        XCTAssertEqual(quotedSegments, [
+            .plain("详情见“"),
+            .url(raw: "https://im.nanoim.win/chat/c_a3lezz", resolved: try XCTUnwrap(URL(string: "https://im.nanoim.win/chat/c_a3lezz"))),
+            .plain("”"),
+        ])
+
+        let hanSuffixSegments = InAppIMLinkScanner.splitText("点击https://im.nanoim.win/chat/c_a3lezz看看")
+        XCTAssertEqual(hanSuffixSegments, [
+            .plain("点击"),
+            .url(raw: "https://im.nanoim.win/chat/c_a3lezz", resolved: try XCTUnwrap(URL(string: "https://im.nanoim.win/chat/c_a3lezz"))),
+            .plain("看看"),
+        ])
     }
 
     func testLinkResolverAndWebViewRelativeFileURLResolution() throws {

@@ -1,6 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import ReactMarkdown from "react-markdown";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router-dom";
+import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { DesktopRouteAttentionLayout } from "../../desktop/use-desktop-unsaved-form";
@@ -12,6 +14,7 @@ import { MessagePane } from "../chat/components/message-pane";
 import { Link as OpenUiLink } from "../chat/interactive/open-intelligent-ui/components/text";
 import { inline as openUiInline } from "../chat/interactive/open-intelligent-ui/components/markdown";
 import { linkUrl, webUrl } from "../chat/interactive/open-intelligent-ui/components/style";
+import { remarkStripBareUrlTrailingPunctuation } from "./in-app-im-link";
 import { TaskGraphLink } from "../tasks/task-graph-link";
 import type { Message } from "../chat/chat-types";
 
@@ -364,5 +367,48 @@ describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM lin
     expect(links[0]).toHaveAttribute("target", "_blank");
     expect(links[1]).toHaveAttribute("href", "/tasks/tg_1");
     expect(links[1]).toHaveAttribute("target", "_blank");
+  });
+
+  it("strips trailing CJK punctuation and curly quotes from bare current-IM URLs in Task/Work ReactMarkdown", async () => {
+    setDesktopBootContextForTest(makeDesktopBoot("darwin-arm64"));
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["chat", "conversations"], [{ id: "c_a3lezz", title: "家庭健康助手" }]);
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/tasks/tg_1",
+          element: (
+            <div>
+              <LocationProbe />
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm, remarkStripBareUrlTrailingPunctuation]}
+                components={{ a: TaskGraphLink }}
+              >
+                {"原会话：https://im.nanoim.win/chat/c_a3lezz。详情见“https://im.nanoim.win/chat/c_a3lezz”"}
+              </ReactMarkdown>
+            </div>
+          ),
+        },
+        { path: "/chat/:id", element: <LocationProbe /> },
+      ],
+      { initialEntries: ["/tasks/tg_1"] },
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    const links = screen.getAllByRole("link", { name: "家庭健康助手" });
+    expect(links).toHaveLength(2);
+    for (const el of links) {
+      expect(el).toHaveAttribute("href", "https://im.nanoim.win/chat/c_a3lezz");
+    }
+    fireEvent.click(links[0]!);
+    await waitFor(() => {
+      expect(screen.getByTestId("loc")).toHaveTextContent("/chat/c_a3lezz");
+    });
   });
 });

@@ -312,17 +312,18 @@ enum InAppIMLinkScanner {
         case url(raw: String, resolved: URL)
     }
 
-    // Stops before whitespace, angle brackets, quotes, and CJK fullwidth punctuation so adjacent
-    // Chinese clauses like `聊天：https://im.nanoim.win/chat/c1，设置：https://...` stay separated.
+    // Stops before whitespace, angle brackets, ASCII/CJK quotes, CJK punctuation, and Han ideographs
+    // so adjacent Chinese clauses like `聊天：https://im.nanoim.win/chat/c1，设置：https://...`,
+    // `详情见“https://im.nanoim.win/chat/c1”`, or `点击https://im.nanoim.win/chat/c1看看` stay clean.
     private static let candidateRegex: NSRegularExpression = {
-        let pattern = #"https?://[^\s<>"'`\u3000\u3001\u3002\u300A\u300B\u300C\u300D\u300E\u300F\u3010\u3011\uFF01\uFF08\uFF09\uFF0C\uFF1A\uFF1B\uFF1F]+"#
+        let pattern = #"https?://[^\s<>"'`\u2018\u2019\u201C\u201D\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]+"#
         return try! NSRegularExpression(pattern: pattern, options: [])
     }()
 
     private static let trailingAlwaysStrip: Set<Character> = [
         ".", ",", ";", ":", "!", "?",
-        "。", "，", "；", "：", "！", "？",
-        "）", "】", "》", "」", "』",
+        "。", "，", "；", "：", "！", "？", "、",
+        "）", "】", "》", "」", "』", "”", "’",
     ]
 
     /// Splits `text` into alternating plain-text and bare-URL segments.
