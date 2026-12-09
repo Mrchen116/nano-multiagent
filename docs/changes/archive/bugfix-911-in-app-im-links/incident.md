@@ -65,7 +65,7 @@
 ## 影响范围
 
 - **受影响用户与平台**：所有使用 Crewden Desktop（macOS / Windows）、Crewden iOS 原生客户端及 Web / 移动 Web 的用户，在 PA 汇报、助手创建回执（如 `nano-agent-creation` 输出的 `urls.chat` 与 `urls.settings`）、来源消息引用（`原话`）、任务/Work 互链和交互卡片跳转场景下高频触发。
-- **严重程度**：高频体验缺陷，且直接破坏已声明的 Desktop 契约（[desktop-client.md](../../specs/im/desktop-client.md#L114) 明确要求“从 PA 汇报链接点击原会话地址仍可在主窗口直接打开对应只读会话”）。
+- **严重程度**：高频体验缺陷，且直接破坏已声明的 Desktop 契约（[desktop-client.md](../../../specs/im/desktop-client.md#L114) 明确要求“从 PA 汇报链接点击原会话地址仍可在主窗口直接打开对应只读会话”）。
 - **数据损坏风险**：无数据损坏，但跳出至外部浏览器可能导致用户误以为未登录、丢失当前阅读/回复上下文，且受保护附件绝对 URL 跳外链会因无登录态而无法访问。
 
 ## 根因分析（RCA）
@@ -94,8 +94,8 @@
 
 ### 与既有 Current Specs 的关系
 
-- [docs/specs/im/desktop-client.md](../../specs/im/desktop-client.md#L109-L114) 已要求外部网站通过系统浏览器打开且不携带凭据、PA 汇报链接在主窗口直接打开只读会话；当前实现未满足后者。
-- [docs/specs/im/web-chat-ux.md](../../specs/im/web-chat-ux.md#L413-L442) 已要求 IM 内链在当前产品内导航，同时不把未知同源文档/API/下载地址强行交给 SPA Router；本次修复保持该边界，并补齐 Desktop（macOS/Windows）与 iOS 原生端的一致契约。
+- [docs/specs/im/desktop-client.md](../../../specs/im/desktop-client.md#L109-L114) 已要求外部网站通过系统浏览器打开且不携带凭据、PA 汇报链接在主窗口直接打开只读会话；当前实现未满足后者。
+- [docs/specs/im/web-chat-ux.md](../../../specs/im/web-chat-ux.md#L413-L442) 已要求 IM 内链在当前产品内导航，同时不把未知同源文档/API/下载地址强行交给 SPA Router；本次修复保持该边界，并补齐 Desktop（macOS/Windows）与 iOS 原生端的一致契约。
 
 ## 修复方向
 
