@@ -544,6 +544,56 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNil(drafts.failure("chat", messageID: "card"))
     }
 
+    func testOpenURLSupportsSafeRelativeIMPathsAndRejectsUnsafeSchemes() async throws {
+        let (runtime, _) = try await makeRuntime(source: #"root = Col([Text("Links")])"#, catalog: "nano-iui-1")
+        await runtime.load()
+        var opened: [URL] = []
+        runtime.openURL = { opened.append($0) }
+        let generation = runtime.webID
+
+        _ = try await runtime.webRequest(
+            .object([
+                "type": .string("action"),
+                "event": .object([
+                    "type": .string("open_url"),
+                    "params": .object(["url": .string("/chat/c_a3lezz?message_id=m1")])
+                ])
+            ]),
+            generation: generation
+        )
+        _ = try await runtime.webRequest(
+            .object([
+                "type": .string("action"),
+                "event": .object([
+                    "type": .string("open_url"),
+                    "params": .object(["url": .string("https://example.com/docs")])
+                ])
+            ]),
+            generation: generation
+        )
+        XCTAssertEqual(opened.map(\.absoluteString), [
+            "https://im.example.test/chat/c_a3lezz?message_id=m1",
+            "https://example.com/docs",
+        ])
+
+        for unsafe in ["//evil.test/chat/c1", "javascript:alert(1)", "file:///etc/passwd"] {
+            do {
+                _ = try await runtime.webRequest(
+                    .object([
+                        "type": .string("action"),
+                        "event": .object([
+                            "type": .string("open_url"),
+                            "params": .object(["url": .string(unsafe)])
+                        ])
+                    ]),
+                    generation: generation
+                )
+                XCTFail("Expected unsafe URL to be rejected: \(unsafe)")
+            } catch {}
+        }
+        runtime.leave()
+    }
+
     private func waitFor(_ view: WKWebView, _ expression: String) async throws {
         for _ in 0..<300 {
             if (try? await view.evaluateJavaScript(expression)) as? Bool == true { return }

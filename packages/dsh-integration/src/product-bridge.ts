@@ -28,6 +28,12 @@ export class ProductBridge extends Service {
     ) {
       throw new Error('Only the bound root Agent can manage external credentials');
     }
+    if (
+      (method === 'thread_delegation.bind' || method === 'thread_delegation.undelegate')
+      && (exec.agent.id !== root.id || exec.agent.session.header.origin === 'subagent')
+    ) {
+      throw new Error('Only the bound root Agent can manage thread delegations');
+    }
     exec.signal.throwIfAborted();
     const operationId = `${exec.agent.id}:${exec.callId}`;
     const cancel = () => this.options.peer.notify('product.cancel', { operationId });

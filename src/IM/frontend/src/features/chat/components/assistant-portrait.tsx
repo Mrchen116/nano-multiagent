@@ -24,14 +24,25 @@ export function avatarVariantFor(id: string): number {
 }
 
 /** Organic companions and geometric colleagues share a minimal, expressive face. */
-export function AssistantPortrait({ size = 64, personal = true, seed = '', variant }: {
-  size?: number; personal?: boolean; seed?: string; variant?: number | null;
+export function AssistantPortrait({ size = 64, personal = true, seed = '', variant, cutout = false }: {
+  size?: number; personal?: boolean; seed?: string; variant?: number | null; cutout?: boolean;
 }) {
   const selected = variant ?? (seed ? avatarVariantFor(seed) : 0);
   const color = selected % 6, style = Math.floor(selected / 6);
   const { body, ink } = PALETTE[color];
-  return <svg className="assistant-portrait" data-avatar={`${personal ? 'personal' : 'agent'}-${selected}`} width={size} height={size} viewBox="0 0 80 80" fill="none" aria-hidden="true">
-    <path d={(personal ? PERSONAL_SHAPES : AGENT_SHAPES)[style]} fill={body} />
+  const shapePath = (personal ? PERSONAL_SHAPES : AGENT_SHAPES)[style];
+  return <svg className={cutout ? 'assistant-portrait assistant-portrait--cutout' : 'assistant-portrait'} data-avatar={`${personal ? 'personal' : 'agent'}-${selected}`} width={size} height={size} viewBox="0 0 80 80" fill="none" aria-hidden="true">
+    {cutout && (
+      <path
+        className="assistant-portrait-cutout"
+        d={shapePath}
+        fill="var(--im-pair-cutout, var(--im-surface, #ffffff))"
+        stroke="var(--im-pair-cutout, var(--im-surface, #ffffff))"
+        strokeWidth="12"
+        strokeLinejoin="round"
+      />
+    )}
+    <path d={shapePath} fill={body} />
     <g transform={`rotate(${FACE_TILTS[style]} 40 40)`}>
       <g className="assistant-portrait-eyes">
         <ellipse cx="31" cy="37" rx={personal ? 7 : 6.5} ry={personal ? 9 : 8} fill="#fffdf8" />

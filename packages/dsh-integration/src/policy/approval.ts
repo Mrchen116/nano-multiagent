@@ -14,13 +14,13 @@ import { approvalDomain, type ApprovalAudit } from './audit.js';
 import type { Domain } from '@deepseek-ai/dsh-storage-domain';
 import { ApprovalSources } from './sources.js';
 import { retainInstructions } from './retained-instructions.js';
-import type { ApprovalReviewResult, ReviewAction } from './types.js';
+import type { ApprovalReviewResult, ReviewAction, ThreadReplyEvidence } from './types.js';
 import { codexFileAllowed } from './file-approval.js';
 import { classify } from './classifier.js';
 import type {} from './cc.js';
 import type {} from './codex.js';
 import { contextTools } from '../agent-context.js';
-import { normalizeMessageArguments } from '../message-arguments.js';
+import { normalizeMessageArguments, normalizeThreadReplyArguments } from '../message-arguments.js';
 import type { CliWorkerOptions } from '../local-workers/drivers.js';
 import type { WorkerRecord } from '../local-workers/manager.js';
 import { isHumanSource } from '../input-source.js';
@@ -28,7 +28,7 @@ import { globalWorkRole, isOrdinaryChild } from '../child-role.js';
 import type {} from '../computer/host.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { nanoApproval: NanoApproval } }
-const safeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'skill', 'job_output', 'job_list', 'job_kill', 'subagent', 'delegate_worker', 'read_worker', 'subagent_fork', 'interrupt_agent', 'list_agents', 'wait_agent', 'structured_output', 'inbox', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'memory', 'events', ...cordisInspectTools]);
+const safeTools = new Set(['read', 'read_image', 'glob', 'grep', 'web_search', 'skill', 'job_output', 'job_list', 'job_kill', 'subagent', 'delegate_worker', 'read_worker', 'subagent_fork', 'interrupt_agent', 'list_agents', 'wait_agent', 'structured_output', 'inbox', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'thread_read', 'parent_report', 'thread_handback', 'memory', 'events', ...cordisInspectTools]);
 const isInternalSendArgs = (value: unknown): boolean =>
   typeof (value as { agent?: unknown })?.agent === 'string'
   || typeof (value as { agent_id?: unknown })?.agent_id === 'string';
@@ -74,6 +74,32 @@ export type NanoApprovalOptions =
       configOf: (agent: Agent) => AgentConfiguration | undefined;
       readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
     };
+
+/** Classify the latest root turn's dispatch attendance and provenance from durable session events. */
+export function classifyDispatchTurn(agent: Agent): {
+  dispatchTurn?: number;
+  dispatchSeq?: number;
+  externalEvent: boolean;
+  unattended: boolean;
+  interactive: boolean;
+} {
+  const events = agent.session.snapshotEvents();
+  const dispatch = events.findLast(event => event.type === 'turn/start');
+  const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
+    .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
+  const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
+  const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
+    && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
+  const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
+    source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+  return {
+    ...(dispatch?.data.turn !== undefined ? { dispatchTurn: dispatch.data.turn } : {}),
+    ...(dispatch?.seq !== undefined ? { dispatchSeq: dispatch.seq } : {}),
+    externalEvent,
+    unattended,
+    interactive,
+  };
+}
 
 /** One automatic reviewer; native dispatch, approval audit and cancellation stay native. */
 export class NanoApproval extends Service {
@@ -218,6 +244,7 @@ export class NanoApproval extends Service {
     const agent = exec.agent; const config = agent && this.config(agent); const policy = config?.approval;
     const allowInternalSend = !(config?.mode === 'global' && !isOrdinaryChild(agent) && !globalWorkRole(agent, config));
     if (exec.name === 'send_user_message' || exec.name === 'send_message' && !(allowInternalSend && isInternalSendArgs(exec.arguments))) exec = {...exec, arguments:normalizeMessageArguments(exec.arguments, exec.name === 'send_message')};
+    if (exec.name === 'thread_reply') exec = { ...exec, arguments: normalizeThreadReplyArguments(exec.arguments) };
     const downstream = await next();
     const message = exec.name === 'send_message' ? exec.arguments as {local_images?: unknown; local_files?: unknown; receipt_of?:unknown} : undefined;
     if (downstream.kind === 'ask' && (Array.isArray(message?.local_images) || Array.isArray(message?.local_files)))
@@ -301,11 +328,30 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'external_credential', 'dynamic_mcp'].includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)
         || exec.name === 'send_message' && allowInternalSend && isInternalSendArgs(exec.arguments))) return allow('safe_tool');
+      if (exec.name === 'thread_reply') {
+        const workers = typeof this.ctx.get === 'function' ? this.ctx.get('nanoWorkers') : undefined;
+        const threadTarget = workers?.getThreadTargetSync(agent.id);
+        if (!threadTarget) {
+          return { kind: 'deny', reason: 'thread_not_delegated: This worker no longer holds an active delegated thread.' };
+        }
+        const verdict = await this.reviewThreadReply(
+          agent,
+          agent.id,
+          threadTarget,
+          exec.arguments as Record<string, unknown>,
+          exec.callId,
+          exec.signal,
+          workers?.getThreadDispatchSummarySync(agent.id),
+        );
+        return verdict.allow
+          ? { kind: 'allow' }
+          : { kind: 'deny', reason: verdict.reason, info: { name: 'NanoApprovalDenied', code: 'thread_reply_denied' } };
+      }
       // The product reviews the exact external payload at commit; avoid a duplicate automatic verdict.
       if (config.personal && policy.enabled && ['send_message', 'send_user_message'].includes(exec.name)) return allow('product_disclosure_gate');
       const messageContext = exec.name === 'send_message'
@@ -325,6 +371,87 @@ export class NanoApproval extends Service {
     }
   }
 
+  /**
+   * Review a delegated worker's thread_reply consistently across DSH and external CLI runtimes.
+   *
+   * Owner 1:1 DMs (Global owner DM and PA owner DM) bypass the LLM classifier with zero latency.
+   * Non-owner group/DM replies on Global agents fail closed when automatic approval is off and
+   * run through the outbound classifier with authentic bounded thread messages when enabled.
+   */
+  async reviewThreadReply(
+    actor: Agent,
+    workerId: string,
+    threadTarget: string,
+    normalizedArgs: Record<string, unknown>,
+    callId: string,
+    signal: AbortSignal,
+    dispatchSummary?: string,
+  ): Promise<{ allow: boolean; reason: string }> {
+    signal.throwIfAborted();
+    const config = this.config(actor);
+    const policy = config?.approval;
+    if (!config || !policy) return { allow: false, reason: 'No active host approval policy for thread_reply.' };
+    const exec: ReviewAction = {
+      agent: actor,
+      callId: ToolCallId(callId),
+      signal,
+      name: 'thread_reply',
+      arguments: normalizedArgs,
+    };
+    if (policy.dangerouslySkipPermissions) {
+      await this.record(exec, 'explicit_skip', 'allow', '', policy);
+      return { allow: true, reason: '' };
+    }
+    const messageContext = await this.ctx.nanoProduct.call(
+      'send_message.context',
+      { target: threadTarget },
+      { agent: actor, callId: ToolCallId(callId), signal },
+    ) as MessageApprovalContext;
+    if (messageContext?.recipient.kind === 'owner') {
+      await this.record(exec, 'owner_message', 'allow', '', policy);
+      return { allow: true, reason: '' };
+    }
+    if (!policy.enabled) {
+      const reason = 'Permission required for thread_reply to a non-owner conversation (manual_required).';
+      await this.record(exec, 'manual_required', 'deny', reason, policy);
+      return { allow: false, reason };
+    }
+    const rawEvidence = await this.ctx.nanoProduct.call(
+      'worker.thread.reply.evidence',
+      { worker_id: workerId },
+      { agent: actor, callId: ToolCallId(callId), signal },
+    ) as {
+      thread_target: string;
+      conversation_id: string;
+      conversation_name?: string;
+      conversation_type?: string;
+      recent_messages: ThreadReplyEvidence['recentMessages'];
+    };
+    const threadReplyEvidence: ThreadReplyEvidence = {
+      threadTarget: rawEvidence.thread_target,
+      conversationId: rawEvidence.conversation_id,
+      ...(rawEvidence.conversation_name ? { conversationName: rawEvidence.conversation_name } : {}),
+      ...(rawEvidence.conversation_type ? { conversationType: rawEvidence.conversation_type } : {}),
+      ...(dispatchSummary ? { dispatchSummary } : {}),
+      recentMessages: rawEvidence.recent_messages,
+    };
+    const decision = await this.classifyAction(
+      exec,
+      config,
+      messageContext,
+      async (reason, source) => ({
+        kind: 'deny',
+        reason,
+        info: { name: 'NanoApprovalDenied', code: source },
+      }),
+      undefined,
+      false,
+      threadReplyEvidence,
+    );
+    if (decision.kind === 'allow') return { allow: true, reason: '' };
+    return { allow: false, reason: decision.kind === 'deny' ? (decision.reason ?? 'thread_reply denied by approval policy.') : 'thread_reply cancelled.' };
+  }
+
   /** Freeze the dispatch turn's attendance, provenance and approval callback for an external worker activation. */
   createWorkerDispatchContext(
     agent: Agent,
@@ -332,36 +459,61 @@ export class NanoApproval extends Service {
     assignment: string,
     dispatchCallId: string,
     ask: WorkerAskFn,
+    frozenDispatch?: {
+      dispatchCallId: string;
+      dispatchTurn?: number;
+      dispatchSeq?: number;
+      assignment: string;
+      interactive: boolean;
+      externalEvent: boolean;
+      unattended: boolean;
+    },
   ): WorkerDispatchContext {
+    if (frozenDispatch) {
+      const config = this.config(agent);
+      const owner = config?.personal?.ownerId;
+      return {
+        agent,
+        row,
+        assignment: frozenDispatch.assignment,
+        dispatchCallId: frozenDispatch.dispatchCallId,
+        dispatchTurn: frozenDispatch.dispatchTurn,
+        dispatchSeq: frozenDispatch.dispatchSeq ?? 0,
+        externalEvent: frozenDispatch.externalEvent,
+        unattended: frozenDispatch.unattended,
+        interactive: frozenDispatch.interactive,
+        humanEvidence: frozenDispatch.dispatchSeq !== undefined ? retainInstructions(agent, [], owner, frozenDispatch.dispatchSeq) : undefined,
+        ask,
+      };
+    }
     const config = this.config(agent);
-    const events = agent.session.snapshotEvents();
-    const dispatch = events.findLast(event => event.type === 'turn/start');
-    const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
-      .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
-    const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
-    const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
-      && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
-    const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
-      source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+    const classified = classifyDispatchTurn(agent);
     const owner = config?.personal?.ownerId;
     return {
       agent,
       row,
       assignment,
       dispatchCallId,
-      dispatchTurn: dispatch?.data.turn,
-      dispatchSeq: dispatch?.seq,
-      externalEvent,
-      unattended,
-      interactive,
-      humanEvidence: dispatch ? retainInstructions(agent, [], owner, dispatch.seq) : undefined,
+      dispatchTurn: classified.dispatchTurn,
+      dispatchSeq: classified.dispatchSeq,
+      externalEvent: classified.externalEvent,
+      unattended: classified.unattended,
+      interactive: classified.interactive,
+      humanEvidence: classified.dispatchSeq !== undefined ? retainInstructions(agent, [], owner, classified.dispatchSeq) : undefined,
       ask,
     };
   }
 
   /** Bind an external process to its dispatch evidence and attendance, even after the root goes idle. */
-  bindWorker(agent: Agent, row: WorkerRecord, assignment: string, dispatchCallId: string, ask: WorkerAskFn): NonNullable<CliWorkerOptions['onPermission']> {
-    const dispatchCtx = this.createWorkerDispatchContext(agent, row, assignment, dispatchCallId, ask);
+  bindWorker(
+    agent: Agent,
+    row: WorkerRecord,
+    assignment: string,
+    dispatchCallId: string,
+    ask: WorkerAskFn,
+    frozenDispatch?: Parameters<NanoApproval['createWorkerDispatchContext']>[5],
+  ): NonNullable<CliWorkerOptions['onPermission']> {
+    const dispatchCtx = this.createWorkerDispatchContext(agent, row, assignment, dispatchCallId, ask, frozenDispatch);
     const config = this.config(agent);
     const policy = config?.approval;
     const owner = config?.personal?.ownerId;
@@ -488,7 +640,7 @@ export class NanoApproval extends Service {
   }
 
   private async classifyAction(exec: ReviewAction, config: AgentConfiguration, messageContext: MessageApprovalContext | undefined,
-    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void, includeRole = false): Promise<PreToolDecision> {
+    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void, includeRole = false, threadReplyEvidence?: ThreadReplyEvidence): Promise<PreToolDecision> {
     const agent = exec.agent!;
     const policy = config.approval!;
     const header = agent.session.requestHeader();
@@ -506,13 +658,13 @@ export class NanoApproval extends Service {
     let result: ApprovalReviewResult;
     try {
       const baseInherited = await this.inherited(agent.id, policy.rules === 'codex');
-      const roleAgreement = (includeRole || (agent.session.header.origin !== 'subagent' && !checkWorkerEvidence))
+      const roleAgreement = (includeRole || (agent.session.header.origin !== 'subagent' && !checkWorkerEvidence && !threadReplyEvidence))
         ? await this.readRole?.(config)
         : undefined;
       const inherited = roleAgreement
         ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: roleAgreement } }, ...baseInherited]
         : baseInherited;
-      const request = { exec, config, sources: this.sources, inherited, messageContext, reviewer, worker: !!checkWorkerEvidence };
+      const request = { exec, config, sources: this.sources, inherited, messageContext, reviewer, worker: !!checkWorkerEvidence || !!threadReplyEvidence, ...(threadReplyEvidence ? { threadReplyEvidence } : {}) };
       result = policy.rules === 'codex' ? await this.ctx.codexApproval.review(request)
         : policy.rules === 'cc' ? await this.ctx.ccApproval.review(request) : await classify(this.ctx, request);
     } catch (error) { return unavailable(error); }

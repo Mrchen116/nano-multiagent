@@ -260,12 +260,8 @@ struct ChatInfoView: View {
         return HStack(alignment: .center, spacing: 16) {
             if isGroup {
                 AvatarView(id: .group(chat.id), size: 64)
-            } else if chat.is_observer == true {
-                HStack(spacing: -15) {
-                    ForEach(chat.participants.prefix(2), id: \.self) { actor in
-                        portrait(actor, size: 46)
-                    }
-                }
+            } else if chat.is_observer == true || chat.direct_kind == "agent-agent" {
+                AvatarView(id: .conversation(chat, selfID: store.user.id), size: 64)
             } else if let peer { portrait(peer, size: 64) }
             VStack(alignment: .leading, spacing: 6) {
                 Text(chat.title).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(NanoTheme.ink)

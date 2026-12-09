@@ -8,6 +8,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { useTranslation } from "../../i18n";
+import { remarkStripBareUrlTrailingPunctuation } from "../navigation/in-app-im-link";
 import { TaskGraphLink } from "./task-graph-link";
 import {
   isTaskPrereqBlocked,
@@ -398,7 +399,7 @@ function TaskDetailDrawerContent({
             {t(isGoalRoot ? "tasks.panorama.northStarLabel" : "tasks.panorama.backgroundReq")}
           </h3>
           <div className={`tasks-prose tasks-drawer-prose${!hasDescription ? " is-empty" : ""}`}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: TaskGraphLink }}>
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkStripBareUrlTrailingPunctuation]} components={{ a: TaskGraphLink }}>
               {hasDescription ? node.description : t("tasks.noDescription")}
             </ReactMarkdown>
           </div>
@@ -414,7 +415,7 @@ function TaskDetailDrawerContent({
               )}
             </h3>
             <div className="tasks-prose">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: TaskGraphLink }}>
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkStripBareUrlTrailingPunctuation]} components={{ a: TaskGraphLink }}>
                 {node.result}
               </ReactMarkdown>
             </div>

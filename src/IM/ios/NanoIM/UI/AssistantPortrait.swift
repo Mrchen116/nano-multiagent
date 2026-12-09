@@ -16,14 +16,23 @@ private struct AssistantPortrait: View {
         return Int(hash % 24)
     }
 
+    static func resolvedVariant(seed: String, selected: Int?) -> Int {
+        let fallback = seed.isEmpty ? 0 : variant(for: seed)
+        return selected.flatMap { (0..<24).contains($0) ? $0 : nil } ?? fallback
+    }
+
+    static func silhouetteName(personal: Bool, seed: String, selected: Int?) -> String {
+        let style = resolvedVariant(seed: seed, selected: selected) / 6
+        return "portrait-\(personal ? "personal" : "agent")-\(style)"
+    }
+
     private struct Colors: Decodable { let body: String; let ink: String }
     private static let colors = try! JSONDecoder().decode([Colors].self, from: NSDataAsset(name: "portrait-palette")!.data)
     private func color(_ value: UInt32) -> Color {
         Color(red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
     var body: some View {
-        let fallback = seed.isEmpty ? 0 : Self.variant(for: seed)
-        let variant = selected.flatMap { (0..<24).contains($0) ? $0 : nil } ?? fallback
+        let variant = Self.resolvedVariant(seed: seed, selected: selected)
         let style = variant / 6
         let colors = Self.colors[variant % 6]
         let fill = UInt32(colors.body.dropFirst(), radix: 16)!
@@ -123,35 +132,115 @@ struct AvatarView: View {
         let rgb = UInt32(hex.dropFirst(), radix:16)!
         return Color(red:Double(rgb >> 16) / 255, green:Double(rgb >> 8 & 255) / 255, blue:Double(rgb & 255) / 255)
     }
-    var body: some View {
-        let face = directory.resolve(id)
-        let swatch = Self.palette[Self.paletteIndex(for:face.paletteSeed)]
+    private func isAgent(_ face: AvatarFace) -> Bool {
+        if case .agent = face { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private func singleFaceView(_ face: AvatarFace, faceSize: CGFloat, compact: Bool = false) -> some View {
+        let swatch = Self.palette[Self.paletteIndex(for: face.paletteSeed)]
         Group {
             switch face {
             case let .agent(seed, personal, variant):
-                AssistantPortrait(personal:personal, seed:seed, selected:variant, size:size)
+                AssistantPortrait(personal: personal, seed: seed, selected: variant, size: faceSize)
             case .group:
-                Image("group-avatar").resizable().scaledToFit().frame(width:size * 0.525)
-                    .frame(width:size, height:size).background(color(swatch.background), in: RoundedRectangle(cornerRadius:size * 0.275))
+                Image("group-avatar").resizable().scaledToFit().frame(width: faceSize * 0.525)
+                    .frame(width: faceSize, height: faceSize)
+                    .background(color(swatch.background), in: RoundedRectangle(cornerRadius: faceSize * 0.275))
             case let .person(name, avatar):
                 if let avatar, let uiImage = imageStore?.image(for: avatar) {
                     Image(uiImage: uiImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width:size, height:size)
+                        .frame(width: faceSize, height: faceSize)
                         .clipShape(Circle())
                 } else {
                     Text(Self.initials(for: name))
-                        .font(.system(size:size * 0.35, weight:.semibold)).frame(width:size, height:size)
-                        .background(color(swatch.background), in:Circle())
+                        .font(.system(size: faceSize * (compact ? 0.42 : 0.35), weight: compact ? .bold : .semibold))
+                        .frame(width: faceSize, height: faceSize)
+                        .background(color(swatch.background), in: Circle())
                         .task(id: avatar) {
                             if let avatar { imageStore?.loadIfNeeded(avatar) }
                         }
                 }
+            case .pair:
+                EmptyView()
             }
-        }.foregroundStyle(color(swatch.foreground)).overlay(alignment:.bottomTrailing) {
-            if online { Circle().fill(Color.green).frame(width:size * 0.23, height:size * 0.23)
-                .overlay(Circle().stroke(NanoTheme.surface, lineWidth:2)) }
-        }.accessibilityHidden(true)
+        }
+        .foregroundStyle(color(swatch.foreground))
+    }
+
+    @ViewBuilder
+    private func pairCutoutView(for face: AvatarFace, faceSize: CGFloat, strokeRadius: CGFloat) -> some View {
+        switch face {
+        case let .agent(seed, personal, variant):
+            let name = AssistantPortrait.silhouetteName(personal: personal, seed: seed, selected: variant)
+            let diag = strokeRadius * 0.7071
+            let offsets: [(CGFloat, CGFloat)] = [
+                (-strokeRadius, 0), (strokeRadius, 0), (0, -strokeRadius), (0, strokeRadius),
+                (-diag, -diag), (diag, -diag), (-diag, diag), (diag, diag),
+            ]
+            ZStack {
+                ForEach(0..<offsets.count, id: \.self) { index in
+                    Image(name)
+                        .resizable()
+                        .foregroundStyle(.black)
+                        .frame(width: faceSize, height: faceSize)
+                        .offset(x: offsets[index].0, y: offsets[index].1)
+                }
+            }
+        case .person, .group, .pair:
+            Circle()
+                .fill(.black)
+                .frame(width: faceSize + strokeRadius * 2, height: faceSize + strokeRadius * 2)
+        }
+    }
+
+    private func pairView(_ first: AvatarFace, _ second: AvatarFace) -> some View {
+        let backAgent = isAgent(first)
+        let frontAgent = isAgent(second)
+        let backSize = (size * (backAgent ? 0.72 : 0.62)).rounded()
+        let frontSize = (size * (frontAgent ? 0.72 : 0.62)).rounded()
+        let edgeShift = max(1, (size * 0.028).rounded())
+        let backOffset = backAgent ? -edgeShift : edgeShift
+        let frontOffset = frontAgent ? edgeShift : -edgeShift
+        let strokeRadius = max(1.8, size * 0.055)
+
+        return ZStack {
+            singleFaceView(first, faceSize: backSize, compact: true)
+                .offset(x: backOffset, y: backOffset)
+                .frame(width: size, height: size, alignment: .topLeading)
+
+            pairCutoutView(for: second, faceSize: frontSize, strokeRadius: strokeRadius)
+                .frame(width: frontSize, height: frontSize)
+                .offset(x: frontOffset, y: frontOffset)
+                .frame(width: size, height: size, alignment: .bottomTrailing)
+                .blendMode(.destinationOut)
+
+            singleFaceView(second, faceSize: frontSize, compact: true)
+                .offset(x: frontOffset, y: frontOffset)
+                .frame(width: size, height: size, alignment: .bottomTrailing)
+        }
+        .frame(width: size, height: size)
+        .compositingGroup()
+    }
+
+    var body: some View {
+        let face = directory.resolve(id)
+        Group {
+            if case let .pair(first, second) = face {
+                pairView(first, second)
+            } else {
+                singleFaceView(face, faceSize: size)
+                    .overlay(alignment: .bottomTrailing) {
+                        if online {
+                            Circle().fill(Color.green).frame(width: size * 0.23, height: size * 0.23)
+                                .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 2))
+                        }
+                    }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

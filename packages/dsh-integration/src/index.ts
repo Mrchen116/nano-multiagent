@@ -178,6 +178,10 @@ export default class NanoRuntime {
         return;
       }
       if (message.source.kind === 'subagent-settled' && workers && this.bindings.has(agent.id)) {
+        if (workers.shouldSuppressSubagentSettled(message.source.senderSessionId)) {
+          agent.inbox.remove(message.id);
+          return;
+        }
         const alreadyAnnotated = message.content.some(block => block.type === 'text' && block.text.startsWith('[Worker usage:'));
         if (alreadyAnnotated) return;
         const usage = workers.getDshUsageSync(agent.id, message.source.senderSessionId);
@@ -227,13 +231,32 @@ export default class NanoRuntime {
         source:{kind:'system',channel:'worker-report',actorId:binding.agentId,senderSessionId:worker,messageId}});
       if(!receipt.accepted)throw new Error('Parent did not accept the worker report');
     },id=>this.bindings.has(id),root=>this.peer.notify('session.work.changed',{sessionId:root,rootSessionId:root}),
-    async (root, row, assignment, dispatchCallId) => (await approval).bindWorker(root, row, assignment, dispatchCallId, askWorkerOwner(root, row)),
-    async (root, row, assignment, dispatchCallId) => {
+    async (root, row, assignment, dispatchCallId, frozenDispatch) => (await approval).bindWorker(root, row, assignment, dispatchCallId, askWorkerOwner(root, row), frozenDispatch),
+    async (root, row, assignment, dispatchCallId, frozenDispatch) => {
       const reviewer = await approval;
-      const dispatchCtx = reviewer.createWorkerDispatchContext(root, row, assignment, dispatchCallId, askWorkerOwner(root, row));
+      const dispatchCtx = reviewer.createWorkerDispatchContext(root, row, assignment, dispatchCallId, askWorkerOwner(root, row), frozenDispatch);
       return (toolName, args, signal) => reviewer.reviewWorkerPluginCall(dispatchCtx, toolName, args, signal);
     });
     let configurationService: ConfigurationScopes;
+    workers.onThreadTerminated = ({ rootId, workerId, threadTarget, state, reason }) => {
+      const binding = this.bindings.get(rootId);
+      if (!binding) return;
+      this.peer.notify('worker.thread.terminated', {
+        agentId: binding.agentId,
+        sessionId: rootId,
+        workerId,
+        threadTarget,
+        state,
+        reason,
+      });
+    };
+    workers.onThreadBindingChanged = (rootId, workerId) => {
+      const agentId = this.bindings.get(rootId)?.agentId;
+      if (agentId) configurationService?.refreshTools(agentId, workerId);
+    };
+    workers.reviewThreadReply = async (actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary) => {
+      return (await approval).reviewThreadReply(actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary);
+    };
     new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));
     const history = new NativeHistory(ctx, process.env.DSH_HOME!);
@@ -1308,7 +1331,7 @@ export default class NanoRuntime {
       'session.cancel': async value => {
         const { sessionId,stoppedAt,settleTaskContext } = value;
         this.interruptedWork.stop(sessionId,stoppedAt);
-        await workers.stopRoot(sessionId);
+        await workers.stopRoot(sessionId, { keepThreadDelegated: true });
         this.tasks.interrupt(sessionId,stoppedAt);
         const agent = await this.agent(sessionId);
         (await models).cancelCommands(sessionId);
@@ -1356,6 +1379,25 @@ export default class NanoRuntime {
         for(const id of revoked)agent.inbox.remove(MessageId(id));
         for(const message of messages)await this.submit({sessionId,inputId:message.inputId,content:message.content,mode:'inject',source:{kind:'system',channel:'task-context',actorId:agentId,messageId:message.inputId,conversationId:message.conversationRef??message.conversationId,...(message.humanControl?{humanTaskControl:message.humanControl}:{})}});
         await this.ctx.sessions.flush(agent.session);return {durable:true};
+      },
+      'worker.thread.deliver': async value => {
+        const root = await this.agent(value.sessionId);
+        return workers.deliverThreadMessage(
+          root,
+          value.workerId,
+          value.threadTarget,
+          value.messageId,
+          value.mode,
+          value.text,
+          value.images,
+        );
+      },
+      'worker.thread.stop': async value => {
+        const root = await this.agent(value.sessionId);
+        return workers.stopThreadWorker(root, value.workerId, value.reason);
+      },
+      'worker.thread.release': async value => {
+        return workers.releaseThreadBinding(value.sessionId, value.workerId, value.reason);
       },
       'runtime.timezone': value => {
         this.ownerTimezone = value.timezone;

@@ -201,7 +201,10 @@ final class InteractiveRuntime {
         }
         guard !webDisabled else { throw runtimeError("This card cannot perform actions right now") }
         if name == "open_url" {
-            guard let text = args["url"].stringValue, let url = URL(string: text), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { throw runtimeError("This link cannot be opened") }
+            guard let text = args["url"].stringValue,
+                  let url = InAppIMLinkResolver.resolveOpenURL(text, origin: client.baseURL) else {
+                throw runtimeError("This link cannot be opened")
+            }
             openURL?(url); return .null
         }
         if name == "CopyToClipboard" {
@@ -320,8 +323,10 @@ final class InteractiveRuntime {
                         guard token == generation, await current() else { return }
                         switch event["type"].stringValue {
                         case "open_url":
-                            if let value = event["url"].stringValue, let url = URL(string: value), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { openURL?(url) }
-                            else { throw runtimeError(L("链接不可打开。", "This link cannot be opened.")) }
+                            if let value = event["url"].stringValue,
+                               let url = InAppIMLinkResolver.resolveOpenURL(value, origin: client.baseURL) {
+                                openURL?(url)
+                            } else { throw runtimeError(L("链接不可打开。", "This link cannot be opened.")) }
                         case "query": querySignatures[event["id"].stringValue ?? ""] = nil
                         case "custom_action":
                             guard event["name"].stringValue == "ComposeMessage",

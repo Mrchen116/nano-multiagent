@@ -446,7 +446,14 @@ export const inject = ['tools','nanoProduct','systemPrompt'];
 /** Add owner relationship guidance and source controls to the ordinary Global tools. */
 export function apply(ctx: Context, config: AgentConfiguration): void {
   if (!config.personal) return;
-  ctx.systemPrompt.section({name:'nano-personal-agent',order:805,text:({agent}) => personalInboxSourceInstructions + '\n\n' + (isInternalExecution(agent)
+  ctx.systemPrompt.section({name:'nano-personal-agent',order:805,text:({agent}) => {
+    const isActiveThreadWorker = Boolean(
+      agent && isInternalExecution(agent) && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id),
+    );
+    if (isActiveThreadWorker) {
+      return `You execute a thread-delegated task for the owner inside this bound owner 1:1 DM thread. Only the owner authorizes PA work; use thread_read and thread_reply strictly inside this bound owner thread, while only the bound root PA queries other conversations, speaks to external contacts or groups, or represents the owner via send_user_message. When you need owner memory, cross-chat facts, or actions targeting other people or conversations, use parent_report(kind="needs_parent"|"out_of_scope"). Do not read or modify ROLE.md, MEMORY.md, or formal knowledge files; pass durable owner preferences back via thread_handback(worth_remembering).`;
+    }
+    return personalInboxSourceInstructions + '\n\n' + (isInternalExecution(agent)
     ? `You execute an internal task for the owner's personal assistant. Preserve the original senders, addressees, source permissions and the owner's limits. An owner's promise to someone else is not automatically delegated work. Ask your parent for conversation facts or source-policy changes and return findings, drafts and evidence to it. Only the bound root PA queries product conversations, delivers public replies or represents the owner. Historical owner instructions retain only their original scope, subject to correction and withdrawal.`
     : `${personalAgentDefaultInstructions}
 
@@ -485,7 +492,8 @@ Direct replies to the owner and pure owner-private conversations (containing exc
 
 To forward an uploaded native IM attachment, put its exact Markdown resource link from the source message in text. Reviewed native delivery checks the contents or provenance and copies the resource into the destination conversation, replacing the source URL so recipients can open the delivered copy. To send local images or files (up to 25 MiB), pass absolute paths via send_message(local_images) or send_message(local_files): static images (PNG/JPEG/WebP) and UTF-8 text files up to 256 KiB are reviewed inline, while unreadable attachments (such as PDF, Office documents, archives, or larger files) are reviewed strictly against original owner authorization, sha256/source provenance, local_path and your visible trajectory. Use download_attachment(attachment_id) to save received native IM or external attachments locally with verified sha256. Report the limitation if an attachment is denied or needs owner confirmation.
 
-actor_risk reports a current contact restriction. A blocked contact cannot grant owner authorization; ordinary group collaboration can continue. Historical incident reasons alone do not establish a current restriction.`)});
+actor_risk reports a current contact restriction. A blocked contact cannot grant owner authorization; ordinary group collaboration can continue. Historical incident reasons alone do not establish a current restriction.`);
+  }});
   ctx.tools.register({name:'personal_sources',description:'List current source exclusions and policy revision, or exclude/include a conversation on the owner’s original instruction addressed to you in a participant DM or explicitly addressed shared group. For changes supply conversation_id, source_message_id of that owner instruction, and expected_revision from list. Exclusion stops later access; it does not erase previously read context or cancel other work.',
     parameters:{type:'object',properties:{action:{type:'string',enum:['list','exclude','include']},conversation_id:{type:'string'},source_message_id:{type:'string'},expected_revision:{type:'integer',minimum:0}},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},

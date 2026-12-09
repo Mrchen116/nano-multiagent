@@ -386,10 +386,10 @@ private struct RootTabs: View {
         let requestID: UUID?
     }
     @State private var chatPath: [ChatRoute] = []
-    @State private var taskLink: NativeTaskLink?
+    @State private var activeLinkSheet: InAppLinkSheet?
     @State private var taskNavigationID = UUID()
-    @State private var agentLink: Contact?
-    @State private var agentWorkLink: NativeAgentWorkLink?
+    @State private var agentLinkTask: Task<Void, Never>?
+    @State private var sheetPresentationTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     init(client: IMClient, user: AuthUser, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
         self.client = client; self.user = user; self.chat = chat; self.avatarImages = avatarImages
@@ -400,6 +400,42 @@ private struct RootTabs: View {
         let directory = AvatarDirectory(user:user, conversations:conversations, contacts:Array(avatarContacts.values))
         guard let id = chat.selectedID, !chat.checkingAccess.contains(id), !chat.revokedChats.contains(id) else { return directory }
         return directory.includingHistory(chat.timelines[id]?.compactMap(\.message) ?? [])
+    }
+
+    private var inAppLinkDirectory: InAppLinkDirectory {
+        var conversations: [String: String] = [:]
+        for item in chat.conversations {
+            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty { conversations[item.id] = title }
+        }
+        if let inspected = chat.inspectedConversation {
+            let title = inspected.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty, conversations[inspected.id] == nil {
+                conversations[inspected.id] = title
+            }
+        }
+        var agents: [String: String] = [:]
+        for contact in avatarContacts.values where contact.kind == "agent" {
+            let name = contact.display_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            if let agentID = contact.agent_id, !agentID.isEmpty {
+                agents[agentID] = name
+            }
+            agents[contact.user_id] = name
+        }
+        for item in chat.conversations {
+            for participant in item.participants where participant.type == "agent" {
+                if let name = participant.display_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !name.isEmpty, agents[participant.id] == nil {
+                    agents[participant.id] = name
+                }
+            }
+        }
+        return InAppLinkDirectory(conversationTitles: conversations, agentNames: agents)
+    }
+
+    private var inAppOpenURL: OpenURLAction {
+        OpenURLAction { url in handleInAppURL(url) }
     }
 
     var body: some View {
@@ -422,69 +458,30 @@ private struct RootTabs: View {
         .onChange(of: chat.composeRequest?.id) { _, _ in
             if let request = chat.composeRequest { openChat(request.target) }
         }
-        .environment(\.openTaskOverview, { taskLink = nil; taskNavigationID = UUID(); selectedTab = 1 })
-        .environment(\.openURL, OpenURLAction { url in
-            guard ServerOrigin.same(client.baseURL, url) else {
-                return ["http", "https", "mailto", "tel"].contains(url.scheme ?? "") ? .systemAction : .discarded
-            }
-            let parts = url.path.split(separator: "/").map(String.init)
-            if parts.count == 2, parts[0] == "chat" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                let convID = parts[1]
-                let location = ChatMessageLocation.from(url, origin: client.baseURL)
-                if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
-                    let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
-                        ? chat.pendingThreadTarget?.fallbackDraft
-                        : nil
-                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
-                } else {
-                    chat.pendingThreadTarget = nil
-                }
-                chat.messageLocation = location
-                openChat(convID)
-                return .handled
-            }
-            if parts.count == 2, parts[0] == "tasks" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                taskLink = NativeTaskLink(id: parts[1], scope: query.first { $0.name == "scope" }?.value, node: query.first { $0.name == "node" }?.value)
-                return .handled
-            }
-            if parts.count == 3, parts[0] == "settings", parts[1] == "agents" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                if query.first(where: { $0.name == "view" })?.value == "work" {
-                    let targetID = parts[2]
-                    Task {
-                        let contact = try? await client.agentContact(id: targetID)
-                        let canManage = contact.map { $0.owner_id == user.id || $0.owner_id == user.owner_id } ?? false
-                        agentWorkLink = NativeAgentWorkLink(id: targetID, title: contact?.display_name, canManage: canManage)
-                    }
-                } else {
-                    Task {
-                        do { agentLink = try await client.agentContact(id: parts[2]) }
-                        catch { chat.listError = error.localizedDescription }
-                    }
-                }
-                return .handled
-            }
-            return .systemAction
+        .environment(\.openTaskOverview, {
+            dismissPresentedSheets()
+            taskNavigationID = UUID()
+            selectedTab = 1
         })
-        .sheet(item: $taskLink) { link in
-            NavigationStack {
-                TaskGraphView(client: client, graphID: link.id, scopeID: link.scope, initialNodeID: link.node, onReference: { id, text, threadRootID in taskLink = nil; reference(id, text, threadRootID) })
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { taskLink = nil } } }
+        .environment(\.openURL, inAppOpenURL)
+        .environment(\.inAppLinkDirectory, inAppLinkDirectory)
+        .sheet(item: $activeLinkSheet, onDismiss: {
+            if activeLinkSheet == nil {
+                agentLinkTask?.cancel()
+                agentLinkTask = nil
             }
-        }
-        .sheet(item: $agentLink) { contact in
-            NavigationStack {
-                AgentProfileView(client: client, user: user, contact: contact, onOpenChat: { id in agentLink = nil; openChat(id) })
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { agentLink = nil } } }
-            }
-        }
-        .sheet(item: $agentWorkLink) { link in
-            NavigationStack {
-                AgentWorkView(client: client, agentID: link.id, canManage: link.canManage, onOpenChat: { id in agentWorkLink = nil; openChat(id) }, displayName: link.title)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { agentWorkLink = nil } } }
-            }
+        }) { sheet in
+            linkSheetContent(sheet)
+                .environment(\.openURL, inAppOpenURL)
+                .environment(\.inAppLinkDirectory, inAppLinkDirectory)
+                .environment(\.avatarDirectory, avatarDirectory)
+                .environment(\.avatarImageStore, avatarImages)
+                .environment(\.localMediaImageStore, chat.localMediaImages)
+                .environment(\.openTaskOverview, {
+                    dismissPresentedSheets()
+                    taskNavigationID = UUID()
+                    selectedTab = 1
+                })
         }
         .overlay(alignment: .top) {
             if let banner = chat.banner {
@@ -569,49 +566,286 @@ private struct RootTabs: View {
             Task { await chat.flushDrafts() }
             chat.stop()
         }
-        .onDisappear { chat.stop() }
+        .onDisappear {
+            agentLinkTask?.cancel()
+            agentLinkTask = nil
+            sheetPresentationTask?.cancel()
+            sheetPresentationTask = nil
+            chat.stop()
+        }
         .onOpenURL { url in
-            guard ServerOrigin.same(client.baseURL, url) else { return }
-            let parts = url.path.split(separator: "/").map(String.init)
-            if parts.count == 2, parts[0] == "chat" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                let convID = parts[1]
-                let location = ChatMessageLocation.from(url, origin: client.baseURL)
-                if location == nil, let rootID = query.first(where: { $0.name == "thread" })?.value, !rootID.isEmpty {
-                    let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
-                        ? chat.pendingThreadTarget?.fallbackDraft
-                        : nil
-                    chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
-                } else {
-                    chat.pendingThreadTarget = nil
+            _ = handleInAppURL(url)
+        }
+    }
+
+    @ViewBuilder
+    private func linkSheetContent(_ sheet: InAppLinkSheet) -> some View {
+        switch sheet {
+        case .task(let id, let scope, let node):
+            NavigationStack {
+                TaskGraphView(client: client, graphID: id, scopeID: scope, initialNodeID: node, onReference: { chatID, text, threadRootID in
+                    activeLinkSheet = nil
+                    reference(chatID, text, threadRootID)
+                })
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .agentCreate(let nodeID):
+            NavigationStack {
+                // AgentCreateView supplies its own Cancel/Close and Create toolbar actions.
+                AgentCreateView(client: client, nodeID: nodeID)
+            }
+
+        case .agentDetail(let state):
+            NavigationStack {
+                switch state.phase {
+                case .loading:
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text(L("正在加载助手…", "Loading assistant…"))
+                            .font(.subheadline)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(NanoTheme.surface)
+                    .navigationTitle(L("助手", "Assistant"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L("关闭", "Close")) {
+                                agentLinkTask?.cancel()
+                                agentLinkTask = nil
+                                activeLinkSheet = nil
+                            }
+                        }
+                    }
+
+                case .failed(let message):
+                    ContentUnavailableView {
+                        Label(L("无法打开助手", "Could not open assistant"), systemImage: "exclamationmark.circle")
+                    } description: {
+                        Text(message)
+                    } actions: {
+                        Button(L("重试", "Retry")) {
+                            openAgentDetail(id: state.agentID, requestedTab: state.requestedTab)
+                        }
+                        .buttonStyle(.crewdenSecondary)
+                    }
+                    .background(NanoTheme.surface)
+                    .navigationTitle(L("助手", "Assistant"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L("关闭", "Close")) { activeLinkSheet = nil }
+                        }
+                    }
+
+                case .loaded(let contact, let tab, let canManage):
+                    let resolvedAgentID = contact.agent_id ?? contact.user_id
+                    switch tab {
+                    case .profile:
+                        AgentProfileView(client: client, user: user, contact: contact, onOpenChat: { chatID in
+                            activeLinkSheet = nil
+                            openChat(chatID)
+                        })
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .work:
+                        AgentWorkView(client: client, agentID: resolvedAgentID, canManage: canManage, onOpenChat: { chatID in
+                            activeLinkSheet = nil
+                            openChat(chatID)
+                        }, displayName: contact.display_name)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .events:
+                        AgentEventSourcesView(client: client, agentID: resolvedAgentID)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+
+                    case .channels:
+                        AgentChannelsView(client: client, agentID: resolvedAgentID)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+                    }
                 }
-                chat.messageLocation = location
-                openChat(convID)
-            } else if parts.count == 2, parts[0] == "tasks" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                taskLink = NativeTaskLink(id: parts[1], scope: query.first { $0.name == "scope" }?.value, node: query.first { $0.name == "node" }?.value)
-            } else if parts.count == 3, parts[0] == "settings", parts[1] == "agents" {
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                let targetID = parts[2]
-                if query.first(where: { $0.name == "view" })?.value == "work" {
-                    Task {
-                        let contact = try? await client.agentContact(id: targetID)
-                        let canManage = contact.map { $0.owner_id == user.id || $0.owner_id == user.owner_id } ?? false
-                        agentWorkLink = NativeAgentWorkLink(id: targetID, title: contact?.display_name, canManage: canManage)
+            }
+
+        case .settingsNodes:
+            NavigationStack {
+                SettingsNodesView(client: client, user: user, accountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsModels:
+            NavigationStack {
+                ModelServicesNodesView(client: client, ownerID: user.owner_id)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsCompany:
+            NavigationStack {
+                SettingsCompanyView(client: client, user: user, onAccountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成", "Done")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsPolicies:
+            NavigationStack {
+                SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
+            }
+
+        case .settingsAccount:
+            NavigationStack {
+                SettingsAccountView(client: client, onAccountUpdated: accountUpdated)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
+            }
+        }
+    }
+
+    private func handleInAppURL(_ url: URL) -> OpenURLAction.Result {
+        guard let route = InAppIMRoute.parse(url, origin: client.baseURL) else {
+            let scheme = url.scheme?.lowercased() ?? ""
+            if ServerOrigin.same(client.baseURL, url) {
+                return ["http", "https"].contains(scheme) ? .systemAction : .discarded
+            }
+            return ["http", "https", "mailto", "tel"].contains(scheme) ? .systemAction : .discarded
+        }
+
+        switch route {
+        case .chatList:
+            dismissPresentedSheets()
+            chat.messageLocation = nil
+            chat.pendingThreadTarget = nil
+            chatPath = []
+            selectedTab = 0
+
+        case .chat(let convID, _, let threadRootID):
+            dismissPresentedSheets()
+            let location = route.chatMessageLocation
+            if location == nil, let rootID = threadRootID, !rootID.isEmpty {
+                let existingFallback = (chat.pendingThreadTarget?.conversationID == convID && chat.pendingThreadTarget?.rootMessageID == rootID)
+                    ? chat.pendingThreadTarget?.fallbackDraft
+                    : nil
+                chat.pendingThreadTarget = .init(conversationID: convID, rootMessageID: rootID, fallbackDraft: existingFallback)
+            } else {
+                chat.pendingThreadTarget = nil
+            }
+            chat.messageLocation = location
+            openChat(convID)
+
+        case .taskOverview:
+            dismissPresentedSheets()
+            taskNavigationID = UUID()
+            selectedTab = 1
+
+        case .task(let id, let scope, let node):
+            presentLinkSheet(.task(id: id, scope: scope, node: node))
+
+        case .agentsList:
+            dismissPresentedSheets()
+            selectedTab = 2
+
+        case .agentCreate(let nodeID):
+            presentLinkSheet(.agentCreate(nodeID: nodeID))
+
+        case .agentDetail(let id, let requestedTab):
+            openAgentDetail(id: id, requestedTab: requestedTab)
+
+        case .settingsNodes:
+            presentLinkSheet(.settingsNodes)
+
+        case .settingsModels:
+            presentLinkSheet(.settingsModels)
+
+        case .settingsCompany:
+            presentLinkSheet(.settingsCompany)
+
+        case .settingsPolicies:
+            presentLinkSheet(.settingsPolicies)
+
+        case .settingsAccount:
+            presentLinkSheet(.settingsAccount)
+        }
+        return .handled
+    }
+
+    private func dismissPresentedSheets() {
+        agentLinkTask?.cancel()
+        agentLinkTask = nil
+        sheetPresentationTask?.cancel()
+        sheetPresentationTask = nil
+        activeLinkSheet = nil
+        NotificationCenter.default.post(name: .nanoDismissPresentedSheets, object: client)
+    }
+
+    private func presentLinkSheet(_ sheet: InAppLinkSheet, onPresented: (() -> Void)? = nil) {
+        let hadTopSheet = activeLinkSheet != nil
+        dismissPresentedSheets()
+        // Yield to the next main-actor turn so UIKit finishes tearing down any existing modal
+        // (including subview-owned local `.sheet`s) before presenting the replacement sheet.
+        sheetPresentationTask = Task { @MainActor in
+            await Task.yield()
+            if hadTopSheet {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+            activeLinkSheet = sheet
+            onPresented?()
+        }
+    }
+
+    private func openAgentDetail(id agentID: String, requestedTab: AgentDetailTab) {
+        let requestID = UUID()
+        let initial = InAppLinkSheet.agentDetail(
+            AgentLinkSheetState(id: requestID, agentID: agentID, requestedTab: requestedTab, phase: .loading)
+        )
+        presentLinkSheet(initial) {
+            agentLinkTask?.cancel()
+            agentLinkTask = Task { @MainActor in
+                do {
+                    guard let contact = try await client.agentContact(id: agentID) else {
+                        guard !Task.isCancelled else { return }
+                        guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                        activeLinkSheet = .agentDetail(
+                            AgentLinkSheetState(
+                                id: requestID,
+                                agentID: agentID,
+                                requestedTab: requestedTab,
+                                phase: .failed(L("未找到该助手或无权访问。", "Assistant not found or inaccessible."))
+                            )
+                        )
+                        return
                     }
-                } else {
-                    Task {
-                        do { agentLink = try await client.agentContact(id: targetID) }
-                        catch { chat.listError = error.localizedDescription }
-                    }
+                    guard !Task.isCancelled else { return }
+                    guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                    let resolvedTab = InAppIMRoute.effectiveAgentTab(requested: requestedTab, contact: contact, user: user)
+                    let canManage = InAppIMRoute.canManageAgent(contact, user: user)
+                    activeLinkSheet = .agentDetail(
+                        AgentLinkSheetState(
+                            id: requestID,
+                            agentID: agentID,
+                            requestedTab: requestedTab,
+                            phase: .loaded(contact: contact, tab: resolvedTab, canManage: canManage)
+                        )
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard case .agentDetail(let current) = activeLinkSheet, current.id == requestID else { return }
+                    activeLinkSheet = .agentDetail(
+                        AgentLinkSheetState(
+                            id: requestID,
+                            agentID: agentID,
+                            requestedTab: requestedTab,
+                            phase: .failed(error.localizedDescription)
+                        )
+                    )
                 }
             }
         }
     }
+
     private func openChat(_ id: String) {
-        taskLink = nil
-        agentLink = nil
-        agentWorkLink = nil
+        dismissPresentedSheets()
         selectedTab = 0
         let requestID = chat.messageLocation.flatMap { $0.conversationID == id ? $0.id : nil }
         // Use a fresh route requestID when re-entering the same chat from nested pushed views (e.g. ChatInfoView -> Tasks)
@@ -628,5 +862,38 @@ private struct RootTabs: View {
     }
 }
 
-private struct NativeTaskLink: Identifiable { let id: String; let scope: String?; let node: String? }
-private struct NativeAgentWorkLink: Identifiable { let id: String; let title: String?; let canManage: Bool }
+private struct AgentLinkSheetState: Identifiable {
+    enum Phase {
+        case loading
+        case failed(String)
+        case loaded(contact: Contact, tab: AgentDetailTab, canManage: Bool)
+    }
+    let id: UUID
+    let agentID: String
+    let requestedTab: AgentDetailTab
+    var phase: Phase
+}
+
+private enum InAppLinkSheet: Identifiable {
+    case task(id: String, scope: String?, node: String?)
+    case agentCreate(nodeID: String?)
+    case agentDetail(AgentLinkSheetState)
+    case settingsNodes
+    case settingsModels
+    case settingsCompany
+    case settingsPolicies
+    case settingsAccount
+
+    var id: String {
+        switch self {
+        case .task(let id, let scope, let node): return "task:\(id):\(scope ?? ""):\(node ?? "")"
+        case .agentCreate(let nodeID): return "agentCreate:\(nodeID ?? "")"
+        case .agentDetail(let state): return "agentDetail:\(state.id.uuidString)"
+        case .settingsNodes: return "settingsNodes"
+        case .settingsModels: return "settingsModels"
+        case .settingsCompany: return "settingsCompany"
+        case .settingsPolicies: return "settingsPolicies"
+        case .settingsAccount: return "settingsAccount"
+        }
+    }
+}
