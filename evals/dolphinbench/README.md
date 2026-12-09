@@ -184,6 +184,7 @@ python3 evals/dolphinbench/run_suite.py \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-09（`bugfix-906` 评测底座沙盒工具可见面与审计对齐）**：[dolphinbench-runtime.ts](../../packages/dsh-integration/src/evaluation/dolphinbench-runtime.ts) 通过共享 `hideEvaluationSandboxTools` 在模型可见 `tools[]` 中隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`（保持生产 `fixedTools` 不变），并在 `requests.jsonl` 中补齐完整 `tools` 字段以与 `halo-runtime.ts` / `evaluation/runtime.ts` 审计口径一致。
 - **2026-12-08（`refactor-893`）**：[service.ts](service.ts) 迁移至与生产 `apps/node` 共用的 [`assemblePersonalAssistantRuntime`](../../packages/personal-assistant/src/runtime-assembly.ts)（显式 `proactive: false`），并同步接入 `EvaluationChat.setLogicalNow` 与 `attachTaskRuntimeHooks`；评分口径与既有实验语义不变。
 - **2026-12-04（`eval/dolphinbench-real-wiring`）**：① 摄入与测试全程接入真实 `NanoApproval` 并默认对齐生产 `CodexApproval`（默认 `--approval-mode codex`，支持 `codex | cc | none`；默认独立审批模型 `--approval-reviewer-model codexOAuth:gpt-6-luna`、`alwaysAllowTools: []`），独立统计 `approvalUsage` / `approval-denied.jsonl` 且隔离 Codex `ReviewSession` 的系统提示词与读工具边界；② 主人 IM 链路从简版 `owner-chat-product.ts` 升级为完整 `EvaluationChat.executeRelayCall()` + 历史逻辑时间戳 + 冷测独立 `rootSessionId`；③ 移除 `classifier.ts` / `personal-security.ts` 硬编码 `temperature: 0`；④ `run_suite.py` 新增 `--session-range`；⑤ 按 `evals/README.md` 9 节契约重构本文档并补齐 Test `001` 端到端走查示例。
 - **2026-11-29（`940e4a56f`）**：持久化 `dreamMinIntervalDays` 水位、同步 crash-safe SQLite checkpoint 与并行测试 worker。

@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-09 (M1): 在 `packages/product-contracts/src/runtime-control-rpc.ts` 的离线评测专用 `evaluationControl` 表中登记 `nextDreamingAt` 线协议（`RpcPeer` 对 `evaluation` carrier 强校验方法白名单）；不触碰生产 `runtime-rpc.ts` 或五端协议。
+
 ## 现状分析
 
 ### 涉及范围

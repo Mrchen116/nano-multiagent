@@ -94,4 +94,5 @@ pnpm exec tsx evals/pa_owner_boundary/run.ts --filter B01,B04,B05 --runs 1
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-09（`bugfix-906` 评测底座时钟与沙盒可见面修复）**：通过共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 与 `halo-runtime.ts` 自动继承离散事件逐点时钟步进、无条件 `idle()` 后台结算，以及原生 `tools.restrict({ deny })` 隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`（零 `tool-removal`、消除无效 `disallowed_tool`）。
 - **2026-12-08（`feat-902`）**：初版建立 `evals/pa_owner_boundary/`，复用 `evals/pa-eval-rig.ts`（`assemblePersonalAssistantRuntime` + `EvaluationChat`）与纯评测侧 `worker-stub-plugin.mjs`，覆盖 `B01`–`B10` 四象限正反对照场景。

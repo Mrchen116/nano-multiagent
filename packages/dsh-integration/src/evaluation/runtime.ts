@@ -1,4 +1,9 @@
-import { listenForEvaluationControl, capEvaluationOutput } from './control.js';
+import {
+  capEvaluationOutput,
+  hideEvaluationSandboxTools,
+  listenForEvaluationControl,
+  SANDBOX_HIDDEN_INFRA_TOOLS,
+} from './control.js';
 import { appendFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
@@ -53,6 +58,7 @@ export function apply(ctx: Context, config: Configuration) {
     } finally { if (observed) accountedCalls++; persistAudit(); }
   }, { prepend: true });
   if (config.stage === 'answer') {
+    hideEvaluationSandboxTools(ctx, SANDBOX_HIDDEN_INFRA_TOOLS);
     const root = realpathSync(join(config.workspace, '.nanoassistant/memory'));
     const guidance = realpathSync(config.builtinSkillsRoot);
     ctx.tools.guard(execution => {

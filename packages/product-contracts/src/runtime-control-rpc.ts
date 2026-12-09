@@ -214,6 +214,7 @@ export const evaluationControl = {
   gitMemoryLog:rpc(none,z.object({initialized:bool,commits:ids,status:text,clean:bool})),
   consolidationIssues:rpc(none,z.array(z.object({path:text,reason:text}))),
   exportDreamingState:rpc(input(agent),z.object({found:bool})),
+  nextDreamingAt:rpc(input(agent),z.object({nextAt:z.number().optional()})),
 };
 
 export const runtimeControlMethods = {...hostControl,...nodeControl,...modelControl};
