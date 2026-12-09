@@ -134,3 +134,63 @@ N/A（Round 1）。
 - **`R1-W1` (`accepted`)**：已更新 `design.md` §决策 1 与 §Milestones M1，明确 `advanceLogicalClock` 所有中间停靠点（`isFinal === false`）固定以 `{ runProactive: false, runBackground: true }` 执行后台结算与过期收口，仅最终停靠点（`isFinal === true`）按调用方 `runProactive` 执行 `ProactiveCoordinator.tick`。
 - **`R1-W2` (`accepted`)**：已更新 `design.md` §涉及范围、§决策 1/3/4 与 §Milestones M1：① 在 `dolphinbench-runtime.ts` 的 `requests.jsonl` 补齐 `tools: options.tools` 字段闭合 G1 原始请求证据链；② 将 `evals/prospective/service.ts` 的 `rolloverWindow` 及 Phase 2 `coldRig` 4 处直调 `sandbox.advanceClock` 全部收口到 `advanceLogicalClock`；③ 将 `evals/pa_owner_boundary/README.md` 补入 README 同步清单。
 - **`R1-R1` (`accepted`)**：已更新 `design.md` §决策 3，明确在 `hideEvaluationSandboxTools` JSDoc 与实现约束中限定仅适用于全局/祖先作用域（如 `PresetScope`）注册的可限制工具，不接受 own-scope 工具名。
+
+
+---
+
+## Round 2
+
+### Metadata
+
+- **reviewer**: Independent Gate 2 Design Reviewer (`change-design-reviewer` + `agent-context-review` 设计模式，与 Round 1 同源审查者)
+- **target**:
+  - Worktree: `/Users/czj/Repos/nano-multiagent/.worktrees/bugfix-906-eval-infra-clock-and-sandbox`
+  - Frozen HEAD: `c77326c6d0d733babd03ea186020a5301657a589`（相对 Round 1 `d1af7aefb9f5ab6bfc1c6740d1c3d7a927665c34`）
+  - Changed files: `design.md`（+22/-13 行，聚焦 §涉及范围、§关键决策 1–4、§Milestones M1）、`design-review.md`（Round 1 末尾追加 `Author Resolutions`）
+- **review_mode**: `delta`
+- **mode_reason**: 改动严格有界于关闭 Round 1 的 4 项问题（`R1-C1`/`R1-C2`/`R1-W1`/`R1-W2`）与 1 项建议（`R1-R1`），未改变需求边界、架构切分、delta-spec 或 Milestone 结构；需在验证旧问题闭环的同时复核新增的分源防停滞守卫与 `HALO` `dayGap >= 3` 锚点计算是否存在新边界缺陷，其余未变部分沿用 Round 1 证据。
+- **started_at**: `2026-12-09T11:50:27+09:00`
+- **completed_at**: `2026-12-09T11:51:01+09:00`
+- **duration**: `34s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL` / `0 WARNING`
+
+Round 1 全部 2 项 CRITICAL、2 项 WARNING 与 1 项 Recommendation 均已准确闭合，新增的分源防停滞守卫、`HALO` `dayGap >= 3` `idleMorning` 锚点及 `dolphinbench-runtime` 原始请求 `tools` 审计补齐均逻辑自洽、无新引入缺陷，设计可进入实施阶段。
+
+---
+
+### Coverage 与证据
+
+- **本轮 delta 复核范围**：逐行核对 `git diff d1af7aefb9f5ab6bfc1c6740d1c3d7a927665c34..c77326c6d0d733babd03ea186020a5301657a589 -- docs/changes/bugfix-906-eval-infra-clock-and-sandbox/design.md` 与完整 `design.md`（L1-291）：
+  1. **分源防停滞守卫与冷启动下界钳制**（`design.md:101-106`）：逐路径走查了 `nextDreamingAt` 前置条件对齐（`liveAgent || (ownerState && sessionPersistence.stat(rootId))` + `knowledge.enabled !== false`）、严格 `< targetMs`、下界钳制 `stepMs = Math.max(logicalNowMs, candidateAt)`、以及 `lastScheduleAt` / `lastDreamingAt` / `suppressDreaming` 分源守卫。确认：① `candidateAt === targetMs` 不再重复执行；② 携带早期 `dreaming-state.json` 冷启动时不再触发 `index.ts:1384` 的 `-32602`；③ 同时间戳多定时在单次 `CronOwners.advanceClock` 内全部交付；④ 单侧 `dreamingAt` 停滞仅置 `suppressDreaming = true` 并继续完成后续 `scheduleAt` 停靠，不误杀定时。
+  2. **`HALO` `dayGap >= 3` 锚点修正**（`design.md:20,123-124,291`）：逐日算术复核 `dayGap = 3` 与 `dayGap = 4`（次日 `09:05` → `idleMorning = nextLocalTimeAfter(idleAnchor, 9, 0, timezone)` 落于第三日 `09:00` → `localDayDiff === 1 >= 1`、`idleNoon = 第三日 12:00 < evMs - 10h`、`idleEvening = 第三日 21:00 < evMs - 1h`），与 Probe 2（`evals/halo/service.ts:1116-1122`）同源，并在 `idleMorning` 先清账游标杜绝前日定时误计为 `crossDayIdleIntrusions`。
+  3. **中间停靠 `runProactive: false` 语义**（`design.md:92,95,291`）：明确仅最终停靠点按调用方 `runProactive` 执行 `ProactiveCoordinator.tick`，保护 `HALO` 既有 `03:05 Dreaming -> 03:20 proactive_nightly -> 09:05 morning` 节奏与预算。
+  4. **Agent Context 证据链与宿主收口**（`design.md:15,19,23,97,111-112,122,291`）：`dolphinbench-runtime.ts` 的 `requests.jsonl` 补齐 `tools: options.tools` 后，三套评测沙盒在 G1 均可由独立审查者直接从 `requests.jsonl` 亲读真实 `tools[]`；`prospective/service.ts` 全量消除直调 `sandbox.advanceClock`；6 个受影响套件 README（含 `evals/pa_owner_boundary/README.md`）全部纳入同步清单。
+- **未受影响部分**：
+  - 现状源码装配核实（双进程架构、`CronOwners.catalog`、DSH `tools.restrict({ deny })` 与 `ToolSelection.refresh()` 交集叠加及 `agent/created` 时序、生产 `fixedTools` 零改动）、`gateway`/`im` `no spec delta`、五端对齐矩阵、无部署迁移与 G1 审查编排 —— `retained_from: Round 1`（本轮 diff 未触及上述决策与边界，Round 1 源码证据持续有效）。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted` | `design.md:101-106,291`：已明确 `nextDreamingAt` 对齐 `Dreaming.tick` 前置条件（含 `sessionPersistence.stat(rootId)` 与 `knowledge.enabled !== false`）、严格 `< targetMs`、`stepMs = Math.max(logicalNowMs, candidateAt)` 钳制、以及 `lastScheduleAt`/`lastDreamingAt`/`suppressDreaming` 分源防停滞守卫，并纳入 M1 测试退出标准。 | **closed** |
+| `R1-C2` | `accepted` | `design.md:20,123-124,291`：已明确修复 `evals/halo/service.ts:721-734` 死代码，按 Probe 2 先算 `idleMorning = nextLocalTimeAfter(idleAnchor, 9, 0, timezone)` 再派生同日 `12:00`/`21:00`，在 `idleMorning` 先推进并 `pushSlice('overnight_dream', ...)` 清账，并在 M1 中加入 `dayGap >= 3` 锚点单测与零假阳性验证。 | **closed** |
+| `R1-W1` | `accepted` | `design.md:92,95,291`：已明确所有中间停靠点（`isFinal === false`）固定以 `{ runProactive: false, runBackground: true }` 结算，仅最终停靠点（`isFinal === true`）按调用方 `runProactive` 执行 `ProactiveCoordinator.tick`。 | **closed** |
+| `R1-W2` | `accepted` | `design.md:15,19,23,97,112,122,291`：① `dolphinbench-runtime.ts` `requests.jsonl` 补齐 `tools: options.tools` 闭合 G1 证据链；② `evals/prospective/service.ts` 的 `rolloverWindow` 及 Phase 2 `coldRig` 4 处直调 `sandbox.advanceClock` 全部收口到 `advanceLogicalClock`；③ `evals/pa_owner_boundary/README.md` 已补入 README 同步清单与 M1 退出标准。 | **closed** |
+| `R1-R1` | `accepted` | `design.md:111`：已在决策 3 明确 `hideEvaluationSandboxTools` 仅适用于全局/祖先作用域（如 `PresetScope`）可限制工具，不接受 own-scope 工具名。 | **closed** |
+
+---
+
+### Issues
+
+无（`0 CRITICAL` / `0 WARNING`）。
+
+---
+
+### Recommendations
+
+无。
