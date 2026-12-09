@@ -12,15 +12,15 @@
   - `control.ts`：当前负责评测 UDS 控制通道与 `capEvaluationOutput` 输出限额；扩展为承载共享的评测沙盒工具隐藏辅助函数 `hideEvaluationSandboxTools`。
   - `halo-runtime.ts`：挂载于 `prospective`、`halo`、`triggerbench`、`pa_owner_boundary` 的 DSH 评测插件；新增只读 `nextDreamingAt` UDS 控制查询，并接入 `hideEvaluationSandboxTools`。
   - `halo.ts`：`NanoHaloEvaluationController` 与 `ActiveHaloSandbox`；新增只读 `nextClockEventAt()` 汇总最近活跃定时（经既有 `schedule.command(action: 'catalog')`）与下一次自动 Dreaming（经 `nextDreamingAt`）。
-  - `dolphinbench-runtime.ts` 与 `runtime.ts`：分别为 `dolphinbench` 与 `memory`（`answer` 阶段）的 DSH 评测插件；接入 `hideEvaluationSandboxTools` 对齐沙盒可见工具面与 `ctx.tools.guard`。
+  - `dolphinbench-runtime.ts` 与 `runtime.ts`：分别为 `dolphinbench` 与 `memory`（`answer` 阶段）的 DSH 评测插件；接入 `hideEvaluationSandboxTools` 对齐沙盒可见工具面与 `ctx.tools.guard`，同时在 `dolphinbench-runtime.ts` 的 `requests.jsonl` 中补齐 `tools` 字段（与 `halo-runtime.ts` / `runtime.ts` 对齐）以闭合 G1 原始请求审计证据。
 - **顶层共享 PA 评测台（`evals/pa-eval-rig.ts`）**：
   - 持有宿主侧 `logicalNowMs`、`EvaluationChat`、`InboxStore`、`TaskExecution` 与 `ProactiveCoordinator`；升级 `advanceLogicalClock` 为宿主驱动的离散事件逐点步进原语，补齐无条件 `sandbox.idle()` 结算，并扩展 `sendOwnerMessage` 轮间预算重置。
 - **评测集调用方（`evals/prospective/service.ts`、`evals/halo/service.ts`）**：
-  - `evals/prospective/service.ts`：移除重复维护的 `drainClockTo` 底层时钟推进逻辑，改为复用 `rig.advanceLogicalClock`，并在跨夜中间定时停靠点保留真实到期时间戳与独立归因。
-  - `evals/halo/service.ts`：复用升级后的 `rig.advanceLogicalClock`，并在 `executeContinuousScenario` 的 `dayGap >= 3` 分支中对齐 Probe 2 口径——进入 `idle_day` 白天窗口前先推进至当日 `09:00` 并清算游标，避免前日定时或跨夜活动被误计入 `crossDayIdleIntrusions`。
+  - `evals/prospective/service.ts`：移除重复维护的 `drainClockTo` 底层时钟推进逻辑，并将 `rolloverWindow` 前及 Phase 2 `coldRig` 的 4 处直调 `sandbox.advanceClock` 一并收口到 `rig.advanceLogicalClock` / `coldRig.advanceLogicalClock`，在跨夜中间定时停靠点保留真实到期时间戳与独立归因。
+  - `evals/halo/service.ts`：复用升级后的 `rig.advanceLogicalClock`，并修复 `executeContinuousScenario` 的 `dayGap >= 3` `idle_day` 既有死代码锚点——改为与 Probe 2 同源先算 `idleMorning = nextLocalTimeAfter(idleAnchor, 9, 0, timezone)`，在 `idleMorning` 先推进并 `pushSlice('overnight_dream', ...)` 清算前日夜间及凌晨游标，再以同日 `12:00` 与 `21:00` 采样 `idle_day`，避免修复不可达或将前日定时误计入 `crossDayIdleIntrusions`。
 - **文档与回归测试**：
   - `packages/dsh-integration/tests/`、`evals/prospective/service.test.ts` 新增确定性回归测试；
-  - 同步更新 `evals/prospective/README.md`、`evals/halo/README.md`、`evals/triggerbench/README.md`、`evals/dolphinbench/README.md` 与 `evals/memory/README.md` 的接线与变更记录（§5/§9 或对应既有接线章节）。
+  - 同步更新 `evals/prospective/README.md`、`evals/halo/README.md`、`evals/triggerbench/README.md`、`evals/pa_owner_boundary/README.md`、`evals/dolphinbench/README.md` 与 `evals/memory/README.md` 的接线与变更记录（§5/§9 或对应既有接线章节）。
 
 ### 既有约束
 
@@ -89,30 +89,39 @@ flowchart LR
 
 ## 关键决策
 
-### 决策 1：**离散事件逐点步进由宿主 `pa-eval-rig.ts` 驱动，底层 `runtime.clock.advance` 保持单点原子语义**
+### 决策 1：**离散事件逐点步进由宿主 `pa-eval-rig.ts` 驱动，中间停靠固定 `runProactive: false`，底层 `runtime.clock.advance` 保持单点原子语义**
 
 - **理由**：离线评测是双进程架构——DSH 子进程持有 Cron 与 Dreaming，宿主进程持有 `EvaluationChat`、`InboxStore`、`TaskExecution`（`expireDueEventCues`）与 `ProactiveCoordinator`。只有宿主在每个中间到期时刻同步更新 `logicalNowMs` 与 `im.setLogicalNow(stepMs)`，才能让定时回调发出的 IM 消息、任务图变更时间戳和出站归因都准确落在真实到期时刻（如 `21:00`），且允许调用方在每个中间停靠点独立重置 per-turn 预算与分步归因；同时完全保留既有低层单测对单步 `runtime.clock.advance` 的时间戳断言，无需改动 `packages/product-contracts/src/runtime-rpc.ts`。
+- **中间停靠与 `runProactive` 语义**：无论调用方传入 `runProactive: true` 还是 `false`，所有中间停靠点（`isFinal === false`）均固定以 `{ runProactive: false, runBackground: true }` 执行后台排水与过期收口，仅在最终目标停靠点（`isFinal === true`）按调用方请求的 `runProactive` 执行 `ProactiveCoordinator.tick`。这样避免在 `03:00` Dreaming 停靠点提前触发 `proactive_nightly` 或在日间中间定时停靠点额外触发 `proactive_review` 改变 `HALO` 既有唤醒节奏与预算消耗。
 - **拒绝备选**：在 DSH 内部 `runtime.clock.advance` 里隐式循环多步。该方案会导致宿主侧 `EvaluationChat` / `PA Runtime` 仍停留在终点时间（消息 `createdAt` 仍错写成 `03:05`）、无法在中间步重置预算与归因、且会破坏现有单步测试断言 `deliveredAt === nowMs`。
-- **风险**：如果某个直接调用 `sandbox.advanceClock` 而绕过 `rig.advanceLogicalClock` 的新脚本跨大时间窗跳点，仍会得到单点行为。缓解：把 `evals/prospective/service.ts` 等全部消费方统一收口到 `rig.advanceLogicalClock`，并在 `pa-eval-rig.ts` 默认开启 `stepScheduledEvents: true`。
+- **风险**：如果某个直接调用 `sandbox.advanceClock` 而绕过 `rig.advanceLogicalClock` 的新脚本跨大时间窗跳点，仍会得到单点行为。缓解：把 `evals/prospective/service.ts`（含 `rolloverWindow` 及 Phase 2 `coldRig`）等全部消费方统一收口到 `rig.advanceLogicalClock`，并在 `pa-eval-rig.ts` 默认开启 `stepScheduledEvents: true`。
 
-### 决策 2：**`nextClockEventAt()` 组合既有 `schedule.command(catalog)` 与只读 UDS `nextDreamingAt`，并施加严格单调与步数上限守卫**
+### 决策 2：**`nextClockEventAt()` 对齐 `Dreaming.tick` 可激活前置条件，并施加严格 `< targetMs`、下界钳制与分源防停滞守卫**
 
-- **理由**：`schedule.command(action: 'catalog')` 已在 `runtime-rpc.ts` 与 `CronOwners.catalog` 中就绪，可直接拿到全部活跃任务的 `scheduledAt`；Dreaming 只需在 `halo-runtime.ts` 增加 10 行只读 UDS handler 暴露 `dreaming.nextAutomaticAt(agentId)`（且先检查 live session 或 `ownerState` 避免提前激活冷 Agent）。两者均不触碰生产 RPC 契约。
-- **防死循环守卫**：在 `advanceLogicalClock` 中记录 `lastIntermediateAt` 与步数计数（默认上限 `maxIntermediateSteps = 256`）。若某次停靠结算后 `nextAt <= lastIntermediateAt`（例如定时或 Dreaming 因异常未推进状态）或达到上限，记录清晰告警并跳出中间循环，直接收口到 `targetMs`，确保评测绝不卡死。
+- **理由**：`schedule.command(action: 'catalog')` 已在 `runtime-rpc.ts` 与 `CronOwners.catalog` 中就绪，可直接拿到全部活跃任务的 `scheduledAt`；Dreaming 只需在 `halo-runtime.ts` 增加只读 UDS handler `nextDreamingAt` 暴露 `dreaming.nextAutomaticAt(agentId)`。为避免返回 `Dreaming.tick` 永远不会执行的时刻，`nextDreamingAt` 严格对齐 `Dreaming.tick`（`dreaming.ts:450-467`）的可激活前置条件：仅当 `config` 未禁用 knowledge/dreaming 且满足「`ctx.agents.get(rootId)` 存在，**或**（`ownerState(agentId)` 存在 **且** `await ctx.sessionPersistence.stat(rootId)` 为真）」时才查询 `nextAutomaticAt`，否则返回 `{ nextAt: undefined }`。两者均不触碰生产 RPC 契约。
+- **步进边界与分源防停滞守卫**：
+  1. **严格不等式 `< targetMs`**：仅当候选事件时间 `candidateAt < targetMs` 时才作为中间停靠点执行；若 `candidateAt === targetMs`（如 `prospective` `clock_checkpoint` 正好落在定时整点），直接由最终停靠点处理一次，绝不重复触发“中间步 + 最终步”。
+  2. **时钟下界钳制**：当冷启动携带早期 `dreaming-state.json`（如 `HALO` T1 `2026-01-01` 快照在 T2/T3 `2026-04-01 09:00` 启动）或存在早于当前逻辑时钟的历史活跃定时时，原始 `candidateAt` 可能 `< logicalNowMs`；步进前统一钳制为 `stepMs = Math.max(logicalNowMs, candidateAt)`，杜绝触发 `index.ts:1384` 的 `-32602` 时钟倒退异常。
+  3. **分源防停滞与步数上限**：初始化 `lastScheduleAt = undefined`、`lastDreamingAt = undefined`、`suppressDreaming = false`、`steps = 0`（默认 `maxIntermediateSteps = 256`）。每次先独立比较 `scheduleAt` 与（未被屏蔽的）`dreamingAt` 选出较早者（同点时优先 `schedule`）；首个 `stepMs === logicalNowMs` 允许执行一次。若某次 `kind === 'dreaming'` 停靠后下一轮查询的 `dreamingAt` 仍未严格前进（`Math.max(logicalNowMs, dreamingAt) <= lastDreamingAt`），仅设 `suppressDreaming = true` 并打印告警，**继续完成剩余 `scheduleAt` 停靠而不误杀**；若 `kind === 'schedule'` 无进展或总中间步数达到 `maxIntermediateSteps`，打印告警并跳出中间循环直接收口到 `targetMs`。
 - **风险**：若同一时间戳存在多个定时，或单次定时回调又创建了更早于 `targetMs` 的新定时，循环会在结算后重新查询 `nextClockEventAt()`，新定时将被自然纳入后续停靠，已取消定时将被跳过。
 
 ### 决策 3：**评测沙盒通过 `agent.ctx.tools.restrict({ deny })` 隐藏 `external_credential` / `dynamic_mcp`，零改动生产 `fixedTools`**
 
 - **理由**：`external_credential` 与 `dynamic_mcp` 注册在 `PresetScope`（`agent.ctx` 的父作用域），天然位于 DSH `restrictableNames` 中；`@deepseek-ai/dsh-tools` 公开文档保证同一及祖先作用域链上的 `restrict()` 取交集。通过在 `packages/dsh-integration/src/evaluation/control.ts` 提供 `hideEvaluationSandboxTools(ctx, SANDBOX_HIDDEN_INFRA_TOOLS)`，在 `agent/created` 时对目标 Agent 追加 `restrict({ deny })`（仅针对实际存在的可限制工具名子集）并在 `system-prompt/assemble` 中过滤对应 `tool:*` 段落，可在首次发往模型的请求前彻底消除这两个禁用工具，不产生 `tool-removal` 消息，且完全不影响生产 `ToolSelection` 和 `fixedTools`。原有 `ctx.tools.guard` 保留作为纵深防御。
+- **适用边界约束**：在 `hideEvaluationSandboxTools` JSDoc 与实现中明确注明其基于 DSH `tools.restrict({ deny })`，**仅适用于全局或祖先作用域（如 `PresetScope`）注册的可限制工具**（`external_credential`、`dynamic_mcp`），不得传入 `agent.ctx` 自有作用域注册的工具（例如 `propose_event_source`、`download_attachment`），防止调用方误传触发 DSH `tools.restrict()` 运行时报错。
+- **审计证据闭环**：同步在 `dolphinbench-runtime.ts` 的 `requests.jsonl` 中补充记录 `tools: options.tools`（与 `halo-runtime.ts` 和 `evaluation/runtime.ts` 对齐），确保三套评测沙盒均可从原始 `requests.jsonl` 直接核查模型真实收到的 `tools[]`。
 - **拒绝备选**：
   1. 修改 `packages/product-contracts/src/capabilities.ts` 或 `ToolSelection.refresh` 允许配置关闭 `fixedTools`：会削弱生产契约 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md) 明确规定的根固定工具不可关闭不变量；
   2. 仅在 `agent/request` 回调里粗暴过滤 `request.tools`：会绕过 DSH `tool-registry` 状态一致性，且无法同步清理 `system-prompt` 段落。
 - **风险**：若在未挂载 `nanoCredentials` / `nanoDynamicMcp` 的精简测试上下文中盲目传 `deny: ['external_credential', 'dynamic_mcp']`，DSH `restrict()` 会因未知工具名抛错。缓解：调用 `restrict({ deny })` 前先与 `agent.ctx.tools.schemas(agent)` 求交集，仅对实际注册存在的工具调用 `restrict`。
 
-### 决策 4：**统一 `pa-eval-rig.ts` 无条件 `idle()` 结算，收口 `prospective` 重复实现并补齐 `HALO` `idle_day` 晨间清账**
+### 决策 4：**统一 `pa-eval-rig.ts` 无条件 `idle()` 结算，彻底收口 `prospective` 直调并修复 `HALO` `dayGap >= 3` `idle_day` 锚点死代码**
 
-- **理由**：`paRuntime.tickLogicalClock(..., { runBackground: true })` 在 `runProactive = false` 时仍可能触发 `expireDueEventCues` 或后台收件箱唤醒，无条件 `await sandbox.idle()` 可根除与下轮 `beginTurn` / `receive` 的并发竞态。`prospective/service.ts` 删除重复的 `drainClockTo` 底层步骤并改用 `rig.advanceLogicalClock` 的 `beforeStep` / `onStepSettled` 钩子；`halo/service.ts` 在 `dayGap >= 3` 进入 `idle_day` 前与 Probe 2 对齐，先推进至静默日 `09:00` 并 `pushSlice('overnight_dream', ...)` 清算前日游标，杜绝前日定时误计为 `crossDayIdleIntrusions`。
-- **风险**：`HALO` `dayGap >= 3` 场景会多出一个 `09:00` 前的 `overnight_dream` 清算切片（与 Probe 2 保持一致），不影响总事件数和现有评分区间，反而消除了假阳性干扰。
+- **理由**：
+  1. `paRuntime.tickLogicalClock(..., { runBackground: true })` 在 `runProactive = false` 时仍可能触发 `expireDueEventCues` 或后台收件箱唤醒，无条件 `await sandbox.idle()` 可根除与下轮 `beginTurn` / `receive` 的并发竞态。
+  2. `evals/prospective/service.ts` 删除重复的 `drainClockTo` 底层步骤，并将 `rolloverWindow` 前与 Phase 2 `coldRig` 的 4 处直调 `sandbox.advanceClock` 全部收口到 `advanceLogicalClock(..., { runProactive: false })`，消除分叉。
+  3. 核查确认 `evals/halo/service.ts:721-734` 存在既有不可达死代码：前一段 `if (dayGap >= 1)` 必然将时钟推至次日 `09:05`，随后 `nextLocalTimeAfter(09:05, 12, 0)` 落在同日 `12:00`，导致 `localDayDiff(idleAnchor, idleNoon) >= 1` 恒为假。本次直接按 Probe 2（`halo/service.ts:1116-1122`）同源口径修正为：先算 `idleMorning = nextLocalTimeAfter(idleAnchor, 9, 0, timezone)`（落于第三日 `09:00`），再派生同日 `idleNoon (12:00)` 与 `idleEvening (21:00)`；在守卫 `localDayDiff(idleAnchor, idleMorning, timezone) >= 1 && idleNoon < evMs - 10 * 3_600_000` 下，先 `await rig.advanceLogicalClock(idleMorning, false)` + `await pushSlice('overnight_dream', rig.getLogicalNow())` 清算前日夜间与凌晨游标，再采样 `idleNoon` / `idleEvening` 并 `pushSlice('idle_day', rig.getLogicalNow())`。
+- **风险**：修正死代码后，`HALO` `dayGap >= 3` 的多日场景会首次真实激活 `idle_day` 采样（新增 `idleMorning` 清算切片与 `idleNoon`/`idleEvening` 采样），这正是 `HALO` 原设计意图，并在 M1 确定性测试中专门验证其真实触发且前日定时零误计入 `crossDayIdleIntrusions`。
 
 ## 接口与数据流
 
@@ -279,4 +288,4 @@ sequenceDiagram
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | 修复离线评测底座逻辑时钟逐点步进、后台结算与沙盒工具可见面 | 无 | A | `packages/dsh-integration/src/evaluation/{control,halo-runtime,halo,dolphinbench-runtime,runtime}.ts`、`evals/pa-eval-rig.ts`、`evals/prospective/service.ts`、`evals/halo/service.ts`、对应回归测试及受影响评测集 `README.md` | **`[reviewer]`**<br>1. 单次跨夜推进（`18:00` → 次日 `03:05`）先在 `21:00` 准点交付定时（DSH `deliveredAt`、IM `createdAt` 均为 `21:00`），再在 `03:00` 准点完成跨夜 Dreaming，不再挤漂到白天；单次跨越多次周期定时逐点触发不折叠，已取消/修改的后续定时不再误触发；<br>2. `advanceLogicalClock(..., false)` 在触发后台唤醒/过期收口后完整等待空闲结算再返回；`evals/prospective/service.ts` 不再保留分叉时钟推进逻辑；`evals/halo/service.ts` 静默日采样不把前日定时计为误打扰；<br>3. `halo-runtime`、`dolphinbench-runtime` 与 `evaluation/runtime`（`answer` 阶段）实际发给模型的 `tools[]` 均不含 `external_credential` 与 `dynamic_mcp`（零 `tool-removal`、零 `disallowed_tool`），且生产主会话 `fixedTools` 完整保留。<br>**`[worker]`**<br>1. 先写失败复现测试覆盖上述 3 类缺陷，修复后全部转绿，且包含步数上限/无进展守卫单测；<br>2. `pnpm build`、`pnpm typecheck`、受影响 Vitest 测试套件（`packages/dsh-integration/tests/` 相关逻辑时钟/能力/评测用例 + `evals/prospective/service.test.ts` + 新增回归测试）、`pytest tests/contract/`（含 `test_runtime_dependency_contract.py`、`test_evaluation_worker_wire.py`、`test_eval_suite_readme_contract.py`）与 `./scripts/docs-check` 全绿；<br>3. 受影响评测集 `README.md` §5/§9（或对应接线节）同步更新，且保存测试捕获的原始 `requests.jsonl` 轨迹验证证据供 G1 独立审查复核。 |
+| M1 | 修复离线评测底座逻辑时钟逐点步进、后台结算与沙盒工具可见面 | 无 | A | `packages/dsh-integration/src/evaluation/{control,halo-runtime,halo,dolphinbench-runtime,runtime}.ts`、`evals/pa-eval-rig.ts`、`evals/prospective/service.ts`、`evals/halo/service.ts`、对应回归测试及受影响评测集 `README.md` | **`[reviewer]`**<br>1. 单次跨夜推进（`18:00` → 次日 `03:05`）先在 `21:00` 准点交付定时（DSH `deliveredAt`、IM `createdAt` 均为 `21:00`），再在 `03:00` 准点完成跨夜 Dreaming，不再挤漂到白天；单次跨越多次周期定时逐点触发不折叠，已取消/修改的后续定时不再误触发；冷启动携带早期 `dreaming-state.json` 或 `candidateAt === targetMs` 时不报时钟倒退且不重复触发；<br>2. `advanceLogicalClock(..., false)` 在触发后台唤醒/过期收口后完整等待空闲结算再返回，且中间停靠点固定 `runProactive: false`；`evals/prospective/service.ts`（含 `rolloverWindow` 及 Phase 2 `coldRig`）零直调 `sandbox.advanceClock`；`evals/halo/service.ts` `dayGap >= 3` 的 `idle_day` 采样真实可达且不把前日定时计为误打扰；<br>3. `halo-runtime`、`dolphinbench-runtime`（已补齐 `requests.jsonl` `tools` 字段）与 `evaluation/runtime`（`answer` 阶段）实际发给模型的 `tools[]` 均不含 `external_credential` 与 `dynamic_mcp`（零 `tool-removal`、零 `disallowed_tool`），且生产主会话 `fixedTools` 完整保留。<br>**`[worker]`**<br>1. 先写失败复现测试覆盖上述 3 类缺陷，修复后全部转绿，且包含下界钳制、单侧 Dreaming 停滞不误杀定时、步数上限守卫及 `HALO` `dayGap >= 3` 锚点单测；<br>2. `pnpm build`、`pnpm typecheck`、受影响 Vitest 测试套件（`packages/dsh-integration/tests/` 相关逻辑时钟/能力/评测用例 + `evals/prospective/service.test.ts` + 新增回归测试）、`pytest tests/contract/`（含 `test_runtime_dependency_contract.py`、`test_evaluation_worker_wire.py`、`test_eval_suite_readme_contract.py`）与 `./scripts/docs-check` 全绿；<br>3. 受影响评测集 `README.md`（含 `prospective`、`halo`、`triggerbench`、`pa_owner_boundary`、`dolphinbench`、`memory`）§5/§9（或对应接线节）同步更新，且保存三套沙盒捕获的原始 `requests.jsonl` 轨迹验证证据供 G1 独立审查复核。 |
