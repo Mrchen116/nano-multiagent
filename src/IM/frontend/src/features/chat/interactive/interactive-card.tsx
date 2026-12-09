@@ -7,6 +7,8 @@ import 'lucide-react/dist/esm/icons/list.js';
 import 'lucide-react/dist/esm/icons/share-2.js';
 import 'lucide-react/dist/esm/icons/type.js';
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import { useInRouterContext, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
 import { Renderer, type ActionEvent } from '@openuidev/react-lang';
 import { ThemeProvider } from '@openuidev/react-ui/ThemeProvider';
 import '@openuidev/react-ui/defaults.css';
@@ -14,14 +16,18 @@ import '@openuidev/react-ui/components.css';
 import { interactiveLibrary } from './catalog';
 import { runLibraryAction } from './open-intelligent-ui/actions';
 import { CardAttachmentImage } from './open-intelligent-ui/attachment-images';
+import { InteractiveLinkContext, type InteractiveLinkRenderProps } from './open-intelligent-ui/components/link-context';
 import { isRasterImageMime } from '../attachments/attachment-chip';
+import { classifyChatLink } from '../components/message-content-policy';
 import { MessageImage, protectedResourceUrl } from '../components/message-image';
 import { listMessages, readInteractionDraft } from '../chat-api';
 import type { Message } from '../chat-types';
 import type { InteractionReplyInput } from './types';
 import { useTranslation } from '../../../i18n';
 import { openDesktopExternal } from '../../../desktop/desktop-api';
-import { isDesktopClient } from '../../../desktop/desktop-context';
+import { getDesktopImOrigin, isDesktopClient } from '../../../desktop/desktop-context';
+import { resolveInAppImRoute } from '../../navigation/in-app-im-link';
+import { TaskGraphLink } from '../../tasks/task-graph-link';
 import './interactive-card.css';
 import { InteractionSubmissionError } from './submission-error';
 import { attachDraftRecord, forgetInteractionDraft, interactionDraftRecord, registerDraftHandle,
@@ -46,6 +52,19 @@ class RenderBoundary extends Component<{ children: React.ReactNode; fallback: Re
 function CardMessageImage({ url, alt, report }: { url: string; alt: string; report?: InteractiveCardProps['onAttachmentVisibility'] }) {
   const onCardVisibility = useCallback((visible: boolean) => report?.(url, visible), [url, report]);
   return <MessageImage src={url} alt={alt} onCardVisibility={onCardVisibility} />;
+}
+
+function RouterBridge({
+  navigateRef,
+  returnUrlRef,
+}: {
+  navigateRef: React.MutableRefObject<NavigateFunction | null>;
+  returnUrlRef: React.MutableRefObject<string>;
+}) {
+  navigateRef.current = useNavigate();
+  const location = useLocation();
+  returnUrlRef.current = `${location.pathname}${location.search}`;
+  return null;
 }
 
 /** Render public source while keeping edits private until an explicit continuation. */
@@ -170,6 +189,26 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
 
     },
   }), [message.id, message.conversation_id, t]);
+  const inRouter = useInRouterContext();
+  const navigateRef = useRef<NavigateFunction | null>(null);
+  const returnUrlRef = useRef<string>('');
+  const renderCardLink = useCallback(({ href, children, showExternalArrow }: InteractiveLinkRenderProps) => {
+    const disposition = classifyChatLink(href, window.location.href, getDesktopImOrigin());
+    if (disposition === 'unsupported') return <span>{children}</span>;
+    if (disposition === 'system') return <a className="iui-link" href={href}>{children}</a>;
+    const isExternal = disposition === 'external';
+    return (
+      <TaskGraphLink
+        className="iui-link"
+        href={href}
+        target={isExternal ? '_blank' : undefined}
+        rel={isExternal ? 'noopener noreferrer' : undefined}
+      >
+        {children}
+        {isExternal && showExternalArrow ? <ArrowUpRight aria-hidden className="iui-link-arrow" /> : null}
+      </TaskGraphLink>
+    );
+  }, []);
   function onAction(action: ActionEvent) {
     if (!viewActive.current || !record.current) return;
     const handled = runLibraryAction(action);
@@ -181,10 +220,26 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
     }
     if (action.type === 'open_url') {
       try {
-        const url = new URL(String(action.params.url));
+        const raw = String(action.params.url ?? '').trim();
+        if (!raw || raw.startsWith('//')) throw new Error('Unsupported URL');
+        const isSafeRelative = raw.startsWith('/') && !raw.startsWith('//');
+        const url = isSafeRelative ? new URL(raw, window.location.href) : new URL(raw);
         if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Unsupported URL');
+        const desktopImOrigin = getDesktopImOrigin();
+        const inAppRoute = resolveInAppImRoute(raw, window.location.href, desktopImOrigin);
+        if (inAppRoute && navigateRef.current) {
+          if (inAppRoute.hasMessageLocation) {
+            navigateRef.current(inAppRoute.appPath, { state: { sourceReturnUrl: returnUrlRef.current } });
+          } else {
+            navigateRef.current(inAppRoute.appPath);
+          }
+          return;
+        }
         if (isDesktopClient()) {
-          void openDesktopExternal(url.href).catch(() => { if (viewActive.current) setError('action'); });
+          const externalHref = isSafeRelative && desktopImOrigin
+            ? `${desktopImOrigin}${url.pathname}${url.search}${url.hash}`
+            : url.href;
+          void openDesktopExternal(externalHref).catch(() => { if (viewActive.current) setError('action'); });
         } else {
           window.open(url.href, '_blank', 'noopener,noreferrer');
         }
@@ -223,9 +278,11 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
     onTouchStart={e => e.stopPropagation()} onContextMenu={e => e.stopPropagation()}
     onPointerDownCapture={markTouched} onKeyDownCapture={markTouched}
     onChangeCapture={() => { touched.current = true; }}>
+    {inRouter && <RouterBridge navigateRef={navigateRef} returnUrlRef={returnUrlRef} />}
     {!loaded && !error && <p role="status">{t('chat.interactive.loading')}</p>}
     {loaded && error !== 'render' && <RenderBoundary fallback={fallback}>
       <fieldset disabled={readOnly || busy || applyingDraft || pending || syncingLatest} className="interactive-card-fields">
+        <InteractiveLinkContext.Provider value={renderCardLink}>
         <CardAttachmentImage.Provider value={renderAttachment}>
         <ThemeProvider mode="light" cssSelector=".interactive-card">
         <Renderer key={renderVersion} response={message.interactive!.source} library={interactiveLibrary}
@@ -243,6 +300,7 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
           onAction={onAction} />
         </ThemeProvider>
         </CardAttachmentImage.Provider>
+        </InteractiveLinkContext.Provider>
       </fieldset>
     </RenderBoundary>}
     {error === 'render' && fallback}
@@ -250,7 +308,7 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
     {(locked || busy || done || error) && <div className="interactive-card-status" aria-live="polite">
       {locked ? t('chat.interactive.readOnly') : busy ? t('chat.interactive.sending') : done ? t('chat.interactive.submitted') : null}
       {error && error !== 'render' && <span role="alert">{t(`chat.interactive.${error}Error`)}</span>}
-      {submissionConflict?.submissionMessageId && <a href={`/chat/${encodeURIComponent(message.conversation_id)}?message_id=${encodeURIComponent(submissionConflict.submissionMessageId)}`}>{t('chat.interactive.previousSubmission')}</a>}
+      {submissionConflict?.submissionMessageId && <TaskGraphLink href={`/chat/${encodeURIComponent(message.conversation_id)}?message_id=${encodeURIComponent(submissionConflict.submissionMessageId)}`}>{t('chat.interactive.previousSubmission')}</TaskGraphLink>}
       {error === 'load' && <button type="button" onClick={() => void load()}>{t('chat.interactive.retry')}</button>}
       {error === 'save' && <button type="button" onClick={() => void save()}>{t('chat.interactive.retry')}</button>}
       {error === 'send' && <button type="button" onClick={() => void submit().catch(() => undefined)}>{t('chat.interactive.retry')}</button>}

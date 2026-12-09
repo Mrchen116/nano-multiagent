@@ -1,3 +1,10 @@
+import { getDesktopImOrigin } from "../../../desktop/desktop-context";
+import {
+  getPublicImBaseUrl,
+  normalizeImOrigin,
+  resolveInAppImRoute,
+} from "../../navigation/in-app-im-link";
+
 /**
  * feat-484-M1: 消息正文内容策略。
  *
@@ -118,14 +125,16 @@ function normalizeUrl(url: string): string {
 /**
  * 对 react-markdown 默认 urlTransform 后的 href 做链接分类。
  *
- * - same-origin-document: 相对地址、hash、或解析后与当前页面 origin 同源的 http(s)。
- * - external: 跨 origin 的 http(s)。
+ * - same-origin-document: 相对地址、hash、与当前页面 origin 同源的 http(s)（Web 端）
+ *   或 Desktop 下命中当前已连接 `imOrigin` 主应用路由的 http(s)。
+ * - external: 跨 origin 的 http(s)，或 Desktop 下指向当前 `imOrigin` 但非主应用路由的地址。
  * - system: mailto:。
  * - unsupported: 空、malformed、tel: 或其他未被默认 sanitizer 放行的 scheme。
  */
 export function classifyChatLink(
   href: string,
-  currentUrl: string | URL
+  currentUrl: string | URL,
+  desktopImOrigin?: string | null,
 ): ChatLinkDisposition {
   if (!href || href.trim() === "") return "unsupported";
 
@@ -136,6 +145,9 @@ export function classifyChatLink(
     return "system";
   }
 
+  const activeDesktopOrigin =
+    desktopImOrigin !== undefined ? normalizeImOrigin(desktopImOrigin) : normalizeImOrigin(getDesktopImOrigin());
+
   // Absolute http(s) URLs
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
     let resolved: URL;
@@ -145,6 +157,12 @@ export function classifyChatLink(
       base = typeof currentUrl === "string" ? new URL(currentUrl) : currentUrl;
     } catch {
       return "unsupported";
+    }
+    if (activeDesktopOrigin) {
+      if (resolveInAppImRoute(trimmedHref, base, activeDesktopOrigin)) {
+        return "same-origin-document";
+      }
+      return "external";
     }
     if (resolved.origin.toLowerCase() === base.origin.toLowerCase()) {
       return "same-origin-document";
@@ -157,6 +175,11 @@ export function classifyChatLink(
     try {
       const base = typeof currentUrl === "string" ? new URL(currentUrl) : currentUrl;
       const resolved = new URL(`${base.protocol}${trimmedHref}`);
+      if (activeDesktopOrigin) {
+        return resolveInAppImRoute(resolved.href, base, activeDesktopOrigin)
+          ? "same-origin-document"
+          : "external";
+      }
       return resolved.origin.toLowerCase() === base.origin.toLowerCase()
         ? "same-origin-document"
         : "external";
@@ -168,6 +191,11 @@ export function classifyChatLink(
   // Any remaining href without a scheme is treated as same-origin-document:
   // relative paths, hash/query-only links, or bare filenames like "foo/bar".
   if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmedHref) && !trimmedHref.startsWith(":")) {
+    if (activeDesktopOrigin && trimmedHref.startsWith("/") && !trimmedHref.startsWith("//")) {
+      return resolveInAppImRoute(trimmedHref, currentUrl, activeDesktopOrigin)
+        ? "same-origin-document"
+        : "external";
+    }
     return "same-origin-document";
   }
 
@@ -451,14 +479,19 @@ function collectText(
     return { text, endsWithBlock: true };
   }
 
-  // Inline link: if label is not just the URL, append absolute URL in parentheses.
+  // Inline link: beautified bare in-app links restore the original bare URL;
+  // named links append the canonical public URL (never exposing Desktop 127.0.0.1 loopback).
   if (tag === "a") {
+    const bareUrl = node.getAttribute("data-im-bare-url");
+    if (bareUrl) {
+      return { text: bareUrl, endsWithBlock: false };
+    }
     const href = node.getAttribute("href") ?? "";
     const labelText = node.textContent ?? "";
-    const currentUrl = window.location.href;
-    if (href && !isLabelJustUrl(labelText, href, currentUrl)) {
+    const publicBase = getPublicImBaseUrl(window.location.href, getDesktopImOrigin());
+    if (href && !isLabelJustUrl(labelText, href, publicBase)) {
       try {
-        const absolute = new URL(href, currentUrl).href;
+        const absolute = new URL(href, publicBase).href;
         text = `${text.trimEnd()} (${absolute})`;
       } catch {
         // keep label as-is

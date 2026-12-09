@@ -6,9 +6,12 @@ import remarkGfm from "remark-gfm";
 
 import { useTranslation } from "../../../i18n";
 import { openDesktopExternal } from "../../../desktop/desktop-api";
-import { isDesktopClient } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
+import { isCurrentImOrigin, remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
+import { TaskGraphLink } from "../../tasks/task-graph-link";
+import { classifyChatLink } from "../components/message-content-policy";
 import { protectedResourceUrl } from "../components/message-image";
 import { FileTypeBadge, fileAttachmentMeta } from "./attachment-chip";
 import {
@@ -56,30 +59,49 @@ type PreviewState =
       status: "error";
     };
 
-const markdownComponents: Components = {
-  a({ href, children, ...props }) {
-    return (
-      <a href={href} target="_blank" rel="noreferrer noopener" {...props}>
-        {children}
-      </a>
-    );
-  },
-  table({ children, ...props }) {
-    return (
-      <div className="chat-file-preview-md-table-wrap">
-        <table className="im-md-table" {...props}>
+function createMarkdownComponents(onClose: () => void): Components {
+  return {
+    a({ href, children, ...props }) {
+      const disposition = classifyChatLink(href ?? "", window.location.href, getDesktopImOrigin());
+      if (disposition === "unsupported") {
+        return <span className="im-md-link-unsupported">{children}</span>;
+      }
+      if (disposition === "system") {
+        return <a href={href} className="im-md-link-system" {...props}>{children}</a>;
+      }
+      const isExternal = disposition === "external";
+      return (
+        <TaskGraphLink
+          href={href}
+          target={isExternal ? "_blank" : undefined}
+          rel={isExternal ? "noreferrer noopener" : undefined}
+          onInAppNavigate={onClose}
+          {...props}
+        >
           {children}
-        </table>
-      </div>
-    );
-  },
-};
+        </TaskGraphLink>
+      );
+    },
+    table({ children, ...props }) {
+      return (
+        <div className="chat-file-preview-md-table-wrap">
+          <table className="im-md-table" {...props}>
+            {children}
+          </table>
+        </div>
+      );
+    },
+  };
+}
 
-function isSameOriginUrl(href: string): boolean {
+function resolveSameOriginProxyUrl(href: string): string | null {
   try {
-    return new URL(href, window.location.href).origin === window.location.origin;
+    const url = new URL(href, window.location.href);
+    if (!isCurrentImOrigin(url, window.location.href, getDesktopImOrigin())) return null;
+    if (url.username || url.password) return null;
+    return new URL(`${url.pathname}${url.search}`, window.location.origin).href;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -105,6 +127,11 @@ export function AttachmentPreviewModal({
   const zh = i18n.language.startsWith("zh");
   const self = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
   const privateUrl = protectedResourceUrl(href);
+  const sameOriginProxyUrl = privateUrl ? null : resolveSameOriginProxyUrl(href);
+  const markdownComponents = useMemo(
+    () => createMarkdownComponents(() => onOpenChange(false)),
+    [onOpenChange],
+  );
   const { ext } = fileAttachmentMeta(fileName, contentType);
 
   const [state, setState] = useState<PreviewState>({ status: "idle" });
@@ -159,8 +186,8 @@ export function AttachmentPreviewModal({
             cache: "no-store",
             redirect: "error",
           });
-        } else if (isSameOriginUrl(href)) {
-          response = await fetch(href, {
+        } else if (sameOriginProxyUrl) {
+          response = await fetch(sameOriginProxyUrl, {
             signal: controller.signal,
             cache: "no-store",
           });
@@ -224,7 +251,7 @@ export function AttachmentPreviewModal({
       controller.abort();
       if (pdfObjectUrl) URL.revokeObjectURL(pdfObjectUrl);
     };
-  }, [open, href, privateUrl, self, kind, contentType]);
+  }, [open, href, privateUrl, sameOriginProxyUrl, self, kind, contentType]);
 
   const parsedCsv = useMemo(() => {
     if (kind !== "csv" || state.status !== "text") return null;
@@ -273,7 +300,7 @@ export function AttachmentPreviewModal({
       triggerBlobDownload(cachedBlobRef.current, fileName);
       return;
     }
-    if (!privateUrl && !isSameOriginUrl(href)) {
+    if (!privateUrl && !sameOriginProxyUrl) {
       if (isDesktopClient()) {
         void openDesktopExternal(href).catch(() => setDownloadFailed(true));
       } else {
@@ -285,7 +312,7 @@ export function AttachmentPreviewModal({
     try {
       const response = privateUrl
         ? await authFetch(privateUrl, { cache: "no-store", redirect: "error" })
-        : await fetch(href, { cache: "no-store" });
+        : await fetch(sameOriginProxyUrl!, { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       triggerBlobDownload(blob, fileName);
@@ -423,7 +450,7 @@ export function AttachmentPreviewModal({
               <div className="chat-file-preview-prose-scroll">
                 <article className="im-md chat-file-preview-prose">
                   <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
+                    remarkPlugins={[remarkGfm, remarkStripBareUrlTrailingPunctuation]}
                     urlTransform={defaultUrlTransform}
                     components={markdownComponents}
                   >

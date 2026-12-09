@@ -2,11 +2,12 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
 import { defaultUrlTransform, type UrlTransform } from "react-markdown";
 
-import { isDesktopClient } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { useTranslation } from "../../../i18n";
 import { backgroundRead } from "../../auth/background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
+import { isCurrentImOrigin } from "../../navigation/in-app-im-link";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
 
 const PENDING_IMAGE = /^nano-image-pending:\d+$/;
@@ -25,10 +26,20 @@ export function protectedResourceUrl(src: string, conversationId?: string): stri
   try {
     const url = new URL(src, window.location.href);
     // Never forward a session token to a Markdown-supplied foreign origin or arbitrary API.
-    return url.origin === window.location.origin && PRIVATE_IMAGE_PATH.test(url.pathname)
-      && !url.search && !url.hash && !url.username && !url.password
-      && (conversationId === undefined || url.pathname.split("/")[4] === conversationId)
-      ? url.href : null;
+    if (
+      !isCurrentImOrigin(url, window.location.href, getDesktopImOrigin()) ||
+      !PRIVATE_IMAGE_PATH.test(url.pathname) ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password ||
+      (conversationId !== undefined && url.pathname.split("/")[4] !== conversationId)
+    ) {
+      return null;
+    }
+    // Always normalize onto window.location.origin so Desktop requests route through the local
+    // loopback proxy with credentials AND downstream `new URL(url)` callers stay valid.
+    return new URL(url.pathname, window.location.origin).href;
   } catch {
     return null;
   }
@@ -126,7 +137,7 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
   useEffect(() => {
     const invalidate = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      if (new URL(url).pathname.split("/")[4] !== id) return;
+      if (new URL(url, window.location.href).pathname.split("/")[4] !== id) return;
       setOpen(false); setLoaded(null); setAttempt(n => n + 1);
     };
     window.addEventListener("im:conversation-invalidated", invalidate);
