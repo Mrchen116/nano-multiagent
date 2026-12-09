@@ -13,7 +13,20 @@ export async function classify(ctx: Context, request: ApprovalReviewRequest): Pr
   const agent = exec.agent!; const policy = config.approval!;
   let decision: ReviewDecision | undefined; let usage: unknown;
   const prompt = await buildPolicy(policy, agent.session.header.cwd!, resolveAgentHome(config, agent.session.header.cwd!));
-  const transcript = await sources.transcript(agent, exec, inherited, messageContext, config.mode !== 'global');
+  const transcript = request.threadReplyEvidence
+    ? JSON.stringify({
+        kind: 'delegated_thread_reply_review',
+        thread: {
+          target: request.threadReplyEvidence.threadTarget,
+          conversation_name: request.threadReplyEvidence.conversationName,
+          conversation_type: request.threadReplyEvidence.conversationType,
+          dispatch_summary: request.threadReplyEvidence.dispatchSummary,
+          recent_messages: request.threadReplyEvidence.recentMessages,
+        },
+        recipient: messageContext,
+        pending_action: { name: exec.name, arguments: exec.arguments },
+      }, null, 2)
+    : await sources.transcript(agent, exec, inherited, messageContext, config.mode !== 'global');
   const model = await ctx.llm.resolveModelInfo(reviewer.provider, reviewer.model, exec.signal);
   const system = `${prompt}${request.worker ? `\n\n${workerReviewInstructions}` : ''}\n\n${reviewSourceInstructions}\n\n${reviewInboxSourceInstructions}${messageContext ? `\n\n${messageReviewInstructions}` : ''}`;
   const reviewBudget = { remaining: 2, formatRemaining: 1 };

@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, typ
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
@@ -743,7 +744,7 @@ function Turn({turn, agentId, online, sessions, expanded, expand, onChild, refre
               <strong>{tr(originLabel)}</strong>
               {source && <button type="button" className="im-work-child-link" onClick={() => onChild(source)}>{tr("查看关联执行")}<span aria-hidden="true">↗</span></button>}
             </header><ReactMarkdown
-              remarkPlugins={[remarkGfm]}
+              remarkPlugins={[remarkGfm, remarkStripBareUrlTrailingPunctuation]}
               urlTransform={(url) => (isDesktopClient() && url.startsWith("file://") ? url : defaultUrlTransform(url))}
               components={{
                 a: ({ href, children, ...props }) =>

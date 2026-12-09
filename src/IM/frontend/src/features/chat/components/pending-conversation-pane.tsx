@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { Actor, Conversation } from "../chat-types";
-import { Avatar, AvatarIdentities, GroupAvatar, directAvatarId } from "./avatar";
+import { AvatarIdentities, ConversationAvatar } from "./avatar";
 
 const EMPTY_ACTORS: Actor[] = [];
 
@@ -29,9 +29,9 @@ export function PendingConversationPane({
       <section className={threadPane ? "chat-pane chat-pane--with-thread" : "chat-pane"} aria-label={title}>
         <div className="chat-pane-main">
           <header className="chat-pane-header chat-pane-pending-header">
-            {!isMobile && conversation && (conversation.type === "group"
-              ? <GroupAvatar groupId={conversation.id} size={34} label={t("chat.list.filters.group")} />
-              : <Avatar id={directAvatarId(conversation, selfUserId)} size={34} />)}
+            {!isMobile && conversation && (
+              <ConversationAvatar chat={conversation} selfUserId={selfUserId} size={34} groupLabel={t("chat.list.filters.group")} />
+            )}
             <div className="chat-pane-header-body">
               <h2 className="chat-pane-title">{title}</h2>
               {conversation?.type === "group" && <div className="chat-pane-header-meta">

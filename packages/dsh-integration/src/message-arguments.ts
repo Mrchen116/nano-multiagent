@@ -27,6 +27,54 @@ export const screenshotMessageParameters = {
   anyOf:[...publicMessageParameters.anyOf, {required:['receipt_of']}],
 };
 
+/** Thread-delegated worker reply schema (host locks destination thread_target). */
+export const threadReplyProperties = {
+  text: publicMessageProperties.text,
+  reply_to_message_id: publicMessageProperties.reply_to_message_id,
+  interactive: publicMessageProperties.interactive,
+  local_images: screenshotMessageProperties.local_images,
+  local_files: screenshotMessageProperties.local_files,
+};
+
+export const threadReplyParameters = {
+  type: 'object' as const,
+  properties: threadReplyProperties,
+  anyOf: [{ required: ['text'] }, { required: ['interactive'] }, { required: ['local_images'] }, { required: ['local_files'] }],
+  additionalProperties: false,
+};
+
+/**
+ * Normalize thread_reply arguments for both DSH workers and external CLI nano-thread MCP.
+ *
+ * Args:
+ *   args: Model-supplied thread_reply arguments (without target or worker_id).
+ * Returns:
+ *   Validated payload with OpenUI format and catalog_version populated when interactive is present.
+ */
+export function normalizeThreadReplyArguments(args: unknown): Record<string, unknown> {
+  const violations = validateJsonSchemaValue(threadReplyParameters, args);
+  if (violations.length) throw new Error(`Invalid thread_reply arguments: ${violations.join('; ')}`);
+  const supplied = args as Record<string, unknown>;
+  const localImages = supplied.local_images as string[] | undefined;
+  const localFiles = supplied.local_files as string[] | undefined;
+  const localCount = (localImages?.length ?? 0) + (localFiles?.length ?? 0);
+  const isAbs = (path: string) => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path);
+  if (
+    localCount > 5 ||
+    (localImages?.some(path => !isAbs(path)) ?? false) ||
+    (localFiles?.some(path => !isAbs(path)) ?? false)
+  ) {
+    throw new Error('Provide absolute local paths and at most five attachments for thread_reply');
+  }
+  const input: Record<string, unknown> = { text: '', ...supplied };
+  if (!(input.text as string).trim() && input.interactive === undefined && localCount === 0) {
+    throw new Error('thread_reply requires text, interactive content, or local attachments');
+  }
+  return input.interactive
+    ? { ...input, interactive: { ...(input.interactive as Record<string, unknown>), format: 'openui', catalog_version: 'nano-iui-1' } }
+    : input;
+}
+
 /** Normalize public content before product hashing and either independent review.
  *
  * Args:

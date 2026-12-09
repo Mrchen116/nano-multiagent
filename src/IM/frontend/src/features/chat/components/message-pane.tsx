@@ -25,10 +25,15 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 
-import { isDesktopClient } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
+import {
+  getPublicImBaseUrl,
+  remarkStripBareUrlTrailingPunctuation,
+  splitBareUrls,
+} from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { CredentialRequestCard } from "./credential-request-card";
@@ -54,7 +59,7 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar } from "./avatar";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -1135,14 +1140,19 @@ export function MessagePane({
     return avatar;
   }
 
-  const directAgent = conversation.type === "direct" ? conversation.participants.find(participant =>
-    participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id)) : undefined;
+  const directAgent = conversation.type === "direct"
+    && !conversation.is_observer
+    && conversation.direct_kind !== "agent-agent"
+    ? conversation.participants.find(participant =>
+        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+    : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
     ...conversation.participants,
   ], [messages, conversation.participants]);
-  const headerAvatar = <Avatar id={directAvatarId(conversation, selfUserId)} size={34}
+  const headerAvatar = <ConversationAvatar chat={conversation} selfUserId={selfUserId} size={34}
     status={kind === "direct-agent" ? nodeStatus : null}
+    groupLabel={t("chat.list.filters.group")}
   />;
 
   const agentActivityTrigger = directAgent && (
@@ -1232,9 +1242,7 @@ export function MessagePane({
             </svg>
           </button>
         )}
-        {!isMobile && (conversation.type === "group"
-          ? <GroupAvatar groupId={conversation.id} size={34} label={t("chat.list.filters.group")} />
-          : agentActivityTrigger ?? headerAvatar)}
+        {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
           <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
           {isGroup && <div className="chat-pane-header-meta">
@@ -1711,7 +1719,12 @@ function ConfigurationBoundaryDivider() {
 // CR-6: hast-util-to-jsx-runtime 已将 hast align → style.textAlign，直接透传 props
 // 即可保留对齐（无需在 components 中二次转换 align 属性）。
 // Chat prose keeps ordinary line breaks without changing Markdown block parsing.
-const MD_REMARK_PLUGINS = [remarkGfm, remarkMention, remarkBreaks];
+const MD_REMARK_PLUGINS = [
+  remarkGfm,
+  remarkStripBareUrlTrailingPunctuation,
+  remarkMention,
+  remarkBreaks,
+];
 const MD_TABLE_COMPONENTS: Pick<Components, "table" | "th" | "td"> = {
   table: ({ node: _node, ...props }) => (
     <table {...props} className="im-md-table" />
@@ -2403,7 +2416,8 @@ const MarkdownContent = React.memo(function MarkdownContent({
       if (isDesktopClient() && /^file:\/\//i.test(href ?? "")) {
         return <DesktopWorkspaceFileLink href={href}>{children}</DesktopWorkspaceFileLink>;
       }
-      const disposition = classifyChatLink(href ?? "", window.location.href);
+      const desktopImOrigin = getDesktopImOrigin();
+      const disposition = classifyChatLink(href ?? "", window.location.href, desktopImOrigin);
       if (disposition === "unsupported") {
         return <span className="im-md-link-unsupported">{children}</span>;
       }
@@ -2411,7 +2425,11 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <a {...rest} href={href} className="im-md-link-system">{children}</a>;
       }
       const isExternal = disposition === "external";
-      const isNamedExternal = isExternal && !isLabelJustUrl(label, href ?? "", window.location.href);
+      const publicBase = getPublicImBaseUrl(window.location.href, desktopImOrigin);
+      const isNamedExternal =
+        isExternal &&
+        !isLabelJustUrl(label, href ?? "", window.location.href) &&
+        !isLabelJustUrl(label, href ?? "", publicBase);
       return (
         <TaskGraphLink
           {...rest}
@@ -2455,17 +2473,18 @@ const MarkdownContent = React.memo(function MarkdownContent({
  */
 function renderInlineContent(
   text: string,
-  participants?: Actor[],
-  interactiveMentionIds?: ReadonlySet<string>,
-  onMentionClick?: (targetId: string, element: HTMLElement) => void,
-  onActorClick?: (actor: Actor, element: HTMLElement) => void,
+  participants: Actor[] | undefined,
+  interactiveMentionIds: ReadonlySet<string> | undefined,
+  onMentionClick: ((targetId: string, element: HTMLElement) => void) | undefined,
+  onActorClick: ((actor: Actor, element: HTMLElement) => void) | undefined,
+  linkOpensInNewTab: (url: string) => string,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
 
   const segments = parseMentions(text);
   // Fast path: no mention segments — fall back to markdown-only rendering.
   if (segments.every((s) => s.kind === "text")) {
-    return renderInlineMarkdown(text);
+    return renderInlineMarkdown(text, linkOpensInNewTab);
   }
 
   return segments.map((seg, idx) => {
@@ -2475,20 +2494,60 @@ function renderInlineContent(
         onMentionClick={interactiveMentionIds?.has(seg.target_id) ? onMentionClick : undefined} />;
     }
     // Text segment: apply inline markdown within it
-    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text)}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
-function renderInlineMarkdown(text: string) {
+function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+  if (!text.includes("://")) {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const segments = splitBareUrls(text);
+  if (segments.length === 1 && segments[0]?.kind === "text") {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const desktopImOrigin = getDesktopImOrigin();
+  return segments.map((seg, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (seg.kind === "text") {
+      return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+    }
+    if (protectedResourceUrl(seg.url)) {
+      return <AttachmentLink key={key} href={seg.url}>{seg.url}</AttachmentLink>;
+    }
+    const disposition = classifyChatLink(seg.url, window.location.href, desktopImOrigin);
+    if (disposition === "unsupported") {
+      return <span key={key} className="im-md-link-unsupported">{seg.url}</span>;
+    }
+    const isExternal = disposition === "external";
+    return (
+      <TaskGraphLink
+        key={key}
+        href={seg.url}
+        target={isExternal ? "_blank" : undefined}
+        rel={isExternal ? "noopener noreferrer" : undefined}
+        className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
+        aria-label={isExternal ? linkOpensInNewTab(seg.url) : undefined}
+      >
+        {seg.url}
+      </TaskGraphLink>
+    );
+  });
+}
+
+function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("`") && part.endsWith("`")) {
       return <code key={idx}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      return <strong key={idx}>{renderInlineTextWithLinks(part.slice(2, -2), `b-${idx}`, linkOpensInNewTab)}</strong>;
     }
-    return <span key={idx}>{part}</span>;
+    if (!part.includes("://")) {
+      return <span key={idx}>{part}</span>;
+    }
+    return <React.Fragment key={idx}>{renderInlineTextWithLinks(part, `t-${idx}`, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
@@ -2542,7 +2601,14 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
       >
         {isHuman && !message.pa_agent_id
-          ? renderInlineContent(message.content, participants, interactiveMentionIds, onMentionClick, onActorClick)
+          ? renderInlineContent(
+              message.content,
+              participants,
+              interactiveMentionIds,
+              onMentionClick,
+              onActorClick,
+              (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+            )
           : <MarkdownContent content={message.content} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />}
       </div>
     )}

@@ -389,7 +389,12 @@ private struct InteractiveModal: View {
         Binding(get: { runtime.fieldValue(node, form: form, property: "open").boolValue ?? false }, set: { runtime.edit(node, form: form, value: .bool($0), property: "open") })
     }
     var body: some View {
-        Color.clear.frame(height: 0).sheet(isPresented: open) {
+        Color.clear.frame(height: 0)
+            .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+                guard (note.object as? IMClient) === runtime.client || note.object == nil else { return }
+                if open.wrappedValue { open.wrappedValue = false }
+            }
+            .sheet(isPresented: open) {
             NavigationStack {
                 ScrollView { InteractiveChildren(nodes: props["children"].arrayValue ?? [], runtime: runtime, form: form).padding() }
                     .background(NanoTheme.surface).navigationTitle(InteractiveNode.text(props["title"]))

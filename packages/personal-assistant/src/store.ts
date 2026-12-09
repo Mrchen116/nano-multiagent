@@ -6,6 +6,7 @@ import { writeTransaction } from './sqlite.js';
 import type { DeliveryState, RelayInput, RuntimeEvent, SessionBinding } from '@nano/product-contracts';
 import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
+import { ThreadDelegationStore } from './thread-delegations.js';
 
 interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
 const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
@@ -56,6 +57,7 @@ export class NodeStore {
   private readonly db: DatabaseSync;
   readonly toolReferences: ToolReferences;
   readonly lifecycle: AgentLifecycleAuthority;
+  readonly threadDelegations: ThreadDelegationStore;
   constructor(path: string, readonly ownerId: string) {
     this.db = new DatabaseSync(path);
     const migrateInputs=!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='input_lifecycles'").get();
@@ -134,6 +136,7 @@ export class NodeStore {
       CREATE INDEX IF NOT EXISTS inputs_unsubmitted ON inputs(session_id) WHERE accepted=0 AND (terminal IS NULL OR terminal='');`);
     this.toolReferences = new ToolReferences(this.db);
     this.lifecycle = new AgentLifecycleAuthority(this.db);
+    this.threadDelegations = new ThreadDelegationStore(this.db);
     this.installRecoveryHeads();
     if(!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c=>c.name==='cancelled'))this.db.exec('ALTER TABLE group_background ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0');
     if (!(this.db.prepare('PRAGMA table_info(group_background)').all() as {name:string}[]).some(c => c.name === 'due_at'))
@@ -280,6 +283,7 @@ export class NodeStore {
       for (const table of ['inputs','runtime_events','deliveries']) this.db.prepare(
         `DELETE FROM ${table} WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)`).run(agentId);
       this.db.prepare('DELETE FROM tool_references WHERE agent_id=?').run(agentId);
+      this.threadDelegations.purgeAgent(agentId);
       // Older /new and /stop receipts contain plain text. Ownership is in the key.
       this.db.prepare("DELETE FROM command_results WHERE (id GLOB ? AND instr(substr(id,?),':')=0) OR id GLOB ?")
         .run(`${agentId}:*`,agentId.length+2,`${agentId}:external:${agentId}:*`);
