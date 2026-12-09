@@ -185,3 +185,80 @@
 - **`R1-R2`**: `accepted` — 已写入 `design.md` §关键决策 5 与 §接口与数据流 3.B，明确 `worker.thread.terminated` 双端幂等与主动停止/交还静音标记。
 - **`R1-R3`**: `accepted` — 已写入 `design.md` §现状分析与 §接口与数据流 3.C，在 `runtime-product-call.ts` 的 `inboxReplies.check` 显式声明可选 `delegated_threads` schema。
 - **`R1-R4`**: `accepted` — 已将 3 项高价值亲读实测项写入 `design.md` §接口与数据流 5、§本次审查安排 Group 1、§Runbook 与 M1 退出标准。
+
+
+---
+
+## Round 2
+
+### Metadata
+
+- **Reviewer**: independent subagent (`change-design-reviewer` + `agent-context-review` design mode, conversation `d4a216da-0e50-4da2-87e2-e68263b9bf3a`)
+- **Review Target**: `docs/changes/feat-907-thread-delegated-workers/` (`design.md`, `specs/gateway/global-agent.md`, `design-review.md`) on `unit/feat-907-thread-delegated-workers` @ `aff435ab8` (diff from R1 `997063033`)
+- **Review Mode**: `delta`
+- **Mode Reason**: R1→R2 整体架构与 M1 切分未变，但作者为闭合 3 CRITICAL / 3 WARNING 及 4 Recommendations 新增/扩展了多项具体接口与边界（`worker.thread.reply.evidence`、`CodexApproval` `purpose: 'thread-reply'`、冻结 `threadDispatch`、`stopRoot({ keepThreadDelegated })`、`apps/node/src/main.ts` 逻辑时钟接线、`thread_has_unread` 拒签、4 个模型侧直交工具契约与 `specs/gateway/global-agent.md` 新增 `MODIFIED` 块）；按 `change-design-reviewer` 规范采用 `delta` 模式核实全部历史问题闭环并重点回源审查新增接口与波及面。
+- **started_at**: `2026-12-09T14:02:44+09:00`
+- **completed_at**: `2026-12-09T14:05:50+09:00`
+- **duration**: `3m 06s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL` / `0 WARNING` / `2 Recommendations`
+
+> R1 全部 3 项 CRITICAL、3 项 WARNING 及 4 项 Recommendations 均已在 `aff435ab8` 实质闭环，且新增的跨进程接口、审批取证通道、冻结 CLI 上下文、统一前置写锁、逻辑时钟接线、模型可见 Context 与 `delta-spec` 经回源对照生产代码与 canonical spec 核验一致、无阻塞级缺口，满足 Gate 2 通过标准，可进入 M1 实施。
+
+---
+
+### Coverage 与证据
+
+1. **变更与波及面独立回源核验（R2 Delta）**：
+   - **DSH 工具隔离与 PA 提示词消歧**：回源核对 `packages/dsh-integration/src/child-role.ts:59-64`，确认 `globalWorkRole(agent, config)` 仅对 `depth === 1 && isOrdinaryChild(agent)` 返回 `'worker'`，depth-2 `subagent` 与 `worker-fork` 均不命中；配合 `StoredWorker.delegatedThreadTarget` 先落盘与 `ToolSelection.refresh` 放行 4 工具、释放后 `tools.update(agentId)` 与冷恢复降级，可完整防止 `toolAllowlist` 误裁与深层泄漏。`personal-security.ts:449-450` 纳入改动并按 `isActiveThreadWorker` 替换冲突句，`features/intelligent-ui.ts` 与直交指令补齐 `send_message` → `thread_reply` 映射，模型侧再无自相矛盾。
+   - **`NanoApproval` 群聊有界证据审校与冻结 CLI 派发上下文**：回源核对 `packages/personal-assistant/src/global-agent.ts:1151, 1527-1553`、`packages/dsh-integration/src/product-bridge.ts:12-38`、`packages/dsh-integration/src/policy/{approval,codex,cc,classifier,review-session,types}.ts`：
+     - `send_message.context` 不在 `callAdmitted` 的 root-only 列表内且通过 `splitThreadTarget` 支持 `<conversation_id>:<root_id>`，DSH 子会话与外部 CLI 均可复用；
+     - `thread_read`/`parent_report`/`thread_handback` 列入 `safeTools`，`thread_reply` 统一经 `NanoApproval.reviewThreadReply` 判定本人私聊免审、`!policy.enabled` 非本人群聊 fail-closed 返回 `manual_required`、`policy.enabled` 时经宿主内部 `worker.thread.reply.evidence` 拉取保留真实服务端 `sender_type`/`is_owner` 的有界（≤15 条）Thread 窗口进入 `CodexApproval`（独立 `purpose: 'thread-reply'`，不挂 `liveInstructions` 扫主时间线）或 `classify`；
+     - 外部 CLI 在 `StoredWorker` 持久化冻结初始人类 `threadDispatch` 并在 `worker.thread.deliver` 续活前先 `await this.agent(sessionId)`，彻底规避主会话后台心跳/主动唤醒污染 `WorkerApprovals`。
+   - **入站控制命令、主时间线 `/stop` 隔离、统一前置写锁与全生命周期闭环**：回源核对 `packages/personal-assistant/src/global-agent.ts:256-278, 421-523, 1564-1570`、`packages/personal-assistant/src/inbox.ts:337-385`、`packages/dsh-integration/src/index.ts:1312-1327`、`packages/dsh-integration/src/local-workers/manager.ts:1068-1082, 1192-1206`：
+     - 话题内 `/stop` 走独立分支（不触发 `taskStop`/`session.cancel`），主时间线 `/stop` 经 `stopRoot(rootId, { keepThreadDelegated: true })` 保留活跃直交 Worker；其他根 slash 命令（`/new`、`/compact`、`/effort`、`/workflows`、`/config`）继续走既有根控制路径；
+     - `checkDelegatedThreadWriteLock` 前移至 `GlobalAgent.send()` 最顶部（`if (config?.personal) return this.personal.send(...)` 之前）并兼容 `user:<ownerId>:<root>` 规范化，仅 `status === 'sent'` 扣减 `fallback_reply_budget`，`worker.thread.reply` 不受主 Inbox `held_for_revalidation` 阻断；
+     - `relay_receipts`、`pa_observation` 幂等去重、`worker.thread.deliver` 失败即时 `releaseAndReplay`、`cancelAgent`/`restrictToOwner`/`revokeConversations`/`purgeAgent` 与双端幂等 `worker.thread.terminated` 形成完整闭环。
+   - **逻辑时钟与 Agent Context 细化**：回源核对 `apps/node/src/main.ts:1218-1238` 与 `packages/dsh-integration/src/global-mode.ts:151, 168-174`：`tickLogicalClock` 补齐 `runBackground: true` 且 `GlobalAgent.busy` 纳入到期 2 分钟回弹义务后，`LogicalClockController` 可确定性驱动 2 分钟兜底验收；4 个模型侧直交工具 schema（含 `worth_remembering: "none"` 约定）、`global-mode.ts:151` + `Threads` 段落同步、群聊直投短 `sender_id=<u_xxxxxx>` + `projectMentions`、`withInteractionContext()` + `reply_to` 投影、`normalizeThreadReplyArguments` 及 `drivers.ts:484` `options.thread` 入 `0o600` 临时文件均已完整落位。
+   - **delta-spec 逐行对照**：回源对照 `docs/specs/gateway/global-agent.md:364-471` 与 `specs/gateway/global-agent.md:1-132`：恢复了被误删的 DSH/CLI 原生内部通道与越权直调拦截条款，增补 `MODIFIED 主 Agent 将完整独立事项交给单一内部执行者负责` 完整保留全部 9 个既有 Scenario 并精准限定冲突句于未移交话题的普通后台 Worker，`/stop` 与自然语言停词语义与 `design.md` 完全一致。
+2. **未变更基线沿用（`retained_from: Round 1`）**：
+   - `spec.md` Q0–Q3 约束与 5 个场景覆盖、原型边界（无新增前端 UI，免 `prototype.html`）、一次性部署迁移边界（SQLite 自动建表，无存量迁移）、`KnowledgeRuntime.isWorkWorker` 跳过 `ROLE.md`/`MEMORY.md`、`apps/im-server` `thread_follow` 服务端校验语义、`apps/node/src/runtime-partitions.ts` 多分区路由、`specs/gateway/personal-agent.md` 与 `specs/gateway/spec.md` 增量、五端对齐矩阵与架构红线检查 — 以上基线内容在 `997063033..aff435ab8` 未发生实质变更或仅做增量补强，`retained_from: Round 1`。
+3. **文档校验**：运行 `python3 scripts/docs_check.py` 通过（254 maintained Markdown sources, 75 required routes）。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核验证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted` | `design.md` §关键决策 2（lines 116-118）、§关键决策 3（line 134）、§关键决策 4（lines 148-154）、§关键决策 6（line 190）、§接口与数据流 3.C（line 276）与 §Milestones（line 455）已完整补齐 `capabilities.ts` 放行与 depth-2/释放隔离、`personal-security.ts` 消歧、`nano-interactive-ui` 工具名映射、`safeTools`、`send_message.context`、`!policy.enabled` fail-closed 与 `worker.thread.reply.evidence` + `purpose: 'thread-reply'` 审校链路；经核 `child-role.ts:59-64`、`global-agent.ts:1151,1527-1553` 与 `codex.ts`/`classifier.ts` 成立 | `closed` |
+| `R1-C2` | `accepted` | `design.md` §关键决策 4（line 156）、§关键决策 5（lines 167, 173-179）与 §接口与数据流 3.A/B（lines 259-267）已补齐冻结 `threadDispatch`、冷根 `this.agent(sessionId)`、活跃 `onEnd(completed)` 不唤醒父级、`stopRoot({ keepThreadDelegated: true })`、`cancelAgent`/`restrictToOwner`/`revokeConversations`/`purgeAgent`、`relay_receipts`、PA `pa_observation` 幂等去重与投递失败即时 `releaseAndReplay`；经核 `manager.ts`、`index.ts:1315`、`global-agent.ts` 成立 | `closed` |
+| `R1-C3` | `accepted` | `design.md` §关键决策 4（lines 146-147）、§关键决策 6（lines 186-189）与 §接口与数据流 2/3.C/5（lines 249, 273-281, 360-364）已补齐 `normalizeThreadReplyArguments`（`openui` + `nano-iui-1`）、入站 `withInteractionContext()` + `reply_to`、`ToolReferences` 全量双向映射与 `callAdmitted` `sessionId === worker_id` 强校验、覆盖 Global 与 PA 的 `GlobalAgent.send()` 顶部统一前置写锁、`status==='sent'` 原子扣减及 `worker.thread.reply` 免受主 Inbox `held_for_revalidation` 阻塞 | `closed` |
+| `R1-W1` | `accepted` | `specs/gateway/global-agent.md`（lines 44-130）已恢复 `docs/specs/gateway/global-agent.md:371` 原文条款、增补 `MODIFIED 主 Agent 将完整独立事项交给单一内部执行者负责`（保留全部 9 个既有 Scenario 并收窄原第 434、455 行冲突句），并与 `design.md:164-166` 完全统一 `/stop`（简短宿主确认、仅回流此前未答业务消息）、自然语言停词（连同停词原文回流）与其他根 slash 命令语义 | `closed` |
+| `R1-W2` | `accepted` | `design.md` §现状分析（line 18）、§关键决策 5（line 171）、§五端对齐矩阵（line 380）与 §Milestones（line 455）已将 `apps/node/src/main.ts`（`tickLogicalClock` 传 `runBackground: true`）与 `GlobalAgent.busy` 纳入范围；经核 `apps/node/src/main.ts:1226-1232` 可直接驱动逻辑时钟 2 分钟兜底验收 | `closed` |
+| `R1-W3` | `accepted` | `design.md` §接口与数据流 2（lines 242-252）、§接口与数据流 5（lines 342, 360-365）、§关键决策 2（line 121）与 §Milestones（line 455）已补齐 4 个模型可见直交工具契约（含 `worth_remembering: "none"`）、`global-mode.ts:151` + `Threads` 同步与开场白顺序、群聊直投短 `sender_id=<u_xxxxxx>` + `projectMentions` 及 `drivers.ts:484` `options.thread` 写入 `0o600` 临时文件 | `closed` |
+| `R1-R1` | `accepted` | `design.md`（lines 143-144, 273）与 `specs/gateway/global-agent.md`（lines 13, 15, 20）已统一 `thread_follow` 校验并新增 `thread_has_unread` 拒签 | `closed` |
+| `R1-R2` | `accepted` | `design.md`（lines 177, 260, 267）已明确 `worker.thread.terminated` 双端幂等与主动停止/交还静音标记 | `closed` |
+| `R1-R3` | `accepted` | `design.md`（lines 15, 281）已在 `runtime-product-call.ts` 的 `inboxReplies.check` 显式声明可选 `delegated_threads` schema | `closed` |
+| `R1-R4` | `accepted` | `design.md`（lines 368, 398, 441, 455）已将 3 项高价值亲读实测项纳入 Group 1、Runbook 与 M1 退出标准 | `closed` |
+
+---
+
+### Issues
+
+无（`0 CRITICAL` / `0 WARNING`）。
+
+---
+
+### Recommendations
+
+- **`R2-R1`**：实施 `CodexApproval` 的 `purpose: 'thread-reply'` 时，同步将 `'thread-reply'` 加入 `packages/dsh-integration/src/policy/review-session.ts:17` 的 `ReviewPlan['purpose']` 联合类型以及第 56 行 `ReviewSession.release()` 的遍历数组中，确保 Agent 配置变更或销毁时同步释放 `'thread-reply'` 审核会话（`design.md` M1 文件清单当前列举了 `policy/{approval,codex,classifier,types}.ts`，实施时一并覆盖 `policy/review-session.ts` 即可）。
+- **`R2-R2`**：实施 `GlobalAgent.receiveAdmitted`（`packages/personal-assistant/src/global-agent.ts:266`）的直投截流时，注意现网 `this.options.inbox.acceptRelay(...)` 会同时写入 `inbox` 表（`consumed = 0`）与 `relay_receipts`；直投消息走专属 `relay_receipts` 写入与 `thread_delegation_pending_messages` 入队（不写入未消费 `inbox` 行，直至 `releaseAndReplay` 或 2 分钟回弹再进入 `inbox`），可避免 `inbox(check)` 误显已直投消息为未读。
+
+
+### Author Resolutions
+
+- **`R2-R1`**: `accepted` — M1 实施 `CodexApproval` `purpose: 'thread-reply'` 时同步更新 `packages/dsh-integration/src/policy/review-session.ts` 的 `ReviewPlan['purpose']` 与 `ReviewSession.release()` 遍历数组，无需改写已冻结设计文档。
+- **`R2-R2`**: `accepted` — M1 实施 `GlobalAgent.receiveAdmitted` 直投截流时走专属 `relay_receipts` 写入与 `thread_delegation_pending_messages` 入队（不提前写入未消费 `inbox` 行，仅在 `releaseAndReplay` 或 2 分钟回弹时进入 `inbox`），无需改写已冻结设计文档。
