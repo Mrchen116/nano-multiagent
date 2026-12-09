@@ -95,7 +95,7 @@ IM_PUBLIC_URL=http://192.168.1.10:8011 IM_ALLOW_PRIVATE_HTTP=1 docker compose up
 | `IM_JWT_SECRET` | 自动落盘 `/data/.im_jwt_secret` | 可选显式签名密钥（>= 32 字符）；显式设置时始终优先于自动生成密钥。 |
 | `IM_OFFICIAL_RELEASE_FALLBACK` | `1` | 未挂载本地 `IM_NODE_RELEASE_DIR` 时自动回退读取官方 GitHub Release 下载清单；纯离线内网可设为 `0`。 |
 
-> **安全提示**：公网部署启动新实例后，请第一时间打开浏览器完成一次性 `/setup` 管理员创建（或先通过 `docker exec crewden-im init-admin ...` 预初始化）。初始化完成后 `/setup` 将永久关闭。
+> **安全提示**：公网部署启动新实例后，请第一时间打开浏览器完成一次性 `/setup` 管理员创建（或先通过 `docker exec crewden-im node /app/apps/im-server/lib/main.js init-admin --username root --password '<strong-password>' --display-name Root` 预初始化）。初始化完成后 `/setup` 将永久关闭。
 
 邮箱验证、Google/GitHub 登录、反向代理及内网私有 Desktop 发布源配置见 [docs/operations/local-stack.md](docs/operations/local-stack.md)。
 

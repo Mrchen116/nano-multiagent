@@ -302,6 +302,22 @@ describe('initial admin setup lifecycle and concurrency', () => {
       });
       expect(setupRes.statusCode).toBe(409);
       expect(setupRes.json().detail.code).toBe('setup_already_completed');
+
+      // Source IP rate-limit bucket protects /im/v1/auth/setup from repeated brute-force / bcrypt DoS.
+      let limitedStatus = 0;
+      for (let i = 0; i < 12; i += 1) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/im/v1/auth/setup',
+          headers: { 'content-type': 'application/json' },
+          payload: { username: 'attacker', password: 'strong-password-123' },
+        });
+        if (res.statusCode === 429) {
+          limitedStatus = 429;
+          break;
+        }
+      }
+      expect(limitedStatus).toBe(429);
     } finally {
       await app.close();
     }

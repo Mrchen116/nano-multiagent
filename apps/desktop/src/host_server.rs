@@ -2859,6 +2859,31 @@ mod tests {
     async fn spawn_fake_im(fail_refresh_503: Arc<Mutex<bool>>, revoke_refresh_401: Arc<Mutex<bool>>) -> u16 {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let default_user = json!({
+            "id": "u-1",
+            "owner_id": "u-1",
+            "username": "xiaolin",
+            "display_name": "小林",
+            "membership_status": "active",
+            "is_company_admin": false,
+            "locale": "zh",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let admin_user = json!({
+            "id": "u-admin",
+            "owner_id": "u-admin",
+            "username": "root",
+            "display_name": "Root",
+            "membership_status": "active",
+            "is_company_admin": true,
+            "locale": "en",
+            "default_entry_node_id": null,
+            "owned_node_ids": [],
+            "created_at": "2026-11-25T00:00:00Z"
+        });
+        let active_user = Arc::new(Mutex::new(default_user.clone()));
         let app = Router::new()
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer acc-1");
@@ -2866,51 +2891,47 @@ mod tests {
             }))
             .route(
                 "/im/v1/auth/setup",
-                post(|headers: HeaderMap| async move {
-                    // Verify Desktop NEVER sends browser cookie session header!
-                    assert!(headers.get("x-im-session").is_none());
-                    (
-                        StatusCode::CREATED,
-                        Json(json!({
-                            "access_token": "acc-setup-1",
-                            "refresh_token": "ref-1",
-                            "user": {
-                                "id": "u-admin",
-                                "owner_id": "u-admin",
-                                "username": "root",
-                                "display_name": "Root",
-                                "membership_status": "active",
-                                "is_company_admin": true,
-                                "locale": "en",
-                                "default_entry_node_id": null,
-                                "owned_node_ids": [],
-                                "created_at": "2026-11-25T00:00:00Z"
-                            }
-                        })),
-                    )
+                post({
+                    let active_user = active_user.clone();
+                    let admin_user = admin_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let admin_user = admin_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = admin_user.clone();
+                            (
+                                StatusCode::CREATED,
+                                Json(json!({
+                                    "access_token": "acc-setup-1",
+                                    "refresh_token": "ref-1",
+                                    "user": admin_user
+                                })),
+                            )
+                        }
+                    }
                 }),
             )
             .route(
                 "/im/v1/auth/login",
-                post(|headers: HeaderMap| async move {
-                    // Verify Desktop NEVER sends browser cookie session header!
-                    assert!(headers.get("x-im-session").is_none());
-                    Json(json!({
-                        "access_token": "acc-1",
-                        "refresh_token": "ref-1",
-                        "user": {
-                            "id": "u-1",
-                            "owner_id": "u-1",
-                            "username": "xiaolin",
-                            "display_name": "小林",
-                            "membership_status": "active",
-                            "is_company_admin": false,
-                            "locale": "zh",
-                            "default_entry_node_id": null,
-                            "owned_node_ids": [],
-                            "created_at": "2026-11-25T00:00:00Z"
+                post({
+                    let active_user = active_user.clone();
+                    let default_user = default_user.clone();
+                    move |headers: HeaderMap| {
+                        let active_user = active_user.clone();
+                        let default_user = default_user.clone();
+                        async move {
+                            // Verify Desktop NEVER sends browser cookie session header!
+                            assert!(headers.get("x-im-session").is_none());
+                            *active_user.lock().unwrap() = default_user.clone();
+                            Json(json!({
+                                "access_token": "acc-1",
+                                "refresh_token": "ref-1",
+                                "user": default_user
+                            }))
                         }
-                    }))
+                    }
                 }),
             )
             .route(
@@ -2918,10 +2939,12 @@ mod tests {
                 post({
                     let f503 = fail_refresh_503.clone();
                     let f401 = revoke_refresh_401.clone();
+                    let active_user = active_user.clone();
                     let expected_ref = Arc::new(Mutex::new(("ref-1".to_string(), 1u64)));
                     move |Json(body): Json<Value>| {
                         let f503 = f503.clone();
                         let f401 = f401.clone();
+                        let active_user = active_user.clone();
                         let expected_ref = expected_ref.clone();
                         async move {
                             if *f503.lock().unwrap() {
@@ -2936,21 +2959,11 @@ mod tests {
                                 guard.0 = format!("ref-{}", guard.1);
                                 guard.0.clone()
                             };
+                            let user = active_user.lock().unwrap().clone();
                             Json(json!({
                                 "access_token": "acc-2",
                                 "refresh_token": next_ref,
-                                "user": {
-                                    "id": "u-1",
-                                    "owner_id": "u-1",
-                                    "username": "xiaolin",
-                                    "display_name": "小林",
-                                    "membership_status": "active",
-                                    "is_company_admin": false,
-                                    "locale": "zh",
-                                    "default_entry_node_id": null,
-                                    "owned_node_ids": [],
-                                    "created_at": "2026-11-25T00:00:00Z"
-                                }
+                                "user": user
                             }))
                             .into_response()
                         }
@@ -3599,6 +3612,8 @@ mod tests {
             .unwrap();
         assert_eq!(refreshed.status(), reqwest::StatusCode::OK);
         let refreshed_body: Value = refreshed.json().await.unwrap();
+        assert_eq!(refreshed_body["user"]["id"], "u-admin");
+        assert_eq!(refreshed_body["user"]["is_company_admin"], true);
         assert!(refreshed_body.get("refresh_token").is_none());
     }
 

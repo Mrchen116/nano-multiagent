@@ -95,7 +95,7 @@ Key environment variables:
 | `IM_JWT_SECRET` | Auto-persisted in `/data/.im_jwt_secret` | Optional explicit signing secret (>= 32 chars). Explicit env always takes precedence. |
 | `IM_OFFICIAL_RELEASE_FALLBACK` | `1` | Automatically resolves official GitHub Release manifests for Desktop/Node downloads when no local `IM_NODE_RELEASE_DIR` is mounted. Set to `0` on air-gapped networks. |
 
-> **Security tip**: When exposing a fresh self-hosted instance to the public internet, visit it immediately after first startup to complete the one-time `/setup` administrator creation (or pre-initialize via `docker exec crewden-im init-admin ...`). Once completed, `/setup` closes permanently.
+> **Security tip**: When exposing a fresh self-hosted instance to the public internet, visit it immediately after first startup to complete the one-time `/setup` administrator creation (or pre-initialize via `docker exec crewden-im node /app/apps/im-server/lib/main.js init-admin --username root --password '<strong-password>' --display-name Root`). Once completed, `/setup` closes permanently.
 
 For email verification, OAuth (Google/GitHub), reverse proxies, and private Desktop release hosting, see [docs/operations/local-stack.md](docs/operations/local-stack.md).
 

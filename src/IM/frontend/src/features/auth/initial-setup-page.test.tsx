@@ -218,4 +218,35 @@ describe("InitialSetupPage and setup_required routing", () => {
     });
     expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
   });
+
+  it("renders localized cooldown feedback (not raw i18n keys) when setup returns 429", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/im/v1/auth/config")) {
+        return jsonResponse({
+          registration_mode: "open",
+          email_enabled: false,
+          email_verification_required: false,
+          password_reset_mode: "admin",
+          oauth_providers: [],
+          setup_required: true,
+        });
+      }
+      if (url.endsWith("/im/v1/auth/setup")) {
+        return new Response(JSON.stringify({ detail: "temporarily rate limited" }), {
+          status: 429,
+          headers: { "content-type": "application/json", "Retry-After": "12" },
+        });
+      }
+      return jsonResponse({ detail: "not found" }, 404);
+    });
+
+    renderApp("/setup");
+    fireEvent.change(await screen.findByLabelText(/Admin username/i), { target: { value: "root" } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: "strong-password-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create administrator" }));
+
+    expect(await screen.findByText(/Too many requests\. Try again in 12 seconds\./)).toBeInTheDocument();
+    expect(screen.queryByText(/auth\.common\.retryIn|company\.cooldown/)).not.toBeInTheDocument();
+  });
 });

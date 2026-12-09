@@ -61,9 +61,20 @@ COPY packages/personal-assistant/package.json packages/personal-assistant/packag
 COPY packages/product-contracts/package.json packages/product-contracts/package.json
 COPY packages/trajectory-ui/package.json packages/trajectory-ui/package.json
 
-# Install only @nano/im-server and @nano/product-contracts production dependencies (zero @deepseek-ai/* runtime deps).
-RUN pnpm --filter @nano/im-server... install --prod --frozen-lockfile \
-  && test ! -d /app/node_modules/@deepseek-ai
+# Strip root workspace @deepseek-ai/dsh dependency so runtime contains strictly @nano/im-server + @nano/product-contracts prod deps.
+RUN node -e "\
+  const fs = require('node:fs'); \
+  const pkg = JSON.parse(fs.readFileSync('/app/package.json', 'utf8')); \
+  delete pkg.dependencies; \
+  fs.writeFileSync('/app/package.json', JSON.stringify(pkg, null, 2) + '\n'); \
+  const lock = fs.readFileSync('/app/pnpm-lock.yaml', 'utf8'); \
+  const next = lock.replace(/(^importers:\r?\n\r?\n  \.:\r?\n)    dependencies:\r?\n(?:      .*\r?\n)+?(?=    devDependencies:|  [a-zA-Z0-9])/m, '\$1'); \
+  if (next === lock) throw new Error('failed to strip root dependencies from pnpm-lock.yaml'); \
+  fs.writeFileSync('/app/pnpm-lock.yaml', next); \
+" \
+  && pnpm --filter @nano/im-server... install --prod --frozen-lockfile \
+  && test ! -d /app/node_modules/@deepseek-ai \
+  && test -z "$(find /app/node_modules/.pnpm -maxdepth 1 -name '@deepseek-ai+*')"
 
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 WORKDIR /app

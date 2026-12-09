@@ -185,7 +185,7 @@ export function InitialSetupPage() {
       ) : (
         <form className="im-auth-form" onSubmit={handleSubmit} noValidate>
           {formError && <AuthAlert>{feedback(formError)}</AuthAlert>}
-          {cooldown.remaining > 0 && <AuthAlert>{t("auth.common.retryIn", { seconds: cooldown.remaining })}</AuthAlert>}
+          {cooldown.remaining > 0 && <AuthAlert>{t("company.cooldown", { seconds: cooldown.remaining })}</AuthAlert>}
 
           <AuthTextField
             id="setup-username"
