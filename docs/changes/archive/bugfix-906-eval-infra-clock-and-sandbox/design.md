@@ -30,7 +30,7 @@
 - **生产契约零回归**：
   - 未启用逻辑时钟的墙上时钟生产 `ScheduleService` 与 `skipMissed` 不得改动；
   - 既有底层单测（`proactive-dreaming-clock.test.ts`、`logical-clock-schedule-tools.test.ts`）直接调用底层 RPC `runtime.clock.advance({ nowMs, settle: true })` 并断言 `deliveredAt === nowMs` / `endedAt === night305`，底层单步 RPC 语义保持向后兼容，且不修改 `packages/product-contracts/src/runtime-rpc.ts`；
-  - 生产根主会话的 `fixedTools`（含 `external_credential` 与 `dynamic_mcp`）按 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md) 保持不可关闭、对子 Agent/Worker 不可见。
+  - 生产根主会话的 `fixedTools`（含 `external_credential` 与 `dynamic_mcp`）按 [agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) 保持不可关闭、对子 Agent/Worker 不可见。
 - **离线评测防旁路（`test_evaluation_worker_wire.py`）**：`evals/halo/service.ts`、`evals/triggerbench/service.ts`、`evals/prospective/service.ts` 继续经共享 `evals/pa-eval-rig.ts` 与 `assemblePersonalAssistantRuntime` 组装。
 
 ### 可复用能力
@@ -113,7 +113,7 @@ flowchart LR
 - **适用边界约束**：在 `hideEvaluationSandboxTools` JSDoc 与实现中明确注明其基于 DSH `tools.restrict({ deny })`，**仅适用于全局或祖先作用域（如 `PresetScope`）注册的可限制工具**（`external_credential`、`dynamic_mcp`），不得传入 `agent.ctx` 自有作用域注册的工具（例如 `propose_event_source`、`download_attachment`），防止调用方误传触发 DSH `tools.restrict()` 运行时报错。
 - **审计证据闭环**：同步在 `dolphinbench-runtime.ts` 的 `requests.jsonl` 中补充记录 `tools: options.tools`（与 `halo-runtime.ts` 和 `evaluation/runtime.ts` 对齐），确保三套评测沙盒均可从原始 `requests.jsonl` 直接核查模型真实收到的 `tools[]`。
 - **拒绝备选**：
-  1. 修改 `packages/product-contracts/src/capabilities.ts` 或 `ToolSelection.refresh` 允许配置关闭 `fixedTools`：会削弱生产契约 [agent-capabilities.md](../../specs/gateway/agent-capabilities.md) 明确规定的根固定工具不可关闭不变量；
+  1. 修改 `packages/product-contracts/src/capabilities.ts` 或 `ToolSelection.refresh` 允许配置关闭 `fixedTools`：会削弱生产契约 [agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) 明确规定的根固定工具不可关闭不变量；
   2. 仅在 `agent/request` 回调里粗暴过滤 `request.tools`：会绕过 DSH `tool-registry` 状态一致性，且无法同步清理 `system-prompt` 段落。
 - **风险**：若在未挂载 `nanoCredentials` / `nanoDynamicMcp` 的精简测试上下文中盲目传 `deny: ['external_credential', 'dynamic_mcp']`，DSH `restrict()` 会因未知工具名抛错。缓解：调用 `restrict({ deny })` 前先与 `agent.ctx.tools.schemas(agent)` 求交集，仅对实际注册存在的工具调用 `restrict`。
 
@@ -246,7 +246,7 @@ sequenceDiagram
 ## 随包内置 Skill 与离线评测底座同步
 
 - **随包内置 Skills**：本次不新增、重命名、移除或改变任何生产工具参数、Feature 依赖或产品行为，无需修改 `packages/personal-assistant/assets/skills/`。
-- **离线评测底座同步**：本次改动直接作用于 `packages/dsh-integration/src/evaluation/` 与 `evals/pa-eval-rig.ts`，按 [change-workflow.md](../../development/change-workflow.md#离线评测底座同步) 同步核对并更新全部受影响宿主（`evals/prospective/service.ts`、`evals/halo/service.ts`、`evals/triggerbench/service.ts`、`evals/pa_owner_boundary/harness.ts`、`evals/dolphinbench/service.ts`）及对应评测集 `README.md` 的接线说明，并通过 `tests/contract/test_evaluation_worker_wire.py` 与 `tests/contract/test_eval_suite_readme_contract.py` 验收。
+- **离线评测底座同步**：本次改动直接作用于 `packages/dsh-integration/src/evaluation/` 与 `evals/pa-eval-rig.ts`，按 [change-workflow.md](../../../development/change-workflow.md#离线评测底座同步) 同步核对并更新全部受影响宿主（`evals/prospective/service.ts`、`evals/halo/service.ts`、`evals/triggerbench/service.ts`、`evals/pa_owner_boundary/harness.ts`、`evals/dolphinbench/service.ts`）及对应评测集 `README.md` 的接线说明，并通过 `tests/contract/test_evaluation_worker_wire.py` 与 `tests/contract/test_eval_suite_readme_contract.py` 验收。
 
 ## 本次审查安排
 

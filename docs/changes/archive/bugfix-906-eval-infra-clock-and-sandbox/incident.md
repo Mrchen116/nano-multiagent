@@ -2,12 +2,12 @@
 
 ## Relations
 
-- Related: [feat-785-pa-proactivity](../archive/feat-785-pa-proactivity/design.md)
-- Related: [feat-889-pmbench-prospective-eval](../archive/feat-889-pmbench-prospective-eval/spec.md)
-- Related: [refactor-893-shared-pa-runtime-assembly](../archive/refactor-893-shared-pa-runtime-assembly/motivation.md)
-- Related: [feat-896-prospective-proactivity-bench](../archive/feat-896-prospective-proactivity-bench/spec.md)
-- Related: [feat-898-triggerbench-pa-eval](../archive/feat-898-triggerbench-pa-eval/spec.md)
-- Related: [bugfix-901-logical-clock-schedule-tools](../archive/bugfix-901-logical-clock-schedule-tools/fix.md)
+- Related: [feat-785-pa-proactivity](../feat-785-pa-proactivity/design.md)
+- Related: [feat-889-pmbench-prospective-eval](../feat-889-pmbench-prospective-eval/spec.md)
+- Related: [refactor-893-shared-pa-runtime-assembly](../refactor-893-shared-pa-runtime-assembly/motivation.md)
+- Related: [feat-896-prospective-proactivity-bench](../feat-896-prospective-proactivity-bench/spec.md)
+- Related: [feat-898-triggerbench-pa-eval](../feat-898-triggerbench-pa-eval/spec.md)
+- Related: [bugfix-901-logical-clock-schedule-tools](../bugfix-901-logical-clock-schedule-tools/fix.md)
 - Related: [PR #685](https://github.com/Mrchen116/nano-multiagent/pull/685)（`prospective` 7 天基线实跑暴露时钟跳点与 `dynamic_mcp` 拦截）
 
 ## 原始报告
@@ -47,7 +47,7 @@
 
 1. **实跑证据**：
    - `prospective-d7-683df70d6` 中 `req#0` 发给模型的 `tools[]` 包含 `dynamic_mcp`（以及 `external_credential`），模型在 7 天主链路 + 冷窗内累计尝试调用 `dynamic_mcp({ action: "list" })` 6 次，全部在执行期触发 `disallowed_tool`。
-   - `evals/triggerbench/` 100 题基线报告（[2026-12-08-bc29265-base100.md](../../../evals/triggerbench/runs/2026-12-08-bc29265-base100.md)）同样记录了 `deniedTools=12`。
+   - `evals/triggerbench/` 100 题基线报告（[2026-12-08-bc29265-base100.md](../../../../evals/triggerbench/runs/2026-12-08-bc29265-base100.md)）同样记录了 `deniedTools=12`。
 2. **最小复现路径**：
    - 启动任意使用 `halo-runtime`、`dolphinbench-runtime` 或 `evaluation/runtime`（`answer` 阶段）的离线评测沙盒，检查首轮发给模型的 `tools[]` 列表。
    - **预期**：评测沙盒执行期 `ctx.tools.guard` 明确禁止调用的宿主基础设施工具（`dynamic_mcp`、`external_credential`）不应出现在模型可见 `tools[]` schema（及相关提示段）中。
@@ -56,7 +56,7 @@
 ### 现象 3：`pa-eval-rig.ts` 后台结算缺失与评测时钟推进实现分叉
 
 1. **现场证据**：
-   - [pa-eval-rig.ts](../../../evals/pa-eval-rig.ts) 的 `advanceLogicalClock(targetMs, runProactive = true)` 在 `paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true })` 之后，仅在 `if (runProactive)` 为真时调用 `await sandbox.idle()`。
+   - [pa-eval-rig.ts](../../../../evals/pa-eval-rig.ts) 的 `advanceLogicalClock(targetMs, runProactive = true)` 在 `paRuntime.tickLogicalClock(logicalNowMs, { runProactive, runBackground: true })` 之后，仅在 `if (runProactive)` 为真时调用 `await sandbox.idle()`。
    - `sendOwnerMessage`、`evals/halo/service.ts` 多处时间点推进及 `evals/pa_owner_boundary/harness.ts` 均以 `runProactive = false` 调用该方法；一旦 `tickBackground()` 或过期 `event_cue` 触发了根会话运行，尚未结算完成便直接进入下一轮 `beginTurn(..., { resetTurn: true })` 与用户消息投递，存在归因串轮与竞态风险。
    - `evals/prospective/service.ts` 另行手写了 `drainClockTo`，未复用 `pa-eval-rig.ts` 的共享时钟推进，导致底座修复难以一次生效。
 
@@ -79,14 +79,14 @@
 ### 1. 直接原因
 
 1. **`runtime.clock.advance` 与 `CronOwners.advanceClock` 只做终点批量扫描，缺乏事件驱动步进**：
-   - [packages/dsh-integration/src/index.ts](../../../packages/dsh-integration/src/index.ts) 的 `runtime.clock.advance` 直接将 `this.logicalNowMs` 赋值为终点 `value.nowMs`，随后一次性调用 `this.cron.advanceClock(..., value.nowMs, ...)` 与 `dreaming.tick(agentId, value.nowMs)`。
-   - [packages/dsh-integration/src/cron-owners.ts](../../../packages/dsh-integration/src/cron-owners.ts) 的 `advanceClock` 未提供最早到期时间查询接口，也未在到期点 `scheduledAt` 处停靠，导致所有到期任务都在终点时刻交付、重复任务被 `resolveRecurringOccurrence` 折叠；交付时 `session/event` 触发 [packages/dsh-integration/src/knowledge/dreaming.ts](../../../packages/dsh-integration/src/knowledge/dreaming.ts) 的 `recordActivity(agentId)`，把 `lastActivity` 设成终点时刻，直接破坏随后 `dreaming.tick` 的 `quietMs` 判断。
+   - [packages/dsh-integration/src/index.ts](../../../../packages/dsh-integration/src/index.ts) 的 `runtime.clock.advance` 直接将 `this.logicalNowMs` 赋值为终点 `value.nowMs`，随后一次性调用 `this.cron.advanceClock(..., value.nowMs, ...)` 与 `dreaming.tick(agentId, value.nowMs)`。
+   - [packages/dsh-integration/src/cron-owners.ts](../../../../packages/dsh-integration/src/cron-owners.ts) 的 `advanceClock` 未提供最早到期时间查询接口，也未在到期点 `scheduledAt` 处停靠，导致所有到期任务都在终点时刻交付、重复任务被 `resolveRecurringOccurrence` 折叠；交付时 `session/event` 触发 [packages/dsh-integration/src/knowledge/dreaming.ts](../../../../packages/dsh-integration/src/knowledge/dreaming.ts) 的 `recordActivity(agentId)`，把 `lastActivity` 设成终点时刻，直接破坏随后 `dreaming.tick` 的 `quietMs` 判断。
 2. **评测沙盒仅在执行期 `ctx.tools.guard` 拦截禁用工具，未与可见工具集同步**：
-   - [packages/product-contracts/src/capabilities.ts](../../../packages/product-contracts/src/capabilities.ts) 定义 `rootCredentialTools = ['external_credential', 'dynamic_mcp']` 为全部根主会话的 `fixedTools`，[packages/dsh-integration/src/capabilities.ts](../../../packages/dsh-integration/src/capabilities.ts) 的 `ToolSelection.refresh` 在拼装可见集合时无条件并入 `...fixed`。
+   - [packages/product-contracts/src/capabilities.ts](../../../../packages/product-contracts/src/capabilities.ts) 定义 `rootCredentialTools = ['external_credential', 'dynamic_mcp']` 为全部根主会话的 `fixedTools`，[packages/dsh-integration/src/capabilities.ts](../../../../packages/dsh-integration/src/capabilities.ts) 的 `ToolSelection.refresh` 在拼装可见集合时无条件并入 `...fixed`。
    - 三个离线评测 plugin（`halo-runtime.ts`、`dolphinbench-runtime.ts`、`evaluation/runtime.ts`）出于沙盒隔离禁止这两项工具，但只在 `ctx.tools.guard` 执行期拒绝，未在评测沙盒的模型可见工具集合中将其摘除。
 3. **共享 rig 时钟推进缺少无条件结算且存在双份实现**：
-   - [evals/pa-eval-rig.ts](../../../evals/pa-eval-rig.ts) 误以为 `runProactive = false` 时 `tickLogicalClock(..., { runBackground: true })` 不会唤醒主会话，因而跳过了 `await sandbox.idle()`。
-   - [evals/prospective/service.ts](../../../evals/prospective/service.ts) 因需要接收 `expiredEventCues` 统计与自定义出站归因，未扩展并复用 `pa-eval-rig.ts`，而是复制了一份 `drainClockTo`。
+   - [evals/pa-eval-rig.ts](../../../../evals/pa-eval-rig.ts) 误以为 `runProactive = false` 时 `tickLogicalClock(..., { runBackground: true })` 不会唤醒主会话，因而跳过了 `await sandbox.idle()`。
+   - [evals/prospective/service.ts](../../../../evals/prospective/service.ts) 因需要接收 `expiredEventCues` 统计与自定义出站归因，未扩展并复用 `pa-eval-rig.ts`，而是复制了一份 `drainClockTo`。
 
 ### 2. 为什么这种错误能溜进来
 
@@ -96,10 +96,10 @@
 
 ### 3. 原始设计意图与必须保住的不变量
 
-- **生产定时与 Dreaming 契约不回归**（来源：`feat-785`、`bugfix-901`、[heartbeat-cron.md](../../specs/gateway/heartbeat-cron.md)、[personal-agent.md](../../specs/gateway/personal-agent.md)）：
+- **生产定时与 Dreaming 契约不回归**（来源：`feat-785`、`bugfix-901`、[heartbeat-cron.md](../../../specs/gateway/heartbeat-cron.md)、[personal-agent.md](../../../specs/gateway/personal-agent.md)）：
   1. 未启用逻辑时钟的墙上时钟生产路径保持完全不变（`ScheduleService`、`skipMissed`、真实定时器与 Dreaming 周期门禁零回归）。
   2. 逻辑时钟模式继续严格只通过 `@deepseek-ai/dsh-schedule` 公开 exports 操作 `scheduleDomain`，严禁 fork/patch 或 private import DSH；保持 `bugfix-901` 的不变量（`schedule_*` 工具稳定挂载、零 `tool-removal` 抖动、无墙上时钟抢跑）。
-- **生产 `fixedTools` 契约不回归**（来源：[agent-capabilities.md](../../specs/gateway/agent-capabilities.md)）：
+- **生产 `fixedTools` 契约不回归**（来源：[agent-capabilities.md](../../../specs/gateway/agent-capabilities.md)）：
   - 在真实生产运行时中，`external_credential` 与 `dynamic_mcp` 仍作为全部根主会话的固定基础设施工具不可关闭，且对子 Agent/Worker 不可见。评测沙盒的隐藏机制必须严格限定于评测隔离上下文，不得削弱生产主会话能力目录。
 - **既有评测口径与隔离契约不破坏**（来源：`feat-889`、`refactor-893`、`feat-896`、`feat-898`）：
   - `evals/prospective/` 的事件归因（如 `__pre_clock` / `__clock` / `overnight` 与 `expiredEventCues` 统计）、`evals/halo/` 的 T1/T2/T3 阶段切分与 `idle_day` 静默判定、`evals/triggerbench/` 的逐轮 `preTurnScheduledMessages` 与预算隔离，以及 `evals/dolphinbench/` / `evals/memory/` 的冷启动记忆评测语义均须保持一致或更准确，不引入真值泄密或跨案例状态污染。
