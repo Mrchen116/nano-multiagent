@@ -325,7 +325,7 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
         disabled={busy}
-        onChange={next => { setDraft(next); setDiscoverError(null); }}
+        onChange={next => { setDraft(next); setDiscoverError(null); if (error?.code === 'invalid') setError(null); }}
         text={text}
         firstRun={firstConnection}
         onDiscover={!firstConnection ? () => void handleDiscover() : undefined}

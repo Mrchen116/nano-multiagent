@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CatalogProvider, DiscoveredModel, ModelProtocol, ModelService, ServiceModel } from '../../onboarding/onboarding-api';
 
 type Text = (zh: string, en: string) => string;
@@ -279,6 +279,28 @@ export function ModelDiscoveryModal({
   );
 }
 
+/** Keep native <details> toggle state intact while auto-opening when an inline validation error appears. */
+function ModelCapabilitiesDetails({
+  summary,
+  forceOpen,
+  children,
+}: {
+  summary: string;
+  forceOpen: boolean;
+  children: ReactNode;
+}) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (forceOpen && detailsRef.current) detailsRef.current.open = true;
+  }, [forceOpen]);
+  return (
+    <details ref={detailsRef}>
+      <summary>{summary}</summary>
+      {children}
+    </details>
+  );
+}
+
 /** Render API fields shared by first-run setup and continuing model management. */
 export function ModelServiceEditor({
   draft, catalog, disabled, onChange, text, firstRun = false,
@@ -392,8 +414,7 @@ export function ModelServiceEditor({
           {!firstRun && <><label>{text('模型显示名称', 'Model display name')}<input value={model.display_name ?? ''} onChange={e => changeModel(index, { display_name: e.target.value })} placeholder={text('可选', 'Optional')} /></label>
           <button type="button" className="model-remove" aria-label={`${text('移除模型', 'Remove model')} ${index + 1}`} onClick={() => change({ models: draft.models.filter((_, i) => i !== index) })}>×</button></>}
         </div>
-        {!firstRun && <details open={Boolean(reasoningErr) || undefined}>
-          <summary>{text('模型能力', 'Model capabilities')}</summary>
+        {!firstRun && <ModelCapabilitiesDetails summary={text('模型能力', 'Model capabilities')} forceOpen={Boolean(reasoningErr)}>
           <div className="model-grid">
             <label>{text('上下文窗口', 'Context window')}<input type="number" min={1} step={1} value={model.context_window ?? ''} onChange={e => changeModel(index, { context_window: e.target.value ? Number(e.target.value) : undefined })} placeholder={text('使用默认值', 'Use default')} /></label>
             <label>{text('最大输出 token', 'Maximum output tokens')}<input type="number" min={1} step={1} value={model.max_tokens ?? ''} onChange={e => changeModel(index, { max_tokens: e.target.value ? Number(e.target.value) : undefined })} placeholder={text('使用默认值', 'Use default')} /></label>
@@ -462,7 +483,24 @@ export function ModelServiceEditor({
                       </div>
                     );
                   })}
-                  {reasoningErr && <p className="model-field-error" role="alert">{reasoningErr}</p>}
+                  {reasoningErr && (
+                    <p className="model-field-error" role="alert">
+                      {reasoningErr}
+                      {isGemini && reasoningRows.some(r => (GEMINI_REASONING_EFFORT_LEVELS as readonly string[]).includes(r.level) && r.value.trim() !== r.level) && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            className="model-link"
+                            disabled={disabled}
+                            onClick={() => updateReasoningRows(index, reasoningRows.map(r => (GEMINI_REASONING_EFFORT_LEVELS as readonly string[]).includes(r.level) ? { ...r, value: r.level } : r))}
+                          >
+                            {text('重置为 Gemini 固定值', 'Reset to Gemini fixed values')}
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  )}
                   <button
                     type="button"
                     className="model-link"
@@ -479,7 +517,7 @@ export function ModelServiceEditor({
               )}
             </div>
           )}
-        </details>}
+        </ModelCapabilitiesDetails>}
       </div>;
     })}
     {!custom && <details><summary>{text('高级设置', 'Advanced settings')}</summary><label>{text('API 地址覆盖（可选）', 'API URL override (optional)')}<input type="url" value={draft.base_url} onChange={e => change({ base_url: e.target.value })} placeholder={text('留空使用服务商默认地址', 'Leave blank for the provider default')} /></label></details>}

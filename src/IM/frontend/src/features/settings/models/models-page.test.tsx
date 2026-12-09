@@ -236,17 +236,47 @@ it('fetches available models via independent read-only discover, filters, preser
   const modelInputs = screen.getAllByLabelText('Model ID');
   expect(modelInputs.map(el => (el as HTMLInputElement).value)).toEqual(['shared', 'upstream-alpha']);
 
-  // Turning off reasoning on an existing model with reasoning sends explicit reasoning_efforts: null.
-  vi.mocked(setupNode).mockResolvedValueOnce({
-    ...snapshot,
-    services: [{
-      ...service,
-      models: [{ name: 'custom-team/shared', id: 'shared', display_name: 'Shared model', reasoning_efforts: { low: 'low', high: 'high' } }],
-    }],
-  });
   const text = (zh: string, en: string) => en;
   expect(formatSetupError({ code: 'anthropic_base_url_v1', message: 'x', http_status: 401 }, text)).toContain('/v1');
   expect(formatSetupError({ code: 'model_not_found', message: 'x', failed_model: 'claude-x', http_status: 404 }, text)).toContain('claude-x');
   expect(formatSetupError({ code: 'quota_or_rate_limited', message: 'x', http_status: 429 }, text)).toContain('429');
   expect(formatSetupError({ code: 'discovery_unsupported', message: 'x' }, text)).toMatch(/manually/i);
+});
+
+it('keeps Model capabilities open while clearing and typing custom reasoning API values, and sends reasoning_efforts: null when toggled off', async () => {
+  vi.mocked(setupNode).mockResolvedValue({
+    ...snapshot,
+    services: [{
+      ...service,
+      models: [{
+        name: 'custom-team/shared',
+        id: 'shared',
+        display_name: 'Shared model',
+        reasoning_efforts: { off: null, low: 'low', high: 'high' },
+      }],
+    }],
+  });
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  const summary = screen.getByText('Model capabilities');
+  const details = summary.closest('details') as HTMLDetailsElement;
+  await userEvent.click(summary);
+  expect(details.open).toBe(true);
+
+  // Clearing a non-off API value triggers inline error, then typing a custom value must NOT collapse <details>.
+  const lowInput = screen.getByLabelText('low API value');
+  await userEvent.clear(lowInput);
+  expect(screen.getByRole('alert')).toHaveTextContent(/non-empty API value/i);
+  expect(details.open).toBe(true);
+  await userEvent.type(lowInput, 'budget_low');
+  expect(details.open).toBe(true);
+  expect(lowInput).toHaveValue('budget_low');
+
+  // Toggling reasoning levels off sends explicit reasoning_efforts: null on save.
+  await userEvent.click(screen.getByLabelText('Reasoning levels'));
+  vi.mocked(setupNode).mockResolvedValue({ ...snapshot, revision: 'r2', operation: { id: 'save-off', state: 'succeeded' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
+  await screen.findByText(/Connection verified and saved/);
+  const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'save')![1];
+  expect(saveCall.models?.[0]?.reasoning_efforts).toBeNull();
 });
