@@ -128,7 +128,7 @@ it.each(['success', 'preparation timeout', 'stream timeout'])('separates credent
     vi.advanceTimersByTime(outcome === 'stream timeout' ? 75_000 : 60_000);
     sendBody.resolve();
     if (outcome === 'stream timeout') expect(await probe).toMatchObject({code:'verification_timeout'});
-    else expect(await probe).toBeUndefined();
+    else expect(await probe).toEqual({});
   } finally {
     sendBody.resolve(); abort.abort(); await probe;
     vi.useRealTimers(); vi.unstubAllEnvs();
