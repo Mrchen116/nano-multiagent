@@ -2176,6 +2176,7 @@ export function ChatWorkspacePage() {
         const showSavedHistory = Boolean(savedChat && !explicitLocator && !waitingCachedAnchor);
         const offlineMissing = isOffline ? <p className="chat-history-status">{t("chat.messagePane.savedMiss")}</p> : null;
         const pendingEmpty = historyStatus ?? offlineMissing;
+        const hasConversationMetadata = Boolean(activeConversation || pendingConversation);
         if (displayConversation) {
           return (
           <MessagePane
@@ -2190,8 +2191,8 @@ export function ChatWorkspacePage() {
                     id={savedChat.conversation_id}
                     participants={displayConversation.participants}
                     selfUserId={selfUserId}
-                    isGroup={displayConversation.type === "group"}
-                    showSender={displayConversation.type === "group" || Boolean(displayConversation.is_observer)}
+                    isGroup={hasConversationMetadata ? displayConversation.type === "group" : undefined}
+                    showSender={hasConversationMetadata ? displayConversation.type === "group" || Boolean(displayConversation.is_observer) : true}
                     empty={pendingEmpty}
                   />
                 : <>{historyStatus}</>
@@ -2325,10 +2326,7 @@ export function ChatWorkspacePage() {
         }
         if (conversationId) {
           return (
-            <PendingConversationPane
-              isMobile={isMobile}
-              selfUserId={selfUserId}
-            >
+            <PendingConversationPane>
               {historyStatus}
             </PendingConversationPane>
           );

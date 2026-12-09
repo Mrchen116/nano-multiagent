@@ -433,11 +433,10 @@ export function ThreadColumn({
     });
   }, [optimisticOwner, conversation.id, rootId, queryClient]);
 
-  const composerVisible = Boolean(canWrite && !denied && (data || !remoteEnabled));
-  const ready = Boolean(data && canWrite);
+  const composerVisible = Boolean(canWrite && !denied);
   useLayoutEffect(() => {
-    if (ready && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
-  }, [ready, isMobile, targetId, inputRef]);
+    if (composerVisible && !isMobile && !targetId) inputRef.current?.focus({ preventScroll: true });
+  }, [composerVisible, isMobile, targetId, inputRef]);
 
   function markVisibleTail() {
     if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
@@ -495,7 +494,13 @@ export function ThreadColumn({
     setCursors((current) => (current.includes(nextCursor) ? current : [...current, nextCursor]));
   }
   useLayoutEffect(() => {
-    if (!data) return;
+    if (!data) {
+      const node = scrollerRef.current;
+      if (node && tailOptimistic.length > 0 && stickRef.current) {
+        node.scrollTop = node.scrollHeight;
+      }
+      return;
+    }
     if (pendingTarget && pendingTarget !== locatedRef.current) {
       if (locate(pendingTarget)) {
         locatedRef.current = targetId ?? null;
@@ -797,6 +802,46 @@ export function ThreadColumn({
   const selfParticipant = conversation.participants.find(
     (p) => p.type === "user" && (p.user_id === selfUserId || p.id === selfUserId),
   );
+  const renderOptimisticRow = (item: (typeof tailOptimistic)[number]) => {
+    const projected = optimisticItemToMessage(item, selfParticipant);
+    return (
+      <OptimisticMessageRow
+        key={item.key}
+        variant="thread"
+        item={item}
+        projected={projected}
+        avatar={renderAvatar(projected)}
+        quote={
+          projected.reply_to ? (
+            <button
+              type="button"
+              className="chat-message-quote"
+              onClick={() => {
+                const id = projected.reply_to!.message_id;
+                if (!locate(id)) {
+                  locatedRef.current = null;
+                  setQuoteTarget({ id, route: targetId });
+                }
+              }}
+            >
+              <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
+              <span>{renderQuote(projected.reply_to)}</span>
+            </button>
+          ) : undefined
+        }
+        body={renderBody(projected, sendCard, undefined, locate, {
+          availableMessageIds,
+          replacedIds,
+          onCopyCode: onCopyRequest
+            ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
+            : undefined,
+        })}
+        onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
+        onReedit={() => handleReedit(item.key)}
+        onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
+      />
+    );
+  };
   const actors = data
     ? [data.root, ...data.items.map((item) => item.message)].map((message) => ({
         ...message.sender,
@@ -888,46 +933,7 @@ export function ThreadColumn({
                     </React.Fragment>
                   );
                 })}
-                {tailOptimistic.map((item) => {
-                  const projected = optimisticItemToMessage(item, selfParticipant);
-                  return (
-                    <OptimisticMessageRow
-                      key={item.key}
-                      variant="thread"
-                      item={item}
-                      projected={projected}
-                      avatar={renderAvatar(projected)}
-                      quote={
-                        projected.reply_to ? (
-                          <button
-                            type="button"
-                            className="chat-message-quote"
-                            onClick={() => {
-                              const id = projected.reply_to!.message_id;
-                              if (!locate(id)) {
-                                locatedRef.current = null;
-                                setQuoteTarget({ id, route: targetId });
-                              }
-                            }}
-                          >
-                            <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
-                            <span>{renderQuote(projected.reply_to)}</span>
-                          </button>
-                        ) : undefined
-                      }
-                      body={renderBody(projected, sendCard, undefined, locate, {
-                        availableMessageIds,
-                        replacedIds,
-                        onCopyCode: onCopyRequest
-                          ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
-                          : undefined,
-                      })}
-                      onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
-                      onReedit={() => handleReedit(item.key)}
-                      onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
-                    />
-                  );
-                })}
+                {tailOptimistic.map(renderOptimisticRow)}
               </>
             )}
             {!data && !denied && allowSavedHistory && (
@@ -955,28 +961,7 @@ export function ThreadColumn({
                 }
               />
             )}
-            {!data && !denied && tailOptimistic.map((item) => {
-              const projected = optimisticItemToMessage(item, selfParticipant);
-              return (
-                <OptimisticMessageRow
-                  key={item.key}
-                  variant="thread"
-                  item={item}
-                  projected={projected}
-                  avatar={renderAvatar(projected)}
-                  body={renderBody(projected, sendCard, undefined, locate, {
-                    availableMessageIds,
-                    replacedIds,
-                    onCopyCode: onCopyRequest
-                      ? (codeEl) => onCopyRequest({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })
-                      : undefined,
-                  })}
-                  onRetry={() => retryOptimisticSend(optimisticOwner, item.key)}
-                  onReedit={() => handleReedit(item.key)}
-                  onOpenFailedMenu={(anchorPos) => setOptimisticMenu({ key: item.key, anchor: anchorPos })}
-                />
-              );
-            })}
+            {!data && !denied && tailOptimistic.map(renderOptimisticRow)}
             {(latest.isError || olderError) && (
               <button className="tasks-button" onClick={() => void (rejectedPage ?? olderError ?? latest).refetch()}>
                 {t("chat.messagePane.threadRetry")}

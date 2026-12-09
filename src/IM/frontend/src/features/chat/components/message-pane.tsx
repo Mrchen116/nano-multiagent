@@ -897,7 +897,7 @@ export function MessagePane({
     const el = messagesContainerRef.current;
     // An empty chat is an introduction to read from the top, not a message stream.
     if (!el || (messages.length === 0 && tailOptimistic.length === 0)) return;
-    if (!hasFocusedMessage && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
+    if (!hasFocusedMessage && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
       lastMessageIdRef.current = latest?.id ?? null;
       updateNearBottom();
       returnPosition.current = undefined;
@@ -1155,9 +1155,12 @@ export function MessagePane({
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
     ...conversation.participants,
   ], [messages, conversation.participants]);
-  const headerAvatar = <Avatar id={directAvatarId(conversation, selfUserId)} size={34}
-    status={kind === "direct-agent" ? nodeStatus : null}
-  />;
+  const directHeaderAvatarId = directAvatarId(conversation, selfUserId);
+  const headerAvatar = directHeaderAvatarId ? (
+    <Avatar id={directHeaderAvatarId} size={34}
+      status={kind === "direct-agent" ? nodeStatus : null}
+    />
+  ) : null;
 
   const agentActivityTrigger = directAgent && (
     <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
@@ -1202,8 +1205,8 @@ export function MessagePane({
   const writeBlockedNotice = conversation.can_write === false && !conversation.is_observer ? (
     <div className="tasks-notice" role="status">
       <span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>
-      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && (
-        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
+      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && onJoin && (
+        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
       )}
     </div>
   ) : null;

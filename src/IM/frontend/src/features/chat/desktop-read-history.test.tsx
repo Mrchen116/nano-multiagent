@@ -31,6 +31,8 @@ it("opens read text and replies from an offline cold start, including a topic wi
     <DesktopHistoryProvider><Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes></DesktopHistoryProvider>
   </MemoryRouter></QueryClientProvider>);
   expect(await screen.findByText("Saved main body")).toBeVisible();
+  // Saved-only conversation without list metadata keeps peer speaker labels and avoids a bogus "?" header avatar.
+  expect(document.querySelector(".chat-pane-header .chat-avatar")).toBeNull();
   const offlineComposer = screen.getByRole("textbox");
   fireEvent.change(offlineComposer, { target: { value: "Offline draft note" } });
   expect(offlineComposer).toHaveValue("Offline draft note");
@@ -489,4 +491,171 @@ it("keeps cached desktop messages visible when sending an optimistic message whi
 
   expect(await screen.findByText("Queued offline note")).toBeVisible();
   expect(screen.getByText("Earlier cached reply")).toBeVisible();
+});
+
+it("keeps thread composer mounted across remoteEnabled false->true while thread fetch is pending", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:11, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const topic = {root_id:"root-1", preview:"Saved topic preview", created_at:"2026-12-02T10:00:00Z"};
+  const groupChat = conversationFixture("c-thread", "一个群", {
+    type:"group",
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"},
+      {id:"agent-jj", user_id:"u-jj", type:"agent", display_name:"jj"},
+    ],
+    participant_ids:["user-a", "agent-jj"],
+    can_write:true,
+    is_member:true,
+  });
+  queryClient.setQueryData(["chat", "conversations"], [groupChat]);
+
+  let resolveDetail!: (res: Response) => void;
+  let resolveThreadHttp!: (res: Response) => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:2048, conversations:[
+        {conversation_id:"c-thread", title:"一个群", role:"member", revision:0, suspended:false, message_ids:["m1", "r1"], topics:[topic]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      const {root_id} = JSON.parse(String(init?.body));
+      return Response.json({generation:"g", topics:[topic], messages:[
+        {id:root_id ? "r1" : "m1", root_id, author:"jj", text:root_id ? "Cached reply" : "Cached main", created_at:"2026-12-02T10:00:00Z", position:1},
+      ]});
+    }
+    if (path.endsWith("/conversations/c-thread")) {
+      return new Promise<Response>(resolve => { resolveDetail = resolve; });
+    }
+    if (path.includes("/threads/root-1")) {
+      return new Promise<Response>(resolve => { resolveThreadHttp = resolve; });
+    }
+    if (path.includes("/conversations/c-thread/messages")) {
+      return Response.json({items:[], next_before_message_id:null});
+    }
+    return Response.json({items:[]});
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/c-thread"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Cached main")).toBeVisible();
+  fireEvent.click(screen.getByText("Saved topic preview"));
+  expect(await screen.findByText("Cached reply")).toBeVisible();
+
+  const textboxesBefore = screen.getAllByRole("textbox");
+  const threadComposer = textboxesBefore.at(-1)!;
+  threadComposer.focus();
+  fireEvent.change(threadComposer, { target: { value: "Replying before thread loads" } });
+  expect(document.activeElement).toBe(threadComposer);
+
+  // Conversation detail resolves -> ThreadColumn remoteEnabled flips false -> true while thread fetch stays in flight.
+  await vi.waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
+  resolveDetail(Response.json(groupChat));
+  await vi.waitFor(() => expect(resolveThreadHttp).toBeTypeOf("function"));
+
+  // Thread composer must stay the exact same DOM node with focus and draft preserved.
+  expect(screen.getAllByRole("textbox").at(-1)).toBe(threadComposer);
+  expect(threadComposer).toHaveValue("Replying before thread loads");
+  expect(document.activeElement).toBe(threadComposer);
+});
+
+it("preserves peer sender labels for saved-only chats, hides offline Join button for non-member public groups, and revokes composer on server downgrade/404", async () => {
+  // 1. Saved-only chat without localConversations keeps peer sender label and has no "?" header avatar.
+  useAuthStore.setState({user, hydrated:true, accessToken:null, sessionMode:"offline_cached"});
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:12, readHistory:true});
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:1024, conversations:[
+        {conversation_id:"saved-group", title:"Saved Group", role:"member", revision:0, suspended:false, message_ids:["sg1"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"sg1", root_id:null, author:"Teammate", text:"Saved group message", created_at:"2026-12-02T10:00:00Z", position:1},
+      ]});
+    }
+    throw new Error("Unexpected remote fetch while offline");
+  });
+
+  const savedOnlyView = render(
+    <QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}>
+      <MemoryRouter initialEntries={["/chat/saved-group"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(await screen.findByText("Saved group message")).toBeVisible();
+  expect(savedOnlyView.container.querySelector('[data-message-id="sg1"] .chat-bubble-sender')).toHaveTextContent("Teammate");
+  expect(savedOnlyView.container.querySelector(".chat-pane-header .chat-avatar")).toBeNull();
+  savedOnlyView.unmount();
+
+  // 2. Offline cached public non-member group must not show an unbacked Join button.
+  const offlineClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  offlineClient.setQueryData(["chat", "conversations"], [conversationFixture("pub-1", "Public Room", {
+    type:"group",
+    visibility:"public",
+    is_member:false,
+    can_write:false,
+  })]);
+  const publicView = render(
+    <QueryClientProvider client={offlineClient}>
+      <MemoryRouter initialEntries={["/chat/pub-1"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(await screen.findByRole("heading", { name: "Public Room" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Join|加入/i })).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  publicView.unmount();
+  fetchSpy.mockRestore();
+
+  // 3. Stale writable list metadata downgrades to read-only or closes on 404 when server detail returns.
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:13, readHistory:true});
+  const staleChat = conversationFixture("stale-1", "Stale Group", {
+    type:"group",
+    participants:[{id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"}],
+    participant_ids:["user-a"],
+    can_write:true,
+    is_member:true,
+  });
+  const downgradeClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  downgradeClient.setQueryData(["chat", "conversations"], [staleChat]);
+  let resolveDetail!: (res: Response) => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:0, conversations:[]});
+    if (path.endsWith("/conversations/stale-1")) return new Promise<Response>(resolve => { resolveDetail = resolve; });
+    if (path.includes("/conversations/stale-1/messages")) return Response.json({items:[], next_before_message_id:null});
+    return Response.json({items:[]});
+  });
+
+  render(
+    <QueryClientProvider client={downgradeClient}>
+      <MemoryRouter initialEntries={["/chat/stale-1"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(screen.getByRole("textbox")).toBeVisible();
+  await vi.waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
+  resolveDetail(Response.json({...staleChat, can_write:false}));
+  await vi.waitFor(() => expect(screen.queryByRole("textbox")).not.toBeInTheDocument());
 });
