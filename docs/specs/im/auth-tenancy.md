@@ -1,6 +1,6 @@
 # IM - Auth and Tenancy Specification
 
-> 对齐: feat-891
+> 对齐: feat-909
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -64,7 +64,7 @@
 - **AND** IM 持久保存每账号最近 10 次密码登录成功的时间及客户端 User-Agent（最长 512 字符）。注册、失败登录和自动续期不产生成功登录记录；设备信息缺失时保存空字符串，不阻断登录。
 
 #### Scenario: 浏览器 Cookie 的跨站与原生接口边界
-- **WHEN** 非许可或缺少 Origin 的浏览器模式请求试图登录、注册、OAuth 短码交换、改密、发起第三方绑定、刷新或登出
+- **WHEN** 非许可或缺少 Origin 的浏览器模式请求试图首次初始化管理员、登录、注册、OAuth 短码交换、改密、发起第三方绑定、刷新或登出
 - **THEN** 拒绝且不更改 Cookie 会话；无浏览器标记的程序接口只接受显式提供的 refresh，不读取 Cookie、不设置 Cookie，继续使用 JSON token pair。
 
 #### Scenario: 浏览器续期响应丢失后恢复
@@ -84,7 +84,7 @@
 
 #### Scenario: 访客与已有会话的入口
 - **WHEN** 未登录用户打开 `/`
-- **THEN** 展示 Crewden 官网首页，通过首屏居中编辑定位、宽银幕品牌片舞台、真实产品深度实录与四卡 Bento 核心价值展台说明人与个人助手、专业数字员工的协作方式，并提供站点级顶栏（产品 / 下载 / 博客）以及真实 `/register`、`/login` 与公开 `/blog` 入口。
+- **THEN** 若实例处于待初始化空库状态则自动引导至 `/setup`；已完成初始化的实例展示 Crewden 官网首页，通过首屏居中编辑定位、宽银幕品牌片舞台、真实产品深度实录与四卡 Bento 核心价值展台说明人与个人助手、专业数字员工的协作方式，并提供站点级顶栏（产品 / 下载 / 博客）以及真实 `/register`、`/login` 与公开 `/blog` 入口。
 - **AND** `/` 恢复有效会话后，个人空间可用或有效公司成员进入 `/chat`，其余账号进入 `/membership`；`/about` 与 `/blog` 始终允许直接访问与刷新查看官网与技术博客页面。
 
 #### Scenario: 官网双视频分段播放、互斥协调与未部署优雅降级
@@ -393,11 +393,11 @@ Web 账号页以个人身份、自定义圆形图片头像管理、显示名编�
 
 ### Requirement: 实例能力发现驱动多端认证与找回入口
 
-IM SHALL 提供公开的认证能力发现入口（`GET /im/v1/auth/config`），向 Web 与原生客户端声明当前实例的注册策略、已启用第三方登录列表、邮箱验证开关与找回密码模式；普通用户界面 SHALL NOT 暴露服务器运维命令。
+IM SHALL 提供公开的认证能力发现入口（`GET /im/v1/auth/config`），向 Web 与原生客户端声明当前实例的注册策略、已启用第三方登录列表、邮箱验证开关、找回密码模式与是否需要首次管理员初始化（`setup_required`）；普通用户界面 SHALL NOT 暴露服务器运维命令。
 
 #### Scenario: 完整托管实例与零配置自部署实例返回准确能力
 - **WHEN** 客户端读取 `GET /im/v1/auth/config`
-- **THEN** 已配置发信与 Google/GitHub 的实例返回对应 `oauth_providers`、`email_enabled: true`、`email_verification_required: true` 与 `password_reset_mode: "email"`；零配置自部署实例返回空 `oauth_providers`、`email_enabled: false` 与 `password_reset_mode: "admin"`
+- **THEN** 已配置发信与 Google/GitHub 的实例返回对应 `oauth_providers`、`email_enabled: true`、`email_verification_required: true` 与 `password_reset_mode: "email"`；零配置自部署实例返回空 `oauth_providers`、`email_enabled: false` 与 `password_reset_mode: "admin"`；同时返回反映当前实例是否仍待首次管理员初始化的 `setup_required`（旧版 IM 缺省该字段时客户端按 `false` 处理）
 - **AND** `password_reset_mode: "admin"` 时，端侧忘记密码入口按当前界面语言仅提示联系管理员重置密码，绝不展示服务器命令行指令
 
 #### Scenario: 实例能力接口暂时不可用时提供重试而不静默降级为关闭
@@ -456,3 +456,34 @@ IM SHALL 按实例发信配置提供邮件 6 位验证码自助重置，并始�
 - **WHEN** 有效公司管理员在成员管理后台为本公司 `active` 或 `pending` 真人成员生成一次性重置链接，或运维在服务器本机执行 `pnpm im create-reset-link`
 - **THEN** 生成 15 分钟有效、经 URL fragment 传递的一次性重置链接，管理员不接触成员明文密码；成员打开链接重设密码后立即生效且旧会话全部作废
 - **AND** 同一链接重复打开或过期后显示已失效且无法再次修改密码；管理员不得为无公司成员关系的纯个人账号、已停用成员或系统/Agent/Shadow 身份生成重置链接，普通成员亦不能为他人生成重置链接
+
+### Requirement: 空白自部署实例通过浏览器完成一次性管理员初始化
+
+全新空白的自部署实例在尚无任何真人账号且尚未初始化组织管理员时，通过浏览器首次访问即引导创建首个管理员并初始化组织；初始化完成后该入口永久关闭，既有实例与命令行已初始化实例不受影响。
+
+#### Scenario: 空白实例首次访问自动引导完成管理员初始化
+- **GIVEN** 自部署 IM 使用空白数据库启动（未初始化组织管理员，且不存在任何真人账号）
+- **WHEN** 管理员在浏览器或 Desktop 客户端打开 `/`、`/login` 或 `/register`
+- **THEN** 页面自动引导至 Crewden 风格的首次管理员初始化页面（支持中英文切换，Desktop 端保留服务切换条），展示用户名、可选显示名与密码规则，不受邀请码或关闭注册模式阻塞
+- **AND** 提交有效信息后，系统创建首个账号并赋予组织管理员与有效公司成员身份，按客户端会话模式（浏览器 HttpOnly Cookie 或 Desktop 宿主持久化会话）建立登录会话并进入产品首次设置流程
+
+#### Scenario: 初始化完成后永久关闭向导并恢复正常站点流
+- **GIVEN** 自部署实例已通过首次初始化页面完成管理员创建
+- **WHEN** 后续任何访客打开 `/`、`/login`、`/register` 或直接访问 `/setup`
+- **THEN** 首次初始化入口已永久关闭，不能再次创建管理员；`/` 展示正常的 Crewden 首页，`/login` 与 `/register` 按实例配置的注册策略工作
+
+#### Scenario: 存量实例或命令行已初始化实例不触发首次初始化向导
+- **GIVEN** 实例已通过命令行 `init-admin` 初始化管理员，或数据库中已存在存量真人账号
+- **WHEN** 访客打开 `/`、`/login`、`/register` 或 `/setup`
+- **THEN** 系统不展示首次管理员初始化向导，保持既有首页与认证流程不变
+
+#### Scenario: 首次初始化输入无效或并发重复提交时明确反馈
+- **WHEN** 管理员在首次初始化页面提交空必填项、过短或超长密码，或使用保留运行身份用户名（`system`、`agent:*`、`shadow:*`）
+- **THEN** 页面在对应字段原位以当前语言提示修正方式，不创建账号
+- **WHEN** 多个浏览器同时打开首次初始化页面并先后提交
+- **THEN** 仅先提交的请求成功完成初始化，后提交的请求收到明确的已初始化冲突反馈并同步更新本地能力状态，点击前往登录后直接进入登录页而不循环跳回初始化页，不产生重复管理员
+
+#### Scenario: 自部署未显式提供密钥时自动持久化并保持重启会话连续
+- **GIVEN** 非公网严格模式（`IM_PUBLIC_MODE` 未启用）的自部署实例未通过环境变量显式提供 `IM_JWT_SECRET`
+- **WHEN** 服务首次启动并完成用户登录，随后在同一数据目录上重启服务
+- **THEN** 实例自动在数据目录生成并持久化会话密钥，重启后既有登录会话与浏览器 Cookie 继续有效；若显式提供 `IM_JWT_SECRET` 则优先使用显式密钥；数据目录不可写或已有密钥文件为空/损坏时启动阶段明确报错退出
