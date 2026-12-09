@@ -205,7 +205,7 @@ export function apply(ctx) {
       workspace,
       provider: 'deepseek-official',
       model: 'deepseek-flash',
-      toolAllowlist: ['subagent', 'send_message', 'inbox', 'conversations', 'schedule_create', 'schedule_update'],
+      toolAllowlist: ['subagent', 'send_message', 'inbox', 'conversations', 'schedule_create', 'schedule_edit'],
       features: { cron_scheduling: true, task_graph: false, heartbeat: false, dreaming: false },
       approval: { dangerouslySkipPermissions: true },
     };
@@ -233,23 +233,24 @@ export function apply(ctx) {
     expect(rruleTask.kind).toBe('rrule');
     await client!.rpc.request('schedule.command', { agentId: 'a', sessionId: 'root', action: 'delete', args: { id: rruleTask.id } });
 
+    const soon = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const oneShot = await client!.rpc.request('schedule.command', {
       agentId: 'a',
       sessionId: 'root',
       action: 'create',
-      args: { title: 'One-shot', prompt: 'Fire once', after_seconds: 1 },
-    }) as { id: string; kind: 'after'; title: string; prompt: string; afterSeconds: number; scheduledAt: string };
+      args: { title: 'One-shot', prompt: 'Fire once', rrule: `DTSTART:${soon}\nRRULE:FREQ=DAILY;COUNT=1` },
+    }) as { id: string; kind: 'rrule'; title: string; prompt: string; scheduledAt: string; updatedAt?: string };
     await expect.poll(async () => {
       const cat = await client!.rpc.request('schedule.command', { agentId: 'a', action: 'catalog' }) as { id: string; status: string }[];
       return cat.find(entry => entry.id === oneShot.id)?.status;
-    }, { timeout: 6000 }).toBe('inactive');
-    const endedUpdate = await client!.rpc.request('schedule.command', {
+    }, { timeout: 6000 }).toBe('ended');
+    const reactivateExpired = await client!.rpc.request('schedule.command', {
       agentId: 'a',
       sessionId: 'root',
-      action: 'update',
-      args: { id: oneShot.id, expected: oneShot, title: 'Too late without new timing' },
+      action: 'edit',
+      args: { id: oneShot.id, action: 'update', active: true },
     });
-    expect(endedUpdate).toEqual({ id: oneShot.id, updated: false, code: 'schedule_ended' });
+    expect(reactivateExpired).toMatchObject({ code: 'not_future' });
 
     // Simulate process crash while child turn is mid-flight, then cold-recover.
     await writeFile(join(home, 'recovered-flag'), 'yes');

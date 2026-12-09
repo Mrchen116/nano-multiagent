@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Heartbeat and Cron Specification
 
-> 对齐: feat-645
+> 对齐: feat-908
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -13,7 +13,7 @@
 
 ### Requirement: Heartbeat 由 Feature 启停，Cron 按有效工具与已保存安排执行
 
-Heartbeat保留当前主上下文、配置节律、HEARTBEAT任务选择、活跃时段、忙时跳过和无事静默行为。Cron采用原生定时工具，在创建它的主会话中到期执行并沿用上下文，不为每个任务或每次运行建立独立会话。Heartbeat 由对应 Feature 控制；Cron Feature 提供功能指导和完整工具依赖，定时工具与必要执行服务由有效工具及已保存安排保障，不以 Feature 作为额外调用门槛；IM不是调度源。
+Heartbeat 保留当前主上下文、配置节律、HEARTBEAT 任务选择、活跃时段、忙时跳过和无事静默行为。Cron 全面对齐 DSH 0.2.2 原生四工具定时范式（`schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit`，统一采用 RFC 5545 日历重复规则 `rrule`、统一查看详情含最近投递信息及编辑/暂停/恢复/删除，并随任务返回本地时区触发时间），同时严格绑定在创建它的主会话中到期执行并沿用上下文，不为每个任务或每次运行建立独立新会话，也不跨无关会话暴露或修改安排；不再暴露 `schedule_run` 与 `schedule_history` 模型工具。Heartbeat 由对应 Feature 控制；Cron Feature 提供功能指导和完整工具依赖（`schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit`），定时工具与必要执行服务由有效工具及已保存安排保障，不以 Feature 作为额外调用门槛；IM 不是调度源。
 
 #### Scenario: 原主对话到期执行
 - **GIVEN** 主Agent在single_thread聊天或global主工作会话创建定时任务
@@ -27,12 +27,13 @@ Heartbeat保留当前主上下文、配置节律、HEARTBEAT任务选择、活�
 
 #### Scenario: 关闭两项 Feature 且无调度工具或待处理安排
 - **GIVEN** 某 Agent 的 Heartbeat 与 Cron 均关闭，也未选择调度工具、没有 active 安排或已接收调度工作
-- **WHEN** 调度tick或手动运行请求到达
-- **THEN** 不创建对应运行，手动运行得到明确不可用结果；重新启用按各自错过时间规则恢复。
+- **WHEN** 调度 tick 到达
+- **THEN** 不创建对应运行；重新启用按各自错过时间规则恢复。
 
 #### Scenario: 配置与任务管理即时生效
-- **WHEN** 用户通过既有配置入口合法启停主动能力，或主Agent通过原生定时工具创建、查看、更新和删除任务
-- **THEN** 管理结果反映实际生效状态，其他Agent任务不受影响；删除停止未来触发，已入队输入不被冒充撤回。
+- **WHEN** 用户通过既有配置入口合法启停主动能力，或主 Agent 通过对齐后的 4 项定时工具创建（含一次性、日常及复杂日历规律）、列出、查看详情、修改、暂停、恢复或删除当前主会话任务
+- **THEN** 管理结果反映实际生效状态与下次本地触发时间，其他 Agent 及其他无关会话的任务不受影响
+- **AND** 暂停后的任务在暂停期间到期不触发，恢复后按新的未来发生点继续；恢复已无未来触发点的已暂停任务且未提供新规则时被明确拒绝；删除走产品统一清理链路、停止未来触发且不冒充撤回已入队输入
 
 #### Scenario: 过期一次性任务恢复后补发
 - **GIVEN** 一次性提醒在节点停止期间到期
@@ -42,11 +43,6 @@ Heartbeat保留当前主上下文、配置节律、HEARTBEAT任务选择、活�
 #### Scenario: 周期任务错过多个周期不刷屏回填
 - **WHEN** 节点恢复错过多个周期的任务
 - **THEN** 每个周期任务仅投递最近一次到期内容，不逐次补齐积压；同一主会话的到期周期任务可按原生方式合批。
-
-#### Scenario: 立即运行与执行历史
-- **WHEN** 主Agent请求立即运行已有可用任务或查询其执行历史
-- **THEN** 手动运行返回接收结果并使用与到期触发相同的主会话与来源规则；历史区分手动/定时、接收/运行/终态、结果或错误，不以定时入队收据冒充执行成功。
-- **AND** 不存在或不可运行任务明确拒绝；一次性已入队任务仍可执行，失败如实记录，不执行另一条任务。
 
 #### Scenario: 定时任务不获得实时人工同意
 - **WHEN** 定时输入在主会话中触发执行，或主会话此前正在等待人工确认
@@ -98,9 +94,9 @@ Heartbeat tick 与 cron 执行使用与人工聊天相同的主模型 + 有序�
 
 ### Requirement: 自动任务执行保留配置任务与实时人工同意的区别
 
-#### Scenario: Cron及手动运行的来源
-- **WHEN** 到期或立即运行启动已保存任务
-- **THEN** 主模型与Auto看到真实定时来源和任务说明；与真人同轮到达时各段来源分开，不因共用主会话成为实时人类输入。
+#### Scenario: Cron 到期运行的来源
+- **WHEN** 已保存的定时任务到期触发执行
+- **THEN** 主模型与 Auto 看到真实定时来源和任务说明；与真人同轮到达时各段来源分开，不因共用主会话成为实时人类输入。
 
 #### Scenario: Heartbeat与后台通知
 - **WHEN** 周期唤醒、任务完成或失败信息进入会话
@@ -135,10 +131,10 @@ Heartbeat tick 与 cron 执行使用与人工聊天相同的主模型 + 有序�
 ### Requirement: Cron SHALL 保护生效安排并兑现单工具操作
 
 #### Scenario: Task 或 active 安排阻止关闭 Cron
-- **GIVEN** Task Feature 开启，或该 Agent 存在 active 定时安排
+- **GIVEN** Task Feature 开启，或该 Agent 存在 `active` 定时安排
 - **WHEN** 用户关闭 Cron
 - **THEN** 关闭被拒并说明需要先处理的依赖或安排，业务状态不被修改
-- **AND** 到期但尚未完成的 active 一次性安排仍受保护，inactive 历史不阻碍关闭
+- **AND** 到期但尚未完成的 `active` 一次性安排仍受保护，`paused` 与 `ended` 非激活记录不阻碍关闭
 
 #### Scenario: Feature 关闭时单独创建提醒
 - **GIVEN** Cron Feature 关闭且仅 schedule_create 工具被单独启用

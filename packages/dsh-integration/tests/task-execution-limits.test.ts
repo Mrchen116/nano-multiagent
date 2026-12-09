@@ -91,7 +91,8 @@ export function apply(ctx){
     expect(ackedBySession.get('s')).toBe(2);
 
     // A due native Schedule wakes the Agent independently without fabricating extra automatic turns.
-    await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Independent check',prompt:'Read the current Task.',after_seconds:1}});
+    const fireAt = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Independent check',prompt:'Read the current Task.',rrule:`DTSTART:${fireAt}\nRRULE:FREQ=DAILY;COUNT=1`}});
     await expect.poll(async()=>count('s').schedule===1&&await idle('s'),{timeout:5000}).toBe(true);
     expect(count('s').automatic).toBe(2);
   } finally { await removeHome(client, 'shutdown'); }

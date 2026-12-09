@@ -511,3 +511,63 @@ it.each(['notification', 'status'])('preserves the refresh for a committed model
     await app.close();
   }
 });
+
+it('projects three-state cron status, rejects malformed cron jobs without status, and degrades legacy cron snapshots safely', async () => {
+  const {app, ctx, db} = setup();
+  const validJobs = [
+    {
+      id: 'sched-active',
+      name: 'Morning check',
+      instruction: 'Check email',
+      schedule: { kind: 'rrule', rrule: 'DTSTART;TZID=UTC:20260701T090000\nRRULE:FREQ=DAILY', scheduledAt: '2026-07-01T09:00:00Z' },
+      status: 'active',
+      enabled: true,
+      delete_after_run: false,
+      secretField: 'MUST_BE_STRIPPED',
+    },
+    {
+      id: 'sched-paused',
+      name: 'Weekly digest',
+      instruction: 'Summarize week',
+      schedule: { kind: 'rrule', rrule: 'DTSTART;TZID=UTC:20260701T100000\nRRULE:FREQ=WEEKLY;BYDAY=MO', scheduledAt: '2020-01-01T10:00:00Z' },
+      status: 'paused',
+      enabled: false,
+      delete_after_run: false,
+    },
+  ];
+  try {
+    // 1) Valid 3-state cron jobs retain status and strip unknown fields.
+    ctx.gateway.request = async () => ({ jobs: validJobs });
+    const live = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(live.statusCode, live.body).toBe(200);
+    expect(live.json()).toMatchObject({
+      source: 'current',
+      data: [
+        { id: 'sched-active', status: 'active', enabled: true },
+        { id: 'sched-paused', status: 'paused', enabled: false },
+      ],
+    });
+    expect(live.body).not.toContain('MUST_BE_STRIPPED');
+
+    // 2) Legacy cron snapshot lacking status degrades cleanly to unavailable (no 500).
+    const legacySnapshot = JSON.stringify([
+      { id: 'legacy-1', name: 'Old', instruction: 'Run', schedule: { kind: 'daily', scheduledAt: '2026-07-01T09:00:00Z' }, enabled: true, delete_after_run: false },
+    ]);
+    db.prepare("UPDATE agent_settings_snapshots SET data_json=? WHERE agent_id='a' AND section='cron'").run(legacySnapshot);
+    ctx.gateway.nodes.clear();
+    const offline = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(offline.statusCode, offline.body).toBe(200);
+    expect(offline.json()).toMatchObject({ source: 'unavailable', data: null });
+
+    // 3) Live gateway response missing status fails section validation (does not leak invalid items).
+    connectFixtureGateway({ ctx, db } as any);
+    ctx.gateway.request = async () => ({
+      jobs: [{ id: 'broken-1', name: 'Broken', instruction: 'Run', schedule: { kind: 'rrule', rrule: 'RRULE:FREQ=DAILY', scheduledAt: '2026-07-01T09:00:00Z' }, enabled: true, delete_after_run: false }],
+    });
+    const invalidLive = await app.inject('/im/v1/agents/a/settings/sections/cron');
+    expect(invalidLive.statusCode, invalidLive.body).toBe(200);
+    expect(invalidLive.json()).toMatchObject({ source: 'unavailable', data: null, error: { code: 'read_failed' } });
+  } finally {
+    await app.close();
+  }
+});

@@ -8,7 +8,7 @@ import { NodeStore } from '../src/store.js';
 
 type Identity = Parameters<ScheduleDeletions['delete']>[0];
 type NativeSchedule = { agentId: string; id: string; sessionId: string; name: string };
-type NativeCommand = { agentId: string; action: string; sessionId?: string; args?: { id: string } };
+type NativeCommand = { agentId: string; action: string; sessionId?: string; args?: { id: string; expectedUpdatedAt?: string | null } };
 const agents: AgentConfiguration[] = ['a', 'b'].map(agentId => ({
   agentId, mode: 'global', revision: '1', workspace: '/tmp', provider: 'unused', model: 'unused',
 }));
@@ -18,7 +18,7 @@ const schedule: NativeSchedule = { agentId: 'a', id: 'schedule-1', sessionId: 'n
 function nativeRuntime(initial: NativeSchedule[] = [schedule]) {
   const state = {
     schedules: structuredClone(initial), commands: [] as NativeCommand[], catalogError: undefined as Error | undefined,
-    deleteError: undefined as Error | undefined, deleteResult: 'deleted' as 'deleted' | 'retained' | 'missing',
+    deleteError: undefined as Error | undefined, deleteResult: 'deleted' as 'deleted' | 'retained' | 'missing' | 'conflict',
     beforeDelete: undefined as (() => void) | undefined,
   };
   const runtime: RuntimePort = {
@@ -34,6 +34,7 @@ function nativeRuntime(initial: NativeSchedule[] = [schedule]) {
       if (command.action !== 'delete') throw new Error(`Unexpected Schedule action: ${command.action}`);
       state.beforeDelete?.();
       if (state.deleteError) throw state.deleteError;
+      if (state.deleteResult === 'conflict') return { id: command.args?.id ?? '', deleted: false, code: 'schedule_conflict' };
       const index = state.schedules.findIndex(item => item.agentId === command.agentId
         && item.sessionId === command.sessionId && item.id === command.args?.id);
       if (index < 0 || state.deleteResult === 'retained') return { deleted: false };
@@ -300,4 +301,54 @@ it('retries an incomplete deletion receipt without blocking an unrelated Agent',
     expect(store.scheduleDeletion(identity.operationId)).toMatchObject({changeNotified:true,repairNotified:true});
     expect(current.repairs).toHaveLength(1);
   } finally {store.close();}
+});
+
+it('forwards expectedUpdatedAt, aborts and cleans up pending intent on schedule_conflict, and preserves conflict checks during recover', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const current = harness(store);
+  try {
+    // 1) Direct conflict on delete: forwards expectedUpdatedAt, returns schedule_conflict, clears pending intent, no notify/repair.
+    current.native.state.deleteResult = 'conflict';
+    const result = await current.service.delete({
+      ...identity,
+      operationId: 'delete-conflict-1',
+      sessionId: schedule.sessionId,
+      actor: { kind: 'agent', id: 'a' },
+      expectedUpdatedAt: '2026-07-01T00:00:00Z',
+    });
+    expect(result).toEqual({ id: schedule.id, deleted: false, code: 'schedule_conflict' });
+    expect(current.native.state.commands.filter(c => c.action === 'delete')).toEqual([{
+      agentId: 'a',
+      sessionId: schedule.sessionId,
+      action: 'delete',
+      args: { id: schedule.id, expectedUpdatedAt: '2026-07-01T00:00:00Z' },
+    }]);
+    expect(store.scheduleDeletions()).toEqual([]);
+    expect(current.native.state.schedules).toEqual([schedule]);
+    expect(current.changes).toEqual([]);
+    expect(current.repairs).toEqual([]);
+
+    // 2) Pending crash before native delete finishes, followed by recover hitting schedule_conflict:
+    current.native.state.deleteResult = 'deleted';
+    current.native.state.deleteError = new Error('transient crash');
+    await expect(current.service.delete({
+      ...identity,
+      operationId: 'delete-conflict-recover',
+      sessionId: schedule.sessionId,
+      actor: { kind: 'agent', id: 'a' },
+      expectedUpdatedAt: '2026-07-01T00:00:00Z',
+    })).rejects.toThrow('transient crash');
+    expect(store.scheduleDeletion('delete-conflict-recover')).toMatchObject({
+      phase: 'pending',
+      expectedUpdatedAt: '2026-07-01T00:00:00Z',
+    });
+
+    current.native.state.deleteError = undefined;
+    current.native.state.deleteResult = 'conflict';
+    await current.service.recover(['a']);
+    expect(store.scheduleDeletion('delete-conflict-recover')).toBeUndefined();
+    expect(current.native.state.schedules).toEqual([schedule]);
+    expect(current.changes).toEqual([]);
+    expect(current.repairs).toEqual([]);
+  } finally { store.close(); }
 });

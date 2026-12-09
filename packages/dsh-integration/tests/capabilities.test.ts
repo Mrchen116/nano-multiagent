@@ -31,9 +31,13 @@ it('keeps empty business tools and Skills empty while retaining context manageme
     expect((await read('g')).tools).not.toContain('interrupt_agent');
     expect((await read('a')).skills).toEqual([]);
     const catalog = await client.rpc.request('configuration.catalog', { agentId: 'a', cwd: home }) as { tools: { name: string }[]; skills: { name: string }[] };
-    expect(catalog.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history']));
+    expect(catalog.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']));
+    expect(catalog.tools.map(tool => tool.name)).not.toContain('schedule_update');
+    expect(catalog.tools.map(tool => tool.name)).not.toContain('schedule_delete');
+    expect(catalog.tools.map(tool => tool.name)).not.toContain('schedule_run');
+    expect(catalog.tools.map(tool => tool.name)).not.toContain('schedule_history');
     const disabledCatalog = await client.rpc.request('configuration.catalog', { config: { ...config, agentId: 'new-agent', features: { task_graph: false, memory_curation: false, skill_creation: false, cron_scheduling: false } }, cwd: home }) as typeof catalog;
-    expect(disabledCatalog.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['task_graph', 'memory', 'skill_manage', 'schedule_create', 'schedule_history']));
+    expect(disabledCatalog.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['task_graph', 'memory', 'skill_manage', 'schedule_create', 'schedule_view', 'schedule_edit']));
     expect(catalog.skills.map(skill => skill.name)).toContain('local-skill');
     const preview = await client.rpc.request('configuration.preview', { config: { ...config, displayName: 'PREVIEW_ONLY_581' }, cwd: home }) as { prompt: string; tools: string[]; skills: unknown[] };
     expect(preview.prompt).toContain('PREVIEW_ONLY_581');

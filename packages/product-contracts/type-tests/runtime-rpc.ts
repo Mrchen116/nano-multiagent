@@ -21,7 +21,7 @@ async function checkCalls() {
   await request('session.fork', {sessionId: 's', messageId: 'm'});
   // @ts-expect-error inputs from another method cannot select the output by inference
   await request('session.lookup', {sessionId: 's', callId: 'c', readIds: [], afterSeq: -1});
-  // @ts-expect-error run requires its stable input identity
+  // @ts-expect-error retired run action is no longer part of schedule.command
   await request('schedule.command', {agentId: 'a', sessionId: 's', action: 'run', args: {id: 'job'}});
   // @ts-expect-error checkout/action-specific result cannot be read as another action
   removed.records;

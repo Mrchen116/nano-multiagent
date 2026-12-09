@@ -1,5 +1,5 @@
 import { AgentDeletionControls, AgentDeletionStatus, useAgentDeletion } from "./agent-deletion";
-import { formatSchedule } from "./schedule-display";
+import { formatSchedule, isVisibleScheduleStatus, showsNextRun } from "./schedule-display";
 import { AgentLifecycleAction, AgentLifecycleStatus, useAgentLifecycle } from './agent-lifecycle';
 import { useAuthStore } from '../../auth/auth-store';
 import "./agent-settings.css";
@@ -472,7 +472,7 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
     },
   });
 
-  const jobs = (jobsQuery.data?.data ?? []).filter(job => job.enabled);
+  const jobs = (jobsQuery.data?.data ?? []).filter(job => isVisibleScheduleStatus(job.status));
 
   return (
     <section className="im-agent-card im-plans-section">
@@ -525,25 +525,42 @@ export function CronCard({ readOnly, operationReadOnly, agentId, draft, onToggle
             <ul className="im-plans-list" role="list" aria-label={t("agents.form.cron.jobsListLabel")}>
               {jobs.map((job: CronJobSummary) => {
                 const timing = formatSchedule(job.schedule, i18n.language, t);
-                const recurring = !["at", "after"].includes(String(job.schedule.kind));
-                return <li key={job.id} className="im-plan" data-testid={`cron-job-${job.id}`}>
+                const paused = !showsNextRun(job.status);
+                return <li key={job.id} className={`im-plan${paused ? " im-plan-paused" : ""}`} data-testid={`cron-job-${job.id}`} data-status={job.status}>
                   <div className="im-plan-main">
                     <span className="im-plan-icon"><ScheduleIcon /></span>
                     <div className="im-plan-content">
                       <div className="im-plan-title-row">
                         <h4>{job.name}</h4>
-                        <span className="im-plan-kind">{t(`agents.form.cron.${recurring ? "recurring" : "once"}`)}</span>
+                        <span className={`im-plan-status ${paused ? "im-plan-status-paused" : "im-plan-status-active"}`}>
+                          {t(`agents.form.cron.${paused ? "statusPaused" : "statusActive"}`)}
+                        </span>
+                        <span className="im-plan-kind">{t(`agents.form.cron.${timing.recurring ? "recurring" : "once"}`)}</span>
                       </div>
-                      {recurring && <p className="im-plan-rule">{timing.rule}</p>}
+                      {timing.recurring && <p className="im-plan-rule">{timing.rule}</p>}
                     </div>
-                      <p className="im-plan-next"><span>{t("agents.form.cron.nextLabel")}</span><time dateTime={String(job.schedule.scheduledAt)}>{timing.next}</time></p>
+                    {paused ? (
+                      <p className="im-plan-next im-plan-next-paused" data-testid={`cron-job-paused-note-${job.id}`}>
+                        <span>{t("agents.form.cron.pausedNote")}</span>
+                      </p>
+                    ) : (
+                      <p className="im-plan-next">
+                        <span>{t("agents.form.cron.nextLabel")}</span>
+                        <time dateTime={String(job.schedule.scheduledAt)}>{timing.next}</time>
+                      </p>
+                    )}
                   </div>
                   <details className="im-plan-details">
                     <summary>{t("agents.form.cron.details")}<span className="im-plan-chevron" aria-hidden="true">⌄</span></summary>
                     <div className="im-plan-detail-body">
                       <p className="im-plan-detail-label">{t("agents.form.cron.instructionLabel")}</p>
                       <p className="im-plan-instruction">{job.instruction}</p>
-                      {job.schedule.kind === "cron" && <p className="im-plan-rule">{t("agents.form.cron.rule")}: {String(job.schedule.expression)} · {String(job.schedule.timeZone)}</p>}
+                      {timing.rawRule && (
+                        <>
+                          <p className="im-plan-detail-label im-plan-detail-rule-label">{t("agents.form.cron.rule")}</p>
+                          <pre className="im-plan-raw-rule">{timing.rawRule}</pre>
+                        </>
+                      )}
                       <button type="button" data-testid={`cron-job-delete-${job.id}`} className="im-plan-cancel"
                         onClick={() => deleteMutation.mutate(job.id)}
                         disabled={operationReadOnly || jobsQuery.isFetching || jobsQuery.data?.source !== "current" || deleteMutation.isPending || deleteMutation.isError}

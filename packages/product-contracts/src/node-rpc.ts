@@ -59,7 +59,7 @@ const plugins = z.object({
   pending:z.object({action:text,target:text,enabled:z.boolean().optional(),phase:z.enum(['waiting','applying'])}).optional(),
 });
 const job = z.object({id,sessionId:text.optional(),name:text.optional(),instruction:text.optional(),
-  schedule:record.optional(),enabled:z.boolean().optional(),delete_after_run:z.boolean().optional()});
+  schedule:record.optional(),status:z.enum(['active','paused','ended']).optional(),enabled:z.boolean().optional(),delete_after_run:z.boolean().optional()});
 const usage = z.object({agent_id:text.optional(),node_id:text.optional(),statistics_since:text.nullish(),period_start:text.optional(),period_end:text.optional(),
   skills:z.array(z.object({name:text.optional(),skill_id:text.optional(),statistics_since:text.nullish(),source:text.optional(),state:text.optional(),
     use_count:z.int().optional(),uses_since_last_B:z.int().optional(),created_at:text.nullish(),last_used_at:text.nullish(),

@@ -173,7 +173,7 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
     { name: 'task_graph', args: { action: 'list' } },
     { name: 'task_graph', args: { action: 'get', graph_id: 'graph' } },
     { name: 'schedule_list', args: {} },
-    { name: 'schedule_history', args: { id: 'schedule' } },
+    { name: 'schedule_view', args: { id: 'schedule' } },
     { name: 'workflow', args: { action: 'list' } },
     { name: 'workflow', args: { action: 'read' } },
     { name: 'get_goal', args: {} },
@@ -182,7 +182,9 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
   const reviewed = [
     ...['create', 'edit', 'patch', 'write_file', 'remove_file'].map(action => ({ name: 'skill_manage', args: { action } })),
     ...['create', 'apply', 'delete'].map(action => ({ name: 'task_graph', args: { action } })),
-    ...['create', 'update', 'delete', 'run'].map(action => ({ name: `schedule_${action}`, args: { id: 'schedule' } })),
+    { name: 'schedule_create', args: { title: 'Test', prompt: 'Test', rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=DAILY;COUNT=1' } },
+    { name: 'schedule_edit', args: { id: 'schedule', action: 'update', active: false } },
+    { name: 'schedule_edit', args: { id: 'schedule', action: 'delete' } },
     ...['launch', 'save', 'control'].map(action => ({ name: 'workflow', args: { action } })),
     { name: 'workflow', args: {} },
     { name: 'create_goal', args: { objective: 'A persistent objective' } },
@@ -285,7 +287,7 @@ export function apply(ctx) {
         }
       }
     }
-    expect(effects.map(call => call.method)).toEqual(['task_graph', 'task_graph', 'schedule.history', 'download_attachment']);
+    expect(effects.map(call => call.method)).toEqual(['task_graph', 'task_graph', 'download_attachment']);
     await client.shutdown(); client = undefined;
   } catch (error) { throw new Error(`${error}\n${logs}`, { cause: error }); }
   finally { if (client) { client.process.kill('SIGKILL'); await client.exited; } await rm(home, { recursive: true, force: true }); }

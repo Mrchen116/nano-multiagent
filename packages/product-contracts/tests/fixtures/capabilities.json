@@ -60,10 +60,8 @@
         "tools": [
           "schedule_create",
           "schedule_list",
-          "schedule_update",
-          "schedule_delete",
-          "schedule_run",
-          "schedule_history"
+          "schedule_view",
+          "schedule_edit"
         ],
         "skills": []
       }
@@ -163,10 +161,8 @@
             "task_graph",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
           "skills_selection_mode": "explicit_denylist"
@@ -297,10 +293,8 @@
           "tool_allowlist": [
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
           "skills_selection_mode": "explicit_denylist"
@@ -392,10 +386,8 @@
             "task_graph",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
           "skills_selection_mode": "explicit_denylist"
@@ -720,10 +712,8 @@
           "tool_allowlist": [
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
           "skills_selection_mode": "explicit_denylist"
@@ -952,10 +942,8 @@
             "skill_manage",
             "schedule_create",
             "schedule_list",
-            "schedule_update",
-            "schedule_delete",
-            "schedule_run",
-            "schedule_history"
+            "schedule_view",
+            "schedule_edit"
           ],
           "skills": [],
           "skills_selection_mode": "explicit_denylist"

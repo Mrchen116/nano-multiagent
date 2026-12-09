@@ -214,3 +214,48 @@ it('keeps a native worker helper result readable without a link to hidden Work',
   expect(result).not.toHaveProperty('payload.presentation.detail.child_session_id');
   expect(result).not.toHaveProperty('payload.related_session_ids');
 });
+
+it('purges agents cleanly on both fresh DBs (no schedule_runs) and legacy DBs with foreign-keyed schedule_runs rows', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const directory = await mkdtemp(join(tmpdir(), 'nano-node-purge-'));
+  const freshPath = join(directory, 'fresh.sqlite3');
+  const legacyPath = join(directory, 'legacy.sqlite3');
+  try {
+    // 1) Fresh DB does not create schedule_runs and purges without error.
+    const fresh = new NodeStore(freshPath, 'owner');
+    fresh.bind({ sessionId: 's-fresh', conversationId: 'c-fresh', agentId: 'agent-fresh', ownerId: 'owner', cwd: directory, revision: '1' });
+    fresh.purgeAgent('agent-fresh', ['s-fresh']);
+    fresh.close();
+    const freshRaw = new DatabaseSync(freshPath);
+    expect(freshRaw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get()).toBeUndefined();
+    freshRaw.close();
+
+    // 2) Legacy DB with schedule_runs referencing sessions(session_id) under PRAGMA foreign_keys=ON purges cleanly.
+    const legacy = new NodeStore(legacyPath, 'owner');
+    legacy.bind({ sessionId: 's-legacy', conversationId: 'c-legacy', agentId: 'agent-legacy', ownerId: 'owner', cwd: directory, revision: '1' });
+    legacy.close();
+    const legacyRaw = new DatabaseSync(legacyPath);
+    legacyRaw.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE schedule_runs (
+        operation_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(session_id),
+        schedule_id TEXT NOT NULL,
+        result_json TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO schedule_runs VALUES ('op-1', 'agent-legacy', 's-legacy', 'sched-1', '{"ok":true}', 1);
+    `);
+    legacyRaw.close();
+    const reopened = new NodeStore(legacyPath, 'owner');
+    expect(() => reopened.purgeAgent('agent-legacy', ['s-legacy'])).not.toThrow();
+    reopened.close();
+    const verifyRaw = new DatabaseSync(legacyPath);
+    expect(verifyRaw.prepare('SELECT COUNT(*) AS count FROM schedule_runs WHERE agent_id=?').get('agent-legacy')).toEqual({ count: 0 });
+    expect(verifyRaw.prepare('SELECT COUNT(*) AS count FROM sessions WHERE agent_id=?').get('agent-legacy')).toEqual({ count: 0 });
+    verifyRaw.close();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

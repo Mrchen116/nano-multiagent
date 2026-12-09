@@ -142,19 +142,20 @@ it('reports unconfirmed when a managed owner cleanup throws even though Cordis d
 
 it('skips expired schedules before restore and stamps only new automatic inputs with the enabled revision', async () => {
   const home=await mkdtemp(join(tmpdir(),'nano-schedule-disable-'));let client:RuntimeClient|undefined;
-  const scheduled={...config,toolAllowlist:['schedule_create','schedule_run']};
+  const scheduled={...config,toolAllowlist:['schedule_create','schedule_edit']};
+  const onceAfter=(ms:number)=>{const iso=new Date(Date.now()+ms).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');return `DTSTART:${iso}\nRRULE:FREQ=DAILY;COUNT=1`;};
   const start=async(lifecycle?:unknown)=>{client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);await client.rpc.request('initialize',{protocol:1,agents:[scheduled],bindings:[binding(home)],lifecycle:lifecycle?{a:lifecycle}:undefined});await client.rpc.request('session.ensure',binding(home));};
   try {
     await writeFile(join(home,'model.mjs'), `export const inject=['llm'];export function apply(ctx){ctx.on('llm/stream',async function*(){yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};});}`);
     await prepareProfile(home,[{insert:[{id:'model',name:join(home,'model.mjs')}]}]);await start();
-    const expired=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'Missed',prompt:'must not catch up',after_seconds:1}}) as {id:string};
+    const expired=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'Missed',prompt:'must not catch up',rrule:onceAfter(1500)}}) as {id:string};
     client!.process.kill('SIGKILL');await client!.exited;
-    await new Promise(resolve=>setTimeout(resolve,1100));await start({revision:3,disabledThroughRevision:2});
-    expect(await client!.rpc.request('schedule.command',{agentId:'a',action:'catalog'})).toEqual(expect.arrayContaining([expect.objectContaining({id:expired.id,status:'inactive'})]));
+    await new Promise(resolve=>setTimeout(resolve,1800));await start({revision:3,disabledThroughRevision:2});
+    expect(await client!.rpc.request('schedule.command',{agentId:'a',action:'catalog'})).toEqual(expect.arrayContaining([expect.objectContaining({id:expired.id,status:'ended'})]));
     expect(await client!.rpc.request('schedule.evidence',{sessionId:'root'})).toEqual([]);
     await expect(client!.rpc.request('session.submit',{...input('stale'),lifecycle_revision:1})).rejects.toThrow('stale_lifecycle');
     await client!.rpc.request('session.submit',{...input('new-human'),mode:'followup'});
-    const future=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'New',prompt:'new schedule',after_seconds:1}}) as {id:string};
+    const future=await client!.rpc.request('schedule.command',{agentId:'a',sessionId:'root',action:'create',args:{title:'New',prompt:'new schedule',rrule:onceAfter(1500)}}) as {id:string};
     await expect.poll(async()=>await client!.rpc.request('schedule.evidence',{sessionId:'root'}),{timeout:5000}).toEqual(expect.arrayContaining([expect.objectContaining({scheduleId:future.id,accepted:true})]));
     const view=await client!.rpc.request('session.observe',{sessionId:'root'}) as {events:{type:string;data:{id:string;source?:{kind:string;lifecycle_revision?:number}}}[]};
     expect(view.events.find(event=>event.type==='user/message'&&event.data.id==='new-human')?.data.source).toMatchObject({lifecycle_revision:3});

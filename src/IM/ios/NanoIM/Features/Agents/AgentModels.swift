@@ -311,7 +311,7 @@ struct AgentPrompt: Decodable, Sendable { var prompt: String }
 struct AgentChatCreated: Decodable, Sendable { var id: String }
 struct AgentHeartbeatDocument: Decodable, Sendable { var content: String; var node_online: Bool }
 struct AgentCronJob: Decodable, Sendable, Identifiable {
-    var id: String; var name: String; var schedule: [String: JSONValue]; var instruction: String; var enabled: Bool; var delete_after_run: Bool
+    var id: String; var name: String; var schedule: [String: JSONValue]; var instruction: String; var status: String; var enabled: Bool; var delete_after_run: Bool
 }
 struct AgentSkillUsage: Decodable, Sendable {
     var agent_id: String; var node_id: String?; var node_online: Bool; var skills: [Skill]; var heatmap_data: [Int]; var health: Health

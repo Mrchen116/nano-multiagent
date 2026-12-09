@@ -1,10 +1,17 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { MAX_TITLE_LENGTH, MIN_EVERY_INTERVAL_SECONDS, ScheduleInputError, type ScheduleService } from '@deepseek-ai/dsh-schedule';
+import { MAX_TITLE_LENGTH, ScheduleInputError, type ScheduleService } from '@deepseek-ai/dsh-schedule';
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent';
 import type { ToolExecution } from '@deepseek-ai/dsh-tools';
 import type { ScheduleInput, ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
-import { createSessionSchedule, listSessionSchedules, updateSessionSchedule, type ScheduleSelectorInput } from '../cron-owners.js';
+import {
+  NANO_DEFAULT_LIST_LIMIT,
+  NANO_MAX_LIST_LIMIT,
+  createSessionSchedule,
+  editSessionSchedule,
+  listSessionSchedules,
+  viewSessionSchedule,
+} from '../cron-owners.js';
 
 export type ScheduleOwnerHandle =
   | { readonly mode: 'native'; readonly schedule: ScheduleService }
@@ -13,9 +20,24 @@ export type ScheduleOwnerHandle =
 export interface LogicalCronClockImpl {
   readonly enabled: boolean;
   now(): number;
-  createSchedule(agentId: string, sessionId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ScheduleOutput<'create'> | { code: string; message: string }>;
-  listSchedules(agentId: string, sessionId: string): Promise<ScheduleOutput<'list'>>;
-  updateSchedule(agentId: string, sessionId: string, args: ScheduleInput<'update'>['args'], signal?: AbortSignal): Promise<ScheduleOutput<'update'>>;
+  createSchedule(
+    agentId: string,
+    sessionId: string,
+    args: { title?: unknown; prompt?: unknown; rrule?: unknown },
+    signal?: AbortSignal,
+  ): Promise<ScheduleOutput<'create'> | { code: string; message: string }>;
+  listSchedules(
+    agentId: string,
+    sessionId: string,
+    args?: { active?: boolean; limit?: number; offset?: number },
+  ): Promise<ScheduleOutput<'list'>>;
+  viewSchedule(agentId: string, sessionId: string, id: string): Promise<ScheduleOutput<'view'>>;
+  editSchedule(
+    agentId: string,
+    sessionId: string,
+    args: ScheduleInput<'edit'>['args'],
+    signal?: AbortSignal,
+  ): Promise<ScheduleOutput<'edit'>>;
 }
 
 export class LogicalCronClock extends Service implements LogicalCronClockImpl {
@@ -24,14 +46,22 @@ export class LogicalCronClock extends Service implements LogicalCronClockImpl {
   }
   get enabled(): boolean { return this.impl.enabled; }
   now(): number { return this.impl.now(); }
-  createSchedule(agentId: string, sessionId: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  createSchedule(
+    agentId: string,
+    sessionId: string,
+    args: { title?: unknown; prompt?: unknown; rrule?: unknown },
+    signal?: AbortSignal,
+  ) {
     return this.impl.createSchedule(agentId, sessionId, args, signal);
   }
-  listSchedules(agentId: string, sessionId: string) {
-    return this.impl.listSchedules(agentId, sessionId);
+  listSchedules(agentId: string, sessionId: string, args?: { active?: boolean; limit?: number; offset?: number }) {
+    return this.impl.listSchedules(agentId, sessionId, args);
   }
-  updateSchedule(agentId: string, sessionId: string, args: ScheduleInput<'update'>['args'], signal?: AbortSignal) {
-    return this.impl.updateSchedule(agentId, sessionId, args, signal);
+  viewSchedule(agentId: string, sessionId: string, id: string) {
+    return this.impl.viewSchedule(agentId, sessionId, id);
+  }
+  editSchedule(agentId: string, sessionId: string, args: ScheduleInput<'edit'>['args'], signal?: AbortSignal) {
+    return this.impl.editSchedule(agentId, sessionId, args, signal);
   }
 }
 
@@ -49,44 +79,39 @@ export const scheduleRealm = (agentId: string) => Symbol.for(`nano-schedule:${ag
 export const scheduleOwnerRealm = (agentId: string) => Symbol.for(`nano-schedule-owner:${agentId}`);
 
 const MANAGEMENT_AUTHORIZATION = "Only create or modify scheduled tasks at the user's explicit request or within a confirmed ROLE.md / proactive check-in rule; prior explicit user authorization for the running scheduled task remains valid.";
-const TITLE_HELP = `Task name of at most ${MAX_TITLE_LENGTH} characters in the user's language.`;
 
-const dailySchema = {
-  type: 'object',
-  properties: { time: { type: 'string' }, time_zone: { type: 'string' } },
-  required: ['time', 'time_zone'],
-  additionalProperties: false,
-} as const;
+const CREATE_DESCRIPTION =
+  'Create a scheduled task delivered to this main Session. At each occurrence of rrule, prompt is delivered to this main Session '
+  + 'as a scheduled message from the user. The result includes the task id and the next occurrence as scheduledAt in UTC '
+  + 'and scheduledAtLocal in the zone of rrule. '
+  + 'After downtime, only the latest missed occurrence is delivered. Delivery can repeat after a crash.';
 
-const weeklySchema = {
-  type: 'object',
-  properties: {
-    time: { type: 'string' },
-    time_zone: { type: 'string' },
-    weekdays: { type: 'array', items: { type: 'integer' } },
-  },
-  required: ['time', 'time_zone', 'weekdays'],
-  additionalProperties: false,
-} as const;
+const LIST_DESCRIPTION =
+  'List scheduled tasks bound to this main Session. Active tasks come first, ordered by scheduledAt.';
 
-const cronSchema = {
-  type: 'object',
-  properties: { expression: { type: 'string' }, time_zone: { type: 'string' } },
-  required: ['expression', 'time_zone'],
-  additionalProperties: false,
-} as const;
+const VIEW_DESCRIPTION = 'View one scheduled task bound to this main Session by id.';
 
-const atSchema = {
-  oneOf: [
-    { type: 'string' },
-    {
-      type: 'object',
-      properties: { date: { type: 'string' }, time: { type: 'string' }, time_zone: { type: 'string' } },
-      required: ['date', 'time', 'time_zone'],
-      additionalProperties: false,
-    },
-  ],
-} as const;
+const EDIT_DESCRIPTION =
+  'Update, pause, resume, or delete one scheduled task bound to this main Session by id. Deleting does not retract queued messages.';
+
+const TITLE_HELP = `Task name of at most ${MAX_TITLE_LENGTH} characters in the user's language: action plus object. `
+  + 'Omit timing, status, ids, and bracketed suffixes.';
+
+const RRULE_HELP =
+  'Supported RFC 5545 subset: one DTSTART line, a newline, and one RRULE line. '
+  + 'DTSTART ends in Z for UTC or carries TZID with an IANA time zone; '
+  + 'a fixed offset such as UTC+5 is Etc/GMT-5, with the sign reversed. '
+  + 'DTSTART must name an existing local time. A TZID rule keeps local clock time across daylight-saving changes; '
+  + 'generated nonexistent local times are skipped, and repeated ones occur once, at the earlier instant. '
+  + 'DTSTART may be in the past; delivery starts with the first occurrence after creation. '
+  + 'A one-time delivery is RRULE:FREQ=DAILY;COUNT=1. '
+  + 'No SECONDLY; BYSECOND takes one value. COUNT is at most 1000; use UNTIL for longer rules. '
+  + 'MINUTELY and HOURLY accept no BY parts, so select clock times with DAILY or WEEKLY plus BYHOUR and BYMINUTE. '
+  + 'BYMONTHDAY and ordinal BYDAY require MONTHLY or YEARLY; BYYEARDAY and BYWEEKNO require YEARLY. '
+  + 'Ordinal BYDAY cannot combine with BYWEEKNO. Each FREQ period allows at most 10080 candidates before BYSETPOS, '
+  + 'which accepts at most 31 values. '
+  + 'UNTIL is a UTC instant ending in Z. '
+  + 'Example: "DTSTART;TZID=Asia/Singapore:20260901T080000\\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"';
 
 const jsonOutput = {
   schema: { type: 'object' as const, additionalProperties: true },
@@ -107,121 +132,156 @@ async function runForRootSession(exec: ToolExecution, operation: (agent: Agent) 
   }
 }
 
-/** Session tools follow the one long-lived owner for this product Agent while preserving Nano's 6-tool surface. */
+/** Session tools follow the long-lived owner for this product Agent with DSH 0.2.2's 4-tool surface locked to the main Session. */
 export function apply(ctx: Context, config: Config) {
-  const scoped = ctx.isolate('nanoScheduleOwner', scheduleOwnerRealm(config.agentId));
+  const scoped = ctx.isolate('schedule', scheduleRealm(config.agentId))
+    .isolate('nanoScheduleOwner', scheduleOwnerRealm(config.agentId));
   scoped.inject(['nanoScheduleOwner', 'tools', 'systemPrompt', 'nanoProduct'], child => {
     const ownerHandle = child.nanoScheduleOwner!;
     child.systemPrompt.section({
       name: 'tool:schedule',
       order: child.systemPrompt.getSectionOrder('TOOL_SCHEDULE'),
       text: ({ scope }) =>
-        child.tools.get('schedule_create', scope) !== undefined || child.tools.get('schedule_update', scope) !== undefined
+        child.tools.get('schedule_create', scope) !== undefined || child.tools.get('schedule_edit', scope) !== undefined
           ? MANAGEMENT_AUTHORIZATION
           : '',
     });
 
     child.tools.register({
       name: 'schedule_create',
-      description: `Create a scheduled task delivered to this main Session when due. Provide title, prompt, and exactly one rule: after_seconds, at, every_seconds (>= ${MIN_EVERY_INTERVAL_SECONDS}), daily, weekly, cron, or rrule.`,
+      description: CREATE_DESCRIPTION,
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string', description: TITLE_HELP },
-          prompt: { type: 'string', description: 'Instruction delivered when the schedule fires.' },
-          after_seconds: { type: 'integer', description: 'Positive delay in seconds for a one-shot reminder.' },
-          at: atSchema,
-          every_seconds: { type: 'integer', description: `Fixed interval in seconds (>= ${MIN_EVERY_INTERVAL_SECONDS}).` },
-          daily: dailySchema,
-          weekly: weeklySchema,
-          cron: cronSchema,
-          rrule: { type: 'string', description: 'RFC 5545 DTSTART + RRULE lines.' },
+          prompt: { type: 'string', description: 'Instruction delivered at each occurrence.' },
+          rrule: { type: 'string', description: RRULE_HELP },
         },
-        required: ['title', 'prompt'],
+        required: ['title', 'prompt', 'rrule'],
         additionalProperties: false,
       },
       output: jsonOutput,
       execute: (args, exec) =>
         runForRootSession(exec, async agent => {
+          const input = (args ?? {}) as { title: string; prompt: string; rrule: string };
           if (ownerHandle.mode === 'logical') {
             const clock = ctx.get('nanoCronClock');
             if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
-            return clock.createSchedule(config.agentId, agent.session.id, (args ?? {}) as Record<string, unknown>, exec.signal);
+            return clock.createSchedule(config.agentId, agent.session.id, input, exec.signal);
           }
-          return createSessionSchedule(ownerHandle.schedule, agent.session.id, args as { title: string; prompt: string } & ScheduleSelectorInput, exec.signal);
+          return createSessionSchedule(ownerHandle.schedule, agent.session.id, input, exec.signal);
         }),
     });
 
     child.tools.register({
       name: 'schedule_list',
-      description: 'List active scheduled tasks bound to this main Session.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      output: {
-        schema: { oneOf: [{ type: 'array', items: { type: 'object', additionalProperties: true } }, { type: 'object', additionalProperties: true }] },
-        render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
-      },
-      isConcurrencySafe: () => true,
-      execute: (_args, exec) => runForRootSession(exec, async agent => {
-        if (ownerHandle.mode === 'logical') {
-          const clock = ctx.get('nanoCronClock');
-          if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
-          return clock.listSchedules(config.agentId, agent.session.id);
-        }
-        return listSessionSchedules(ownerHandle.schedule, agent.session.id);
-      }),
-    });
-
-    child.tools.register({
-      name: 'schedule_update',
-      description: 'Atomically update title, prompt, or timing of an existing scheduled task in this main Session using optimistic concurrency on expected.',
+      description: LIST_DESCRIPTION,
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'string' },
-          expected: { type: 'object', additionalProperties: true, description: 'Exact record returned by schedule_create or schedule_list.' },
-          title: { type: 'string', description: TITLE_HELP },
-          prompt: { type: 'string' },
-          change: {
-            type: 'object',
-            additionalProperties: true,
-            description: 'Optional replacement rule object ({ kind: "at" | "every" | "daily" | "weekly" | "cron" | "rrule", ... }).',
+          active: {
+            type: 'boolean',
+            description: 'true for active tasks only; false for paused and ended tasks only; omitted for all tasks in this main Session.',
+          },
+          limit: {
+            type: 'integer',
+            description: `Page size from 1 to ${NANO_MAX_LIST_LIMIT}; defaults to ${NANO_DEFAULT_LIST_LIMIT}.`,
+          },
+          offset: {
+            type: 'integer',
+            description: 'Number of tasks to skip; defaults to 0.',
           },
         },
-        required: ['id', 'expected'],
+        additionalProperties: false,
+      },
+      output: jsonOutput,
+      isConcurrencySafe: () => true,
+      execute: (args, exec) =>
+        runForRootSession(exec, async agent => {
+          const input = (args ?? {}) as { active?: boolean; limit?: number; offset?: number };
+          if (ownerHandle.mode === 'logical') {
+            const clock = ctx.get('nanoCronClock');
+            if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
+            return clock.listSchedules(config.agentId, agent.session.id, input);
+          }
+          return listSessionSchedules(ownerHandle.schedule, agent.session.id, input);
+        }),
+    });
+
+    child.tools.register({
+      name: 'schedule_view',
+      description: VIEW_DESCRIPTION,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Task id.' },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+      output: jsonOutput,
+      isConcurrencySafe: () => true,
+      execute: (args, exec) =>
+        runForRootSession(exec, async agent => {
+          const id = String((args as { id: string }).id);
+          if (ownerHandle.mode === 'logical') {
+            const clock = ctx.get('nanoCronClock');
+            if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
+            return clock.viewSchedule(config.agentId, agent.session.id, id);
+          }
+          return viewSessionSchedule(ownerHandle.schedule, agent.session.id, id);
+        }),
+    });
+
+    child.tools.register({
+      name: 'schedule_edit',
+      description: EDIT_DESCRIPTION,
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Task id.' },
+          action: {
+            type: 'string',
+            enum: ['update', 'delete'],
+            description: 'update applies the provided fields, at least one; delete removes the task.',
+          },
+          title: { type: 'string', description: TITLE_HELP },
+          prompt: { type: 'string', description: 'New instruction delivered at each occurrence.' },
+          rrule: { type: 'string', description: 'New recurrence in the schedule_create rrule format.' },
+          active: {
+            type: 'boolean',
+            description: 'false pauses the task; true resumes only if its timing has a future occurrence. Otherwise provide a new rrule.',
+          },
+          expectedUpdatedAt: {
+            type: 'string',
+            description: 'updatedAt from the latest result that returned this task; if the task changed after that result, the result is schedule_conflict and nothing changes.',
+          },
+        },
+        required: ['id', 'action'],
         additionalProperties: false,
       },
       output: jsonOutput,
       execute: (args, exec) =>
         runForRootSession(exec, async agent => {
+          const input = (args ?? {}) as ScheduleInput<'edit'>['args'];
+          if (input.action === 'delete') {
+            if (input.title !== undefined || input.prompt !== undefined || input.rrule !== undefined || input.active !== undefined) {
+              return { code: 'invalid_selector', message: 'delete accepts only id, action, and expectedUpdatedAt.' };
+            }
+            const deleted = await child.nanoProduct.call('schedule.delete', {
+              id: input.id,
+              ...(input.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: input.expectedUpdatedAt } : {}),
+            }, exec) as { id: string; deleted?: boolean; code?: 'schedule_not_found' | 'schedule_conflict' };
+            if (deleted.deleted) return { id: deleted.id, deleted: true };
+            return { id: deleted.id, code: deleted.code ?? 'schedule_not_found' };
+          }
           if (ownerHandle.mode === 'logical') {
             const clock = ctx.get('nanoCronClock');
             if (!clock) return { code: 'internal_error', message: 'The schedule operation failed.' };
-            return clock.updateSchedule(config.agentId, agent.session.id, args as ScheduleInput<'update'>['args'], exec.signal);
+            return clock.editSchedule(config.agentId, agent.session.id, input, exec.signal);
           }
-          return updateSessionSchedule(ownerHandle.schedule, agent.session.id, args as ScheduleInput<'update'>['args'], exec.signal);
+          return editSessionSchedule(ownerHandle.schedule, agent.session.id, input, exec.signal);
         }),
     });
-
-    child.tools.register({
-      name: 'schedule_delete',
-      description: 'Delete a scheduled task in this main Session by id.',
-      parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-      output: jsonOutput,
-      execute: (args, exec) =>
-        runForRootSession(exec, () => child.nanoProduct.call('schedule.delete', args, exec)),
-    });
-
-    for (const action of ['run', 'history'] as const) {
-      child.tools.register({
-        name: `schedule_${action}`,
-        description: action === 'run'
-          ? 'Immediately run an existing active schedule in this same main Session. Acceptance is not completion; use schedule_history for its actual result.'
-          : 'Read actual schedule execution history, distinguishing timed and manual admission, native turn result, and public delivery.',
-        parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
-        output: jsonOutput,
-        ...(action === 'history' ? { isConcurrencySafe: () => true } : {}),
-        execute: (args, exec) => child.nanoProduct.call(`schedule.${action}`, args, exec),
-      });
-    }
   });
 }

@@ -49,7 +49,7 @@ export const runtimeDiagnostics = new Map<string, readonly string[]>([
   ['packages/dsh-integration/tests/runtime-wire-contract.test.ts',['pa.authorization']],
   ['packages/dsh-integration/tests/workflow-lifecycle.test.ts',['workflow.read','workflow.control','workflow.catalog','session.status']],
   ['packages/dsh-integration/tests/personal-security.test.ts',['pa.evidence']],
-  ['packages/dsh-integration/tests/cron.test.ts',['session.capabilities','schedule.enabled','configuration.features']],
+  ['packages/dsh-integration/tests/cron.test.ts',['session.capabilities','schedule.enabled','schedule.evidence','configuration.features']],
 ]);
 
 const prefix = 'packages/dsh-integration/src/';

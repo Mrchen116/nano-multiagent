@@ -20,7 +20,8 @@ it('holds true idle, fences admissions and preserves native Cron jobs through re
     const binding = { sessionId: 's', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
     await client.rpc.request('initialize', { protocol: 1, agents: [config], bindings: [] });
     await client.rpc.request('session.ensure', binding);
-    const schedule = await client.rpc.request('schedule.command', { agentId: 'a', sessionId: 's', action: 'create', args: { title: 'Due during hold', prompt: 'check', after_seconds: 1 } }) as { id: string };
+    const fireAt = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    const schedule = await client.rpc.request('schedule.command', { agentId: 'a', sessionId: 's', action: 'create', args: { title: 'Due during hold', prompt: 'check', rrule: `DTSTART:${fireAt}\nRRULE:FREQ=DAILY;COUNT=1` } }) as { id: string };
     expect(await client.rpc.request('update.prepare', { operationId: 'one' })).toEqual({ ready: true });
     expect(await client.rpc.request('update.prepare', { operationId: 'one' })).toEqual({ ready: true });
     expect(await client.rpc.request('update.prepare', { operationId: 'other' })).toEqual({ ready: false });

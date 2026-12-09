@@ -181,7 +181,7 @@ it('aligns TaskGraphService cross-space team visibility, owner_only list/focus s
   const { sentFrames } = attachOnlineNode('node-alice', alice.user.owner_id);
 
   const taskFeatures = { task_graph: true, cron_scheduling: true, dreaming: false, plugin_management: false, intelligent_ui: false };
-  const taskTools = ['send_message', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'];
+  const taskTools = ['send_message', 'task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
 
   vi.spyOn(app.im.gateway, 'request').mockImplementation(async (_node, method, payload: any) => {
     if (method === 'node.capabilities.resolve') {

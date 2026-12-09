@@ -121,6 +121,13 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   };
 }
 
+function isValidCronJobList(data: unknown): boolean {
+  return Array.isArray(data) && data.every(
+    item => item !== null && typeof item === 'object'
+      && ['active', 'paused', 'ended'].includes(String((item as Row).status)),
+  );
+}
+
 /** Read a snapshot only for the current owner, workspace and binding generation. */
 export function readSettingsSnapshot(ctx: ImContext, profile: Row, section: SettingsSection): SettingsRead {
   const binding = one(ctx.db, 'SELECT owner_id,node_epoch FROM node_binding_state WHERE node_id=?', profile.node_id);
@@ -130,6 +137,7 @@ export function readSettingsSnapshot(ctx: ImContext, profile: Row, section: Sett
     return {source:'unavailable',captured_at:null,data:null,error:null};
   let data = JSON.parse(snapshot.data_json);
   if (section === 'usage' && !currentUsage(data)) return {source:'unavailable',captured_at:null,data:null,error:null};
+  if (section === 'cron' && !isValidCronJobList(data)) return {source:'unavailable',captured_at:null,data:null,error:null};
   if (section === 'configuration') {
     if (snapshot.profile_version !== profile.profile_version) {
       // Names remain useful; defaults/discovery from a different saved version are not current facts.
@@ -155,7 +163,9 @@ export function writeSettingsSnapshot(ctx: ImContext, profile: Row, section: Set
 export function settingsSectionDisplay(section: Exclude<SettingsSection, 'configuration'>, profile: Row, response: Row): Row | Row[] {
   if (section === 'cron') {
     if (!Array.isArray(response.jobs)) fail(502, 'Cron result is unavailable');
-    return response.jobs.map((job: Row) => pick(job, ['id','name','instruction','schedule','enabled','delete_after_run']));
+    const projected = response.jobs.map((job: Row) => pick(job, ['id','name','instruction','schedule','status','enabled','delete_after_run']));
+    if (!isValidCronJobList(projected)) fail(502, 'Cron result is unavailable');
+    return projected;
   }
   if (section === 'plugins') {
     const plugins = response.plugins;

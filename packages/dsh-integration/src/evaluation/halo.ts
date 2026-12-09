@@ -202,10 +202,8 @@ const CORE_PRODUCT_TOOLS = [
   'memory_maintenance',
   'schedule_create',
   'schedule_list',
-  'schedule_update',
-  'schedule_delete',
-  'schedule_run',
-  'schedule_history',
+  'schedule_view',
+  'schedule_edit',
 ] as const;
 
 /**

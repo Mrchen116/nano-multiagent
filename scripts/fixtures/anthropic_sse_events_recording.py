@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import http.server
 import json
 import os
@@ -94,13 +95,16 @@ def _response(body: dict, scenario: str) -> bytes:
         if "EVENTS-SCHEDULE-FIRED" in latest and "EVENTS-REGISTER" not in latest:
             return _sse_text("SCHEDULE-DELIVERED", input_tokens=100)
         if "event-schedule" not in results:
+            fire_at = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime(
+                "%Y%m%dT%H%M%SZ"
+            )
             return _tool(
                 "event-schedule",
                 "schedule_create",
                 {
                     "title": "Deterministic one-shot",
                     "prompt": "EVENTS-SCHEDULE-FIRED",
-                    "after_seconds": 2,
+                    "rrule": f"DTSTART:{fire_at}\nRRULE:FREQ=DAILY;COUNT=1",
                 },
             )
         if results["event-schedule"].get("is_error"):

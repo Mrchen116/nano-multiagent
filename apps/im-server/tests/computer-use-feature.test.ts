@@ -39,7 +39,7 @@ describe('computer_use feature in IM server', () => {
                 { name: 'cordis_inspect_list', description: 'cl', default_on: true },
                 { name: 'cordis_inspect_query', description: 'cq', default_on: true },
                 { name: 'task_graph', description: 'tg', default_on: true },
-                ...['schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'].map(name => ({ name, description: name, default_on: false })),
+                ...['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'].map(name => ({ name, description: name, default_on: false })),
                 ...(supportsComputer ? [{ name: 'computer_use', description: 'computer', default_on: false }] : []),
               ],
               skills: [

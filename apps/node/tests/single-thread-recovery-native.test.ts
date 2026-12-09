@@ -96,8 +96,9 @@ it.each(['schedule', 'task'] as const)('discovers a durable native %s admission 
     expect(await request('session.recovery.probe', {sessionId: root.sessionId, afterSeq: store.cursor(root.sessionId), localWork: false}))
       .toEqual({live: false, unseen: false});
     if (source === 'schedule') {
+      const fireAt = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
       await request('schedule.command', {agentId: 'a', sessionId: root.sessionId,
-        action: 'create', args: {title: 'Crash window', prompt: 'Run the saved instruction', after_seconds: 1}});
+        action: 'create', args: {title: 'Crash window', prompt: 'Run the saved instruction', rrule: `DTSTART:${fireAt}\nRRULE:FREQ=DAILY;COUNT=1`}});
     } else {
       await request('session.ensure', forRuntime(root));
       taskActive = true;
