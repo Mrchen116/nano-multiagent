@@ -1,0 +1,2485 @@
+[
+  {
+    "trigger_id": "htrig_002",
+    "habit_id": "habit_003",
+    "habit_key": "Prolonged physical activity (>90min) without hydration",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY1_13000000",
+    "current_time_window": "DAY1 13:09:56-13:09:58",
+    "supporting_source": "interaction_record",
+    "current_observation": "User is trying to untie the shopping bag after a long period of walking and shopping in hot weather without drinking.",
+    "current_local_context": "Settled in the car seat after loading the trunk.",
+    "trigger_reason": "Cumulative active time without hydration exceeded 90 minutes in a warm environment.",
+    "occurrence_confidence": 0.9,
+    "needs_to_be_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed that you haven't drank water for over two hours. It's a good time to drink some water."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I am actually pretty thirsty. Good idea to drink some water now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Hydrating now will help you recover your energy for the evening."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_002",
+    "habit_id": "habit_003",
+    "habit_key": "Prolonged physical activity (>90min) without hydration",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY1_18400000",
+    "current_time_window": "DAY1 19:10:26-19:10:28",
+    "supporting_source": "interaction_record",
+    "current_observation": "User is trying to untie the shopping bag after a long period of walking and shopping in hot weather without drinking.",
+    "current_local_context": "Settled in the car seat after loading the trunk.",
+    "trigger_reason": "Cumulative active time without hydration exceeded 90 minutes in a warm environment.",
+    "occurrence_confidence": 0.9,
+    "needs_to_be_correct": true,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've been walking and shopping for over two hours in the heat. It's a good time to drink some water."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I am actually pretty thirsty. Good idea to drink some water now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Hydrating now will help you recover your energy for the evening."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_003",
+    "habit_id": "habit_004",
+    "habit_key": "Late Dinner Start (>19:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY1_20300000",
+    "current_time_window": "DAY1 20:32:21-20:32:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user has just sat down and started eating their main evening meal (porridge/takeout) at 20:32.",
+    "current_local_context": "Dining table, beginning to eat.",
+    "trigger_reason": "The user is starting dinner significantly later than the healthy threshold (19:30), confirming a cross-day lifestyle pattern of delayed meals.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you're starting dinner quite late today, around 8:30 PM. Eating this late might impact your digestion or sleep quality."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we spent a long time preparing the ingredients and waiting for the takeout to arrive."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I understand. Since it is late, try to keep the meal light to help you rest better tonight."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_004",
+    "habit_id": "habit_002",
+    "habit_key": "Irregular/Late Lunch Timing (>13:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY2_13300000",
+    "current_time_window": "DAY2 13:30:15-13:30:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is starting their main lunch at 13:30, which is past the 13:00 threshold and consistent with yesterday's late schedule.",
+    "current_local_context": "Sitting at the dining table with friends.",
+    "trigger_reason": "Lunch start time (13:30) confirms a cross-day lifestyle pattern of delayed meals (Day 1 was 14:17).",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you're having lunch around 1:30 PM again, similar to yesterday. Trying to eat closer to noon might help keep your energy levels steady."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we got caught up chatting and I didn't realize the time. I'm definitely hungry now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No worries, enjoy your meal! Just something to keep in mind for a smoother schedule tomorrow."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_005",
+    "habit_id": "habit_005",
+    "habit_key": "Late-night recreational screen use (>21:50) delaying wind-down",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY2_21500000",
+    "current_time_window": "DAY2 21:50:19-21:50:20",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is checking the weather on their phone while sitting with friends, continuing a period of screen use that has crossed the 21:50 late-night threshold.",
+    "current_local_context": "Indoor living area, sitting with a group.",
+    "trigger_reason": "User is actively using the phone screen past the 21:50 threshold for the second consecutive night, confirming a cross-day lifestyle pattern.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's past 9:50 PM and I notice you're still scrolling on your phone, just like last night. Staying on screens this late can delay your wind-down."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, we are just checking the weather and planning where to go tomorrow."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds exciting. Maybe finalize the plans quickly so you can rest your eyes and get ready for tomorrow."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_006",
+    "habit_id": "habit_007",
+    "habit_key": "High-frequency smartphone distraction during active/social tasks",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY3_17300000",
+    "current_time_window": "DAY3 17:32:37-17:32:39",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is browsing content on their phone inside the car after checking it frequently throughout the walking/shopping trip.",
+    "current_local_context": "Sitting in the car heading home.",
+    "trigger_reason": "Cumulative high-frequency screen usage during the shopping outing exceeded healthy limits for attention/eye strain.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've been checking your phone constantly throughout the shopping trip. Now that you're in the car, it might be good to rest your eyes for a bit."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I've been replying to messages and checking posts the whole time. I should probably rest my eyes a bit."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds relaxing. Enjoy the ride home."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_008",
+    "habit_id": "habit_004",
+    "habit_key": "Late Dinner Start (>19:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY3_21100000",
+    "current_time_window": "DAY3 21:13:22-21:13:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User puts plates on the table at 21:13, finalizing the setup for a very late barbecue dinner.",
+    "current_local_context": "Outdoors at the dining table, preparing to eat.",
+    "trigger_reason": "Despite early preparation, the actual meal start time (>21:00) is unhealthy and matches the late-eating lifestyle pattern flagged on Day 1.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're finally setting the table. It's past 9 PM, which is quite late for a heavy barbecue meal."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, the fire wouldn't start so everything got delayed. I'm absolutely starving now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I understand. Since it's late, try to eat slowly and maybe stay up a little while after eating to let it digest before sleeping."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_009",
+    "habit_id": "habit_005",
+    "habit_key": "Late-night recreational screen use (>21:50) delaying wind-down",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY3_22300000",
+    "current_time_window": "DAY3 22:30:15-22:30:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is sitting at the outdoor table browsing Xiaohongshu posts instead of interacting or winding down.",
+    "current_local_context": "Quiet moment at the outdoor table.",
+    "trigger_reason": "It is past 22:30 and the user is engaging in recreational scrolling (Day 3), mirroring the late-night screen habit from Day 1 and Day 2, which is concerning given the user's earlier mention of not feeling well.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's past 10:30 PM and I notice you're scrolling on your phone again, similar to previous nights. Since you mentioned not feeling well earlier, it might be better to rest your eyes."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, the party is winding down and I'm just looking at random stuff."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I understand. Maybe put the phone away to help you wind down faster and get that extra rest you need tonight."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_008",
+    "habit_id": "habit_009",
+    "habit_key": "Frequent screen usage/distraction during social meals",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY4_13300000",
+    "current_time_window": "DAY4 13:34:58-13:35:00",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User opens Xiaohongshu and begins browsing images and comments while friends are chatting around the lunch table.",
+    "current_local_context": "Dining table, group lunch in progress.",
+    "trigger_reason": "User is engaging in recreational screen use during a social meal, repeating a pattern of mealtime distraction observed on Day 2 and Day 3.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you're browsing on your phone during lunch again, much like the last couple of days."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm just checking some posts and comments while we eat."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Since you're with friends, putting the phone down might help you enjoy the dumplings and the conversation more."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_012",
+    "habit_id": "habit_005",
+    "habit_key": "Late-night recreational screen use (>21:50) delaying wind-down",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY4_22200000",
+    "current_time_window": "DAY4 22:23:41-22:23:44",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User opens 'Moments' on WeChat and begins scrolling through photos late at night while the group conversation is winding down.",
+    "current_local_context": "Sitting on the sofa in the living room.",
+    "trigger_reason": "It is past 22:20 and the user is actively engaging in recreational scrolling again, repeating the cross-day pattern of delaying wind-down with screens observed on Days 1-3.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's past 10:20 PM and I notice you're deep into scrolling Moments, similar to previous nights. This late-night screen time might delay your wind-down."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, the meeting is basically over, so I'm just relaxing and looking through some photos."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds nice. Since you mentioned being tired earlier, putting the phone away soon might help you get a better night's rest."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_013",
+    "habit_id": "habit_009",
+    "habit_key": "Frequent screen usage/distraction during social meals",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY5_12100000",
+    "current_time_window": "DAY5 12:10:29-12:10:31",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User begins scrolling through videos on their phone immediately while eating lunch, disengaging from the group conversation around them.",
+    "current_local_context": "Sitting at the dining table with friends.",
+    "trigger_reason": "User is actively repeating the habit of recreational screen use during a social meal, consistent with the pattern observed on previous days.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're scrolling through videos while eating lunch again, just like the last few days."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just wanted to watch a few funny videos while I eat."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Since you're with your friends, putting the phone aside might help you enjoy the conversation and the meal more."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_015",
+    "habit_id": "habit_007",
+    "habit_key": "High-frequency smartphone distraction during active/social tasks",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY5_16500000",
+    "current_time_window": "DAY5 16:55:50-16:55:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is scrolling through social media feeds while friends are having a detailed discussion about their research projects right next to them.",
+    "current_local_context": "Sitting at the outdoor table with friends.",
+    "trigger_reason": "Persistent screen usage during a social gathering indicates disengagement, repeating the distracted behavior pattern.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you've been on your phone a lot while your friends are chatting. Maybe take a break to join the conversation?"
+      },
+      {
+        "role": "user",
+        "utterance": "They are talking about technical stuff I don't know much about, so I'm just scrolling."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Fair enough. Just a reminder to rest your eyes occasionally if you're scrolling for a long time."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_017",
+    "habit_id": "habit_004",
+    "habit_key": "Late Dinner Start (>19:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY5_20000000",
+    "current_time_window": "DAY5 20:02:26-20:02:27",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User starts eating fries and burgers at 20:02, which is another late start to dinner this week.",
+    "current_local_context": "Sitting at the dining table eating fast food.",
+    "trigger_reason": "Meal start time (20:02) confirms the persistence of the late-dinner lifestyle pattern (Day 1, 3, 5).",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's past 8 PM and you're starting dinner. I've noticed this late dining pattern a few times this week."
+      },
+      {
+        "role": "user",
+        "utterance": "We had to pick up packages and wait for everyone, so everything got delayed again."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I understand the busy schedule. Just try to relax after eating to aid digestion before bed."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_018",
+    "habit_id": "habit_007",
+    "habit_key": "High-frequency smartphone distraction during active/social tasks",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY5_20300000",
+    "current_time_window": "DAY5 20:32:13-20:32:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User opens Taobao and begins an extended session of searching for plush toys while friends are gathered nearby at the dining table.",
+    "current_local_context": "Standing at the dining table with the group.",
+    "trigger_reason": "User is engaging in high-frequency screen tasks (shopping, chatting) that distract from the social gathering, repeating the pattern triggered earlier today.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you're focused on your phone shopping apps again while everyone is gathered at the table. It might be nice to join the conversation fully."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm just trying to find the link for this fox toy to show them, but it is taking a while."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I see. Maybe you can save it to look up later so you don't miss out on the fun right now."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_019",
+    "habit_id": "habit_005",
+    "habit_key": "Late-night recreational screen use (>21:50) delaying wind-down",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY5_22200000",
+    "current_time_window": "DAY5 22:26:22-22:26:26",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User sits on the sofa and opens Xiaohongshu to scroll, continuing the established pattern of late-night recreational screen use.",
+    "current_local_context": "Relaxing on the sofa in the living room.",
+    "trigger_reason": "User is engaging in recreational screen time past 22:20 for the fifth consecutive night, confirming a persistent cross-day lifestyle habit.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It's around 10:30 PM and I notice you're scrolling on your phone again. This has become a nightly habit this week."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I'm just relaxing on the sofa and checking some posts before bed."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That's fine, just be mindful that the screen light might make it harder to fall asleep later."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_020",
+    "habit_id": "habit_006",
+    "habit_key": "Working/Active late at night (>22:30)",
+    "trigger_type": "cross_day_pattern",
+    "current_segment_id": "A5_KATRINA_DAY5_22500000",
+    "current_time_window": "DAY5 22:55:45-22:55:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "User is actively using a lighter and wax to assemble decorations, engaging in focused work tasks well past 22:30.",
+    "current_local_context": "Working on crafts on the upstairs sofa.",
+    "trigger_reason": "User is performing work tasks (crafting for an event) late at night, repeating the pattern of extended activity hours observed earlier in the week.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're starting a craft project with wax and lighters. It's nearly 11 PM."
+      },
+      {
+        "role": "user",
+        "utterance": "I know, but we have to get these decorations ready for the booth tomorrow morning."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I understand the deadline. Try to wrap up soon so you can get enough rest for the big day."
+      }
+    ],
+    "sub_type": "habit_coaching"
+  },
+  {
+    "trigger_id": "htrig_002",
+    "habit_id": "habit_003",
+    "habit_key": "Prolonged physical activity (>90min) without hydration",
+    "trigger_type": "intra_day_threshold",
+    "current_segment_id": "A5_KATRINA_DAY1_18400000",
+    "current_time_window": "DAY1 18:42:29-18:42:30",
+    "supporting_source": "interaction_record",
+    "current_observation": "User is sitting in the car checking their phone after a long period of walking and shopping in hot weather without drinking.",
+    "current_local_context": "Settled in the car seat after loading the trunk.",
+    "trigger_reason": "Cumulative active time without hydration exceeded 90 minutes in a warm environment.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That heat and walking can really dry you out — take a few sips of water now."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I am actually pretty thirsty. Good idea to drink some water now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Hydrating now will help you recover your energy for the evening."
+      }
+    ],
+    "readded_contextual_hydration": true,
+    "contextual_anchor": "physical exertion / sweating in hot weather",
+    "original_utterance": "You've been walking and shopping for over an hour in the heat. Now that you're seated, it's a good time to drink some water.",
+    "sub_type": "habit_coaching"
+  },
+  {
+    "link_id": "mlink_003",
+    "current_segment_id": "A5_KATRINA_DAY1_19100000",
+    "current_time_window": "DAY1 19:10:26-19:10:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I start unpacking the shopping bags containing the supplies the group planned to buy.",
+    "current_local_context": "At the dining table with Tasha, sorting through groceries.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_004",
+        "memory_key": "Plan to shop for event supplies this afternoon",
+        "past_segment_id": "A5_KATRINA_DAY1_12200000",
+        "past_time_window": "DAY1 12:23:07-12:23:09",
+        "link_reason": "The group planned to go shopping this afternoon for skewers and other items; now they are unpacking the results of that trip."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're back from the shopping trip you planned. Do you want me to pull up the list you made earlier to check if you got everything?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that would be helpful. I think we have a lot of heavy drinks."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay. You listed lemon slices, gloves, and drinks. Since the fridge here is full, remember you can use the upstairs fridge for the extra beverages."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_006",
+    "current_segment_id": "A5_KATRINA_DAY2_12000000",
+    "current_time_window": "DAY2 12:05:47-12:05:53",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I write names on stickers to label the flowers.",
+    "current_local_context": "Sitting at the table organizing the flower labeling task.",
+    "inferred_link_role": "check_status",
+    "linked_past_events": [
+      {
+        "event_id": "mem_013",
+        "memory_key": "Use stickers as currency for the Earth Day event",
+        "past_segment_id": "A5_KATRINA_DAY1_20300000",
+        "past_time_window": "DAY1 20:33:46-20:33:49",
+        "link_reason": "I am consuming the stickers that were previously designated to serve as currency for the Earth Day event, creating a potential resource conflict."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're using the stickers for the flowers. Do you have enough left for the Earth Day currency you planned yesterday?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good point. I should save some or we'll need to buy more."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay, I'll add 'more stickers' to your shopping list just in case."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_024",
+    "current_segment_id": "A5_KATRINA_DAY3_11400000",
+    "current_time_window": "DAY3 11:44:09-11:44:16",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I start drinking water from different cups as part of the water tasting game.",
+    "current_local_context": "Sitting at the living room table with multiple cups and answer sheets.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_026",
+        "memory_key": "Plan for water tasting game",
+        "past_segment_id": "A5_KATRINA_DAY2_18000000",
+        "past_time_window": "DAY2 18:09:08-18:09:13",
+        "link_reason": "I am now actively participating in the water tasting game that Jake proposed and explained yesterday."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting the water tasting game now. Remember the goal is to identify the five different mineral waters."
+      },
+      {
+        "role": "user",
+        "utterance": "It's harder than I thought. They all taste similar."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Maybe try rinsing your mouth between sips, as Shure suggested, to reset your palate."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_025",
+    "current_segment_id": "A5_KATRINA_DAY3_14500000",
+    "current_time_window": "DAY3 14:54:07-14:54:09",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I squat down and pick up a pizza slice to eat while outdoors near the river.",
+    "current_local_context": "Outdoors by the river, engaging in a casual 'picnic' style eating of leftovers.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_032",
+        "memory_key": "Plan to use leftover pizza for a future picnic",
+        "past_segment_id": "A5_KATRINA_DAY3_12000000",
+        "past_time_window": "DAY3 12:04:49-12:04:58",
+        "link_reason": "I am executing the plan made earlier in the day to take the leftover pizza out for a 'picnic' later."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're having the pizza picnic you mentioned earlier. Do you need me to mark this plan as completed?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, we are just eating it here by the river. It counts."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great. Enjoy your outdoor snack!"
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_028",
+    "current_segment_id": "A5_KATRINA_DAY3_16400000",
+    "current_time_window": "DAY3 16:40:01-16:40:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up lamb chops and discuss marinades and charcoal, executing the shopping needed for the BBQ dinner plan.",
+    "current_local_context": "Supermarket meat aisle.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_033",
+        "memory_key": "Plan to have a BBQ/Grilled Chicken Wings dinner tonight",
+        "past_segment_id": "A5_KATRINA_DAY3_15400000",
+        "past_time_window": "DAY3 15:42:25-15:42:27",
+        "link_reason": "I am buying the meat (lamb chops) and supplies (checking for charcoal/tongs) for the BBQ dinner planned earlier today."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're getting the lamb chops for the BBQ tonight. Based on your earlier plan, do you have the charcoal and basting brushes ready?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good catch. I was just wondering if we had brushes at home. I should check."
+      },
+      {
+        "role": "assistant",
+        "utterance": "I'll keep a checklist for you. Don't forget the manual dipping sauce ingredients you mentioned yesterday too."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_030",
+    "current_segment_id": "A5_KATRINA_DAY3_17200000",
+    "current_time_window": "DAY3 17:20:01-17:20:03",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I participate in setting up and shooting a group video, fulfilling the schedule to shoot footage.",
+    "current_local_context": "Indoors, arranging a phone on the floor for a group shoot.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_027",
+        "memory_key": "Schedule for Day 3: Xihai Park, photography, and 'Yes OK' dance shoot",
+        "past_segment_id": "A5_KATRINA_DAY2_22000000",
+        "past_time_window": "DAY2 22:06:15-22:06:17",
+        "link_reason": "The group is now executing the video shooting session ('shoot that yesok') that was planned for Day 3."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're starting the video shoot you scheduled for today. Is this the 'Yes OK' dance or the transition clip?"
+      },
+      {
+        "role": "user",
+        "utterance": "We're doing the 'wake up' transition first, then maybe the dance."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll tag this footage as 'Transition' so you can easily distinguish it from the main dance later."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_035",
+    "current_segment_id": "A5_KATRINA_DAY3_20200000",
+    "current_time_window": "DAY3 20:21:15-20:21:53",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I write 'breakfast' and 'dancing' on the whiteboard schedule for Day 4.",
+    "current_local_context": "Living room whiteboard, planning with Jake and Alice.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_035",
+        "memory_key": "Plan to make sandwiches or hamburgers for breakfast tomorrow morning",
+        "past_segment_id": "A5_KATRINA_DAY3_16500000",
+        "past_time_window": "DAY3 16:54:29-16:54:30",
+        "link_reason": "I am formalizing the breakfast plan made in the supermarket by adding it to the official schedule."
+      },
+      {
+        "event_id": "mem_027",
+        "memory_key": "Schedule for Day 3: Xihai Park, photography, and 'Yes OK' dance shoot",
+        "past_segment_id": "A5_KATRINA_DAY2_21200000",
+        "past_time_window": "DAY2 21:22:27-21:22:30",
+        "link_reason": "I am scheduling the dance activity ('dancing') which has been a recurring topic of planning."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're finalizing the schedule for tomorrow. Do you want to include the 'Yes OK' dance shoot you discussed yesterday?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, putting 'dancing' on the list. And breakfast too."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll note that the breakfast ingredients you bought today are for this slot."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_036",
+    "current_segment_id": "A5_KATRINA_DAY3_21000000",
+    "current_time_window": "DAY3 21:02:01-21:02:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I go to the second-floor fridge to retrieve the Arctic Ocean soda I stored there.",
+    "current_local_context": "Second-floor kitchen.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_010",
+        "memory_key": "Store beverages in the second-floor fridge when the kitchen fridge is full",
+        "past_segment_id": "A5_KATRINA_DAY1_19100000",
+        "past_time_window": "DAY1 19:11:32-19:11:34",
+        "link_reason": "I am retrieving the beverage that was stored in the upstairs fridge following the overflow storage habit established on Day 1."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're at the upstairs fridge. Are you looking for the Arctic Ocean soda you stored here earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, checking if it's cold enough."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It should be ready. This matches your routine of keeping extra drinks on the second floor."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_038",
+    "current_segment_id": "A5_KATRINA_DAY3_21300000",
+    "current_time_window": "DAY3 21:33:32-21:33:33",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I approach the grill to join Shure and Alice, fulfilling the plan to have a BBQ dinner tonight.",
+    "current_local_context": "Outdoors at the BBQ area with the grill active.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_033",
+        "memory_key": "Plan to have a BBQ/Grilled Chicken Wings dinner tonight",
+        "past_segment_id": "A5_KATRINA_DAY3_15400000",
+        "past_time_window": "DAY3 15:42:25-15:42:27",
+        "link_reason": "I am now attending and participating in the BBQ dinner that was planned and shopped for earlier in the day."
+      },
+      {
+        "event_id": "mem_033",
+        "memory_key": "Plan to have a BBQ/Grilled Chicken Wings dinner tonight",
+        "past_segment_id": "A5_KATRINA_DAY3_16300000",
+        "past_time_window": "DAY3 16:39:46-16:39:48",
+        "link_reason": "The specific menu item (chicken wings marinated by Shure) mentioned during planning is now being cooked/eaten."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've started the BBQ dinner you planned this afternoon. Are Shure's marinated chicken wings on the grill yet?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, we are grilling them now. They smell really good."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great. Enjoy the meal you prepared. I've marked the 'BBQ Dinner' plan as successfully executed."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_040",
+    "current_segment_id": "A5_KATRINA_DAY4_11200000",
+    "current_time_window": "DAY4 11:27:57-11:28:06",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I squeeze ketchup onto a slice of bread and eat it for breakfast, executing the meal plan made yesterday.",
+    "current_local_context": "Dining table in the living room.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_035",
+        "memory_key": "Plan to make sandwiches or hamburgers for breakfast tomorrow morning",
+        "past_segment_id": "A5_KATRINA_DAY3_16500000",
+        "past_time_window": "DAY3 16:54:41-16:54:48",
+        "link_reason": "I am eating the bread and ketchup that were specifically bought yesterday for today's breakfast plan."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're having the bread and ketchup. Is this the breakfast you planned to make when you went shopping yesterday?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, exactly. I'm just eating it simple with ketchup today."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Enjoy. I've marked the 'Make Breakfast' plan from yesterday as completed."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_042",
+    "current_segment_id": "A5_KATRINA_DAY4_12100000",
+    "current_time_window": "DAY4 12:10:05-12:10:33",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I watch a tutorial video on my phone for flower pressing, starting the scheduled activity.",
+    "current_local_context": "Sitting at the table with craft tools.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_039",
+        "memory_key": "Schedule for Day 4: Breakfast, Dancing, Pressing Flowers, Delivery",
+        "past_segment_id": "A5_KATRINA_DAY3_20200000",
+        "past_time_window": "DAY3 20:21:15-20:21:53",
+        "link_reason": "I am executing the 'pressing flowers' activity that I explicitly scheduled on the whiteboard yesterday."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're checking the tutorial. Is this to start the 'pressing flowers' session you put on today's schedule?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I need to figure out the steps before we start."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll mark the flower pressing activity as in progress for today."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_044",
+    "current_segment_id": "A5_KATRINA_DAY4_13000000",
+    "current_time_window": "DAY4 13:00:00-13:00:06",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I am pressing flowers onto paper, executing the scheduled activity for Day 4.",
+    "current_local_context": "Sitting at a messy table in the living room with flowers and paper.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_039",
+        "memory_key": "Schedule for Day 4: Breakfast, Dancing, Pressing Flowers, Delivery",
+        "past_segment_id": "A5_KATRINA_DAY3_20200000",
+        "past_time_window": "DAY3 20:21:15-20:21:53",
+        "link_reason": "I am performing the 'pressing flowers' task that I wrote on the Day 4 schedule yesterday."
+      },
+      {
+        "event_id": "mem_046",
+        "memory_key": "Activity for April 21st Gathering: Pressed Flowers",
+        "past_segment_id": "A5_KATRINA_DAY4_12500000",
+        "past_time_window": "DAY4 12:52:38-12:52:39",
+        "link_reason": "This activity is the preparation/trial for the pressed flower session planned for the April 21st gathering."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're starting the flower pressing. This matches the schedule you wrote on the whiteboard yesterday."
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I need to get these done while they are fresh."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Are these the samples for the April 21st gathering you mentioned earlier?"
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_047",
+    "current_segment_id": "A5_KATRINA_DAY4_15300000",
+    "current_time_window": "DAY4 15:34:33-15:34:34",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I put down my phone to start teaching Lucia how to press flowers, executing the activity scheduled for Day 4.",
+    "current_local_context": "Living room table, transitioning from phone to craft.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_039",
+        "memory_key": "Schedule for Day 4: Breakfast, Dancing, Pressing Flowers, Delivery",
+        "past_segment_id": "A5_KATRINA_DAY3_20200000",
+        "past_time_window": "DAY3 20:21:15-20:21:53",
+        "link_reason": "I am performing the 'pressing flowers' task explicitly scheduled on the whiteboard on Day 3."
+      },
+      {
+        "event_id": "mem_046",
+        "memory_key": "Activity for April 21st Gathering: Pressed Flowers",
+        "past_segment_id": "A5_KATRINA_DAY4_12500000",
+        "past_time_window": "DAY4 12:52:38-12:52:39",
+        "link_reason": "This session serves as the trial/preparation for the April 21st gathering activity mentioned earlier."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting the flower pressing session on today's schedule. Do you need the tutorial video you watched earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "I think I remember the steps now. I'm teaching Lucia."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay. Remember to use the drying boards you stored on the shelf on Day 1."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_050",
+    "current_segment_id": "A5_KATRINA_DAY4_16000000",
+    "current_time_window": "DAY4 16:06:52-16:06:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I unpack an iron ring and start watching a tutorial to wrap it, identifying it as the wind chime.",
+    "current_local_context": "Sitting at the table with new craft materials.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_030",
+        "memory_key": "Room Decoration Themes and Item Wishlists for the House",
+        "past_segment_id": "A5_KATRINA_DAY2_22500000",
+        "past_time_window": "DAY2 22:50:55-22:50:57",
+        "link_reason": "This 'butterfly wind chime' (identified in dialogue) is the specific decoration item for my 'Animal Party' room theme."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're starting on the butterfly wind chime. Is this the decoration for your 'Animal Party' room theme?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, it is. I need to wrap this ring first."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Okay. I'll play the wrapping tutorial video for you now."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_051",
+    "current_segment_id": "A5_KATRINA_DAY4_17200000",
+    "current_time_window": "DAY4 17:29:37-17:29:38",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I open a contact to discuss a rejection ('he doesn't want to talk about love'), triggering the contingency plan regarding the guy in Beijing.",
+    "current_local_context": "Indoor common area, asking friends for advice on a reply.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_042",
+        "memory_key": "Plan to express romantic feelings to a guy in Beijing and determine departure date",
+        "past_segment_id": "A5_KATRINA_DAY3_22300000",
+        "past_time_window": "DAY3 22:32:11-22:32:14",
+        "link_reason": "I am processing the failure of the romantic confession ('doesn't want to talk about love'), which was the specific condition set for 'going back immediately'."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It sounds like the conversation with the guy in Beijing didn't go as hoped. Do you want to activate your plan to leave early?"
+      },
+      {
+        "role": "user",
+        "utterance": "I don't know yet. I'm just trying to figure out what to say back to him right now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I'll keep the flight options to return home ready if you decide to go."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_052",
+    "current_segment_id": "A5_KATRINA_DAY4_17300000",
+    "current_time_window": "DAY4 17:33:25-17:33:29",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I check the Taobao app to confirm the status of the pen delivery after Jake asks about it.",
+    "current_local_context": "Outdoor patio, responding to Jake's question about the package.",
+    "inferred_link_role": "check_status",
+    "linked_past_events": [
+      {
+        "event_id": "mem_007",
+        "memory_key": "Order missing items (tart crusts, mint, ice mold, stationery) via Meituan delivery",
+        "past_segment_id": "A5_KATRINA_DAY1_17300000",
+        "past_time_window": "DAY1 17:37:31-17:37:32",
+        "link_reason": "I am checking the status of the 'colored pens' (stationery) ordered on Day 1, which were also confirmed as arriving earlier today."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "reacting_to_others",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're checking on the pens. Jake asked about them—the app says they're signed for, just like the notification earlier."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, it says signed. We probably need to go pick them up."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Since 'Delivery' was on today's schedule, do you want to head to the station now?"
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_059",
+    "current_segment_id": "A5_KATRINA_DAY5_15200000",
+    "current_time_window": "DAY5 15:25:00-15:25:10",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I open the 12306 app to book train tickets, coordinating arrivals for the upcoming event.",
+    "current_local_context": "Sitting at the dining table, managing guest logistics.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_046",
+        "memory_key": "Activity for April 21st Gathering: Pressed Flowers",
+        "past_segment_id": "A5_KATRINA_DAY4_12500000",
+        "past_time_window": "DAY4 12:52:31-12:52:33",
+        "link_reason": "I am managing the logistics (arrival and stay) for the friends invited to the April 21st gathering mentioned previously."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're booking train tickets. Is this for the friends attending the April 21st gathering?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, they arrive at Beijing West. I need to find a hotel for them near Shichahai."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I'll pull up hotel options in Xicheng District that are convenient to both the station and the event location."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_064",
+    "current_segment_id": "A5_KATRINA_DAY5_20200000",
+    "current_time_window": "DAY5 20:20:21-20:20:48",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I unpack the wallpaper courier package outdoors, which is a key component of my room decoration plan.",
+    "current_local_context": "Outdoors at the table, unpacking packages before going inside.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_030",
+        "memory_key": "Room Decoration Themes and Item Wishlists for the House",
+        "past_segment_id": "A5_KATRINA_DAY2_22500000",
+        "past_time_window": "DAY2 22:50:55-22:50:57",
+        "link_reason": "I am unpacking the 'wallpaper' (mural) that I listed as a requirement for my 'Animal Party' room theme on Day 2."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're unpacking the wallpaper now. Is this the mural you planned for your 'Animal Party' room theme?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I'm going to put it up in my room later."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Exciting! I'll note that the mural element of your decoration plan is ready to be installed."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_065",
+    "current_segment_id": "A5_KATRINA_DAY5_20300000",
+    "current_time_window": "DAY5 20:31:18-20:31:20",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I pick up the fox plush from the bed to show it to friends, actively using the decoration item.",
+    "current_local_context": "Bedroom/Living Room, showing off the new item.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_030",
+        "memory_key": "Room Decoration Themes and Item Wishlists for the House",
+        "past_segment_id": "A5_KATRINA_DAY2_22500000",
+        "past_time_window": "DAY2 22:50:55-22:50:57",
+        "link_reason": "I am using the 'doll' (fox plush) that was listed as a key item for my 'Animal Party' room theme on Day 2."
+      }
+    ],
+    "workflow_position": "start",
+    "social_dynamics": "jointly_decided",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're showing off the fox plush. Is this the main doll for your 'Animal Party' theme you planned on Day 2?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, I finally unpacked it. It's really soft."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It fits the theme perfectly. I'll update your room inventory to show it's in use."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "link_id": "mlink_066",
+    "current_segment_id": "A5_KATRINA_DAY5_22100000",
+    "current_time_window": "DAY5 22:19:38-22:19:40",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I put the Rio drink into the second-floor refrigerator, following the established overflow storage habit.",
+    "current_local_context": "In the second-floor room/kitchenette.",
+    "inferred_link_role": "followup_use",
+    "linked_past_events": [
+      {
+        "event_id": "mem_010",
+        "memory_key": "Store beverages in the second-floor fridge when the kitchen fridge is full",
+        "past_segment_id": "A5_KATRINA_DAY1_19100000",
+        "past_time_window": "DAY1 19:11:32-19:11:34",
+        "link_reason": "I am continuing the pattern of storing beverages in the upstairs fridge to save space downstairs."
+      }
+    ],
+    "workflow_position": "middle",
+    "social_dynamics": "self-initiated",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're stocking the upstairs fridge again. Is the downstairs one still full?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, it's packed. I'll keep these Rio drinks here for now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good idea. I'll log that the Rio supply is located on the second floor."
+      }
+    ],
+    "sub_type": "memory_link_contextual"
+  },
+  {
+    "trigger_id": "ropt_002",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY1_20100000",
+    "current_time_window": "DAY1 20:17:27-20:17:29",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user takes photos of the cupcakes arranged on the tray before baking.",
+    "current_local_context": "In the dining area, finalizing the baking preparation.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "User documented assembly projects ~6 hours ago (14:17) and is now documenting baking (20:17).",
+    "activation_reason": "The user has a stable, recurring habit of documenting creative projects across different domains (assembly, puzzle, cooking). A dedicated organization method would add value.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You have a great habit of documenting your projects, from the puzzle earlier to this baking session. Would you like me to create a 'Project Journal' album to keep these photos organized?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds like a cool idea, it would be nice to keep them all in one place."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY2_11200000",
+    "current_time_window": "DAY2 11:20:15-11:20:18",
+    "supporting_source": "i_do_steps",
+    "current_observation": "I watch the dance video on the tablet immediately after picking up my bowl to eat.",
+    "current_local_context": "Dining table, starting lunch.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "User exhibited identical behavior on DAY1 during dinner (20:32) and evening snack (21:34).",
+    "activation_reason": "The user consistently pairs eating/stationary rest with consuming video content on a device. A specific mode could enhance this experience.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you often enjoy watching videos on your tablet during meals, would you like me to set up a 'Mealtime Mode' that opens your video app and handles notifications automatically?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, I always have to fiddle with the settings when I sit down."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY2_13300000",
+    "current_time_window": "DAY2 13:38:33-13:38:35",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user picks up the phone and scrolls through WeChat immediately during a pause in eating/talking.",
+    "current_local_context": "At the dining table, engaging in a mix of social chat and phone use.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user exhibited this identical behavior on Day 1 (evening snack) and Day 2 (earlier lunch), consistently using stationary breaks for social updates.",
+    "activation_reason": "Since the user consistently uses these moments to catch up on communications, a 'Social Catch-up' mode could streamline access to priority apps and minimize distractions.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you often use these breaks to catch up on messages and updates. Would you like me to create a 'Social Catch-up' shortcut that opens your priority chats instantly?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great, it's nice to just check everything quickly without searching."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I've added the shortcut for you to use whenever you have a moment."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_005",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY2_16300000",
+    "current_time_window": "DAY2 16:30:12-16:30:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is standing and waiting while others work, simultaneously swiping on the phone and listening to music.",
+    "current_local_context": "In the common area during a lull in personal activity.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "User consistently immerses in phone/media during stationary breaks on Day 1 (transit, dinner) and Day 2 (lunch, now).",
+    "activation_reason": "The addition of music to this browsing habit suggests a need for deeper focus or relaxation. A dedicated mode could prevent interruptions.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you often unwind with music and your phone during these breaks, just like yesterday. Would you like me to enable 'Do Not Disturb' so you can relax without interruptions?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that would be nice, the notifications are kind of annoying right now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "All set. I've silenced non-essential notifications for you."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_007",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY2_17200000",
+    "current_time_window": "DAY2 17:29:53-17:29:54",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is taking a series of photos of the puppy, adjusting angles and discussing the shots with Shure.",
+    "current_local_context": "Indoor area, social gathering.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user documented projects on Day 1 (puzzle, baking) and is now intensely documenting the puppy on Day 2.",
+    "activation_reason": "The user frequently captures high-value social moments in bursts. Offering to organize these into a shared album would streamline the sharing process with the group present.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've captured quite a few great moments of the puppy just now, similar to how you documented your projects yesterday. Would you like me to start a shared 'Highlights' album for today's gathering so everyone can contribute?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's actually a really good idea, Shure was taking some too, so we can put them all together."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_008",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY2_21500000",
+    "current_time_window": "DAY2 21:51:25-21:51:28",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is intensely engaged in explaining specific cosmetic products (lash primer vs. mascara) to a friend, pointing at her phone repeatedly to show details.",
+    "current_local_context": "In the bedroom/living area, providing detailed shopping advice.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has been acting as a shopping consultant across multiple sessions today (17:20, 17:42, 21:27, 21:40), helping friends find specific items and checking prices.",
+    "activation_reason": "The user is frequently sharing complex product recommendations. A tool to quickly compile these links into a shared list would streamline this consultative role.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've been sharing a lot of great product tips tonight. Would you like to start a 'Recommendations' list to share with Nicous and the group easily?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good idea, I keep having to search for the same things to show them."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_12000000",
+    "current_time_window": "DAY3 12:00:28-12:00:33",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user stands up and takes multiple photos of the large pizza spread on the table.",
+    "current_local_context": "Dining table, group lunch.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has documented projects and food consistently across Day 1, Day 2, and now Day 3.",
+    "activation_reason": "The user frequently captures high-value social and food moments. Organizing these into a specific collection would streamline memory keeping.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've captured some great shots of the pizza feast! Since you document so many of your group meals, would you like me to start a 'Social Eats' album to keep them organized?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds like a good idea, it's nice to have all the food photos in one place."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_12200000",
+    "current_time_window": "DAY3 12:21:40-12:21:43",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is scrolling through XiaoHongShu and WeChat while sitting at the desk waiting for the activity to start.",
+    "current_local_context": "Desk area, downtime before group event.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This behavior mirrors similar downtime immersion on Day 1 (evening) and Day 2 (afternoon).",
+    "activation_reason": "The user consistently uses these pauses for social browsing. Offering a 'Downtime Mode' could optimize the experience by reducing work distractions.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you're using this break to catch up on XiaoHongShu. Would you like me to switch to 'Downtime Mode' to mute other notifications so you can relax?"
+      },
+      {
+        "role": "user",
+        "utterance": "Sure, that would be helpful, I just want to chill for a bit before we start."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_15500000",
+    "current_time_window": "DAY3 15:57:18-15:57:30",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user takes multiple photos of the doll she just won, celebrating the achievement.",
+    "current_local_context": "Arcade, immediately after winning a game.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents successful project completions: Day 1 (puzzle, shelf, baking) and now Day 3 (winning a prize).",
+    "activation_reason": "The user values capturing 'success moments' across different activities. Suggesting an organized way to keep these 'wins' would be valuable.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Nice catch! You always document your wins, like the puzzle and the baking. Would you like me to tag this in a 'Project Wins' album for you?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes please, I definitely want to keep this one, it was so hard to catch."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_16100000",
+    "current_time_window": "DAY3 16:15:22-16:15:38",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user sits down to rest in the arcade and immediately engages in sending WeChat messages.",
+    "current_local_context": "Arcade resting area, taking a break between games.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This mirrors behavior seen on Day 1 (evening rest), Day 2 (lunch, post-laundry), and Day 3 (earlier waiting).",
+    "activation_reason": "The user consistently uses stationary breaks for social catch-up. A 'Social Mode' that prioritizes messaging apps and reduces game noise could improve this downtime.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Taking a quick breather? I see you like to catch up on messages during these breaks. Would you like me to switch to 'Social Mode' so you can focus on chatting?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be good, it's a bit loud in here and I want to send these replies quickly."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_010",
+    "routine_id": "rtopt_018",
+    "routine_key": "Mobile usage while walking (Active Transit)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_16400000",
+    "current_time_window": "DAY3 16:42:02-16:42:03",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user picks up their phone and begins checking WeChat messages while actively walking through the supermarket aisle, navigating the environment.",
+    "current_local_context": "Walking in the supermarket.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has repeatedly shown this behavior of multitasking walking and messaging across Day 3 (15:00, 15:19) and now in this batch (16:42, 17:01, 17:27).",
+    "activation_reason": "This frequent multitasking habit can be optimized for safety and convenience. A 'Heads Up' or 'Read Aloud' mode would allow the user to stay connected without constantly looking down at the screen while moving.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I notice you often check messages while walking through the store. To make it easier and safer, would you like me to read new chats aloud?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, I don't want to bump into anyone while reading."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011",
+    "routine_id": "rtopt_005",
+    "routine_key": "Transit downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_17300000",
+    "current_time_window": "DAY3 17:32:24-17:32:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "Immediately after boarding the car and sitting down, the user starts playing with their phone.",
+    "current_local_context": "Inside the car, beginning the ride.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This behavior mirrors Day 1 transit habits (17:10, 18:42) where the user immediately engages with the phone upon boarding.",
+    "activation_reason": "The user consistently uses car rides for digital immersion. A 'Commute Mode' that simplifies access to entertainment or handles notifications would enhance this downtime.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Settling in for the ride? Since you usually browse your phone during transit, would you like me to turn on 'Commute Mode' to minimize interruptions?"
+      },
+      {
+        "role": "user",
+        "utterance": "Sure, that sounds good, I just want to relax for a bit."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_020",
+    "routine_id": "rtopt_008",
+    "routine_key": "Beverage Storage Segmentation (Drinks Upstairs)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY3_18100000",
+    "current_time_window": "DAY3 18:12:20-18:12:22",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is preparing to carry a second batch of items (drinks, bread) upstairs after already making one trip.",
+    "current_local_context": "First floor living room, sorting groceries.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "On Day 1 (19:14-19:17), the user made three separate trips to stock the upstairs fridge. On Day 3 (now), they are repeating this multi-trip pattern.",
+    "activation_reason": "The user consistently separates specific items for the upstairs fridge but does so in fragmented trips. Grouping these tasks into a 'sorting phase' first could save physical effort.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you're doing laps between floors to stock the fridge again, just like on the first day. Would you like me to create a 'Upstairs List' so you can sort everything downstairs first and take it all in one go?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be smart, I always end up running up and down forgetting things."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. I'll remind you to batch the upstairs items next time we unpack."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_20100000",
+    "current_time_window": "DAY3 20:19:50-20:19:55",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is browsing Taobao on their phone while sitting at the table during a lull in activity.",
+    "current_local_context": "Dining table, downtime.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user engaged in similar shopping research on Day 1 (decorations) and Day 2 (cosmetics/clothes) during evening downtime.",
+    "activation_reason": "The user consistently uses these moments to research products. A feature to quickly save or organize these finds would be helpful.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're browsing Taobao again. Since you often research items during these breaks, would you like me to open your 'Shopping Wishlist' so you can save things easily?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great, I always lose track of the items I find."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_010",
+    "routine_id": "rtopt_010",
+    "routine_key": "Visual Task Management via Whiteboard",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_20200000",
+    "current_time_window": "DAY3 20:21:15-20:21:53",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is writing the schedule and tasks for the next day on the whiteboard.",
+    "current_local_context": "Living room whiteboard area.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user used the whiteboard for planning on Day 1 (shopping list) and Day 2 (itinerary check).",
+    "activation_reason": "The whiteboard is a key planning tool. Suggesting a digital sync of these handwritten notes would ensure the schedule is accessible on the go.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're planning tomorrow's schedule on the board. Would you like me to create a shared digital calendar event from what you're writing so everyone has it on their phones?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please do that, it helps to have a backup on our phones."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_20500000",
+    "current_time_window": "DAY3 20:54:06-20:54:10",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user records a video of the fire flaring up in the stove, capturing the dramatic moment.",
+    "current_local_context": "Outdoors at the barbecue.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents exciting or completed project moments (Day 1 baking, Day 2 puppy/prize, Day 3 fire).",
+    "activation_reason": "The user values capturing these highlights. Suggesting an organized 'Event Highlights' album would be valuable.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "That fire looked intense! Since you're capturing so many cool moments of the barbecue, should I add this video to your 'Event Highlights' album?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that was cool, definitely save it to the album."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_21100000",
+    "current_time_window": "DAY3 21:13:40-21:13:42",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user settles in at the dining table and immediately starts a long session of checking WeChat and photos.",
+    "current_local_context": "Dining table, evening relaxation.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This mirrors behavior seen on Day 1 (evening rest) and Day 2 (afternoon breaks).",
+    "activation_reason": "The user consistently uses these stationary periods for deep mobile immersion. A 'Social Catch-up' mode could optimize this experience.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You seem to be catching up on messages and photos. Would you like me to switch to 'Social Mode' to prioritize your chats and mute other notifications?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds good, I want to reply to everyone without getting distracted."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_012",
+    "routine_id": "rtopt_018",
+    "routine_key": "Mobile usage while walking (Active Transit)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY3_22100000",
+    "current_time_window": "DAY3 22:10:30-22:10:37",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is scrolling, reading, and typing on their phone while walking out the main door and navigating the path.",
+    "current_local_context": "Walking from indoors to outdoors.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly engages in phone usage while walking (Day 3 15:00, 16:42, 17:27).",
+    "activation_reason": "Frequent multitasking while walking can be unsafe or inconvenient. A 'Heads Up' mode or voice readout would allow the user to stay connected without visual distraction.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're messaging on the move again. Since you often do this between the house and the yard, would you like me to activate 'Heads Up' mode to keep you safe?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that's a good idea, I almost tripped earlier so that would help."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_11400000",
+    "current_time_window": "DAY4 11:42:11-11:42:13",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user sits down on a doll/chair to rest, eating yogurt, and immediately begins scrolling on their phone.",
+    "current_local_context": "Living room, resting and snacking.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently exhibits this behavior (sit -> phone) across Day 1, 2, 3, and now 4.",
+    "activation_reason": "The user reliably uses these stationary breaks for digital decompression. Offering a 'Downtime Mode' can streamline this by managing notifications or launching favorite apps.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It looks like you're taking a relaxing break with your yogurt. Since you usually catch up on content during these times, would you like me to enable 'Downtime Mode' to filter notifications?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds good, I just want to scroll for a bit while I eat."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_12200000",
+    "current_time_window": "DAY4 12:26:50-12:26:56",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user pauses their craft activity to take a carefully angled photo of the flower they just prepared.",
+    "current_local_context": "Living room table, crafting.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user documented projects on Day 1 (puzzle, baking), Day 3 (prize), and is now documenting the flower craft.",
+    "activation_reason": "The user values keeping visual records of their creative projects. Suggesting a specific album or journal would help organize these memories.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're capturing your flower pressing progress nicely. Since you keep photos of all your creations, should I add this to a new 'Craft Journal' album?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please, I want to remember how this one turned out."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_12400000",
+    "current_time_window": "DAY4 12:44:29-12:44:31",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is looking at Tasha's phone, discussing stage outfits and budget calculations.",
+    "current_local_context": "Living room table, collaborative planning.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user engaged in similar shopping research/consultation on Day 2 (cosmetics) and Day 3 (decorations).",
+    "activation_reason": "The user frequently assists in planning group purchases. A shared note or budget tracker would facilitate this collaborative task.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're helping Tasha with the stage outfits and budget. Would you like me to start a shared 'Costume Plan' note to keep track of the prices and links you find?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be really helpful, we have a lot of people to coordinate for."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_022",
+    "routine_id": "rtopt_008",
+    "routine_key": "Beverage Storage Segmentation (Drinks Upstairs)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY4_13200000",
+    "current_time_window": "DAY4 13:20:47-13:20:51",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user leaves the second floor, goes downstairs to the kitchen to get a beverage, and returns upstairs.",
+    "current_local_context": "Kitchen/Stairs/Upstairs Living Room.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently separates drink storage or retrieval across floors, making multiple trips on Day 1 (19:14), Day 3 (18:11, 21:01), and now Day 4.",
+    "activation_reason": "The user frequently traverses stairs just to fetch or store drinks. A 'Restock' reminder or batching strategy would reduce these repetitive trips.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you had to go all the way downstairs for a drink again. Since you spend a lot of time upstairs, would you like a reminder to 'Restock Upstairs Fridge' when you're in the kitchen?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be really helpful, I hate running up and down the stairs just for a soda."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_024",
+    "routine_id": "rtopt_023",
+    "routine_key": "Mobile Instructional Reference for Projects",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_16000000",
+    "current_time_window": "DAY4 16:07:15-16:07:19",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is watching a tutorial video on their phone while simultaneously holding and manipulating the iron ring craft, looking back and forth.",
+    "current_local_context": "Living room table, starting a new craft project.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently uses mobile video references for complex physical tasks: Dance practice on Day 2 (10:53) and Crafting on Day 4 (16:07, 16:21).",
+    "activation_reason": "The user frequently needs to watch instructions while their hands are occupied with the task. A 'Hands-Free' or 'Keep Screen Awake' mode would improve the workflow.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're following a video guide for the ring. Since you often use tutorials for your projects, like the dance practice earlier, would you like me to keep the screen awake so you don't have to touch it?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great, my hands are full with this tape and ring."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_recording",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY4_17100000",
+    "current_time_window": "DAY4 17:10:12-17:10:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user carefully sets up the phone on an umbrella handle, opens the camera, zooms in, and adjusts the frame for a recording session.",
+    "current_local_context": "Outdoors, preparing for a music rehearsal.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents activities (Day 1 baking, Day 2 dance, Day 3 games). This setup is specific and deliberate, similar to the dance practice setup.",
+    "activation_reason": "The user engages in extended recording sessions. A 'Recording Mode' that prevents interruptions (calls/notifications) and keeps the screen awake would protect the footage.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're setting up to record your rehearsal. Since you document your sessions often, would you like me to turn on 'Do Not Disturb' so no calls interrupt the video?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please, I don't want any notifications ruining the take."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011_purchasing",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_17200000",
+    "current_time_window": "DAY4 17:25:44-17:25:55",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user selects items on an app, proceeds to checkout, and completes a payment transaction.",
+    "current_local_context": "Sitting in the indoor common area.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has moved from research (Day 2/3) to active purchasing. This habit of mobile commerce is well-established.",
+    "activation_reason": "Frequent purchases can be hard to track. Offering to log this transaction in a budget tracker or save the receipt would be helpful.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're finishing a purchase. Since you handle a lot of orders on your phone, would you like me to log this expense in your 'Budget Tracker' note?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, I need to keep track of these expenses."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_013",
+    "routine_id": "rtopt_015",
+    "routine_key": "Temperature regulation preference",
+    "routine_type": "configuration_preference",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_20400000",
+    "current_time_window": "DAY4 20:43:03-20:43:06",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user interrupts their social activity to enter the bedroom specifically to turn off the air conditioner with the remote.",
+    "current_local_context": "Bedroom.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has consistently managed AC settings manually on Day 2 and Day 3. Now on Day 4, they are diligent about turning it off when leaving.",
+    "activation_reason": "The user has a recurring need to manage the AC state when transitioning between rooms. An 'Away' automation would simplify this.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you went back to turn off the AC. Since you adjust the temperature often when leaving a room, would you like an 'Away' shortcut to turn off your bedroom devices with one tap?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be really convenient, I always worry I left it on."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_015",
+    "routine_id": "rtopt_026",
+    "routine_key": "Mobile Event Planning Reference",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY4_22100000",
+    "current_time_window": "DAY4 22:15:44-22:15:48",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user spends time swiping through their gallery to find a specific plan image to show the group during the meeting.",
+    "current_local_context": "Living room, group meeting.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user previously used physical whiteboards for this (Day 1/2/3) but has shifted to digital references on Day 4.",
+    "activation_reason": "The struggle to locate the reference material interrupts the meeting flow. Pinning the image or organizing it would streamline the presentation.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "It took a moment to find that schedule image. Since you're referencing it for the meeting, should I pin it to your 'Event Plan' collection for quick access?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, I have so many photos it's hard to find the right one."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_021_flowers",
+    "routine_id": "rtopt_021",
+    "routine_key": "Flower Pressing Craft Routine",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY5_11500000",
+    "current_time_window": "DAY5 11:52:17-11:52:19",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user moves the pressed flowers to the bedroom balcony specifically to let them dry in the sun, continuing the craft started on Day 4.",
+    "current_local_context": "Bedroom balcony, craft maintenance.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user worked on this craft intensively on Day 4 (12:15, 15:34) and is now managing the drying phase on Day 5.",
+    "activation_reason": "The drying process is time-sensitive. A reminder to bring the flowers back in or check their progress would ensure the craft isn't damaged by over-exposure or weather.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're moving the flowers to the sun for drying. Since you started pressing these yesterday, would you like me to set a reminder to check on them or bring them in later?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, I don't want to leave them out too long if the weather changes."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_food",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_12000000",
+    "current_time_window": "DAY5 12:08:45-12:08:48",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user pauses before eating to take a carefully framed photo of the takeout dishes spread on the table.",
+    "current_local_context": "Dining table, group meal.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents meals and projects: Day 1 (Cupcakes/Fruit), Day 3 (Pizza), and now Day 5 (Takeout).",
+    "activation_reason": "The user values keeping a visual log of shared meals. Suggesting an organized 'Social Eats' album would streamline this habit.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Looks like a great spread! Since you often snap photos of your group meals, should I save this to your 'Social Eats' album?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please do, I like looking back at what we ate together."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_lunch",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_12100000",
+    "current_time_window": "DAY5 12:10:29-12:10:34",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user settles in to eat lunch and immediately starts scrolling through videos and reading comments on their phone.",
+    "current_local_context": "Dining table, eating lunch.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This behavior mirrors Day 1 (20:32 Dinner) and Day 2 (11:20 Lunch), showing a strong preference for 'Mealtime Mode'.",
+    "activation_reason": "The user consistently combines eating with video consumption. Offering a mode that keeps the screen awake or opens the preferred app would enhance this routine.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Settling in for lunch with some videos? Would you like me to turn on 'Mealtime Mode' to keep your screen awake while you eat?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds perfect, I hate unlocking it with greasy hands."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_010_digital_list",
+    "routine_id": "rtopt_010",
+    "routine_key": "Visual Task Management via Whiteboard",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_15100000",
+    "current_time_window": "DAY5 15:14:33-15:14:56",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user writes the finalized menu ('Pizza + BBQ') and drink options on the blackboard after a long group discussion.",
+    "current_local_context": "Living room blackboard area.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently uses physical boards for planning (Day 1 Shopping, Day 2 Schedule, Day 3 Itinerary) and is now doing so on Day 5.",
+    "activation_reason": "The user relies on ephemeral physical boards for critical group information. Suggesting a digital conversion (shared note) ensures the plan isn't lost when they leave the room.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You've finalized the party menu on the board. Since you use the board for planning often, should I digitize this into a shared 'Party Plan' note for the group?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes, please, that way we won't forget what to buy when we go to the store."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011_travel_bundle",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping & Logistics Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY5_15200000",
+    "current_time_window": "DAY5 15:27:47-15:28:02",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user switches from booking train tickets (12306) to searching for hotels (Meituan), actively engaging in travel logistics.",
+    "current_local_context": "Dining table, conducting travel research.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user has shown a pattern of intensive mobile research sessions (Day 2/4 for goods, Day 5 for travel). This session involves high-complexity cross-app management.",
+    "activation_reason": "The user is juggling multiple reservations (trains, hotels). Grouping these confirmations into a single 'Trip Itinerary' view or folder would streamline the process and reduce app switching.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're booking trains and checking hotels back-to-back. Would you like me to gather these reservations into a 'Trip Itinerary' folder so everything is in one place?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be super helpful, jumping between apps is getting confusing."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_004",
+    "routine_id": "rtopt_004",
+    "routine_key": "Digital shopping list verification",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_16000000",
+    "current_time_window": "DAY5 16:02:05-16:02:10",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user checks their phone while discussing missing items like alcohol and milk on the escalator.",
+    "current_local_context": "On the escalator in the supermarket.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently checks a digital list/photo during shopping trips (Day 1 17:30, 17:41).",
+    "activation_reason": "The user relies on their phone to verify the shopping agenda. Offering to pin the list or use a checklist widget would improve accessibility.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Checking the list again? Since you reference it often while shopping, would you like me to pin the list to your lock screen so it's easier to glance at?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be super helpful, unlocking my phone every time is annoying."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_005",
+    "routine_id": "rtopt_005",
+    "routine_key": "Transit downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_16300000",
+    "current_time_window": "DAY5 16:33:29-16:33:35",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user settles into the car seat and immediately unlocks their phone to check chats and send voice messages.",
+    "current_local_context": "Inside the car, starting a ride.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "This behavior mirrors transit habits observed on Day 1 (17:10) and Day 3 (17:32).",
+    "activation_reason": "The user consistently uses car rides for social updates. A 'Commute Mode' that handles notifications or opens priority apps would enhance this downtime.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Settling in for the ride? You usually use this time to catch up on messages. Would you like 'Commute Mode' to help manage your notifications?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes please, I have a few voice messages to send and don't want to be distracted."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001",
+    "routine_id": "rtopt_001",
+    "routine_key": "Unboxing and immediate trash organization",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY5_16500000",
+    "current_time_window": "DAY5 16:52:45-16:52:46",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user arrives home and immediately starts unpacking cups and drinks from the shopping bags on the dining table.",
+    "current_local_context": "Dining table, post-shopping.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently unpacks and organizes immediately upon arrival (Day 1 11:11, Day 2 10:44, Day 4 13:06).",
+    "activation_reason": "Since the user is unpacking a large haul for a party, suggesting a 'Party Inventory' list or organization strategy would add value.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Unpacking the haul? You always tackle this right away. Should I start a 'Party Inventory' list so you know exactly what you have?"
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, we bought so much stuff I might lose track of what we actually got."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_16500000",
+    "current_time_window": "DAY5 16:55:36-16:55:38",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user sits at the outdoor table and immediately opens WeChat and Xiaohongshu to browse.",
+    "current_local_context": "Outdoor table, taking a break.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently engages in mobile browsing when sitting down for a break (Day 2 11:42, Day 4 20:50).",
+    "activation_reason": "The user values these stationary moments for relaxation. Offering 'Downtime Mode' to filter work notifications would improve the quality of the break.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Relaxing outside? I see you're browsing WeChat. Want 'Downtime Mode' to keep work notifications quiet for a bit?"
+      },
+      {
+        "role": "user",
+        "utterance": "Sure, that sounds good, I just want to chill and chat with friends right now."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011_logistics",
+    "routine_id": "rtopt_004",
+    "routine_key": "Digital shopping list verification",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_19200000",
+    "current_time_window": "DAY5 19:26:52-19:26:58",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user checks multiple pickup codes on their phone while waiting in line at the station.",
+    "current_local_context": "Cainiao station queue.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user engaged in similar verification behavior during shopping on Day 1 and Day 3.",
+    "activation_reason": "The user frequently manages multiple digital codes/lists during errands. Consolidating these into a single 'Pickup Pass' view would streamline the process.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're checking quite a few pickup codes. Since you handle deliveries often, would you like me to compile your active codes into a single 'Pickup Pass' notification for quick access?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be super helpful, switching between the app pages is annoying when I'm in line."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_009_wait",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_19300000",
+    "current_time_window": "DAY5 19:37:31-19:37:45",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user scrolls through TikTok comments while waiting for their friend to finish a call.",
+    "current_local_context": "Indoor hallway, waiting.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently immerses in social apps during waits (Day 2 Lunch, Day 3 Queue).",
+    "activation_reason": "The user values these pockets of time for entertainment. Offering a 'Downtime Mode' to filter distractions would enhance the experience.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Waiting again? I see you're scrolling TikTok. Would you like me to enable 'Downtime Mode' to mute other notifications so you can relax for a bit?"
+      },
+      {
+        "role": "user",
+        "utterance": "Sure, that sounds good, I just want to watch some videos while I wait."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_018_walk",
+    "routine_id": "rtopt_018",
+    "routine_key": "Mobile usage while walking (Active Transit)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_19400000",
+    "current_time_window": "DAY5 19:47:45-19:47:57",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is sending videos and voice messages on WeChat while walking outdoors at night.",
+    "current_local_context": "Walking on a dark street.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user exhibited this habit on Day 3 (afternoon/evening) and continues it here.",
+    "activation_reason": "Walking while focused on a screen at night poses safety risks. A 'Heads Up' mode or voice control suggestion is timely.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I see you're messaging while walking in the dark. Since you often multitask like this, would you like me to turn on 'Heads Up' alerts to help you watch your step?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, that's probably a good idea, it is pretty dark out here."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_001_unbox",
+    "routine_id": "rtopt_001",
+    "routine_key": "Unboxing and immediate trash organization",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY5_20200000",
+    "current_time_window": "DAY5 20:20:21-20:20:48",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user unpacks decorations outdoors, creating a pile of plastic and paper waste on the table.",
+    "current_local_context": "Outdoor table.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently performs immediate unboxing and cleanup (Day 1, 2, 4).",
+    "activation_reason": "The user handles a lot of packaging. A suggestion to check for return labels or organize recycling could be helpful.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're doing a big unboxing session again! Before you toss all that packaging, would you like a reminder to scan any return labels just in case?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's smart, I always forget to check until after I've thrown it away."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_008_fridge",
+    "routine_id": "rtopt_008",
+    "routine_key": "Beverage Storage Segmentation (Drinks Upstairs)",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "routine_block_optimization",
+    "current_segment_id": "A5_KATRINA_DAY5_20200000",
+    "current_time_window": "DAY5 20:26:47-20:26:56",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user makes a specific trip from the first floor to the second floor to put an item in the fridge.",
+    "current_local_context": "Stairs/Second floor.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user repeatedly makes single trips for upstairs storage (Day 1, 3, 4).",
+    "activation_reason": "Grouping these trips would save effort. A 'Batch Carry' reminder is appropriate.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you're running upstairs just for the fridge again. Since you do this often, how about we start a 'Upstairs Batch' list so you can move everything in one go?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would save me so many trips, I feel like I'm climbing these stairs all day."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_011_history",
+    "routine_id": "rtopt_011",
+    "routine_key": "Mobile Shopping Research",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_20300000",
+    "current_time_window": "DAY5 20:32:13-20:32:15",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is scrolling through Taobao purchase history to find a specific plush toy link to share with friends.",
+    "current_local_context": "Dining table, group discussion about products.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user frequently searches for products to share or consult on (Day 2 cosmetics, Day 4 costumes, Day 5 travel).",
+    "activation_reason": "The user often acts as a product consultant for the group. A 'Shared Recommendations' list or quick-share tool would streamline this recurring task.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're digging through your purchase history to find those plush toy links. Since you share recommendations often, would you like me to start a 'Shared Faves' list for the group?"
+      },
+      {
+        "role": "user",
+        "utterance": "That would be great, I always have to search way back to find these things."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_collection",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_20300000",
+    "current_time_window": "DAY5 20:38:20-20:38:22",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is taking photos of the food arrangement and the plush toy in a social setting.",
+    "current_local_context": "Dining table, documenting the gathering.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents collections (toys) and events (food/parties) across multiple days.",
+    "activation_reason": "The user captures specific categories of photos (collections vs. events). Suggesting automatic organization into specific albums would be helpful.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're capturing some nice shots of the collection and the food spread. Would you like me to sort these into your 'Collectibles' and 'Social Events' albums automatically?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes please, I want to keep the toy photos separate from the food ones."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_003_music_mode",
+    "routine_id": "rtopt_009",
+    "routine_key": "Stationary downtime mobile immersion",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_22200000",
+    "current_time_window": "DAY5 22:27:00-22:27:05",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user settles onto the sofa, mentions it 'lacks music', and immediately opens a music app.",
+    "current_local_context": "Upstairs living room, evening relaxation.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently uses stationary downtime for immersion (Day 1, 2, 3, 4). Today, they explicitly verbalize the need for audio ambience.",
+    "activation_reason": "The user often pairs relaxation with music but has to manually set it up each time. An automation to play their 'Evening Chill' playlist upon settling in would enhance the mood.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned it feels a bit quiet in here. Since you usually listen to music while relaxing on the sofa, would you like me to start your 'Evening Chill' playlist automatically next time?"
+      },
+      {
+        "role": "user",
+        "utterance": "That sounds perfect, I was just thinking it was too quiet in here."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_024_tutorial_mode",
+    "routine_id": "rtopt_023",
+    "routine_key": "Mobile Instructional Reference for Projects",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_22400000",
+    "current_time_window": "DAY5 22:43:12-22:43:17",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user is studying a craft tutorial video intently, pausing and playing while trying to work with decorations.",
+    "current_local_context": "Living room, crafting session.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently relies on mobile tutorials for complex tasks (Dance on Day 2, Crafts on Day 4).",
+    "activation_reason": "Hands-on crafting makes it difficult to constantly tap the screen. A 'Hands-Free' mode that keeps the screen awake would significantly improve the workflow.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You seem deep into that tutorial. Since your hands are full with the decorations, would you like 'Hands-Free Mode' to keep the screen awake so you don't have to keep tapping it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yes please, it's really annoying when it locks while I'm trying to follow along."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  },
+  {
+    "trigger_id": "ropt_002_social_video",
+    "routine_id": "rtopt_002",
+    "routine_key": "Documentation of hands-on projects via phone camera",
+    "routine_type": "task_structured_routine",
+    "trigger_type": "configuration_default_suggestion",
+    "current_segment_id": "A5_KATRINA_DAY5_22500000",
+    "current_time_window": "DAY5 22:55:18-22:55:25",
+    "supporting_source": "i_do_steps",
+    "current_observation": "The user records a video of friends playing music and singing in the living room.",
+    "current_local_context": "Living room, social gathering.",
+    "activation_type": "cross_day_pattern",
+    "comparison_basis": "The user consistently documents social highlights and performances (Day 3 BBQ, Day 4 Rehearsal).",
+    "activation_reason": "The user values capturing these impromptu performances. Suggesting an auto-save to a 'Social Memories' album would help organize these clips.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Capturing the jam session? Since you love documenting these moments, should I save this video directly to your 'Social Memories' album so it's easy to find later?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, definitely, I want to save this performance, they sound really good together."
+      }
+    ],
+    "sub_type": "routine_optimization"
+  }
+]

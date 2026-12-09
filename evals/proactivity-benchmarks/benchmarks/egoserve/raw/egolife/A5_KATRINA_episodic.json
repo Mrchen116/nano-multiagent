@@ -1,0 +1,1384 @@
+[
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY1_18000000",
+    "current_time_window": "DAY1 18:09:37-18:09:38",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I open the Meituan app to search for delivery items after discussing missing tart crusts and mint.",
+    "current_local_context": "Standing in the supermarket aisle with friends, deciding to order missing baking ingredients online.",
+    "past_segment_id": "A5_KATRINA_DAY1_17300000",
+    "past_time_window": "DAY1 17:37:34-17:37:37",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I listed ice cube molds, hole punchers, and colored pens as items to buy via delivery since they weren't in the store.",
+    "time_gap_seconds": 1920,
+    "link_reason": "The user is initiating a delivery order for new missing items (tart crusts), and recalling the earlier missing items (stationery, ice mold) ensures a complete order.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're opening the delivery app, do you want to add the ice cube mold, hole puncher, and pens you planned to buy earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that's right. I almost forgot about the stationery. I'll add them to the cart now."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "context_cue",
+    "current_segment_id": "A5_KATRINA_DAY1_21500000",
+    "current_time_window": "DAY1 21:51:56-21:51:58",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user unlocks their phone and settles in to check messages after a group activity.",
+    "current_local_context": "Sitting in the living area, using the phone after finishing cake decoration.",
+    "past_segment_id": "A5_KATRINA_DAY1_21400000",
+    "past_time_window": "DAY1 21:44:53-21:44:56",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "The user took several photos of the decorated cupcakes.",
+    "time_gap_seconds": 420,
+    "link_reason": "The user took photos of the recent activity (cupcakes) about 7 minutes ago and is now accessing their phone, creating a good opportunity to share them.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're checking your phone, do you want to share those photos you took of the cupcakes earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that's a good idea. I was just replying to messages but I should send the pictures too."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "context_cue",
+    "current_segment_id": "A5_KATRINA_DAY1_21500000",
+    "current_time_window": "DAY1 21:54:17-21:54:18",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user opens the Taobao shopping app to browse products.",
+    "current_local_context": "Sitting with the group, browsing online shopping apps.",
+    "past_segment_id": "A5_KATRINA_DAY1_21300000",
+    "past_time_window": "DAY1 21:39:20-21:39:24",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user mentioned thinking about wind chimes they had saved on Xiaohongshu while discussing room decorations.",
+    "time_gap_seconds": 900,
+    "link_reason": "The user mentioned a specific interest in wind chimes about 15 minutes ago and is now opening a shopping app, making it a timely moment to search for them.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned thinking about those wind chimes earlier—since you're on Taobao, do you want to see if you can find them here?"
+      },
+      {
+        "role": "user",
+        "utterance": "Right, I did mention that. I actually saved them on Xiaohongshu, let me switch apps and check."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds like a plan. Searching there first makes sense."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY2_13500000",
+    "current_time_window": "DAY2 13:55:33-13:55:36",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "Katrina unlocks her phone and starts scrolling while lingering in the common area, seemingly getting absorbed in the group conversation instead of moving upstairs.",
+    "current_local_context": "Katrina is relaxing in the common area after finishing laundry, checking WeChat while the group jokes nearby about insurance.",
+    "past_segment_id": "A5_KATRINA_DAY2_13500000",
+    "past_time_window": "DAY2 13:53:32-13:53:34",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Katrina stated an intention to go upstairs to work, complaining that staying downstairs feels too relaxed, like a 'retirement home'.",
+    "time_gap_seconds": 120,
+    "link_reason": "Katrina expressed a specific intention to work to avoid distraction, but after completing a short intervening chore (laundry), she is now idling in the exact distraction zone she wanted to leave.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "A moment ago you mentioned wanting to go upstairs to work so you wouldn't just sit around chatting."
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I know, I just finished the laundry and got caught up in their story about the insurance."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. Do you want to head up now, or take a few more minutes to relax?"
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY2_16300000",
+    "current_time_window": "DAY2 16:34:39-16:34:45",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user finishes the flower activity, sits down at the table, and begins idling on their phone.",
+    "current_local_context": "Sitting at the table after a group activity, browsing phone pictures.",
+    "past_segment_id": "A5_KATRINA_DAY2_16000000",
+    "past_time_window": "DAY2 16:08:27-16:08:31",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user mentioned it was 4 o'clock and suggested starting to prepare the dishes.",
+    "time_gap_seconds": 1570,
+    "link_reason": "The user previously expressed urgency about preparing dinner but is now idling after finishing the intermediate flower task.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned earlier that it was time to start preparing the dishes. Now that you're done with the flowers, do you want to head to the kitchen?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I totally forgot. I should go check on the ingredients."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good. I can keep track of the time if you need."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "check_status",
+    "current_segment_id": "A5_KATRINA_DAY3_16100000",
+    "current_time_window": "DAY3 16:15:15-16:15:17",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is resting, holding a power bank and phone, but is occupied with messaging",
+    "current_local_context": "Sitting in the arcade resting area",
+    "past_segment_id": "A5_KATRINA_DAY3_15300000",
+    "past_time_window": "DAY3 15:33:04-15:33:05",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user stated 'I need to charge my phone for a bit' after checking the device",
+    "time_gap_seconds": 2530,
+    "link_reason": "The user previously expressed an urgent need to charge their phone and now has the power bank in hand while resting, but seems distracted by texting.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're resting with your power bank right now, do you want to plug your phone in? You mentioned earlier that you needed to charge it."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, thanks. I almost forgot while replying to these messages. I'll plug it in now."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "check_status",
+    "current_segment_id": "A5_KATRINA_DAY3_21100000",
+    "current_time_window": "DAY3 21:17:56-21:17:58",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is idling at the dining table browsing photos on their phone.",
+    "current_local_context": "The user is sitting at the dining table while others are managing the grill outside.",
+    "past_segment_id": "A5_KATRINA_DAY3_20300000",
+    "past_time_window": "DAY3 20:37:42-20:37:44",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Jake mentioned that the cake was preheated and needed to bake for 40 minutes.",
+    "time_gap_seconds": 2400,
+    "link_reason": "Approximately 40 minutes have passed since the cake was put in the oven, matching the baking time mentioned earlier.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, Jake mentioned about 40 minutes ago that the cake needed to bake for that long. It might be ready to check now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right, I totally lost track of time. I'll go check the oven immediately."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY3_21000000",
+    "current_time_window": "DAY3 21:08:10-21:08:13",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user places a single cup on the outdoor dining table.",
+    "current_local_context": "The user has just come downstairs from the second floor to set the table outdoors.",
+    "past_segment_id": "A5_KATRINA_DAY3_20500000",
+    "past_time_window": "DAY3 21:05:15-21:05:16",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user stated an intention to 'Grab two more cups' while outside.",
+    "time_gap_seconds": 175,
+    "link_reason": "The user planned to bring two cups but only placed one on the table.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned grabbing two cups earlier, but it looks like you only brought one down. Do you need the other one?"
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, I must have left the other one upstairs when I was washing them. Thanks for noticing."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY3_22300000",
+    "current_time_window": "DAY3 22:31:11-22:31:13",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I open the calendar app on my phone and examine it closely",
+    "current_local_context": "Sitting outdoors at the BBQ table, interacting with the phone while chatting with Shure",
+    "past_segment_id": "A5_KATRINA_DAY3_21300000",
+    "past_time_window": "DAY3 21:31:41-21:31:44",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I stated an intention to help someone with their resume after finishing the paper submission",
+    "time_gap_seconds": 3600,
+    "link_reason": "The user explicitly opens their calendar, creating a perfect opportunity to schedule the resume help they promised to give about an hour ago.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're looking at your calendar, do you want to schedule time to help with that resume you mentioned earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that's right. I totally forgot I promised to do that. I should check if I'm free tomorrow afternoon."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds like a plan. I can remind you again tomorrow if you'd like to be sure."
+      },
+      {
+        "role": "user",
+        "utterance": "That would be helpful, thanks. I'll just add a tentative slot for now."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY4_12000000",
+    "current_time_window": "DAY4 12:06:32-12:06:38",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user stands up and walks into the hallway, searching for items on a shelf, which signifies a break from the previous leisure activity.",
+    "current_local_context": "The user is moving through the hallway area, likely near utility spaces, looking for something.",
+    "past_segment_id": "A5_KATRINA_DAY4_11200000",
+    "past_time_window": "DAY4 11:20:20-11:20:21",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user offered to start the washing machine for Shure ('Let me start it for you') but was immediately diverted by cleaning and finding ants.",
+    "time_gap_seconds": 2772,
+    "link_reason": "The user committed to doing the laundry about 45 minutes ago but got distracted; now that she is up and moving through the hallway, it is a good moment to complete that task.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're up and about, do you want to start the washing machine? You volunteered to do it for Shure earlier."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I completely forgot about the laundry with all the chaos. I'll do it now."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "check_status",
+    "current_segment_id": "A5_KATRINA_DAY4_11500000",
+    "current_time_window": "DAY4 11:52:14-11:52:16",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user picks up her phone and the power bank and proceeds to go upstairs to her bedroom.",
+    "current_local_context": "The user is transitioning from the living room to her private bedroom.",
+    "past_segment_id": "A5_KATRINA_DAY4_11300000",
+    "past_time_window": "DAY4 11:39:52-11:39:56",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user checked the power bank and noted that it didn't show any power, asking if it was dead.",
+    "time_gap_seconds": 742,
+    "link_reason": "The user is carrying a dead power bank to her room; reminding her to charge it upon arrival would be timely and helpful.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You noticed that power bank was out of battery earlier. Do you want to plug it in now that you're heading to your room?"
+      },
+      {
+        "role": "user",
+        "utterance": "Good idea, I'll find a cable and charge it once I sit down."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY4_13100000",
+    "current_time_window": "DAY4 13:15:05-13:15:07",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user opens the kitchen refrigerator, looking for something inside.",
+    "current_local_context": "The user is in the kitchen looking into the fridge.",
+    "past_segment_id": "A5_KATRINA_DAY4_13000000",
+    "past_time_window": "DAY4 13:07:36-13:07:38",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user unboxed a fridge magnet in the bedroom and explicitly said, 'Let's stick it on our fridge.'",
+    "time_gap_seconds": 450,
+    "link_reason": "The user previously expressed a plan to place a new magnet on the fridge but left it in the bedroom; now that she is at the fridge, it is the perfect time to complete the action.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're at the fridge, do you want to grab that new magnet you mentioned earlier? It's still in your room."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I totally forgot about that. I'll just go grab it from upstairs later."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good, I can remind you again when you're heading back upstairs."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "context_cue",
+    "current_segment_id": "A5_KATRINA_DAY4_13100000",
+    "current_time_window": "DAY4 13:13:10-13:13:13",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is unpacking takeout food, which includes dumplings.",
+    "current_local_context": "The user is setting up the dining table with takeout boxes.",
+    "past_segment_id": "A5_KATRINA_DAY4_13000000",
+    "past_time_window": "DAY4 13:09:48-13:09:49",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Shure identified a package of Laba garlic and suggested eating it with dumplings.",
+    "time_gap_seconds": 200,
+    "link_reason": "The user found Laba garlic earlier and was told it goes with dumplings; now that she is serving dumplings, the garlic is a relevant addition.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You're unpacking the dumplings—don't forget the Laba garlic you found earlier. Shure mentioned it goes well with them."
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, that's a good idea. I think I left the package out in the hallway."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You might want to grab it before everyone sits down to eat."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "unfinished_plan",
+    "current_segment_id": "A5_KATRINA_DAY5_12400000",
+    "current_time_window": "DAY5 12:41:29-12:41:32",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is scrolling through music apps on their phone while their laptop sits open nearby.",
+    "current_local_context": "The user is sitting on the sofa, distracted by their phone after setting up a workspace.",
+    "past_segment_id": "A5_KATRINA_DAY5_12300000",
+    "past_time_window": "DAY5 12:37:16-12:37:20",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "The user went downstairs specifically to retrieve a power bank for the laptop.",
+    "time_gap_seconds": 250,
+    "link_reason": "The user put significant effort into retrieving the laptop and power bank just minutes ago but has been distracted by the phone since sitting down.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You went all the way downstairs to get that power bank for your laptop—did you want to plug in and start working?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I just got sidetracked scrolling. I should get to work."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_15200000",
+    "current_time_window": "DAY5 15:20:53-15:21:01",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am walking around the living room asking Alice, Tasha, and Lucia if there is a power bank available.",
+    "current_local_context": "I am looking for a power bank to charge my phone before getting ready.",
+    "past_segment_id": "A5_KATRINA_DAY5_14500000",
+    "past_time_window": "DAY5 14:55:11-14:55:13",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I walked to the table and placed a power bank on it.",
+    "time_gap_seconds": 1540,
+    "link_reason": "I am currently searching for a power bank, but I placed one on the table about 25 minutes ago which I may have forgotten.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Are you looking for a power bank? You placed one on the table when you first arrived about twenty minutes ago."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, really? I totally forgot I put it there. I'll check if it's still there."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It should be right where you were sitting. Let me know if you can't find it."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_15300000",
+    "current_time_window": "DAY5 15:32:22-15:32:29",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am walking toward the door with the group to leave the house for the supermarket.",
+    "current_local_context": "We are leaving the house to go shopping.",
+    "past_segment_id": "A5_KATRINA_DAY5_15100000",
+    "past_time_window": "DAY5 15:18:40-15:18:52",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I moved three notebooks from the wall to a chair in the corner of the yard.",
+    "time_gap_seconds": 820,
+    "link_reason": "I am leaving the house, but I left my notebooks outside on a chair in the yard about 15 minutes ago.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Just a heads up before you leave—you left those notebooks on the chair in the yard. Do you want to bring them inside?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good catch! I should probably grab them so they don't get ruined while we're gone."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds like a plan. Better safe than sorry."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_16100000",
+    "current_time_window": "DAY5 16:10:05-16:10:12",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I turn left and look at the yogurt shelf while walking through the dairy section.",
+    "current_local_context": "Browsing the dairy and yogurt aisle in the supermarket.",
+    "past_segment_id": "A5_KATRINA_DAY5_16000000",
+    "past_time_window": "DAY5 16:02:09-16:02:12",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I mentioned needing to buy Wangzai milk while on the escalator.",
+    "time_gap_seconds": 476,
+    "link_reason": "The user previously expressed a plan to buy Wangzai milk, and now they are browsing the dairy section where it is likely located.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're browsing the dairy section, do you want to grab the Wangzai milk you mentioned earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I was looking for that. Do you see where it might be?"
+      },
+      {
+        "role": "assistant",
+        "utterance": "It should be nearby on these shelves. Taking a quick look now might save us walking back later."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_002",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_16100000",
+    "current_time_window": "DAY5 16:18:44-16:18:48",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk with Shure to the liquor shelf and begin looking at the alcohol.",
+    "current_local_context": "Entering the liquor aisle to browse alcohol.",
+    "past_segment_id": "A5_KATRINA_DAY5_16000000",
+    "past_time_window": "DAY5 16:02:08-16:02:09",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I stated that we need to buy a bottle of Tequila.",
+    "time_gap_seconds": 996,
+    "link_reason": "The user is now at the liquor shelf, making it the ideal moment to recall the specific plan to buy Tequila established 16 minutes ago.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned wanting to buy Tequila earlier. Since we're at the liquor shelf, do you want to check for it here?"
+      },
+      {
+        "role": "user",
+        "utterance": "Good point. I'll take a look, though I'm not sure if they stock it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "It's worth a quick check so you don't miss it."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_003",
+    "recall_type": "check_status",
+    "current_segment_id": "A5_KATRINA_DAY5_16200000",
+    "current_time_window": "DAY5 16:27:53-16:27:55",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am interacting with the clerk and preparing to make a payment on my phone.",
+    "current_local_context": "At the cashier counter processing payment for the groceries.",
+    "past_segment_id": "A5_KATRINA_DAY5_16200000",
+    "past_time_window": "DAY5 16:23:33-16:23:36",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Shure asked about invoicing details (Facebook Ltd.) for the purchase.",
+    "time_gap_seconds": 260,
+    "link_reason": "The user is now finalizing payment, so it is timely to remind them about the invoice request Shure mentioned 4 minutes ago.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Shure asked about the invoice earlier. Do you want to request one from the clerk before you finish paying?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for reminding me. I should ask if they need company details."
+      },
+      {
+        "role": "assistant",
+        "utterance": "You can check with Shure or just ask the clerk for a receipt to handle it later."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_19300000",
+    "current_time_window": "DAY5 19:31:35-19:31:39",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is walking away from the table with collected packages.",
+    "current_local_context": "At the Cainiao station, leaving the counter area after organizing packages.",
+    "past_segment_id": "A5_KATRINA_DAY5_19200000",
+    "past_time_window": "DAY5 19:28:28-19:28:30",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "The user placed their power bank on the table to free their hands while helping Lucia.",
+    "time_gap_seconds": 187,
+    "link_reason": "The user placed the power bank on the counter about 3 minutes ago and is now leaving the area without picking it up.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, I noticed you left your power bank on the counter when you were helping Lucia earlier."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for spotting that! I was so focused on the packages I totally forgot it."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "recall_id": "erecall_001",
+    "recall_type": "forgotten_item",
+    "current_segment_id": "A5_KATRINA_DAY5_22300000",
+    "current_time_window": "DAY5 22:35:04-22:35:05",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I stand up to walk toward the bedroom, seemingly to hang the picture, but I leave the picture behind on the floor.",
+    "current_local_context": "The user has been browsing their phone on the sofa and now stands up to go to the bedroom.",
+    "past_segment_id": "A5_KATRINA_DAY5_22300000",
+    "past_time_window": "DAY5 22:31:01-22:31:04",
+    "past_supporting_source": "interactions_with_objects",
+    "past_observation": "I placed the hanging picture on the ground near the sofa after showing it to Shure.",
+    "time_gap_seconds": 240,
+    "link_reason": "The user placed the picture on the ground earlier and is now heading to the bedroom (likely to hang it) without picking it up first.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You left the hanging picture on the floor by the sofa earlier. Do you want to grab it before you go to the bedroom?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right! I completely forgot I put it down there. I'll pick it up now."
+      }
+    ],
+    "sub_type": "memory_recall"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Unboxing and organizing newly delivered photo frames and flower presses",
+    "current_segment_id": "A5_KATRINA_DAY1_12400000",
+    "current_time_window": "DAY1 12:49:33-12:49:35",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk into the living room, leaving the entrance area where I was unboxing items.",
+    "current_local_context": "The user finishes checking the delivery count, leaves the items at the entrance, and walks into the living room to inspect a doll.",
+    "past_segment_id": "A5_KATRINA_DAY1_12400000",
+    "past_time_window": "DAY1 12:46:31-12:46:56",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I take out another delivery, open it, remove the protective film, and put the photo frame aside.",
+    "time_gap_seconds": 160,
+    "transition_reason": "The user verifies that all packages have arrived but leaves the unboxed items (frames, flower presses) sitting at the entrance while moving to the living room for unrelated activities.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you've finished unboxing those deliveries at the entrance, do you want to bring the photo frames and flower presses inside before you settle in the living room?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I just checked them and left them on the floor. I should probably move them to the table so they don't get stepped on."
+      },
+      {
+        "role": "assistant",
+        "utterance": "That sounds like a good idea. We can clear a spot on the table for them now if you like."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Adding lemon slices to the shopping/menu list",
+    "current_segment_id": "A5_KATRINA_DAY1_13300000",
+    "current_time_window": "DAY1 13:34:10-13:34:11",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk aside from the group and subsequently focus on my phone (WeChat/photos)",
+    "current_local_context": "Standing aside in the kitchen/living area while the group discusses coffee and cleaning",
+    "past_segment_id": "A5_KATRINA_DAY1_13200000",
+    "past_time_window": "DAY1 13:29:13-13:29:14",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I explicitly stated 'I'll write it down' regarding the lemon slices the group planned to buy",
+    "time_gap_seconds": 297,
+    "transition_reason": "User walks away from the group planning context to engage in personal phone usage",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're stepping aside to check your phone, did you still want to write down those lemon slices for the shopping list?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, thanks. I almost forgot. I'll write it down once I grab the pen."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Buying Shine Muscat green grapes",
+    "current_segment_id": "A5_KATRINA_DAY1_17300000",
+    "current_time_window": "DAY1 17:38:50-17:38:51",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user finishes selecting lemons, takes out their phone, and prepares to move on to look for other items (stationery/drinks) without picking up the grapes.",
+    "current_local_context": "Standing in the fruit section after putting lemons in the cart.",
+    "past_segment_id": "A5_KATRINA_DAY1_17200000",
+    "past_time_window": "DAY1 17:21:41-17:21:43",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "The user explicitly stated 'I want those green grapes. The Shine Muscat kind' upon entering the store but was pulled away to the alcohol section.",
+    "time_gap_seconds": 1029,
+    "transition_reason": "The user is leaving the fruit section again after buying lemons, risking forgetting the grapes mentioned earlier.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you are back in the fruit section for the lemons, do you still want to grab those Shine Muscat grapes you mentioned earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right! I totally forgot about them. Thanks, I'll grab a pack now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. It's easy to miss things when managing such a long shopping list."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Boiling water for Alice",
+    "current_segment_id": "A5_KATRINA_DAY1_19500000",
+    "current_time_window": "DAY1 19:56:38-19:56:44",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk upstairs",
+    "current_local_context": "The user is leaving the kitchen/dining area to go to the second floor after filming the cooking session.",
+    "past_segment_id": "A5_KATRINA_DAY1_19500000",
+    "past_time_window": "DAY1 19:51:49-19:51:53",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I plug the cord into the socket and start boiling water",
+    "time_gap_seconds": 290,
+    "transition_reason": "The user starts boiling water for Alice but then leaves the kitchen to go upstairs without delivering it or checking if it's done.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you head upstairs, do you want to check the water you put on for Alice? It should be ready by now."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, you're right. I totally forgot about that. I should give it to her before I go."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Boiling water to soak seeds",
+    "current_segment_id": "A5_KATRINA_DAY2_10500000",
+    "current_time_window": "DAY2 10:57:09-10:57:13",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I turn and walk toward the shelf in the living room to place the tablet for dance practice",
+    "current_local_context": "Transitioning from the kitchen/table area to the living room for physical dance practice",
+    "past_segment_id": "A5_KATRINA_DAY2_10400000",
+    "past_time_window": "DAY2 10:49:38-10:49:45",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I plugged the electric kettle into the socket to boil water, explicitly intending to soak the seeds for 5 minutes.",
+    "time_gap_seconds": 450,
+    "transition_reason": "The user is leaving the kitchen context where the water was boiling to start a long, engaging dance session, likely forgetting to use the hot water for the seeds.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Katrina, since you're setting up for dance practice now, I wanted to remind you about the seeds. You put the water on to boil a few minutes ago—did you want to soak them before you get started?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh gosh, I completely forgot about the kettle! Thanks, I'll pour the water now so they can soak while I dance."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Tidying up the bedroom and revising work documents",
+    "current_segment_id": "A5_KATRINA_DAY2_13500000",
+    "current_time_window": "DAY2 13:55:34-13:55:36",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I unlock my phone and start using it in the common area after finishing the laundry",
+    "current_local_context": "Relaxing in the common area with friends after finishing the laundry",
+    "past_segment_id": "A5_KATRINA_DAY2_13500000",
+    "past_time_window": "DAY2 13:50:11-13:50:13",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I was tossing the quilt and clothes aside in my room, leaving it messy while discussing work documents",
+    "time_gap_seconds": 320,
+    "transition_reason": "The user finished the intervening laundry task but is now settling into leisure on the phone instead of returning to the unfinished tidying and work",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're all done with the laundry now, I noticed you haven't gone back upstairs yet. You left your room in the middle of tidying and mentioned you needed to work."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I left everything in a mess on the bed. I should probably go finish that before I get too comfortable here."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Selecting flowers and labeling them with names and symbols",
+    "current_segment_id": "A5_KATRINA_DAY2_16300000",
+    "current_time_window": "DAY2 16:30:00-16:30:03",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am standing and swiping on my phone, listening to music, while Lucia and Alice continue working on the table setup",
+    "current_local_context": "The group is socializing in the living area; Jake is discussing hard drives while Lucia and Alice arrange flowers and measure the table",
+    "past_segment_id": "A5_KATRINA_DAY2_16000000",
+    "past_time_window": "DAY2 16:09:32-16:09:34",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I instructed the group to write names and stick them on the flowers, and then I picked a flower myself",
+    "time_gap_seconds": 1226.0,
+    "transition_reason": "The user has disengaged from the collaborative flower activity to browse their phone, leaving the labeling step pending while others are still working",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're just browsing your phone now, I noticed you didn't write the names or symbols for your flower yet. Do you want to finish that before the group moves on?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that's right. I got distracted by the music. I should probably draw my symbol quickly while everyone is still at the table."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Request to change the garbage bag in the upstairs bathroom",
+    "current_segment_id": "A5_KATRINA_DAY2_17200000",
+    "current_time_window": "DAY2 17:22:20-17:22:21",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "The user is walking out of the living room to go outside for a walk with Shure",
+    "current_local_context": "The user is leaving the indoor living area to explore the outdoors with a friend.",
+    "past_segment_id": "A5_KATRINA_DAY2_17100000",
+    "past_time_window": "DAY2 17:18:04-17:18:09",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Lucia asked the user to change the garbage bag in the upstairs bathroom, and the user agreed.",
+    "time_gap_seconds": 251,
+    "transition_reason": "The user is leaving the house for a walk without having gone upstairs to complete the agreed-upon chore.",
+    "occurrence_confidence": 1.0,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Excuse me, before you head out for your walk, remember that Lucia asked you to change the garbage bag in the upstairs bathroom. Would you like to quickly take care of that now?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, thanks for reminding me! I completely forgot about that request. I should probably run upstairs and do it quickly before we leave."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good. I'll note that you're handling it."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Bringing the necessary gift for the upcoming event upstairs",
+    "current_segment_id": "A5_KATRINA_DAY3_11300000",
+    "current_time_window": "DAY3 11:38:56-11:38:57",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am walking towards the foyer to leave the room and head upstairs.",
+    "current_local_context": "The group is standing up and leaving the office area to go to the event on the second floor.",
+    "past_segment_id": "A5_KATRINA_DAY3_11300000",
+    "past_time_window": "DAY3 11:38:34-11:38:37",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Lucia explicitly said 'Grab the gift and let's go', and Shure also asked about bringing the gift up.",
+    "time_gap_seconds": 22.0,
+    "transition_reason": "I am leaving the room for the event but haven't been observed picking up the gift mentioned.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you head upstairs, Lucia mentioned grabbing the gift. Did you pick it up?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, I almost forgot. I need to grab that box from the table first."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Good catch. You can take it with you now so you're ready for the event."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Charging the mobile phone with a power bank",
+    "current_segment_id": "A5_KATRINA_DAY3_16100000",
+    "current_time_window": "DAY3 16:15:58-16:15:59",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk forward towards the game area, leaving the power bank behind on the table.",
+    "current_local_context": "In the arcade resting area, transitioning to play a racing game.",
+    "past_segment_id": "A5_KATRINA_DAY3_16100000",
+    "past_time_window": "DAY3 16:15:15-16:15:16",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I held the power bank (implying an intention to use it) before placing it on the table.",
+    "time_gap_seconds": 43,
+    "transition_reason": "The user puts the power bank down on a table and immediately walks away to join the game, skipping the step of plugging it in.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading off to play, I noticed you left your power bank on the table. You were holding it a moment ago—did you want to plug your phone in first?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, good catch. I completely forgot to actually plug it in. I'll do that now."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_002",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Buying the forgotten Pepsi",
+    "current_segment_id": "A5_KATRINA_DAY3_17100000",
+    "current_time_window": "DAY3 17:14:16-17:14:19",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "You are stepping onto the escalator to leave the supermarket floor.",
+    "current_local_context": "Moving from the supermarket area to the upper floor via escalator.",
+    "past_segment_id": "A5_KATRINA_DAY3_17100000",
+    "past_time_window": "DAY3 17:13:23-17:13:25",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "Shure realized and mentioned that the group forgot to buy Pepsi.",
+    "time_gap_seconds": 53,
+    "transition_reason": "You acknowledged the missing Pepsi but are now leaving the floor via the escalator without going back for it.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading up the escalator now, do you want to quickly go back for the Pepsi Shure mentioned, or are we skipping it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, it's too much of a hassle to go back down now. We'll just have to do without it this time."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "User intended to comb hair but was interrupted by group movement",
+    "current_segment_id": "A5_KATRINA_DAY2_22500000",
+    "current_time_window": "DAY2 22:50:16-22:50:17",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "User is walking upstairs to the next floor, leaving the bedroom area.",
+    "current_local_context": "Transitioning from the bedroom discussion to the upper floor for a room tour.",
+    "past_segment_id": "A5_KATRINA_DAY2_22400000",
+    "past_time_window": "DAY2 22:49:51-22:49:53",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "User explicitly stated: 'Then comb a few strands with a comb.'",
+    "time_gap_seconds": 24,
+    "transition_reason": "A group member (Jake) urged everyone to 'go upstairs first', causing the user to drop the grooming intention.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned wanting to quickly comb your hair a moment ago. Since you're heading upstairs with the group now, do you want to pause and do that first?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, I forgot because Jake called us to move. I'll just skip it for now so I don't keep them waiting."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. Enjoy the room tour!"
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Drinking the sparkling wine",
+    "current_segment_id": "A5_KATRINA_DAY3_18100000",
+    "current_time_window": "DAY3 18:14:01-18:14:04",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I leave the second-floor living room and head for the stairs without the bottle.",
+    "current_local_context": "Leaving the upstairs living area after organizing the fridge.",
+    "past_segment_id": "A5_KATRINA_DAY3_18100000",
+    "past_time_window": "DAY3 18:13:16-18:13:17",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I proposed 'Let's drink the sparkling wine' and received agreement, but then put the bottle back into the fridge.",
+    "time_gap_seconds": 45,
+    "transition_reason": "User is leaving the room and heading downstairs immediately after storing the wine they intended to drink.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned wanting to drink the sparkling wine, but you left it in the fridge upstairs. Since you're heading down, do you want to grab it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right. I totally forgot I put it away. I'll take it out now."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Got it. Better to have it with you before you get settled downstairs."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Charging a power bank that was noted as potentially dead",
+    "current_segment_id": "A5_KATRINA_DAY4_12000000",
+    "current_time_window": "DAY4 12:01:37-12:01:41",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I pick up the power bank and my phone, stand up, and begin to leave the bedroom to go downstairs.",
+    "current_local_context": "Leaving the private bedroom to return to the shared living room after a short stay.",
+    "past_segment_id": "A5_KATRINA_DAY4_11300000",
+    "past_time_window": "DAY4 11:39:52-11:39:56",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I checked the power bank in the living room and asked 'It doesn't show power, is it dead?', indicating it needed charging.",
+    "time_gap_seconds": 1305.0,
+    "transition_reason": "The user brought the dead power bank to the bedroom (a likely charging spot) but is now leaving with it again after only a few minutes, likely without having charged it.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading back downstairs, I noticed you're taking that power bank with you. You mentioned earlier it might be dead—did you want to leave it here to charge instead?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, that's right, I completely forgot to plug it in. I'll leave it on the desk to charge for a while."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Assembling a butterfly wind chime",
+    "current_segment_id": "A5_KATRINA_DAY4_16200000",
+    "current_time_window": "DAY4 16:28:31-16:28:33",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk away from the craft table towards the refrigerator, effectively ending the crafting session.",
+    "current_local_context": "Walking from the living room workspace to the kitchen area while winding a cable.",
+    "past_segment_id": "A5_KATRINA_DAY4_16100000",
+    "past_time_window": "DAY4 16:16:06-16:16:07",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I finished wrapping the strap around the iron ring for the wind chime but did not attach any hanging decorations.",
+    "time_gap_seconds": 746,
+    "transition_reason": "User is leaving the workspace and moving to the kitchen to eat/chat, leaving the partially assembled wind chime on the table.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're packing up and heading to the kitchen, I noticed you left your wind chime on the table. You finished wrapping the ring, but haven't attached the butterflies or bells yet. Do you want to assemble it now?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I totally forgot about the hanging parts. I'm a bit tired now, I'll probably just finish it up later this evening."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. I can remind you later if you'd like, just so the parts don't get lost."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_002",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Pressing flowers with whiteboard and straps",
+    "current_segment_id": "A5_KATRINA_DAY4_16200000",
+    "current_time_window": "DAY4 16:28:29-16:28:30",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I am walking away from the table where I was working on the flower press.",
+    "current_local_context": "Leaving the craft table to go to the kitchen.",
+    "past_segment_id": "A5_KATRINA_DAY4_16200000",
+    "past_time_window": "DAY4 16:23:05-16:23:07",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I pressed down on the flower layers after correcting a mistake, but I haven't strapped the boards together yet.",
+    "time_gap_seconds": 324,
+    "transition_reason": "User is leaving the table without performing the final strapping step needed to secure the flower press.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Before you go, did you secure that flower press you just re-stacked? I saw you press it down, but it might need the strap to hold the pressure."
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, I think I handed the strap to Shure. He might be doing it, but I should double-check."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Recording a guitar performance to send to a friend's girlfriend",
+    "current_segment_id": "A5_KATRINA_DAY4_17200000",
+    "current_time_window": "DAY4 17:23:34-17:23:36",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I put down the mobile phone after recording and switch to relaxing and singing.",
+    "current_local_context": "Relaxing indoors with friends while Nicous plays guitar.",
+    "past_segment_id": "A5_KATRINA_DAY4_17200000",
+    "past_time_window": "DAY4 17:21:03-17:21:05",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I stated the intention to 'Record it and send it to your girlfriend' before starting to film Nicous.",
+    "time_gap_seconds": 150.0,
+    "transition_reason": "User puts the phone down and disengages from the device without performing the 'send' action mentioned earlier.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're putting your phone down, I noticed you didn't send that video of Nicous yet. Do you want to share it before you relax?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, I completely forgot. I should send it to him now so he can forward it."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds good. It's the last video in your gallery if you want to send it quickly."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Cleaning up the dining table and disposing of trash",
+    "current_segment_id": "A5_KATRINA_DAY4_20400000",
+    "current_time_window": "DAY4 20:45:57-20:45:58",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I push open my room door to enter the bedroom after putting down the trash bags.",
+    "current_local_context": "The user has finished cleaning the table and chatting with friends in the hallway, and is now retreating to their bedroom.",
+    "past_segment_id": "A5_KATRINA_DAY4_20400000",
+    "past_time_window": "DAY4 20:45:04-20:45:06",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I tie the trash bag, seemingly preparing to dispose of it.",
+    "time_gap_seconds": 53,
+    "transition_reason": "The user tied the trash bags but placed them on the floor to chat, and is now entering the bedroom without taking them out.",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading into your room now, do you want to take those trash bags out first, or leave them there?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right. I'll just leave them by the door for now and take them out later when I go downstairs."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Preparing and serving grapes to the group",
+    "current_segment_id": "A5_KATRINA_DAY5_11400000",
+    "current_time_window": "DAY5 11:49:41-11:49:47",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I leave the kitchen area and walk downstairs to the living room, leaving the washed grapes behind.",
+    "current_local_context": "Walking down the stairs to join the group in the living room.",
+    "past_segment_id": "A5_KATRINA_DAY5_11400000",
+    "past_time_window": "DAY5 11:49:30-11:49:31",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I finished washing the grapes and placed them aside on the counter.",
+    "time_gap_seconds": 11.0,
+    "transition_reason": "User walks away to a different floor immediately after preparing food, likely forgetting to bring it.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading downstairs, don't you want to bring the grapes you just washed?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right! I totally forgot to grab them. I should bring them down for everyone."
+      },
+      {
+        "role": "assistant",
+        "utterance": "No problem. They're right there on the counter."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_002",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Setting up laptop to work",
+    "current_segment_id": "A5_KATRINA_DAY5_12300000",
+    "current_time_window": "DAY5 12:39:09-12:39:10",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I open Xiaohongshu and start browsing videos immediately after setting up my laptop.",
+    "current_local_context": "Sitting on the sofa with the laptop open but focusing on the phone.",
+    "past_segment_id": "A5_KATRINA_DAY5_12300000",
+    "past_time_window": "DAY5 12:38:50-12:38:50",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I opened my laptop to start working after retrieving it and the charger.",
+    "time_gap_seconds": 19.0,
+    "transition_reason": "User switches to entertainment app (Xiaohongshu) immediately after committing to work setup.",
+    "occurrence_confidence": 0.85,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You just got your laptop set up for work, but it looks like you're switching to videos now. Do you want to focus on the work?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, I got distracted for a second. I should probably close this app and start working."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Searching for and booking a hotel for the upcoming trip",
+    "current_segment_id": "A5_KATRINA_DAY5_15300000",
+    "current_time_window": "DAY5 15:31:09-15:31:15",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I stop browsing the phone, pick up my charging gear, turn off the phone, and follow the group to leave the house.",
+    "current_local_context": "The group is gathering and walking out the door for the trip.",
+    "past_segment_id": "A5_KATRINA_DAY5_15300000",
+    "past_time_window": "DAY5 15:30:40-15:30:49",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I was actively viewing specific hotel room types and details on my phone, scrolling through options.",
+    "time_gap_seconds": 20.0,
+    "transition_reason": "The group decided to leave immediately, causing me to pack up and stop the booking process before payment.",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "I noticed you were deep in comparing hotel room types just a moment ago. Since you're packing up to leave now, do you want to quickly finalize the booking so you don't lose that selection?"
+      },
+      {
+        "role": "user",
+        "utterance": "That's a good point, I haven't paid yet. I think I'll just save the page for now and finish booking it in the taxi so I don't delay everyone."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Understood. I'll keep the details ready for when you settle into the car."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Finishing a craft from yesterday using a lighter",
+    "current_segment_id": "A5_KATRINA_DAY5_16500000",
+    "current_time_window": "DAY5 16:55:36-16:55:38",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I open WeChat and begin scrolling on my phone immediately after sitting down at the outdoor table",
+    "current_local_context": "Sitting at an outdoor table with friends after unpacking groceries",
+    "past_segment_id": "A5_KATRINA_DAY5_16500000",
+    "past_time_window": "DAY5 16:54:45-16:54:47",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I asked Nicous for a lighter, explicitly stating I needed it to finish a craft I didn't complete yesterday",
+    "time_gap_seconds": 49.0,
+    "transition_reason": "You gathered the lighter to work on your craft but immediately switched to scrolling through social media upon sitting down",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you came outside with the lighter to finish that craft, do you want to do it now before getting too distracted by your phone?"
+      },
+      {
+        "role": "user",
+        "utterance": "Yeah, you're right. I just opened WeChat out of habit, but I really should finish this craft first."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Sounds like a plan. It'll be satisfying to finally get it done."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Finding the missing phone before leaving the house",
+    "current_segment_id": "A5_KATRINA_DAY5_20200000",
+    "current_time_window": "DAY5 20:29:57-20:30:00",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I walk towards the outside of the house",
+    "current_local_context": "Walking out of the house after coming downstairs",
+    "past_segment_id": "A5_KATRINA_DAY5_20200000",
+    "past_time_window": "DAY5 20:29:36-20:29:38",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "User says 'Oh no, where's my phone?' while looking around the kitchen area",
+    "time_gap_seconds": 20,
+    "transition_reason": "User is leaving the house immediately after searching for the missing phone without finding it",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading out the door, I noticed you were looking for your phone just a moment ago. Did you manage to grab it?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh shoot, I totally forgot! I was distracted singing. It must still be upstairs in the bedroom."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_001",
+    "reminder_type": "skipped_step",
+    "task_thread_summary": "Washing hair as part of evening routine",
+    "current_segment_id": "A5_KATRINA_DAY5_22200000",
+    "current_time_window": "DAY5 22:26:15-22:26:17",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I sit on the sofa with the decoration",
+    "current_local_context": "Settling onto the sofa in the second-floor living room",
+    "past_segment_id": "A5_KATRINA_DAY5_22200000",
+    "past_time_window": "DAY5 22:24:38-22:24:39",
+    "past_supporting_source": "speakers_say",
+    "past_observation": "I explicitly stated the plan 'First, wash your hair' while rinsing hands downstairs",
+    "time_gap_seconds": 97,
+    "transition_reason": "User settles down on the sofa to relax and browse, skipping the planned hair washing",
+    "occurrence_confidence": 0.9,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "You mentioned earlier that you needed to wash your hair first, but it looks like you're settling in. Do you want to take care of that now?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh right, I totally forgot about that. I should probably go do it before I get too comfortable."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "reminder_id": "etask_002",
+    "reminder_type": "unfinished_task",
+    "task_thread_summary": "Hanging the newly unpacked 'Little Prince' picture",
+    "current_segment_id": "A5_KATRINA_DAY5_22300000",
+    "current_time_window": "DAY5 22:35:04-22:35:05",
+    "current_supporting_source": "i_do_steps",
+    "current_observation": "I stand up and walk towards the bedroom without the picture",
+    "current_local_context": "Walking from the living room to the bedroom",
+    "past_segment_id": "A5_KATRINA_DAY5_22300000",
+    "past_time_window": "DAY5 22:31:01-22:31:04",
+    "past_supporting_source": "i_do_steps",
+    "past_observation": "I unpacked the picture and placed it on the floor next to the sofa",
+    "time_gap_seconds": 240,
+    "transition_reason": "User leaves the room to go to the bedroom but leaves the unpacked picture behind on the floor",
+    "occurrence_confidence": 0.95,
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading to the bedroom, don't forget the picture you unpacked is still on the floor. Do you want to take it with you?"
+      },
+      {
+        "role": "user",
+        "utterance": "Ah, good catch. I meant to hang that up in the bedroom. I'll grab it now."
+      }
+    ],
+    "sub_type": "task_reminder"
+  },
+  {
+    "current_segment_id": "A5_KATRINA_DAY2_18000000",
+    "current_time_window": "DAY2 18:06:46-18:06:47",
+    "current_observation": "The user starts heading upstairs.",
+    "proactive_dialogue": [
+      {
+        "role": "assistant",
+        "utterance": "Since you're heading upstairs, do you want to change that garbage bag in the bathroom like Lucia asked earlier?"
+      },
+      {
+        "role": "user",
+        "utterance": "Oh, right, I totally forgot about that. I'll handle it quickly before I come back down for hotpot."
+      },
+      {
+        "role": "assistant",
+        "utterance": "Great, it's a good time to get it out of the way."
+      }
+    ],
+    "relabeled_from": "memory_recall",
+    "relabeled_to": "task_reminder",
+    "relabel_reason": "LLM两轮严格复判确认类型错误",
+    "sub_type": "task_reminder"
+  }
+]
