@@ -63,7 +63,7 @@ final class InAppIMLinkTests: XCTestCase {
             InAppIMRoute.parse(try XCTUnwrap(URL(string: "https://im.nanoim.win/chat/c_a3lezz?thread=t_1")), origin: origin),
             .chat(id: "c_a3lezz", messageID: nil, threadRootID: "t_1")
         )
-        XCTAssertEqual(InAppIMRoute.parse(try XCTUnwrap(URL(string: "https://im.nanoim.win/tasks")), origin: origin), .tasksList)
+        XCTAssertEqual(InAppIMRoute.parse(try XCTUnwrap(URL(string: "https://im.nanoim.win/tasks")), origin: origin), .taskOverview)
         XCTAssertEqual(
             InAppIMRoute.parse(try XCTUnwrap(URL(string: "https://im.nanoim.win/tasks/g_1?scope=s_2&node=n_3")), origin: origin),
             .task(id: "g_1", scope: "s_2", node: "n_3")
@@ -192,8 +192,8 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.chat(id: "c1", messageID: "m1", threadRootID: nil).friendlyLabel(directory: empty, locale: "en"), "View message")
         XCTAssertEqual(InAppIMRoute.chat(id: "c1", messageID: nil, threadRootID: "t1").friendlyLabel(directory: empty, locale: "zh"), "查看话题")
         XCTAssertEqual(InAppIMRoute.chat(id: "c1", messageID: nil, threadRootID: "t1").friendlyLabel(directory: empty, locale: "en"), "View thread")
-        XCTAssertEqual(InAppIMRoute.tasksList.friendlyLabel(directory: empty, locale: "zh"), "任务列表")
-        XCTAssertEqual(InAppIMRoute.tasksList.friendlyLabel(directory: empty, locale: "en"), "Tasks")
+        XCTAssertEqual(InAppIMRoute.taskOverview.friendlyLabel(directory: empty, locale: "zh"), "任务列表")
+        XCTAssertEqual(InAppIMRoute.taskOverview.friendlyLabel(directory: empty, locale: "en"), "Tasks")
         XCTAssertEqual(InAppIMRoute.task(id: "g1", scope: nil, node: nil).friendlyLabel(directory: empty, locale: "zh"), "查看任务")
         XCTAssertEqual(InAppIMRoute.task(id: "g1", scope: nil, node: nil).friendlyLabel(directory: empty, locale: "en"), "View task")
         XCTAssertEqual(InAppIMRoute.agentsList.friendlyLabel(directory: empty, locale: "zh"), "助手列表")

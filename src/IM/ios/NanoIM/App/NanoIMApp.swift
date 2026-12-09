@@ -731,7 +731,7 @@ private struct RootTabs: View {
             chat.messageLocation = location
             openChat(convID)
 
-        case .tasksList:
+        case .taskOverview:
             dismissPresentedSheets()
             taskNavigationID = UUID()
             selectedTab = 1

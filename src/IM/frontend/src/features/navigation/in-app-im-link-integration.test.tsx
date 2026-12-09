@@ -28,30 +28,18 @@ vi.mock("../../desktop/desktop-api", () => ({
 
 function makeDesktopBoot(platform: "darwin-arm64" | "win32-x64") {
   return {
-    imOrigin: "https://im.nanoim.win",
-    contextEpoch: 1,
-    platform,
-    seedReady: true,
-    seedError: null,
-    hostLogPath: "/tmp/crewden.log",
-    pendingServerSwitch: null,
-    deepLinkError: null,
-    hasStoredSession: true,
-    cachedUser: null,
+    imOrigin: "https://im.nanoim.win", contextEpoch: 1, platform,
+    seedReady: true, seedError: null, hostLogPath: "/tmp/crewden.log",
+    pendingServerSwitch: null, deepLinkError: null, hasStoredSession: true, cachedUser: null,
   };
 }
 
 function LocationProbe() {
   const loc = useLocation();
-  return (
-    <div data-testid="loc">
-      {loc.pathname}
-      {loc.search}
-      {loc.state && typeof loc.state === "object" && "sourceReturnUrl" in loc.state
-        ? `|return=${String((loc.state as { sourceReturnUrl?: string }).sourceReturnUrl)}`
-        : ""}
-    </div>
-  );
+  const ret = loc.state && typeof loc.state === "object" && "sourceReturnUrl" in loc.state
+    ? `|return=${String((loc.state as { sourceReturnUrl?: string }).sourceReturnUrl)}`
+    : "";
+  return <div data-testid="loc">{loc.pathname}{loc.search}{ret}</div>;
 }
 
 describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM links", () => {
@@ -59,13 +47,7 @@ describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM lin
     openDesktopExternalMock.mockClear();
     reportDesktopAttentionMock.mockClear();
     useAuthStore.setState({
-      user: {
-        id: "user-1",
-        username: "tester",
-        display_name: "Tester",
-        owner_id: "owner-1",
-        role: "member",
-      } as never,
+      user: { id: "user-1", username: "tester", display_name: "Tester", owner_id: "owner-1", role: "member" } as never,
       accessToken: "test-token",
     });
   });
@@ -114,11 +96,7 @@ describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM lin
         { initialEntries: ["/chat/pa"] },
       );
 
-      render(
-        <QueryClientProvider client={queryClient}>
-          <RouterProvider router={router} />
-        </QueryClientProvider>,
-      );
+      render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>);
 
       // Bare URL starts with fallback label and keeps canonical public href (not loopback).
       const chatLink = screen.getByRole("link", { name: "Open chat" });
@@ -128,9 +106,7 @@ describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM lin
 
       // Hydrating real production React Query cache keys updates friendly labels without refetching.
       act(() => {
-        queryClient.setQueryData(["chat", "conversations"], [
-          { id: "c_a3lezz", title: "家庭健康助手" },
-        ]);
+        queryClient.setQueryData(["chat", "conversations"], [{ id: "c_a3lezz", title: "家庭健康助手" }]);
         queryClient.setQueryData(["contacts", "user-1"], [
           { id: "contact-1", agent_id: "family-health-assistant", display_name: "家庭健康助手" },
         ]);
@@ -159,9 +135,7 @@ describe("bugfix-911 M1 integration: Web & Desktop (macOS/Windows) in-app IM lin
 
       // Unhandled plain anchor for known route `/settings/nodes/node-1/agents/new` navigates in-app via DesktopRouteAttentionLayout.
       fireEvent.click(screen.getByRole("link", { name: "新建节点助手" }));
-      await waitFor(() => {
-        expect(screen.getByTestId("loc")).toHaveTextContent("/settings/nodes/node-1/agents/new");
-      });
+      await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent("/settings/nodes/node-1/agents/new"));
       expect(openDesktopExternalMock).not.toHaveBeenCalled();
     },
   );

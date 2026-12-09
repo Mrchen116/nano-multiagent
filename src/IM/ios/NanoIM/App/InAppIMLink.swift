@@ -47,7 +47,7 @@ enum AgentDetailTab: String, Equatable, Hashable, Sendable {
 enum InAppIMRoute: Equatable, Hashable, Sendable {
     case chatList
     case chat(id: String, messageID: String?, threadRootID: String?)
-    case tasksList
+    case taskOverview
     case task(id: String, scope: String?, node: String?)
     case agentsList
     case agentCreate(nodeID: String?)
@@ -98,7 +98,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             case "chat":
                 return .chatList
             case "tasks":
-                return .tasksList
+                return .taskOverview
             case "settings":
                 return .agentsList
             case "me":
@@ -226,7 +226,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             if let title { return title }
             return text("打开会话", "Open chat")
 
-        case .tasksList:
+        case .taskOverview:
             return text("任务列表", "Tasks")
 
         case .task:

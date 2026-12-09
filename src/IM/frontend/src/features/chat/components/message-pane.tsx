@@ -2496,6 +2496,9 @@ function renderInlineContent(
 }
 
 function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+  if (!text.includes("://")) {
+    return <span key={keyPrefix}>{text}</span>;
+  }
   const segments = splitBareUrls(text);
   if (segments.length === 1 && segments[0]?.kind === "text") {
     return <span key={keyPrefix}>{text}</span>;
@@ -2537,6 +2540,9 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
     }
     if (part.startsWith("**") && part.endsWith("**")) {
       return <strong key={idx}>{renderInlineTextWithLinks(part.slice(2, -2), `b-${idx}`, linkOpensInNewTab)}</strong>;
+    }
+    if (!part.includes("://")) {
+      return <span key={idx}>{part}</span>;
     }
     return <React.Fragment key={idx}>{renderInlineTextWithLinks(part, `t-${idx}`, linkOpensInNewTab)}</React.Fragment>;
   });
