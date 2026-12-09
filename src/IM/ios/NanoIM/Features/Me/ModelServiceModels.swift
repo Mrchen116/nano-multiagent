@@ -1,6 +1,81 @@
 import Foundation
 import Observation
 
+let allReasoningEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+let geminiReasoningEffortLevels = ["minimal", "low", "medium", "high"]
+
+func reasoningLevelLabel(_ level: String) -> String {
+    switch level {
+    case "off": return L("关闭思考", "Off")
+    case "none": return L("无", "None")
+    case "minimal": return L("极低", "Minimal")
+    case "low": return L("低", "Low")
+    case "medium": return L("中", "Medium")
+    case "high": return L("高", "High")
+    case "xhigh": return L("极高", "Extra high")
+    case "max": return L("最大", "Maximum")
+    default: return level
+    }
+}
+
+struct ReasoningEffortRow: Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var level: String
+    var value: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.level == rhs.level && lhs.value == rhs.value
+    }
+}
+
+enum ReasoningEffortsWire: Codable, Sendable, Equatable {
+    case disabled
+    case map([String: String?])
+
+    init(from decoder: Decoder) throws {
+        let single = try decoder.singleValueContainer()
+        if single.decodeNil() {
+            self = .disabled
+            return
+        }
+        let dict = try single.decode([String: String?].self)
+        self = .map(dict)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .disabled:
+            var single = encoder.singleValueContainer()
+            try single.encodeNil()
+        case .map(let dict):
+            var container = encoder.container(keyedBy: DynamicCodingKey.self)
+            for (key, value) in dict {
+                let codingKey = DynamicCodingKey(stringValue: key)
+                if let value {
+                    try container.encode(value, forKey: codingKey)
+                } else {
+                    try container.encodeNil(forKey: codingKey)
+                }
+            }
+        }
+    }
+
+    private struct DynamicCodingKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+}
+
+struct DiscoveredModel: Decodable, Sendable, Identifiable, Equatable {
+    let id: String
+    let name: String?
+    let context_window: Int?
+    let max_tokens: Int?
+    let input: [String]?
+}
+
 struct ModelServiceModel: Codable, Sendable, Equatable {
     // Model IDs remain editable; row identity must survive editing and removing adjacent rows.
     var editorID = UUID()
@@ -9,11 +84,104 @@ struct ModelServiceModel: Codable, Sendable, Equatable {
     var context_window: Int?
     var max_tokens: Int?
     var input: [String]?
-    private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input }
+    var reasoning_efforts: ReasoningEffortsWire? = nil
+    var reasoningRows: [ReasoningEffortRow]? = nil
+    var reasoningTouched = false
+
+    private enum CodingKeys: String, CodingKey { case id, display_name, context_window, max_tokens, input, reasoning_efforts }
+
+    init(
+        id: String,
+        display_name: String? = nil,
+        context_window: Int? = nil,
+        max_tokens: Int? = nil,
+        input: [String]? = nil,
+        reasoning_efforts: ReasoningEffortsWire? = nil
+    ) {
+        self.id = id
+        self.display_name = display_name
+        self.context_window = context_window
+        self.max_tokens = max_tokens
+        self.input = input
+        self.reasoning_efforts = reasoning_efforts
+        self.reasoningRows = Self.rows(from: reasoning_efforts)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        display_name = try c.decodeIfPresent(String.self, forKey: .display_name)
+        context_window = try c.decodeIfPresent(Int.self, forKey: .context_window)
+        max_tokens = try c.decodeIfPresent(Int.self, forKey: .max_tokens)
+        input = try c.decodeIfPresent([String].self, forKey: .input)
+        reasoning_efforts = try c.decodeIfPresent(ReasoningEffortsWire.self, forKey: .reasoning_efforts)
+        reasoningRows = Self.rows(from: reasoning_efforts)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(display_name, forKey: .display_name)
+        try c.encodeIfPresent(context_window, forKey: .context_window)
+        try c.encodeIfPresent(max_tokens, forKey: .max_tokens)
+        try c.encodeIfPresent(input, forKey: .input)
+        try c.encodeIfPresent(reasoning_efforts, forKey: .reasoning_efforts)
+    }
+
+    static func rows(from wire: ReasoningEffortsWire?) -> [ReasoningEffortRow]? {
+        guard case .map(let dict) = wire else { return nil }
+        let ordered = allReasoningEffortLevels.compactMap { level -> ReasoningEffortRow? in
+            guard let raw = dict[level] else { return nil }
+            return ReasoningEffortRow(level: level, value: raw ?? "")
+        }
+        return ordered.isEmpty ? nil : ordered
+    }
+
+    static func defaultRows(for protocolName: String?) -> [ReasoningEffortRow] {
+        if protocolName == "google-generative-ai" {
+            return geminiReasoningEffortLevels.map { ReasoningEffortRow(level: $0, value: $0) }
+        }
+        return [
+            ReasoningEffortRow(level: "off", value: ""),
+            ReasoningEffortRow(level: "low", value: "low"),
+            ReasoningEffortRow(level: "medium", value: "medium"),
+            ReasoningEffortRow(level: "high", value: "high"),
+        ]
+    }
+
+    func serializedReasoningEfforts(custom: Bool) -> ReasoningEffortsWire? {
+        guard custom else { return nil }
+        guard let rows = reasoningRows else {
+            return reasoningTouched ? .disabled : nil
+        }
+        var dict: [String: String?] = [:]
+        for row in rows {
+            dict[row.level] = row.level == "off" ? nil : row.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return .map(dict)
+    }
+
+    func reasoningValidationError(protocolName: String?) -> String? {
+        guard let rows = reasoningRows else { return nil }
+        if protocolName == "google-generative-ai" {
+            let allowed = Set(geminiReasoningEffortLevels)
+            if rows.contains(where: { !allowed.contains($0.level) || $0.value.trimmingCharacters(in: .whitespacesAndNewlines) != $0.level }) {
+                return L("Gemini API 协议仅支持 minimal、low、medium、high 四档，且每档 API 参数值须与档位名相同。", "Gemini API accepts only minimal, low, medium, and high levels, each with its level name as the API value.")
+            }
+        }
+        if rows.contains(where: { $0.level != "off" && $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return L("除 off 以外的档位都需要填写非空的 API 参数值。", "Every level besides off requires a non-empty API value.")
+        }
+        if !rows.contains(where: { $0.level != "off" }) {
+            return L("至少保留一个 off 以外的推理档位，或直接关闭推理等级开关。", "Keep at least one reasoning level besides off, or turn reasoning levels off.")
+        }
+        return nil
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.display_name == rhs.display_name && lhs.context_window == rhs.context_window &&
-        lhs.max_tokens == rhs.max_tokens && lhs.input == rhs.input
+        lhs.max_tokens == rhs.max_tokens && lhs.input == rhs.input && lhs.reasoningRows == rhs.reasoningRows &&
+        lhs.reasoningTouched == rhs.reasoningTouched
     }
 }
 
@@ -58,6 +226,8 @@ struct ModelServiceSetupError: Decodable, Sendable, Equatable {
     }
     let code: String
     let message: String
+    var http_status: Int? = nil
+    var failed_model: String? = nil
     var dependencies: [Dependency]? = nil
 }
 
@@ -73,13 +243,14 @@ struct ModelServiceSetupStatus: Decodable, Sendable, Equatable {
     let revision: String
     let services: [ModelService]
     let catalog: [ModelServiceCatalog]
+    let discovered_models: [DiscoveredModel]?
     let catalog_error: String?
     let operation: ModelServiceOperation?
     let error: ModelServiceSetupError?
 }
 
 struct ModelServiceSetupInput: Encodable, Sendable {
-    enum Action: String, Encodable, Sendable { case status, save, remove }
+    enum Action: String, Encodable, Sendable { case status, save, remove, discover }
     var action: Action
     var revision: String?
     var provider: String?
@@ -122,12 +293,59 @@ struct ModelServiceDraft: Equatable {
         models = [catalog.models.first?.draft ?? ModelServiceModel(id: "", input: ["text"])]
     }
 
+    var hasAnthropicTrailingV1: Bool {
+        guard source == "custom", protocolName == "anthropic-messages" else { return false }
+        let trimmed = base_url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasSuffix("/v1") || trimmed.hasSuffix("/v1/")
+    }
+
+    var baseURLPrompt: String {
+        switch protocolName {
+        case "anthropic-messages": return "https://api.example.com"
+        case "google-generative-ai": return "https://api.example.com/v1beta"
+        default: return "https://api.example.com/v1"
+        }
+    }
+
+    mutating func mergeDiscoveredModels(_ candidates: [DiscoveredModel], selectedIDs: Set<String>) {
+        let candidateIDs = Set(candidates.map(\.id))
+        var existingByID: [String: ModelServiceModel] = [:]
+        for item in models {
+            let trimmed = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { existingByID[trimmed] = item }
+        }
+        // Keep hand-entered models absent from the upstream listing intact.
+        let preservedManual = models.filter {
+            let trimmed = $0.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && !candidateIDs.contains(trimmed)
+        }
+        var adopted: [ModelServiceModel] = []
+        for candidate in candidates where selectedIDs.contains(candidate.id) {
+            if let existing = existingByID[candidate.id] {
+                adopted.append(existing)
+            } else {
+                adopted.append(ModelServiceModel(
+                    id: candidate.id,
+                    display_name: candidate.name,
+                    context_window: candidate.context_window,
+                    max_tokens: candidate.max_tokens,
+                    input: (candidate.input?.isEmpty == false) ? candidate.input : ["text"]
+                ))
+            }
+        }
+        models = preservedManual + adopted
+    }
+
     var validationError: String? {
         if display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请填写服务名称。", "Enter a service name.")
         }
         if source == "custom" && base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请填写 API 地址。", "Enter an API URL.")
+        }
+        if source == "custom" && protocolName == "google-generative-ai"
+            && api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !credential_stored {
+            return L("Gemini API 协议必须填写 API Key。", "Gemini API requires an API key.")
         }
         let ids = models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
         if ids.isEmpty || ids.contains("") || Set(ids).count != ids.count {
@@ -136,12 +354,20 @@ struct ModelServiceDraft: Equatable {
         if models.contains(where: { ($0.context_window.map { $0 <= 0 } ?? false) || ($0.max_tokens.map { $0 <= 0 } ?? false) }) {
             return L("上下文窗口和最大输出须为正整数，或留空使用默认值。", "Token limits must be positive integers, or blank for defaults.")
         }
+        if source == "custom" {
+            for (index, model) in models.enumerated() {
+                if let err = model.reasoningValidationError(protocolName: protocolName) {
+                    return "\(L("模型", "Model")) \(index + 1): \(err)"
+                }
+            }
+        }
         return nil
     }
 
     var payload: ModelServiceSetupInput {
         let trimmedKey = api_key.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = base_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCustom = source == "custom"
         return ModelServiceSetupInput(action: .save, revision: revision, provider: provider, source: source,
             display_name: display_name.trimmingCharacters(in: .whitespacesAndNewlines), protocolName: protocolName,
             base_url: trimmedURL.isEmpty ? nil : trimmedURL,
@@ -150,6 +376,7 @@ struct ModelServiceDraft: Equatable {
                 value.id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
                 value.display_name = model.display_name?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.display_name?.isEmpty == true { value.display_name = nil }
+                value.reasoning_efforts = model.serializedReasoningEfforts(custom: isCustom)
                 return value
             }, api_key: trimmedKey.isEmpty ? nil : trimmedKey)
     }
@@ -177,6 +404,10 @@ extension IMClient {
     var needsReview = false
     var stoppedWaiting = false
     var uncertainSubmission = false
+    // Independent read-only discovery state so fetching models never touches write tracking or status cache.
+    var discovering = false
+    var discoveredModels: [DiscoveredModel]?
+    var discoverError: String?
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
 
@@ -201,9 +432,15 @@ extension IMClient {
         draft = value; originalDraft = value
     }
 
-    func closeEditor() { draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil }
+    func closeEditor() {
+        draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil
+        discoveredModels = nil; discoverError = nil
+    }
 
-    func clearFeedback() { error = nil; notice = nil; comparison = nil; needsReview = false }
+    func clearFeedback() {
+        error = nil; notice = nil; comparison = nil; needsReview = false
+        discoveredModels = nil; discoverError = nil
+    }
 
     func load(compare: Bool = false) async {
         guard !reading, !busy else { return }
@@ -222,6 +459,47 @@ extension IMClient {
         }
     }
 
+    func discover() async {
+        guard let draft, draft.source == "custom", !discovering, !busy, !pending else { return }
+        let trimmedURL = draft.base_url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty,
+              let parsed = URL(string: trimmedURL),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            discoverError = L("请先填写有效的 HTTP 或 HTTPS API 地址。", "Enter a valid HTTP or HTTPS API URL first.")
+            return
+        }
+        discovering = true
+        discoverError = nil
+        defer { discovering = false }
+        let trimmedKey = draft.api_key.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let result = try await client.modelServices(
+                nodeID: nodeID,
+                input: ModelServiceSetupInput(
+                    action: .discover,
+                    provider: draft.provider,
+                    protocolName: draft.protocolName ?? "openai-completions",
+                    base_url: trimmedURL,
+                    api_key: trimmedKey.isEmpty ? nil : trimmedKey
+                )
+            )
+            try Task.checkCancellation()
+            if let issue = result.error {
+                discoverError = formatModelServiceError(issue)
+                return
+            }
+            let models = result.discovered_models ?? []
+            if models.isEmpty {
+                discoverError = L("该服务没有返回可用模型，请手动添加模型 ID。", "This service returned no models. Add model IDs manually.")
+                return
+            }
+            discoveredModels = models
+        } catch is CancellationError {} catch {
+            discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
+        }
+    }
+
     func save() async {
         guard let draft, canWrite, !conflict else { return }
         if let message = draft.validationError { error = .init(code: "invalid", message: message); return }
@@ -234,7 +512,7 @@ extension IMClient {
     }
 
     private func submit(_ input: ModelServiceSetupInput) async {
-        busy = true; error = nil; notice = nil; comparison = nil
+        busy = true; error = nil; notice = nil; comparison = nil; discoverError = nil
         defer { busy = false }
         do {
             let result = try await client.modelServices(nodeID: nodeID, input: input)
@@ -299,5 +577,49 @@ extension IMClient {
               let latest = comparison.services.first(where: { $0.provider == provider }) else { return }
         let value = ModelServiceDraft(service: latest, revision: comparison.revision)
         draft = value; originalDraft = value; clearFeedback()
+    }
+}
+
+func formatModelServiceError(_ error: ModelServiceSetupError) -> String {
+    let statusTag = error.http_status.map { " (HTTP \($0))" } ?? ""
+    let modelZh = error.failed_model.map { "「\($0)」" } ?? ""
+    let modelEn = error.failed_model.map { " \"\($0)\"" } ?? ""
+    switch error.code {
+    case "anthropic_base_url_v1":
+        return L("Anthropic Messages 协议会自动拼接 /v1/messages\(statusTag)，当前 API 地址末尾包含 /v1。请去掉末尾 /v1 后重试，草稿与原配置保留。", "Anthropic Messages appends /v1/messages automatically\(statusTag). Remove the trailing /v1 from the API URL and retry.")
+    case "auth_failed":
+        return L("API 密钥鉴权失败\(statusTag)。请检查 API Key 或权限后重试，草稿与原配置保留。", "Authentication failed\(statusTag). Check the API key and permissions, then retry.")
+    case "endpoint_not_found":
+        return L("接口地址路径不可用\(statusTag)。请检查 API 地址和协议是否匹配后重试，草稿与原配置保留。", "The API endpoint path was not found\(statusTag). Check the API URL and protocol, then retry.")
+    case "model_not_found":
+        return L("上游服务不支持模型\(modelZh)或无权访问\(statusTag)。请检查模型 ID 后重试，草稿与原配置保留。", "Model\(modelEn) was not found or is not accessible\(statusTag). Check the model ID and retry.")
+    case "quota_or_rate_limited":
+        return L("上游服务触发限流或额度不足\(statusTag)。请检查额度或稍后重试，草稿与原配置保留。", "The service rate-limited or rejected the request due to quota\(statusTag). Check quota or retry shortly.")
+    case "invalid_request":
+        return L("上游服务拒绝了测试请求\(statusTag)。请检查协议、模型 ID 与推理等级配置后重试，草稿与原配置保留。", "The upstream service rejected the request\(statusTag). Check the protocol, model ID, and reasoning levels, then retry.")
+    case "upstream_server_error":
+        return L("上游模型服务暂时异常\(statusTag)。请稍后重试，草稿与原配置保留。", "The upstream model service returned a server error\(statusTag). Retry shortly.")
+    case "network_unreachable":
+        return L("这台电脑无法连接到模型服务地址。请检查域名、网络或代理设置后重试，草稿与原配置保留。", "Could not reach the model service from this computer. Check the URL, network, or proxy settings and retry.")
+    case "empty_response":
+        return L("模型\(modelZh)未返回有效文本回复。请确认该模型支持文本对话后重试，草稿与原配置保留。", "Model\(modelEn) returned no text response. Check that it supports text replies and retry.")
+    case "discovery_unsupported":
+        return L("当前协议或接口不支持自动获取模型列表，请手动填写模型 ID。", "Automatic model listing is not supported for this protocol. Enter model IDs manually.")
+    case "verifier_unavailable":
+        return L("本机模型验证器未能启动或已退出。请重试或检查这台电脑的运行环境。", "The local model verifier stopped or could not start. Retry or check the runtime on this computer.")
+    case "verifier_prepare_timeout":
+        return L("本机准备模型服务超时。请检查这台电脑的运行环境后重试。", "This computer timed out preparing the model service. Check the local runtime and retry.")
+    case "verification_timeout":
+        return L("模型验证超时。请确认这台电脑可以访问模型服务后重试。", "Model verification timed out. Check that the service is reachable from this computer and retry.")
+    case "connection_failed":
+        return L("连接验证失败\(statusTag)。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed\(statusTag). Check the API URL, models and key; your draft and existing configuration are preserved.")
+    case "in_use":
+        return L("此服务或模型仍被助手或工具审批使用，请先更换对应模型。", "This service or model is used by assistants or tool approval. Switch those models first.")
+    case "busy":
+        return L("这台电脑正在处理另一项模型修改，请等待完成后重读状态。", "The computer is processing another model change. Wait for it to finish and reload status.")
+    case "conflict":
+        return L("模型配置已更新，请读取最新配置并与草稿核对后再保存。", "Model configuration changed. Read the latest version and compare it with your draft before saving.")
+    default:
+        return error.message
     }
 }

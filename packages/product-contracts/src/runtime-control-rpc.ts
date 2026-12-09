@@ -39,7 +39,9 @@ const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.op
 });
 const boundSession = z.object({...identity,cwd:id,revision:id});
 const named = z.object({name:id});
-const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named)});
+const resolvedReasoning = z.object({default:text.optional(),levels:ids});
+const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
+  model_reasoning:z.record(text,resolvedReasoning).optional()});
 const preview = z.object({prompt:text,section_count:count,tools:ids,skills:z.array(named),catalog});
 const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional()});
 const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional()});
@@ -160,15 +162,21 @@ export const hostControl = {
   })),
 };
 
+const modelProtocol = z.enum(['openai-completions','anthropic-messages','openai-responses','google-generative-ai']);
+const discoveredModel = z.object({id,name:text.optional(),context_window:count.optional(),max_tokens:count.optional(),
+  input:z.array(z.enum(['text','image'])).optional()});
+const resolvedModel = z.object({id,reasoning:resolvedReasoning.optional()});
+
 export const modelControl = {
   'model.probe.ready':rpc(none,none),
   'model.setup.catalog':rpc(none,z.array(z.object({provider:id,display_name:text,models:z.array(z.object({id,name:text.optional()}))}))),
+  'model.setup.discover':rpc(input({base_url:id,protocol:modelProtocol,api_key:text.optional()}),z.object({models:z.array(discoveredModel)})),
   'model.setup.snapshot':rpc(none,providerSnapshot),
   'model.setup.sync':rpc(providerSnapshot,none),
   'model.setup.credential':rpc(input({provider:id}),z.union([z.object({preserve:z.literal(true)}),z.object({record:record.nullable()})])),
   'model.setup.restore':rpc(input({provider:id,providers,record:record.nullish(),preserve:bool.optional()}),none),
   'model.setup.stage':rpc(setupCandidate,none),
-  'model.setup.test':rpc(setupCandidate,z.object({cancelled:bool.optional()})),
+  'model.setup.test':rpc(setupCandidate,z.object({cancelled:bool.optional(),resolved_models:z.array(resolvedModel).optional()})),
   'model.setup.finish':rpc(input({commit:bool}),z.null()),
   'model.setup.cancel':rpc(none,none),
 };

@@ -987,7 +987,9 @@
           "saveConflict": "The configuration changed before it could be saved. Refresh it, choose again, and retry. Details: {{detail}}",
           "applyPending": "Confirming save · Draft retained",
           "levels": {
+            "off": "Off",
             "none": "None",
+            "minimal": "Minimal",
             "low": "Low",
             "medium": "Medium",
             "high": "High",
