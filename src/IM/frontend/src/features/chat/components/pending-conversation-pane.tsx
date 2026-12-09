@@ -44,7 +44,6 @@ export function PendingConversationPane({
               <div className="chat-pane-message-list">{children}</div>
             </div>
           </div>
-          {conversation?.can_write !== false && <div aria-hidden="true" className="chat-pane-composer chat-pane-pending-composer" />}
         </div>
         {threadPane}
       </section>

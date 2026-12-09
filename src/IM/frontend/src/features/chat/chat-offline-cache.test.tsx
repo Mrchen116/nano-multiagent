@@ -198,9 +198,12 @@ describe("IndexedDB v3 chat list cache, avatar recovery, shell gating, and PA bl
     );
     render(<RouterProvider router={router} />);
 
-    // Cached conversation title renders in sidebar and PendingConversationPane with honest offline copy.
+    // Cached conversation title renders in sidebar and unified MessagePane with honest offline copy and active composer.
     expect((await screen.findAllByText("Cached Project Chat")).length).toBeGreaterThanOrEqual(1);
     expect(await screen.findByTestId("offline-history-status")).toBeInTheDocument();
+    const offlineComposer = screen.getByRole("textbox");
+    expect(offlineComposer).toBeVisible();
+    expect(document.querySelector(".chat-pane-pending-composer")).toBeNull();
     // Unread badge from AppShell reads QueryClient cache without issuing any remote fetch.
     expect(screen.getByTestId("shell-chat-unread")).toHaveTextContent("3");
     // ZERO remote network calls fired by AppShell, UserMenu, ContactAvatarSource, useUserTimezone, or ChatWorkspacePage!

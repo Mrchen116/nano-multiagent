@@ -162,6 +162,12 @@ export interface MessagePaneProps {
   nodeUpdate?: NodeUpdateView;
   /** Mobile navigation and touch-sized conversation actions. */
   isMobile?: boolean;
+  /** Gate remote child fetches (such as thread history) until auth and detail verification succeed. */
+  remoteEnabled?: boolean;
+  /** Allow Desktop read-history fallback rows inside the thread column before online replies arrive. */
+  allowSavedHistory?: boolean;
+  /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
+  isOffline?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
@@ -266,6 +272,9 @@ export function MessagePane({
   nodeId,
   nodeUpdate,
   isMobile = false,
+  remoteEnabled = true,
+  allowSavedHistory = true,
+  isOffline = false,
   onSend,
   useDirectOutbox = false,
   onRecovered,
@@ -895,28 +904,33 @@ export function MessagePane({
       return;
     }
     if (returnPosition.current) {
-      const saved = returnPosition.current;
-      if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
-        const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
-        if (row) {
-          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
-          lastMessageIdRef.current = saved.latestId;
-          updateNearBottom();
-          returnPosition.current = undefined;
-          return;
-        }
-        if (hasMoreHistory !== false) {
-          // The anchor can be on an older page. Fetch each cursor once during restoration.
-          nearBottomRef.current = false;
-          const oldest = messages[0].id;
-          if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
-            oldestRequestedForReturn.current = oldest;
-            onLoadOlder?.();
+      if (messages.length === 0) {
+        if (!forceScrollToBottomRef.current) return;
+        returnPosition.current = undefined;
+      } else {
+        const saved = returnPosition.current;
+        if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
+          const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
+          if (row) {
+            el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+            lastMessageIdRef.current = saved.latestId;
+            updateNearBottom();
+            returnPosition.current = undefined;
+            return;
           }
-          return;
+          if (hasMoreHistory !== false) {
+            // The anchor can be on an older page. Fetch each cursor once during restoration.
+            nearBottomRef.current = false;
+            const oldest = messages[0].id;
+            if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
+              oldestRequestedForReturn.current = oldest;
+              onLoadOlder?.();
+            }
+            return;
+          }
         }
+        returnPosition.current = undefined;
       }
-      returnPosition.current = undefined;
     }
     if (hasFocusedMessage && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
@@ -1305,11 +1319,16 @@ export function MessagePane({
               showSender={isGroup || Boolean(conversation.is_observer)}
             />
           )}
-          {savedTopicLinks}
+          {messages.length === 0 && initialHistoryStatus !== undefined ? (
+            <>
+              {initialHistoryStatus}
+              {savedTopicLinks}
+            </>
+          ) : savedTopicLinks}
           {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
-          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus ?? (cooperationAgent ? null : (
+          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus !== undefined ? null : (cooperationAgent ? null : (
             <div className="chat-pane-empty">
               <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
               <p className="chat-pane-empty-title">{t('chat.messagePane.emptyTitle')}</p>
@@ -1570,7 +1589,8 @@ export function MessagePane({
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
-          isMobile={isMobile} readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
+          isMobile={isMobile} remoteEnabled={remoteEnabled} allowSavedHistory={allowSavedHistory} isOffline={isOffline}
+          readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
           activeMenuMessageId={activeMessageAction?.source === "thread" ? activeMessageAction.messageId : null}
           onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}

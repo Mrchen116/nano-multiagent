@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
 import { testAuthUser } from "../../test/auth-user";
+import { conversationFixture } from "../../test/conversation";
 import { useAuthStore } from "../auth/auth-store";
 import { ChatWorkspacePage } from "./chat-workspace-page";
 import { DesktopHistoryProvider } from "./desktop-history-view";
@@ -30,6 +31,10 @@ it("opens read text and replies from an offline cold start, including a topic wi
     <DesktopHistoryProvider><Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes></DesktopHistoryProvider>
   </MemoryRouter></QueryClientProvider>);
   expect(await screen.findByText("Saved main body")).toBeVisible();
+  const offlineComposer = screen.getByRole("textbox");
+  fireEvent.change(offlineComposer, { target: { value: "Offline draft note" } });
+  expect(offlineComposer).toHaveValue("Offline draft note");
+  expect(document.querySelector(".chat-pane-pending-composer")).toBeNull();
   fireEvent.click(screen.getByText("Read response"));
   expect(await screen.findByText("Saved reply body")).toBeVisible();
   expect(api.mock.calls.every(([url])=>String(url).startsWith("/desktop/"))).toBe(true);
@@ -158,9 +163,11 @@ it("keeps unified chat header, composer shell, and chat-bubble styling when swit
 
   expect(await screen.findByText("Cached reply from jj")).toBeVisible();
   expect(screen.getByText("Cached message from self")).toBeVisible();
-  // Unified chat pane keeps group member metadata and composer footprint instead of a stripped alternate page.
-  expect(container.querySelector(".chat-pane-member-count")).not.toBeNull();
-  expect(container.querySelector(".chat-pane-pending-composer")).not.toBeNull();
+  // Unified chat pane keeps group member metadata and the real interactive composer (no blank pending placeholder).
+  expect(container.querySelector(".chat-pane-header-meta")).not.toBeNull();
+  expect(container.querySelector(".chat-pane-pending-composer")).toBeNull();
+  const composer = screen.getByRole("textbox");
+  expect(composer).toBeVisible();
   expect(screen.queryByText(/Previously read on this computer|这台电脑已读过的部分文字/)).not.toBeInTheDocument();
 
   const peerBubble = container.querySelector('[data-message-id="m1"]');
@@ -216,7 +223,7 @@ it("does not flash cached tail messages while locating an explicit message link 
 
   await vi.waitFor(() => expect(stateLoaded).toBe(true));
   await new Promise(resolve => setTimeout(resolve, 20));
-  expect(container.querySelector(".chat-pane-member-count")).not.toBeNull();
+  expect(container.querySelector(".chat-pane-header-meta")).not.toBeNull();
   expect(screen.queryByText("Unrelated cached tail")).not.toBeInTheDocument();
   expect(screen.queryByText(/Connect to load more history|联网后可读取更多历史/)).not.toBeInTheDocument();
   expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/read"))).toBe(false);
@@ -331,4 +338,155 @@ it("matches direct-chat bubble conventions (no repeated peer sender label, self 
   expect(container.querySelector('[data-message-id="d1"] .chat-bubble-sender')).toBeNull();
   expect(container.querySelector('[data-message-id="d1"]')).toHaveClass("chat-bubble--agent");
   expect(container.querySelector('[data-message-id="d2"]')).toHaveClass("chat-bubble--user");
+});
+
+it("keeps the same composer DOM element, focus, and draft intact when detail resolves during switch, and hides composer for read-only chats", async () => {
+  useAuthStore.getState().setSession({access_token:"test-token", user}, true);
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:9, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  const writableChat = conversationFixture("dm-write", "Personal Agent · wechat", {
+    type:"direct",
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"},
+      {id:"agent-pa", user_id:"u-pa", type:"agent", display_name:"Personal Agent"},
+    ],
+    participant_ids:["user-a", "agent-pa"],
+    created_at:"2026-12-01T00:00:00Z",
+    can_write:true,
+    is_member:true,
+  });
+  const readOnlyChat = conversationFixture("obs-1", "Observed Chat", {
+    type:"direct",
+    participants:[
+      {id:"agent-a", user_id:"u-a", type:"agent", display_name:"A"},
+      {id:"agent-b", user_id:"u-b", type:"agent", display_name:"B"},
+    ],
+    participant_ids:["agent-a", "agent-b"],
+    created_at:"2026-12-01T00:00:00Z",
+    can_write:false,
+    is_member:false,
+    is_observer:true,
+  });
+  queryClient.setQueryData(["chat", "conversations"], [writableChat, readOnlyChat]);
+
+  let resolveDetail!: (res: Response) => void;
+  let resolveMessages!: (res: Response) => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:1024, conversations:[
+        {conversation_id:"dm-write", title:"Personal Agent · wechat", role:"member", revision:0, suspended:false, message_ids:["m1"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"m1", root_id:null, author:"Personal Agent", text:"Cached greeting", created_at:"2026-12-02T10:00:00Z", position:1},
+      ]});
+    }
+    if (path.endsWith("/conversations/dm-write")) {
+      return new Promise<Response>(resolve => { resolveDetail = resolve; });
+    }
+    if (path.includes("/conversations/dm-write/messages")) {
+      return new Promise<Response>(resolve => { resolveMessages = resolve; });
+    }
+    return Response.json({items:[]});
+  });
+
+  const {unmount} = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/dm-write"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Cached greeting")).toBeVisible();
+  const initialComposer = screen.getByRole("textbox");
+  initialComposer.focus();
+  fireEvent.change(initialComposer, { target: { value: "Typing while switching" } });
+  expect(document.activeElement).toBe(initialComposer);
+
+  await vi.waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
+  resolveDetail(Response.json(writableChat));
+  await vi.waitFor(() => expect(resolveMessages).toBeTypeOf("function"));
+  resolveMessages(Response.json({
+    items:[{type:"message", message:{
+      id:"m1", conversation_id:"dm-write", sender_user_id:"u-pa", sender_type:"agent",
+      sender:{type:"agent", id:"agent-pa", display_name:"Personal Agent"},
+      content:"Live greeting", attachments:[], permission_requests:[], delivery_status:"completed", created_at:"2026-12-02T10:00:00Z",
+    }}],
+    next_before_message_id:null,
+  }));
+
+  expect(await screen.findByText("Live greeting")).toBeVisible();
+  expect(screen.getByRole("textbox")).toBe(initialComposer);
+  expect(initialComposer).toHaveValue("Typing while switching");
+  expect(document.activeElement).toBe(initialComposer);
+  unmount();
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/obs-1"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  expect(await screen.findByRole("heading", { name: "Observed Chat" })).toBeVisible();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  expect(document.querySelector(".chat-pane-pending-composer")).toBeNull();
+});
+
+it("keeps cached desktop messages visible when sending an optimistic message while offline", async () => {
+  useAuthStore.setState({user, hydrated:true, accessToken:null, sessionMode:"offline_cached"});
+  setDesktopBootContextForTest({imOrigin:origin, platform:"darwin-arm64", contextEpoch:10, readHistory:true});
+  const queryClient = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  queryClient.setQueryData(["chat", "conversations"], [{
+    id:"dm-off",
+    title:"Personal Agent · wechat",
+    type:"direct",
+    participants:[
+      {id:"user-a", user_id:"user-a", type:"user", display_name:"Alice"},
+      {id:"agent-pa", user_id:"u-pa", type:"agent", display_name:"Personal Agent"},
+    ],
+    created_at:"2026-12-01T00:00:00Z",
+    unread_count:0,
+    can_write:true,
+    is_member:true,
+  }]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.endsWith("/state")) {
+      return Response.json({generation:"g", user_id:user.id, im_origin:origin, bytes:1024, conversations:[
+        {conversation_id:"dm-off", title:"Personal Agent · wechat", role:"member", revision:0, suspended:false, message_ids:["m1"], topics:[]},
+      ]});
+    }
+    if (path.endsWith("/read")) {
+      return Response.json({generation:"g", topics:[], messages:[
+        {id:"m1", root_id:null, author:"Personal Agent", text:"Earlier cached reply", created_at:"2026-12-02T10:00:00Z", position:1},
+      ]});
+    }
+    throw new TypeError("Failed to fetch");
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/chat/dm-off"]}>
+        <DesktopHistoryProvider>
+          <Routes><Route path="/chat/:conversationId" element={<ChatWorkspacePage/>}/></Routes>
+        </DesktopHistoryProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+
+  expect(await screen.findByText("Earlier cached reply")).toBeVisible();
+  const composer = screen.getByRole("textbox");
+  fireEvent.change(composer, { target: { value: "Queued offline note" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+
+  expect(await screen.findByText("Queued offline note")).toBeVisible();
+  expect(screen.getByText("Earlier cached reply")).toBeVisible();
 });
