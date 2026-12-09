@@ -126,6 +126,42 @@
       "en": "Weekly on Mon at 09:00 (Asia/Shanghai), until 2026-12-31"
     },
     {
+      "name": "rrule_weekly_byhour_byminute",
+      "schedule": {
+        "kind": "rrule",
+        "rrule": "DTSTART;TZID=Asia/Shanghai:20261211T093000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=30",
+        "scheduledAt": "2026-12-11T01:30:00Z"
+      },
+      "recurring": true,
+      "rawRule": "DTSTART;TZID=Asia/Shanghai:20261211T093000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=30",
+      "zh": "每周周一、周三、周五 09:30（Asia/Shanghai）",
+      "en": "Weekly on Mon, Wed, Fri at 09:30 (Asia/Shanghai)"
+    },
+    {
+      "name": "rrule_daily_byhour_byminute_bysecond",
+      "schedule": {
+        "kind": "rrule",
+        "rrule": "DTSTART;TZID=UTC:20260701T000000\nRRULE:FREQ=DAILY;BYHOUR=14;BYMINUTE=5;BYSECOND=30",
+        "scheduledAt": "2026-07-01T14:05:30Z"
+      },
+      "recurring": true,
+      "rawRule": "DTSTART;TZID=UTC:20260701T000000\nRRULE:FREQ=DAILY;BYHOUR=14;BYMINUTE=5;BYSECOND=30",
+      "zh": "每天 14:05:30（UTC）",
+      "en": "Daily at 14:05:30 (UTC)"
+    },
+    {
+      "name": "rrule_daily_multi_byhour_fallback",
+      "schedule": {
+        "kind": "rrule",
+        "rrule": "DTSTART;TZID=Asia/Shanghai:20260701T090000\nRRULE:FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0",
+        "scheduledAt": "2026-07-01T01:00:00Z"
+      },
+      "recurring": true,
+      "rawRule": "DTSTART;TZID=Asia/Shanghai:20260701T090000\nRRULE:FREQ=DAILY;BYHOUR=9,18;BYMINUTE=0",
+      "zh": "自定义周期",
+      "en": "Custom recurrence"
+    },
+    {
       "name": "rrule_complex_fallback",
       "schedule": {
         "kind": "rrule",

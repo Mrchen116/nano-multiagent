@@ -263,7 +263,8 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     await client.rpc.request('initialize',{protocol:1,agents:[agent],bindings:[]});
     await client.rpc.request('session.ensure',binding);
     await client.rpc.request('session.observe',{sessionId:'s'});
-    await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'STOP_OLD_SCHEDULE',prompt:'STOP_OLD_SCHEDULE: read current Task before considering any action.',after_seconds:2}});
+    const stopFireAt = new Date(Date.now() + 2000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'STOP_OLD_SCHEDULE',prompt:'STOP_OLD_SCHEDULE: read current Task before considering any action.',rrule:`DTSTART:${stopFireAt}\nRRULE:FREQ=DAILY;COUNT=1`}});
     await client.shutdown();
     client=startClient();registerNoopTaskContext(client);
     client.rpc.handle('product.task_execution.ack',()=>({ok:true}));
@@ -319,12 +320,14 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFi
     }));
     await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{cron_scheduling:true}}],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'s',agentId:'a',ownerId:'o',revision:'1',cwd:home});
-    scheduleId=(await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Task check',prompt:'Read Task g/n1 before deciding.',after_seconds:1}}) as {id:string}).id;
+    const taskFireAt = new Date(Date.now() + 1500).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    scheduleId=(await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Task check',prompt:'Read Task g/n1 before deciding.',rrule:`DTSTART:${taskFireAt}\nRRULE:FREQ=DAILY;COUNT=1`}}) as {id:string}).id;
     await client.rpc.request('task.execution.changed',{agentId:'a'});
     await expect.poll(()=>readFile(join(home,'calls'),'utf8').catch(()=>''),{timeout:5000}).toContain('g/n1');
     const oldScheduleId=scheduleId;
     expect(await client.rpc.request('schedule.wait.inspect',{agentId:'a',sessionId:'s',scheduleId})).toMatchObject({valid:false});
-    scheduleId=(await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Next Task check',prompt:'Read Task g/n1 before deciding.',after_seconds:3600}}) as {id:string}).id;
+    const nextFireAt = new Date(Date.now() + 3_600_000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+    scheduleId=(await client.rpc.request('schedule.command',{agentId:'a',sessionId:'s',action:'create',args:{title:'Next Task check',prompt:'Read Task g/n1 before deciding.',rrule:`DTSTART:${nextFireAt}\nRRULE:FREQ=DAILY;COUNT=1`}}) as {id:string}).id;
     expect(scheduleId).not.toBe(oldScheduleId);
     await client.rpc.request('task.execution.changed',{agentId:'a'});
     await writeFile(join(home,'release'),'yes');

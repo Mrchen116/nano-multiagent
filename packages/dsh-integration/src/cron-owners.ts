@@ -567,7 +567,7 @@ export class CronOwners {
           if (args.rrule !== undefined) {
             const prepared = readRecurrence(RRule.parse(args.rrule, { rejectIneffectiveSetPositions: true }));
             const sameExistingRule = current.record.kind === 'rrule' && current.record.rrule === prepared.expression;
-            if (current.status === 'active' && sameExistingRule && !resuming) {
+            if (sameExistingRule && !resuming) {
               nextRecord = { ...current.record, title: nextTitle, prompt: nextPrompt };
             } else {
               nextRecord = buildRRuleRecord(id, nextTitle, nextPrompt, args.rrule, nowMs, true);

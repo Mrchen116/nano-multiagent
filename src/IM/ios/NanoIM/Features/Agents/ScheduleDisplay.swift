@@ -19,6 +19,7 @@ enum ScheduleDisplay {
     private static let workdays: Set<String> = ["MO", "TU", "WE", "TH", "FR"]
     private static let supportedRRuleKeys: Set<String> = [
         "FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS",
+        "BYHOUR", "BYMINUTE", "BYSECOND",
     ]
 
     static func isVisible(status: String) -> Bool {
@@ -208,6 +209,42 @@ enum ScheduleDisplay {
         return groups
     }
 
+    private static func parseBoundedInt(_ value: String?, min: Int, max: Int) -> Int? {
+        guard let value, !value.isEmpty, value.allSatisfy(\.isASCII), value.allSatisfy(\.isNumber),
+              let parsed = Int(value), parsed >= min && parsed <= max else { return nil }
+        return parsed
+    }
+
+    private static func pad2(_ value: Int) -> String {
+        value < 10 ? "0\(value)" : "\(value)"
+    }
+
+    private static func resolveRRuleTime(dtstartTime: String?, params: [String: String]) -> (ok: Bool, time: String?) {
+        let hasExplicit = params["BYHOUR"] != nil || params["BYMINUTE"] != nil || params["BYSECOND"] != nil
+        if !hasExplicit { return (true, dtstartTime) }
+
+        let baseParts = dtstartTime?.split(separator: ":").map(String.init) ?? []
+        var hour = baseParts.count > 0 ? parseBoundedInt(baseParts[0], min: 0, max: 23) : nil
+        var minute = baseParts.count > 1 ? parseBoundedInt(baseParts[1], min: 0, max: 59) : nil
+        var second = baseParts.count > 2 ? parseBoundedInt(baseParts[2], min: 0, max: 59) : 0
+
+        if let rawHour = params["BYHOUR"] {
+            guard let parsedHour = parseBoundedInt(rawHour, min: 0, max: 23) else { return (false, nil) }
+            hour = parsedHour
+            if params["BYMINUTE"] == nil && minute == nil { minute = 0 }
+        }
+        if let rawMinute = params["BYMINUTE"] {
+            guard let parsedMinute = parseBoundedInt(rawMinute, min: 0, max: 59) else { return (false, nil) }
+            minute = parsedMinute
+        }
+        if let rawSecond = params["BYSECOND"] {
+            guard let parsedSecond = parseBoundedInt(rawSecond, min: 0, max: 59) else { return (false, nil) }
+            second = parsedSecond
+        }
+        guard let h = hour, let m = minute, let s = second else { return (false, nil) }
+        return (true, formatTimeToken(pad2(h), pad2(m), pad2(s)))
+    }
+
     private static func formatRRule(_ raw: String, zh: Bool) -> (rule: String, recurring: Bool) {
         let fallback = zh ? "自定义周期" : "Custom recurrence"
         guard let parsed = parseRRuleString(raw) else { return (fallback, true) }
@@ -228,6 +265,11 @@ enum ScheduleDisplay {
             return (fallback, true)
         }
 
+        let hasExplicitTime = params["BYHOUR"] != nil || params["BYMINUTE"] != nil || params["BYSECOND"] != nil
+        let resolvedTime = resolveRRuleTime(dtstartTime: parsed.time, params: params)
+        guard resolvedTime.ok else { return (fallback, true) }
+        let displayTime = resolvedTime.time
+
         let byDay = (params["BYDAY"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }.filter { !$0.isEmpty }
         let byMonthDay = (params["BYMONTHDAY"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let byMonth = (params["BYMONTH"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -237,17 +279,17 @@ enum ScheduleDisplay {
 
         if freq == "DAILY" && byDay.isEmpty && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
             let label = interval == 1 ? (zh ? "每天" : "Daily") : (zh ? "每 \(interval) 天" : "Every \(interval) days")
-            base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+            base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
         } else if freq == "WEEKLY" && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
             if byDay.isEmpty {
                 let label = interval == 1 ? (zh ? "每周" : "Weekly") : (zh ? "每 \(interval) 周" : "Every \(interval) weeks")
-                base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
             } else if byDay.allSatisfy({ weekdayEn[$0] != nil }) {
                 let days = byDay.compactMap { zh ? weekdayZh[$0] : weekdayEn[$0] }.joined(separator: zh ? "、" : ", ")
                 let label = interval == 1
                     ? (zh ? "每周\(days)" : "Weekly on \(days)")
                     : (zh ? "每 \(interval) 周\(days)" : "Every \(interval) weeks on \(days)")
-                base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
             }
         } else if freq == "MONTHLY" && byMonth.isEmpty {
             if byMonthDay.isEmpty && byDay.count == 5 && Set(byDay) == workdays && bySetPos.count == 1 && (bySetPos[0] == "-1" || bySetPos[0] == "1") {
@@ -255,36 +297,36 @@ enum ScheduleDisplay {
                 let label = interval == 1
                     ? (zh ? (isLast ? "每月最后一个工作日" : "每月第一个工作日") : (isLast ? "Last weekday of every month" : "First weekday of every month"))
                     : (zh ? "每 \(interval) 个月\(isLast ? "最后一个工作日" : "第一个工作日")" : "\(isLast ? "Last" : "First") weekday every \(interval) months")
-                base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
             } else if byDay.isEmpty && bySetPos.isEmpty {
                 if byMonthDay.isEmpty {
                     let label = interval == 1 ? (zh ? "每月" : "Monthly") : (zh ? "每 \(interval) 个月" : "Every \(interval) months")
-                    base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                    base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
                 } else if byMonthDay.count == 1, let day = Int(byMonthDay[0]) {
                     if day == -1 {
                         let label = interval == 1 ? (zh ? "每月最后一天" : "Monthly on the last day") : (zh ? "每 \(interval) 个月最后一天" : "Every \(interval) months on the last day")
-                        base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                        base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
                     } else if day >= 1 && day <= 31 {
                         let label = interval == 1 ? (zh ? "每月 \(day) 日" : "Monthly on day \(day)") : (zh ? "每 \(interval) 个月 \(day) 日" : "Every \(interval) months on day \(day)")
-                        base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                        base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
                     }
                 }
             }
         } else if freq == "YEARLY" && byDay.isEmpty && bySetPos.isEmpty {
             if byMonth.isEmpty && byMonthDay.isEmpty {
                 let label = interval == 1 ? (zh ? "每年" : "Yearly") : (zh ? "每 \(interval) 年" : "Every \(interval) years")
-                base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
             } else if byMonth.count == 1 && byMonthDay.count == 1,
                       let month = parsePositiveInt(byMonth[0]), month >= 1 && month <= 12,
                       let day = parsePositiveInt(byMonthDay[0]), day >= 1 && day <= 31 {
                 let label = interval == 1
                     ? (zh ? "每年 \(month) 月 \(day) 日" : "Yearly on \(monthEn[month]) \(day)")
                     : (zh ? "每 \(interval) 年 \(month) 月 \(day) 日" : "Every \(interval) years on \(monthEn[month]) \(day)")
-                base = appendTime(base: label, time: parsed.time, timeZone: parsed.timeZone, zh: zh)
+                base = appendTime(base: label, time: displayTime, timeZone: parsed.timeZone, zh: zh)
             }
-        } else if freq == "HOURLY" && byDay.isEmpty && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
+        } else if freq == "HOURLY" && !hasExplicitTime && byDay.isEmpty && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
             base = interval == 1 ? (zh ? "每小时" : "Hourly") : (zh ? "每 \(interval) 小时" : "Every \(interval) hours")
-        } else if freq == "MINUTELY" && byDay.isEmpty && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
+        } else if freq == "MINUTELY" && !hasExplicitTime && byDay.isEmpty && byMonthDay.isEmpty && byMonth.isEmpty && bySetPos.isEmpty {
             base = interval == 1 ? (zh ? "每分钟" : "Every minute") : (zh ? "每 \(interval) 分钟" : "Every \(interval) minutes")
         }
 

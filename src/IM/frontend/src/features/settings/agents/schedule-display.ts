@@ -124,13 +124,52 @@ function parseRRuleString(raw: string): {
   return { time, timeZone, params };
 }
 
+function parseBoundedInt(value: string | undefined, min: number, max: number): number | null {
+  if (!value || !/^\d+$/.test(value)) return null;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : null;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function resolveRRuleTime(
+  dtstartTime: string | null,
+  params: Record<string, string>,
+): { ok: true; time: string | null } | { ok: false } {
+  const hasExplicit = params.BYHOUR !== undefined || params.BYMINUTE !== undefined || params.BYSECOND !== undefined;
+  if (!hasExplicit) return { ok: true, time: dtstartTime };
+
+  const baseParts = dtstartTime ? dtstartTime.split(":") : [];
+  let hour: number | null = baseParts[0] !== undefined ? parseBoundedInt(baseParts[0], 0, 23) : null;
+  let minute: number | null = baseParts[1] !== undefined ? parseBoundedInt(baseParts[1], 0, 59) : null;
+  let second: number | null = baseParts[2] !== undefined ? parseBoundedInt(baseParts[2], 0, 59) : 0;
+
+  if (params.BYHOUR !== undefined) {
+    hour = parseBoundedInt(params.BYHOUR, 0, 23);
+    if (hour === null) return { ok: false };
+    if (params.BYMINUTE === undefined && minute === null) minute = 0;
+  }
+  if (params.BYMINUTE !== undefined) {
+    minute = parseBoundedInt(params.BYMINUTE, 0, 59);
+    if (minute === null) return { ok: false };
+  }
+  if (params.BYSECOND !== undefined) {
+    second = parseBoundedInt(params.BYSECOND, 0, 59);
+    if (second === null) return { ok: false };
+  }
+  if (hour === null || minute === null || second === null) return { ok: false };
+  return { ok: true, time: formatTimeToken(pad2(hour), pad2(minute), pad2(second)) };
+}
+
 function formatRRule(raw: string, language: string): { rule: string; recurring: boolean } {
   const zh = isZh(language);
   const parsed = parseRRuleString(raw);
   if (!parsed) {
     return { rule: zh ? "自定义周期" : "Custom recurrence", recurring: true };
   }
-  const { time, timeZone, params } = parsed;
+  const { time: dtstartTime, timeZone, params } = parsed;
   const freq = params.FREQ?.toUpperCase();
   const count = params.COUNT !== undefined ? parsePositiveInt(params.COUNT) : null;
   if (count === 1) {
@@ -143,11 +182,22 @@ function formatRRule(raw: string, language: string): { rule: string; recurring: 
   }
 
   const unsupportedKeys = Object.keys(params).filter(
-    k => !["FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST", "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS"].includes(k),
+    k => ![
+      "FREQ", "INTERVAL", "COUNT", "UNTIL", "WKST",
+      "BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS",
+      "BYHOUR", "BYMINUTE", "BYSECOND",
+    ].includes(k),
   );
   if (unsupportedKeys.length > 0) {
     return { rule: zh ? "自定义周期" : "Custom recurrence", recurring: true };
   }
+
+  const hasExplicitTime = params.BYHOUR !== undefined || params.BYMINUTE !== undefined || params.BYSECOND !== undefined;
+  const resolvedTime = resolveRRuleTime(dtstartTime, params);
+  if (!resolvedTime.ok) {
+    return { rule: zh ? "自定义周期" : "Custom recurrence", recurring: true };
+  }
+  const time = resolvedTime.time;
 
   const byDay = params.BYDAY ? params.BYDAY.split(",").map(s => s.trim().toUpperCase()).filter(Boolean) : [];
   const byMonthDay = params.BYMONTHDAY ? params.BYMONTHDAY.split(",").map(s => s.trim()).filter(Boolean) : [];
@@ -225,9 +275,9 @@ function formatRRule(raw: string, language: string): { rule: string; recurring: 
         base = appendTime(label, time, timeZone, zh);
       }
     }
-  } else if (freq === "HOURLY" && byDay.length === 0 && byMonthDay.length === 0 && byMonth.length === 0 && bySetPos.length === 0) {
+  } else if (freq === "HOURLY" && !hasExplicitTime && byDay.length === 0 && byMonthDay.length === 0 && byMonth.length === 0 && bySetPos.length === 0) {
     base = interval === 1 ? (zh ? "每小时" : "Hourly") : (zh ? `每 ${interval} 小时` : `Every ${interval} hours`);
-  } else if (freq === "MINUTELY" && byDay.length === 0 && byMonthDay.length === 0 && byMonth.length === 0 && bySetPos.length === 0) {
+  } else if (freq === "MINUTELY" && !hasExplicitTime && byDay.length === 0 && byMonthDay.length === 0 && byMonth.length === 0 && bySetPos.length === 0) {
     base = interval === 1 ? (zh ? "每分钟" : "Every minute") : (zh ? `每 ${interval} 分钟` : `Every ${interval} minutes`);
   }
 
