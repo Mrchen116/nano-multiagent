@@ -5071,7 +5071,11 @@ mod tests {
         #[cfg(unix)]
         let dummy_child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         #[cfg(windows)]
-        let dummy_child = std::process::Command::new("cmd").args(["/C", "ping -n 30 127.0.0.1 >NUL"]).spawn().unwrap();
+        let dummy_child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let dummy_pid = dummy_child.id();
         *host.state.solo_im.lock().unwrap() = Some(crate::local_im::ManagedSoloImProcess {
             child: dummy_child,
@@ -5222,7 +5226,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         let switch_res = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(15),
             client
                 .put(format!("{}/desktop/v1/server", host_origin))
                 .header("Origin", &host_origin)

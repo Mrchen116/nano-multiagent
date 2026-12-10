@@ -533,12 +533,19 @@ pub fn reap_persisted_solo_im(paths: &DesktopPaths) {
 
 fn stop_managed_solo_im_blocking(mut proc: ManagedSoloImProcess, paths: &DesktopPaths) {
     // Drop piped stdin first so `IM_SOLO_WATCH_STDIN_EOF=1` initiates clean Fastify + SQLite close immediately.
-    drop(proc.stdin_guard.take());
+    let had_stdin_guard = proc.stdin_guard.take().is_some();
     #[cfg(unix)]
-    if let Ok(c_pid) = std::os::raw::c_int::try_from(proc.pid) {
-        unsafe {
-            let _ = libc::kill(c_pid, libc::SIGTERM);
+    {
+        let _ = had_stdin_guard;
+        if let Ok(c_pid) = std::os::raw::c_int::try_from(proc.pid) {
+            unsafe {
+                let _ = libc::kill(c_pid, libc::SIGTERM);
+            }
         }
+    }
+    #[cfg(windows)]
+    if !had_stdin_guard {
+        let _ = proc.child.kill();
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
