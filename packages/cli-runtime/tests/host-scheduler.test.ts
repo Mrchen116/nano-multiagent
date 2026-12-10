@@ -1,0 +1,195 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  HostScheduler,
+  localPartsToUtcMs,
+  nextOccurrenceForRecord,
+  type HostScheduleRecord,
+  type ScheduleTriggerPayload,
+} from '../src/index.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Zero-DSH recurrence & DST semantics across all 7 schedule kinds', () => {
+  it('handles spring-forward nonexistent local time skip and fall-back earlier-instant preference', () => {
+    // America/New_York spring forward: 2026-03-08 02:30 local time does NOT exist.
+    const springMissing = localPartsToUtcMs(
+      { year: 2026, month: 3, day: 8, hour: 2, minute: 30, second: 0 },
+      'America/New_York',
+    );
+    expect(springMissing).toBeUndefined();
+
+    // Daily 02:30 in America/New_York starting just before spring forward skips Mar 8 and lands on Mar 9 EDT (-04:00).
+    const dailyRec: HostScheduleRecord = {
+      id: 's-dst',
+      kind: 'daily',
+      title: 'DST daily',
+      prompt: 'Check',
+      time: '02:30',
+      timeZone: 'America/New_York',
+      scheduledAt: '2026-03-08T07:30:00.000Z',
+    };
+    const nextAfterMar7 = nextOccurrenceForRecord(dailyRec, Date.parse('2026-03-08T06:00:00.000Z'));
+    expect(nextAfterMar7).toBe('2026-03-09T06:30:00.000Z');
+
+    // America/New_York fall back: 2026-11-01 01:30 occurs twice (EDT -04:00 = 05:30Z and EST -05:00 = 06:30Z).
+    // Earlier instant (05:30Z) must be chosen.
+    const fallBack = localPartsToUtcMs(
+      { year: 2026, month: 11, day: 1, hour: 1, minute: 30, second: 0 },
+      'America/New_York',
+    );
+    expect(fallBack).toBe(Date.parse('2026-11-01T05:30:00.000Z'));
+  });
+
+  it('computes next occurrences for after, at, every, weekly, cron, and rrule records', () => {
+    const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
+    expect(nextOccurrenceForRecord({ id: '1', kind: 'after', title: 't', prompt: 'p', afterSeconds: 60, scheduledAt: '2026-06-01T00:01:00.000Z' }, baseMs))
+      .toBe('2026-06-01T00:01:00.000Z');
+    expect(nextOccurrenceForRecord({ id: '2', kind: 'at', title: 't', prompt: 'p', scheduledAt: '2026-06-01T00:00:00.000Z' }, baseMs))
+      .toBeUndefined();
+    expect(nextOccurrenceForRecord({ id: '3', kind: 'every', title: 't', prompt: 'p', everySeconds: 300, scheduledAt: '2026-06-01T00:00:00.000Z' }, baseMs + 610_000))
+      .toBe('2026-06-01T00:15:00.000Z');
+    expect(nextOccurrenceForRecord({ id: '4', kind: 'weekly', title: 't', prompt: 'p', time: '09:00', timeZone: 'UTC', weekdays: [3], scheduledAt: '2026-06-03T09:00:00.000Z' }, baseMs))
+      .toBe('2026-06-03T09:00:00.000Z');
+    expect(nextOccurrenceForRecord({ id: '5', kind: 'cron', title: 't', prompt: 'p', expression: '30 8 * * 1-5', timeZone: 'UTC', scheduledAt: '2026-06-01T08:30:00.000Z' }, baseMs))
+      .toBe('2026-06-01T08:30:00.000Z');
+    expect(nextOccurrenceForRecord({
+      id: '6',
+      kind: 'rrule',
+      title: 'Month-end weekday',
+      prompt: 'p',
+      rrule: 'DTSTART;TZID=Asia/Singapore:20260901T080000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1',
+      scheduledAt: '2026-09-30T00:00:00.000Z',
+    }, Date.parse('2026-09-01T00:00:00.000Z'))).toBe('2026-09-30T00:00:00.000Z');
+  });
+});
+
+describe('HostScheduler CRUD, logical clock, coalescing, health pause, and legacy DSH import', () => {
+  it('runs full CRUD, coalesces missed occurrences on logical clock advance, and respects health pause', async () => {
+    const agentHome = makeTempDir('nano-sched-home-');
+    let nowMs = Date.parse('2026-07-01T08:00:00.000Z');
+    let paused = false;
+    const delivered: ScheduleTriggerPayload[] = [];
+
+    const scheduler = new HostScheduler({
+      resolveAgentHome: () => agentHome,
+      listAgentIds: () => ['agent-1'],
+      isAgentPaused: () => paused,
+      deliver: async payload => {
+        delivered.push(payload);
+        return { accepted: true, targetSessionId: payload.sessionId };
+      },
+    });
+    scheduler.useClock(() => nowMs);
+
+    try {
+      const created = await scheduler.create('agent-1', 'sess-1', {
+        title: 'Hourly check',
+        prompt: 'Inspect status',
+        rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=HOURLY',
+      });
+      expect(created.status).toBe('active');
+      expect(created.scheduledAt).toBe('2026-07-01T09:00:00.000Z');
+
+      // Optimistic concurrency conflict check
+      const conflict = await scheduler.edit('agent-1', 'sess-1', {
+        id: created.id,
+        action: 'update',
+        title: 'Renamed',
+        expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+      });
+      expect(conflict).toMatchObject({ code: 'schedule_conflict' });
+
+      // Valid waitInspect
+      expect(scheduler.waitInspect('agent-1', 'sess-1', created.id)).toMatchObject({ valid: true });
+
+      // While paused (e.g. cli_auth_required), advanceTo delivers 0
+      paused = true;
+      nowMs = Date.parse('2026-07-01T11:30:00.000Z');
+      expect(await scheduler.advanceTo(nowMs)).toBe(0);
+      expect(delivered).toHaveLength(0);
+
+      // Once recovered, downtime 09:00 / 10:00 / 11:00 coalesces into ONLY latest missed (11:00Z)!
+      paused = false;
+      expect(await scheduler.advanceTo(nowMs)).toBe(1);
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.scheduledAt).toBe('2026-07-01T11:00:00.000Z');
+
+      // Next occurrence advanced cleanly to 12:00Z, and history recorded the delivery
+      const viewed = await scheduler.view('agent-1', 'sess-1', created.id);
+      expect('scheduledAt' in viewed && viewed.scheduledAt).toBe('2026-07-01T12:00:00.000Z');
+      const hist = scheduler.history('agent-1', 'sess-1', created.id);
+      expect('records' in hist && hist.records).toHaveLength(1);
+
+      // Session rebind after DSH <-> CLI hot switch
+      scheduler.rebindAgentSessions('agent-1', 'sess-rotated-2');
+      nowMs = Date.parse('2026-07-01T12:05:00.000Z');
+      expect(await scheduler.advanceTo(nowMs)).toBe(1);
+      expect(delivered[1]?.sessionId).toBe('sess-rotated-2');
+    } finally {
+      scheduler.stop();
+    }
+  });
+
+  it('idempotently imports legacy DSH schedules from both ordinary and PA partition homes without modifying originals', async () => {
+    const agentHome = makeTempDir('nano-sched-mig-home-');
+    const legacyDshHome = makeTempDir('nano-sched-mig-dsh-');
+    const agentId = 'pa-migrated';
+    const digest = createHash('sha256').update(agentId).digest('hex');
+
+    const paSchedDir = join(legacyDshHome, 'pa', 'cGFfMQ', 'schedules', digest, 'tasks');
+    mkdirSync(paSchedDir, { recursive: true });
+    const legacyFile = join(paSchedDir, 'task-1.json');
+    const legacyJson = JSON.stringify({
+      target: { kind: 'session', sessionId: 'old-dsh-sess' },
+      status: 'active',
+      createdAt: '2026-05-01T00:00:00.000Z',
+      updatedAt: '2026-05-01T00:00:00.000Z',
+      record: {
+        id: 'schedule-legacy-1',
+        kind: 'daily',
+        title: 'Morning brief',
+        prompt: 'Send daily digest',
+        time: '09:00',
+        timeZone: 'Asia/Shanghai',
+        scheduledAt: '2026-08-01T01:00:00.000Z',
+      },
+      deliveryHistory: { records: [], earlierRecordsUnavailable: false, earlierRecordsPruned: false },
+    });
+    writeFileSync(legacyFile, legacyJson, 'utf8');
+
+    const scheduler = new HostScheduler({
+      resolveAgentHome: () => agentHome,
+      listAgentIds: () => [agentId],
+      legacyDshHomes: () => [legacyDshHome],
+      deliver: async () => ({ accepted: true }),
+    });
+    try {
+      const jobs = scheduler.jobs(agentId);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({ id: 'schedule-legacy-1', name: 'Morning brief', status: 'active' });
+      // Second import call is an idempotent no-op
+      expect(scheduler.importLegacyDshSchedules(agentId)).toBe(0);
+      // Original DSH schedule file is completely untouched
+      expect(existsSync(legacyFile)).toBe(true);
+      expect(readFileSync(legacyFile, 'utf8')).toBe(legacyJson);
+    } finally {
+      scheduler.stop();
+    }
+  });
+});

@@ -109,6 +109,7 @@ export const hostControl = {
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
   'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
+  'session.handoff.snapshot':rpc(input({...agent,...session,maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
   'configuration.features':rpc(dataObject,z.never()),
   'schedule.enabled':rpc(dataObject,z.never()),
   'trajectory.prepare':rpc(input({...observer,rootAgentId:id,rootSessionId:id,...session,ownerId:id,nodeId:id,nodeEpoch:count}),z.object({version:id,initialCatalog:dataObject.optional()})),

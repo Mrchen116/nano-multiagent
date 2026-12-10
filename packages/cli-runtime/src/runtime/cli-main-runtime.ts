@@ -1,6 +1,6 @@
 /// <reference lib="es2024.promise" />
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentConfiguration,
@@ -32,6 +32,8 @@ import type { ActiveTurnContext, HostApprovalDecision, HostApprovalRequest, Turn
 import { CliCatalogInspector, cliMainToolsForConfig } from './catalog-inspector.js';
 import { buildCliMainSystemPrompt } from './prompt-builder.js';
 import { LocalCliWorkers } from './cli-workers.js';
+import type { HostScheduler } from '../scheduler/host-scheduler.js';
+import type { CliDreamingRunner } from '../knowledge/cli-dreaming-runner.js';
 
 export const DEFAULT_CLI_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -39,7 +41,14 @@ export type CliSessionLifecycleState = 'dormant' | 'running' | 'idle_warm' | 'hi
 
 export interface HandoffSnapshotProvider {
   consume(agentId: string, conversationId: string): { fromRuntime: string; toRuntime: string; content: string } | null;
-  save(params: { agentId: string; conversationId: string; fromRuntime: string; toRuntime: string; content: string }): void;
+  save(params: {
+    agentId: string;
+    conversationId: string;
+    fromRuntime: import('@nano/product-contracts').MainAgentRuntime;
+    toRuntime: import('@nano/product-contracts').MainAgentRuntime;
+    content: string;
+  }): unknown;
+  purgeAgent?(agentId: string): void;
 }
 
 export interface CliMainRuntimeOptions {
@@ -50,6 +59,10 @@ export interface CliMainRuntimeOptions {
   dynamicMcp?: HostDynamicMcpProxy;
   surfaceLock?: NodeSurfaceLockCoordinator;
   scheduler?: HostScheduleBridge;
+  /** Node-authoritative HostScheduler for full schedule RPCs, logical clock advance, and deletion cleanup. */
+  hostScheduler?: HostScheduler;
+  /** Optional sandbox Dreaming runner for external CLI main agents. */
+  dreamingRunner?: CliDreamingRunner;
   computer?: HostComputerExecutor;
   handoffs?: HandoffSnapshotProvider;
   redaction?: SecretRedactionCore;
@@ -86,6 +99,9 @@ interface LiveSessionSlot {
   state: CliSessionLifecycleState;
   activeTurn?: ActiveTurnContext;
   activeTurnNumber: number;
+  activeTurnId?: string;
+  activeStreamChunkIndex?: number;
+  activeStreamStarted?: boolean;
   activeTurnDone?: PromiseWithResolvers<{ state: CliEndState; text: string }>;
   activeTurnPromise?: Promise<void>;
   activeMediaPaths: Set<string>;
@@ -286,6 +302,32 @@ export class CliMainRuntime {
     return ledger.recentConversationSummary(sessionId, 7_500);
   }
 
+  /** Read recent transcript text across all sessions of `agentId` for sandbox Dreaming extraction. */
+  readRecentTranscript(agentId: string, maxChars = 16_000): string {
+    if (!this.agents.has(agentId)) return '';
+    const ledger = this.ledgerFor(agentId);
+    const sessions = ledger.listSessionsForAgent(agentId);
+    const parts: string[] = [];
+    let used = 0;
+    for (const sess of sessions) {
+      if (used >= maxChars) break;
+      const chunk = ledger.recentConversationSummary(sess.sessionId, maxChars - used);
+      if (!chunk.trim()) continue;
+      const block = `[conversation=${sess.conversationId} session=${sess.sessionId}]\n${chunk}`;
+      parts.push(block);
+      used += block.length;
+    }
+    return parts.join('\n\n');
+  }
+
+  /** Return all persisted ledger session headers belonging to `agentId`. */
+  listAgentSessions(agentId: string): Array<{ sessionId: string; conversationId: string; mainRuntime: string }> {
+    if (!this.agents.has(agentId)) return [];
+    return this.ledgerFor(agentId)
+      .listSessionsForAgent(agentId)
+      .map(s => ({ sessionId: s.sessionId, conversationId: s.conversationId, mainRuntime: s.mainRuntime }));
+  }
+
   /** Wait for all active turns of `agentId` to drain before hot switching or shutdown. */
   async drainAgent(agentId: string): Promise<void> {
     for (;;) {
@@ -371,6 +413,22 @@ export class CliMainRuntime {
         if (Number.isFinite(target)) {
           const base = this.options.now?.() ?? Date.now();
           this.logicalNowOffsetMs = target - base;
+          const activeAgentIds = [...this.agents.keys()].filter(id => !this.disabledAgents.has(id));
+          if (this.options.hostScheduler) {
+            await this.options.hostScheduler.advanceTo(target, activeAgentIds);
+          }
+          if (params.settle) {
+            for (const id of activeAgentIds) await this.drainAgent(id);
+          }
+          if (this.options.dreamingRunner) {
+            for (const id of activeAgentIds) {
+              await this.options.dreamingRunner.tick(id, target).catch(() => {});
+              await this.options.dreamingRunner.whenIdle(id);
+            }
+          }
+          if (params.settle) {
+            for (const id of activeAgentIds) await this.drainAgent(id);
+          }
         }
         return { nowMs: Math.max(0, Math.trunc(this.nowMs())) };
       }
@@ -629,9 +687,12 @@ export class CliMainRuntime {
             busy.push({ kind: 'session', name: slot.sessionId });
           }
         }
+        const activeSchedules = this.options.hostScheduler
+          ? this.options.hostScheduler.jobs(agentId).filter(j => j.status === 'active').length
+          : 0;
         return {
           checked_at: new Date(this.nowMs()).toISOString(),
-          active_schedules: 0,
+          active_schedules: activeSchedules,
           busy,
         };
       }
@@ -660,6 +721,41 @@ export class CliMainRuntime {
         const { operationId: _op, fingerprint: _fp, initialRole: _ir, ...rest } = params;
         const cfg = rest as unknown as AgentConfiguration;
         this.preparedConfigs.delete(cfg.agentId);
+        const prev = this.agents.get(cfg.agentId);
+        const prevRt = prev?.mainRuntime && prev.mainRuntime !== 'dsh' ? prev.mainRuntime : undefined;
+        const nextRt = cfg.mainRuntime && cfg.mainRuntime !== 'dsh' ? cfg.mainRuntime : undefined;
+        // Seamless CLI <-> CLI hot switch: drain active turns, persist per-conversation handoff
+        // snapshots, clear old CLI session bindings, and close old CLI processes.
+        if (prevRt && nextRt && prevRt !== nextRt) {
+          await this.drainAgent(cfg.agentId);
+          const ledger = this.ledgerFor(cfg.agentId);
+          for (const sess of ledger.listSessionsForAgent(cfg.agentId)) {
+            const summary = ledger.recentConversationSummary(sess.sessionId, 7_500);
+            if (summary.trim() && this.options.handoffs) {
+              this.options.handoffs.save({
+                agentId: cfg.agentId,
+                conversationId: sess.conversationId,
+                fromRuntime: prevRt,
+                toRuntime: nextRt,
+                content: summary,
+              });
+            }
+            ledger.updateCliSessionId(sess.sessionId, null);
+          }
+          for (const slot of this.sessions.values()) {
+            if (slot.agentId !== cfg.agentId) continue;
+            await this.closeSessionSlot(slot);
+            if (slot.state === 'degraded_paused') {
+              slot.state = 'dormant';
+              this.options.onHealthSignal?.({
+                agentId: cfg.agentId,
+                sessionId: slot.sessionId,
+                runtime: nextRt,
+                status: 'healthy',
+              });
+            }
+          }
+        }
         this.registerAgent(cfg);
         return { effective: true, revision: cfg.revision };
       }
@@ -779,23 +875,65 @@ export class CliMainRuntime {
       case 'agent.deletion.purge': {
         const agentId = String(params.agentId);
         const known = new Set<string>(Array.isArray(params.knownSessionIds) ? (params.knownSessionIds as string[]) : []);
+        const agentHome = this.agents.has(agentId) ? this.agentHomeFor(agentId) : undefined;
         if (this.agents.has(agentId)) {
           for (const rec of this.ledgerFor(agentId).listSessionsForAgent(agentId)) known.add(rec.sessionId);
         }
         await this.options.dynamicMcp?.closeAgent(agentId).catch(() => {});
         this.options.credentials?.purgeAgent(agentId);
+        this.options.hostScheduler?.purgeAgent(agentId);
+        this.options.handoffs?.purgeAgent?.(agentId);
         await this.unregisterAgent(agentId);
+        if (agentHome) {
+          for (const rel of [
+            'cli-ledger.sqlite3',
+            'cli-ledger.sqlite3-wal',
+            'cli-ledger.sqlite3-shm',
+            'dynamic-mcp-mounts.json',
+            join('downloads', 'inbox'),
+            'proactive',
+          ]) {
+            rmSync(join(agentHome, rel), { recursive: true, force: true });
+          }
+        }
         return { purged: true, sessionIds: [...known] };
       }
 
-      case 'schedule.evidence':
-        return [];
+      case 'schedule.evidence': {
+        const sessionId = String(params.sessionId ?? '');
+        const slot = this.sessions.get(sessionId);
+        if (!slot || !this.options.hostScheduler) return [];
+        return this.options.hostScheduler.evidence(slot.agentId, sessionId);
+      }
 
-      case 'schedule.wait.inspect':
+      case 'schedule.wait.inspect': {
+        const agentId = String(params.agentId ?? '');
+        const sessionId = String(params.sessionId ?? '');
+        const scheduleId = String(params.scheduleId ?? '');
+        if (this.options.hostScheduler) {
+          return this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+        }
         return { valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'missing' };
+      }
 
-      case 'schedule.deleted.notify':
+      case 'schedule.deleted.notify': {
+        const agentId = String(params.agentId ?? '');
+        const sessionId = String(params.sessionId ?? '');
+        const inputId = String(params.inputId ?? `sched-del-${randomUUID()}`);
+        const content = Array.isArray(params.content) ? params.content : [];
+        if (agentId && sessionId && this.agents.has(agentId)) {
+          const slot = this.sessions.get(sessionId);
+          this.ledgerFor(agentId).enqueuePendingContext({
+            inputId,
+            sessionId,
+            kind: 'schedule_deleted',
+            conversationId: slot?.conversationId ?? sessionId,
+            payload: { content },
+            createdAt: this.nowMs(),
+          });
+        }
         return { durable: true };
+      }
 
       case 'schedule.command':
         return this.handleScheduleCommand(params);
@@ -832,6 +970,14 @@ export class CliMainRuntime {
   }
 
   private async handleScheduleCommand(params: Record<string, unknown>): Promise<unknown> {
+    if (this.options.hostScheduler) {
+      return this.options.hostScheduler.command({
+        agentId: String(params.agentId ?? ''),
+        sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+        action: String(params.action ?? ''),
+        args: (params.args && typeof params.args === 'object' ? params.args : params) as Record<string, unknown>,
+      });
+    }
     if (!this.options.scheduler) {
       throw new Error('HostScheduler is not configured for CliMainRuntime.');
     }
@@ -1013,6 +1159,9 @@ export class CliMainRuntime {
 
     const turnId = `turn_${turnInput.turnNumber}_${randomUUID().slice(0, 8)}`;
     slot.state = 'running';
+    slot.activeTurnId = turnId;
+    slot.activeStreamChunkIndex = 0;
+    slot.activeStreamStarted = false;
     slot.activeTurn = {
       turnId,
       sessionId: slot.sessionId,
@@ -1205,6 +1354,7 @@ export class CliMainRuntime {
     });
 
     if (healthCategory) {
+      this.endActiveStream(slot);
       slot.state = 'degraded_paused';
       slot.activeTurn = undefined;
       slot.activeMediaPaths.clear();
@@ -1223,7 +1373,19 @@ export class CliMainRuntime {
     this.finishTurnToIdleOrNext(slot);
   }
 
+  private endActiveStream(slot: LiveSessionSlot): void {
+    if (slot.activeStreamStarted && slot.activeTurnId) {
+      this.emit('session.stream', {
+        sessionId: slot.sessionId,
+        frame: { type: 'end', attemptId: slot.activeTurnId },
+      });
+    }
+    slot.activeStreamStarted = false;
+    slot.activeStreamChunkIndex = 0;
+  }
+
   private finishTurnToIdleOrNext(slot: LiveSessionSlot): void {
+    this.endActiveStream(slot);
     const ledger = this.ledgerFor(slot.agentId);
     slot.activeTurn = undefined;
     slot.activeMediaPaths.clear();
@@ -1343,7 +1505,7 @@ export class CliMainRuntime {
         computer: this.options.computer,
         surfaceLock: this.options.surfaceLock,
         workers: slot.workers,
-        scheduler: this.options.scheduler,
+        scheduler: this.options.hostScheduler ? this.options.hostScheduler.asBridge() : this.options.scheduler,
         credentials: this.options.credentials,
         dynamicMcp: this.options.dynamicMcp,
         redaction: this.redaction,
@@ -1381,11 +1543,21 @@ export class CliMainRuntime {
         streamPartial: cfg.mode !== 'global',
         executableOverride: this.options.executableOverrides?.[runtime],
         onStreamDelta: (turnId, delta) => {
-          this.emit('session.stream.delta', {
+          const clean = this.redaction.redactText(delta);
+          const attemptId = slot.activeTurnId ?? turnId;
+          if (!slot.activeStreamStarted) {
+            slot.activeStreamStarted = true;
+            slot.activeStreamChunkIndex = 0;
+            this.emit('session.stream', {
+              sessionId: slot.sessionId,
+              frame: { type: 'start', attemptId, turn: slot.activeTurnNumber || 1 },
+            });
+          }
+          const idx = (slot.activeStreamChunkIndex ?? 0) + 1;
+          slot.activeStreamChunkIndex = idx;
+          this.emit('session.stream', {
             sessionId: slot.sessionId,
-            agentId: slot.agentId,
-            turnId,
-            delta: this.redaction.redactText(delta),
+            frame: { type: 'chunk', attemptId, index: idx, chunk: { type: 'text-delta', text: clean } },
           });
         },
         onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),

@@ -180,7 +180,10 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       onHealthSignal: ev => healthEvents.push({ status: ev.status, category: ev.category }),
     });
     runtime.onNotification((method, value) => {
-      if (method === 'session.stream.delta') deltas.push(String((value as { delta?: string }).delta ?? ''));
+      if (method === 'session.stream') {
+        const frame = (value as { frame?: { type?: string; chunk?: { text?: string } } }).frame;
+        if (frame?.type === 'chunk' && typeof frame.chunk?.text === 'string') deltas.push(frame.chunk.text);
+      }
     });
 
     await runtime.start();

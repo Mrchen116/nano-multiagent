@@ -1069,6 +1069,60 @@ export default class NanoRuntime {
     for (const method of ['configuration.features', 'schedule.enabled']) handle(method, () => {
       throw new RpcError(-32602, 'Use configuration.prepare and configuration.apply with a complete candidate');
     });
+    handle('session.handoff.snapshot', async value => {
+      const { sessionId, maxBytes = 7_500 } = value as { agentId: string; sessionId: string; maxBytes?: number };
+      const live = ctx.agents.get(SessionId(sessionId));
+      const wf = await workflow;
+      const runs = live ? await wf.read(live).catch(() => []) : [];
+      const activeRuns = runs.filter(run => ['running', 'paused', 'waiting'].includes(String((run as { status?: string }).status ?? '')));
+      if (activeSubagents.size > 0 || activeRuns.length > 0) {
+        return {
+          busy: true,
+          busyReason: activeRuns.length > 0 ? 'active_dsh_workflow' : 'active_dsh_subagent',
+          summary: '',
+        };
+      }
+      if (live && live.status === 'running') {
+        await live.whenIdle();
+      }
+      let events: ReadonlyArray<{ type: string; data?: Record<string, unknown> }> = [];
+      if (live) {
+        events = live.session.snapshotEvents() as unknown as ReadonlyArray<{ type: string; data?: Record<string, unknown> }>;
+      } else {
+        try {
+          using cold = await ctx.sessionQuery.observeSession(SessionId(sessionId));
+          events = cold.events as unknown as ReadonlyArray<{ type: string; data?: Record<string, unknown> }>;
+        } catch {
+          events = [];
+        }
+      }
+      const lines: string[] = [];
+      for (const ev of events) {
+        const data = (ev.data ?? {}) as Record<string, unknown>;
+        if (ev.type === 'user/message') {
+          const content = Array.isArray(data.content) ? data.content : [];
+          const txt = content
+            .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
+            .map(p => (p.type === 'text' ? String(p.text ?? '') : `[${p.type}]`))
+            .join(' ')
+            .trim();
+          if (txt) lines.push(`User: ${txt}`);
+        } else if (ev.type === 'assistant/message') {
+          const msg = (data.message ?? data) as { content?: Array<{ type: string; text?: string }> };
+          const content = Array.isArray(msg.content) ? msg.content : [];
+          const txt = content
+            .filter(p => p.type === 'text' && typeof p.text === 'string')
+            .map(p => p.text!)
+            .join(' ')
+            .trim();
+          if (txt) lines.push(`Assistant: ${txt}`);
+        }
+      }
+      const joined = lines.slice(-30).join('\n');
+      const limit = Math.max(512, Math.min(8_192, maxBytes));
+      const summary = joined.length <= limit ? joined : joined.slice(-limit);
+      return { busy: false, summary };
+    });
     handle('schedule.deleted.notify',async value=>{
       const {agentId,sessionId,inputId,content}=value as {agentId:string;sessionId:string;inputId:string;content:Submit['content']};
       if(!inputId.startsWith('schedule-deleted:'))throw new RpcError(-32602,'Invalid Schedule change identity');

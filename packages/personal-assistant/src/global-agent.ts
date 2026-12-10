@@ -259,9 +259,35 @@ export class GlobalAgent {
     const { runtime } = this.options; const binding = this.binding(config);
     const { conversationId: _, ...runtimeBinding } = binding;
     await runtime.request('session.ensure', { ...runtimeBinding, ownerRef: this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId) });
-    this.append(binding, 'registered', {type: 'session_registered', payload: { scope: 'global_main', title: config.agentId }});
+    this.append(binding, 'registered', {type: 'session_registered', payload: { scope: 'global_main', title: config.agentId, runtime: config.mainRuntime ?? 'dsh' }});
     await this.ensureAuthority(binding);
     return binding;
+  }
+
+  /** Record a `global_main` runtime switch in the Work journal, retiring the old session while preserving its history/trajectory. */
+  recordRuntimeSwitch(
+    oldBinding: SessionBinding,
+    newBinding: SessionBinding,
+    newRuntime: import('@nano/product-contracts').MainAgentRuntime,
+  ): void {
+    this.append(oldBinding, `retired:${newBinding.sessionId}`, {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: oldBinding.agentId,
+        retired: true,
+        retired_reason: 'runtime_switch',
+      },
+    });
+    this.append(newBinding, 'registered', {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: newBinding.agentId,
+        runtime: newRuntime,
+        supersedes_session_id: oldBinding.sessionId,
+      },
+    });
   }
   /** The channel invokes this at its actual send boundary, including system/final paths. */
   async externalDelivery(delivery:ExternalDelivery):Promise<string|undefined> {

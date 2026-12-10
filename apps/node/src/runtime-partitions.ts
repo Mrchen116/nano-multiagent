@@ -30,6 +30,8 @@ interface Options {
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
   /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
   lazyOrdinaryDsh?: () => boolean;
+  /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
+  beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
 }
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
@@ -465,7 +467,11 @@ export class RuntimePartitions {
       this.observers.set(id, {partition, generation}); return result;
     }
     const readOnly = method.startsWith('configuration.') || ['session.export', 'session.work.check', 'session.work.children', 'session.work.child', 'task.execution.state', 'knowledge.usage'].includes(method);
-    const result = await this.invoke(partition, method, params, decode, readOnly);
+    const effectiveParams =
+      method === 'session.submit' && partition.key !== 'cli-main' && this.options.beforeDshSubmit && typeof value.sessionId === 'string'
+        ? this.options.beforeDshSubmit(value.sessionId, value)
+        : params;
+    const result = await this.invoke(partition, method, effectiveParams, decode, readOnly);
     if (method === 'configuration.apply' && object(result).effective === true) {
       const {operationId: _operationId, fingerprint: _fingerprint, ...applied} = value;
       this.assign(applied as unknown as AgentConfiguration);
