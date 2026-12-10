@@ -48,6 +48,8 @@ export function estimateMessageTokens(messages: readonly { readonly content?: re
   return total;
 }
 
+export const DEFAULT_CODEX_ALLOW_REASON = 'Auto-review returned a low-risk allow decision.';
+
 /** Parse the pinned Guardian assessment, including its documented defaults. */
 export function parseCodexDecision(text: string): ReviewDecision | undefined {
   let value: Record<string, unknown>;
@@ -65,7 +67,7 @@ export function parseCodexDecision(text: string): ReviewDecision | undefined {
     risk: (value.risk_level ?? (allow ? 'low' : 'high')) as ReviewDecision['risk'],
     authorization: (value.user_authorization ?? 'unknown') as ReviewDecision['authorization'],
     reason: typeof value.rationale === 'string' && value.rationale.trim() ? value.rationale
-      : allow ? 'Auto-review returned a low-risk allow decision.' : 'Auto-review returned a deny decision without a rationale.' };
+      : allow ? DEFAULT_CODEX_ALLOW_REASON : 'Auto-review returned a deny decision without a rationale.' };
 }
 
 /** Assemble pinned Guardian policy with truthful Nano environment and provenance. */
@@ -715,6 +717,10 @@ function buildCodexInput(
     }
   }
 
+  if (partADropped && !allowHistoryTruncation && !delta) {
+    throw new Error('Guardian budget cannot fit required evidence');
+  }
+
   // Partition B selection: newest-first within b1Budget (10k) / b2Budget (8k) and maxBCount (40).
   let b1Tokens = 0;
   let b2Tokens = 0;
@@ -743,12 +749,13 @@ function buildCodexInput(
   }
   let omitted = ordered.length < prepared.length;
 
+  const partAImpaired = () => partADropped || partATruncated;
   const fits = (items: CodexItem[], truncNotice: boolean) => tokenCost(render(items, truncNotice)) <= budget;
-  if (fits(ordered, partADropped || partATruncated)) {
+  if (fits(ordered, partAImpaired())) {
     return {
-      input: render(ordered, partADropped || partATruncated),
+      input: render(ordered, partAImpaired()),
       omitted,
-      partAOmittedOrTruncated: partADropped || partATruncated,
+      partAOmittedOrTruncated: partAImpaired(),
     };
   }
 
@@ -756,35 +763,35 @@ function buildCodexInput(
   // 1. Evict optional Partition B items that cannot fit even individually alongside required (A + last 5 tools).
   const isRequiredForStep1 = (item: CodexItem) => item.partition === 'A' || item.protectedB;
   const requiredBase = ordered.filter(isRequiredForStep1);
-  const baseCost = tokenCost(render(requiredBase, true));
+  const baseCost = tokenCost(render(requiredBase, partAImpaired()));
   const allowance = budget - baseCost;
   if (allowance >= 0) {
     const beforeLen = ordered.length;
     ordered = ordered.filter(
-      item => isRequiredForStep1(item) || tokenCost(render([...requiredBase, item].sort((a, b) => a.seq - b.seq), true)) - baseCost <= allowance,
+      item => isRequiredForStep1(item) || tokenCost(render([...requiredBase, item].sort((a, b) => a.seq - b.seq), partAImpaired())) - baseCost <= allowance,
     );
     if (ordered.length < beforeLen) omitted = true;
   }
 
   // 2. Evict remaining optional Partition B items oldest-first, then oldest protectedB items if still needed.
-  if (!fits(ordered, true)) {
+  if (!fits(ordered, partAImpaired())) {
     for (const candidate of ordered.filter(item => item.partition !== 'A' && !item.protectedB)) {
       ordered = ordered.filter(item => item !== candidate);
       omitted = true;
-      if (fits(ordered, partADropped || partATruncated)) break;
+      if (fits(ordered, partAImpaired())) break;
     }
   }
-  if (!fits(ordered, true)) {
+  if (!fits(ordered, partAImpaired())) {
     for (const candidate of ordered.filter(item => item.protectedB)) {
       ordered = ordered.filter(item => item !== candidate);
       omitted = true;
-      if (fits(ordered, partADropped || partATruncated)) break;
+      if (fits(ordered, partAImpaired())) break;
     }
   }
 
   // 3. If Partition A still exceeds budget, delta rebuilds; !allowHistoryTruncation throws;
   //    otherwise shorten oldest Partition A items head+tail preserving provenance metadata.
-  if (!fits(ordered, true)) {
+  if (!fits(ordered, partAImpaired())) {
     if (delta) {
       return { input: '', omitted: true, partAOmittedOrTruncated: true };
     }
@@ -818,14 +825,14 @@ function buildCodexInput(
     }
   }
 
-  const input = render(ordered, partADropped || partATruncated || omitted);
+  const input = render(ordered, partAImpaired());
   if (tokenCost(input) > budget) {
     throw new Error('Guardian budget cannot fit required evidence');
   }
   return {
     input,
     omitted: omitted || partADropped,
-    partAOmittedOrTruncated: partADropped || partATruncated,
+    partAOmittedOrTruncated: partAImpaired(),
   };
 }
 

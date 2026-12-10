@@ -21,6 +21,7 @@ export interface ReviewPlan<T> {
   requireImageCapability?: boolean;
   liveInstructions?: () => RetainedInstructions;
   resampleDenial?: (decision: T) => boolean;
+  acceptResampledDecision?: (first: T, second: T) => boolean;
   parse: (text:string) => T | undefined;
 }
 type Metadata = {sessionId:string;contextMode:string;resampled?:boolean};
@@ -156,7 +157,7 @@ export class ReviewSession {
       const serialized=evidence.map(row=>JSON.stringify(row));
       while(true) {
         let attemptCheckpoint:Checkpoint|undefined=checkpoint;
-        const attemptMode=mode;
+        let attemptMode=mode;
         try {
           run.signal.throwIfAborted();
           const readLive=plan.liveInstructions;
@@ -205,8 +206,9 @@ export class ReviewSession {
             continue;
           }
           if(envelope.kind==='evidence_unavailable')throw new ReviewFailure('evidence_unavailable',envelope.reason);
-          // Snapshot the exact pre-attempt checkpoint used for this attempt (undefined on full/rebuild).
+          // Snapshot the exact pre-attempt checkpoint and mode used for this attempt (undefined on full/rebuild).
           attemptCheckpoint=checkpoint;
+          attemptMode=mode;
           const input=reminder+original+envelope.input;
           run.lastAttemptInputTokens=tokenCost(input);
           if(!reviewer)reviewer=await this.create(plan,system,undefined,effectiveCeiling,systemAndToolsTokens,effort);
@@ -281,19 +283,29 @@ export class ReviewSession {
               // Post-resampling assertCurrent: propagate ContextRebuild to outer loop rather than falling back to stale denial.
               assertCurrent?.();
               const secondUsage=deriveTurnTokenUsage(added2.slice(added2.findIndex(event=>event.type==='turn/start'),added2.findLastIndex(event=>event.type==='turn/end')+1));
+              const combinedUsage=combineTurnUsage(firstUsage,secondUsage);
+              if(plan.acceptResampledDecision&&!plan.acceptResampledDecision(decision,decision2)){
+                // Reject unreasoned/disallowed overturn of a high/critical first denial; retain firstDenial and Rollback.
+                await this.discard(secondReviewer);
+                secondReviewer=undefined;
+                return{kind:'decision',value:decision,usage:combinedUsage,metadata:{...firstMetadata,resampled:true},assertCurrent};
+              }
               const lastActual2=actualContextTokensFromEvents(added2,turn2);
               if(!fork&&this.trunks.get(key)===trunk){
                 trunk.checkpoint={rows:serialized,events:[...events2],sessionId:agent2.id,instructionRevision,lastActualContextTokens:lastActual2};
-                trunk.reviewer=secondReviewer;committed=true;discardCheckpoint=false;
+                trunk.reviewer=secondReviewer;
+                reviewer=secondReviewer;
+                committed=true;discardCheckpoint=false;
               } else {
                 await this.discard(secondReviewer);
               }
               secondReviewer=undefined;
-              return{kind:'decision',value:decision2,usage:combineTurnUsage(firstUsage,secondUsage),metadata:{sessionId:agent2.id,contextMode:mode,resampled:true},assertCurrent};
+              return{kind:'decision',value:decision2,usage:combinedUsage,metadata:{sessionId:agent2.id,contextMode:mode,resampled:true},assertCurrent};
             } catch(resampleError) {
               if(secondReviewer){await this.discard(secondReviewer);secondReviewer=undefined;}
               if(parentSignal?.aborted)return{kind:'cancelled'};
-              if(resampleError instanceof ContextRebuild)throw resampleError;
+              // Propagate ONLY non-overflow staleness (post-resampling assertCurrent); overflow/runtime errors fall back to firstDenial.
+              if(resampleError instanceof ContextRebuild&&!resampleError.overflow)throw resampleError;
               // Conservative fallback: keep firstDenial and Rollback (leave trunk.checkpoint at attemptCheckpoint).
               return{kind:'decision',value:decision,usage:firstUsage,metadata:{...firstMetadata,resampled:true},assertCurrent};
             }

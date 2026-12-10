@@ -132,11 +132,11 @@ flowchart TD
          - 若 `attemptCheckpoint` 存在，基于 `attemptCheckpoint` 派生干净复核会话（100% 命中相同前缀 Prompt Cache），否则创建干净 `full` 复核会话；保持 `metadata.contextMode` 为本轮原 `mode`；
          - 发送**完全相同的 `input`**（不添加任何偏置提醒），完成一次完整推理（允许模型在复核中按需调只读工具）；
          - 解析出第 2 次有效 `decision2` 后，执行 `lifetime.throwIfAborted()` 与 **后置 `assertCurrent?.()`**——注意：**若后置 `assertCurrent?.()` 抛出 `ContextRebuild`，必须向外透传给外层 `while (true)` 重建循环，严禁被当作复核异常吞掉并回退到过期的 `firstDenial`！**
-         - 若 `decision2` 有效（无论 `allow` 还是 `deny`）：累加 1st + 2nd 两次真实 `usage`，在 `!fork && this.trunks.get(key) === trunk` 时提交第 2 次会话的 `checkpoint` 与 `reviewer`，返回 `{ kind: 'decision', value: decision2, usage: combinedUsage, metadata: { ...firstMetadata, sessionId: agent2.id, resampled: true }, assertCurrent }`；
-         - 若第 2 次复核发生非 `parentSignal` 取消、非 `ContextRebuild` 的任何异常（超时、溢出、网络错误、非法格式等）：销毁复核 `reviewer`，**执行 `Rollback`（不改写 `trunk.checkpoint`，保留 `attemptCheckpoint`）**，保守回退返回 `firstDenial`（`metadata.resampled = true`，合并可得 `usage`）；若 `parentSignal?.aborted` 则返回 `{ kind: 'cancelled' }`。
+         - 若 `decision2` 有效（无论 `allow` 还是 `deny`）：累加 1st + 2nd 两次真实 `usage`；此外通过 `acceptResampledDecision` 守卫禁止无理由快捷输出（`{"outcome":"allow"}`，无显式 `rationale`）直接推翻首次 `high`/`critical` 拒绝（若未通过守卫则销毁复核 `reviewer`、保守保留 `firstDenial` 并 `Rollback`）；通过守卫后在 `!fork && this.trunks.get(key) === trunk` 时提交第 2 次会话的 `checkpoint` 与 `reviewer`（并同步更新外层 `reviewer = secondReviewer` 防止 `finally` 覆盖清理），返回 `{ kind: 'decision', value: decision2, usage: combinedUsage, metadata: { ...firstMetadata, sessionId: agent2.id, resampled: true }, assertCurrent }`；
+         - 若第 2 次复核发生非 `parentSignal` 取消、非“非溢出 `ContextRebuild`（即后置 `assertCurrent()` 失效）”的任何异常（超时、溢出 `ContextRebuild(overflow=true)`、网络错误、非法格式等）：销毁复核 `reviewer`，**执行 `Rollback`（不改写 `trunk.checkpoint`，保留 `attemptCheckpoint`）**，保守回退返回 `firstDenial`（`metadata.resampled = true`，合并可得 `usage`）；若 `parentSignal?.aborted` 则返回 `{ kind: 'cancelled' }`。
 - **审计与既有测试同步**：
   - `ApprovalReviewResult.metadata` 与 `audit.ts` `approvalAuditSchema.metadata` 新增可选 `resampled?: boolean`；
-  - 同步更新 `codex-approval-lifecycle.test.ts:105-116`（原“never retries an effective deny”更新为验证 Denial Reconsideration：确认 deny 复核 1 次、2nd=allow 翻转放行且不污染后续历史、2nd 失败保守回退 1st deny）及 `codex-delegated-authorization.test.ts:132,149`（兼容复核后的 `reviews` 计数并覆盖复核期间撤回触发重审）。
+  - 同步更新 `codex-approval-lifecycle.test.ts:105-116`（原“never retries an effective deny”更新为验证 Denial Reconsideration：确认 deny 复核 1 次、2nd=allow 翻转放行且不污染后续历史、2nd 失败保守回退 1st deny），以及依赖固定复核次数的集成测试断言（`codex-file-approval.test.ts`、`apply-patch-approval.test.ts`、`dolphinbench-approval.test.ts`）。
 
 ### D4：在 `ReviewSession` 明确 `Discard` 与 `Rollback` 语义（闭环 `R1-W2`）
 **结论**：修补 `ReviewSession.run()` 两处真实缺陷，严格区分 `Discard` 与 `Rollback`：

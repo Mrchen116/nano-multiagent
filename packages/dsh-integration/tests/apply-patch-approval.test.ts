@@ -143,7 +143,8 @@ export function apply(ctx) {
 
     await submit('protected-move', movePatch('moved/final.txt', 'AGENTS.md', 'after', 'hijack'));
     await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await readFile(join(home, 'reviews.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(1);
+    // Terminal deny triggers one silent denial-reconsideration resample.
+    expect((await readFile(join(home, 'reviews.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(2);
 
     // DocumentMemory enforces Dreaming-only formal memory writes on apply_patch even under dangerouslySkipPermissions.
     await client.rpc.request('session.ensure', { sessionId: 's-doc', agentId: 'doc-agent', revision: '1', ownerId: 'owner', cwd: workspaceDoc });
