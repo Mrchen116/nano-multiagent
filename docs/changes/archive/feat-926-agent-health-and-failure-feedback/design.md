@@ -72,7 +72,7 @@ flowchart LR
   MSG -->|"retry relay_task"| INB
 ```
 
-**Before**：节点在线即绿点；全局 Agent 模型失败后回写发送方消息为 `failed`，原始错误只埋在 Work，发件 Agent（含 PA 与普通 Agent）毫无感知，且无重试闭环。  
+**Before**：节点在线即绿点；全局 Agent 模型失败后回写发送方消息为 `failed`，原始错误只埋在 Work，发件 Agent（含 PA 与普通 Agent）毫无感知，且无重试闭环。
 **After**：`GlobalAgent` 在排除 `/stop` 与中断后可靠上报结构化健康态与失败分类；IM 持久维护 `agent_health` 与带主语的 `agent_processing_failed` 系统提示（不把发送方消息倒退标红），服务端按 Owner 归属逐连接裁剪后推给全部有权成员的 Web/Desktop/iOS，同时对普通与 PA 发送通路透出对端即时状态、向发件 Agent 单向回流脱敏通知，并提供管理者幂等「重试处理」闭环。
 
 ## 关键决策
