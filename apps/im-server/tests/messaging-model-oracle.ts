@@ -9,7 +9,6 @@ import { fixture } from "./control-fixture.js";
 import {
   applyCollaborationScopeTransitionInTx,
   cancelChatRelay,
-  canAgentAccessConversation,
   publishCollaborationScopeTransitionEffects,
 } from "../src/collaboration.js";
 import { all, one, transaction, type ImContext, type Row } from "../src/context.js";
@@ -19,6 +18,16 @@ import { PersonalAgents } from "../src/personal-agent.js";
 
 export type Scope = "team" | "owner_only";
 export type AgentKey = "pa" | "ga" | "st" | "priv";
+
+const CONVERSATION_TOPOLOGY: Record<string, { type: "direct" | "group"; ownerInternal: boolean; agents: AgentKey[] }> = {
+  c_pa: { type: "direct", ownerInternal: true, agents: ["pa"] },
+  c_pa_u2: { type: "direct", ownerInternal: false, agents: ["pa"] },
+  c_obs: { type: "direct", ownerInternal: true, agents: ["st"] },
+  c_dm_pa_st: { type: "direct", ownerInternal: true, agents: ["pa", "st"] },
+  c_dm_pa_priv: { type: "direct", ownerInternal: true, agents: ["pa", "priv"] },
+  c_grp: { type: "group", ownerInternal: true, agents: ["ga", "st"] },
+  c_ext_grp: { type: "group", ownerInternal: false, agents: ["pa", "ga"] },
+};
 
 export interface TrackedMessage {
   id: string;
@@ -147,14 +156,13 @@ export function assertMessagingInvariants(model: OracleModel, sut: RealMessaging
     const msgRow = one(db, "SELECT id, delivery_status FROM messages WHERE id=?", messageId);
     expect(msgRow, `message ${messageId} must exist`).toBeTruthy();
 
-    // I1: Non-cancelled relay_tasks have zero duplicates per (message_id, agent_id)
-    const activeRelays = all(db, "SELECT relay_task_id, status, receipt_status, payload_json FROM relay_tasks WHERE message_id=? AND status!='cancelled'", messageId);
+    // I1: Relay recipient set matches pure Reference Oracle (exact equality: no missing AND no spurious relays)
+    const allRelays = all(db, "SELECT relay_task_id, status, receipt_status, payload_json FROM relay_tasks WHERE message_id=?", messageId);
+    const activeRelays = allRelays.filter(r => r.status !== "cancelled");
     const activeAgents = activeRelays.map(r => String(JSON.parse(r.payload_json).agent_id));
     expect(new Set(activeAgents).size, `I1 duplicate relay for ${messageId}`).toBe(activeAgents.length);
-    for (const expectedAgent of tracked.expectedRelayAgents) {
-      const anyRelay = all(db, "SELECT relay_task_id FROM relay_tasks WHERE message_id=? AND json_extract(payload_json,'$.agent_id')=?", messageId, expectedAgent);
-      expect(anyRelay.length, `I1 missing relay for ${messageId} -> ${expectedAgent}`).toBeGreaterThanOrEqual(1);
-    }
+    const allRelayAgents = [...new Set(allRelays.map(r => String(JSON.parse(r.payload_json).agent_id)))].sort();
+    expect(allRelayAgents, `I1 relay recipient set mismatch for ${messageId}`).toEqual([...tracked.expectedRelayAgents].sort());
 
     // I2: PA observation count matches non-running eligibility (never duplicated in non-owner PA DM)
     const obsRows = all(db, "SELECT kind FROM pa_source_events WHERE message_id=?", messageId);
@@ -187,20 +195,16 @@ export function assertMessagingInvariants(model: OracleModel, sut: RealMessaging
   }
 }
 
-function eligibleCandidates(sut: RealMessagingSUT, conversationId: string, senderAgentId?: AgentKey, senderUserId?: string): Set<string> {
-  const conv = one(sut.db, "SELECT * FROM conversations WHERE id=?", conversationId)!;
-  const members = all(sut.db, "SELECT u.id, u.username FROM conversation_participants p JOIN users u ON u.id=p.user_id WHERE p.conversation_id=?", conversationId);
+/** Compute expected relay recipients purely from OracleModel and static fixture topology. */
+function eligibleCandidates(model: Readonly<OracleModel>, conversationId: string, senderAgentId?: AgentKey, senderUserId?: string): Set<string> {
+  const topo = CONVERSATION_TOPOLOGY[conversationId];
+  if (!topo) return new Set();
   const expected = new Set<string>();
-  for (const u of members) {
-    if (!String(u.username).startsWith("agent:")) continue;
-    const aid = String(u.username).slice(6);
+  for (const aid of topo.agents) {
     if (senderAgentId && aid === senderAgentId) continue;
-    const profile = one(sut.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", aid);
-    if (!profile || !canAgentAccessConversation(sut.db, profile, conv)) continue;
-    if (aid === "pa" && senderUserId && conv.type === "direct") {
-      const blocked = one(sut.db, "SELECT 1 FROM pa_contact_blocks WHERE binding_id='b1' AND actor_id=?", senderUserId);
-      if (blocked) continue;
-    }
+    if (conversationId === "c_ext_grp" && model.removedExtGroupMembers.has(`u_${aid}`)) continue;
+    if (model.scopes[aid] === "owner_only" && !topo.ownerInternal) continue;
+    if (aid === "pa" && topo.type === "direct" && senderUserId && model.blockedUsers.has(senderUserId)) continue;
     expected.add(aid);
   }
   return expected;
@@ -215,7 +219,7 @@ class SendUserMessageCmd implements fc.AsyncCommand<OracleModel, RealMessagingSU
   async run(model: OracleModel, sut: RealMessagingSUT): Promise<void> {
     const seq = ++model.seq;
     const attachments = this.pureAttachment ? [{ ...sut.seedAttachment(this.conversationId, `body-${seq}`), file_name: `f${seq}.txt`, content_type: "text/plain" }] : [];
-    const expected = eligibleCandidates(sut, this.conversationId, undefined, this.sender);
+    const expected = eligibleCandidates(model, this.conversationId, undefined, this.sender);
     const msg = await sut.ctx.messaging.sendMessage({
       headers: { "x-user": this.sender },
       params: { conversation_id: this.conversationId },
@@ -260,7 +264,7 @@ class StreamSingleThreadCmd implements fc.AsyncCommand<OracleModel, RealMessagin
       final_content: `stream-reply-${seq}`,
       lifecycle_revision: 1,
     });
-    const expected = eligibleCandidates(sut, this.conversationId, "st");
+    const expected = eligibleCandidates(model, this.conversationId, "st");
     model.messages.set(start.message_id!, {
       id: start.message_id!,
       conversationId: this.conversationId,
@@ -297,7 +301,7 @@ class PublishAgentCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> 
       text: content,
       attachments: attachments as any,
     });
-    const expected = this.mode === "no_reply" ? new Set<string>() : eligibleCandidates(sut, this.conversationId, this.agentId);
+    const expected = this.mode === "no_reply" ? new Set<string>() : eligibleCandidates(model, this.conversationId, this.agentId);
     model.messages.set(receipt.message_id, {
       id: receipt.message_id,
       conversationId: this.conversationId,
@@ -320,13 +324,16 @@ class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagi
     const prev = model.scopes[this.agentId];
     // When tightening PA to owner_only, first persist a task_context notice in c_ext_grp so drain exercises HOL liveness.
     let validOwnerMsgId: string | undefined;
-    if (this.agentId === "pa" && this.nextScope === "owner_only") {
+    let revokedTaskMsgId: string | undefined;
+    if (this.agentId === "pa" && this.nextScope === "owner_only" && !model.removedExtGroupMembers.has("u_pa")) {
       const taskMsg = sut.ctx.messaging.persistTaskNotice("c_ext_grp", "u2", `task-notice-${seq}`, { kind: "task_graph", attention_actor_ids: ["pa"] });
       sut.ctx.messaging.publishMessages([taskMsg], { deferDelivery: true });
+      revokedTaskMsgId = taskMsg.id;
       transaction(sut.db, () => {
         const effects = applyCollaborationScopeTransitionInTx(sut.db, "pa", prev, "owner_only");
         publishCollaborationScopeTransitionEffects(sut.ctx, "pa", `op-scope-${seq}`, effects);
       });
+      model.removedExtGroupMembers.add("u_pa");
       const ownerMsg = sut.ctx.messaging.insertMessage("c_pa", "u1", "user", `owner-after-scope-${seq}`, [], null, "pending", { publish: false });
       sut.ctx.messaging.dispatchMessageRelays(ownerMsg, { deferDelivery: true });
       validOwnerMsgId = ownerMsg.id;
@@ -343,11 +350,15 @@ class SwitchScopeAndDrainCmd implements fc.AsyncCommand<OracleModel, RealMessagi
         const effects = applyCollaborationScopeTransitionInTx(sut.db, this.agentId, prev, this.nextScope);
         publishCollaborationScopeTransitionEffects(sut.ctx, this.agentId, `op-scope-${seq}`, effects);
       });
+      if (this.nextScope === "owner_only") {
+        model.removedExtGroupMembers.add(`u_${this.agentId}`);
+      }
     }
     model.scopes[this.agentId] = this.nextScope;
     sut.ctx.messaging.delivery.drain("n");
-    if (validOwnerMsgId) {
-      // I3: valid owner message queued behind revoked task_context relay MUST be sent (never head-of-line wedged)
+    if (revokedTaskMsgId && validOwnerMsgId) {
+      // I3: revoked task_context relay MUST be cancelled and valid owner message behind it MUST be sent
+      expect(one(sut.db, "SELECT status FROM relay_tasks WHERE message_id=? AND json_extract(payload_json,'$.agent_id')='pa'", revokedTaskMsgId)?.status, "I3 revoked task_context relay must be cancelled").toBe("cancelled");
       expect(one(sut.db, "SELECT status FROM relay_tasks WHERE message_id=?", validOwnerMsgId)?.status, "I3 HOL drain wedge").toBe("sent");
     }
     assertMessagingInvariants(model, sut);
@@ -386,7 +397,7 @@ class DrainRelaysCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> {
     const stuck = all(sut.db, "SELECT * FROM relay_tasks WHERE target_node_id='n' AND status='queued'");
     const inFlight = all(sut.db, "SELECT count(*) n FROM relay_tasks WHERE target_node_id='n' AND status='sent' AND receipt_status IS NULL")[0]!.n;
     if (inFlight < 32) {
-      expect(stuck.filter(r => sut.ctx.messaging.relayEligible(r)), "I3 eligible relays stuck queued after drain").toHaveLength(0);
+      expect(stuck, "I3 no queued relay may remain stuck (eligible must be sent, ineligible must be cancelled)").toHaveLength(0);
     }
     assertMessagingInvariants(model, sut);
   }
