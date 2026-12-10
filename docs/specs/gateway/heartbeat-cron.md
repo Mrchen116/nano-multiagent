@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Heartbeat and Cron Specification
 
-> 对齐: feat-908
+> 对齐: feat-928
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -111,6 +111,12 @@ Heartbeat tick 与 cron 执行使用与人工聊天相同的主模型 + 有序�
 - **THEN** 仍按原无人值守fallback处理：显式allow可执行，默认或显式deny不执行，结果区分配置决定和模型判断。
 - **AND** 主会话的人工交互选择不覆盖本次自动来源；普通global wake和global child将未获准原因反馈主Agent，不能仅按session归属混用两类交互。
 
+#### Scenario: 外部 CLI 主 Agent 未登录或订阅限流时暂停周期 Heartbeat 与主动规划唤醒直至恢复
+- **GIVEN** 一个外部 CLI 主 Agent 启用了 Heartbeat 或主动规划，且底层外部 CLI 处于 `cli_auth_required` 或 `cli_rate_limited` 运行异常态
+- **WHEN** 下一个 Heartbeat 或主动规划周期到期
+- **THEN** 宿主自动暂停对该 Agent 的周期性 Heartbeat 与主动规划唤醒，避免在无有效凭据或限流窗口内循环刷错与浪费重试，同时保持原配置开关不变
+- **AND** 当检测到 CLI 登录恢复、限流解除、用户重试成功或该 Agent 热切换至其他可用主运行引擎使健康态回归正常时，Heartbeat 与主动规划按原周期自动恢复运行（错过周期不补跑）
+
 ### Requirement: Heartbeat 活跃时段、文件 cron 与唤醒时间采用同一用户时区
 
 #### Scenario: 本地早间触发
@@ -145,3 +151,9 @@ Heartbeat tick 与 cron 执行使用与人工聊天相同的主模型 + 有序�
 - **GIVEN** Heartbeat 没有已接受或未确认的工作，Cron 也无开启 Feature 依赖、active 安排或相关在途调用
 - **WHEN** 用户分别关闭这两项 Feature
 - **THEN** 可分别关闭并按共享依赖规则调整关联工具，保留历史；HEARTBEAT 文件内容和未来 tick 不构成关闭阻碍
+
+#### Scenario: 零 DSH 权威宿主 Cron 在零 API 节点、存量 DSH 升级与跨主运行引擎热切换后持续生效
+- **GIVEN** 一个运行在零 LLM API 节点上的外部 CLI 主 Agent、一个升级后保留既有 DSH 定时存储文件的存量 DSH Agent，或一个刚完成 `CLI ↔ CLI` / `DSH ↔ CLI` 主运行引擎热切换的 Agent，名下存在有效的 `active` 一次性或周期定时安排（覆盖全部 7 种调度规则与 IANA TZID/DST）
+- **WHEN** 节点启动完成存量定时自动幂等导入、在无 DSH 进程状态下运行至触发时间，或该 Agent 在热切换后到达下一个触发时间
+- **THEN** 节点托管的零 DSH 唯一权威 `HostScheduler` 自动幂等导入既有 DSH 存储记录（保留原 DSH 文件不删以保回退），在不依赖 DSH 子进程的前提下按时触发该安排，并按 `agentId` 动态解析切换后的当前活跃主运行分区与最新根 `sessionId` 投递定时唤醒
+- **AND** 既有定时安排 ID、触发规则、30 天投递历史、暂停状态、逻辑时钟测试能力与单次/周期错过恢复语义在跨主引擎热切换前后保持完全一致，原 DSH Agent 定时行为零退化
