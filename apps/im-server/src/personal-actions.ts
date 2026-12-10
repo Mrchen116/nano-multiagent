@@ -400,11 +400,33 @@ export class PersonalActions {
       copies.set(snapshot.url, `/im/v1/conversations/${destination}/${kind}/${id}`);
     }
     const rewrite = (value: string) => value.replace(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g, url => copies.get(url) ?? url);
+    const contentUrls = new Set(
+      Array.from(
+        String(payload.content ?? '').matchAll(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g),
+        match => match[0],
+      ),
+    );
+    // Keep explicit attachments first, then materialize content-linked native resources
+    // copied into the destination chat so receiving Agents get structured attachment IDs.
+    // Resources referenced only inside interactive.source remain card-internal.
+    const deliveredAttachments: Row[] = payload.attachments.map((a: Row) => ({...a, url: rewrite(a.url)}));
+    const deliveredUrls = new Set(deliveredAttachments.map((a: Row) => String(a.url)));
+    for (const snapshot of snapshots) {
+      if (!contentUrls.has(snapshot.url)) continue;
+      const copiedUrl = copies.get(snapshot.url);
+      if (!copiedUrl || deliveredUrls.has(copiedUrl)) continue;
+      deliveredUrls.add(copiedUrl);
+      deliveredAttachments.push({
+        url: copiedUrl,
+        content_type: snapshot.content_type,
+        file_name: snapshot.file_name,
+      });
+    }
     const owner = payload.representation === 'owner';
     const interactive = payload.interactive ? {...payload.interactive, source: rewrite(payload.interactive.source)} : undefined;
     const message = messaging.insertMessage(
       destination, owner ? b.owner_user_id : messaging.agentUser(b.agent_id).id, owner ? 'user' : 'agent',
-      rewrite(payload.content), payload.attachments.map((a: Row) => ({...a, url: rewrite(a.url)})),
+      rewrite(payload.content), deliveredAttachments,
       `pa:${operationId}`, 'completed', {
         publish: false, interactive,
         ...(payload.task_cards ? {task_cards: payload.task_cards} : {}),

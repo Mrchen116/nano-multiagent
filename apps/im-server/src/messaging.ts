@@ -769,9 +769,17 @@ export class Messaging {
     });
     this.publishMessages([m]);
     this.records.chatEvent(id,m.id,{type:'message.completed',data:{content:m.content,token_usage:null}},'completed');
-    if (targetKind === "agent_id") {
-      const target = one(db, "SELECT * FROM agent_profiles WHERE agent_id=?", targetId);
-      if (target) this.ctx.gateway.relayMessage(m, target, `agent-dm:${m.id}:${targetId}`);
+    // Relay direct messages to any other active Agent participant regardless of whether
+    // the sender targeted them by agent_id or replied via the existing conversation_id.
+    const chat = one(db, "SELECT type FROM conversations WHERE id=?", id);
+    if (chat?.type === "direct") {
+      for (const member of this.members(id)) {
+        if (!member.username.startsWith("agent:")) continue;
+        const peerAgentId = member.username.slice(6);
+        if (peerAgentId === agentId) continue;
+        const target = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", peerAgentId);
+        if (target) this.ctx.gateway.relayMessage(m, target, `agent-dm:${m.id}:${peerAgentId}`);
+      }
     }
     this.ctx.gateway.groupReply(m.id);
     return {
