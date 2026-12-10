@@ -661,4 +661,31 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
       request_key:{type:'string'},source_message_id:{type:'string'},configuration:{type:'object',additionalProperties:true}},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
     execute:(args,exec)=>ctx.nanoProduct.call('agent_creation',args,exec)});
+  ctx.tools.register({
+    name: 'agent_management',
+    description: 'Main PA only: list, inspect, or update your owner’s other persistent Agents (configuration and ROLE.md; never modifies the PA itself, never deletes, migrates nodes, or changes workspace_root/work_mode). Load nano-agent-management when available. Use list/get freely; for update/update_role pass source_message_id from the owner’s direct request plus expected_profile_version or expected_role_version. changes.skills is an explicit denylist (disabled skill names only); when enabling a Feature, include its required features/tool_allowlist and avoid disabling required skills. Execute clear routine edits directly, and briefly confirm impact with the owner before widening collaboration scope, changing approval/permission boundaries, or heavily rewriting/clearing ROLE.md.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role'] },
+        agent_id: { type: 'string', description: 'Target owned non-PA Agent ID. Required for get, update, get_role, update_role.' },
+        source_message_id: { type: 'string', description: 'Original direct owner message ID authorizing the change. Required for update and update_role.' },
+        expected_profile_version: { type: 'integer', minimum: 1, description: 'Current profile_version from get. Required for update.' },
+        changes: {
+          type: 'object',
+          description: 'Partial configuration patch (omit unchanged fields; pass null only to clear nullable fields such as default_model, reasoning_effort, approval_mode, worker_policy, or heartbeat). Allowed keys: display_name, description, default_model, model_fallbacks, reasoning_effort, approval_mode, collaboration_scope, skills (explicit denylist), tool_allowlist, features, worker_policy, heartbeat. workspace_root and work_mode are immutable.',
+          additionalProperties: true,
+        },
+        expected_role_version: {
+          anyOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'Current role version from get or get_role (null when ROLE.md is loaded as unset). Required for update_role.',
+        },
+        content: { type: 'string', description: 'New ROLE.md content (at most 2,000 UTF-16 code units; empty string clears ROLE.md). Required for update_role.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+    execute: (args, exec) => ctx.nanoProduct.call('agent_management', args, exec),
+  });
 }

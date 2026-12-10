@@ -41,7 +41,7 @@ Web IM 是默认浏览器入口；macOS / Windows Desktop 客户端复用同一�
 ### 创建 Agent
 
 - **配置页创建**：只能在当前 owner 已绑定且 online 的节点下创建。Node 分配并返回 `workspace_root`（创建后不可经普通配置更新修改）；`agent_id` 为稳定身份，显示名称、描述、头像等可独立修改；候选项（models、skills、tools、features）来自目标在线 Gateway 实时上报目录。
-- **在聊天中创建（主 PA）**：主人可向主 PA 明确要求创建长期独立 Agent，由 PA 调用 `agent_creation`（配合 `nano-agent-creation` Skill）先对齐用途、职责与关键使用场景，技术配置默认沿用目标电脑推荐项并仅按需微调，确认后提交创建并写入初始 `ROLE.md`。
+- **在聊天中创建（主 PA）**：主人可向主 PA 明确要求创建长期独立 Agent，由 PA 调用 `agent_creation`（配合 `nano-agent-creation` Skill）先对齐用途、职责与关键使用场景，技术配置默认沿用目标电脑推荐项并仅按需微调，确认后提交创建并写入初始 `ROLE.md`。如需沿用已有 Agent 的电脑与工作目录，PA 可先通过 `agent_management` 查询确认。
 
 ### 工作模式与角色约定（`ROLE.md`）
 
@@ -57,6 +57,7 @@ Web IM 是默认浏览器入口；macOS / Windows Desktop 客户端复用同一�
 - 保存成功表示期望配置已持久化并可同步；同一聊天的下一轮新回复采用最新完整配置并保留历史，进行中的回复不会中途切换。
 - 连续多次保存只会在下一轮应用最终配置；配置冲突或同步失败时不会以半成品混合配置继续运行。
 - 独立 Agent 支持按需停用/重新启用；已停用的独立 Agent 支持永久删除（均在配置页受控执行）。
+- **在聊天中查看与修改已有独立 Agent（主 PA）**：主 PA 可通过独立工具 `agent_management`（配合 PA 专属 `nano-agent-management` Skill）随时查询主人名下其他独立 Agent 的运行电脑、在线状态、启停状态、工作目录、常规配置与 `ROLE.md`（跨电脑、无需共同群、离线可查只读快照），并在主人直接明确指令下按局部 patch 与版本乐观锁更新常规配置或 `ROLE.md`（不含删除、跨电脑迁移、修改 `workspace_root`/`work_mode` 或修改 PA 自身配置）。
 
 ## 模型与推理强度
 

@@ -24,6 +24,7 @@ import { profileResponse } from './control.js';
 import { personalInputBatchContext, personalInputContext } from './personal-input-context.js';
 import { PersonalActions } from './personal-actions.js';
 import {PersonalAgentCreation} from './personal-agent-creation.js';
+import {PersonalAgentManagement} from './personal-agent-management.js';
 
 // Both observation delivery and single-message access honor the current direct-contact block.
 const contactReadable = `(c.type='group' OR NOT EXISTS (
@@ -560,6 +561,15 @@ export class PersonalAgents {
         this.authority(principal,args);
         return result;
       }
+      case 'pa.agent.management': {
+        const result=await new PersonalAgentManagement(this,()=>{
+          const current=this.authority(principal,args);
+          requireLifecycle(this.db,current.agent_id,args.lifecycle_revision);
+          this.ownerMessage(current,args.source_message_id);
+        }).handle(b,args);
+        this.authority(principal,args);
+        return result;
+      }
       case 'pa.authorization': return this.authorization(principal,args);
       case 'pa.runtime.status':
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
@@ -694,7 +704,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
-        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation'])];
+        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
         const paFeatures=definitionsForRole(true);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));

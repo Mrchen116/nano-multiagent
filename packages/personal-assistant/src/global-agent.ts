@@ -1353,6 +1353,7 @@ export class GlobalAgent {
     }
     if(call.method==='send_user_message' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may represent its owner');
     if(call.method==='agent_creation' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may create Agents');
+    if(call.method==='agent_management' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may manage Agents');
     if (
       (call.method === 'credential.handoff.create'
         || call.method === 'credential.handoff.clear_fence'
@@ -1442,6 +1443,10 @@ export class GlobalAgent {
       if (call.method === 'agent_creation') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
         return this.personal.createAgent(personalConfig,binding,call);
+      }
+      if (call.method === 'agent_management') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return this.personal.manageAgent(personalConfig,binding,call);
       }
       if (call.method === 'credential.handoff.create') {
         const lifecycleRevision = call.lifecycle_revision ?? this.options.store.lifecycle.assert(call.agentId);

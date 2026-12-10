@@ -453,6 +453,30 @@ export class PersonalAssistant {
     }
   }
 
+  /** Preserve caller PA identity while forwarding management operations for another owned Agent. */
+  async manageAgent(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+    if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can manage Agents');
+    if (config.toolAllowlist && !config.toolAllowlist.includes('agent_management')) throw new Error('Agent management tool is not enabled');
+    const {agent_id,...args}=call.args;
+    const isMutation = args.action === 'update' || args.action === 'update_role';
+    try {
+      return await this.request(config,'pa.agent.management',{
+        ...args,
+        ...(agent_id !== undefined ? {target_agent_id:agent_id} : {}),
+        lifecycle_revision:call.lifecycle_revision,
+      });
+    } catch(error) {
+      if (isMutation && error instanceof RelayDeliveryError && error.delivery === 'unknown') {
+        return {
+          status: 'unknown',
+          agent_id,
+          message: 'Outcome unknown. Reload the Agent with action="get" or action="get_role" before retrying.',
+        };
+      }
+      throw error;
+    }
+  }
+
   /** Private tasks continue through the ordinary command; shared writes review the complete command. */
   async task(config:AgentConfiguration,call:ProductCall,task:Data):Promise<unknown> {
     const proposal=await this.request(config,'pa.action.prepare',{request_key:call.operationId,task});
