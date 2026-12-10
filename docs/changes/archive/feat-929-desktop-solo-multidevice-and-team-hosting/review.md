@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)、[specs/im/desktop-client.md](specs/im/desktop-client.md)、[specs/im/auth-tenancy.md](specs/im/auth-tenancy.md)、[specs/im/ios-client.md](specs/im/ios-client.md)、[specs/im/spec.md](specs/im/spec.md)
 - 实际 `executed_base` / `validated_at`：`b1478cf8fff127ea1c16cc8649b1498fca0df53c` / `7ac4a4b3427f5d957057ad3b020cbdb708e5cb5d`（首轮 Gate 4 冻结受审提交 `aa2aac02c8fbf51fbf2d1ecec0d70943ebd932fe`，修复 G1/G2 检出项后复审 `7ac4a4b3427f5d957057ad3b020cbdb708e5cb5d`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`b1478cf8fff127ea1c16cc8649b1498fca0df53c` / `53022574f9a3a87babfadee360739294e24ac544`（独立审查者 `ab759d50` 与 `14b455d8` 在 `7ac4a4b3427f5d957057ad3b020cbdb708e5cb5d` 完成 Round 2 增量复验与全维度关闭；`7ac4a4b34..53022574f` 仅将 `allowSoloUnixPrivateHttp` 显式限定于 `soloMode` 以保留既有非 Solo 内网 HTTP 安装清单契约、恢复 `install.sh` 命令行顶格以对齐外部契约盘点单测并修正叠栈分支 `origin/<base_ref>` 解析，本单元 Solo 行为零变化并经全量回归测试验证保留 `Approved`）
+- 最终 `effective_base` / `effective_through` 与保留依据：`b1478cf8fff127ea1c16cc8649b1498fca0df53c` / `25c17b0291c7dba1fdc8d2fc8ce1e09e2300da3d`（独立审查者 `ab759d50` 与 `14b455d8` 在 `7ac4a4b3427f5d957057ad3b020cbdb708e5cb5d` 完成 Round 2 增量复验与全维度关闭；`7ac4a4b34..25c17b029` 仅将 `allowSoloUnixPrivateHttp` 显式限定于 `soloMode` 以保留既有非 Solo 内网 HTTP 安装清单契约、恢复 `install.sh` 命令行顶格以对齐外部契约盘点单测、修正叠栈分支 `origin/<base_ref>` 解析并对 `test_desktop_packaging.py` 执行纯格式 `ruff format`，本单元 Solo 行为零变化并经全量回归测试验证保留 `Approved`）
 - 整体结论：`Approved`
 
 ## 审查结果
