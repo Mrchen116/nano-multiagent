@@ -8,8 +8,10 @@ on:
       - 'apps/desktop/**'
       - 'packaging/desktop/**'
       - 'scripts/build-desktop-*'
+      - 'scripts/desktop_archive_graph.py'
       - 'scripts/package-macos-desktop.py'
       - 'scripts/publish-node-release.mjs'
+      - 'apps/im-server/**'
       - 'apps/node/**'
       - 'packages/channels/**'
       - 'packages/dsh-integration/**'
@@ -91,7 +93,7 @@ jobs:
             rm -rf "$ISO_ROOT"
           }
           trap cleanup_smoke EXIT
-          PATH="/usr/bin:/bin:/usr/sbin:/sbin" dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --headless-host &
+          IM_OFFICIAL_RELEASE_FALLBACK=0 PATH="/usr/bin:/bin:/usr/sbin:/sbin" dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --headless-host &
           HOST_PID=$!
           HOST_READY=0
           for _ in $(seq 1 300); do
@@ -106,6 +108,20 @@ jobs:
             sleep 0.5
           done
           test "$HOST_READY" = "1"
+          SOLO_IM_PID="$(python3 -c '
+          import http.cookiejar, json, pathlib, sys, urllib.request
+          root = pathlib.Path(sys.argv[1])
+          state = json.loads((root / "desktop/host-state.json").read_text())
+          jar = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+          opener.open(f"http://127.0.0.1:{state[\"port\"]}/desktop/bootstrap?nonce={state[\"boot_nonce\"]}", timeout=5).read()
+          ctx = json.loads(opener.open(f"http://127.0.0.1:{state[\"port\"]}/desktop/v1/context", timeout=5).read())
+          assert ctx["workspace_mode"] == "solo", ctx
+          assert ctx["solo_startup_state"] == "ready", ctx
+          pid_info = json.loads((root / "nano/solo-im/.solo-im.pid").read_text())
+          print(pid_info["pid"])
+          ' "$ISO_ROOT")"
+          kill -0 "$SOLO_IM_PID"
           SHA="$(python3 -c 'import json; print(json.load(open("dist/desktop-macos-release/manifest.desktop-darwin-arm64.json"))["sha256"])')"
           NODE_BIN="$ISO_ROOT/desktop/versions/$SHA/runtime/bin/node"
           test "$("$NODE_BIN" -v)" = "v24.22.1"
@@ -113,6 +129,8 @@ jobs:
           dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --stop
           wait "$HOST_PID" || true
           HOST_PID=""
+          ! test -e "$ISO_ROOT/nano/solo-im/.solo-im.pid"
+          ! kill -0 "$SOLO_IM_PID" 2>/dev/null
           "$NODE_BIN" apps/desktop/tests/node-lifecycle.mjs dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop "$ISO_ROOT/desktop/versions/$SHA"
       - uses: actions/upload-artifact@v4
         with:

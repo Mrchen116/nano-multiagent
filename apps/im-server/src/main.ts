@@ -62,6 +62,17 @@ async function main() {
     process.env.IM_TRUSTED_PROXY = "127.0.0.1";
   } else if (command !== "serve") throw Error("unknown command");
   const port = Number(values.port ?? process.env.IM_PORT ?? 8011);
+  const listenHost = command.startsWith("public")
+    ? "127.0.0.1"
+    : (values.host ?? process.env.IM_HOST ?? "127.0.0.1");
+  if (process.env.IM_SOLO_MODE === "1") {
+    if (command !== "serve") {
+      throw Error("IM_SOLO_MODE only supports the serve command");
+    }
+    if (listenHost !== "127.0.0.1" && listenHost !== "::1" && listenHost !== "localhost") {
+      throw Error(`IM_SOLO_MODE refuses to listen on non-loopback host: ${listenHost}`);
+    }
+  }
   const defaultPublicUrl =
     command === "serve" && process.env.IM_PUBLIC_URL === undefined
       ? `http://localhost:${port}`
@@ -71,16 +82,26 @@ async function main() {
     ...(defaultPublicUrl ? { publicUrl: defaultPublicUrl } : {}),
   });
   await app.listen({
-    host: command.startsWith("public") ? "127.0.0.1" : (values.host ?? process.env.IM_HOST ?? "127.0.0.1"),
+    host: listenHost,
     port,
   });
   console.log(
     `IM listening on ${app.server.address() && typeof app.server.address() === "object" ? (app.server.address() as any).port : ""}`,
   );
-  for (const signal of ["SIGINT", "SIGTERM"])
-    process.once(signal, () => {
-      void app.close().then(() => process.exit(0));
-    });
+  let shuttingDown = false;
+  const gracefulShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void app.close().then(() => process.exit(0));
+  };
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, gracefulShutdown);
+  }
+  if (process.env.IM_SOLO_MODE === "1" && process.env.IM_SOLO_WATCH_STDIN_EOF === "1") {
+    process.stdin.resume();
+    process.stdin.once("end", gracefulShutdown);
+    process.stdin.once("close", gracefulShutdown);
+  }
 }
 main().catch((error) => {
   console.error(error.message);

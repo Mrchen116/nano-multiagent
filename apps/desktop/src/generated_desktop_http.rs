@@ -25,6 +25,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/server", put(handle_put_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/solo/retry", post(handle_solo_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
@@ -46,7 +47,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -125,6 +126,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("PUT", "/desktop/v1/server"),
     ("POST", "/desktop/v1/server/pending/dismiss"),
     ("POST", "/desktop/v1/seed/retry"),
+    ("POST", "/desktop/v1/solo/retry"),
     ("POST", "/desktop/v1/open-external"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
@@ -235,12 +237,16 @@ pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::G
 pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link" };
 pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown" };
 pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry" };
+pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry" };
+pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server" };
 pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
 pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
 pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
 pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
+pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
+pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
 pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
@@ -291,7 +297,13 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
         && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
-        && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null()))
+        && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("workspace_mode").is_some_and(|v| matches!(v.as_str(), Some("solo" | "remote")))
+        && obj.get("storage_key").is_some_and(|v| v.is_string())
+        && obj.get("solo_available").is_some_and(|v| v.is_boolean())
+        && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
+        && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
 }
 
 pub(super) fn valid_read_history_state_reply(v: &Value) -> bool {

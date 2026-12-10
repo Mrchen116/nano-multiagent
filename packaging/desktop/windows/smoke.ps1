@@ -48,10 +48,14 @@ if (!$uriCmd.Contains('CrewdenDesktop.exe')) {
 
 $tmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $isoRoot = Join-Path $tmpBase "CrewdenDesktopSmoke-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-New-Item -ItemType Directory -Force $isoRoot | Out-Null
+$remoteIsoRoot = Join-Path $tmpBase "CrewdenDesktopRemoteSmoke-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+New-Item -ItemType Directory -Force $isoRoot, $remoteIsoRoot | Out-Null
 $savedPath = $env:PATH
+$savedFallback = $env:IM_OFFICIAL_RELEASE_FALLBACK
 $hostProc = $null
+$remoteProc = $null
 try {
+    $env:IM_OFFICIAL_RELEASE_FALLBACK = '0'
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     $errLog = Join-Path $isoRoot 'host-stderr.log'
     $hostProc = Start-Process -FilePath $installedExe -ArgumentList '--isolated-root', $isoRoot, '--headless-host' -RedirectStandardError $errLog -PassThru
@@ -76,10 +80,21 @@ try {
             $lastProbeError = $_.Exception.Message
         }
         if ($status.seed_error) { throw "Desktop seed preparation failed: $($status.seed_error)" }
-        if ($status.seed_ready) { break }
+        if ($status.solo_startup_error) { throw "Desktop Solo startup failed: $($status.solo_startup_error)" }
+        if ($status.ready) { break }
         Start-Sleep -Seconds 1
     }
-    if (!$status.seed_ready) { throw "Desktop seed preparation timed out after 300s. Last probe error: $lastProbeError" }
+    if (!$status.ready) { throw "Desktop Solo preparation timed out after 300s. Last probe error: $lastProbeError" }
+
+    $soloLoopback = "http://127.0.0.1:$($connection.port)"
+    $null = Invoke-WebRequest "$soloLoopback/desktop/bootstrap?nonce=$($connection.boot_nonce)" -UseBasicParsing -SessionVariable soloSession
+    $soloCtx = Invoke-RestMethod "$soloLoopback/desktop/v1/context" -WebSession $soloSession
+    if ($soloCtx.workspace_mode -ne 'solo' -or $soloCtx.solo_startup_state -ne 'ready') {
+        throw "Expected default Solo workspace ready, got $($soloCtx | ConvertTo-Json -Compress)"
+    }
+    $soloPidPath = Join-Path $isoRoot 'nano\solo-im\.solo-im.pid'
+    if (!(Test-Path $soloPidPath)) { throw "Expected Solo IM pid marker at $soloPidPath" }
+    $soloPidObj = Get-Content -Raw $soloPidPath | ConvertFrom-Json
 
     $versionRoot = Join-Path $isoRoot "desktop\versions\$($manifest.sha256)"
     $bundledNode = Join-Path $versionRoot 'runtime\node.exe'
@@ -87,9 +102,6 @@ try {
 
     $nodeVer = (& $bundledNode -v).Trim()
     if ($nodeVer -ne 'v24.22.1') { throw "Expected bundled Node v24.22.1, got $nodeVer" }
-
-    & $bundledNode 'src/IM/frontend/tests/desktop-login-viewport.mjs' $stateFile
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged Desktop login viewport regression' }
 
     & $bundledNode "$versionRoot\apps\node\lib\cli.js" --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Bundled Node CLI failed --help' }
@@ -101,12 +113,52 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Bundled DSH probe failed' }
 
     & $installedExe '--isolated-root' $isoRoot '--stop'
-    $hostProc.WaitForExit(10000) | Out-Null
+    $hostProc.WaitForExit(15000) | Out-Null
+    if (Test-Path $soloPidPath) { throw "Solo IM pid marker survived --stop: $soloPidPath" }
+    if (Get-Process -Id $soloPidObj.pid -ErrorAction SilentlyContinue) {
+        throw "Solo IM process $($soloPidObj.pid) survived --stop"
+    }
+
+    # Remote --im-origin regression: verify login viewport layout, native window bounds, and managed node lifecycle.
+    $remoteErrLog = Join-Path $remoteIsoRoot 'host-stderr.log'
+    $remoteProc = Start-Process -FilePath $installedExe -ArgumentList '--isolated-root', $remoteIsoRoot, '--im-origin', 'http://127.0.0.1:18799', '--headless-host' -RedirectStandardError $remoteErrLog -PassThru
+    $remoteStateFile = Join-Path $remoteIsoRoot 'desktop\host-state.json'
+    $remoteConn = $null
+    $remoteStatus = $null
+    $remoteDeadline = [DateTime]::UtcNow.AddSeconds(180)
+    while ([DateTime]::UtcNow -lt $remoteDeadline) {
+        if ($remoteProc.HasExited) {
+            $errText = if (Test-Path $remoteErrLog) { Get-Content -Raw $remoteErrLog } else { '' }
+            throw "CrewdenDesktop remote headless host exited prematurely ($($remoteProc.ExitCode)): $errText"
+        }
+        try {
+            if (!$remoteConn -and (Test-Path $remoteStateFile)) {
+                $remoteConn = Get-Content -Raw $remoteStateFile | ConvertFrom-Json
+            }
+            if ($remoteConn) {
+                $remoteStatus = Invoke-RestMethod -TimeoutSec 2 -Headers @{ 'x-crewden-reload-token' = $remoteConn.reload_token } -Uri "http://127.0.0.1:$($remoteConn.port)/desktop/internal/status"
+            }
+        } catch {}
+        if ($remoteStatus.seed_error) { throw "Remote seed preparation failed: $($remoteStatus.seed_error)" }
+        if ($remoteStatus.ready) { break }
+        Start-Sleep -Seconds 1
+    }
+    if (!$remoteStatus.ready) { throw 'Remote Desktop host preparation timed out' }
+
+    & $bundledNode 'src/IM/frontend/tests/desktop-login-viewport.mjs' $remoteStateFile
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged Desktop login viewport regression' }
+
+    & $installedExe '--isolated-root' $remoteIsoRoot '--stop'
+    $remoteProc.WaitForExit(15000) | Out-Null
+
     & './packaging/desktop/windows/window-size-smoke.ps1' $installedExe $isoRoot
     & $bundledNode 'apps/desktop/tests/node-lifecycle.mjs' $installedExe $versionRoot
     if ($LASTEXITCODE -ne 0) { throw 'Desktop managed node lifecycle regression' }
 } finally {
     $env:PATH = $savedPath
+    if ($null -eq $savedFallback) { Remove-Item Env:\IM_OFFICIAL_RELEASE_FALLBACK -ErrorAction SilentlyContinue } else { $env:IM_OFFICIAL_RELEASE_FALLBACK = $savedFallback }
     if ($hostProc -and !$hostProc.HasExited) { Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue }
+    if ($remoteProc -and !$remoteProc.HasExited) { Stop-Process -Id $remoteProc.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $isoRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $remoteIsoRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

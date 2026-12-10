@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
+import { isDesktopSoloMode } from "../../../desktop/desktop-context";
+import { DesktopWorkspaceSwitchDialog } from "../../../desktop/desktop-workspace-switch-dialog";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useAuthStore } from "../../auth/auth-store";
@@ -32,6 +34,8 @@ const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function AccountPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const soloMode = isDesktopSoloMode();
+  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
   const query = useQuery({
@@ -471,7 +475,7 @@ export function AccountPage() {
           </div>
         )}
 
-        <AccountSecurityCard />
+        {!soloMode && <AccountSecurityCard />}
         <DesktopHistorySettings />
 
         <section className="settings-card settings-section">
@@ -503,39 +507,66 @@ export function AccountPage() {
                 </p>
               </div>
             </div>
-            <div className="settings-row">
-              <div>
-                <h3>
-                  {t("settings.account.spaces.team")}{" "}
-                  <span
-                    className={`settings-badge ${member === "active" ? "" : "neutral"}`}
-                  >
-                    {t(`settings.account.spaces.states.${teamState}`)}
-                  </span>
-                </h3>
-                <p>{t(`settings.account.spaces.hints.${member}`)}</p>
-              </div>
-              {member !== "active" ? (
-                <Link
-                  className="settings-link"
-                  to="/membership"
-                  state={{ from: "/settings/account" }}
+            {soloMode ? (
+              <div className="settings-row">
+                <div>
+                  <h3>
+                    {getCurrentLanguage() === "zh"
+                      ? "团队与自建服务器"
+                      : "Team & self-hosted server"}
+                  </h3>
+                  <p>
+                    {getCurrentLanguage() === "zh"
+                      ? "需要加入团队协作时可随时连接到团队服务器，本机工作区数据会独立保留。"
+                      : "Connect to a team or self-hosted server anytime while keeping this local workspace intact."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="im-btn im-btn-muted"
+                  data-testid="account-connect-team-btn"
+                  onClick={() => setSwitchDialogOpen(true)}
                 >
-                  {t(
-                    member === "none"
-                      ? "settings.account.spaces.join"
-                      : member === "pending"
-                        ? "settings.account.spaces.application"
-                        : "settings.account.spaces.membership",
-                  )}{" "}
-                  →
-                </Link>
-              ) : authUser?.is_company_admin ? (
-                <Link className="settings-link" to="/settings/company">
-                  {t("settings.account.spaces.manageMembers")} →
-                </Link>
-              ) : null}
-            </div>
+                  {getCurrentLanguage() === "zh"
+                    ? "连接团队 / 自建服务器"
+                    : "Connect team / self-hosted server"}
+                </button>
+              </div>
+            ) : (
+              <div className="settings-row">
+                <div>
+                  <h3>
+                    {t("settings.account.spaces.team")}{" "}
+                    <span
+                      className={`settings-badge ${member === "active" ? "" : "neutral"}`}
+                    >
+                      {t(`settings.account.spaces.states.${teamState}`)}
+                    </span>
+                  </h3>
+                  <p>{t(`settings.account.spaces.hints.${member}`)}</p>
+                </div>
+                {member !== "active" ? (
+                  <Link
+                    className="settings-link"
+                    to="/membership"
+                    state={{ from: "/settings/account" }}
+                  >
+                    {t(
+                      member === "none"
+                        ? "settings.account.spaces.join"
+                        : member === "pending"
+                          ? "settings.account.spaces.application"
+                          : "settings.account.spaces.membership",
+                    )}{" "}
+                    →
+                  </Link>
+                ) : authUser?.is_company_admin ? (
+                  <Link className="settings-link" to="/settings/company">
+                    {t("settings.account.spaces.manageMembers")} →
+                  </Link>
+                ) : null}
+              </div>
+            )}
           </div>
         </section>
         <section className="settings-card settings-section">
@@ -584,6 +615,10 @@ export function AccountPage() {
           onConfirm={(blob) => {
             uploadAvatarMutation.mutate(blob);
           }}
+        />
+        <DesktopWorkspaceSwitchDialog
+          open={switchDialogOpen}
+          onClose={() => setSwitchDialogOpen(false)}
         />
       </div>
     </section>

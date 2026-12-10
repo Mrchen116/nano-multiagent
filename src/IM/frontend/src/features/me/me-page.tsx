@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { Avatar } from "../chat/components/avatar";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 
 import { UserMenuIcon } from "../../app/shell/user-menu-icons";
-import { isDesktopClient } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloAvailable, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
+import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
@@ -33,6 +35,10 @@ export function MePage() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const lang = getCurrentLanguage();
+  const desktopMode = isDesktopClient();
+  const soloMode = isDesktopSoloMode();
+  const soloAvailable = isDesktopSoloAvailable();
+  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
 
   const nodesQuery = useQuery({ queryKey: ["settings", "nodes"], queryFn: ({signal}) => listNodes(signal), enabled: isMobile, staleTime: 30_000 });
   const ownedNodes = (nodesQuery.data ?? []).filter((n) => user?.owned_node_ids?.includes(n.node_id));
@@ -170,7 +176,7 @@ export function MePage() {
         </div>
       )}
 
-      {user?.membership_status === "active" && <div
+      {!soloMode && user?.membership_status === "active" && <div
         className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
         data-testid="me-card-policies"
       >
@@ -186,7 +192,7 @@ export function MePage() {
         </Link>
       </div>}
 
-      {user?.is_company_admin && user.membership_status === "active" && (
+      {!soloMode && user?.is_company_admin && user.membership_status === "active" && (
         <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`} data-testid="me-card-company">
           <Link to="/settings/company" className={ROW_BASE} data-testid="me-row-company">
             <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="members" /></span>
@@ -244,24 +250,53 @@ export function MePage() {
         </div>
       </div>
 
-      <div
-        className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
-        data-testid="me-card-signout"
-      >
-        <button
-          type="button"
-          onClick={handleSignOut}
-          className={`${ROW_BASE} text-red-600`}
-          data-testid="me-row-signout"
+      {desktopMode && (
+        <div
+          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          data-testid="me-card-workspace-switch"
         >
-          <span
-            className={ICON_BASE}
-            aria-hidden="true"
-          ><UserMenuIcon kind="logout" /></span>
-          <p className={LABEL_DANGER}>{t("me.sections.signOut")}</p>
-          <span className={CHEVRON} aria-hidden="true">›</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setSwitchDialogOpen(true)}
+            className={ROW_BASE}
+            data-testid="me-row-workspace-switch"
+          >
+            <span className={ICON_BASE} aria-hidden="true">
+              <UserMenuIcon kind="switch" />
+            </span>
+            <p className={LABEL}>
+              {soloMode
+                ? (lang === "zh" ? "连接团队 / 自建服务器" : "Connect team / self-hosted server")
+                : soloAvailable
+                  ? (lang === "zh" ? "切换工作区 / 本机模式" : "Switch workspace / Local mode")
+                  : (lang === "zh" ? "切换服务器" : "Switch server")}
+            </p>
+            <span className={CHEVRON} aria-hidden="true">›</span>
+          </button>
+        </div>
+      )}
+
+      {!soloMode && (
+        <div
+          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          data-testid="me-card-signout"
+        >
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className={`${ROW_BASE} text-red-600`}
+            data-testid="me-row-signout"
+          >
+            <span
+              className={ICON_BASE}
+              aria-hidden="true"
+            ><UserMenuIcon kind="logout" /></span>
+            <p className={LABEL_DANGER}>{t("me.sections.signOut")}</p>
+            <span className={CHEVRON} aria-hidden="true">›</span>
+          </button>
+        </div>
+      )}
+      <DesktopWorkspaceSwitchDialog open={switchDialogOpen} onClose={() => setSwitchDialogOpen(false)} />
     </section>
   );
 }

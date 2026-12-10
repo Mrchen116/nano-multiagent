@@ -5,7 +5,7 @@ import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-
 import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
-import { isDesktopClient } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
 import {
   DesktopNarrowUpdateBanner,
@@ -36,6 +36,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
+  const soloMode = isDesktopSoloMode();
   const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();
@@ -82,7 +83,7 @@ export function AppShell({ children }: PropsWithChildren) {
               </span>
               <span>{t("shell.tabs.chat")}</span>
             </NavLink>
-            <NavLink to="/people"><PeopleNavIcon /><span>{t("shell.tabs.people")}</span></NavLink>
+            {!soloMode && <NavLink to="/people"><PeopleNavIcon /><span>{t("shell.tabs.people")}</span></NavLink>}
             <NavLink to="/tasks"><TasksNavIcon /><span>{t("shell.tabs.tasks")}</span></NavLink>
             <NavLink to="/settings/agents"><AgentsNavIcon /><span>{t("shell.tabs.agents")}</span></NavLink>
           </nav>
@@ -110,12 +111,14 @@ export function AppShell({ children }: PropsWithChildren) {
             </span>
             <span>{t("shell.tabs.chat")}</span>
           </NavLink>
-          <NavLink to="/people" className="im-shell-bottomtab">
-            <span className="im-shell-bottomtab-icon-wrap">
-              <span aria-hidden className="im-shell-bottomtab-icon"><PeopleNavIcon /></span>
-            </span>
-            <span>{t("shell.tabs.people")}</span>
-          </NavLink>
+          {!soloMode && (
+            <NavLink to="/people" className="im-shell-bottomtab">
+              <span className="im-shell-bottomtab-icon-wrap">
+                <span aria-hidden className="im-shell-bottomtab-icon"><PeopleNavIcon /></span>
+              </span>
+              <span>{t("shell.tabs.people")}</span>
+            </NavLink>
+          )}
           <NavLink to="/tasks" className="im-shell-bottomtab">
             <span className="im-shell-bottomtab-icon-wrap">
               <span aria-hidden className="im-shell-bottomtab-icon"><TasksNavIcon /></span>

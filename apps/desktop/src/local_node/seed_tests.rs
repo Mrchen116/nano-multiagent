@@ -87,7 +87,7 @@ async fn seed_retry_repairs_cached_archives_from_bundle() {
     let clean = isolated_paths(&seed.join("first-install"));
     let cold = start_host_server_full(
         clean.clone(),
-        None,
+        Some("https://im.crewden.work"),
         Some(seed.to_owned()),
         None,
         None,
@@ -148,7 +148,7 @@ async fn seed_retry_repairs_cached_archives_from_bundle() {
 
     let host = start_host_server_full(
         paths.clone(),
-        None,
+        Some("https://im.crewden.work"),
         Some(seed.to_owned()),
         None,
         None,

@@ -12,7 +12,7 @@ import {
   type OAuthProviderName,
 } from '@nano/product-contracts/im-identity-http';
 import { generateCodeVerifier } from 'arctic';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { isIP } from "node:net";
 import { publicAuthCapabilities } from './auth-config.js';
@@ -160,6 +160,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       ...base,
       oauth_providers: oauthClient.enabledProviders(),
       setup_required: identity.isSetupRequired(),
+      ...(ctx.soloMode ? { solo_mode: true } : {}),
     };
   };
 
@@ -241,6 +242,45 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       return identityHttp.config.response.parse(capabilities());
     },
   });
+
+  if (ctx.soloMode && ctx.soloBootstrapSecret) {
+    const expectedSecret = Buffer.from(ctx.soloBootstrapSecret, "utf8");
+    app.route({
+      ...identityHttp.soloBootstrap.route,
+      config: { selfManagedAuth: true },
+      handler: async (request, reply) => {
+        if (browser(request)) {
+          throw new IdentityError(403, {
+            code: "solo_bootstrap_forbidden",
+            message: "solo bootstrap does not issue browser cookies",
+          });
+        }
+        const peer = request.raw.socket.remoteAddress ?? "";
+        if (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1") {
+          throw new IdentityError(403, {
+            code: "solo_bootstrap_forbidden",
+            message: "solo bootstrap requires a loopback peer",
+          });
+        }
+        const rawHeader = request.headers["x-crewden-solo-bootstrap"];
+        const provided = typeof rawHeader === "string" ? rawHeader.trim() : "";
+        const providedBuf = Buffer.from(provided, "utf8");
+        if (providedBuf.length !== expectedSecret.length || !timingSafeEqual(providedBuf, expectedSecret)) {
+          throw new IdentityError(403, {
+            code: "solo_bootstrap_forbidden",
+            message: "invalid solo bootstrap secret",
+          });
+        }
+        const input = decodeInput(identityHttp.soloBootstrap.body, body(request));
+        const pair = await identity.soloBootstrapAccount({
+          displayName: input.display_name,
+          locale: input.locale,
+        });
+        reply.header("Cache-Control", "no-store");
+        return identityHttp.soloBootstrap.session.program.parse(pair);
+      },
+    });
+  }
 
   app.route({
     ...identityHttp.sendEmailCode.route,

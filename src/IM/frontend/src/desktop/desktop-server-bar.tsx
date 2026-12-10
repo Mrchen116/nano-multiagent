@@ -1,8 +1,17 @@
 import { useState } from "react";
-import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
-import { switchDesktopServer } from "./desktop-api";
-import { updateDesktopBootContext, classifyDesktopImOrigin, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
+import {
+  applyDesktopWorkspaceSwitchContext,
+  switchDesktopServer,
+  switchDesktopToSolo,
+} from "./desktop-api";
+import {
+  classifyDesktopImOrigin,
+  getDesktopImOrigin,
+  isDesktopClient,
+  isDesktopSoloAvailable,
+  isDesktopSoloMode,
+} from "./desktop-context";
 import "./desktop.css";
 
 /** Inline server-origin switcher rendered inside Login/Register cards on Crewden Desktop. */
@@ -11,6 +20,7 @@ export function DesktopServerBar() {
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
   const currentOrigin = getDesktopImOrigin();
+  const soloAvailable = isDesktopSoloAvailable() && !isDesktopSoloMode();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(currentOrigin ?? "");
   const [saving, setSaving] = useState(false);
@@ -51,15 +61,7 @@ export function DesktopServerBar() {
     try {
       const updated = await switchDesktopServer(check.normalizedOrigin);
       // Preserve the outgoing server's origin-scoped offline caches when switching servers.
-      useAuthStore.getState().clear({ preservePersistence: true });
-      updateDesktopBootContext({
-        imOrigin: updated.im_origin,
-        contextEpoch: updated.context_epoch,
-        pendingServerSwitch: null,
-        deepLinkError: null,
-        hasStoredSession: undefined,
-        cachedUser: null,
-      });
+      applyDesktopWorkspaceSwitchContext(updated);
       window.location.assign("/login");
     } catch (err) {
       setError(err instanceof Error ? err.message : text("无法切换服务地址", "Could not switch server address"));
@@ -68,12 +70,45 @@ export function DesktopServerBar() {
     }
   }
 
+  async function switchToSolo() {
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await switchDesktopToSolo();
+      applyDesktopWorkspaceSwitchContext(updated);
+      window.location.assign("/");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : text("无法切换到本机工作区", "Could not switch to local workspace"),
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (editing) {
     return (
       <div className="desktop-server-callout" data-testid="desktop-server-editor">
-        <div className="desktop-server-editor-head">
-          <strong>{text("连接到的 IM 服务地址", "Target IM server address")}</strong>
-          <div className="desktop-action-row">
+        <div className="desktop-server-editor-head" style={{ gap: 6 }}>
+          <strong>
+            {soloAvailable
+              ? text("服务地址", "Server")
+              : text("连接到的 IM 服务地址", "Target IM server address")}
+          </strong>
+          <div className="desktop-action-row" style={{ gap: 6 }}>
+            {soloAvailable && (
+              <button
+                type="button"
+                className="desktop-btn compact"
+                data-testid="desktop-switch-to-solo-btn"
+                disabled={saving}
+                onClick={() => void switchToSolo()}
+              >
+                {text("本机免登录", "Local mode")}
+              </button>
+            )}
             <button
               type="button"
               className="desktop-btn compact"

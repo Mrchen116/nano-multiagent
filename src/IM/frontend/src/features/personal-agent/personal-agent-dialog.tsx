@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { isDesktopSoloMode } from '../../desktop/desktop-context';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { createPersonalAgent, type PersonalAgentState } from './personal-agent-api';
 import './personal-agent.css';
@@ -17,9 +18,10 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   useTranslation();
   const zh = getCurrentLanguage() === 'zh', text = (cn:string,en:string) => zh ? cn : en;
   const cache = useQueryClient();
+  const soloMode = isDesktopSoloMode();
   const [name,setName] = useState(state.binding?.display_name ?? text('小助理','My assistant'));
   const [nodeId,setNodeId] = useState(nodes.find(n=>n.status==='online')?.node_id ?? nodes[0]?.node_id ?? '');
-  const [scope,setScope] = useState<'team' | 'owner_only'>(state.binding?.collaboration_scope ?? state.creation?.collaboration_scope ?? 'team');
+  const [scope,setScope] = useState<'team' | 'owner_only'>(soloMode ? 'owner_only' : (state.binding?.collaboration_scope ?? state.creation?.collaboration_scope ?? 'team'));
   const createKey = useRef(randomUuid());
   const [avatar,setAvatar] = useState(() => avatarVariantFor(createKey.current));
   const refresh = () => cache.invalidateQueries({queryKey:['personal-agent']});
@@ -27,7 +29,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     await Promise.all([refresh(),cache.invalidateQueries({queryKey:['chat']}),cache.invalidateQueries({queryKey:['contacts']}),cache.invalidateQueries({queryKey:['public-agents']})]);
     if(result.binding && result.binding.status !== 'pending' && !result.creation) onCreated(result.binding.conversation_id);
   };
-  const create = useMutation({mutationFn:()=>createPersonalAgent({request_key:createKey.current,node_id:nodeId,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:scope}),onSuccess:finish,onError:refresh});
+  const create = useMutation({mutationFn:()=>createPersonalAgent({request_key:createKey.current,node_id:nodeId,display_name:name.trim(),avatar_variant:avatar,collaboration_scope:soloMode ? 'owner_only' : scope}),onSuccess:finish,onError:refresh});
   const recover = useMutation({mutationFn:()=>createPersonalAgent({request_key:state.creation!.request_key,node_id:state.binding!.node_id,display_name:state.binding!.display_name,collaboration_scope:state.creation?.collaboration_scope ?? state.binding?.collaboration_scope}),onSuccess:finish,onError:refresh});
   return <Dialog.Root open onOpenChange={open=>{if(!open)onClose();}}><Dialog.Portal><Dialog.Overlay className="pa-dialog-overlay"/><Dialog.Content className="pa-dialog" aria-describedby={!state.binding ? "pa-create-access-notice" : undefined}><Dialog.Title>{state.binding ? text('个人助手','Personal assistant') : text('创建个人助手','Create personal assistant')}</Dialog.Title>
 
@@ -35,7 +37,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <label>{text('名字','Name')}<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required/></label>{!name.trim()&&<p className="pa-error" role="status">{text('请填写助手名字。','Enter a name for your assistant.')}</p>}
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
       {nodes.length > 1 && <label>{text('工作电脑','Computer')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
-      <div className="pa-scope-field">
+      {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>
           {(['team','owner_only'] as const).map(option => <button key={option} type="button" aria-pressed={scope===option} disabled={create.isPending} onClick={()=>setScope(option)}>
@@ -45,7 +47,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
         <p className="pa-scope-help">{scope==='owner_only'
           ? text('对团队同事隐藏且不对外收发消息；仍可静默查看你允许的聊天并向你汇报。','Hidden from teammates and never messages externally; still silently observes chats you allow.')
           : text('团队同事可发现并发起协作；创建后随时可在设置中改为私有。','Visible to teammates for collaboration; you can switch to Private anytime in settings.')}</p>
-      </div>
+      </div>}
       <p id="pa-create-access-notice">{text('助手可按需查询你有权查看的已参与聊天。相关资料会由你配置的模型处理。你随时可以排除某个聊天；PA 看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. You can exclude a chat anytime. Assistant activity does not mark messages read for you.')}</p>
       {!nodes.length && <p><Link to="/onboarding">{text('先连接工作电脑和模型','Connect a computer and model first')}</Link></p>}
       {recover.isError && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作电脑在线，再重新创建。','Setup failed. Check that your computer is online, then create your assistant again.')}</p>}

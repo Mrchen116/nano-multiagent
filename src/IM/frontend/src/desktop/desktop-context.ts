@@ -1,7 +1,14 @@
-import { desktopBootGlobal, desktopBootPayload, type DesktopBootPayload } from '@nano/product-contracts/desktop-local-wire';
+import {
+  desktopBootGlobal,
+  desktopBootPayload,
+  type DesktopBootPayload,
+  type DesktopSoloStartupState,
+  type DesktopWorkspaceMode,
+} from "@nano/product-contracts/desktop-local-wire";
 
-export type DesktopPlatformId = DesktopBootPayload['platform'];
-export type PendingServerSwitch = NonNullable<DesktopBootPayload['pendingServerSwitch']>;
+export type { DesktopSoloStartupState, DesktopWorkspaceMode };
+export type DesktopPlatformId = DesktopBootPayload["platform"];
+export type PendingServerSwitch = NonNullable<DesktopBootPayload["pendingServerSwitch"]>;
 
 export type DesktopOriginSecurityKind =
   | "https"
@@ -10,9 +17,11 @@ export type DesktopOriginSecurityKind =
   | "rejected_public_http"
   | "invalid";
 
-export type DesktopWindowBootContext = Omit<DesktopBootPayload, 'bundleSha'> & {bundleSha?: string};
+export type DesktopWindowBootContext = Omit<DesktopBootPayload, "bundleSha"> & { bundleSha?: string };
 declare global {
-  interface Window { [desktopBootGlobal]?: DesktopBootPayload }
+  interface Window {
+    [desktopBootGlobal]?: DesktopBootPayload;
+  }
 }
 
 let testOverride: DesktopWindowBootContext | null | undefined = undefined;
@@ -93,13 +102,47 @@ export function classifyDesktopImOrigin(rawUrl: string): {
   return { kind: "rejected_public_http", normalizedOrigin: parsed.origin };
 }
 
-/** Synchronize `html[data-crewden-desktop="true"]` with active Desktop runtime state. */
+function normalizeBootContext(
+  raw: DesktopWindowBootContext | DesktopBootPayload,
+): DesktopWindowBootContext {
+  const cleanOrigin = raw.imOrigin.replace(/\/+$/, "");
+  const workspaceMode: DesktopWorkspaceMode = raw.workspaceMode ?? "remote";
+  const storageKey =
+    raw.storageKey?.trim() ||
+    (workspaceMode === "solo" ? "solo://local" : cleanOrigin);
+  return {
+    bundleSha: raw.bundleSha ?? undefined,
+    imOrigin: cleanOrigin,
+    contextEpoch: raw.contextEpoch,
+    platform: raw.platform,
+    seedReady: raw.seedReady ?? true,
+    seedError: raw.seedError ?? null,
+    hostLogPath: raw.hostLogPath,
+    pendingServerSwitch: raw.pendingServerSwitch ?? null,
+    deepLinkError: raw.deepLinkError ?? null,
+    ...(raw.readHistorySocket ? { readHistorySocket: true } : {}),
+    ...(raw.readHistory ? { readHistory: true } : {}),
+    hasStoredSession: raw.hasStoredSession,
+    cachedUser: raw.cachedUser ?? null,
+    workspaceMode,
+    storageKey,
+    soloAvailable: raw.soloAvailable ?? false,
+    soloStartupState: raw.soloStartupState,
+    soloStartupError: raw.soloStartupError ?? null,
+    lastRemoteImOrigin: raw.lastRemoteImOrigin ?? null,
+  };
+}
+
+/** Synchronize `html[data-crewden-desktop="true"]` and `data-crewden-workspace` with active Desktop runtime state. */
 export function syncDesktopDocumentAttribute(): void {
   if (typeof document === "undefined") return;
-  if (getDesktopBootContext() !== null) {
+  const boot = getDesktopBootContext();
+  if (boot !== null) {
     document.documentElement.dataset.crewdenDesktop = "true";
+    document.documentElement.dataset.crewdenWorkspace = boot.workspaceMode ?? "remote";
   } else {
     delete document.documentElement.dataset.crewdenDesktop;
+    delete document.documentElement.dataset.crewdenWorkspace;
   }
 }
 
@@ -109,7 +152,7 @@ export function syncDesktopDocumentAttribute(): void {
  *   context: Simulated boot context, or `undefined` to restore `window.__CREWDEN_DESKTOP__`.
  */
 export function setDesktopBootContextForTest(context: DesktopWindowBootContext | null | undefined): void {
-  testOverride = context;
+  testOverride = context ? normalizeBootContext(context) : context;
   syncDesktopDocumentAttribute();
 }
 
@@ -123,28 +166,21 @@ export function getDesktopBootContext(): DesktopWindowBootContext | null {
   if (typeof window === "undefined") return null;
   const parsed = desktopBootPayload.safeParse(window[desktopBootGlobal]);
   if (!parsed.success || !parsed.data.imOrigin.trim()) return null;
-  const raw = parsed.data;
-  return {
-    bundleSha: raw.bundleSha ?? undefined,
-    imOrigin: raw.imOrigin.replace(/\/+$/, ""),
-    contextEpoch: raw.contextEpoch,
-    platform: raw.platform,
-    seedReady: raw.seedReady ?? true,
-    seedError: raw.seedError ?? null,
-    hostLogPath: raw.hostLogPath,
-    pendingServerSwitch: raw.pendingServerSwitch ?? null,
-    deepLinkError: raw.deepLinkError ?? null,
-    ...(raw.readHistorySocket ? {readHistorySocket:true} : {}),
-    ...(raw.readHistory ? {readHistory: true} : {}),
-    hasStoredSession: raw.hasStoredSession,
-    cachedUser: raw.cachedUser ?? null,
-  };
+  return normalizeBootContext(parsed.data);
 }
 
-/** Apply the new active host configuration to the injected context after a confirmed server switch. */
+/** Apply the new active host configuration to the injected context after a confirmed workspace or server switch. */
 export function updateDesktopBootContext(changes: Partial<DesktopBootPayload>): void {
-  const current = window[desktopBootGlobal];
-  if (current) window[desktopBootGlobal] = desktopBootPayload.parse({...current, ...changes});
+  if (testOverride && typeof testOverride === "object") {
+    testOverride = normalizeBootContext({ ...testOverride, ...changes });
+  }
+  if (typeof window !== "undefined") {
+    const current = window[desktopBootGlobal];
+    if (current) {
+      window[desktopBootGlobal] = desktopBootPayload.parse({ ...current, ...changes });
+    }
+  }
+  syncDesktopDocumentAttribute();
 }
 
 if (typeof document !== "undefined") {
@@ -156,23 +192,52 @@ export function isDesktopClient(): boolean {
   return getDesktopBootContext() !== null;
 }
 
-/** Return the active IM origin managed by Crewden Desktop, or `null` on Web. */
+/** Return the active Desktop workspace mode (`"solo"` or `"remote"`), or `null` on Web. */
+export function getDesktopWorkspaceMode(): DesktopWorkspaceMode | null {
+  const boot = getDesktopBootContext();
+  return boot ? (boot.workspaceMode ?? "remote") : null;
+}
+
+/** Check whether Crewden Desktop is currently running in local zero-login Solo workspace mode. */
+export function isDesktopSoloMode(): boolean {
+  return getDesktopWorkspaceMode() === "solo";
+}
+
+/** Check whether the bundled Desktop runtime supports local Solo workspace mode. */
+export function isDesktopSoloAvailable(): boolean {
+  return Boolean(getDesktopBootContext()?.soloAvailable);
+}
+
+/** Return the last remembered remote IM origin (`last_remote_im_origin`) on Desktop, or `null`. */
+export function getDesktopLastRemoteImOrigin(): string | null {
+  return getDesktopBootContext()?.lastRemoteImOrigin ?? null;
+}
+
+/** Return the active runtime IM origin managed by Crewden Desktop, or `null` on Web. */
 export function getDesktopImOrigin(): string | null {
   return getDesktopBootContext()?.imOrigin ?? null;
 }
 
-/** Partition client-side persistence keys by `imOrigin` in Desktop mode.
+/** Return the stable storage isolation key (`"solo://local"` in Solo mode, `imOrigin` in Remote mode), or `null` on Web. */
+export function getDesktopStorageKey(): string | null {
+  const boot = getDesktopBootContext();
+  if (!boot) return null;
+  return boot.storageKey || boot.imOrigin;
+}
+
+/** Partition client-side persistence keys by `storageKey` (`"solo://local"` or `imOrigin`) in Desktop mode.
  *
  * Web mode keeps existing keys unchanged because browser origin isolation already
- * separates different IM deployments. Desktop reuses one fixed loopback origin so
- * pending send attempts survive restarts without mixing across switched servers.
+ * separates different IM deployments. Desktop reuses one fixed loopback origin, and
+ * Solo mode uses the port-invariant `"solo://local"` key so local caches survive
+ * dynamic Solo IM port fallback without mixing across switched team servers.
  *
  * Args:
  *   baseKey: Unscoped storage or database name.
  * Returns:
- *   Origin-scoped key in Desktop mode, or `baseKey` unchanged in Web mode.
+ *   Workspace-scoped key in Desktop mode, or `baseKey` unchanged in Web mode.
  */
 export function desktopScopedKey(baseKey: string): string {
-  const origin = getDesktopImOrigin();
-  return origin ? `${baseKey}::${origin}` : baseKey;
+  const key = getDesktopStorageKey();
+  return key ? `${baseKey}::${key}` : baseKey;
 }

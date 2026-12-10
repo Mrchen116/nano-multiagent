@@ -3,8 +3,9 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
-import { isDesktopClient } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloAvailable, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
+import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import {
   setDesktopUserMenuOpen,
   useDesktopUpdater,
@@ -22,10 +23,13 @@ export function UserMenu() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
+  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const lang = getCurrentLanguage();
   const desktopMode = isDesktopClient();
+  const soloMode = isDesktopSoloMode();
+  const soloAvailable = isDesktopSoloAvailable();
   const desktopUpdater = useDesktopUpdater();
   const nodesQuery = useQuery({ ...createNodesQuery, enabled: Boolean(user && hasAccessToken) });
   const ownedNodes = (nodesQuery.data ?? []).filter((n) => user?.owned_node_ids?.includes(n.node_id));
@@ -96,7 +100,7 @@ export function UserMenu() {
           <UserMenuIcon kind="download" /><span>{t('shell.userMenu.downloadApps')}</span><span aria-hidden>›</span>
         </Link>}
       </div>
-      {user.membership_status === 'active' && <div className="im-user-menu-section" role="group" aria-label={t('shell.userMenu.policies')}>
+      {!soloMode && user.membership_status === 'active' && <div className="im-user-menu-section" role="group" aria-label={t('shell.userMenu.policies')}>
         <Link role="menuitem" to="/settings/policies" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="policies" /><span>{t('shell.userMenu.policies')}</span><span aria-hidden>›</span>
         </Link>
@@ -114,10 +118,35 @@ export function UserMenu() {
           <button type="button" role="menuitemradio" aria-checked={lang === 'zh'} onClick={() => handleLanguage('zh')}>简体中文<span aria-hidden>{lang === 'zh' ? '✓' : ''}</span></button>
         </div>}
       </div>
-      <button role="menuitem" type="button" onClick={() => {
-        // Let dirty forms confirm navigation before LoginPage clears the session.
-        navigate('/login', { replace: true, state: { signOut: true } });
-      }} className="im-user-menu-item im-user-menu-signout"><UserMenuIcon kind="logout" /><span>{isDesktopClient() ? (lang === 'zh' ? '退出登录 / 切换服务' : 'Sign out / Switch server') : t('shell.userMenu.signOut')}</span></button>
+      {desktopMode && (
+        <button
+          role="menuitem"
+          type="button"
+          data-testid={soloMode ? "user-menu-connect-team" : "user-menu-switch-workspace"}
+          onClick={() => {
+            close();
+            setSwitchDialogOpen(true);
+          }}
+          className="im-user-menu-item"
+        >
+          <UserMenuIcon kind="switch" />
+          <span>
+            {soloMode
+              ? (lang === 'zh' ? '连接团队 / 自建服务器' : 'Connect team / self-hosted server')
+              : soloAvailable
+                ? (lang === 'zh' ? '切换工作区 / 本机模式' : 'Switch workspace / Local mode')
+                : (lang === 'zh' ? '切换服务器' : 'Switch server')}
+          </span>
+          <span aria-hidden>›</span>
+        </button>
+      )}
+      {!soloMode && (
+        <button role="menuitem" type="button" onClick={() => {
+          // Let dirty forms confirm navigation before LoginPage clears the session.
+          navigate('/login', { replace: true, state: { signOut: true } });
+        }} className="im-user-menu-item im-user-menu-signout"><UserMenuIcon kind="logout" /><span>{t('shell.userMenu.signOut')}</span></button>
+      )}
     </div>}
+    <DesktopWorkspaceSwitchDialog open={switchDialogOpen} onClose={() => setSwitchDialogOpen(false)} />
   </div>;
 }

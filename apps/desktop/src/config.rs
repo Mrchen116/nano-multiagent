@@ -450,18 +450,49 @@ impl DesktopPaths {
         self.test_autostart_dir.is_some()
     }
 
-    pub fn connection_dir(&self, im_origin: &str) -> Result<PathBuf, String> {
-        let normalized = normalize_im_origin(im_origin)?;
+    pub fn solo_im_data_dir(&self) -> PathBuf {
+        self.nano_install_root.join("solo-im")
+    }
+
+    pub fn solo_im_db_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join("im_service.sqlite3")
+    }
+
+    pub fn solo_im_uploads_dir(&self) -> PathBuf {
+        self.solo_im_data_dir().join("uploads")
+    }
+
+    pub fn solo_im_pid_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join(".solo-im.pid")
+    }
+
+    pub fn solo_im_log_path(&self) -> PathBuf {
+        self.solo_im_data_dir().join("im-server.log")
+    }
+
+    pub fn solo_connection_dir(&self) -> PathBuf {
+        self.nano_install_root.join("connections").join("solo-local")
+    }
+
+    pub fn connection_dir_for_key(&self, storage_key: &str) -> Result<PathBuf, String> {
+        self.connection_dir(storage_key)
+    }
+
+    pub fn connection_dir(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        if key_or_origin == SOLO_STORAGE_KEY {
+            return Ok(self.solo_connection_dir());
+        }
+        let normalized = normalize_im_origin(key_or_origin)?;
         let hash = &sha256_hex(normalized.as_bytes())[..16];
         Ok(self.nano_install_root.join("connections").join(hash))
     }
 
-    pub fn connection_config_path(&self, im_origin: &str) -> Result<PathBuf, String> {
-        Ok(self.connection_dir(im_origin)?.join("config.yaml"))
+    pub fn connection_config_path(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        Ok(self.connection_dir(key_or_origin)?.join("config.yaml"))
     }
 
-    pub fn desktop_active_path(&self, im_origin: &str) -> Result<PathBuf, String> {
-        Ok(self.connection_dir(im_origin)?.join(".desktop-active.json"))
+    pub fn desktop_active_path(&self, key_or_origin: &str) -> Result<PathBuf, String> {
+        Ok(self.connection_dir(key_or_origin)?.join(".desktop-active.json"))
     }
 }
 
@@ -520,9 +551,9 @@ pub struct DesktopDefaultsFile {
     pub allow_private_http_release_base: Option<bool>,
 }
 
-/// Resolve the default IM origin from `<desktop_home>/desktop-defaults.json`,
-/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or `https://im.crewden.work`.
-pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> String {
+/// Resolve an explicitly preset IM origin from `<desktop_home>/desktop-defaults.json`,
+/// bundled `seed-archives/desktop-defaults.json`, or `CREWDEN_DEFAULT_IM_ORIGIN` (returning `None` for generic official installs).
+pub fn resolve_preset_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> Option<String> {
     let mut candidate_paths = vec![paths.desktop_defaults_path()];
     if let Some(dir) = seed_dir {
         candidate_paths.push(dir.join("desktop-defaults.json"));
@@ -532,7 +563,7 @@ pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) 
             if let Ok(defaults) = serde_json::from_str::<DesktopDefaultsFile>(&raw) {
                 if let Some(ref origin) = defaults.default_im_origin {
                     if let Ok(normalized) = normalize_im_origin(origin) {
-                        return normalized;
+                        return Some(normalized);
                     }
                 }
             }
@@ -541,7 +572,37 @@ pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) 
     std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
         .ok()
         .and_then(|v| normalize_im_origin(&v).ok())
+}
+
+/// Resolve the default IM origin from `<desktop_home>/desktop-defaults.json`,
+/// bundled `seed-archives/desktop-defaults.json`, `CREWDEN_DEFAULT_IM_ORIGIN`, or `https://im.crewden.work`.
+pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) -> String {
+    resolve_preset_default_im_origin(paths, seed_dir)
         .unwrap_or_else(|| "https://im.crewden.work".to_string())
+}
+
+pub const SOLO_STORAGE_KEY: &str = "solo://local";
+pub const DEFAULT_SOLO_IM_PORT: u16 = 18011;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Remote,
+    Solo,
+}
+
+impl WorkspaceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Solo => "solo",
+            Self::Remote => "remote",
+        }
+    }
+}
+
+fn default_solo_im_port() -> u16 {
+    DEFAULT_SOLO_IM_PORT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -555,18 +616,56 @@ pub struct PersistedHostConfig {
     pub persisted_port: u16,
     pub im_origin: String,
     pub context_epoch: u64,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default = "default_solo_im_port")]
+    pub solo_im_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_remote_im_origin: Option<String>,
+}
+
+impl PersistedHostConfig {
+    pub fn is_solo(&self) -> bool {
+        self.workspace_mode == WorkspaceMode::Solo
+    }
+
+    pub fn storage_key(&self) -> String {
+        if self.is_solo() {
+            SOLO_STORAGE_KEY.to_string()
+        } else {
+            self.im_origin.clone()
+        }
+    }
+
+    pub fn runtime_im_origin(&self) -> String {
+        if self.is_solo() {
+            let port = if self.solo_im_port > 0 {
+                self.solo_im_port
+            } else {
+                DEFAULT_SOLO_IM_PORT
+            };
+            format!("http://127.0.0.1:{}", port)
+        } else {
+            self.im_origin.clone()
+        }
+    }
 }
 
 impl Default for PersistedHostConfig {
     fn default() -> Self {
-        let default_origin = std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
+        let preset = std::env::var("CREWDEN_DEFAULT_IM_ORIGIN")
             .ok()
-            .and_then(|v| normalize_im_origin(&v).ok())
+            .and_then(|v| normalize_im_origin(&v).ok());
+        let default_origin = preset
+            .clone()
             .unwrap_or_else(|| "https://im.crewden.work".to_string());
         Self {
             persisted_port: 0,
             im_origin: default_origin,
             context_epoch: 1,
+            workspace_mode: WorkspaceMode::Remote,
+            solo_im_port: DEFAULT_SOLO_IM_PORT,
+            last_remote_im_origin: preset,
         }
     }
 }
@@ -587,6 +686,12 @@ pub struct HostRuntimeStateFile {
     pub im_origin: String,
     pub reload_token: String,
     pub boot_nonce: String,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_startup_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_startup_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

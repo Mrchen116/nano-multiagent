@@ -178,7 +178,7 @@ pub(super) async fn download(
 ) -> Result<(), (String, &'static str)> {
     let progress = |bytes| {
         let cfg = state.host_config.read().unwrap();
-        if cfg.im_origin != origin || cfg.context_epoch != epoch {
+        if (cfg.storage_key() != origin && cfg.im_origin != origin) || cfg.context_epoch != epoch {
             return Err(Failure::Cancelled);
         }
         drop(cfg);

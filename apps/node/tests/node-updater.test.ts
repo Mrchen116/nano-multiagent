@@ -16,8 +16,8 @@ const manifest = (): ReleaseManifest => ({version: '1.2.3', source_commit: 'a'.r
   package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', updater_protocol: 1, data_epoch: 1});
 
 it.each([
-  ['desktop-win32-x64', 3, 'Crewden-Desktop-Setup-x64.exe'],
-  ['desktop-darwin-arm64', 2, 'Crewden-Desktop-arm64.dmg'],
+  ['desktop-win32-x64', 4, 'Crewden-Desktop-Setup-x64.exe'],
+  ['desktop-darwin-arm64', 3, 'Crewden-Desktop-arm64.dmg'],
 ] as const)('accepts same-generation managed updates for %s and refuses another shell generation', async (platform, protocol, installerName) => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-generation-'));
   try {

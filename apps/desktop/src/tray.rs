@@ -124,6 +124,7 @@ impl TauriUiCoordinator {
             // IM rotates refresh tokens. Finish an already accepted exchange before
             // exiting, or the next cold start may reuse a token the server retired.
             state.finish_auth_for_exit(deadline.saturating_duration_since(std::time::Instant::now())).await;
+            crate::local_im::shutdown_solo_stack_for_exit(&state).await;
             let _ = std::fs::remove_file(state.paths.host_state_path());
             handle.exit(0);
         });
@@ -351,10 +352,10 @@ impl TauriUiCoordinator {
         }
 
         if let Some(host_state) = app.try_state::<Arc<HostSharedState>>() {
-            let im_origin = host_state.host_config.read().unwrap().im_origin.clone();
+            let storage_key = host_state.host_config.read().unwrap().storage_key();
             let _ = reconcile_webview_ui_cache(
                 &host_state.paths,
-                &im_origin,
+                &storage_key,
                 host_state.dev_repo_root.as_deref(),
                 host_state.seed_archives_dir.as_deref(),
             );
@@ -833,16 +834,18 @@ pub fn install_system_tray(
                         "node_restart" => "restart",
                         _ => "stop",
                     };
-                    let (origin, owner) = {
+                    let (storage_key, runtime_origin, owner) = {
                         let config = state_for_menu.host_config.read().unwrap();
+                        let key = config.storage_key();
                         let sessions = state_for_menu.sessions.read().unwrap();
-                        let owner = sessions.by_origin.get(&config.im_origin).map(|s| s.owner_id.clone());
-                        (config.im_origin.clone(), owner)
+                        let owner = sessions.by_origin.get(&key).map(|s| s.owner_id.clone());
+                        (key, config.runtime_im_origin(), owner)
                     };
                     spawn_tray_lifecycle_action(
                         state_for_menu.paths.clone(),
                         state_for_menu.dev_repo_root.clone(),
-                        origin,
+                        storage_key,
+                        runtime_origin,
                         owner,
                         action,
                         state_for_menu.node_lifecycle.clone(),
@@ -867,7 +870,8 @@ pub fn install_system_tray(
 fn spawn_tray_lifecycle_action(
     paths: DesktopPaths,
     dev_repo_root: Option<PathBuf>,
-    im_origin: String,
+    storage_key: String,
+    runtime_origin: String,
     owner_id: Option<String>,
     action: &'static str,
     lock: Arc<Mutex<()>>,
@@ -877,35 +881,39 @@ fn spawn_tray_lifecycle_action(
     };
     std::thread::spawn(move || {
         let _guard = lock.lock().unwrap();
-        if let Ok(bundle) = resolve_active_bundle(&paths, &im_origin, dev_repo_root.as_deref()) {
+        if let Ok(bundle) = resolve_active_bundle(&paths, &storage_key, dev_repo_root.as_deref()) {
             let _ = run_local_admin_sync(
                 &paths,
                 &bundle,
-                &im_origin,
+                &runtime_origin,
                 LocalAdminCommand::Lifecycle,
                 Some(&owner),
                 None,
                 Some(&json!({ "action": action })),
+                Some(&storage_key),
             );
         }
     });
 }
 
 fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
-    let origin = state.host_config.read().unwrap().im_origin.clone();
+    let (storage_key, runtime_origin) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin())
+    };
     let owner = state
         .sessions
         .read()
         .unwrap()
         .by_origin
-        .get(&origin)
+        .get(&storage_key)
         .map(|s| s.owner_id.clone());
     std::thread::spawn(move || {
         let result = {
             let _guard = state.node_lifecycle.lock().unwrap();
             let enabled = !get_desktop_login_autostart(&state.paths);
             (|| {
-                if !state.paths.desktop_active_path(&origin)?.is_file() {
+                if !state.paths.desktop_active_path(&storage_key)?.is_file() {
                     let result = register_login(&state, enabled);
                     state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
                     return result;
@@ -914,9 +922,19 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
                     state.ui_bridge.login_autostart_changed(!enabled);
                     return Err("请先登录本机节点所属账号".into());
                 };
-                let bundle =
-                    resolve_active_bundle(&state.paths, &origin, state.dev_repo_root.as_deref())?;
-                let out = set_managed_login(&state, &bundle, &origin, owner, None)?;
+                let bundle = resolve_active_bundle(
+                    &state.paths,
+                    &storage_key,
+                    state.dev_repo_root.as_deref(),
+                )?;
+                let out = set_managed_login(
+                    &state,
+                    &bundle,
+                    &storage_key,
+                    &runtime_origin,
+                    owner,
+                    None,
+                )?;
                 if out.ok {
                     Ok(())
                 } else {

@@ -2,12 +2,18 @@ import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { useCallback, useEffect, useState } from "react";
 import { useAuthStore } from "../features/auth/auth-store";
 import { useTranslation } from "../i18n";
-import { dismissPendingDesktopServerSwitch, getDesktopContext, switchDesktopServer } from "./desktop-api";
+import {
+  applyDesktopWorkspaceSwitchContext,
+  dismissPendingDesktopServerSwitch,
+  getDesktopContext,
+  switchDesktopServer,
+} from "./desktop-api";
 import {
   updateDesktopBootContext,
   getDesktopBootContext,
   getDesktopImOrigin,
   isDesktopClient,
+  isDesktopSoloMode,
   type PendingServerSwitch,
 } from "./desktop-context";
 import "./desktop.css";
@@ -39,6 +45,12 @@ export function DesktopServerSwitchModal() {
         contextEpoch: ctx.context_epoch,
         pendingServerSwitch: ctx.pending_server_switch ?? null,
         deepLinkError: ctx.deep_link_error ?? null,
+        workspaceMode: ctx.workspace_mode,
+        storageKey: ctx.storage_key,
+        soloAvailable: ctx.solo_available,
+        soloStartupState: ctx.solo_startup_state,
+        soloStartupError: ctx.solo_startup_error ?? null,
+        lastRemoteImOrigin: ctx.last_remote_im_origin ?? null,
       });
     } catch {
       // Ignore transient loopback check errors during initial boot.
@@ -61,7 +73,9 @@ export function DesktopServerSwitchModal() {
 
   if (!isDesktopClient()) return null;
 
-  const currentOrigin = getDesktopImOrigin() ?? "";
+  const currentOrigin = isDesktopSoloMode()
+    ? text("本机个人工作区（免登录）", "Local personal workspace")
+    : (getDesktopImOrigin() ?? "");
 
   async function dismiss() {
     setBusy(true);
@@ -87,16 +101,8 @@ export function DesktopServerSwitchModal() {
     setActionError(null);
     try {
       const updated = await switchDesktopServer(pendingSwitch.target_origin);
-      // Preserve the outgoing server's origin-scoped offline caches when switching servers.
-      useAuthStore.getState().clear({ preservePersistence: true });
-      updateDesktopBootContext({
-        imOrigin: updated.im_origin,
-        contextEpoch: updated.context_epoch,
-        pendingServerSwitch: null,
-        deepLinkError: null,
-        hasStoredSession: undefined,
-        cachedUser: null,
-      });
+      // Preserve the outgoing workspace's scoped offline caches when switching servers.
+      applyDesktopWorkspaceSwitchContext(updated);
       setPendingSwitch(null);
       window.location.assign("/login");
     } catch (err) {

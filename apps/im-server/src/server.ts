@@ -66,6 +66,8 @@ export interface ServerOptions {
   oauthClient?: OAuthClient;
   officialReleaseFallback?: boolean;
   officialReleaseOptions?: OfficialReleaseRegistryOptions;
+  soloMode?: boolean;
+  soloBootstrapSecret?: string;
 }
 /** Build the exact browser Origin allowlist, pairing same-port loopback aliases when local HTTP is used. */
 export function allowedBrowserOrigins(
@@ -157,6 +159,19 @@ export async function createServer(options: ServerOptions = {}) {
     process.env.WEB_CONCURRENCY !== "1"
   )
     throw Error("public mode supports exactly one IM worker");
+  const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === "1");
+  const soloBootstrapSecret = (options.soloBootstrapSecret ?? process.env.IM_SOLO_BOOTSTRAP_SECRET ?? "").trim();
+  if (soloMode) {
+    if (process.env.IM_PUBLIC_MODE === "1") {
+      throw Error("IM_SOLO_MODE cannot be combined with IM_PUBLIC_MODE=1");
+    }
+    if (classifyOriginSecurity(parsed.origin).kind !== "loopback_http") {
+      throw Error("IM_SOLO_MODE requires a loopback HTTP IM_PUBLIC_URL");
+    }
+    if (!/^[0-9a-fA-F]{64,}$/.test(soloBootstrapSecret)) {
+      throw Error("IM_SOLO_MODE requires IM_SOLO_BOOTSTRAP_SECRET with at least 64 hex characters");
+    }
+  }
   const rawDbPath = options.dbPath ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
     dbPath = rawDbPath === ":memory:" ? ":memory:" : resolve(rawDbPath),
     uploadDir = resolve(
@@ -198,7 +213,10 @@ export async function createServer(options: ServerOptions = {}) {
     ? new OfficialReleaseRegistry(options.officialReleaseOptions)
     : undefined;
   officialReleases?.warmUp();
-  const authConfig = resolveAuthConfig(process.env, options.authConfig);
+  const authConfig = resolveAuthConfig(
+    process.env,
+    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
+  );
   const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
   const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
   const ctx = {
@@ -213,7 +231,14 @@ export async function createServer(options: ServerOptions = {}) {
     allowPrivateHttp,
     releaseBaseUrl,
     officialReleases,
-    identity: createIdentity(db, secret, messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); }),
+    soloMode,
+    soloBootstrapSecret: soloMode ? soloBootstrapSecret : undefined,
+    identity: createIdentity(
+      db,
+      secret,
+      messages => { ctx.messaging.publishMessages(messages, {deferDelivery:true}); },
+      { soloMode },
+    ),
   } as ImContext;
   ctx.messaging = new Messaging(ctx);
   ctx.gateway = new Gateway(ctx);
@@ -254,6 +279,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("preHandler", async (req, reply) => {
     if (req.method === "OPTIONS") return reply.code(204).send();
     const path = req.url.split("?")[0]!;
+    if (req.is404 && path === identityHttp.soloBootstrap.route.url) return;
     if (
       path.startsWith("/im/v1/") &&
       !isPublicAuthPath(path) &&

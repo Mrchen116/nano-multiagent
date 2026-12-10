@@ -284,6 +284,7 @@ export class Identity {
     readonly db: DatabaseSync,
     private jwtSecret: string,
     private readonly publishWithdrawals?: (messages: ChatMessage[]) => void,
+    private readonly options: { soloMode?: boolean } = {},
   ) {
     if (!jwtSecret) throw new Error("jwt_secret must be non-empty");
   }
@@ -584,8 +585,46 @@ export class Identity {
   }
   /** Return whether the instance has no company initialization and no human accounts yet. */
   isSetupRequired(): boolean {
+    if (this.options.soloMode) return false;
     if (this.get("SELECT 1 FROM company_initialization WHERE singleton=1")) return false;
     return !this.get(`SELECT 1 FROM users u WHERE ${humanUserSql("u")} LIMIT 1`);
+  }
+  /** Idempotently bootstrap or reuse the local personal account for a Desktop Solo IM instance. */
+  async soloBootstrapAccount(input: { displayName?: string; locale?: string } = {}) {
+    if (!this.options.soloMode) {
+      throw new IdentityError(404, "not found");
+    }
+    const existing = this.get(
+      `SELECT u.id FROM users u WHERE ${humanUserSql("u")} ORDER BY u.created_at ASC, u.rowid ASC LIMIT 1`,
+    );
+    if (existing) {
+      return this.transaction(() => this.issuePair(this.user(existing.id)!));
+    }
+    const hash = await this.passwordWork<string>("hash", secret(32));
+    return this.transaction(() => {
+      const concurrent = this.get(
+        `SELECT u.id FROM users u WHERE ${humanUserSql("u")} ORDER BY u.created_at ASC, u.rowid ASC LIMIT 1`,
+      );
+      if (concurrent) {
+        return this.issuePair(this.user(concurrent.id)!);
+      }
+      const locale = (input.locale ?? "").trim() || "zh-CN";
+      const defaultDisplayName = locale.toLowerCase().startsWith("zh") ? "本机用户" : "Local User";
+      const finalDisplayName = (input.displayName ?? "").trim() || defaultDisplayName;
+      const finalUsername = this.allocateUsername("local");
+      const id = this.nextUserId();
+      this.run(
+        "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',NULL,NULL)",
+        id,
+        finalUsername,
+        finalDisplayName,
+        id,
+        hash,
+        locale,
+        new Date().toISOString(),
+      );
+      return this.issuePair(this.user(id)!);
+    });
   }
   /** Atomically create the first human account and initialize it as the company administrator. */
   async setupInitialAdmin(input: {
@@ -1959,4 +1998,9 @@ export class Identity {
  * Returns:
  *   The identity authority service.
  */
-export const createIdentity = (db: DatabaseSync, jwtSecret: string, publishWithdrawals?: (messages: ChatMessage[]) => void) => new Identity(db, jwtSecret, publishWithdrawals);
+export const createIdentity = (
+  db: DatabaseSync,
+  jwtSecret: string,
+  publishWithdrawals?: (messages: ChatMessage[]) => void,
+  options?: { soloMode?: boolean },
+) => new Identity(db, jwtSecret, publishWithdrawals, options);

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { ReactNode, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { NanoBrand } from '../../app/shell/nano-brand';
@@ -16,9 +16,10 @@ type SiteNavItem = {
 };
 
 /** Separate site-level product navigation from focused account and setup journeys. */
-export function ProductHeader({ page = 'home', accountName }: {
+export function ProductHeader({ page = 'home', accountName, headerAction }: {
   page?: 'home' | 'blog' | 'login' | 'register' | 'setup' | 'membership';
   accountName?: string;
+  headerAction?: ReactNode;
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -86,6 +87,7 @@ export function ProductHeader({ page = 'home', accountName }: {
           </nav>
         )}
         <div className="product-header-actions">
+          {headerAction}
           <LanguageSelect />
           {page === 'setup' ? (
             <Link className="product-account" to="/settings/account">{accountName}</Link>

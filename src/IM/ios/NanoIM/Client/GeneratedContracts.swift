@@ -201,6 +201,7 @@ extension IMHTTPRoute {
         .init("/im/v1/auth/refresh", ["POST": .json]),
         .init("/im/v1/auth/register", ["POST": .json]),
         .init("/im/v1/auth/setup", ["POST": .json]),
+        .init("/im/v1/auth/solo-bootstrap", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .json]),
         .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
         .init("/im/v1/company/join", ["POST": .json]),

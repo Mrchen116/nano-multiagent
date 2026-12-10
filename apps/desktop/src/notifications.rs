@@ -125,13 +125,14 @@ impl DesktopUiBridge for NoopUiBridge {
 
 #[derive(Debug, Clone)]
 pub struct ActiveDaemonSession {
+    pub storage_key: String,
     pub im_origin: String,
     pub session: StoredSessionEntry,
 }
 
 impl ActiveDaemonSession {
     pub(crate) fn same_principal(&self, other: &Self) -> bool {
-        self.im_origin == other.im_origin && self.session.user_id == other.session.user_id
+        self.storage_key == other.storage_key && self.session.user_id == other.session.user_id
     }
 
     pub(crate) fn notification_link(&self, route: &str) -> url::Url {
@@ -143,7 +144,7 @@ impl ActiveDaemonSession {
     }
 
     pub(crate) fn notification_scope(&self) -> String {
-        sha256_hex(format!("{}\0{}", self.im_origin, self.session.user_id).as_bytes())
+        sha256_hex(format!("{}\0{}", self.storage_key, self.session.user_id).as_bytes())
     }
 }
 
@@ -1162,7 +1163,7 @@ fn deliver_os_notification(
 }
 
 struct SessionCursorTracker {
-    im_origin: String,
+    storage_key: String,
     user_id: String,
     locale: String,
     cursor: Option<u64>,
@@ -1190,11 +1191,11 @@ pub fn spawn_notification_daemon(
 
             let same_principal = tracker
                 .as_ref()
-                .map(|t| t.im_origin == active.im_origin && t.user_id == active.session.user_id)
+                .map(|t| t.storage_key == active.storage_key && t.user_id == active.session.user_id)
                 .unwrap_or(false);
             if !same_principal {
                 tracker = Some(SessionCursorTracker {
-                    im_origin: active.im_origin.clone(),
+                    storage_key: active.storage_key.clone(),
                     user_id: active.session.user_id.clone(),
                     locale: "zh".to_string(),
                     cursor: None,
@@ -1276,7 +1277,7 @@ async fn run_single_session_stream(
     // 1. Exchange refresh_token for a fresh access_token via serialized host refresh lock
     //    so background reconnects never race with WebView JTI rotation!
     let Ok(refresh_json) =
-        crate::host_server::refresh_stored_session_serialized(host_state, &active.im_origin).await
+        crate::host_server::refresh_stored_session_serialized(host_state, &active.storage_key).await
     else {
         return;
     };
