@@ -4,7 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { isDesktopSoloMode } from '../../desktop/desktop-context';
+import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { createPersonalAgent, type PersonalAgentState } from './personal-agent-api';
 import './personal-agent.css';
@@ -18,7 +18,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
   useTranslation();
   const zh = getCurrentLanguage() === 'zh', text = (cn:string,en:string) => zh ? cn : en;
   const cache = useQueryClient();
-  const soloMode = isDesktopSoloMode();
+  const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
   const [name,setName] = useState(state.binding?.display_name ?? text('小助理','My assistant'));
   const [nodeId,setNodeId] = useState(nodes.find(n=>n.status==='online')?.node_id ?? nodes[0]?.node_id ?? '');
   const [scope,setScope] = useState<'team' | 'owner_only'>(soloMode ? 'owner_only' : (state.binding?.collaboration_scope ?? state.creation?.collaboration_scope ?? 'team'));

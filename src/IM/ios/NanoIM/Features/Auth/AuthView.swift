@@ -16,10 +16,12 @@ struct AuthView: View {
     @State private var codeSending = false
     @State private var codeCooldown: RegistrationCodeCooldown?
     @State private var infoMessage: String?
+    @State private var pairExpanded = false
+    @State private var pairCode = ""
     @State private var now = Date()
     @AppStorage("nano.locale") private var locale = "zh"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum Field { case username, email, code, invite, password, name }
+    private enum Field { case username, email, code, invite, password, name, pairServer, pairCode }
     @FocusState private var field: Field?
 
     private var config: IMAuthConfig {
@@ -158,6 +160,28 @@ struct AuthView: View {
         model.error = nil
         infoMessage = nil
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { register.toggle() }
+    }
+
+    private func submitPairCode() {
+        guard !model.busy && !coolingDown else { return }
+        infoMessage = nil
+        model.error = nil
+        let extracted = PairDeepLink.extractFromUserInput(pairCode)
+        if let extractedServer = extracted.server, !extractedServer.isEmpty {
+            server = extractedServer
+        }
+        let cleanCode = extracted.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCode.isEmpty else {
+            model.error = L("请输入一次性配对码。", "Please enter your one-time pairing code.")
+            field = .pairCode
+            return
+        }
+        pairCode = cleanCode
+        field = nil
+        Task {
+            await model.redeemPairing(server: server, code: cleanCode)
+            if model.user != nil { pairCode = "" }
+        }
     }
 
     var body: some View {
@@ -384,6 +408,101 @@ struct AuthView: View {
                         if model.needsLocalRecovery {
                             Button(L("重试恢复登录", "Retry session recovery")) { Task { await model.retryRestore() } }
                             Button(L("清除本机登录", "Clear local sign-in"), role: .destructive) { Task { await model.signOut() } }
+                        }
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Button {
+                                field = nil
+                                model.error = nil
+                                infoMessage = nil
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                    pairExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(NanoTheme.accent)
+                                    Text(L("使用配对码免密接入", "Pair with one-time code"))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(NanoTheme.ink)
+                                    Spacer()
+                                    Image(systemName: pairExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(NanoTheme.muted)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 13)
+                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 14))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .stroke(NanoTheme.border, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.busy)
+                            .accessibilityIdentifier("auth-pair-toggle")
+
+                            if pairExpanded {
+                                VStack(spacing: 0) {
+                                    inputRow(symbol: "network", active: field == .pairServer) {
+                                        TextField(
+                                            L("主机地址（如 http://192.168.x.x:18011）", "Host URL (e.g. https://host.ts.net)"),
+                                            text: $server
+                                        )
+                                        .keyboardType(.URL)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .focused($field, equals: .pairServer)
+                                        .submitLabel(.next)
+                                        .onSubmit { field = .pairCode }
+                                    }
+                                    Divider().padding(.leading, 47)
+                                    inputRow(symbol: "key.horizontal", active: field == .pairCode) {
+                                        TextField(
+                                            L("一次性配对码或配对链接", "One-time code or pairing link"),
+                                            text: $pairCode
+                                        )
+                                        .textInputAutocapitalization(.characters)
+                                        .autocorrectionDisabled()
+                                        .focused($field, equals: .pairCode)
+                                        .submitLabel(.go)
+                                        .onSubmit { submitPairCode() }
+                                        .onChange(of: pairCode) { _, nextValue in
+                                            let parsed = PairDeepLink.extractFromUserInput(nextValue)
+                                            if let extractedServer = parsed.server, !extractedServer.isEmpty {
+                                                server = extractedServer
+                                                if parsed.code != nextValue {
+                                                    pairCode = parsed.code
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
+
+                                Button(action: submitPairCode) {
+                                    HStack(spacing: 8) {
+                                        if model.busy { ProgressView().tint(NanoTheme.accent) }
+                                        Text(L("免密配对接入", "Connect with code"))
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .foregroundStyle(NanoTheme.accent)
+                                    .background(NanoTheme.softAccent.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.busy || coolingDown || pairCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .accessibilityIdentifier("auth-pair-submit")
+
+                                Text(L(
+                                    "在电脑端 Crewden「多设备与团队邀请 → 添加我的手机」获取 10 分钟有效的一次性配对码。",
+                                    "Get a 10-minute one-time code from “Multi-device & Team Invite → Add My Phone” in Crewden Desktop."
+                                ))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                            }
                         }
                     }.padding(.horizontal, 26).padding(.top, 6).padding(.bottom, 28)
                         .frame(maxWidth: 480)

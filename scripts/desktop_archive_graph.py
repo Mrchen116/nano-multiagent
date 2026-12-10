@@ -59,6 +59,7 @@ def digest_file(path: Path) -> str:
 
 def tracked_release_assets(root: Path):
     assets = [
+        "apps/im-server/assets",
         "packages/dsh-integration/assets",
         "packages/dsh-integration/cordis.patch.yml",
         "packages/personal-assistant/assets",

@@ -18,7 +18,7 @@ import * as Label from "@radix-ui/react-label";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
 
-import { isDesktopSoloMode } from "../../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
@@ -70,14 +70,19 @@ function defaultNames(options: { name: string; default_on?: boolean; source_grou
   );
 }
 
-function normalizeDraft(draft: CreateAgentFormState, modelOptions: ModelOption[], capabilities?: CapabilitySnapshot): CreateAgentFormState {
+function normalizeDraft(
+  draft: CreateAgentFormState,
+  modelOptions: ModelOption[],
+  capabilities?: CapabilitySnapshot,
+  soloPersonalOnly = false,
+): CreateAgentFormState {
   const fields = normalizedAgentFields(draft, capabilities);
   return {
     ...draft,
     agent_id: draft.agent_id.trim(),
     initial_role: draft.initial_role?.trim() ? draft.initial_role : undefined,
     ...fields,
-    collaboration_scope: isDesktopSoloMode() ? "owner_only" : draft.collaboration_scope,
+    collaboration_scope: soloPersonalOnly ? "owner_only" : draft.collaboration_scope,
     reasoning_effort: normalizeReasoningEffort(modelOptions, fields.default_model, draft.reasoning_effort),
     worker_policy: draft.work_mode === "single_thread" ? null : (draft.worker_policy ?? null),
     workspace_root: draft.workspace_root?.trim() || null,
@@ -189,10 +194,11 @@ export function AgentCreatePage() {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
   const [draft, setDraft] = useState<CreateAgentFormState>(() => ({
     ...EMPTY_DRAFT,
-    collaboration_scope: isDesktopSoloMode() ? "owner_only" : EMPTY_DRAFT.collaboration_scope,
+    collaboration_scope: isSoloPersonalOnly ? "owner_only" : EMPTY_DRAFT.collaboration_scope,
     avatar_variant: avatarVariantFor(randomUuid()),
   }));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
@@ -258,14 +264,14 @@ export function AgentCreatePage() {
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
   const normalizedDraft = useMemo(() => {
-    const normalized = normalizeDraft(draft, modelOptions, capabilities);
+    const normalized = normalizeDraft(draft, modelOptions, capabilities, isSoloPersonalOnly);
     return {
       ...normalized,
       workspace_root: workspaceMode === "custom" ? normalized.workspace_root : null,
       confirm_existing_workspace:
         workspaceMode === "custom" && existingConfirmationRequired && existingConfirmed
     };
-  }, [draft, existingConfirmationRequired, existingConfirmed, modelOptions, capabilities, workspaceMode]);
+  }, [draft, existingConfirmationRequired, existingConfirmed, isSoloPersonalOnly, modelOptions, capabilities, workspaceMode]);
   const validationErrors = useMemo(() => validateDraft(normalizedDraft, t), [normalizedDraft, t]);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
   const hasStaleReasoning = isStaleReasoningEffort(

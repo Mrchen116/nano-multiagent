@@ -3,7 +3,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
-import { isDesktopClient, isDesktopSoloAvailable, isDesktopSoloMode } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloAvailable } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import {
@@ -28,7 +29,7 @@ export function UserMenu() {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const lang = getCurrentLanguage();
   const desktopMode = isDesktopClient();
-  const soloMode = isDesktopSoloMode();
+  const { isSoloHostDesktop, isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
   const soloAvailable = isDesktopSoloAvailable();
   const desktopUpdater = useDesktopUpdater();
   const nodesQuery = useQuery({ ...createNodesQuery, enabled: Boolean(user && hasAccessToken) });
@@ -82,7 +83,7 @@ export function UserMenu() {
     {open && <div role="menu" aria-label={name} className="im-user-menu-popover">
       <div className="im-user-menu-identity" role="none">
         {avatar}
-        <div><strong>{name}</strong><span>{soloMode ? (lang === 'zh' ? '个人空间' : 'Personal space') : `@${user.username}`}</span></div>
+        <div><strong>{name}</strong><span>{isSoloOwnerSession ? (lang === 'zh' ? '个人空间' : 'Personal space') : `@${user.username}`}</span></div>
       </div>
       {desktopMode && <DesktopCompactUpdateBox updater={desktopUpdater} testId="user-menu-update-box" />}
       <Link role="menuitem" to="/settings/account" onClick={close} className="im-user-menu-item">
@@ -96,11 +97,14 @@ export function UserMenu() {
         <Link role="menuitem" to="/settings/models" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="models" /><span>{t('shell.userMenu.models')}</span><span aria-hidden>›</span>
         </Link>
+        {isSoloOwnerSession && <Link role="menuitem" to="/settings/remote-access" data-testid="user-menu-remote-access" onClick={close} className="im-user-menu-item">
+          <UserMenuIcon kind="share" /><span>{lang === 'zh' ? '多设备与团队邀请' : 'Multi-device & team invite'}</span><span aria-hidden>›</span>
+        </Link>}
         {!isDesktopClient() && <Link role="menuitem" to="/about#download" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="download" /><span>{t('shell.userMenu.downloadApps')}</span><span aria-hidden>›</span>
         </Link>}
       </div>
-      {!soloMode && user.membership_status === 'active' && <div className="im-user-menu-section" role="group" aria-label={t('shell.userMenu.policies')}>
+      {!isSoloPersonalOnly && user.membership_status === 'active' && <div className="im-user-menu-section" role="group" aria-label={t('shell.userMenu.policies')}>
         <Link role="menuitem" to="/settings/policies" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="policies" /><span>{t('shell.userMenu.policies')}</span><span aria-hidden>›</span>
         </Link>
@@ -122,7 +126,7 @@ export function UserMenu() {
         <button
           role="menuitem"
           type="button"
-          data-testid={soloMode ? "user-menu-connect-team" : "user-menu-switch-workspace"}
+          data-testid={isSoloHostDesktop ? "user-menu-connect-team" : "user-menu-switch-workspace"}
           onClick={() => {
             close();
             setSwitchDialogOpen(true);
@@ -131,7 +135,7 @@ export function UserMenu() {
         >
           <UserMenuIcon kind="switch" />
           <span>
-            {soloMode
+            {isSoloHostDesktop
               ? (lang === 'zh' ? '加入团队' : 'Join a team')
               : soloAvailable
                 ? (lang === 'zh' ? '切换空间' : 'Switch workspace')
@@ -140,7 +144,7 @@ export function UserMenu() {
           <span aria-hidden>›</span>
         </button>
       )}
-      {!soloMode && (
+      {!isSoloHostDesktop && (
         <button role="menuitem" type="button" onClick={() => {
           // Let dirty forms confirm navigation before LoginPage clears the session.
           navigate('/login', { replace: true, state: { signOut: true } });

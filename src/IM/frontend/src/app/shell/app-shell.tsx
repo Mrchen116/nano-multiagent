@@ -5,7 +5,8 @@ import { Link, NavLink, useLocation, useMatch, useNavigate } from "react-router-
 import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
-import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
+import { isDesktopClient } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
 import {
   DesktopNarrowUpdateBanner,
@@ -36,7 +37,7 @@ export function AppShell({ children }: PropsWithChildren) {
   const conversationMatch = useMatch("/chat/:conversationId");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
-  const soloMode = isDesktopSoloMode();
+  const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
   const authedOnline = useAuthStore((s) => Boolean(s.user && s.accessToken));
   const navigate = useNavigate();
   useDesktopAttentionReporter();

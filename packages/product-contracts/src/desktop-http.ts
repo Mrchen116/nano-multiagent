@@ -6,7 +6,7 @@ import {desktopBootPayload, desktopSoloStartupStates, desktopWorkspaceModes, loc
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
-import { identityHttp, type LoginInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
+import { identityHttp, type LoginInput, type PairRedeemInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'ANY';
 type BodyMode = 'none' | 'json' | 'optional-json' | 'proxy';
@@ -30,6 +30,20 @@ const context = z.object({
   solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
   last_remote_im_origin: z.string().nullable(),
 });
+const soloNetworkStatus = z.object({
+  lan_enabled: z.boolean(),
+  lan_origins: z.array(z.string()),
+  primary_lan_origin: z.string().nullable(),
+  tailscale_installed: z.boolean(),
+  tailscale_running: z.boolean(),
+  tailscale_enabled: z.boolean(),
+  tailscale_dns_name: z.string().nullable(),
+  tailscale_origin: z.string().nullable(),
+  tailscale_error: z.string().nullable(),
+  active_share_origin: z.string().nullable(),
+});
+export type DesktopSoloNetworkStatus = z.output<typeof soloNetworkStatus>;
+export type DesktopSoloNetworkUpdateInput = {lan_enabled?: boolean; tailscale_enabled?: boolean};
 const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
 const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
 const connect = localAdminCommands.connect.output.extend({ownership: z.literal('managed_online')});
@@ -93,6 +107,8 @@ export const desktopHttp = {
   dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
   seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
   soloRetry: jsonRoute('POST', '/desktop/v1/solo/retry', 'none', context),
+  soloNetwork: jsonRoute('GET', '/desktop/v1/solo/network', 'none', soloNetworkStatus),
+  updateSoloNetwork: jsonRoute('PUT', '/desktop/v1/solo/network', 'json', soloNetworkStatus),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
@@ -107,6 +123,7 @@ export const desktopHttp = {
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
   authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
+  authPairRedeem: route(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json'),
   authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
   authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
   imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
@@ -141,6 +158,7 @@ function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)
 export const desktopUpstreamHttp = {
   health: upstream('/health', 'GET'),
   soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
+  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
   workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
@@ -171,6 +189,7 @@ interface Bodies {
   updaterOpenInstaller: EmptyAction;
   updaterDismiss: DesktopUpdaterDismissInput;
   switchServer: {mode: 'solo'} | {mode?: 'remote'; im_origin: string};
+  updateSoloNetwork: DesktopSoloNetworkUpdateInput;
   openExternal: {url: string};
   localRefreshWorkers: EmptyAction;
   localProbeWorkers: {extra_path?: string; path?: string};
@@ -183,6 +202,7 @@ interface Bodies {
   authLogin: LoginInput;
   authRegister: RegisterInput;
   authSetup: SetupInput;
+  authPairRedeem: PairRedeemInput;
   authRefresh: EmptyAction;
   authLogout: EmptyAction;
 }

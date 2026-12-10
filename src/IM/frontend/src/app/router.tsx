@@ -6,6 +6,7 @@ import { isLegacyBrowserLookbehindError, lazyWithChunkRecovery } from "./lazy-ch
 import { AppRouteError } from "./route-error-fallback";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
+import { PairRedeemPage } from "../features/auth/pair-redeem-page";
 import { InitialSetupPage } from "../features/auth/initial-setup-page";
 import { RegisterPage } from "../features/auth/register-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
@@ -22,10 +23,11 @@ import { AgentProfilePage } from "../features/settings/agents/agent-profile-page
 import { AgentsListPage } from "../features/settings/agents/agents-list-page";
 import { NodesPage } from "../features/settings/nodes/nodes-page";
 import { PoliciesPage } from "../features/settings/policies/policies-page";
+import { RemoteAccessPage } from "../features/settings/remote-access/remote-access-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { PublicBlogPage } from '../features/home/public-blog-page';
-import { isDesktopSoloMode } from "../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../desktop/solo-mode";
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
@@ -56,8 +58,14 @@ function ChatRouteError() {
   );
 }
 
+function SoloHiddenMembershipRoute({ children }: { children: ReactElement }) {
+  const { isSoloOwnerSession } = useSoloWorkspaceState();
+  return isSoloOwnerSession ? <Navigate to="/chat" replace /> : children;
+}
+
 function SoloHiddenTeamRoute({ children }: { children: ReactElement }) {
-  return isDesktopSoloMode() ? <Navigate to="/chat" replace /> : children;
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
+  return isSoloPersonalOnly ? <Navigate to="/chat" replace /> : children;
 }
 
 export const appRoutes: RouteObject[] = [
@@ -70,8 +78,9 @@ export const appRoutes: RouteObject[] = [
   { path: "/blog", element: <PublicBlogPage /> },
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
   { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
-  { path: "/membership", element: <SoloHiddenTeamRoute><MembershipPage /></SoloHiddenTeamRoute> },
+  { path: "/membership", element: <SoloHiddenMembershipRoute><MembershipPage /></SoloHiddenMembershipRoute> },
   { path: "/setup", element: <InitialSetupPage /> },
+  { path: "/pair", element: <PairRedeemPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
   { path: "/forgot-password", element: <ForgotPasswordPage /> },
@@ -132,6 +141,7 @@ export const appRoutes: RouteObject[] = [
             ]
           },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
+          { path: "remote-access", element: <RemoteAccessPage /> },
           { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
           {
             path: "policies",

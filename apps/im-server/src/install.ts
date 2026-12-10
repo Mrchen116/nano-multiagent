@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ImContext } from './context.js';
 import { fail } from './context.js';
+import { soloShareOrigin } from './identity.js';
 import {
   classifyOriginSecurity,
   type ParseReleaseManifestOptions,
@@ -18,6 +19,7 @@ export const defaultReleaseDirectory = fileURLToPath(new URL('../../../dist/node
 
 export interface InstallReleaseOptions {
   allowPrivateHttp?: boolean;
+  allowSoloUnixPrivateHttp?: boolean;
   releaseBaseUrl?: string;
   officialReleases?: OfficialReleaseRegistry;
 }
@@ -99,7 +101,11 @@ export function unixInstallCommand(origin: string) {
 
 function isUnixScriptInstallSupported(originUrl: URL, directory: string, options?: InstallReleaseOptions): boolean {
   const security = classifyOriginSecurity(originUrl.origin);
-  if (security.kind !== 'https' && security.kind !== 'loopback_http') return false;
+  const originAllowed =
+    security.kind === 'https' ||
+    security.kind === 'loopback_http' ||
+    (Boolean(options?.allowSoloUnixPrivateHttp) && security.kind === 'private_http');
+  if (!originAllowed) return false;
   const manifest = releaseManifest(directory, undefined, options);
   return manifest !== null && manifest.release_base_url === undefined;
 }
@@ -164,31 +170,66 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
     releaseBaseUrl: ctx.releaseBaseUrl,
     officialReleases: ctx.officialReleases,
   };
+  const resolveInstallOriginAndOpts = (): { origin: string; options: InstallReleaseOptions } => {
+    if (ctx.soloMode) {
+      const synced = soloShareOrigin(ctx.db);
+      if (synced) {
+        const sec = classifyOriginSecurity(synced);
+        if (
+          (sec.kind === 'https' || sec.kind === 'private_http' || sec.kind === 'loopback_http') &&
+          sec.normalizedOrigin
+        ) {
+          return {
+            origin: sec.normalizedOrigin,
+            options: { ...opts, allowPrivateHttp: true, allowSoloUnixPrivateHttp: true },
+          };
+        }
+      }
+    }
+    return { origin: ctx.publicUrl, options: opts };
+  };
   app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: async (_req, reply) => {
-    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, opts)) {
+    const { origin, options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
       await ctx.officialReleases.waitInitial(1_500);
     }
-    return reply.header('Cache-Control', 'no-store').send(installMaterials(ctx.publicUrl, directory, iosDownloadUrl, opts));
+    return reply.header('Cache-Control', 'no-store').send(installMaterials(origin, directory, iosDownloadUrl, activeOpts));
   } });
-  app.get(serviceHttp.script.url, (_req, reply) => {
-    const originUrl = new URL(ctx.publicUrl);
-    if (!isUnixScriptInstallSupported(originUrl, directory, opts)) fail(503, 'Computer installer is not published yet');
+  app.get(serviceHttp.script.url, async (_req, reply) => {
+    const { origin, options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const originUrl = new URL(origin);
+    if (!isUnixScriptInstallSupported(originUrl, directory, activeOpts)) fail(503, 'Computer installer is not published yet');
     const template = readFileSync(new URL('../assets/install.sh', import.meta.url), 'utf8');
     return reply.header('Cache-Control', 'no-store').type('text/x-shellscript')
       .send(template.replace('__NANO_ORIGIN__', quote(originUrl.origin)));
   });
-  app.get(serviceHttp.unix.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, undefined, opts);
+  app.get(serviceHttp.unix.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, undefined, activeOpts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get(serviceHttp.windows.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'win32-x64', opts);
+  app.get(serviceHttp.windows.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'win32-x64', activeOpts);
     if (!manifest) fail(503, 'Windows installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get(serviceHttp.macDesktop.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'desktop-darwin-arm64', opts);
+  app.get(serviceHttp.macDesktop.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'desktop-darwin-arm64', activeOpts);
     if (!manifest) fail(503, 'macOS Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
@@ -204,14 +245,22 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
       return reply.header('Cache-Control', 'no-store').send(manifest);
     });
   }
-  app.get(serviceHttp.windowsDesktop.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'desktop-win32-x64', opts);
+  app.get(serviceHttp.windowsDesktop.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'desktop-win32-x64', activeOpts);
     if (!manifest) fail(503, 'Windows Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
   // Old scripts still request the IM path; redirect without reading the archive.
-  app.get(serviceHttp.archiveRedirect.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, undefined, opts);
+  app.get(serviceHttp.archiveRedirect.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, undefined, activeOpts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').redirect(manifest.download_url, 302);
   });

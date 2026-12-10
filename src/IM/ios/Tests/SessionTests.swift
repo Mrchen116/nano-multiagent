@@ -268,6 +268,34 @@ final class SessionTests: XCTestCase {
         XCTAssertThrowsError(try ServerOrigin.parse("http://im.example.test", allowLoopback: true))
         XCTAssertNoThrow(try ServerOrigin.parse("http://127.0.0.1:19443", allowLoopback: true))
         XCTAssertThrowsError(try ServerOrigin.parse("http://127.0.0.1:19443"))
+
+        // RFC1918 private IPv4 and `.local` hosts are allowed over HTTP in both Debug and Release (`allowLoopback: false`).
+        for allowedLAN in [
+            "http://10.0.1.8:18011",
+            "http://172.16.0.5:18011",
+            "http://172.31.255.254:18011",
+            "http://192.168.1.25:18011",
+            "http://macbook-air.local:18011",
+            "https://macbook.tail1234.ts.net",
+        ] {
+            XCTAssertNoThrow(try ServerOrigin.parse(allowedLAN), "Expected \(allowedLAN) to be accepted")
+        }
+
+        // Public cleartext HTTP, official domains, CGNAT, link-local, and leading-zero IPv4 octets must be rejected.
+        for rejectedHTTP in [
+            "http://im.crewden.work",
+            "http://sub.crewden.work:18011",
+            "http://10.evil.com:18011",
+            "http://192.168.evil.com:18011",
+            "http://100.64.0.1:18011",
+            "http://169.254.1.1:18011",
+            "http://172.15.0.1:18011",
+            "http://172.32.0.1:18011",
+            "http://010.0.0.1:18011",
+            "http://8.8.8.8:18011",
+        ] {
+            XCTAssertThrowsError(try ServerOrigin.parse(rejectedHTTP, allowLoopback: true), "Expected \(rejectedHTTP) to be rejected")
+        }
     }
 }
 

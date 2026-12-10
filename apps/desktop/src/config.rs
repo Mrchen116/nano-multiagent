@@ -202,6 +202,8 @@ pub enum DeepLinkConnectOutcome {
     Valid {
         origin: String,
         is_cleartext_http: bool,
+        pairing_code: Option<String>,
+        pairing_kind: Option<String>,
     },
     RejectedPublicHttp {
         attempted_origin: String,
@@ -209,7 +211,7 @@ pub enum DeepLinkConnectOutcome {
     Invalid(String),
 }
 
-/// Classify `crewden-desktop://connect?origin=<encoded>` without mutating saved configuration.
+/// Classify `crewden-desktop://connect?origin=<encoded>` or `crewden-desktop://pair(-node)?im=<encoded>&code=<code>` without mutating saved configuration.
 pub fn classify_deep_link_connect(raw: &str) -> DeepLinkConnectOutcome {
     let Ok(parsed) = Url::parse(raw.trim()) else {
         return DeepLinkConnectOutcome::Invalid("Malformed crewden-desktop:// URL".to_string());
@@ -217,27 +219,93 @@ pub fn classify_deep_link_connect(raw: &str) -> DeepLinkConnectOutcome {
     if parsed.scheme() != "crewden-desktop" {
         return DeepLinkConnectOutcome::NotConnectUrl;
     }
-    let action = parsed.host_str().unwrap_or("");
-    if action != "connect" && parsed.path().trim_matches('/') != "connect" {
-        return DeepLinkConnectOutcome::NotConnectUrl;
-    }
-    for (k, v) in parsed.query_pairs() {
-        if k == "origin" {
-            return match classify_im_origin(&v) {
-                Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
-                    DeepLinkConnectOutcome::RejectedPublicHttp {
-                        attempted_origin: origin,
+    let host_action = parsed.host_str().unwrap_or("");
+    let path_action = parsed.path().trim_matches('/');
+    let action = if !host_action.is_empty() {
+        host_action
+    } else {
+        path_action
+    };
+
+    if action == "connect" {
+        for (k, v) in parsed.query_pairs() {
+            if k == "origin" {
+                return match classify_im_origin(&v) {
+                    Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
+                        DeepLinkConnectOutcome::RejectedPublicHttp {
+                            attempted_origin: origin,
+                        }
                     }
-                }
-                Ok((origin, security)) => DeepLinkConnectOutcome::Valid {
-                    origin,
-                    is_cleartext_http: security.is_cleartext_http(),
-                },
-                Err(reason) => DeepLinkConnectOutcome::Invalid(reason),
-            };
+                    Ok((origin, security)) => DeepLinkConnectOutcome::Valid {
+                        origin,
+                        is_cleartext_http: security.is_cleartext_http(),
+                        pairing_code: None,
+                        pairing_kind: None,
+                    },
+                    Err(reason) => DeepLinkConnectOutcome::Invalid(reason),
+                };
+            }
         }
+        return DeepLinkConnectOutcome::Invalid("Missing origin parameter".to_string());
     }
-    DeepLinkConnectOutcome::Invalid("Missing origin parameter".to_string())
+
+    if action == "pair-node" || action == "pair" {
+        let mut im_param: Option<String> = None;
+        let mut code_param: Option<String> = None;
+        let mut kind_param: Option<String> = None;
+        for (k, v) in parsed.query_pairs() {
+            match k.as_ref() {
+                "im" => im_param = Some(v.into_owned()),
+                "origin" if im_param.is_none() => im_param = Some(v.into_owned()),
+                "code" => code_param = Some(v.into_owned()),
+                "kind" => kind_param = Some(v.into_owned()),
+                _ => {}
+            }
+        }
+        let Some(raw_im) = im_param else {
+            return DeepLinkConnectOutcome::Invalid("Missing im parameter".to_string());
+        };
+        let (origin, security) = match classify_im_origin(&raw_im) {
+            Ok((origin, ImOriginSecurity::RejectedPublicHttp)) => {
+                return DeepLinkConnectOutcome::RejectedPublicHttp {
+                    attempted_origin: origin,
+                };
+            }
+            Ok(pair) => pair,
+            Err(reason) => return DeepLinkConnectOutcome::Invalid(reason),
+        };
+        let Some(raw_code) = code_param else {
+            return DeepLinkConnectOutcome::Invalid("Missing code parameter".to_string());
+        };
+        let trimmed_code = raw_code.trim();
+        let code_chars = trimmed_code.chars().count();
+        if !(4..=128).contains(&code_chars) || trimmed_code.chars().any(char::is_control) {
+            return DeepLinkConnectOutcome::Invalid("Invalid pairing code parameter".to_string());
+        }
+        let resolved_kind = if action == "pair-node" {
+            "node".to_string()
+        } else if let Some(ref k) = kind_param {
+            match k.trim() {
+                "node" => "node".to_string(),
+                "client" | "" => "client".to_string(),
+                _ => {
+                    return DeepLinkConnectOutcome::Invalid(
+                        "Invalid pairing kind parameter".to_string(),
+                    );
+                }
+            }
+        } else {
+            "client".to_string()
+        };
+        return DeepLinkConnectOutcome::Valid {
+            origin,
+            is_cleartext_http: security.is_cleartext_http(),
+            pairing_code: Some(trimmed_code.to_string()),
+            pairing_kind: Some(resolved_kind),
+        };
+    }
+
+    DeepLinkConnectOutcome::NotConnectUrl
 }
 
 /// Parse `crewden-desktop://connect?origin=<encoded>` safely, rejecting public cleartext HTTP or bad schemes.
@@ -609,6 +677,10 @@ fn default_solo_im_port() -> u16 {
 pub struct PendingServerSwitch {
     pub target_origin: String,
     pub is_cleartext_http: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -622,6 +694,10 @@ pub struct PersistedHostConfig {
     pub solo_im_port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_im_origin: Option<String>,
+    #[serde(default)]
+    pub solo_lan_enabled: bool,
+    #[serde(default)]
+    pub solo_tailscale_enabled: bool,
 }
 
 impl PersistedHostConfig {
@@ -666,6 +742,8 @@ impl Default for PersistedHostConfig {
             workspace_mode: WorkspaceMode::Remote,
             solo_im_port: DEFAULT_SOLO_IM_PORT,
             last_remote_im_origin: preset,
+            solo_lan_enabled: false,
+            solo_tailscale_enabled: false,
         }
     }
 }
@@ -948,8 +1026,46 @@ mod tests {
             DeepLinkConnectOutcome::Valid {
                 origin: "http://10.24.8.15:8011".to_string(),
                 is_cleartext_http: true,
+                pairing_code: None,
+                pairing_kind: None,
             }
         );
+
+        // `crewden-desktop://pair-node` and `crewden-desktop://pair` parse origin + pairing metadata and reject public cleartext HTTP.
+        assert_eq!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=https%3A%2F%2Fmacbook.tail1234.ts.net&code=CRWD-1234-5678-9ABC"
+            ),
+            DeepLinkConnectOutcome::Valid {
+                origin: "https://macbook.tail1234.ts.net".to_string(),
+                is_cleartext_http: false,
+                pairing_code: Some("CRWD-1234-5678-9ABC".to_string()),
+                pairing_kind: Some("node".to_string()),
+            }
+        );
+        assert_eq!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair?im=http%3A%2F%2F192.168.1.25%3A18011&code=CRWD-AAAA-BBBB-CCCC"
+            ),
+            DeepLinkConnectOutcome::Valid {
+                origin: "http://192.168.1.25:18011".to_string(),
+                is_cleartext_http: true,
+                pairing_code: Some("CRWD-AAAA-BBBB-CCCC".to_string()),
+                pairing_kind: Some("client".to_string()),
+            }
+        );
+        assert!(matches!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=http%3A%2F%2Fevil.example&code=CRWD-1234-5678-9ABC"
+            ),
+            DeepLinkConnectOutcome::RejectedPublicHttp { .. }
+        ));
+        assert!(matches!(
+            classify_deep_link_connect(
+                "crewden-desktop://pair-node?im=https%3A%2F%2Fmacbook.tail1234.ts.net"
+            ),
+            DeepLinkConnectOutcome::Invalid(_)
+        ));
 
         // Public domains, official *.crewden.work, 10.evil.com, and CGNAT 100.64.x MUST reject cleartext HTTP!
         for bad in [

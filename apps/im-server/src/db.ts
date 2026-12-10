@@ -240,6 +240,14 @@ export function openDatabase(path: string): DatabaseSync {
       // Re-apply authoritative view and trigger definitions from schema.sql after older migrations.
       db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
     });
+    migrate("solo-multidevice-v1", () => {
+      addColumn("auth_sessions", "device_label", "TEXT");
+      addColumn("auth_sessions", "paired_via_code_id", "TEXT");
+      addColumn("auth_sessions", "created_at", "INTEGER");
+      addColumn("auth_sessions", "last_seen_at", "INTEGER");
+      addColumn("nodes", "created_at", "TEXT");
+      addColumn("nodes", "revoked_at", "INTEGER");
+    });
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

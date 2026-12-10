@@ -198,9 +198,11 @@ extension IMHTTPRoute {
         .init("/im/v1/auth/login", ["POST": .json]),
         .init("/im/v1/auth/logout", ["POST": .json]),
         .init("/im/v1/auth/me", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/auth/pair-redeem", ["POST": .json]),
         .init("/im/v1/auth/refresh", ["POST": .json]),
         .init("/im/v1/auth/register", ["POST": .json]),
         .init("/im/v1/auth/setup", ["POST": .json]),
+        .init("/im/v1/auth/solo-access-policy", ["PUT": .json]),
         .init("/im/v1/auth/solo-bootstrap", ["POST": .json]),
         .init("/im/v1/auth/ws-ticket", ["POST": .json]),
         .init("/im/v1/company/invites", ["GET": .none, "HEAD": .none, "POST": .json]),
@@ -208,6 +210,7 @@ extension IMHTTPRoute {
         .init("/im/v1/company/members", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/distill-prompt", ["POST": .json]),
         .init("/im/v1/device-binding/accept", ["POST": .json]),
+        .init("/im/v1/device-binding/accept-pairing", ["POST": .json]),
         .init("/im/v1/device-binding/cancel", ["POST": .json]),
         .init("/im/v1/device-binding/commit", ["POST": .json]),
         .init("/im/v1/device-binding/decline", ["POST": .json]),
@@ -230,6 +233,9 @@ extension IMHTTPRoute {
         .init("/im/v1/personal-agent/policy", ["PATCH": .json]),
         .init("/im/v1/personal-agent/sources", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/public/install", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/solo/devices", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/solo/pairings", ["POST": .json]),
+        .init("/im/v1/solo/team-hosting", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/task-graphs/focus", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/task-graphs/nodes", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/auth/email-code/send", ["POST": .json]),
@@ -254,6 +260,7 @@ extension IMHTTPRoute {
         .init("/im/v1/company/invites/:invite_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/password-reset-link", ["POST": .json]),
         .init("/im/v1/me/oauth/:provider/start", ["POST": .json]),
+        .init("/im/v1/solo/devices/:device_id/revoke", ["POST": .json]),
         .init("/im/v1/company/members/:user_id/:action", ["POST": .json]),
         .init("/im/v1/contacts/:user_id", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id", ["GET": .none, "HEAD": .none, "PATCH": .json, "DELETE": .none]),
@@ -512,6 +519,7 @@ extension IMNativeOperation {
     static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
     static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
     static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
+    static let identityPairRedeem = Self("identity.pairRedeem", "POST", "/im/v1/auth/pair-redeem")
     static let identityRegister = Self("identity.register", "POST", "/im/v1/auth/register")
     static let identityLogin = Self("identity.login", "POST", "/im/v1/auth/login")
     static let identityConfirmPasswordReset = Self("identity.confirmPasswordReset", "POST", "/im/v1/auth/password-reset/confirm")

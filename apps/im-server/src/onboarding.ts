@@ -55,7 +55,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
   app.route({ ...jsonRouteOptions(onboardingHttp.onboarding), handler: req => {
     const user = ctx.identity.authenticateRequest(req);
     return {
-      nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? ORDER BY rowid', user.owner_id),
+      nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid', user.owner_id),
       agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
         allowPrivateHttp: ctx.allowPrivateHttp,
@@ -68,7 +68,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const user = ctx.identity.authenticateRequest(req), nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
-      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=?', nodeId, user.owner_id)) fail(404, 'node_id not found');
+      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL', nodeId, user.owner_id)) fail(404, 'node_id not found');
     };
     owned();
     const input = body(req);
@@ -127,7 +127,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const nodeId = params(req).node_id;
     const owned = () => {
       ctx.identity.authenticateRequest(req);
-      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=?', nodeId, user.owner_id)) {
+      if (!one(ctx.db, 'SELECT 1 FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL', nodeId, user.owner_id)) {
         fail(404, 'node_id not found');
       }
     };

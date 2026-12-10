@@ -8,9 +8,11 @@ use crate::config::{
     StoredSessionEntry, StoredSessionsFile, WorkspaceMode, DEFAULT_SOLO_IM_PORT, SOLO_STORAGE_KEY,
 };
 use crate::local_im::{
-    bundle_supports_solo, is_solo_available, rebootstrap_active_solo_session,
+    bundle_supports_solo, disable_tailscale_serve_for_solo, is_solo_available,
+    rebootstrap_active_solo_session, reconcile_or_inspect_solo_network,
     shutdown_solo_stack_for_exit, solo_error_guidance, spawn_solo_workspace_startup,
-    stop_active_solo_im, ManagedSoloImProcess, SoloStartupState,
+    start_and_rebootstrap_solo_im_process, stop_active_solo_im, sync_solo_access_policy,
+    ManagedSoloImProcess, SoloStartupState,
 };
 use crate::local_node::{
     ensure_seed_bundle_installed, has_pending_seed_bundle, open_external_url,
@@ -119,6 +121,7 @@ pub struct HostSharedState {
     pub seed_status: RwLock<SeedPreparationState>,
     pub solo_status: RwLock<SoloStartupState>,
     pub solo_im: Mutex<Option<ManagedSoloImProcess>>,
+    pub tailscale_served_port: Mutex<Option<u16>>,
     pub solo_transition_lock: tokio::sync::Mutex<()>,
     pub solo_start_cancel: Mutex<Option<watch::Sender<bool>>>,
     pub solo_update_paused: std::sync::atomic::AtomicBool,
@@ -309,6 +312,8 @@ fn load_or_init_host_config(
                     workspace_mode: WorkspaceMode::Remote,
                     solo_im_port: DEFAULT_SOLO_IM_PORT,
                     last_remote_im_origin: preset_origin,
+                    solo_lan_enabled: false,
+                    solo_tailscale_enabled: false,
                 }
             } else if let Some(preset) = preset_origin {
                 PersistedHostConfig {
@@ -318,6 +323,8 @@ fn load_or_init_host_config(
                     workspace_mode: WorkspaceMode::Remote,
                     solo_im_port: DEFAULT_SOLO_IM_PORT,
                     last_remote_im_origin: Some(preset),
+                    solo_lan_enabled: false,
+                    solo_tailscale_enabled: false,
                 }
             } else if can_run_solo {
                 PersistedHostConfig {
@@ -327,6 +334,8 @@ fn load_or_init_host_config(
                     workspace_mode: WorkspaceMode::Solo,
                     solo_im_port: DEFAULT_SOLO_IM_PORT,
                     last_remote_im_origin: None,
+                    solo_lan_enabled: false,
+                    solo_tailscale_enabled: false,
                 }
             } else {
                 PersistedHostConfig {
@@ -336,6 +345,8 @@ fn load_or_init_host_config(
                     workspace_mode: WorkspaceMode::Remote,
                     solo_im_port: DEFAULT_SOLO_IM_PORT,
                     last_remote_im_origin: None,
+                    solo_lan_enabled: false,
+                    solo_tailscale_enabled: false,
                 }
             }
         }
@@ -427,13 +438,17 @@ pub fn handle_deep_link_url(state: &HostSharedState, raw_url: &str) {
         DeepLinkConnectOutcome::Valid {
             origin,
             is_cleartext_http,
+            pairing_code,
+            pairing_kind,
         } => {
             *state.deep_link_error.lock().unwrap() = None;
             let cfg = state.host_config.read().unwrap().clone();
-            if cfg.is_solo() || origin != cfg.im_origin {
+            if pairing_code.is_some() || cfg.is_solo() || origin != cfg.im_origin {
                 *state.pending_server_switch.lock().unwrap() = Some(PendingServerSwitch {
                     target_origin: origin,
                     is_cleartext_http,
+                    pairing_code,
+                    pairing_kind,
                 });
                 state.ui_bridge.focus_window();
                 state.ui_bridge.notify_host_context_updated();
@@ -597,6 +612,7 @@ pub async fn start_host_server_full(
         seed_status: RwLock::new(initial_seed_state),
         solo_status: RwLock::new(initial_solo_state),
         solo_im: Mutex::new(None),
+        tailscale_served_port: Mutex::new(None),
         solo_transition_lock: tokio::sync::Mutex::new(()),
         solo_start_cancel: Mutex::new(None),
         solo_update_paused: std::sync::atomic::AtomicBool::new(false),
@@ -1443,6 +1459,7 @@ async fn handle_put_server(
     if was_solo {
         stop_solo_node_only(&state).await;
         stop_active_solo_im(&state).await;
+        disable_tailscale_serve_for_solo(&state).await;
     }
 
     match apply_server_switch(&state, raw_origin) {
@@ -1471,6 +1488,133 @@ async fn handle_solo_retry(
         spawn_solo_workspace_startup(state.clone());
     }
     Json(build_context_payload(&state)).into_response()
+}
+
+async fn handle_get_solo_network(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let status = reconcile_or_inspect_solo_network(&state, false, None).await;
+    Json(status).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct UpdateSoloNetworkBody {
+    lan_enabled: Option<bool>,
+    tailscale_enabled: Option<bool>,
+}
+
+async fn handle_put_solo_network(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateSoloNetworkBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let _solo_guard = state.solo_transition_lock.lock().await;
+    let (is_solo, prev_lan, prev_ts, prev_port) = {
+        let cfg = state.host_config.read().unwrap();
+        (
+            cfg.is_solo(),
+            cfg.solo_lan_enabled,
+            cfg.solo_tailscale_enabled,
+            cfg.solo_im_port,
+        )
+    };
+    let next_lan = body.lan_enabled.unwrap_or(prev_lan);
+    let next_ts = body.tailscale_enabled.unwrap_or(prev_ts);
+    {
+        let mut cfg = state.host_config.write().unwrap();
+        cfg.solo_lan_enabled = next_lan;
+        cfg.solo_tailscale_enabled = next_ts;
+        if let Err(msg) = write_private_json(&state.paths.host_config_path(), &*cfg) {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+        }
+    }
+
+    let mut old_port_opt = Some(prev_port);
+    if is_solo && state.is_seed_ready() {
+        let need_im_restart = {
+            let proc_guard = state.solo_im.lock().unwrap();
+            match proc_guard.as_ref() {
+                Some(proc) => proc.lan_enabled != next_lan,
+                None => next_lan != prev_lan && state.is_solo_ready(),
+            }
+        };
+        if need_im_restart {
+            let bundle = match resolve_active_bundle(
+                &state.paths,
+                SOLO_STORAGE_KEY,
+                state.dev_repo_root.as_deref(),
+            ) {
+                Ok(b) => b,
+                Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+            };
+            match start_and_rebootstrap_solo_im_process(&state, &bundle, None).await {
+                Ok((session_view, old_p)) => {
+                    old_port_opt = Some(old_p);
+                    let (new_port, runtime_origin) = {
+                        let cfg = state.host_config.read().unwrap();
+                        (cfg.solo_im_port, cfg.runtime_im_origin())
+                    };
+                    if new_port != old_p {
+                        let user_stopped = fs::read_to_string(
+                            state.paths.solo_connection_dir().join(".desktop-active.json"),
+                        )
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                        .and_then(|v| v["user_stopped"].as_bool())
+                        .unwrap_or(false);
+                        if !user_stopped {
+                            let user_id = session_view["user"]["id"].as_str().unwrap_or("");
+                            let owner_id = session_view["user"]["owner_id"]
+                                .as_str()
+                                .unwrap_or(user_id)
+                                .to_string();
+                            let state_for_node = state.clone();
+                            let bundle_for_node = bundle.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _guard = state_for_node.node_lifecycle.lock().unwrap();
+                                let _ = run_local_admin_sync(
+                                    &state_for_node.paths,
+                                    &bundle_for_node,
+                                    &runtime_origin,
+                                    LocalAdminCommand::Lifecycle,
+                                    Some(&owner_id),
+                                    None,
+                                    Some(&json!({ "action": "restart" })),
+                                    Some(SOLO_STORAGE_KEY),
+                                );
+                            })
+                            .await;
+                        }
+                    }
+                    state.set_solo_ready();
+                    state.ui_bridge.notify_host_context_updated();
+                }
+                Err(fail) => {
+                    let msg = fail.into_message();
+                    state.set_solo_failed(msg.clone());
+                    state.ui_bridge.notify_host_context_updated();
+                    return json_error(StatusCode::SERVICE_UNAVAILABLE, msg);
+                }
+            }
+        }
+        let net_status = reconcile_or_inspect_solo_network(&state, true, old_port_opt).await;
+        sync_solo_access_policy(&state, &net_status).await;
+        return Json(net_status).into_response();
+    }
+
+    if !next_ts {
+        disable_tailscale_serve_for_solo(&state).await;
+    }
+    let net_status = reconcile_or_inspect_solo_network(&state, false, None).await;
+    Json(net_status).into_response()
 }
 
 async fn handle_dismiss_pending_server(
@@ -2422,10 +2566,18 @@ pub(crate) fn persist_auth_session_from_im(
         }));
     }
 
-    Ok(json!({
+    let mut out = json!({
         "access_token": access_token,
         "user": user,
-    }))
+    });
+    if let Some(kind) = upstream_json
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| matches!(*k, "client" | "node"))
+    {
+        out["kind"] = json!(kind);
+    }
+    Ok(out)
 }
 
 fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, expected_token: Option<&str>) -> bool {
@@ -2527,6 +2679,14 @@ async fn handle_im_auth_setup(
     body: bytes::Bytes,
 ) -> Response {
     forward_im_auth_establish(state, headers, desktop_http::AUTH_SETUP, body).await
+}
+
+async fn handle_im_auth_pair_redeem(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+) -> Response {
+    forward_im_auth_establish(state, headers, desktop_http::AUTH_PAIR_REDEEM, body).await
 }
 
 /// Share one upstream exchange among concurrent consumers of the same rotating credential.
@@ -2775,7 +2935,11 @@ fn percent_decode_ascii(raw: &str) -> String {
 }
 
 fn is_blocked_im_proxy_path(raw_path: &str) -> bool {
-    let normalized = percent_decode_ascii(raw_path);
+    let mut normalized = percent_decode_ascii(raw_path);
+    let twice = percent_decode_ascii(&normalized);
+    if twice != normalized {
+        normalized = twice;
+    }
     let segments: Vec<&str> = normalized
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -2784,7 +2948,8 @@ fn is_blocked_im_proxy_path(raw_path: &str) -> bool {
         && segments[0].eq_ignore_ascii_case("im")
         && segments[1].eq_ignore_ascii_case("v1")
         && segments[2].eq_ignore_ascii_case("auth")
-        && segments[3].eq_ignore_ascii_case("solo-bootstrap")
+        && (segments[3].eq_ignore_ascii_case("solo-bootstrap")
+            || segments[3].eq_ignore_ascii_case("solo-access-policy"))
 }
 
 async fn handle_im_http_proxy(
@@ -2800,7 +2965,7 @@ async fn handle_im_http_proxy(
     if is_blocked_im_proxy_path(uri.path()) {
         return json_error(
             StatusCode::FORBIDDEN,
-            "Direct access to solo-bootstrap through the WebView proxy is forbidden",
+            "Direct access to internal Solo host auth endpoints through the WebView proxy is forbidden",
         );
     }
     let (im_origin, notification_session) = {
@@ -5082,6 +5247,7 @@ mod tests {
             stdin_guard: None,
             pid: dummy_pid,
             port: im_port,
+            lan_enabled: false,
             runtime_origin: runtime_origin.clone(),
             bootstrap_secret: expected_secret,
             version_root: tmp.path().to_path_buf(),
@@ -5116,9 +5282,23 @@ mod tests {
         let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
         let client = reqwest::Client::new();
 
-        // 1. D4.3: WebView proxy blocks `/im/v1/auth/solo-bootstrap` AND percent-encoded variants with 403!
-        for blocked_path in ["/im/v1/auth/solo-bootstrap", "/im/v1/auth/%73olo-bootstrap"] {
+        // 1. D4.3: WebView proxy blocks `/im/v1/auth/solo-bootstrap` AND `/im/v1/auth/solo-access-policy` (plus percent-encoded variants) with 403!
+        for blocked_path in [
+            "/im/v1/auth/solo-bootstrap",
+            "/im/v1/auth/%73olo-bootstrap",
+            "/im/v1/auth/solo-access-policy",
+            "/im/v1/auth/%73olo-access-policy",
+        ] {
             let res = client
+                .put(format!("{}{}", host_origin, blocked_path))
+                .header("Origin", &host_origin)
+                .header("Cookie", &cap_cookie)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::FORBIDDEN, "PUT {blocked_path}");
+            let post_res = client
                 .post(format!("{}{}", host_origin, blocked_path))
                 .header("Origin", &host_origin)
                 .header("Cookie", &cap_cookie)
@@ -5126,7 +5306,7 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(res.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(post_res.status(), reqwest::StatusCode::FORBIDDEN, "POST {blocked_path}");
         }
 
         // 2. D4.4: 30-day refresh token 401 auto-heals via in-memory `solo-bootstrap` without clearing `sessions.by_origin["solo://local"]`!
@@ -5268,5 +5448,590 @@ mod tests {
             "stop_solo_node_only returned before in-flight node_lifecycle holder finished"
         );
         lock_holder.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn pair_redeem_persists_session_without_leaking_refresh_token_and_pair_node_deep_link_stages_confirmation() {
+        use axum::{http::HeaderMap as AxumHeaders, routing::post, Json, Router};
+        use tempfile::tempdir;
+
+        let mock_im = Router::new().route(
+            "/im/v1/auth/pair-redeem",
+            post(move |headers: AxumHeaders, Json(body): Json<Value>| async move {
+                assert!(
+                    headers.get("x-im-session").is_none(),
+                    "Desktop host must request program session tokens, not browser cookies"
+                );
+                assert_eq!(body["code"], json!("CRWD-NODE-8888-9999"));
+                assert_eq!(body["bind_desktop_node"], json!(true));
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "paired-access-tok",
+                        "refresh_token": "paired-refresh-secret-tok",
+                        "kind": "node",
+                        "user": {
+                            "id": "u-owner-1",
+                            "username": "local",
+                            "owner_id": "u-owner-1",
+                            "display_name": "小李",
+                            "locale": "zh-CN",
+                            "default_entry_node_id": "computer-host-1",
+                            "owned_node_ids": ["computer-host-1"],
+                            "created_at": "2026-12-10T00:00:00Z",
+                            "membership_status": "none",
+                            "is_company_admin": false,
+                            "personal_space_enabled": true,
+                            "is_solo_owner": true
+                        }
+                    })),
+                )
+            }),
+        );
+        let im_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let im_port = im_listener.local_addr().unwrap().port();
+        let im_origin = format!("http://127.0.0.1:{}", im_port);
+        tokio::spawn(async move {
+            let _ = axum::serve(im_listener, mock_im).await;
+        });
+
+        let tmp = tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>pair</body></html>",
+        )
+        .unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "// stub").unwrap();
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(&im_origin),
+            None,
+            Some(fake_repo),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        // 1. `POST /im/v1/auth/pair-redeem` persists refresh_token in `sessions.json[im_origin]` and strips it from WebView response.
+        let redeem_res = client
+            .post(format!("{}/im/v1/auth/pair-redeem", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({
+                "code": "CRWD-NODE-8888-9999",
+                "bind_desktop_node": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(redeem_res.status(), reqwest::StatusCode::OK);
+        let redeem_json: Value = redeem_res.json().await.unwrap();
+        assert_eq!(redeem_json["access_token"], json!("paired-access-tok"));
+        assert_eq!(redeem_json["kind"], json!("node"));
+        assert_eq!(redeem_json["user"]["is_solo_owner"], json!(true));
+        assert!(
+            redeem_json.get("refresh_token").is_none(),
+            "refresh_token must never leak to WebView"
+        );
+        let persisted_sessions: StoredSessionsFile =
+            serde_json::from_str(&fs::read_to_string(paths.sessions_path()).unwrap()).unwrap();
+        assert_eq!(
+            persisted_sessions.by_origin[&im_origin].refresh_token,
+            "paired-refresh-secret-tok"
+        );
+
+        // 2. `crewden-desktop://pair-node` stages `pending_server_switch` with `pairing_code` & `pairing_kind = "node"`.
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://pair-node?im=https%3A%2F%2Fmacbook.tail99.ts.net&code=CRWD-1111-2222-3333",
+        );
+        let ctx_node: Value = client
+            .get(format!("{}/desktop/v1/context", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_context_reply(&ctx_node));
+        assert_eq!(ctx_node["im_origin"], json!(im_origin));
+        assert_eq!(
+            ctx_node["pending_server_switch"],
+            json!({
+                "target_origin": "https://macbook.tail99.ts.net",
+                "is_cleartext_http": false,
+                "pairing_code": "CRWD-1111-2222-3333",
+                "pairing_kind": "node",
+            })
+        );
+
+        // 3. Public cleartext HTTP in `pair-node` is rejected into `deep_link_error` and clears `pending_server_switch`.
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://pair-node?im=http%3A%2F%2Fevil.example&code=CRWD-1111-2222-3333",
+        );
+        let ctx_rejected: Value = client
+            .get(format!("{}/desktop/v1/context", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(ctx_rejected["pending_server_switch"].is_null());
+        assert!(ctx_rejected["deep_link_error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("https://"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn solo_network_lan_toggle_restarts_im_and_mock_tailscale_serve_enable_conflict_and_switch_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::tempdir;
+
+        struct ScopedEnvReset;
+        impl Drop for ScopedEnvReset {
+            fn drop(&mut self) {
+                std::env::remove_var("CREWDEN_TEST_LAN_IPS");
+                std::env::remove_var("CREWDEN_TAILSCALE_BIN");
+            }
+        }
+        let _env_guard = ScopedEnvReset;
+
+        let tmp = tempdir().unwrap();
+        let spawns_log = tmp.path().join("im-spawns.jsonl");
+        let policies_log = tmp.path().join("im-policies.jsonl");
+        let ts_state_path = tmp.path().join("ts-state.json");
+        let ts_args_log = tmp.path().join("ts-args.jsonl");
+
+        // Resolve a working `node` binary on PATH for the stub `im-server` and mock `tailscale` CLI.
+        let node_out = std::process::Command::new("/usr/bin/env")
+            .args(["which", "node"])
+            .output()
+            .expect("locate node");
+        assert!(node_out.status.success(), "node must be on PATH for test");
+        let node_bin_str = String::from_utf8_lossy(&node_out.stdout).trim().to_string();
+
+        // Create mock `tailscale` executable backed by `ts-state.json`.
+        fs::write(
+            &ts_state_path,
+            serde_json::to_vec(&json!({
+                "backend_state": "Running",
+                "dns_name": "macbook.tail99.ts.net.",
+                "serve": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mock_ts_path = tmp.path().join("mock-tailscale");
+        let mock_ts_script = format!(
+            r#"#!{node_bin}
+const fs = require('node:fs');
+const statePath = {state_path:?};
+const logPath = {log_path:?};
+const args = process.argv.slice(2);
+fs.appendFileSync(logPath, JSON.stringify(args) + '\n');
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+
+if (args[0] === 'status' && args[1] === '--json') {{
+  process.stdout.write(JSON.stringify({{
+    BackendState: state.backend_state,
+    Self: {{ DNSName: state.dns_name }}
+  }}));
+  process.exit(0);
+}}
+if (args[0] === 'serve' && args[1] === 'status' && args[2] === '--json') {{
+  process.stdout.write(JSON.stringify(state.serve || {{}}));
+  process.exit(0);
+}}
+if (args[0] === 'serve' && args.includes('--bg') && args.includes('--https=443')) {{
+  const target = args[args.length - 1];
+  const host = (state.dns_name || 'host.ts.net').replace(/\.$/, '');
+  state.serve = {{
+    TCP: {{ '443': {{ HTTPS: true }} }},
+    Web: {{ [`${{host}}:443`]: {{ Handlers: {{ '/': {{ Proxy: target }} }} }} }}
+  }};
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  process.exit(0);
+}}
+if (args[0] === 'serve' && args.includes('--https=443') && args.includes('off')) {{
+  state.serve = {{}};
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  process.exit(0);
+}}
+process.exit(1);
+"#,
+            node_bin = node_bin_str,
+            state_path = ts_state_path.to_string_lossy(),
+            log_path = ts_args_log.to_string_lossy(),
+        );
+        fs::write(&mock_ts_path, mock_ts_script).unwrap();
+        fs::set_permissions(&mock_ts_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Create fake_repo with a real lightweight HTTP `apps/im-server/lib/main.js`.
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>solo-net</body></html>",
+        )
+        .unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "// stub").unwrap();
+        fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
+        let mock_im_main = format!(
+            r#"const http = require('node:http');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const hostIdx = args.indexOf('--host');
+const portIdx = args.indexOf('--port');
+const host = hostIdx >= 0 ? args[hostIdx + 1] : '127.0.0.1';
+const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 18011;
+const secret = process.env.IM_SOLO_BOOTSTRAP_SECRET || '';
+fs.appendFileSync({spawns_log:?}, JSON.stringify({{
+  host,
+  port,
+  allow_lan: process.env.IM_SOLO_ALLOW_LAN || null
+}}) + '\n');
+
+const srv = http.createServer((req, res) => {{
+  let body = '';
+  req.on('data', chunk => {{ body += chunk; }});
+  req.on('end', () => {{
+    if (req.method === 'GET' && req.url === '/health') {{
+      res.writeHead(200, {{ 'content-type': 'application/json' }});
+      res.end(JSON.stringify({{ ok: true }}));
+      return;
+    }}
+    if (req.method === 'POST' && req.url === '/im/v1/auth/solo-bootstrap') {{
+      if (req.headers['x-crewden-solo-bootstrap'] !== secret) {{
+        res.writeHead(403, {{ 'content-type': 'application/json' }});
+        res.end(JSON.stringify({{ detail: 'bad secret' }}));
+        return;
+      }}
+      res.writeHead(200, {{ 'content-type': 'application/json' }});
+      res.end(JSON.stringify({{
+        access_token: 'solo-at-' + port,
+        refresh_token: 'solo-rt-' + port,
+        user: {{
+          id: 'u-solo-1',
+          username: 'local',
+          owner_id: 'u-solo-1',
+          display_name: '我',
+          locale: 'zh-CN',
+          default_entry_node_id: 'computer-primary-host',
+          owned_node_ids: ['computer-primary-host'],
+          created_at: '2026-12-10T00:00:00Z',
+          membership_status: 'none',
+          is_company_admin: false,
+          personal_space_enabled: true,
+          is_solo_owner: true
+        }}
+      }}));
+      return;
+    }}
+    if (req.method === 'PUT' && req.url === '/im/v1/auth/solo-access-policy') {{
+      if (req.headers['x-crewden-solo-bootstrap'] !== secret) {{
+        res.writeHead(403, {{ 'content-type': 'application/json' }});
+        res.end(JSON.stringify({{ detail: 'bad secret' }}));
+        return;
+      }}
+      fs.appendFileSync({policies_log:?}, body + '\n');
+      res.writeHead(200, {{ 'content-type': 'application/json' }});
+      res.end(JSON.stringify({{ ok: true }}));
+      return;
+    }}
+    res.writeHead(404, {{ 'content-type': 'application/json' }});
+    res.end(JSON.stringify({{ detail: 'not found' }}));
+  }});
+}});
+srv.listen(port, host);
+process.stdin.resume();
+process.stdin.on('end', () => {{ srv.close(() => process.exit(0)); }});
+process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
+"#,
+            spawns_log = spawns_log.to_string_lossy(),
+            policies_log = policies_log.to_string_lossy(),
+        );
+        fs::write(fake_repo.join("apps/im-server/lib/main.js"), mock_im_main).unwrap();
+
+        std::env::set_var("CREWDEN_TEST_LAN_IPS", "192.168.50.10");
+        std::env::set_var("CREWDEN_TAILSCALE_BIN", &mock_ts_path);
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        // Pre-seed `solo-local` node config with `node_id: computer-primary-host` and `user_stopped: true`
+        // so `start_and_bootstrap_solo_for_bundle` exercises Solo IM boot + policy sync directly.
+        fs::create_dir_all(paths.solo_connection_dir()).unwrap();
+        fs::write(
+            paths.solo_connection_dir().join("config.yaml"),
+            "node:\n  node_id: computer-primary-host\n  user_id: u-solo-1\nim_service:\n  url: http://127.0.0.1:18011\n  token: t1\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.solo_connection_dir().join(".desktop-active.json"),
+            r#"{"user_stopped":true}"#,
+        )
+        .unwrap();
+
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            Some(fake_repo),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        // Wait for Solo workspace startup to reach Ready.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if host.state.is_solo_ready() {
+                break;
+            }
+            if let Some(err) = host.state.solo_error() {
+                panic!("Solo startup failed unexpectedly: {}", err);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(host.state.is_solo_ready());
+        let active_solo_port = host.state.host_config.read().unwrap().solo_im_port;
+        let expected_lan_origin = format!("http://192.168.50.10:{}", active_solo_port);
+
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        // 1. Initial GET `/desktop/v1/solo/network`: LAN & Tailscale both off, trailing `.` stripped from DNSName.
+        let init_net: Value = super::desktop_http::SOLO_NETWORK
+            .request(&client, &host_origin)
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_solo_network_reply(&init_net));
+        assert_eq!(init_net["lan_enabled"], json!(false));
+        assert_eq!(init_net["primary_lan_origin"], json!(expected_lan_origin));
+        assert_eq!(init_net["tailscale_installed"], json!(true));
+        assert_eq!(init_net["tailscale_running"], json!(true));
+        assert_eq!(init_net["tailscale_enabled"], json!(false));
+        assert_eq!(init_net["tailscale_dns_name"], json!("macbook.tail99.ts.net"));
+        assert_eq!(init_net["tailscale_origin"], json!("https://macbook.tail99.ts.net"));
+        assert!(init_net["active_share_origin"].is_null());
+
+        let read_jsonl = |p: &Path| -> Vec<Value> {
+            fs::read_to_string(p)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect()
+        };
+        let spawns_initial = read_jsonl(&spawns_log);
+        assert_eq!(spawns_initial.len(), 1);
+        assert_eq!(spawns_initial[0]["host"], json!("127.0.0.1"));
+        assert!(spawns_initial[0]["allow_lan"].is_null());
+        let policies_initial = read_jsonl(&policies_log);
+        assert_eq!(
+            policies_initial.last().unwrap(),
+            &json!({
+                "allowed_origins": [],
+                "share_origin": null,
+                "primary_host_node_id": "computer-primary-host",
+            })
+        );
+
+        // 2. Enable LAN (`PUT /desktop/v1/solo/network` `{ "lan_enabled": true }`): restarts Solo IM on `0.0.0.0` + `IM_SOLO_ALLOW_LAN=1`.
+        let lan_on: Value = super::desktop_http::UPDATE_SOLO_NETWORK
+            .request(&client, &host_origin, &json!({ "lan_enabled": true }))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(lan_on["lan_enabled"], json!(true));
+        let active_solo_port = host.state.host_config.read().unwrap().solo_im_port;
+        let expected_lan_origin = format!("http://192.168.50.10:{}", active_solo_port);
+        assert_eq!(lan_on["active_share_origin"], json!(expected_lan_origin));
+        let spawns_after_lan = read_jsonl(&spawns_log);
+        assert_eq!(spawns_after_lan.len(), 2);
+        assert_eq!(spawns_after_lan[1]["host"], json!("0.0.0.0"));
+        assert_eq!(spawns_after_lan[1]["allow_lan"], json!("1"));
+        assert_eq!(
+            read_jsonl(&policies_log).last().unwrap(),
+            &json!({
+                "allowed_origins": [expected_lan_origin],
+                "share_origin": expected_lan_origin,
+                "primary_host_node_id": "computer-primary-host",
+            })
+        );
+
+        // 3. Simulate existing foreign `tailscale serve` on port 443 (`http://127.0.0.1:3000`): enabling Tailscale leaves it untouched and reports `tailscale_error`.
+        fs::write(
+            &ts_state_path,
+            serde_json::to_vec(&json!({
+                "backend_state": "Running",
+                "dns_name": "macbook.tail99.ts.net.",
+                "serve": {
+                    "TCP": { "443": { "HTTPS": true } },
+                    "Web": {
+                        "macbook.tail99.ts.net:443": {
+                            "Handlers": { "/": { "Proxy": "http://127.0.0.1:3000" } }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ts_conflict: Value = client
+            .put(format!("{}/desktop/v1/solo/network", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "tailscale_enabled": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ts_conflict["tailscale_enabled"], json!(true));
+        assert!(ts_conflict["tailscale_error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("3000"));
+        assert_eq!(ts_conflict["active_share_origin"], json!(expected_lan_origin));
+        // Turning `tailscale_enabled` off while port 443 belongs to port 3000 MUST NOT run `serve --https=443 off`!
+        let _ = client
+            .put(format!("{}/desktop/v1/solo/network", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "tailscale_enabled": false }))
+            .send()
+            .await
+            .unwrap();
+        let ts_calls_so_far = read_jsonl(&ts_args_log);
+        assert!(
+            !ts_calls_so_far.iter().any(|a| a.as_array().unwrap().iter().any(|x| x == "off" || x == "--bg")),
+            "Foreign port 443 mapping must never be overwritten or turned off: {:?}",
+            ts_calls_so_far
+        );
+
+        // 4. Clear port 443 conflict -> enabling Tailscale configures `serve --bg --https=443` and prefers `https://macbook.tail99.ts.net`!
+        fs::write(
+            &ts_state_path,
+            serde_json::to_vec(&json!({
+                "backend_state": "Running",
+                "dns_name": "macbook.tail99.ts.net.",
+                "serve": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ts_ok: Value = client
+            .put(format!("{}/desktop/v1/solo/network", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "tailscale_enabled": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(ts_ok["tailscale_error"].is_null());
+        assert_eq!(
+            ts_ok["active_share_origin"],
+            json!("https://macbook.tail99.ts.net")
+        );
+        assert_eq!(
+            read_jsonl(&policies_log).last().unwrap(),
+            &json!({
+                "allowed_origins": ["https://macbook.tail99.ts.net", expected_lan_origin],
+                "share_origin": "https://macbook.tail99.ts.net",
+                "primary_host_node_id": "computer-primary-host",
+            })
+        );
+
+        // 5. Disable LAN while keeping Tailscale on -> Solo IM restarts on `127.0.0.1` without `IM_SOLO_ALLOW_LAN`, Tailscale stays active!
+        let lan_off: Value = client
+            .put(format!("{}/desktop/v1/solo/network", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "lan_enabled": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(lan_off["lan_enabled"], json!(false));
+        assert_eq!(
+            lan_off["active_share_origin"],
+            json!("https://macbook.tail99.ts.net")
+        );
+        let spawns_after_lan_off = read_jsonl(&spawns_log);
+        assert_eq!(spawns_after_lan_off.len(), 3);
+        assert_eq!(spawns_after_lan_off[2]["host"], json!("127.0.0.1"));
+        assert!(spawns_after_lan_off[2]["allow_lan"].is_null());
+        assert_eq!(
+            read_jsonl(&policies_log).last().unwrap(),
+            &json!({
+                "allowed_origins": ["https://macbook.tail99.ts.net"],
+                "share_origin": "https://macbook.tail99.ts.net",
+                "primary_host_node_id": "computer-primary-host",
+            })
+        );
+
+        // 6. Switch `Solo -> Remote` (`R1-R2`): stops Solo IM and runs `tailscale serve --https=443 off`!
+        let switch_res = client
+            .put(format!("{}/desktop/v1/server", host_origin))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "mode": "remote", "im_origin": "https://team.example.com" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(switch_res.status(), reqwest::StatusCode::OK);
+        let final_ts_state: Value =
+            serde_json::from_str(&fs::read_to_string(&ts_state_path).unwrap()).unwrap();
+        assert_eq!(
+            final_ts_state["serve"],
+            json!({}),
+            "Switching Solo -> Remote must clean up tailscale serve --https=443 off"
+        );
     }
 }

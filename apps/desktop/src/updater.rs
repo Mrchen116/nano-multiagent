@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
-// Changing the Windows downloader or adding Solo local IM supervision requires an installer update on older shells.
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 4 } else { 3 };
+// Changing the Windows downloader or adding Solo local IM / LAN + Tailscale supervision requires an installer update on older shells.
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 5 } else { 4 };
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -2745,6 +2745,10 @@ mod tests {
 
     #[test]
     fn validates_manifests_and_classifies_hot_bundle_vs_installer_across_platforms() {
+        assert_eq!(
+            CURRENT_DESKTOP_SHELL_PROTOCOL,
+            if cfg!(target_os = "windows") { 5 } else { 4 }
+        );
         let trusted = TrustedReleaseConfig::default();
         let mac_v1 = sample_manifest("desktop-darwin-arm64", "desktop-darwin-arm64.json", "Crewden-Desktop-arm64.dmg", CURRENT_DESKTOP_SHELL_PROTOCOL);
         let parsed_v1 = parse_desktop_release_manifest(&mac_v1, "desktop-darwin-arm64", &trusted).expect("valid v1");

@@ -43,6 +43,7 @@ export async function bindDevice(
   options: {
     auto?: boolean;
     inAppAccessToken?: string;
+    pairingCode?: string;
     confirmTransfer?: boolean;
     recover?: boolean;
     signal: AbortSignal;
@@ -102,35 +103,60 @@ export async function bindDevice(
     if(!response.ok)throw new Error(`Device binding login: HTTP ${response.status}`);
     config.im_service.token = login.decode(await response.json()).access_token;
   }
-  let operation: Operation;
-  try {
-    operation = JSON.parse(await readFile(path, "utf8")) as Operation;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  const startNewOperation = async (): Promise<Operation> => {
     const created = await post(deviceHttp.start.request({body: {
       node_id: config.node.node_id,
       node_name: config.node.node_name ?? config.node.node_id,
       public_key: key.registration.credential_public_key,
       key_id: key.registration.credential_key_id,
     }}));
-    operation = {
+    const nextOp: Operation = {
       ...created,
       challenge_response: key.openBinding(created.challenge),
     };
-    await atomicPrivate(path, operation);
+    await atomicPrivate(path, nextOp);
+    return nextOp;
+  };
+  let operation: Operation;
+  let loadedExistingOperation = false;
+  try {
+    operation = JSON.parse(await readFile(path, "utf8")) as Operation;
+    loadedExistingOperation = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    operation = await startNewOperation();
   }
-  const credential = {
+  let credential = {
     operation_id: operation.operation_id,
     operation_token: operation.operation_token,
   };
-  await post(deviceHttp.prove.request({body: {
-    ...credential,
-    challenge: operation.challenge_response,
-  }}));
+  try {
+    await post(deviceHttp.prove.request({body: {
+      ...credential,
+      challenge: operation.challenge_response,
+    }}));
+  } catch (error) {
+    if (options.pairingCode && loadedExistingOperation && error instanceof Error && error.message.includes("HTTP 409")) {
+      await rm(path, { force: true });
+      operation = await startNewOperation();
+      credential = {
+        operation_id: operation.operation_id,
+        operation_token: operation.operation_token,
+      };
+      await post(deviceHttp.prove.request({body: {
+        ...credential,
+        challenge: operation.challenge_response,
+      }}));
+    } else {
+      throw error;
+    }
+  }
   if (options.recover) await post(deviceHttp['recover-device'].request({body: credential}));
   let state = await post(deviceHttp.prepare.request({body: credential}));
   if (state.state === "awaiting_account") {
-    if (options.inAppAccessToken)
+    if (options.pairingCode)
+      await post(deviceHttp['accept-pairing'].request({body: { browser_token: operation.browser_token, pairing_code: options.pairingCode }}));
+    else if (options.inAppAccessToken)
       await post(deviceHttp.accept.request({body: { browser_token: operation.browser_token }}), options.inAppAccessToken);
     else if (options.auto)
       await post(deviceHttp.accept.request({body: { browser_token: operation.browser_token }}), true);
@@ -146,6 +172,13 @@ export async function bindDevice(
     }
     while (state.state === "awaiting_account") {
       options.signal.throwIfAborted();
+      if (options.pairingCode) {
+        state = await post(deviceHttp.prepare.request({body: credential}));
+        if (state.state === "awaiting_account") {
+          await wait(50, undefined, { signal: options.signal });
+        }
+        continue;
+      }
       await wait(options.inAppAccessToken ? 50 : 3000, undefined, { signal: options.signal });
       state = await post(deviceHttp.prepare.request({body: credential}));
     }
@@ -177,7 +210,7 @@ export async function bindDevice(
       );
     }
     if (
-      transfer && !options.auto && !(options.inAppAccessToken && options.confirmTransfer) &&
+      transfer && !options.auto && !options.pairingCode && !(options.inAppAccessToken && options.confirmTransfer) &&
       !(await options.confirm(
         process.platform === "win32" ? `将这台电脑、助手及工作记录移交给 ${state.target_name}（${state.target_user_id}）？\n助手：${agents.join(", ")}` : "Type yes to confirm the complete device transfer: ",
       ))

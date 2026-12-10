@@ -1,4 +1,4 @@
-import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply } from '@nano/product-contracts/desktop-http';
+import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply, type DesktopSoloNetworkStatus, type DesktopSoloNetworkUpdateInput } from '@nano/product-contracts/desktop-http';
 import type {
   DesktopBrowserActionInput,
   DesktopLocalConfigInput,
@@ -12,6 +12,7 @@ import { readHttpError } from "../features/auth/http-error";
 export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
+export type { DesktopSoloNetworkStatus, DesktopSoloNetworkUpdateInput };
 
 export class DesktopTransferRequiredError extends Error {
   readonly nodeName?: string;
@@ -96,6 +97,16 @@ export function switchDesktopToSolo(): Promise<DesktopHostContextResponse> {
 /** Retry local Solo IM + Node startup after a diagnostic failure without leaving Solo mode. */
 export function retryDesktopSoloStartup(): Promise<DesktopHostContextResponse> {
   return hostFetchJson(desktopRequest('soloRetry'));
+}
+
+/** Read local Solo workspace LAN & Tailscale HTTPS exposure status from the Desktop host. */
+export function getDesktopSoloNetwork(): Promise<DesktopSoloNetworkStatus> {
+  return hostFetchJson(desktopRequest('soloNetwork'));
+}
+
+/** Toggle local Solo workspace LAN listening or `tailscale serve` HTTPS exposure on the Desktop host. */
+export function updateDesktopSoloNetwork(input: DesktopSoloNetworkUpdateInput): Promise<DesktopSoloNetworkStatus> {
+  return hostFetchJson(desktopRequest('updateSoloNetwork', input));
 }
 
 /** Synchronize in-memory auth state and `window.__CREWDEN_DESKTOP__` after a workspace switch without revoking preserved sessions. */

@@ -100,12 +100,100 @@ struct ExternalImageURL {
 }
 
 enum ServerOrigin {
+    private static func hasLeadingZeroIPv4Octet(_ trimmed: String) -> Bool {
+        let lower = trimmed.lowercased()
+        let afterScheme: Substring
+        if lower.hasPrefix("http://") {
+            afterScheme = trimmed.dropFirst("http://".count)
+        } else if lower.hasPrefix("https://") {
+            afterScheme = trimmed.dropFirst("https://".count)
+        } else {
+            return false
+        }
+        let authority = afterScheme.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        guard !authority.hasPrefix("[") else { return false }
+        let hostPart = authority.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        let parts = hostPart.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, hostPart.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) else {
+            return false
+        }
+        return parts.contains { $0.count > 1 && $0.hasPrefix("0") }
+    }
+
+    static func isRFC1918IPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [Int] = []
+        octets.reserveCapacity(4)
+        for part in parts {
+            guard !part.isEmpty, part.count <= 3,
+                  !(part.count > 1 && part.hasPrefix("0")),
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let val = Int(part), (0...255).contains(val) else {
+                return false
+            }
+            octets.append(val)
+        }
+        let a = octets[0], b = octets[1]
+        return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
+    }
+
+    static func isValidDotLocalHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        guard lower.hasSuffix(".local"), lower.count > ".local".count,
+              !lower.hasPrefix("."), !lower.contains("..") else {
+            return false
+        }
+        let labels = lower.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.last == "local" else { return false }
+        for label in labels.dropLast() {
+            guard !label.isEmpty, label.count <= 63,
+                  label.first != "-", label.last != "-",
+                  label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
+                return false
+            }
+        }
+        return labels.dropLast().contains { $0.contains(where: { $0.isASCII && $0.isLetter }) }
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        let stripped = (lower.hasPrefix("[") && lower.hasSuffix("]"))
+            ? String(lower.dropFirst().dropLast())
+            : lower
+        return stripped == "localhost" || stripped == "127.0.0.1" || stripped == "::1"
+    }
+
     static func parse(_ text: String, allowLoopback: Bool = false) throws -> URL {
-        guard var c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let host = c.host, c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hasLeadingZeroIPv4Octet(trimmed),
+              var c = URLComponents(string: trimmed),
+              let host = c.host, !host.isEmpty,
+              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
               c.path.isEmpty || c.path == "/",
-              c.scheme == "https" || (allowLoopback && c.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host))
-        else { throw APIError(status: 0, detail: L("请输入完整 HTTPS 服务地址，不含路径。", "Enter an HTTPS server origin without a path.")) }
+              let scheme = c.scheme?.lowercased()
+        else {
+            throw APIError(status: 0, detail: L("请输入完整 HTTPS 服务地址（或局域网私网 HTTP 地址），不含路径。", "Enter an HTTPS server origin (or private LAN HTTP origin) without a path."))
+        }
+        let lowerHost = host.lowercased()
+        let allowed: Bool
+        if scheme == "https" {
+            allowed = true
+        } else if scheme == "http" {
+            if lowerHost == "crewden.work" || lowerHost.hasSuffix(".crewden.work") {
+                allowed = false
+            } else {
+                allowed = (allowLoopback && isLoopbackHost(lowerHost))
+                    || isRFC1918IPv4(lowerHost)
+                    || isValidDotLocalHost(lowerHost)
+            }
+        } else {
+            allowed = false
+        }
+        guard allowed else {
+            throw APIError(status: 0, detail: L("公网服务必须使用 HTTPS 地址（仅局域网私网地址允许 HTTP），且不含路径。", "Public servers require an HTTPS origin without a path (HTTP is only allowed for private LAN hosts)."))
+        }
+        c.scheme = scheme
         c.path = ""
         guard let url = c.url else { throw URLError(.badURL) }
         return url

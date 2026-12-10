@@ -51,6 +51,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Crewden 需要访问局域网以连接你在同一 Wi-Fi 下开启的个人空间主机。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>按住录音，松手后由当前 IM 服务将这段录音交给 OpenAI 转成可编辑的文字。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

@@ -45,7 +45,7 @@ NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
 
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
-        "shell_protocol": 3,
+        "shell_protocol": 4,
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -64,7 +64,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
-        "shell_protocol": 4,
+        "shell_protocol": 5,
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",

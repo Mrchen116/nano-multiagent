@@ -245,6 +245,29 @@ actor Session {
         return reply
     }
 
+    /// Redeems a one-time pairing code against `baseURL` via `HTTPTransport` without mutating
+    /// local credentials until the caller confirms origin switching.
+    func verifyPairCode(code: String, deviceName: String? = nil) async throws -> TokenPair {
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDevice: String? = {
+            guard let trimmed = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return String(trimmed.prefix(128))
+        }()
+        let request = try authRequest(.identityPairRedeem, body: IMPairRedeemBody(code: trimmedCode, device_name: cleanDevice))
+        let (data, _) = try await Self.perform(request, transport: transport)
+        return try TokenPair.decode(data, for: .identityPairRedeem)
+    }
+
+    /// Adopts an already-verified `TokenPair` into this `Session` and persists it to `credentials`.
+    func adopt(_ pair: TokenPair) throws -> AuthUser {
+        invalidateRequests()
+        let expected = generation
+        stored = nil; access = nil; termination = nil
+        try credentials.remove()
+        try install(pair, expected: expected)
+        return pair.user
+    }
+
     /// Rotates credentials in place after password change so this device stays signed in without purging local chat storage.
     func changePassword(currentPassword: String?, newPassword: String) async throws -> AuthUser {
         let expected = generation

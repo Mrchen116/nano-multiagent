@@ -26,6 +26,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/solo/retry", post(handle_solo_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/solo/network", get(handle_get_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
+        .route("/desktop/v1/solo/network", put(handle_put_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
@@ -40,6 +42,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
         .route("/im/v1/auth/setup", post(handle_im_auth_setup))
+        .route("/im/v1/auth/pair-redeem", post(handle_im_auth_pair_redeem))
         .route("/im/v1/auth/refresh", post(handle_im_auth_refresh))
         .route("/im/v1/auth/logout", post(handle_im_auth_logout))
         .route("/im/ws/*path", get(handle_im_ws_proxy))
@@ -47,7 +50,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -127,6 +130,8 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/server/pending/dismiss"),
     ("POST", "/desktop/v1/seed/retry"),
     ("POST", "/desktop/v1/solo/retry"),
+    ("GET", "/desktop/v1/solo/network"),
+    ("PUT", "/desktop/v1/solo/network"),
     ("POST", "/desktop/v1/open-external"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
@@ -141,6 +146,7 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/im/v1/auth/login"),
     ("POST", "/im/v1/auth/register"),
     ("POST", "/im/v1/auth/setup"),
+    ("POST", "/im/v1/auth/pair-redeem"),
     ("POST", "/im/v1/auth/refresh"),
     ("POST", "/im/v1/auth/logout"),
     ("GET", "/im/ws/*path"),
@@ -243,10 +249,16 @@ pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path
 pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
 pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
 pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
+pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem" };
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
+#[cfg(test)]
+pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
+#[cfg(test)]
+pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
+pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
 pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
@@ -296,7 +308,9 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("host_log_path").is_some_and(|v| v.is_string())
         && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
-        && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())) || v.is_null())
+        && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())
+        && obj.get("pairing_code").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("pairing_kind").is_none_or(|v| matches!(v.as_str(), Some("client" | "node")) || v.is_null())) || v.is_null())
         && obj.get("deep_link_error").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("workspace_mode").is_some_and(|v| matches!(v.as_str(), Some("solo" | "remote")))
         && obj.get("storage_key").is_some_and(|v| v.is_string())
@@ -383,6 +397,20 @@ pub(super) fn valid_updater_reply(v: &Value) -> bool {
 pub(super) fn valid_dismiss_pending_server_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
+}
+
+pub(super) fn valid_solo_network_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("lan_enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("lan_origins").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("primary_lan_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_installed").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_running").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("tailscale_dns_name").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("tailscale_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("active_share_origin").is_some_and(|v| v.is_string() || v.is_null()))
 }
 
 pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
@@ -697,6 +725,8 @@ pub(super) struct ProgramSessionUser {
     pub(super) email_verified: Option<bool>,
     #[serde(default, deserialize_with = "optional_value")]
     pub(super) has_password: Option<bool>,
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) is_solo_owner: Option<bool>,
 }
 
 #[allow(dead_code)]

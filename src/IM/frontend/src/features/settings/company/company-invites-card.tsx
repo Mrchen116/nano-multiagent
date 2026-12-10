@@ -1,13 +1,26 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 
-import { useTranslation } from "../../../i18n";
+import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
+import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { createInvite, listInvites, revokeInvite } from "../../auth/auth-api";
 import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "../../auth/use-auth-config";
+
+function isLoopbackInviteUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+  } catch {
+    return rawUrl.includes("127.0.0.1") || rawUrl.includes("localhost");
+  }
+}
 
 /** Admin registration invite code management card mounted inside CompanyMembersPage. */
 export function CompanyInvitesCard() {
   const { t } = useTranslation();
+  const zh = getCurrentLanguage() === "zh";
+  const { isSoloInstance } = useSoloWorkspaceState();
   const client = useQueryClient();
   const { config } = useAuthConfig();
   const mode = (config ?? DEFAULT_AUTH_CONFIG).registration_mode;
@@ -57,6 +70,14 @@ export function CompanyInvitesCard() {
   });
 
   async function handleCopy(id: string, url: string) {
+    if (isSoloInstance && isLoopbackInviteUrl(url)) {
+      setError(
+        zh
+          ? "当前仅开启了本机访问，无法分享 127.0.0.1 链接。请先前往「多设备与团队邀请」开启局域网访问或 Tailscale HTTPS。"
+          : "Only local loopback access is enabled. Enable LAN or Tailscale HTTPS in Multi-device & Team Invite before copying an invite link.",
+      );
+      return;
+    }
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(id);
@@ -156,7 +177,16 @@ export function CompanyInvitesCard() {
         </form>
       )}
 
-      {error && <p role="alert" className="m-0 px-5 py-3 text-[13px] text-im-danger">{error}</p>}
+      {error && (
+        <p role="alert" className="m-0 px-5 py-3 text-[13px] text-im-danger">
+          {error}{" "}
+          {isSoloInstance && (
+            <Link to="/settings/remote-access" className="underline font-semibold">
+              {zh ? "前往开启网络 →" : "Open network settings →"}
+            </Link>
+          )}
+        </p>
+      )}
       {invitesQuery.isLoading && <p role="status" className="m-0 px-5 py-6 text-[13px] text-im-text-muted">{t("common.loading")}</p>}
       {!invitesQuery.isLoading && invites.length === 0 && (
         <p className="m-0 px-5 py-6 text-[13px] text-im-text-muted">{t("company.invitesEmpty")}</p>

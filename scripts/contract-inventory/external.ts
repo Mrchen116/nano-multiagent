@@ -59,6 +59,7 @@ const contracts: Record<string, string[]> = {
     'fetch GET https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt', 'fetch GET https://nodejs.org/dist/latest-v24.x/{param}',
     'fetch_package GET https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/_install-rust.sh',
     'fetch_package GET https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.38.0/libs/cua-driver/scripts/_install-common.sh',
+    'node pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"',
     'node setup --im-service-url "$NANO_ORIGIN"',
   ],
   [desktopRelease]: ['GET entry["download_url"]', 'GET {im_origin}/install/candidates/{token}/{MANIFEST}'],
