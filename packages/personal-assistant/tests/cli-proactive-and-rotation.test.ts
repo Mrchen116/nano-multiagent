@@ -14,7 +14,14 @@ describe('External CLI proactive nightly handoff and NodeStore session rotation'
       expect(store.bindingFor('st-1', 'dm-1')?.sessionId).not.toBe('old-1');
       expect(store.bindingFor('st-1', 'dm-2')?.sessionId).not.toBe('old-2');
       expect(store.canonical('st-1')?.sessionId).toBe(store.bindingFor('st-1', 'dm-1')?.sessionId);
-      expect(store.bindingForSession('old-1')?.conversationId).toBe('dm-1');
+      expect(store.bindingForSession('old-1')?.conversationId).toBe('history:old-1');
+      expect(store.bindings('st-1').find(b => b.sessionId === 'old-1')?.conversationId).toBe('history:old-1');
+
+      // Second runtime switch only rotates the 2 currently active bindings and never re-rotates retired history rows.
+      const rotatedAgain = store.rotateAgentSessions('st-1', '3');
+      expect(rotatedAgain).toHaveLength(2);
+      expect(rotatedAgain.map(r => r.oldBinding.sessionId)).not.toContain('old-1');
+      expect(store.bindings('st-1').filter(b => b.conversationId.startsWith('history:'))).toHaveLength(4);
     } finally {
       store.close();
     }

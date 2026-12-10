@@ -209,7 +209,7 @@ export class GlobalAgent {
   runtimeUnavailable(agentIds: readonly string[]): void {
     const cut = Symbol('runtime outage');
     for (const binding of this.options.store.bindings()) {
-      if (!agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
+      if (binding.conversationId?.startsWith('history:') || !agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
       this.coldRoots.set(binding.sessionId, cut);
       this.options.inbox.workPending(binding.sessionId, true);
     }
@@ -2389,7 +2389,7 @@ export class GlobalAgent {
   async recordStopped(agentId: string, stoppedRevision: number, read: Options['runtime']['request']): Promise<void> {
     const {store,inbox}=this.options;
     const global=this.options.agents.find(agent=>agent.agentId===agentId)?.mode==='global';
-    for (const binding of store.bindings().filter(binding=>binding.agentId===agentId)) {
+    for (const binding of store.bindings().filter(binding=>binding.agentId===agentId && !binding.conversationId?.startsWith('history:'))) {
       await Promise.allSettled([this.drains.get(binding.sessionId),this.childDrains.get(binding.sessionId)]);
       if (global) { inbox.workPending(binding.sessionId,true); this.options.onWork?.(); }
       let more:boolean;

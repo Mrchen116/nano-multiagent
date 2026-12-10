@@ -58,7 +58,10 @@ export class RuntimePartitions {
   constructor(private readonly options: Options) {
     this.create('ordinary');
     for (const config of options.agents) this.assign(config);
-    for (const binding of options.bindings()) { this.sessions.set(binding.sessionId, this.forAgent(binding.agentId)); this.sessionAgents.set(binding.sessionId, binding.agentId); }
+    for (const binding of options.bindings()) {
+      if (!binding.conversationId?.startsWith('history:')) this.sessions.set(binding.sessionId, this.forAgent(binding.agentId));
+      this.sessionAgents.set(binding.sessionId, binding.agentId);
+    }
   }
   static key(config: AgentConfiguration): string {
     if (config.mainRuntime && config.mainRuntime !== 'dsh') return 'cli-main';
@@ -479,7 +482,7 @@ export class RuntimePartitions {
         !!agentConfig
         && !!agentConfig.mainRuntime
         && agentConfig.mainRuntime !== 'dsh'
-        && (!binding || binding.conversationId.startsWith('history:'));
+        && (!binding || binding.conversationId?.startsWith('history:') === true);
       if (isHistoricalForCliAgent) {
         const dshKey = agentConfig.personal
           ? `personal:${agentConfig.personal.bindingId}:${agentConfig.personal.epoch}`
