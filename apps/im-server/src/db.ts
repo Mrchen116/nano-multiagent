@@ -228,6 +228,15 @@ export function openDatabase(path: string): DatabaseSync {
     migrate("agent-worker-policy-v1", () => {
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
+    migrate("messaging-pipeline-views-triggers-v1", () => {
+      db.exec(`
+        DROP VIEW IF EXISTS owner_direct_agent_messages;
+        DROP TRIGGER IF EXISTS personal_observation_event;
+        DROP TRIGGER IF EXISTS personal_membership_revoked;
+      `);
+      // Re-apply authoritative view and trigger definitions from schema.sql after older migrations.
+      db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+    });
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

@@ -128,7 +128,10 @@ export class ChatStreaming<C extends ChatConnection> {
         event={type:'run.heartbeat',data:{source:p.source}};break;
     }
     records.chatEvent(m.conversation_id,m.id,event,p.delivery_status??(p.kind==='message_completed'?'completed':m.delivery_status));
-    if(p.kind==='message_completed')ports.groupReply(m.id);
+    if(p.kind==='message_completed') {
+      const completed = records.message(m.id);
+      if (completed.delivery_status === 'completed') ports.groupReply(m.id);
+    }
     return {kind:p.kind,run_id:p.run_id,message_id:m.id};
   }
 

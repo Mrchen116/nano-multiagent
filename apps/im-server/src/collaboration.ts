@@ -459,6 +459,9 @@ export function publishCollaborationScopeTransitionEffects(
         payload: { agent_id: agentId, conversation_ids: effects.revokedConversationIds, operation_id: operationId },
       });
     }
+    for (const cid of effects.revokedConversationIds) {
+      ctx.messaging?.wakePersonalForConversation(cid);
+    }
   }
   ctx.gateway?.trajectory?.check();
 }

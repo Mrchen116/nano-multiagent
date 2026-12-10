@@ -10,6 +10,7 @@ import { all, one, now, fail, transaction, type Row } from './context.js';
 import { agentAvailable } from './identity.js';
 import { isPureOwnerPrivateConversation } from './collaboration.js';
 import { conversationAccess } from './conversation-access.js';
+import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
 import type { PersonalAgents } from './personal-agent.js';
 
@@ -99,7 +100,7 @@ export class PersonalActions {
     return {kind:input.kind,destination,channel_id:channel.channel_id,channel_revision:channel.channel_revision,...(input.card?{card:input.card}:{})};
   }
   attachments(b:Row,conversationId:string,items:Row[],content:string,images:Row[]=[],options:{pureOwnerPrivate?:boolean}={}) {
-    if(!Array.isArray(items)||items.length>5)fail(422,'invalid_attachments');
+    if(!Array.isArray(items)||items.length>MAX_MESSAGE_ATTACHMENTS)fail(422,'invalid_attachments');
     const urls=[...items.map(item=>item.url),...content.matchAll(/\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+)/g)].map(value=>typeof value==='string'?value:value[0]);
     const snapshots:Row[]=[];
     const purePrivate=options.pureOwnerPrivate===true || conversationId===b.conversation_id;
@@ -270,7 +271,7 @@ export class PersonalActions {
     if(args.transport&&args.reply_to_message_id!==undefined)fail(422,'external_quoted_reply_unavailable');
     if(args.transport && this.pa.ownerConversation(b,args.conversation_id)) {
       this.transport(b,args.conversation_id,args.transport);
-      if(args.attachments!==undefined && (!Array.isArray(args.attachments) || args.attachments.length>5))fail(422,'invalid_attachments');
+      if(args.attachments!==undefined && (!Array.isArray(args.attachments) || args.attachments.length>MAX_MESSAGE_ATTACHMENTS))fail(422,'invalid_attachments');
       return {owner_private:true,conversation_id:args.conversation_id};
     }
     if(args.transport&&args.attachments?.length)fail(409,'external_attachment_adapter_unavailable');
@@ -439,10 +440,7 @@ export class PersonalActions {
       },
     );
     if (owner) messaging.queueRepresentedRelays(message, b.agent_id);
-    else {
-      messaging.queueDirectAgentRelays(message);
-      this.pa.ctx.gateway.groupReply?.(message.id, {deferDelivery: true});
-    }
+    else messaging.dispatchAgentMessageRelays(message.id, {deferDelivery: true});
     return message;
   }
 
@@ -545,7 +543,21 @@ export class PersonalActions {
     }
     const pureCommitted=await this.preparePureOwnerPrivate(b,args);
     if(pureCommitted)return pureCommitted;
-    const attachments=this.attachments(b,b.conversation_id,args.attachments??[],String(args.content??'')+String(args.interactive?.source??''));
+    let interactiveSource = String(args.interactive?.source ?? '');
+    if (args.interactive?.source_mode === 'patch' && typeof args.interactive?.supersedes_message_id === 'string' && typeof args.conversation_id === 'string') {
+      try {
+        const parsed = interactiveResponse(args.interactive);
+        if (parsed?.source_mode === 'patch') {
+          const original = this.pa.ctx.messaging.interactions.source(parsed.supersedes_message_id!, args.conversation_id);
+          if (original.executor_agent_id === b.agent_id) {
+            interactiveSource = mergeStatements(original.source, parsed.source);
+          }
+        }
+      } catch {
+        // Validation errors are reported identically in freezePublication inside prepare().
+      }
+    }
+    const attachments=this.attachments(b,b.conversation_id,args.attachments??[],String(args.content??'')+interactiveSource);
     const images=await decodePersonalImages(attachments.snapshots.map(row=>({...row,bytes:this.snapshotBytes(row)})));
     return this.prepare(principal,args,images);
   }

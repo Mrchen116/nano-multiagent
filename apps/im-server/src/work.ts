@@ -264,6 +264,7 @@ export class Work {
     if (!user) fail(403,"scope_not_allowed");
     if (p.action === "resolve_target") {
       if (typeof p.target !== "string" || !p.target.trim()) fail(400, "invalid_arguments");
+      const allowCreate = p.create === true;
       if(personal) {
         const rawTarget = p.target.trim();
         const target = rawTarget.replace(/^(conversation|user|agent):/, "");
@@ -283,11 +284,14 @@ export class Work {
           target,
         );
         if (sameOwnerAgent && agentAvailable(this.db, one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=?", sameOwnerAgent.agent_id))) {
-          return { target: s.resolveTarget(p.agent_id, `agent:${sameOwnerAgent.agent_id}`) };
+          return { target: s.resolveTarget(p.agent_id, `agent:${sameOwnerAgent.agent_id}`, allowCreate) ?? null };
         }
         const matches=conversations().filter(r=>r.id===target || r.title===target || (r.type==="direct" && s.members(r.id).some(u=>u.id===target || u.display_name===target || u.username===`agent:${target}`)));
-        if (matches.length === 1) {
-          const matchedId = matches[0]!.id;
+        const resolvedMatches = matches.length > 1
+          ? matches.filter(r => Boolean(conversationAccess(this.db, r.id, readerId)?.is_member))
+          : matches;
+        if (resolvedMatches.length === 1) {
+          const matchedId = resolvedMatches[0]!.id;
           if (isPrivatePa && !this.ctx.personal!.ownerOrInternalDestination(personal, matchedId)) {
             fail(403, "collaboration_scope_restricted");
           }
@@ -309,9 +313,16 @@ export class Work {
             fail(403, "collaboration_scope_restricted");
           }
         }
+        if (!isPrivatePa && allowCreate) {
+          try {
+            return { target: s.resolveTarget(p.agent_id, rawTarget, true) ?? null };
+          } catch {
+            return { target: null };
+          }
+        }
         return {target:null};
       }
-      return { target: s.resolveTarget(p.agent_id, p.target, false) ?? null };
+      return { target: s.resolveTarget(p.agent_id, p.target, allowCreate) ?? null };
     }
     if (p.action === "create") {
       if (p.type && p.type !== "group") fail(400,"Only group creation is supported here");
@@ -567,6 +578,7 @@ export class Work {
           url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?message_id=${encodeURIComponent(m.id)}`,
         },
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
+        ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
         ...(m.reply_to ? {reply_to:projectChatReplyContext(m.reply_to)} : {}),
         ...(!m.thread_root_message_id && m.thread && m.thread.reply_count > 0
           ? { thread: { target: `${m.conversation_id}:${m.id}`, reply_count: m.thread.reply_count, latest_at: m.thread.latest_at } }
@@ -593,7 +605,7 @@ export class Work {
         continue;
       }
       const m = s.message(id);
-      if (!m.content && !m.attachments.length && !m.interactive) { offset++; part=0; continue; }
+      if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
       if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {

@@ -1171,7 +1171,7 @@ export class EventSourceService {
         ? `外部事件源「${source.display_name}」授权已过期，已停止监听${detail}。请前往事件源设置页重新授权：${settingsPath}`
         : `外部事件源「${source.display_name}」运行异常${detail}。请前往事件源设置页检查或重试：${settingsPath}`;
       const message = this.ctx.messaging.records.insert(cid, sender, 'system', text, [], null, 'completed', {
-        publish: true,
+        publish: false,
         system_notice: {
           kind: 'event_source_alert',
           source_id: source.source_id,

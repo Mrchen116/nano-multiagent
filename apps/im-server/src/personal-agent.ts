@@ -190,7 +190,23 @@ export class PersonalAgents {
       && sysNotice?.actor?.type==='user'
       && sysNotice?.actor?.id===b.owner_user_id
       && message.sender_user_id===b.owner_user_id;
-    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
+    const pureOwnerPrivate = this.pureOwnerPrivateDestination(b, message.conversation_id);
+    const senderAgentProfile = message.sender_type === 'agent' && !this.representedBy(message.id)
+      ? one(
+          this.db,
+          `SELECT a.agent_id, a.owner_id, a.collaboration_scope, a.is_stale
+           FROM users u JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+           WHERE u.id=?`,
+          message.sender_user_id,
+        )
+      : undefined;
+    const trustedOwnerOnlyAgentSender = pureOwnerPrivate
+      && !!senderAgentProfile
+      && senderAgentProfile.is_stale === 0
+      && senderAgentProfile.owner_id === b.owner_id
+      && senderAgentProfile.agent_id !== b.agent_id
+      && (senderAgentProfile.collaboration_scope ?? 'team') === 'owner_only';
+    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
       owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent,explicit_mentioned_agent_ids:explicit,
       ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
