@@ -262,7 +262,7 @@ it('relays Agent-to-PA and Agent-to-Agent direct replies sent by conversation_id
   );
   expect(db.prepare('SELECT COUNT(*) n FROM relay_tasks WHERE message_id=?').get(excludedReply.message_id)).toEqual({ n: 0 });
 
-  // 3) Ordinary Agent <-> Agent DM reply using conversation_id
+  // 3) Ordinary Agent <-> Agent DM reply using conversation_id (both root and threaded in_thread_of)
   const agentDm = ctx.messaging.resolveTarget('health', 'agent:peer-agent');
   const replyToPeer = ctx.messaging.publishAgent(
     { ...principal, kind: 'gateway' },
@@ -274,6 +274,22 @@ it('relays Agent-to-PA and Agent-to-Agent direct replies sent by conversation_id
   const healthRelays = db.prepare('SELECT * FROM relay_tasks WHERE message_id=?').all(replyToPeer.message_id) as any[];
   expect(healthRelays).toHaveLength(1);
   expect(healthRelays[0].idempotency_key).toBe(`agent-dm:${replyToPeer.message_id}:health`);
+
+  const threadedReplyToPeer = ctx.messaging.publishAgent(
+    { ...principal, kind: 'gateway' },
+    'health',
+    'op-threaded-reply-to-peer',
+    { to: agentDm, in_thread_of: replyToPeer.message_id, text: 'Following up inside the DM thread' },
+  );
+  const threadedRelays = db.prepare('SELECT * FROM relay_tasks WHERE message_id=?').all(threadedReplyToPeer.message_id) as any[];
+  expect(threadedRelays).toHaveLength(1);
+  expect(threadedRelays[0].idempotency_key).toBe(`agent-dm:${threadedReplyToPeer.message_id}:peer-agent`);
+  const threadedPayload = JSON.parse(threadedRelays[0].payload_json);
+  expect(threadedPayload.metadata).toMatchObject({
+    conversation_type: 'direct',
+    thread_root_message_id: replyToPeer.message_id,
+    thread_root_excerpt: 'Got it, replying by conversation_id',
+  });
 
   // 4) Agent -> Human DM reply using conversation_id must NOT enqueue any agent-dm relay
   const humanDm = ctx.messaging.resolveTarget('health', 'user:u1');

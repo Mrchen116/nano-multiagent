@@ -778,7 +778,7 @@ export class Messaging {
         const peerAgentId = member.username.slice(6);
         if (peerAgentId === agentId) continue;
         const target = one(db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", peerAgentId);
-        if (target) this.ctx.gateway.relayMessage(m, target, `agent-dm:${m.id}:${peerAgentId}`);
+        if (target) this.ctx.gateway.relayMessage(m, target, `agent-dm:${m.id}:${peerAgentId}`, threadRelayMetadata(db, m.id, peerAgentId));
       }
     }
     this.ctx.gateway.groupReply(m.id);

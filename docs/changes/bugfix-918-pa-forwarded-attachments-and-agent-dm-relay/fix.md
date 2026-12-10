@@ -62,7 +62,7 @@
    - 修改 `apps/im-server/src/personal-actions.ts` 的 `persistLocalPublication()`：在完成 `snapshots` 复制至目标会话 `message_images` 并构造 `copies` 映射后，先保留显式传入的 `payload.attachments`（按原序重写 URL），再把 `payload.content` 正文中实际引用且已复制的 `snapshots` 去重追加进 `deliveredAttachments` 传入 `messaging.insertMessage(...)`。
    - 仅出现在 `payload.interactive.source` 中的卡片内嵌图片不会被加入 `deliveredAttachments`；审核阶段 `validate()` 与 `payload_digest` 保持不变，6–9 图经审转发与纯主人私有域转发两条路径均统一受益。
 2. **双 Agent 私聊按 `conversation_id` 回复补齐直聊中继**：
-   - 修改 `apps/im-server/src/messaging.ts` 的 `publishAgent()`：将原仅检查 `targetKind === "agent_id"` 的分支扩展为检查目标会话 `chat.type === "direct"`，遍历会话中除发送者自身外的其他非 stale Agent 成员，统一调用 `this.ctx.gateway.relayMessage(m, target, \`agent-dm:${m.id}:${peerAgentId}\`)`。
+   - 修改 `apps/im-server/src/messaging.ts` 的 `publishAgent()`：将原仅检查 `targetKind === "agent_id"` 的分支扩展为检查目标会话 `chat.type === "direct"`，遍历会话中除发送者自身外的其他非 stale Agent 成员，统一调用 `this.ctx.gateway.relayMessage(m, target, \`agent-dm:${m.id}:${peerAgentId}\`, threadRelayMetadata(db, m.id, peerAgentId))`，同时保留直聊话题回复所需的 `thread_root_message_id` 与线程上下文元数据。
    - 复用 `relayMessage` 既有权限/生命周期/协作范围/`personal.messageAllowed` 过滤与幂等键，同时不改动 `personal_observation_event` 触发器，避免给非主人参与的 PA 私聊引入双路重复投递。
 3. **回归测试**：
    - 新增 `apps/im-server/tests/pa-forwarded-attachments-and-agent-dm-relay.test.ts`，修前复现两项故障（6 图正文转发 `attachments` 长度为 0；健康助手按 `conversation_id` 回复 PA 时 `relay_tasks` 数为 0），修后完整验证 6 图/ZIP 经审转发、`work.query` 读取结构化附件、显式与正文重复链接去重、纯主人私有域转发、交互卡片内嵌图不污染附件，以及 Agent-to-PA / Agent-to-Agent 按 `conversation_id` 中继与排除会话/非 Agent 私聊边界。
