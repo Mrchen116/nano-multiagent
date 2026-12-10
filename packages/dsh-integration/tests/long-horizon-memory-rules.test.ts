@@ -16,9 +16,14 @@ import {
 } from '../src/knowledge/memory-documents.js';
 import {
   boundMemoryIndexPreview,
+  buildCompactDreamingIndexPreview,
   buildMemoryIndex,
   DREAMING_INDEX_PREVIEW_LIMIT,
+  MAX_CATALOG_ALIASES,
+  MAX_CATALOG_ALIAS_ITEM_LENGTH,
+  MAX_CATALOG_ALIASES_LENGTH,
   MEMORY_INDEX_FILENAME,
+  parsePageCatalogMeta,
 } from '../src/knowledge/memory-index.js';
 import { extractHardAnchors } from '../src/knowledge/memory-anchors.js';
 import { isInitialSeedMemory } from '../src/knowledge/dreaming.js';
@@ -216,6 +221,84 @@ describe('M2 long-horizon memory repository rules, _index.md, and hard anchors',
     await rm(join(root, 'knowledge/uncommitted.md'));
     const rw = await openTempMemory('personal', 'workspace-write', workspace);
     expect(await readFile(join(rw.root, MEMORY_INDEX_FILENAME), 'utf8')).toContain('workstreams/completed/apollo.md');
+  });
+
+  it('bounds per-page _index.md aliases and fits 45-page multi-section repos in compact 4,000-char Dreaming previews', async () => {
+    const parsed = parsePageCatalogMeta([
+      '---',
+      'id: rules',
+      'aliases: [Alpha | Beta, alpha / beta, "  Gamma   Delta  ", VeryLongAliasNameExceedingThirtyTwoCharactersHere, Term4, Term5, Term6, Term7, Term8]',
+      'description: Core operating rules for external vendors and approvals',
+      '---',
+      '# Rules',
+    ].join('\n'));
+    expect(parsed.aliases.length).toBeLessThanOrEqual(MAX_CATALOG_ALIASES);
+    expect(parsed.aliases.every(item => item.length <= MAX_CATALOG_ALIAS_ITEM_LENGTH)).toBe(true);
+    expect(parsed.aliases.every(item => !item.includes('|'))).toBe(true);
+    expect(parsed.aliases.join(', ').length).toBeLessThanOrEqual(MAX_CATALOG_ALIASES_LENGTH);
+    expect(parsed.aliases[0]).toBe('Alpha / Beta');
+    expect(parsed.aliases[1]).toBe('Gamma Delta');
+
+    const { root } = await openTempMemory('personal');
+    await mkdir(join(root, 'entities'), { recursive: true });
+    await mkdir(join(root, 'knowledge'), { recursive: true });
+    await mkdir(join(root, 'workstreams/completed'), { recursive: true });
+    await writeFile(join(root, 'knowledge/proactivity-signals.md'), '# Private signals\n- signal\n');
+
+    const bloatedAliases = Array.from({ length: 20 }, (_, i) => `Long Phrase Alias Number ${i}`).join(', ');
+    for (let i = 1; i <= 8; i++) {
+      await writeFile(
+        join(root, `entities/person-${String(i).padStart(2, '0')}.md`),
+        `---\nid: p${i}\naliases: [${bloatedAliases}]\ndescription: Key collaborator profile and historical communication preferences for person ${i}\n---\n# Person ${i}\n`,
+      );
+    }
+    for (let i = 1; i <= 8; i++) {
+      await writeFile(
+        join(root, `knowledge/rule-${String(i).padStart(2, '0')}.md`),
+        `---\nid: k${i}\naliases: [${bloatedAliases}]\ndescription: Standing verification and operational workflow policy number ${i}\n---\n# Rule ${i}\n`,
+      );
+    }
+    for (let i = 1; i <= 26; i++) {
+      await writeFile(
+        join(root, `workstreams/project-mercury-stream-${String(i).padStart(2, '0')}.md`),
+        `---\nid: w${i}\naliases: [${bloatedAliases}]\ndescription: Active Mercury release stream ${i} readiness, customer feedback, and launch gates\n---\n# Stream ${i}\n`,
+      );
+    }
+    await writeFile(
+      join(root, 'workstreams/completed/legacy-billing-2023.md'),
+      `---\nid: c1\naliases: [${bloatedAliases}]\ndescription: Completed billing integration archived after rollout\n---\n# Legacy Billing\n`,
+    );
+
+    const diskIndex = await buildMemoryIndex(root, 'personal');
+    for (const line of diskIndex.split('\n').filter(l => l.startsWith('- ['))) {
+      const aliasPart = line.split(' | ').find(seg => seg.startsWith('aliases: '));
+      if (aliasPart) {
+        expect(aliasPart.slice('aliases: '.length).length).toBeLessThanOrEqual(MAX_CATALOG_ALIASES_LENGTH);
+      }
+    }
+
+    const compact = await buildCompactDreamingIndexPreview(root, 'personal', DREAMING_INDEX_PREVIEW_LIMIT);
+    expect(compact.length).toBeLessThanOrEqual(DREAMING_INDEX_PREVIEW_LIMIT);
+    expect(compact).not.toContain('... truncated');
+    expect(compact).not.toContain('aliases:');
+    expect(compact).not.toContain('proactivity-signals.md');
+    expect(compact).toContain('## Entities');
+    expect(compact).toContain('## Knowledge');
+    expect(compact).toContain('## Workstreams');
+    expect(compact).toContain('workstreams/project-mercury-stream-26.md');
+    expect(compact).toContain('## Completed');
+    expect(compact).toContain('workstreams/completed/legacy-billing-2023.md');
+
+    // Huge repo truncates cleanly at line boundaries with full catalog pointer
+    for (let i = 27; i <= 90; i++) {
+      await writeFile(
+        join(root, `workstreams/extra-stream-${String(i).padStart(2, '0')}.md`),
+        `---\ndescription: Extra active workstream number ${i} for truncation verification\n---\n# Extra ${i}\n`,
+      );
+    }
+    const truncated = await buildCompactDreamingIndexPreview(root, 'personal', DREAMING_INDEX_PREVIEW_LIMIT);
+    expect(truncated.length).toBeLessThanOrEqual(DREAMING_INDEX_PREVIEW_LIMIT);
+    expect(truncated).toContain(`... truncated; read full catalog at ${join(root, MEMORY_INDEX_FILENAME)}`);
   });
 
   it('enforces full-repo hard-anchor survival while allowing cross-page deduplication, migration, and explicit retractions', async () => {

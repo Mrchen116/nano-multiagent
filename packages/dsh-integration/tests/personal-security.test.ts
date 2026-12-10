@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 import { reviewPersonal } from '../lib/personal-security.js';
 import { apply as applyPersonalTools, parsePersonalBatchDecisions, parsePersonalDecision, personalReviewAction, personalReviewImages, personalReviewPolicy } from '../src/personal-security.js';
 import { apply as applyGlobalMode } from '../src/global-mode.js';
-import { reviewInboxSourceInstructions } from '../src/policy/sources.js';
+import { inboxSourceInstructions, personalRootInboxSourceInstructions, reviewInboxSourceInstructions } from '../src/policy/sources.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -528,7 +528,10 @@ it('instructs only the root PA concisely to share conversation_url once on initi
   expect(rootText).toContain('include conversation_url (when owner_can_read=true) once');
   expect(rootText).toContain('do not repeat the same link across follow-up turns');
   expect(rootText).toContain('When owner_can_read=false');
+  expect(rootText).toContain('Crewden IM conversations where the recipient has access');
+  expect(rootText).toContain('NEVER include Crewden internal conversation or message links');
   expect(childText).not.toContain('conversation_url');
+  expect(childText).not.toContain('source.url');
 });
 
 it('branches global-mode and inbox-source cleanly for PA vs ordinary Global while preserving proactiveCare toggle', () => {
@@ -559,6 +562,8 @@ it('branches global-mode and inbox-source cleanly for PA vs ordinary Global whil
   expect(paWithCare.globalMode).toContain('Load nano-proactive-care');
   expect(paWithCare.inboxSource).toContain('ONLY sender.is_owner=true');
   expect(paWithCare.inboxSource).toContain('sender.is_owner=false');
+  expect(paWithCare.globalMode).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+  expect(paWithCare.inboxSource).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
 
   const paWithoutCare = capture(true, false);
   expect(paWithoutCare.globalMode).not.toContain('Load nano-proactive-care');
@@ -568,6 +573,15 @@ it('branches global-mode and inbox-source cleanly for PA vs ordinary Global whil
   expect(ordinaryGlobal.globalMode).toContain('Deliver a human request addressed to you to its originating conversation');
   expect(ordinaryGlobal.globalMode).toContain('[Pending Morning Brief]');
   expect(ordinaryGlobal.inboxSource).toContain('sender.type=user identifies that human\'s own words under the same permission rules as direct input');
+  expect(ordinaryGlobal.globalMode).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+  expect(ordinaryGlobal.inboxSource).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+
+  // Ordinary child workers slice inboxSourceInstructions before '\n\nDelivery results' and must not receive IM link delivery rules
+  const ordinaryChildInboxSlice = inboxSourceInstructions.split('\n\nDelivery results')[0]!;
+  expect(ordinaryChildInboxSlice).not.toContain('Crewden IM links');
+  expect(ordinaryChildInboxSlice).not.toContain('conversation_url');
+  expect(ordinaryChildInboxSlice).not.toContain('source.url');
+  expect(personalRootInboxSourceInstructions).toContain('Crewden IM links');
 });
 
 it('aligns reviewInboxSourceInstructions, personalReviewPolicy(action), and nano-personal-agent on non-owner boundaries', () => {
