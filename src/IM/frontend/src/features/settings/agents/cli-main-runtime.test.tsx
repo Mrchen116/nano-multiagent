@@ -233,4 +233,50 @@ describe("cli main runtime frontend UX", () => {
       }));
     });
   });
+
+  it("includes main_runtime in PATCH /agents/:id/config payloads when hot-switching engines", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({
+        agent_id: "ag-switch",
+        owner_id: "u1",
+        node_id: "n1",
+        display_name: "Switch",
+        description: "",
+        profile_version: 2,
+        main_runtime: "antigravity",
+        collaboration_scope: "team",
+        default_model: null,
+        model_fallbacks: [],
+        reasoning_effort: null,
+        approval_mode: null,
+        work_mode: "global",
+        worker_policy: null,
+        workspace_root: "/tmp/ag",
+        workspace_is_default: true,
+        skills: [],
+        skills_selection_mode: "explicit_denylist",
+        tool_allowlist: [],
+        features: {},
+        updated_at: "2026-12-11T00:00:00Z",
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const { updateAgentConfig } = await import("./im-agent-config-api");
+    const updated = await updateAgentConfig("ag-switch", {
+      profile_version: 1,
+      display_name: "Switch",
+      description: "",
+      main_runtime: "antigravity",
+      skills: [],
+      tool_allowlist: [],
+      collaboration_scope: "team",
+      default_model: null,
+      model_fallbacks: [],
+      reasoning_effort: null,
+      approval_mode: null,
+      worker_policy: null,
+    });
+    expect(updated.main_runtime).toBe("antigravity");
+    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body)).main_runtime).toBe("antigravity");
+  });
 });

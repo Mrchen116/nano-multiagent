@@ -365,9 +365,9 @@ export class LocalCliWorkers {
 
   workChildPage(childId: string, afterSeq = -1): RuntimeWorkPage {
     const w = this.workers.get(childId);
-    const normalized = Math.max(0, afterSeq);
+    const normalized = Math.max(-1, afterSeq);
     const events = w ? w.events.filter(e => e.seq > normalized) : [];
-    const throughSeq = events.length > 0 ? events.at(-1)!.seq : afterSeq;
+    const throughSeq = events.length > 0 ? events.at(-1)!.seq : normalized;
     return {
       durable: true,
       events,
@@ -393,7 +393,7 @@ export class LocalCliWorkers {
   }
 
   private appendWorkerEvent(worker: ManagedWorkerHandle, type: string, data: Record<string, unknown>): void {
-    const seq = worker.events.length + 1;
+    const seq = worker.events.length;
     worker.events.push({ seq, time: Date.now(), type, data });
   }
 

@@ -787,6 +787,41 @@ export class HostCredentialVault {
     return { cleared: Boolean(existing || hadSecrets) };
   }
 
+  /** Clear one credential slot from a remote IM clear fence while respecting newer card_seq grants. */
+  async clearFromRemote(input: {
+    agentId: string;
+    consumer_id: string;
+    credential_slot: string;
+    clear_seq: number;
+    cleared_through_card_seq: number;
+  }): Promise<{ status: 'cleared' | 'superseded_by_newer_credential' }> {
+    this.ensureMigrated();
+    const existing = this.db
+      .prepare('SELECT * FROM grants WHERE agent_id = ? AND consumer_id = ? AND slot_id = ?')
+      .get(input.agentId, input.consumer_id, input.credential_slot) as Record<string, unknown> | undefined;
+    if (existing) {
+      const watermark = JSON.parse(String(existing.watermark_json)) as SlotWatermark;
+      if (watermark.card_seq > input.cleared_through_card_seq) {
+        return { status: 'superseded_by_newer_credential' };
+      }
+      watermark.clear_seq = Math.max(watermark.clear_seq, input.clear_seq);
+      watermark.cleared_through_card_seq = Math.max(watermark.cleared_through_card_seq, input.cleared_through_card_seq);
+      this.db
+        .prepare('UPDATE grants SET cleared = 1, watermark_json = ?, updated_at = ? WHERE agent_id = ? AND consumer_id = ? AND slot_id = ?')
+        .run(JSON.stringify(watermark), new Date().toISOString(), input.agentId, input.consumer_id, input.credential_slot);
+    }
+    const secrets = this.readAgentSecrets(input.agentId);
+    const key = slotCompositeKey(input.consumer_id, input.credential_slot);
+    if (key in secrets) {
+      delete secrets[key];
+      this.writeAgentSecrets(input.agentId, secrets);
+    }
+    if (this.options.onUnmountMcpForSlot) {
+      await this.options.onUnmountMcpForSlot(input.agentId, input.consumer_id, input.credential_slot).catch(() => {});
+    }
+    return { status: 'cleared' };
+  }
+
   /** Permanently purge all encrypted credentials and grants owned by a deleted Agent. */
   purgeAgent(agentId: string): void {
     this.db.prepare('DELETE FROM grants WHERE agent_id = ?').run(agentId);

@@ -75,6 +75,7 @@ export interface HostMcpGatewayOptions {
   scheduler?: HostScheduleBridge;
   credentials?: HostCredentialVault;
   dynamicMcp?: HostDynamicMcpProxy;
+  onMemoryMaintenance?: (action: string, signal: AbortSignal) => Promise<unknown>;
   redaction: SecretRedactionCore;
 }
 
@@ -271,31 +272,46 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'schedule_create',
-    description: 'Create a host-managed scheduled reminder or recurring task (`after`, `at`, `every`, `daily`, `weekly`, `cron`, `rrule`).',
+    description: 'Create a host-managed scheduled task delivered to this main session using RFC 5545 DTSTART + RRULE.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string' },
-        prompt: { type: 'string' },
-        spec: { type: 'object', additionalProperties: true },
-        timezone: { type: 'string' },
+        title: {
+          type: 'string',
+          description: 'Task name (max 80 chars, action + object, omit timing/ids).',
+        },
+        prompt: {
+          type: 'string',
+          description: 'Instruction delivered to this main session at each occurrence.',
+        },
+        rrule: {
+          type: 'string',
+          description:
+            'One DTSTART line (Z for UTC or TZID=<IANA zone>), a newline, and one RRULE line. '
+            + 'One-time: "DTSTART;TZID=Asia/Shanghai:20260901T090000\\nRRULE:FREQ=DAILY;COUNT=1". '
+            + 'Daily: "DTSTART;TZID=Asia/Shanghai:20260901T090000\\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0".',
+        },
       },
-      required: ['prompt', 'spec'],
+      required: ['title', 'prompt', 'rrule'],
       additionalProperties: true,
     },
   },
   {
     name: 'schedule_list',
-    description: 'List active, paused, and ended schedules owned by this agent.',
+    description: 'List scheduled tasks bound to this main session. Active tasks come first.',
     inputSchema: {
       type: 'object',
-      properties: { status: { type: 'string' } },
+      properties: {
+        active: { type: 'boolean', description: 'true for active only; false for paused/ended only; omit for all.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        offset: { type: 'integer', minimum: 0 },
+      },
       additionalProperties: true,
     },
   },
   {
     name: 'schedule_view',
-    description: 'Inspect one schedule and its recent delivery history.',
+    description: 'View one scheduled task bound to this main session by id.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' } },
@@ -305,15 +321,32 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'schedule_edit',
-    description: 'Pause, resume, update, trigger, or delete an existing schedule.',
+    description: 'Update, pause (active=false), resume (active=true), trigger, or delete one scheduled task by id.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string' },
-        action: { type: 'string' },
+        action: { type: 'string', enum: ['update', 'delete', 'pause', 'resume', 'trigger'] },
+        title: { type: 'string' },
+        prompt: { type: 'string' },
+        rrule: { type: 'string' },
+        active: { type: 'boolean' },
+        expectedUpdatedAt: { type: 'string' },
       },
-      required: ['id'],
+      required: ['id', 'action'],
       additionalProperties: true,
+    },
+  },
+  {
+    name: 'memory_maintenance',
+    description: 'Inspect or manually trigger sandboxed memory consolidation (Dreaming) for this agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['run', 'status'] },
+      },
+      required: ['action'],
+      additionalProperties: false,
     },
   },
   {
@@ -580,6 +613,7 @@ export class HostMcpGateway {
       if (!this.options.workers && (tool.name === 'delegate_worker' || tool.name === 'read_worker')) return false;
       if (!this.options.credentials && tool.name === 'external_credential') return false;
       if (!this.options.dynamicMcp && tool.name === 'dynamic_mcp') return false;
+      if (!this.options.onMemoryMaintenance && tool.name === 'memory_maintenance') return false;
       return this.options.isToolAllowed(tool.name);
     });
 
@@ -676,7 +710,17 @@ export class HostMcpGateway {
     signal: AbortSignal,
   ): Promise<unknown> {
     if (DIRECT_PRODUCT_CALL_TOOLS.has(toolName as ProductCallMethod)) {
-      return this.options.onProductCall(toolName as ProductCallMethod, args, callId, signal);
+      const result = await this.options.onProductCall(toolName as ProductCallMethod, args, callId, signal);
+      if (toolName === 'inbox' || toolName === 'read_messages') {
+        const turn = this.options.getActiveTurn();
+        if (turn) harvestTurnAuthorityFromMessages(result, turn);
+      }
+      return result;
+    }
+
+    if (toolName === 'memory_maintenance') {
+      if (!this.options.onMemoryMaintenance) throw new Error('memory_maintenance is unavailable on this node.');
+      return this.options.onMemoryMaintenance(String(args.action ?? 'status'), signal);
     }
 
     if (toolName === 'computer_use') {
@@ -835,4 +879,30 @@ function normalizeToolContent(value: unknown): Array<Record<string, unknown>> {
   }
   if (typeof value === 'string') return [{ type: 'text', text: value }];
   return [{ type: 'text', text: JSON.stringify(value ?? { ok: true }) }];
+}
+
+function harvestTurnAuthorityFromMessages(result: unknown, turn: ActiveTurnContext): void {
+  const ownerRefs = turn.ownerRequestRefs as Set<string>;
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const sender = obj.sender && typeof obj.sender === 'object' ? (obj.sender as Record<string, unknown>) : undefined;
+    const isOwner = obj.is_owner === true || sender?.is_owner === true;
+    const msgId = typeof obj.message_id === 'string' ? obj.message_id : (typeof obj.id === 'string' ? obj.id : undefined);
+    if (isOwner && msgId && typeof ownerRefs.add === 'function') {
+      ownerRefs.add(msgId);
+      turn.hasDirectOwnerRequest = true;
+    }
+    if (obj.kind === 'external_event' || obj.trust === 'untrusted_external_event') {
+      turn.isExternalEvent = true;
+    }
+    for (const key of ['messages', 'items', 'entries', 'events']) {
+      if (Array.isArray(obj[key])) visit(obj[key]);
+    }
+  };
+  visit(result);
 }

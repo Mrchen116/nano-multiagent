@@ -948,7 +948,7 @@
         "widenScopeGlobalToTeamBody": "确认将该全局助手切换为「团队公开」？切换后全体团队成员可发现并私聊该助手，且可查看其完整全局工作记录（Work 与执行轨迹），此前的私有任务记录也将对团队可见。",
         "widenScopeThreadBody": "确认放宽该助手的协作范围？放宽后授权范围内的同事可发现并向该助手发起会话；你此前的私有单聊历史不会向其他成员公开。",
         "widenScopeConfirm": "确认放宽并保存",
-        "paExternalCliRiskNotice": "使用本机外部 CLI 作为个人助手时，团队协作（team）及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。",
+        "paExternalCliRiskNotice": "使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。",
         "runtimeSwitchTitle": "确认切换主运行引擎？",
         "runtimeSwitchBody": "切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。",
         "runtimeSwitchConfirm": "确认切换并保存",

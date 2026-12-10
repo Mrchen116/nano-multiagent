@@ -840,6 +840,42 @@ export class MemoryDocuments {
       await this.save(); return { ...receipt };
     });
   }
+  /** Atomically delete a document if its current hash matches `beforeHash` and record the removal in Git. */
+  remove(operation: { operationId: string; path: string; beforeHash: string }): Promise<DocumentReceipt> {
+    return this.serial(async () => {
+      const path = await this.path(operation.path);
+      const receipt: DocumentReceipt = {
+        operationId: operation.operationId,
+        path,
+        beforeHash: operation.beforeHash,
+        afterHash: null,
+        saved: false,
+        versionRecorded: false,
+      };
+      try {
+        const target = join(this.root, path);
+        const current = await readFile(target, 'utf8').catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        });
+        if (current !== null) {
+          if (digest(current) !== operation.beforeHash) {
+            throw new Error('Document changed; planned deletion conflicts with the current version.');
+          }
+          await rm(target, { force: true });
+        }
+        receipt.saved = true;
+        this.dirty.add(path);
+        receipt.commit = await this.recordDeletion(path);
+        receipt.versionRecorded = true;
+      } catch (error) {
+        receipt.error = String(error);
+      }
+      this.state.receipts[operation.operationId] = receipt;
+      await this.save();
+      return { ...receipt };
+    });
+  }
   /** Record a settled ordinary tool write without replaying the mutation. */
   record(operation: DocumentOperation): Promise<DocumentReceipt> {
     return this.serial(async () => {
@@ -870,6 +906,20 @@ export class MemoryDocuments {
       await command(this.root, ['update-ref', 'HEAD', commit, parent ?? '0'.repeat(40)], undefined, env);
       // Update only this path in the ordinary index; unrelated manual files stay untracked.
       await command(this.root, ['update-index', '--add', '--cacheinfo', '100644', blob, path], undefined, { ...env, GIT_INDEX_FILE: join(this.root, '.git/index') });
+      return commit;
+    } finally { await rm(index, { force: true }); }
+  }
+  private async recordDeletion(path: string, message = `Delete ${path}\n`): Promise<string> {
+    const index = join(this.root, '.git', `nano-index-${randomUUID()}`);
+    const env = this.gitEnvironment(index);
+    try {
+      const parent = await command(this.root, ['rev-parse', '--verify', 'HEAD'], undefined, env).catch(() => undefined);
+      await command(this.root, parent ? ['read-tree', parent] : ['read-tree', '--empty'], undefined, env);
+      await command(this.root, ['update-index', '--force-remove', '--', path], undefined, env).catch(() => {});
+      const tree = await command(this.root, ['write-tree'], undefined, env);
+      const commit = await command(this.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])], message, env);
+      await command(this.root, ['update-ref', 'HEAD', commit, parent ?? '0'.repeat(40)], undefined, env);
+      await command(this.root, ['update-index', '--force-remove', '--', path], undefined, { ...env, GIT_INDEX_FILE: join(this.root, '.git/index') }).catch(() => {});
       return commit;
     } finally { await rm(index, { force: true }); }
   }

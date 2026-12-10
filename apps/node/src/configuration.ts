@@ -326,7 +326,7 @@ export class NodeConfiguration {
       if (catalogEntry && catalogEntry.ready_for_main === false) {
         throw Object.assign(
           new Error(`Main runtime "${mainRuntime}" is not ready on this node (${catalogEntry.unready_reason ?? 'unavailable'})`),
-          { error_code: 'main_runtime_unready' },
+          { error_code: 'cli_runtime_unready' },
         );
       }
       if (catalogEntry && (catalogEntry.model_probe_status === 'ready' || catalogEntry.model_probe_status === 'cached')) {

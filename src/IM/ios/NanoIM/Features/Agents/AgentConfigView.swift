@@ -411,7 +411,7 @@ struct AgentConfigView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
                 if personal && isExternalCli {
-                    Text(L("使用本机外部 CLI 作为个人助手时，团队协作（team）及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
+                    Text(L("使用本机外部 CLI 作为个人助手时，团队公开档位及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
                         .font(.caption)
                         .foregroundStyle(Color.orange)
                         .padding(10)

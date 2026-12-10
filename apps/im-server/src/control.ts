@@ -130,6 +130,9 @@ const DSH_ONLY_TOOL_ALLOWLIST_ITEMS = new Set([
   'new_context',
   'get_context_remaining',
   'workflow',
+  'plugin_manager',
+  'cordis_inspect_list',
+  'cordis_inspect_query',
 ]);
 /**
  * Validate explicit DSH-only fields against `targetRuntime` and auto-normalize inherited DSH fields
@@ -146,7 +149,11 @@ export function normalizeMainRuntimeTransition(
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
   if (target === 'dsh') {
-    if (options.previousRuntime !== 'dsh' && !options.explicitPluginManagement) {
+    if (
+      options.previousRuntime !== 'dsh'
+      && !options.explicitPluginManagement
+      && candidate.features?.plugin_management === undefined
+    ) {
       return {
         ...candidate,
         main_runtime: 'dsh',

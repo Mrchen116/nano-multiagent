@@ -26,16 +26,40 @@ interface TrajectoryProps { agentId: string; sessionId: string | null; rootSessi
 function UnsupportedTrajectoryCard({ runtime, detail, onBack }: { runtime?: string | null; detail?: string | null; onBack(): void }) {
   const runtimeLabel = runtime && runtime in workerRuntimeNames ? workerRuntimeNames[runtime as WorkerRuntime] : runtime;
   return (
-    <div className="im-work-state" data-testid="trajectory-unsupported-state" role="status">
-      <p style={{ margin: "0 0 8px", fontWeight: 600 }}>
-        {runtimeLabel
-          ? tr(`当前执行由本机外部 CLI（${runtimeLabel}）运行，不支持 DSH 原生轨迹视图`)
-          : tr("当前执行由本机外部 CLI 运行，不支持 DSH 原生轨迹视图")}
-      </p>
-      <p style={{ margin: "0 0 12px", fontSize: 13, opacity: 0.8 }}>
-        {detail || tr("可在「工作记录」完整回看每轮唤醒、工具活动摘要与派工关系；若此前曾使用内置引擎（DSH），历史 DSH 会话仍可查看原生轨迹。")}
-      </p>
-      <button type="button" onClick={onBack}>{tr("返回工作记录")}</button>
+    <div
+      className="im-work-state"
+      data-testid="trajectory-unsupported-state"
+      role="status"
+      style={{
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        padding: "32px 20px",
+      }}
+    >
+      <div
+        style={{
+          maxWidth: 460,
+          width: "100%",
+          padding: "24px 24px 20px",
+          borderRadius: 12,
+          border: "1px solid var(--im-border, rgba(0, 0, 0, 0.1))",
+          background: "var(--im-surface-subtle, rgba(0, 0, 0, 0.02))",
+          textAlign: "left",
+        }}
+      >
+        <p style={{ margin: "0 0 8px", fontSize: 15, fontWeight: 600, color: "var(--im-text-primary, inherit)" }}>
+          {runtimeLabel
+            ? tr(`当前执行由本机外部 CLI（${runtimeLabel}）运行，不支持原生轨迹视图`)
+            : tr("当前执行由本机外部 CLI 运行，不支持原生轨迹视图")}
+        </p>
+        <p style={{ margin: "0 0 16px", fontSize: 13, lineHeight: 1.6, color: "var(--im-text-secondary, rgba(0, 0, 0, 0.65))" }}>
+          {detail || tr("可在「工作记录」完整回看每轮唤醒、工具活动摘要与派工关系；若此前曾使用内置引擎，历史内置引擎会话仍可查看原生轨迹。")}
+        </p>
+        <button type="button" className="im-settings-action" onClick={onBack}>
+          {tr("返回工作记录")}
+        </button>
+      </div>
     </div>
   );
 }

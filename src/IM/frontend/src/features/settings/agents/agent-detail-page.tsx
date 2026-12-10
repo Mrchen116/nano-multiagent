@@ -1535,9 +1535,11 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   const features = (capabilities.features ?? []).filter(feature =>
-    personal || (feature.modes
-      ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
-      : draft.work_mode === "global" || feature.key !== "proactive_planning"),
+    (!isExternalCli || feature.key !== "plugin_management") && (
+      personal || (feature.modes
+        ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
+        : draft.work_mode === "global" || feature.key !== "proactive_planning")
+    ),
   );
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);

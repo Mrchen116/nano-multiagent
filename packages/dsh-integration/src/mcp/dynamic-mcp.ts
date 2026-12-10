@@ -221,6 +221,12 @@ function buildDshMcpConfig(
  * 3. `probeWithValues` runs zero-disk verification with an ephemeral in-memory `credentials` adapter
  *    and redacts any error diagnostics through `SecretRedactionRegistry`.
  */
+export interface DynamicMcpHostBridge {
+  listMounts(agentId: string): Promise<PersistedMountRecord[]>;
+  saveMount(record: PersistedMountRecord): Promise<void>;
+  removeMount(agentId: string, serverName: string): Promise<void>;
+}
+
 export class DynamicMcpService extends Service {
   static inject = ['storageDomain', 'tools'];
 
@@ -234,6 +240,7 @@ export class DynamicMcpService extends Service {
     slotId: string,
   ) => Promise<Readonly<Record<string, string>> | undefined>;
   private readonly onToolsChanged: (agentId: string) => void;
+  private hostBridge?: DynamicMcpHostBridge;
 
   constructor(
     ctx: Context,
@@ -245,9 +252,11 @@ export class DynamicMcpService extends Service {
         slotId: string,
       ) => Promise<Readonly<Record<string, string>> | undefined>;
       onToolsChanged?: (agentId: string) => void;
+      hostBridge?: DynamicMcpHostBridge;
     },
   ) {
     super(ctx, 'nanoDynamicMcp');
+    this.hostBridge = options.hostBridge;
     this.redaction = options.redaction;
     this.resolveSlotValues = options.resolveSlotValues;
     this.onToolsChanged = options.onToolsChanged ?? (() => {});
@@ -275,6 +284,11 @@ export class DynamicMcpService extends Service {
    *   presetCtx: Per-agent preset Cordis context (`PresetScope.ctx`).
    *   defaultCwd: Default working directory for stdio MCP mounts.
    */
+  /** Attach the node-authoritative `HostDynamicMcpProxy` persistence bridge once initialized under Nano Node. */
+  setHostBridge(bridge: DynamicMcpHostBridge): void {
+    this.hostBridge = bridge;
+  }
+
   async attachPreset(agentId: string, presetCtx: Context, defaultCwd: string): Promise<void> {
     this.presets.set(agentId, { ctx: presetCtx, defaultCwd });
     presetCtx.effect(() => () => {
@@ -287,10 +301,17 @@ export class DynamicMcpService extends Service {
     });
 
     const table = (await this.domain).table('mounts');
-    const records: PersistedMountRecord[] = [];
+    const byServer = new Map<string, PersistedMountRecord>();
     for (const [, rec] of table.entries()) {
-      if (rec.agent_id === agentId) records.push(rec);
+      if (rec.agent_id === agentId) byServer.set(rec.server_name, rec);
     }
+    if (this.hostBridge) {
+      const hostRecords = await this.hostBridge.listMounts(agentId).catch(() => []);
+      for (const rec of hostRecords) {
+        if (rec.agent_id === agentId) byServer.set(rec.server_name, rec);
+      }
+    }
+    const records = [...byServer.values()];
 
     for (const rec of records) {
       if (rec.mount_spec.kind !== 'mcp_http' && rec.mount_spec.kind !== 'mcp_stdio') continue;
@@ -472,7 +493,7 @@ export class DynamicMcpService extends Service {
     });
 
     const table = (await this.domain).table('mounts');
-    await table.put(mountKey(agentId, input.mountSpec.server_name), {
+    const persisted: PersistedMountRecord = {
       agent_id: agentId,
       server_name: input.mountSpec.server_name,
       mount_spec: input.mountSpec,
@@ -481,7 +502,11 @@ export class DynamicMcpService extends Service {
       ...(input.consumerId ? { consumer_id: input.consumerId } : {}),
       ...(input.slotId ? { credential_slot: input.slotId } : {}),
       mounted_at: new Date().toISOString(),
-    });
+    };
+    await table.put(mountKey(agentId, input.mountSpec.server_name), persisted);
+    if (this.hostBridge) {
+      await this.hostBridge.saveMount(persisted).catch(() => {});
+    }
     return { server_name: input.mountSpec.server_name, tools };
   }
 
@@ -507,6 +532,10 @@ export class DynamicMcpService extends Service {
     const table = (await this.domain).table('mounts');
     if (table.get(key)) {
       await table.delete(key);
+      removed = true;
+    }
+    if (this.hostBridge) {
+      await this.hostBridge.removeMount(agentId, serverName).catch(() => {});
       removed = true;
     }
     if (removed) this.onToolsChanged(agentId);

@@ -232,9 +232,9 @@ export class HostEventLedger {
       );
   }
 
-  /** Allocate the next strictly sequential per-session sequence number (1-based) and append an event. */
+  /** Allocate the next strictly sequential per-session sequence number (0-based, matching DSH/RuntimeWorkPage) and append an event. */
   appendEvent(sessionId: string, turn: number, type: string, data: Record<string, unknown>, time = Date.now()): RuntimeEvent {
-    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), -1) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
       max_seq: number;
     };
     const seq = Number(row.max_seq) + 1;
@@ -244,9 +244,9 @@ export class HostEventLedger {
     return { seq, time, type, data };
   }
 
-  /** Return the highest sequence number for a session (0 if empty). */
+  /** Return the highest 0-based sequence number for a session (-1 if empty). */
   headSeq(sessionId: string): number {
-    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), -1) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
       max_seq: number;
     };
     return Number(row.max_seq);
@@ -290,12 +290,49 @@ export class HostEventLedger {
     };
   }
 
-  lookupInput(sessionId: string, inputId: string): { accepted: boolean; seq?: number; turn?: number } {
+  lookupInput(sessionId: string, inputId: string): {
+    accepted: boolean;
+    pending: boolean;
+    acceptedSeq?: number;
+    consumedSeq?: number;
+    turn?: number;
+    turns?: number[];
+    terminal?: { kind: string };
+    providerDelivered?: boolean;
+    hostInterrupted?: boolean;
+  } {
     const row = this.db
       .prepare('SELECT seq, turn, status FROM inputs WHERE session_id = ? AND input_id = ?')
       .get(sessionId, inputId) as { seq: number; turn: number; status: string } | undefined;
-    if (!row || row.status !== 'accepted') return { accepted: false };
-    return { accepted: true, seq: Number(row.seq), turn: Number(row.turn) };
+    if (!row || row.status !== 'accepted') return { accepted: false, pending: false };
+    const seq = Number(row.seq);
+    const turn = Number(row.turn);
+    const endRow = this.db
+      .prepare("SELECT payload_json FROM events WHERE session_id = ? AND turn = ? AND type = 'turn/end' ORDER BY seq DESC LIMIT 1")
+      .get(sessionId, turn) as { payload_json: string } | undefined;
+    if (!endRow) {
+      return {
+        accepted: true,
+        pending: true,
+        acceptedSeq: seq,
+        consumedSeq: seq,
+        turn,
+        turns: [turn],
+      };
+    }
+    const parsed = JSON.parse(endRow.payload_json) as { reason?: { kind?: string } };
+    const kind = typeof parsed.reason?.kind === 'string' && parsed.reason.kind ? parsed.reason.kind : 'completed';
+    return {
+      accepted: true,
+      pending: false,
+      acceptedSeq: seq,
+      consumedSeq: seq,
+      turn,
+      turns: [turn],
+      terminal: { kind },
+      providerDelivered: kind === 'completed',
+      ...(kind === 'interrupted' ? { hostInterrupted: true } : {}),
+    };
   }
 
   upsertModelRun(sessionId: string, run: ModelRunProjection): void {
@@ -351,9 +388,9 @@ export class HostEventLedger {
     if (set.size === 0) this.pendingInboxDelivered.delete(sessionId);
   }
 
-  /** Read events strictly after `afterSeq` (default 0). */
-  readEvents(sessionId: string, afterSeq = 0, limit = 500): { events: RuntimeEvent[]; throughSeq: number; more: boolean } {
-    const startSeq = Math.max(0, afterSeq);
+  /** Read events strictly after `afterSeq` (default -1 so 0-based seq=0 is returned on initial sync). */
+  readEvents(sessionId: string, afterSeq = -1, limit = 500): { events: RuntimeEvent[]; throughSeq: number; more: boolean } {
+    const startSeq = Math.max(-1, afterSeq);
     const rows = this.db
       .prepare('SELECT seq, time, type, payload_json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
       .all(sessionId, startSeq, limit + 1) as Array<{ seq: number; time: number; type: string; payload_json: string }>;
@@ -371,7 +408,7 @@ export class HostEventLedger {
 
   /** Build a contract-valid `RuntimeWorkPage` for `session.work.root`. */
   workRootPage(sessionId: string, afterSeq = -1, stoppedRevision?: number): RuntimeWorkPage {
-    const normalizedAfter = afterSeq < 0 ? 0 : afterSeq;
+    const normalizedAfter = Math.max(-1, afterSeq);
     const { events, throughSeq, more } = this.readEvents(sessionId, normalizedAfter);
     const workerChanges = this.pendingWorkerChanges.get(sessionId);
     const inboxDelivered = stoppedRevision === undefined ? [...(this.pendingInboxDelivered.get(sessionId) ?? [])] : [];
@@ -380,7 +417,7 @@ export class HostEventLedger {
       events,
       modelRuns: this.listModelRuns(sessionId),
       modelVersion: this.modelVersion(sessionId),
-      throughSeq: events.length > 0 ? throughSeq : afterSeq,
+      throughSeq: events.length > 0 ? throughSeq : normalizedAfter,
       more,
       ...(workerChanges?.length ? { workerChanges: workerChanges as unknown as RuntimeWorkPage['workerChanges'] } : {}),
       ...(inboxDelivered.length ? { inboxDelivered } : {}),
@@ -392,7 +429,7 @@ export class HostEventLedger {
     const head = this.headSeq(sessionId);
     const rows = this.db
       .prepare('SELECT seq, turn, time, type, payload_json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC')
-      .all(sessionId, Math.max(0, afterSeq)) as Array<{
+      .all(sessionId, Math.max(-1, afterSeq)) as Array<{
       seq: number;
       turn: number;
       time: number;

@@ -417,8 +417,8 @@ export function WorkerPolicyField({
           </span>
           <p className="im-agent-field-help" style={{ margin: "2px 0 0" }}>
             {text(
-              "仅对当前全局助手生效；默认跟随节点开放的全部引擎与各自默认模型，无需额外配置。",
-              "Applies to this Global assistant. By default it inherits all engines enabled on the node and their default models.",
+              "仅对当前助手生效；默认跟随节点开放的可用引擎与各自默认模型，无需额外配置。",
+              "Applies to this assistant. By default it inherits available engines enabled on the node and their default models.",
             )}
           </p>
         </div>

@@ -685,6 +685,7 @@ export async function updateAgentConfig(agentId: string, next: UpdateAgentConfig
       tool_allowlist: next.tool_allowlist,
       collaboration_scope: next.collaboration_scope,
       ...(next.confirm_scope_widen ? { confirm_scope_widen: true } : {}),
+      ...(next.main_runtime !== undefined ? { main_runtime: next.main_runtime } : {}),
       default_model: next.default_model,
       model_fallbacks: next.model_fallbacks ?? [],
       reasoning_effort: next.reasoning_effort,

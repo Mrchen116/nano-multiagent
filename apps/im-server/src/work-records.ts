@@ -196,9 +196,21 @@ export class WorkRecords {
         const isPaRestore = Boolean(
           one(this.db, "SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'", root, node),
         );
+        const otherRow = one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", other.session_id);
+        const otherPayload = otherRow?.payload ? (JSON.parse(otherRow.payload) as SessionMetadata) : undefined;
+        const otherRuntime = otherPayload?.runtime ?? 'dsh';
+        const profileRow = one(this.db, "SELECT main_runtime FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node);
+        const profileRuntime = profileRow?.main_runtime ?? 'dsh';
+        const runtimeChangedOnProfile = Boolean(profileRow) && (
+          (p.runtime !== undefined && p.runtime !== otherRuntime)
+          || profileRuntime !== otherRuntime
+        );
         const isAuthorizedRuntimeSwitch =
-          (p.supersedes_session_id === other.session_id || p.retired_reason === 'runtime_switch') &&
-          Boolean(one(this.db, "SELECT 1 FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node));
+          Boolean(profileRow) && (
+            p.supersedes_session_id === other.session_id
+            || p.retired_reason === 'runtime_switch'
+            || runtimeChangedOnProfile
+          );
         if (!isPaRestore && !isAuthorizedRuntimeSwitch) {
           fail(409, "main_session_conflict");
         }

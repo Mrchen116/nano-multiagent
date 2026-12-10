@@ -48,6 +48,7 @@ const GLOBAL_CLI_HOST_TOOLS = [
   'read_worker',
   'external_credential',
   'dynamic_mcp',
+  'memory_maintenance',
   'computer_use',
   'read',
   'skill',
@@ -74,18 +75,74 @@ const SINGLE_THREAD_CLI_HOST_TOOLS = [
   'schedule_edit',
   'external_credential',
   'dynamic_mcp',
+  'memory_maintenance',
   'computer_use',
   'read',
   'skill',
 ] as const;
 
-/** Compute the effective host + native capability tool list for an external CLI main agent. */
-export function cliMainToolsForConfig(config: AgentConfiguration): string[] {
+/** Mode-fixed Nano host tools stripped from persisted `tool_allowlist` by `sanitizeStaticToolAllowlist`. */
+const FIXED_GLOBAL_CLI_HOST_TOOLS = new Set<string>([
+  'inbox',
+  'conversations',
+  'read_messages',
+  'search_messages',
+  'threads',
+  'download_attachment',
+  'send_message',
+  'events',
+  'propose_event_source',
+  'delegate_worker',
+  'read_worker',
+  'external_credential',
+  'dynamic_mcp',
+  'memory_maintenance',
+  'read',
+  'skill',
+]);
+
+const FIXED_PERSONAL_CLI_HOST_TOOLS = new Set<string>([
+  'send_user_message',
+  'personal_sources',
+]);
+
+const FIXED_SINGLE_THREAD_CLI_HOST_TOOLS = new Set<string>([
+  'read_messages',
+  'search_messages',
+  'download_attachment',
+  'send_message',
+  'events',
+  'propose_event_source',
+  'external_credential',
+  'dynamic_mcp',
+  'memory_maintenance',
+  'read',
+  'skill',
+]);
+
+const DSH_ONLY_CLI_SKILLS = new Set<string>(['nano-plugin-development', 'skill-creator']);
+
+/** Return the full node-supported tool catalog for an external CLI main agent's mode and role. */
+export function cliMainCatalogToolsForConfig(config: AgentConfiguration): string[] {
   const mode = config.mode ?? 'single_thread';
   const base: string[] =
     mode === 'global'
       ? [...GLOBAL_CLI_HOST_TOOLS, ...(config.personal ? PERSONAL_ONLY_HOST_TOOLS : [])]
       : [...SINGLE_THREAD_CLI_HOST_TOOLS];
+  return [...new Set(base)];
+}
+
+/** Compute the effective host + native capability tool list for an external CLI main agent. */
+export function cliMainToolsForConfig(config: AgentConfiguration): string[] {
+  const mode = config.mode ?? 'single_thread';
+  const base = cliMainCatalogToolsForConfig(config);
+  const fixedTools =
+    mode === 'global'
+      ? new Set<string>([
+          ...FIXED_GLOBAL_CLI_HOST_TOOLS,
+          ...(config.personal ? FIXED_PERSONAL_CLI_HOST_TOOLS : []),
+        ])
+      : FIXED_SINGLE_THREAD_CLI_HOST_TOOLS;
 
   const defs = definitionsForRole(
     Boolean(config.personal),
@@ -102,8 +159,13 @@ export function cliMainToolsForConfig(config: AgentConfiguration): string[] {
 
   if (config.toolAllowlist && config.toolAllowlist.length > 0) {
     const allow = new Set(config.toolAllowlist);
-    // Keep external CLI native satisfaction (`read`, `skill`) alongside explicitly allowed host tools.
-    filtered = filtered.filter(tool => allow.has(tool) || tool === 'read' || tool === 'skill');
+    // Mode-fixed Nano host tools are omitted from persisted `tool_allowlist` by IM; always retain them.
+    filtered = filtered.filter(
+      tool =>
+        fixedTools.has(tool)
+        || allow.has(tool)
+        || (tool === 'computer_use' && Boolean(features.computer_use)),
+    );
   }
   return [...new Set(filtered)];
 }
@@ -159,23 +221,30 @@ export class CliCatalogInspector {
       },
       defs,
     );
-    const seen = new Set<string>();
+    const seenAll = new Set<string>();
+    const seenActive = new Set<string>();
     for (const root of config.skillRoots ?? []) {
-      if (root.audience === 'computer_use' && !computerSkillActive) continue;
-      for (const name of await scanSkillNamesFromRoot(root.path)) {
-        seen.add(name);
+      const names = await scanSkillNamesFromRoot(root.path);
+      for (const name of names) {
+        if (DSH_ONLY_CLI_SKILLS.has(name)) continue;
+        seenAll.add(name);
+        if (root.audience === 'computer_use' && !computerSkillActive) continue;
+        seenActive.add(name);
       }
     }
-    const all = [...seen].sort().map(name => ({ name }));
+    const all = [...seenAll].sort().map(name => ({ name }));
     const denied = new Set(
       config.skillSelection?.mode === 'explicit_denylist' ? config.skillSelection.names : [],
     );
-    const enabled = all.filter(item => !denied.has(item.name));
+    const enabled = [...seenActive]
+      .sort()
+      .filter(name => !denied.has(name))
+      .map(name => ({ name }));
     return { all, enabled };
   }
 
   async catalog(config: AgentConfiguration): Promise<CliConfigurationCatalog> {
-    const tools = cliMainToolsForConfig(config).map(name => ({ name }));
+    const tools = cliMainCatalogToolsForConfig(config).map(name => ({ name }));
     const { all } = await this.listSkills(config);
     return {
       tools,

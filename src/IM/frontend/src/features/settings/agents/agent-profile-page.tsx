@@ -14,6 +14,7 @@ import { Avatar, agentPresenceStatus } from "../../chat/components/avatar";
 import { AgentDetailPage } from "./agent-detail-page";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import { AgentWorkPanel } from "./agent-work-panel";
+import { getAgentConfig } from "./im-agent-config-api";
 import type { listPublicAgents } from "./public-agents";
 import "../../people/people-directory.css";
 
@@ -34,6 +35,13 @@ export function AgentProfilePage() {
   const query = useQuery({ queryKey: ["contacts", self, "agents"], queryFn: () => listContacts("", "agent"), refetchInterval: 3000 });
   const agent = query.data?.find(a => a.agent_id === agentId);
   const isOwner = Boolean(agent && (agent.owner_user_id ?? agent.owner_id) === self);
+  const ownerConfigQuery = useQuery({
+    queryKey: ["settings", "agents", agentId, "config"],
+    queryFn: () => getAgentConfig(agentId!),
+    enabled: Boolean(isOwner && agentId),
+    staleTime: 10_000,
+  });
+  const isExternalCli = (ownerConfigQuery.data?.main_runtime ?? "dsh") !== "dsh";
   const humansQuery = useQuery({
     queryKey: ["contacts", self, "humans"],
     queryFn: () => listContacts("", "human"),
@@ -153,7 +161,7 @@ export function AgentProfilePage() {
               {id: "channels", label: t("agents.detail.sections.channels")},
               ...(agent.work_mode === "global" ? [{id: "events", label: t("agents.detail.sections.events")}] : []),
               {id: "skills", label: t("agents.detail.sections.skills")},
-              {id: "plugins", label: t("agents.detail.sections.plugins")},
+              ...(!isExternalCli ? [{id: "plugins", label: t("agents.detail.sections.plugins")}] : []),
               {id: "sessions", label: t("agents.detail.sections.sessions")},
             ] : [{ id: "profile", label: t("agents.publicProfile") }])
           ].map(section => (

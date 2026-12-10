@@ -1,7 +1,16 @@
 import { sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
 import type { AgentWorkerPolicy, CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
 
-const DSH_ONLY_TOOLS = new Set(["notes", "history", "new_context", "get_context_remaining", "workflow"]);
+const DSH_ONLY_TOOLS = new Set([
+  "notes",
+  "history",
+  "new_context",
+  "get_context_remaining",
+  "workflow",
+  "plugin_manager",
+  "cordis_inspect_list",
+  "cordis_inspect_query",
+]);
 
 type EditableFields = Pick<NodeAgentCreateRequest,
   "display_name" | "description" | "features" | "skills" | "tool_allowlist" | "work_mode" | "main_runtime" | "default_model" | "model_fallbacks" | "approval_mode" | "worker_policy"

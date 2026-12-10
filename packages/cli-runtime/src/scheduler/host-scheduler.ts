@@ -238,15 +238,115 @@ export class HostScheduler {
   }
 
   /** Return a `HostScheduleBridge` adapter suitable for `CliMainRuntime` & `HostMcpGateway`. */
+  /** Expose a `HostScheduleBridge` usable directly by `HostMcpGateway` for CLI main agents. */
   asBridge(): HostScheduleBridge {
     return {
-      list: (agentId, sessionId, args) => this.list(agentId, sessionId, args as ScheduleInput<'list'>['args']),
-      create: (agentId, sessionId, args) =>
-        this.create(agentId, sessionId, args as { title: string; prompt: string; rrule: string }),
+      list: (agentId, sessionId, args) => {
+        const raw = args as Record<string, unknown>;
+        let active = typeof raw.active === 'boolean' ? raw.active : undefined;
+        if (active === undefined && typeof raw.status === 'string') {
+          const st = raw.status.trim().toLowerCase();
+          if (st === 'active') active = true;
+          else if (st === 'paused' || st === 'ended' || st === 'inactive') active = false;
+        }
+        return this.list(agentId, sessionId, {
+          ...(active !== undefined ? { active } : {}),
+          ...(typeof raw.limit === 'number' ? { limit: raw.limit } : {}),
+          ...(typeof raw.offset === 'number' ? { offset: raw.offset } : {}),
+        });
+      },
+      create: (agentId, sessionId, args) => {
+        const raw = args as Record<string, unknown>;
+        const title = raw.title ?? raw.name;
+        const rrule = typeof raw.rrule === 'string' && raw.rrule.trim()
+          ? raw.rrule
+          : synthesizeRRuleFromSpec(raw.spec, typeof raw.timezone === 'string' ? raw.timezone : undefined, this.now());
+        return this.create(agentId, sessionId, { title, prompt: raw.prompt, rrule });
+      },
       view: (agentId, sessionId, args) =>
         this.view(agentId, sessionId, String((args as { id?: unknown }).id ?? '')),
-      edit: (agentId, sessionId, args) => this.edit(agentId, sessionId, args as ScheduleInput<'edit'>['args']),
+      edit: (agentId, sessionId, args) => {
+        const raw = args as Record<string, unknown>;
+        const id = String(raw.id ?? '');
+        const rawAction = String(raw.action ?? 'update').trim().toLowerCase();
+        if (rawAction === 'trigger') {
+          return this.triggerNow(agentId, sessionId, id);
+        }
+        if (rawAction === 'pause') {
+          return this.edit(agentId, sessionId, {
+            id,
+            action: 'update',
+            active: false,
+            ...(typeof raw.expectedUpdatedAt === 'string' ? { expectedUpdatedAt: raw.expectedUpdatedAt } : {}),
+          });
+        }
+        if (rawAction === 'resume') {
+          return this.edit(agentId, sessionId, {
+            id,
+            action: 'update',
+            active: true,
+            ...(typeof raw.expectedUpdatedAt === 'string' ? { expectedUpdatedAt: raw.expectedUpdatedAt } : {}),
+          });
+        }
+        const normalizedAction = rawAction === 'delete' ? 'delete' : 'update';
+        const rrule = typeof raw.rrule === 'string'
+          ? raw.rrule
+          : (raw.spec ? synthesizeRRuleFromSpec(raw.spec, typeof raw.timezone === 'string' ? raw.timezone : undefined, this.now()) : undefined);
+        return this.edit(agentId, sessionId, {
+          id,
+          action: normalizedAction,
+          ...(raw.title !== undefined || raw.name !== undefined ? { title: String(raw.title ?? raw.name) } : {}),
+          ...(raw.prompt !== undefined ? { prompt: String(raw.prompt) } : {}),
+          ...(rrule !== undefined ? { rrule } : {}),
+          ...(typeof raw.active === 'boolean' ? { active: raw.active } : {}),
+          ...(typeof raw.expectedUpdatedAt === 'string' ? { expectedUpdatedAt: raw.expectedUpdatedAt } : {}),
+        });
+      },
     };
+  }
+
+  /** Manually trigger one schedule delivery immediately (used by `schedule_edit(action="trigger")`). */
+  async triggerNow(agentId: string, sessionId: string, id: string): Promise<Record<string, unknown>> {
+    const row = this.loadRow(agentId, id);
+    if (!row || (sessionId && row.sessionId !== sessionId)) {
+      return { id, code: 'schedule_not_found' };
+    }
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const messageId = `sched_manual_${randomUUID()}`;
+    const delivery = await this.options.deliver({
+      agentId,
+      sessionId: row.sessionId,
+      scheduleId: row.id,
+      title: row.record.title,
+      prompt: row.record.prompt,
+      scheduledAt: nowIso,
+      scheduledAtLocal: formatScheduleLocalTime(row.record, nowIso),
+      messageId,
+      trigger: 'manual',
+    });
+    const receipt: ScheduleDeliveryReceipt = {
+      scheduledAt: nowIso,
+      deliveredAt: nowIso,
+      messageId,
+      targetSessionId: delivery.targetSessionId ?? row.sessionId,
+      prompt: row.record.prompt,
+    };
+    const appended = [...row.deliveryHistory.records, receipt];
+    const floor = nowMs - RETENTION_DAYS * DAY_MS;
+    const retained = appended.filter(r => Date.parse(r.deliveredAt) >= floor).slice(-RETENTION_RECORDS);
+    const nextRow: HostScheduleTaskRow = {
+      ...row,
+      lastDelivery: receipt,
+      deliveryHistory: {
+        records: retained,
+        earlierRecordsUnavailable: row.deliveryHistory.earlierRecordsUnavailable || retained.length !== appended.length,
+        earlierRecordsPruned: row.deliveryHistory.earlierRecordsPruned || retained.length !== appended.length,
+      },
+      updatedAt: nowIso,
+    };
+    this.upsertRow(agentId, nextRow);
+    return { ...toModelTask(nextRow), triggered: delivery.accepted };
   }
 
   /** Unified dispatcher matching `schedule.command` RPC actions. */
@@ -579,6 +679,7 @@ export class HostScheduler {
   /** Return recent schedule delivery evidence records for `schedule.evidence`. */
   evidence(agentId: string, sessionId: string): Array<{
     accepted: true;
+    pending: false;
     messageId: string;
     scheduleId: string;
     scheduledAt?: string;
@@ -586,6 +687,7 @@ export class HostScheduler {
   }> {
     const out: Array<{
       accepted: true;
+      pending: false;
       messageId: string;
       scheduleId: string;
       scheduledAt?: string;
@@ -596,10 +698,11 @@ export class HostScheduler {
       for (const rec of row.deliveryHistory.records) {
         out.push({
           accepted: true,
+          pending: false,
           messageId: rec.messageId,
           scheduleId: row.id,
           scheduledAt: rec.scheduledAt,
-          trigger: 'timed',
+          trigger: rec.messageId.startsWith('sched_manual_') ? 'manual' : 'timed',
         });
       }
     }
@@ -920,4 +1023,80 @@ function extractLegacyTasks(raw: unknown): HostScheduleTaskRow[] {
     });
   }
   return out;
+}
+
+function formatUtcDtStart(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
+function formatLocalDtStart(ms: number, tz: string, hh: number, mm: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ms));
+  const y = parts.find(p => p.type === 'year')?.value ?? '2026';
+  const m = parts.find(p => p.type === 'month')?.value ?? '01';
+  const d = parts.find(p => p.type === 'day')?.value ?? '01';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `DTSTART;TZID=${tz}:${y}${m}${d}T${pad(hh)}${pad(mm)}00`;
+}
+
+const WEEKDAY_MAP: Record<string, string> = {
+  sun: 'SU', sunday: 'SU', '0': 'SU', '7': 'SU',
+  mon: 'MO', monday: 'MO', '1': 'MO',
+  tue: 'TU', tuesday: 'TU', '2': 'TU',
+  wed: 'WE', wednesday: 'WE', '3': 'WE',
+  thu: 'TH', thursday: 'TH', '4': 'TH',
+  fri: 'FR', friday: 'FR', '5': 'FR',
+  sat: 'SA', saturday: 'SA', '6': 'SA',
+};
+
+/** Best-effort translator converting structured `{ kind, ... }` schedule specs into RFC 5545 `DTSTART\nRRULE`. */
+function synthesizeRRuleFromSpec(spec: unknown, timezone: string | undefined, nowMs: number): string | undefined {
+  if (!spec || typeof spec !== 'object') return undefined;
+  const s = spec as Record<string, unknown>;
+  const kind = String(s.kind ?? '').toLowerCase();
+  const tz = typeof s.timeZone === 'string' ? s.timeZone : (typeof s.timezone === 'string' ? s.timezone : timezone);
+  if (kind === 'rrule' && typeof s.rrule === 'string') return s.rrule;
+  if (kind === 'after') {
+    const sec = Number(s.afterSeconds ?? s.seconds ?? 0);
+    if (Number.isFinite(sec) && sec > 0) {
+      return `DTSTART:${formatUtcDtStart(nowMs + sec * 1000)}\nRRULE:FREQ=DAILY;COUNT=1`;
+    }
+  }
+  if (kind === 'at' && typeof s.at === 'string') {
+    const targetMs = Date.parse(s.at);
+    if (Number.isFinite(targetMs)) {
+      return `DTSTART:${formatUtcDtStart(targetMs)}\nRRULE:FREQ=DAILY;COUNT=1`;
+    }
+  }
+  if (kind === 'every') {
+    const sec = Number(s.everySeconds ?? s.seconds ?? (typeof s.minutes === 'number' ? s.minutes * 60 : 0));
+    if (Number.isFinite(sec) && sec >= 60) {
+      const mins = Math.max(1, Math.round(sec / 60));
+      return `DTSTART:${formatUtcDtStart(nowMs + 1000)}\nRRULE:FREQ=MINUTELY;INTERVAL=${mins}`;
+    }
+  }
+  if (kind === 'daily' || kind === 'weekly') {
+    const rawTime = String(s.time ?? '09:00');
+    const [hhRaw, mmRaw] = rawTime.split(':');
+    const hh = Number(hhRaw ?? 9);
+    const mm = Number(mmRaw ?? 0);
+    const effectiveTz = tz || 'UTC';
+    const dtStart = effectiveTz === 'UTC'
+      ? `DTSTART:${formatUtcDtStart(nowMs)}`
+      : formatLocalDtStart(nowMs, effectiveTz, hh, mm);
+    if (kind === 'daily') {
+      return `${dtStart}\nRRULE:FREQ=DAILY;BYHOUR=${hh};BYMINUTE=${mm};BYSECOND=0`;
+    }
+    const days = Array.isArray(s.weekdays)
+      ? s.weekdays.map(w => WEEKDAY_MAP[String(w).toLowerCase()]).filter(Boolean)
+      : ['MO'];
+    return `${dtStart}\nRRULE:FREQ=WEEKLY;BYDAY=${days.join(',') || 'MO'};BYHOUR=${hh};BYMINUTE=${mm};BYSECOND=0`;
+  }
+  return undefined;
 }

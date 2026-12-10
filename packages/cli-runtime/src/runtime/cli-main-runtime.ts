@@ -6,6 +6,7 @@ import type {
   AgentConfiguration,
   ExternalCliMainRuntime,
   WorkerRuntimeCatalogItem,
+  WorkUsage,
 } from '@nano/product-contracts';
 import type {
   NotificationListener,
@@ -83,6 +84,8 @@ export interface CliMainRuntimeOptions {
   }) => void;
   /** Optional callback invoked to check/probe CLI auth when an auth failure signal is observed. */
   confirmCliAuth?: (runtime: ExternalCliMainRuntime) => Promise<'authenticated' | 'unauthenticated' | 'unknown'>;
+  /** Resolve the authoritative conversationId for a bound sessionId (ensures SingleThread per-conversation handoff). */
+  resolveConversationId?: (sessionId: string) => string | undefined;
 }
 
 interface PendingApprovalEntry {
@@ -102,7 +105,7 @@ interface LiveSessionSlot {
   activeTurnId?: string;
   activeStreamChunkIndex?: number;
   activeStreamStarted?: boolean;
-  activeTurnDone?: PromiseWithResolvers<{ state: CliEndState; text: string }>;
+  activeTurnDone?: PromiseWithResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>;
   activeTurnPromise?: Promise<void>;
   activeMediaPaths: Set<string>;
   driver?: Awaited<ReturnType<typeof openCliWorker>>;
@@ -145,6 +148,10 @@ function classifyInputSource(source: Record<string, unknown> | undefined): {
   }
   if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', interactive: false, isExternalEvent: true };
+  }
+  if (channel === 'inbox') {
+    // Global/PA human chat wakes arrive via channel='inbox'; verified owner message IDs are harvested on inbox(action="read").
+    return { inputSource: 'user', interactive: true, isExternalEvent: false };
   }
   if (channel === 'schedule' || channel === 'cron') {
     return { inputSource: 'schedule', interactive: false, isExternalEvent: false };
@@ -458,7 +465,7 @@ export class CliMainRuntime {
 
       case 'session.lookup': {
         const slot = this.sessions.get(String(params.sessionId));
-        if (!slot) return { accepted: false };
+        if (!slot) return { accepted: false, pending: false };
         return this.ledgerFor(slot.agentId).lookupInput(slot.sessionId, String(params.inputId));
       }
 
@@ -476,7 +483,7 @@ export class CliMainRuntime {
 
       case 'session.recovery.probe': {
         const sid = String(params.sessionId);
-        const afterSeq = Number(params.afterSeq ?? 0);
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
         const slot = this.sessions.get(sid);
         if (!slot) return { live: false, unseen: false };
         const head = this.ledgerFor(slot.agentId).headSeq(sid);
@@ -563,7 +570,7 @@ export class CliMainRuntime {
         const slot = this.sessionSlotFor(String(params.sessionId));
         return this.ledgerFor(slot.agentId).publicationEvidence(
           slot.sessionId,
-          Number(params.afterSeq ?? 0),
+          typeof params.afterSeq === 'number' ? params.afterSeq : -1,
           typeof params.callId === 'string' ? params.callId : undefined,
           Array.isArray(params.readIds) ? (params.readIds as string[]) : [],
         );
@@ -627,6 +634,7 @@ export class CliMainRuntime {
           agentId: pending.agentId,
           sessionId: pending.sessionId,
           decision,
+          outcome: decision,
         });
         return { answered: true };
       }
@@ -999,9 +1007,10 @@ export class CliMainRuntime {
     const cfg = this.agents.get(agentId);
     if (!cfg) throw new Error(`Unknown CLI Agent: ${agentId}`);
     const runtime = this.runtimeOf(agentId);
+    const resolvedConversationId = this.options.resolveConversationId?.(sessionId);
     const conversationId = typeof params.conversationId === 'string' && params.conversationId
       ? params.conversationId
-      : (cfg.mode === 'global' ? `global:${agentId}` : sessionId);
+      : (resolvedConversationId || (cfg.mode === 'global' ? `global:${agentId}` : sessionId));
 
     const ledger = this.ledgerFor(agentId);
     ledger.ensureSession({
@@ -1044,7 +1053,7 @@ export class CliMainRuntime {
     const ledger = this.ledgerFor(slot.agentId);
     const existing = ledger.lookupInput(sessionId, inputId);
     if (existing.accepted) {
-      return { accepted: true, seq: existing.seq, turn: existing.turn, durable: true };
+      return { ...existing, durable: true };
     }
 
     if (onlyIfIdle && slot.state === 'running') {
@@ -1117,7 +1126,15 @@ export class CliMainRuntime {
           stagedMedia,
         });
       }
-      return { accepted: true, seq: ev.seq, turn: turnNumber, durable: true };
+      return {
+        accepted: true,
+        pending: true,
+        acceptedSeq: ev.seq,
+        consumedSeq: ev.seq,
+        turn: turnNumber,
+        turns: [turnNumber],
+        durable: true,
+      };
     }
 
     // Start new turn asynchronously so `session.submit` returns durable receipt immediately (matching DSH semantics).
@@ -1133,7 +1150,15 @@ export class CliMainRuntime {
       stagedMedia,
     });
 
-    return { accepted: true, seq: ev.seq, turn: turnNumber, durable: true };
+    return {
+      accepted: true,
+      pending: true,
+      acceptedSeq: ev.seq,
+      consumedSeq: ev.seq,
+      turn: turnNumber,
+      turns: [turnNumber],
+      durable: true,
+    };
   }
 
   private startTurnExecution(
@@ -1173,7 +1198,7 @@ export class CliMainRuntime {
       unattendedFallback: cfg.approval?.unattendedFallback ?? 'deny',
       ownerRequestRefs: ownerRefs,
     };
-    slot.activeTurnDone = Promise.withResolvers<{ state: CliEndState; text: string }>();
+    slot.activeTurnDone = Promise.withResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>();
 
     ledger.appendEvent(slot.sessionId, turnInput.turnNumber, 'turn/start', { turn: turnInput.turnNumber }, this.nowMs());
     ledger.upsertModelRun(slot.sessionId, {
@@ -1257,15 +1282,18 @@ export class CliMainRuntime {
       const outcome = await slot.activeTurnDone!.promise;
 
       if (outcome.state === 'completed') {
+        const normalizedUsage = normalizeTurnUsage(outcome.usage);
         ledger.appendEvent(
           slot.sessionId,
           turnInput.turnNumber,
           'assistant/message',
           {
             turn: turnInput.turnNumber,
+            ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             message: {
               id: randomUUID(),
               content: [{ type: 'text', text: outcome.text }],
+              ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             },
           },
           this.nowMs(),
@@ -1283,7 +1311,11 @@ export class CliMainRuntime {
           turn: turnInput.turnNumber,
           state: 'completed',
           terminal: { kind: 'completed' },
-          attempts: [{ turn: turnInput.turnNumber, route: { provider: runtime, model: cfg.model || runtime } }],
+          attempts: [{
+            turn: turnInput.turnNumber,
+            route: { provider: runtime, model: cfg.model || runtime },
+            ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+          }],
         });
         this.options.onHealthSignal?.({
           agentId: slot.agentId,
@@ -1443,8 +1475,9 @@ export class CliMainRuntime {
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, agentId: slot.agentId }),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
         onWorkerCallback: (workerId, label, state, text) => {
+          const inputId = `worker:${workerId}:${Date.now()}`;
           ledger.enqueuePendingContext({
-            inputId: `worker:${workerId}:${Date.now()}`,
+            inputId,
             sessionId: slot.sessionId,
             kind: 'worker_return',
             conversationId: slot.conversationId,
@@ -1452,6 +1485,33 @@ export class CliMainRuntime {
             createdAt: this.nowMs(),
           });
           this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+          // Wake an idle/hibernated/dormant main session so completed delegated workers never stall indefinitely.
+          if (slot.state !== 'running' && slot.state !== 'degraded_paused' && !this.disabledAgents.has(slot.agentId)) {
+            const turnNumber = slot.activeTurnNumber + 1;
+            const summaryText = `Delegated worker "${label}" (${workerId}) finished with state=${state}. Review its output in <nano-runtime-context> and act or report to the owner as needed.`;
+            const ev = ledger.appendEvent(
+              slot.sessionId,
+              turnNumber,
+              'user/message',
+              {
+                id: inputId,
+                source: { kind: 'system', actorId: slot.agentId, channel: 'worker', messageId: inputId },
+                content: [{ type: 'text', text: summaryText }],
+              },
+              this.nowMs(),
+            );
+            ledger.recordInput({ inputId, sessionId: slot.sessionId, seq: ev.seq, turn: turnNumber, content: [{ type: 'text', text: summaryText }] });
+            slot.activeTurnNumber = turnNumber;
+            this.startTurnExecution(slot, {
+              inputId,
+              turnNumber,
+              text: summaryText,
+              inputSource: 'worker_callback',
+              interactive: false,
+              isExternalEvent: false,
+              stagedMedia: [],
+            });
+          }
         },
         onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),
         computer: this.options.computer,
@@ -1479,7 +1539,12 @@ export class CliMainRuntime {
               slot.sessionId,
               turnNum,
               'tool/call',
-              { turn: turnNum, callId: trace.callId, name: trace.tool, args: trace.args ?? {} },
+              {
+                turn: turnNum,
+                callId: trace.callId,
+                name: trace.tool,
+                arguments: JSON.stringify(trace.args ?? {}),
+              },
               this.nowMs(),
             );
           } else {
@@ -1508,6 +1573,14 @@ export class CliMainRuntime {
         scheduler: this.options.hostScheduler ? this.options.hostScheduler.asBridge() : this.options.scheduler,
         credentials: this.options.credentials,
         dynamicMcp: this.options.dynamicMcp,
+        onMemoryMaintenance: this.options.dreamingRunner
+          ? async action => {
+              if (action === 'run') {
+                return this.options.dreamingRunner!.tick(slot.agentId, this.nowMs());
+              }
+              return { status: 'ready', agent_id: slot.agentId };
+            }
+          : undefined,
         redaction: this.redaction,
       });
     }
@@ -1570,9 +1643,60 @@ export class CliMainRuntime {
             this.nowMs(),
           );
         },
-        onDetail: async () => {},
-        onEnd: async (_id, state, text) => {
-          slot.activeTurnDone?.resolve({ state, text });
+        onDetail: async (_id, detail) => {
+          const fact = detail.fact;
+          const turnNum = slot.activeTurnNumber || 1;
+          if (fact.type === 'tool_start') {
+            const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
+            const toolName = String(p.tool_name ?? '');
+            // Host MCP tools (`nano-host` / `nano-computer`) are already traced authoritatively by `onToolTrace`.
+            if (isHostMcpPrefixedTool(toolName)) return;
+            const callId = String(p.call_id ?? randomUUID());
+            const serializedArgs = typeof p.arguments === 'string'
+              ? p.arguments
+              : JSON.stringify(p.arguments ?? {});
+            ledger.appendEvent(
+              slot.sessionId,
+              turnNum,
+              'tool/call',
+              { turn: turnNum, callId, name: toolName, arguments: this.redaction.redactText(serializedArgs) },
+              this.nowMs(),
+            );
+            this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+          } else if (fact.type === 'tool_end') {
+            const p = fact.payload as {
+              call_id?: string;
+              tool_name?: string;
+              is_error?: boolean;
+              presentation?: { detail?: { content?: unknown } };
+            };
+            const toolName = String(p.tool_name ?? '');
+            if (isHostMcpPrefixedTool(toolName)) return;
+            const callId = String(p.call_id ?? '');
+            if (!callId) return;
+            const rawOut = p.presentation?.detail?.content;
+            const outText = typeof rawOut === 'string'
+              ? this.redaction.redactText(rawOut)
+              : this.redaction.redactText(JSON.stringify(rawOut ?? ''));
+            ledger.appendEvent(
+              slot.sessionId,
+              turnNum,
+              'tool/result',
+              {
+                turn: turnNum,
+                message: {
+                  toolCallId: callId,
+                  isError: Boolean(p.is_error),
+                  content: [{ type: 'text', text: outText }],
+                },
+              },
+              this.nowMs(),
+            );
+            this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+          }
+        },
+        onEnd: async (_id, state, text, usage) => {
+          slot.activeTurnDone?.resolve({ state, text, usage });
         },
       });
 
@@ -1678,14 +1802,19 @@ export class CliMainRuntime {
           resolveDecision(decision);
         },
       });
+      const isGlobal = this.agents.get(slot.agentId)?.mode === 'global';
+      const callId = `cli_call_${randomUUID().slice(0, 8)}`;
       this.emit('approval.request', {
         requestId,
+        callId,
         agentId: slot.agentId,
         sessionId: slot.sessionId,
         toolName: req.toolName,
+        reason: req.summary,
         summary: req.summary,
+        toolInput: { arguments: req.input },
         input: req.input,
-        isMainAgent: true,
+        ...(isGlobal ? { isMainAgent: true } : {}),
       });
     });
   }
@@ -1777,7 +1906,7 @@ export class CliMainRuntime {
 
   private handleSessionObserve(params: Record<string, unknown>): Record<string, unknown> {
     const sid = String(params.sessionId);
-    const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : 0;
+    const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
     const slot = this.sessions.get(sid);
     if (!slot) {
       return {
@@ -1863,4 +1992,48 @@ export class CliMainRuntime {
     }
     slot.state = 'hibernated';
   }
+}
+
+function isHostMcpPrefixedTool(toolName: string): boolean {
+  const lower = toolName.toLowerCase();
+  return (
+    lower.startsWith('mcp__nano-host__')
+    || lower.startsWith('mcp_nano-host_')
+    || lower.startsWith('nano-host.')
+    || lower.startsWith('mcp__nano-computer__')
+    || lower.startsWith('mcp_nano-computer_')
+    || lower.startsWith('nano-computer.')
+  );
+}
+
+function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): Record<string, number> | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return undefined;
+    return { inputTokens: 0, outputTokens: raw, totalTokens: raw };
+  }
+  const cacheRead = typeof raw.cache_read_tokens === 'number' ? raw.cache_read_tokens : undefined;
+  const totalInput = typeof raw.cache_total_input_tokens === 'number'
+    ? raw.cache_total_input_tokens
+    : (typeof raw.prompt_tokens === 'number'
+        ? raw.prompt_tokens
+        : (typeof raw.context_used === 'number' ? raw.context_used : undefined));
+  const inputTokens = totalInput !== undefined
+    ? Math.max(0, totalInput - (cacheRead ?? 0))
+    : 0;
+  const outputTokens = typeof raw.output === 'number'
+    ? raw.output
+    : (typeof raw.completion_tokens === 'number' ? raw.completion_tokens : 0);
+  const totalTokens = typeof raw.total === 'number'
+    ? raw.total
+    : (typeof raw.total_tokens === 'number'
+        ? raw.total_tokens
+        : (totalInput !== undefined ? totalInput + outputTokens : outputTokens));
+  if (inputTokens === 0 && outputTokens === 0 && totalTokens === 0 && cacheRead === undefined) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+  };
 }

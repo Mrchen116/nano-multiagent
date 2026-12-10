@@ -19,6 +19,7 @@ export * from './computer/browser.js';
 export * from './computer/desktop-status.js';
 export * from './computer/desktop.js';
 export * from './computer/surface-lock.js';
+export * from './computer/host-computer-executor.js';
 export * from './knowledge/atomic-write.js';
 export * from './knowledge/memory-documents.js';
 export * from './knowledge/role-document.js';

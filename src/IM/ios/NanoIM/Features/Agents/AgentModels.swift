@@ -142,7 +142,7 @@ struct AgentDraft: Equatable, Sendable {
     func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
         Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
     }
-    static let dshOnlyTools: Set<String> = ["notes", "history", "new_context", "get_context_remaining", "workflow"]
+    static let dshOnlyTools: Set<String> = ["notes", "history", "new_context", "get_context_remaining", "workflow", "plugin_manager", "cordis_inspect_list", "cordis_inspect_query"]
 
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }

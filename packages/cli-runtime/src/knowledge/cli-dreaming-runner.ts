@@ -45,6 +45,8 @@ export interface CliDreamingRunnerOptions {
     facts: Record<string, unknown>[],
     review: Record<string, unknown>,
   ) => void;
+  /** Resolve the authoritative bound root session UUID for Work/Knowledge review attribution. */
+  resolveRootSessionId?: (agentId: string) => string | undefined;
   /** Optional clock provider. */
   now?: () => number;
 }
@@ -403,7 +405,8 @@ export class CliDreamingRunner {
         };
       }
 
-      // Atomically write back validated changed/added pages through formal MemoryDocuments.
+      // Atomically write back validated changed/added/deleted pages through formal MemoryDocuments.
+      const resolvedRootSessionId = this.options.resolveRootSessionId?.(agentId) || `global:${agentId}`;
       const stagedFiles = listStageMarkdownFiles(stageMemoryDir);
       const changedPaths: string[] = [];
       const facts: Record<string, unknown>[] = [];
@@ -432,11 +435,44 @@ export class CliDreamingRunner {
         facts.push({
           id: `${runId}:${relPath}`,
           agentId,
-          rootSessionId: `global:${agentId}`,
-          sessionId: `global:${agentId}`,
+          rootSessionId: resolvedRootSessionId,
+          sessionId: resolvedRootSessionId,
           turn: 1,
           kind: 'memory',
           action: beforeHash === null ? 'add' : 'update',
+          path: relPath,
+          reviewId: runId,
+        });
+      }
+
+      // Synchronize pages deleted inside the sandbox (never deleting MEMORY.md or protected host files).
+      for (const [relPath, beforeHash] of Object.entries(beforeVersions)) {
+        if (!beforeHash || relPath === 'MEMORY.md' || FORBIDDEN_STAGE_FILES.has(relPath)) continue;
+        if (stagedFiles.has(relPath)) continue;
+        const receipt = await formalDocs.remove({
+          operationId: `${runId}:delete:${relPath}`,
+          path: relPath,
+          beforeHash,
+        });
+        if (!receipt.saved) {
+          return {
+            runId,
+            agentId,
+            status: 'failed',
+            changedPaths,
+            repairTurnsUsed,
+            reason: `delete_failed:${relPath}:${receipt.error ?? 'unknown'}`,
+          };
+        }
+        changedPaths.push(relPath);
+        facts.push({
+          id: `${runId}:delete:${relPath}`,
+          agentId,
+          rootSessionId: resolvedRootSessionId,
+          sessionId: resolvedRootSessionId,
+          turn: 1,
+          kind: 'memory',
+          action: 'delete',
           path: relPath,
           reviewId: runId,
         });
@@ -448,7 +484,7 @@ export class CliDreamingRunner {
       const review = {
         id: runId,
         agentId,
-        rootSessionId: `global:${agentId}`,
+        rootSessionId: resolvedRootSessionId,
         at: startedAt,
         endedAt: this.nowFn(),
         status: 'completed',

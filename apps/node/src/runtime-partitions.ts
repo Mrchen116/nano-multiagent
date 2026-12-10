@@ -74,6 +74,19 @@ export class RuntimePartitions {
   isDormant(key: string): boolean {
     return this.partitions.get(key)?.state === 'dormant';
   }
+  /** Shut down the ordinary DSH partition and return it to `dormant` when zero DSH agents remain. */
+  async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
+    const ordinary = this.partitions.get('ordinary');
+    if (!ordinary || ordinary.state === 'dormant') return false;
+    const hasDshAgents = [...this.partitions.values()].some(
+      p => p.key !== 'cli-main' && p.agents.length > 0,
+    );
+    if (hasDshAgents) return false;
+    await ordinary.runtime.shutdown().catch(this.options.onError);
+    ordinary.state = 'dormant';
+    ordinary.generation++;
+    return true;
+  }
   availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && this.agents.get(agentId)?.runtime.available === true; }
   private agentId(value: Record<string, unknown>): string | undefined {
     const ids = [value.agentId, value.rootAgentId].filter((id): id is string => typeof id === 'string');

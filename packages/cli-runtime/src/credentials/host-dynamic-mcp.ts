@@ -440,6 +440,27 @@ export class HostDynamicMcpProxy {
     }
   }
 
+  /** List all persisted non-secret mount declarations for `agentId` (used by DSH thin bridge on restore/switch). */
+  listPersistedMounts(agentId: string): PersistedDynamicMcpMount[] {
+    return this.readPersistedMounts(agentId);
+  }
+
+  /** Persist a non-secret mount declaration into the node-authoritative store (used by DSH thin bridge). */
+  async savePersistedMount(record: PersistedDynamicMcpMount): Promise<void> {
+    const existing = this.readPersistedMounts(record.agent_id).filter(m => m.server_name !== record.server_name);
+    existing.push(record);
+    await this.writePersistedMounts(record.agent_id, existing);
+  }
+
+  /** Remove a persisted mount declaration from the node-authoritative store (used by DSH thin bridge). */
+  async removePersistedMount(agentId: string, serverName: string): Promise<boolean> {
+    const existing = this.readPersistedMounts(agentId);
+    const next = existing.filter(m => m.server_name !== serverName);
+    if (next.length === existing.length) return false;
+    await this.writePersistedMounts(agentId, next);
+    return true;
+  }
+
   /** Return status of all mounted MCP servers for `agentId`. */
   status(agentId: string): HostDynamicMcpStatusItem[] {
     const persisted = this.readPersistedMounts(agentId);
