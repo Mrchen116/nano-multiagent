@@ -253,3 +253,38 @@
 - **`R2-W1`**: `accepted` — 扩展 `apps/im-server/assets/install.sh` 支持可选 `--pairing-code <code>` 参数（传入时调用 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"` 并复用 `install.sh:66` 已装跳过下载逻辑），配合 `install.ts` 在非回环 `share_origin` 下放行并注入真实 `share_origin`；`POST /im/v1/solo/pairings`（`kind = 'node'`）的 `cli_command` 更新为干净机器与已装机器通用的 `"curl -fsSL '${share_origin}/install.sh' -o /tmp/crewden-node-install.sh && bash /tmp/crewden-node-install.sh --pairing-code ${code}"`，移除不存在的 `nanoassistant` 命令名（见 `design.md` D2.2）。
 - **`R2-W2`**: `accepted` — 在 `packages/product-contracts/src/im-identity-http.ts`（`authUserSchema`）与 `apps/im-server/src/identity.ts` 投影可选 `is_solo_owner?: boolean`（仅唯一本机自举房主为 `true`，受邀同事为 `false`）；前端拆分为 `isSoloHostDesktop()`、`isSoloOwnerSession()` 与 `isSoloPersonalOnly()` 三层正交判断，仅房主展示 `/settings/remote-access` 系列入口与免密房主账号视图，受邀同事完整保留密码修改安全卡、退出登录与标准节点绑定指引（见 `design.md` D3.3、`接口与数据流`）。
 - **`R2-R1`**: `accepted` — 收窄 `design.md` D2.4 外部节点吊销后历史挂载 `agent_profiles` 的说明为“保留展示并标注所属节点已吊销/离线（支持查看配置、停用/删除，或在该节点重新配对绑定后自动恢复在线，不引入跨节点 `node_id` 迁移）”。
+
+
+---
+
+## Round 3
+
+### Metadata
+
+- **reviewer**: `change-design-reviewer` (independent Gate 2 subagent `8525bd42-a6a5-466b-b775-47b166f980e0`)
+- **target**: `docs/changes/feat-929-desktop-solo-multidevice-and-team-hosting/design.md` @ frozen HEAD `2751c16c3a54c50ed92e1b0fd390ae5924d1fde3` (diff from Round 2 `1e8d8c0d5933ba77eb6dfbe4bfad2c6719bd6480`)
+- **review_mode**: `closure`
+- **mode_reason**: `1e8d8c0..2751c16` 仅针对 Round 2 遗留的 `R2-W1`、`R2-W2` 与 `R2-R1` 修订了 `design.md` 的 D2.2、D2.4、D3.3 与第 158 行用户 schema 字段（`spec.md` 与 `specs/im/*.md` 零改动，无新增跨模块边界变化），按 `closure` 模式核实历史问题闭环及契约兼容性。
+- **started_at**: `2026-12-11T02:21:54+09:00`
+- **completed_at**: `2026-12-11T02:22:42+09:00`
+- **duration**: `48s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL / 0 WARNING`
+
+---
+
+### Coverage & Evidence (Historical Issue Closure)
+
+- **`R2-W1`（兼闭环 `R1-C2`）**: **closed** — Author Resolution `accepted`。核对 `design.md` D2.2（第 94 行）、`apps/im-server/assets/install.sh:65-66,107` 与 `apps/im-server/src/install.ts:100-105,173-179`：方案已移除不存在的 `nanoassistant` 命令名，改为扩展 `assets/install.sh` 解析可选 `--pairing-code <code>` 转调 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"`（利用 `install.sh:66` 已安装版本跳过重复下载的幂等逻辑），并在 `install.ts` 允许非回环 `share_origin`（含 Tailscale `https` 与局域网 `private_http`）注入真实地址下发；`cli_command` 返回干净机器与已装机器均可单行直跑的 `curl -fsSL '${share_origin}/install.sh' -o /tmp/crewden-node-install.sh && bash /tmp/crewden-node-install.sh --pairing-code ${code}`（离线隔离 E2E 直接执行 `node apps/node/lib/cli.js pair ...`），全链路闭合。
+- **`R2-W2`（兼闭环 `R1-C3`）**: **closed** — Author Resolution `accepted`。核对 `design.md` D3.3（第 119–124 行）、第 158 行与 `packages/product-contracts/src/im-identity-http.ts:23-29`（`identityUser`）、`apps/desktop/src/host_server.rs:3053`（`valid_desktop_boot`）：在 `identityUser` 新增可选 `is_solo_owner?: boolean`（经 `pnpm generate:client-contracts` 同步 Desktop `generated_desktop_local.rs` 与 iOS `GeneratedContracts.swift`，不破坏既有缓存校验），前端正交拆分为 `isSoloHostDesktop()`、`isSoloOwnerSession()` 与 `isSoloPersonalOnly()`——仅本机房主展示 `/settings/remote-access` 系列入口与免密账号视图，受邀注册的同事不暴露房主专属入口（零 `403` 陷阱）且完整保留自身的密码修改安全卡、退出登录与 `/settings/nodes` 标准节点连接指引。
+- **`R2-R1`**: **closed** — Author Resolution `accepted`。核对 `design.md` D2.4（第 107 行），外部节点吊销后历史挂载 `agent_profiles` 的表述已收窄为保留展示并标注所属节点已吊销/离线（支持查看配置、停用/删除或重新配对恢复在线，不引入跨节点 `node_id` 迁移），与现有 `control-routes.ts` 能力一致。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
