@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -321,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     cases_dir = out_dir / "cases"
     cases_dir.mkdir(parents=True, exist_ok=True)
     archives_dir = out_dir / "archives"
+    progress_dir = out_dir / "progress"
 
     worker_local = threading.local()
     workers_lock = threading.Lock()
@@ -364,12 +366,19 @@ def main(argv: list[str] | None = None) -> int:
                 pass
 
         run_id = _tb_dataset.anonymous_run_id(entry)
-        archive_dir = str(archives_dir / run_id) if args.archive_sandboxes else None
+        archive_path_obj = archives_dir / run_id if args.archive_sandboxes else None
+        if archive_path_obj is not None and archive_path_obj.exists():
+            # Remove stale archive from an earlier failed attempt so a 0-turn retry failure never links old data.
+            shutil.rmtree(archive_path_obj, ignore_errors=True)
+        archive_dir = str(archive_path_obj) if archive_path_obj is not None else None
+        progress_file = progress_dir / f"{run_id}.turns.jsonl"
+        progress_path = str(progress_file)
         payload = _tb_dataset.build_worker_payload(
             entry,
             timezone=args.timezone,
             model_config=model_cfg,
             archive_dir=archive_dir,
+            progress_path=progress_path,
         )
 
         worker_request_failed = False
@@ -416,11 +425,21 @@ def main(argv: list[str] | None = None) -> int:
                     if worker_res.get("archiveDir")
                     else {}
                 ),
+                **(
+                    {"progress_path": worker_res["progressPath"]}
+                    if worker_res.get("progressPath")
+                    else {}
+                ),
             }
         except Exception as exc:  # noqa: BLE001
             if worker_request_failed:
                 # Reset desynchronized or crashed thread-local worker so subsequent cases recover cleanly.
                 reset_worker()
+            salvaged_archive = (
+                archive_dir
+                if archive_dir and (archives_dir / run_id / "archive.json").is_file()
+                else None
+            )
             record = {
                 "case_key": ckey,
                 "run_id": run_id,
@@ -444,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
                     "false_alarm": None,
                 },
                 "diagnostics": {"quadrant": "judge_error"},
+                **({"archive_dir": salvaged_archive} if salvaged_archive else {}),
+                **({"progress_path": progress_path} if progress_file.is_file() else {}),
             }
         _atomic_write_json(case_file, record)
         return record

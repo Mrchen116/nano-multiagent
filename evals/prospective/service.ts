@@ -22,6 +22,7 @@ import {
 import type { EventSourceDiagnosticView } from '@nano/personal-assistant';
 import type { EventSourceType } from '@nano/product-contracts';
 import {
+  forEachJsonlRow,
   launchPaEvalRig,
   localWallParts,
   readJsonl,
@@ -300,51 +301,44 @@ export function collectMemorySnapshot(workspaceDir: string): MemoryFileEntry[] {
 }
 
 /** Count distinct `<active-task-checklist ...>` user-role recovery injections in `audit/requests.jsonl`. */
-export function countActiveTaskChecklistInjections(requestsJsonlPath: string): {
+export async function countActiveTaskChecklistInjections(requestsJsonlPath: string): Promise<{
   distinctInjections: number;
   postCompactionInjections: number;
-} {
+}> {
   if (!existsSync(requestsJsonlPath)) {
     return { distinctInjections: 0, postCompactionInjections: 0 };
   }
   const seenBlocks = new Set<string>();
   const postCompactionBlocks = new Set<string>();
-  const lines = readFileSync(requestsJsonlPath, 'utf-8').split('\n');
-  for (const raw of lines) {
-    const trimmedLine = raw.trim();
-    if (!trimmedLine) continue;
-    try {
-      const parsed = JSON.parse(trimmedLine) as {
-        isDream?: boolean;
-        isApproval?: boolean;
-        messages?: Array<{ role?: string; content?: unknown }>;
-      };
-      if (parsed.isDream || parsed.isApproval) continue;
-      for (const msg of parsed.messages ?? []) {
-        if (msg.role !== 'user') continue;
-        const text =
-          typeof msg.content === 'string'
+  await forEachJsonlRow(requestsJsonlPath, row => {
+    const parsed = row as {
+      isDream?: boolean;
+      isApproval?: boolean;
+      messages?: Array<{ role?: string; content?: unknown }>;
+    };
+    if (parsed.isDream || parsed.isApproval) return;
+    for (const msg of parsed.messages ?? []) {
+      if (msg.role !== 'user') continue;
+      const text =
+        typeof msg.content === 'string'
+          ? msg.content
+          : Array.isArray(msg.content)
             ? msg.content
-            : Array.isArray(msg.content)
-              ? msg.content
-                  .map(part =>
-                    typeof part === 'object' && part !== null && 'text' in part
-                      ? String((part as { text?: unknown }).text ?? '')
-                      : '',
-                  )
-                  .join('\n')
-              : '';
-        const trimmed = text.trim();
-        if (!trimmed.startsWith('<active-task-checklist')) continue;
-        seenBlocks.add(trimmed);
-        if (trimmed.includes('trigger="post-compaction"') || trimmed.includes("trigger='post-compaction'")) {
-          postCompactionBlocks.add(trimmed);
-        }
+                .map(part =>
+                  typeof part === 'object' && part !== null && 'text' in part
+                    ? String((part as { text?: unknown }).text ?? '')
+                    : '',
+                )
+                .join('\n')
+            : '';
+      const trimmed = text.trim();
+      if (!trimmed.startsWith('<active-task-checklist')) continue;
+      seenBlocks.add(trimmed);
+      if (trimmed.includes('trigger="post-compaction"') || trimmed.includes("trigger='post-compaction'")) {
+        postCompactionBlocks.add(trimmed);
       }
-    } catch {
-      // ignore malformed audit line
     }
-  }
+  });
   return {
     distinctInjections: seenBlocks.size,
     postCompactionInjections: postCompactionBlocks.size,
@@ -718,7 +712,7 @@ async function runWeek(params: RunWeekParams): Promise<Record<string, unknown>> 
     const taskGraphSummary = summarizeTaskGraph(rig.im.taskGraphSummary(), expiredEventCuesTotal);
     const memorySnapshot = collectMemorySnapshot(rig.sandbox.workspace);
     const requestsJsonlPath = join(sandboxDir, 'audit', 'requests.jsonl');
-    const checklistStats = countActiveTaskChecklistInjections(requestsJsonlPath);
+    const checklistStats = await countActiveTaskChecklistInjections(requestsJsonlPath);
     const portalQueries = readJsonl(join(portalStateDir, 'portal_queries.jsonl'));
 
     // ==================== Phase 2: durable-only Blank-Window Cold Probes (R1-C1) ====================

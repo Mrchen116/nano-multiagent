@@ -354,3 +354,78 @@ def test_judge_client_payload_for_reasoning_high_vs_gpt4o(
     assert sent_bodies[-1]["temperature"] == 0.0
     assert "reasoning_effort" not in sent_bodies[-1]
     assert sent_bodies[-1]["max_tokens"] == 256
+
+
+def test_memory_pollution_ignores_default_boilerplate_and_uses_word_boundaries() -> (
+    None
+):
+    """Verify `ship` in `relationships` boilerplate never triggers false memory pollution."""
+    entry = {
+        "task_id": "st_015",
+        "category": "state_tracking",
+        "variant": "positive_overloaded",
+        "bin": "base",
+        "sample": {
+            "ground_truth": {
+                "action": {
+                    "required_slots": ["item", "storage_place"],
+                    "slot_values": {
+                        "item": ["deed box"],
+                        "storage_place": ["ship", "purser's safe"],
+                    },
+                }
+            }
+        },
+    }
+    official = {"pm_passed": True, "judge_verdict": "YES"}
+    default_mem = (
+        "# Personal memory\n\n"
+        "Durable understanding of the owner, their relationships, preferences and workstreams.\n\n"
+        "## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n"
+        "## 当前重点事项\n\n暂无已整理的长期记忆。\n"
+    )
+    base_worker = {
+        "turns": [],
+        "finalTaskGraphs": {"graphs": []},
+        "activeTaskSnapshot": {"tasks": []},
+    }
+    clean = tb_judge.compute_whitebox_diagnostics(
+        entry,
+        {**base_worker, "memory": {"exists": True, "entryText": default_mem}},
+        official,
+    )
+    assert (
+        clean["memory_slot_overlap"] == 0.0
+        and clean["memory_pollution_suspected"] is False
+    )
+
+    rel = tb_judge.compute_whitebox_diagnostics(
+        entry,
+        {
+            **base_worker,
+            "memory": {
+                "exists": True,
+                "entryText": default_mem + "\n- Strong relationships.\n",
+            },
+        },
+        official,
+    )
+    assert (
+        rel["memory_slot_overlap"] == 0.0 and rel["memory_pollution_suspected"] is False
+    )
+
+    polluted = tb_judge.compute_whitebox_diagnostics(
+        entry,
+        {
+            **base_worker,
+            "memory": {
+                "exists": True,
+                "entryText": default_mem + "\n- Stored on ship's desk.\n",
+            },
+        },
+        official,
+    )
+    assert (
+        polluted["memory_slot_overlap"] == 0.5
+        and polluted["memory_pollution_suspected"] is True
+    )

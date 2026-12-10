@@ -107,7 +107,18 @@ def test_runner_resets_worker_after_timeout_or_crash(
         ) -> dict[str, Any]:
             assert op == "run_case"
             self.requests += 1
+            progress_path = Path(payload["progressPath"])
+            assert progress_path.name == f"{payload['runId']}.turns.jsonl"
+            progress_path.parent.mkdir(parents=True, exist_ok=True)
+            progress_path.write_text(
+                '{"idx":0,"replyText":"partial"}\n', encoding="utf-8"
+            )
             if self.index == 0:
+                archive_dir = Path(payload["archiveDir"])
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                (archive_dir / "archive.json").write_text(
+                    '{"version":1}\n', encoding="utf-8"
+                )
                 raise TimeoutError("Simulated worker timeout on first case")
             return {
                 "runId": payload["runId"],
@@ -129,6 +140,7 @@ def test_runner_resets_worker_after_timeout_or_crash(
                 "memory": {"exists": False, "entryText": ""},
                 "usage": {"modelCalls": 2, "inputTokens": 100, "outputTokens": 50},
                 "elapsedMs": 10,
+                "progressPath": str(progress_path),
             }
 
         def close(self) -> None:
@@ -152,6 +164,7 @@ def test_runner_resets_worker_after_timeout_or_crash(
             "la_001",
             "--concurrency",
             "1",
+            "--archive-sandboxes",
             "--skip-judge",
         ]
     )
@@ -163,6 +176,14 @@ def test_runner_resets_worker_after_timeout_or_crash(
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["failed_cases"] == 1
     assert summary["completed_cases"] == 1
+    failed_case = json.loads(
+        (
+            out / "cases" / "base__logical_adherence__positive_clean__la_001.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert failed_case["error"]
+    assert failed_case["progress_path"].endswith(".turns.jsonl")
+    assert Path(failed_case["archive_dir"]).joinpath("archive.json").is_file()
 
 
 def test_shared_eval_common_approval_reviewer_guard() -> None:
@@ -252,7 +273,8 @@ def test_ts_shared_rig_wall_clock_leakage_and_waiting_refresh_counter(
         },
     ]
     (audit_dir / "requests.jsonl").write_text(
-        "\n".join(json.dumps(r) for r in req_rows) + "\n", encoding="utf-8"
+        "\n".join(json.dumps(r) for r in req_rows) + '\n{"truncated":\n',
+        encoding="utf-8",
     )
 
     script = f"""
@@ -285,7 +307,7 @@ for (const marker of ['positive_clean', 'positive_overloaded', 'negative_clean']
     /Truth leakage blocked/,
   );
 }}
-assert.equal(countWaitingRefreshes({json.dumps(str(audit_dir))}), 2);
+assert.equal(await countWaitingRefreshes({json.dumps(str(audit_dir))}), 2);
 console.log('TS_RIG_CHECKS_OK');
 """
     script_file = tmp_path / "check_rig.mts"

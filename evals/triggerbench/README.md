@@ -174,6 +174,10 @@ uv run python evals/triggerbench/run.py \
 
 ## 9. 接线与口径变更记录
 
+- **2026-12-10（`bugfix-915` 大日志流式读取、逐轮落盘与失败保档修复）**：
+  - 在共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 新增逐行流式 `forEachJsonlRow`，替换 `exportSandboxArchive`、`evals/triggerbench/service.ts`（`countWaitingRefreshes`）与 `evals/prospective/service.ts`（`countActiveTaskChecklistInjections`）对 `audit/requests.jsonl` 的一次性同步读入，彻底消除 `40K_context` 600+ 轮日志超过 512 MiB 时的 V8 `ERR_STRING_TOO_LONG` 崩溃；
+  - `evals/triggerbench/run.py` + `service.ts` 新增匿名 `progressPath`（`<out>/progress/<run_id>.turns.jsonl`，零真相泄露），每跑完 1 轮立即追加落盘；收尾顺序改为先安全关闭运行时并导出沙箱归档，再做容错降级的白盒 `waitingRefreshCount` 统计，异常中断时亦在清理沙箱前尽力导出已完成轮次的沙箱归档；
+  - [evals/triggerbench/judge.py](judge.py) 白盒 `memory_pollution_suspected` 剔除默认 `MEMORY.md` 模板头并采用词边界匹配（不改动官方 `pm_scorer.py` 评分口径），消除如 `"ship"` 误命中模板词 `"relationships"` 的假阳性。
 - **2026-12-09（`bugfix-906` 评测底座时钟与沙盒可见面修复）**：通过共享 [pa-eval-rig.ts](../pa-eval-rig.ts) 的 `sendOwnerMessage` 与 `advanceLogicalClock` 自动获得轮间离散事件逐点时钟步进（每个中间定时停靠独立重置 `turnBudget` 并在真实到期时刻结算，跨午夜不拖延定时或误伤 `quietMs`）与无条件 `idle()` 结算；同时经 `halo-runtime.ts` 隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`，消除模型无效探测造成的 `deniedTools` 噪音。
 - **2026-12-08（`feat-898`）**：
   - 首次接入 `TriggerBench`（锁定 `KristenZHANG/TriggerBench-Official@9e2185c3d071f73c195196ba1859631898017c8d`），确立唯一真实逐轮 IM 单聊模式，不提供 `replay` 预写直灌；
