@@ -787,7 +787,7 @@ export class Messaging {
         ? "agent_id"
         : "user_id";
     const targetId = targetKind === "agent_id" ? targetUser!.username.slice(6) : rawTarget;
-    const m = transaction(db, () => {
+    const { m, completedFrame } = transaction(db, () => {
       const created = this.insertMessage(
         id,
         this.agentUser(agentId).id,
@@ -802,10 +802,18 @@ export class Messaging {
         this.records.background(created.id,p.background_returns);
       if(key)this.records.savePublication({dispatch_request_key:key,source_agent_id:agentId,target_kind:targetKind,target_id:targetId,conversation_id:id,message_id:created.id,created_at:now()});
       this.dispatchAgentMessageRelays(created.id, { deferDelivery: true });
-      return created;
+      const frame = this.records.chatEvent(
+        id,
+        created.id,
+        { type: 'message.completed', data: { content: created.content, token_usage: null } },
+        'completed',
+        false,
+      );
+      return { m: created, completedFrame: frame };
     });
-    this.publishMessages([m]);
-    this.records.chatEvent(id,m.id,{type:'message.completed',data:{content:m.content,token_usage:null}},'completed');
+    this.publishMessages([m], { deferDelivery: true });
+    this.publishCommitted(completedFrame);
+    this.deliverRelays(this.records.queuedRelays(m.id));
     return {
       conversation_id: id,
       message_id: m.id,
