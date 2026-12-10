@@ -157,9 +157,9 @@ it("prevents RelayDelivery.drain head-of-line wedge and aggregates multi-agent g
   expect(one(db, "SELECT status FROM relay_tasks WHERE message_id=?", taskMsg.id)?.status).toBe("cancelled");
   expect(one(db, "SELECT status FROM relay_tasks WHERE message_id=?", validMsg.id)?.status).toBe("sent");
 
-  // 2) Multi-agent group delivery_status aggregation (Global 'accepted' + peer 'failed' / 'completed')
+  // 2) Multi-agent group delivery_status aggregation (Global 'accepted' + single_thread peer 'failed' / 'completed')
   db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('a2','agent:b','AgentB','o1',?,'active')").run(now);
-  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,collaboration_scope,created_at,updated_at) VALUES('b','o1','n','AgentB','global','team',?,?)").run(now, now);
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,collaboration_scope,created_at,updated_at) VALUES('b','o1','n','AgentB','single_thread','team',?,?)").run(now, now);
   db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,visibility,created_at) VALUES('g2','G2','group','o1','u1','company:default','private',?)").run(now);
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('g2','u1'),('g2','a1'),('g2','a2')").run();
   const grpMsg = ctx.messaging.insertMessage("g2", "u1", "user", "Hello both", [], null, "pending", { publish: false });

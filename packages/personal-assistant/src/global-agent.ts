@@ -8,7 +8,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -320,6 +320,19 @@ export class GlobalAgent {
     }
     const control = isRootOnlyControl;
     const saved = structuredClone(input);
+    const isRetryRelay = typeof saved.metadata.retry_notice_message_id === 'string' && saved.metadata.retry_notice_message_id.length > 0;
+    if (isRetryRelay && !control) {
+      const { hadClassifiedPrior } = this.options.inbox.admitRetry(saved, true, { personal: Boolean(config.personal) });
+      this.scheduleReceipts();
+      if (config.personal && !hadClassifiedPrior) {
+        saved.metadata.personal_unclassified = true;
+        await this.ingest(saved);
+        return;
+      }
+      const binding = await this.main(config);
+      await this.wake(config, binding);
+      return;
+    }
     if (config.personal) saved.metadata.personal_unclassified = true;
     this.options.inbox.acceptRelay(saved,!control && !config.personal && needsAttention(input,config),control,chatDelivery(input,config,this.options.ownerId)==='high');
     this.scheduleReceipts();
@@ -370,13 +383,34 @@ export class GlobalAgent {
     const queue = this.receiptQueues[channel];
     if (queue.task) return queue.task;
     const task = (async () => {
+      if (channel === 'im' && this.options.relay.ready !== false) {
+        for (const report of this.options.inbox.pendingHealthReports()) {
+          try {
+            await this.options.relay.request('agent.health.report', {
+              node_id: this.options.nodeId,
+              agent_id: report.agent_id,
+              ...report.payload,
+            });
+            this.options.inbox.confirmHealthReport(report.agent_id, report.updated_at);
+          } catch (error) {
+            if (error instanceof RelayDeliveryError && error.delivery === 'rejected'
+              && /agent_not_accessible|node_not_registered|gateway_owner_mismatch/.test(error.code ?? '')) {
+              this.options.inbox.confirmHealthReport(report.agent_id, report.updated_at);
+              this.options.onError(error);
+              continue;
+            }
+            this.options.onError(error);
+            break;
+          }
+        }
+      }
       const deferred: string[] = [];
       let batch;
       drain: while ((channel === 'feishu' || this.options.relay.ready !== false)
         && (batch = this.options.inbox.pendingRelays(channel, deferred)).length) {
         for (const receipt of batch) {
           try {
-            await this.transmitReceipt(receipt.input, receipt.status);
+            await this.transmitReceipt(receipt.input, receipt.status, receipt.meta);
             this.options.inbox.confirmRelay(receipt.input.relay_task_id, receipt.status);
           } catch (error) {
             if (error instanceof RelayDeliveryError && error.delivery === 'rejected'
@@ -1949,7 +1983,12 @@ export class GlobalAgent {
   private confirmPublication(binding: SessionBinding,call: Pick<ProductCall,'operationId'|'callId'>,target:string,text:string,payload:Record<string,unknown>,position?:PublicationPosition) {
     const {inbox, store} = this.options;
     const publishedRoot = position?.threadRoot;
-    const result={status:'sent',target,message_id:payload.message_id,conversation_id:payload.conversation_id};
+    const result={
+      status:'sent',target,message_id:payload.message_id,conversation_id:payload.conversation_id,
+      ...(payload.recipient_status !== undefined ? { recipient_status: payload.recipient_status } : {}),
+      ...(payload.recipient_health_category !== undefined ? { recipient_health_category: payload.recipient_health_category } : {}),
+      ...(Array.isArray(payload.unavailable_recipients) ? { unavailable_recipients: payload.unavailable_recipients } : {}),
+    };
     const global=this.options.agents.find(agent=>agent.agentId===binding.agentId)?.mode==='global';
     const turn = position?.turn;
     if (global) {
@@ -2079,10 +2118,81 @@ export class GlobalAgent {
       if (!stopped && event.type === 'compaction/end') inbox.clearSeenThreads(binding.sessionId);
       if (!stopped && event.type === 'tool/result') this.commitInboxRead(binding, event);
       const run = result.modelRuns?.find(run => run.attempts.some(attempt => attempt.turn === turn));
-      if (!stopped && event.type === 'turn/end' && (!run || run.state === 'completed')) for (const entry of inbox.completedInputs(binding.sessionId, run?.turn ?? turn!)) {
-        const status = ((run?.terminal ?? event.data.reason) as { kind: string }).kind === 'completed' ? 'completed' : 'failed';
-        // receipt persists the Web outbox intent even while the relay is offline.
-        await this.receipt(entry.input, status); inbox.confirmReceipt(entry.seq, status);
+      if (!stopped && event.type === 'turn/end' && (!run || run.state === 'completed')) {
+        const effectiveTurn = run?.turn ?? turn!;
+        const terminal = (run?.terminal ?? event.data.reason) as {
+          kind?: string;
+          error?: { message?: string; code?: string };
+          message?: string;
+          code?: string;
+        } | undefined;
+        const terminalKind = terminal?.kind ?? 'failed';
+        const isInterrupted = terminalKind === 'cancelled' || terminalKind === 'aborted' || terminalKind === 'interrupted';
+        if (terminalKind === 'completed') {
+          inbox.saveHealthReport(binding.agentId, {
+            state: 'healthy',
+            occurred_at: new Date(event.time ?? this.clockNow()).toISOString(),
+          });
+          this.scheduleReceipts();
+          for (const entry of inbox.completedInputs(binding.sessionId, effectiveTurn)) {
+            await this.receipt(entry.input, 'completed');
+            inbox.confirmReceipt(entry.seq, 'completed');
+          }
+        } else if (isInterrupted) {
+          for (const entry of inbox.completedInputs(binding.sessionId, effectiveTurn)) {
+            await this.receipt(entry.input, 'failed', { error_code: terminalKind });
+            inbox.confirmReceipt(entry.seq, 'failed');
+          }
+        } else {
+          const lastAttempt = run?.attempts.at(-1);
+          const agentConfig = this.options.agents.find(a => a.agentId === binding.agentId);
+          const rawCode = lastAttempt?.error?.code ?? terminal?.error?.code ?? terminal?.code;
+          const rawMessage = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
+          const rawModel = lastAttempt?.route?.model ?? agentConfig?.model;
+          const classified = classifyAgentFailure({ code: rawCode, message: rawMessage, model: rawModel });
+          const occurredAt = new Date(event.time ?? this.clockNow()).toISOString();
+          const turnIdStr = effectiveTurn !== undefined ? String(effectiveTurn) : undefined;
+          inbox.saveHealthReport(binding.agentId, {
+            state: 'degraded',
+            failure_category: classified.category,
+            ...(classified.model ? { failed_model: classified.model } : {}),
+            ...(turnIdStr ? { turn_id: turnIdStr } : {}),
+            ...(classified.detail ? { detail: classified.detail } : {}),
+            occurred_at: occurredAt,
+          });
+          this.scheduleReceipts();
+          const failureMeta: Record<string, unknown> = {
+            failure_category: classified.category,
+            ...(classified.model ? { failed_model: classified.model } : {}),
+            ...(turnIdStr ? { turn_id: turnIdStr } : {}),
+            ...(classified.detail ? { detail: classified.detail } : {}),
+            ...(rawCode ? { error_code: rawCode } : {}),
+          };
+          const completed = inbox.completedInputs(binding.sessionId, effectiveTurn);
+          if (completed.length) {
+            for (const entry of completed) {
+              // receipt persists the Web outbox intent even while the relay is offline.
+              await this.receipt(entry.input, 'failed', failureMeta);
+              inbox.confirmReceipt(entry.seq, 'failed');
+            }
+          } else if (turnIdStr) {
+            const wakeMsg = events.find(
+              ev =>
+                ev.type === 'user/message'
+                && (ev.data.turn === undefined || ev.data.turn === effectiveTurn)
+                && (ev.data.source as { channel?: unknown; messageId?: unknown } | undefined)?.channel === 'inbox'
+                && typeof (ev.data.source as { messageId?: unknown }).messageId === 'string',
+            );
+            const notificationInputId = wakeMsg
+              ? String((wakeMsg.data.source as { messageId: string }).messageId)
+              : undefined;
+            if (notificationInputId) {
+              for (const entry of inbox.unconsumedInputsForWake(binding.sessionId, notificationInputId, turnIdStr)) {
+                await this.receipt(entry.input, 'failed', failureMeta);
+              }
+            }
+          }
+        }
       }
       const projected = projectWorkEvent(binding.sessionId, event, events);
       if (projected) {
@@ -3135,17 +3245,22 @@ export class GlobalAgent {
     this.options.inbox.append(this.workEvent(binding,key,fact,turn,time));
     this.options.onWork?.();
   }
-  private async receipt(input: RelayInput, status: string) {
-    if((input.metadata.pa_observation || input.relay_task_id.startsWith('external:')) && !input.metadata.agent_receipt) {await this.transmitReceipt(input,status);return;}
-    this.options.inbox.settleRelay(input,status);
+  private async receipt(input: RelayInput, status: string, meta?: Record<string, unknown>) {
+    if((input.metadata.pa_observation || input.relay_task_id.startsWith('external:')) && !input.metadata.agent_receipt) {await this.transmitReceipt(input,status,meta);return;}
+    this.options.inbox.settleRelay(input,status,meta);
     this.scheduleReceipts();
   }
-  private async transmitReceipt(input: RelayInput, status: string) {
+  private async transmitReceipt(input: RelayInput, status: string, meta?: Record<string, unknown>) {
     if(input.metadata.pa_observation) {
       if(input.metadata.channel==='feishu' || input.metadata.channel==='wechat')await this.options.relay.request('node.delivery_receipt',{node_id:this.options.nodeId,agent_id:input.agent_id,external_source_message_id:input.message.id,delivery_status:status});
       return;
     }
-    await this.options.relay.request('node.delivery_receipt', { node_id: this.options.nodeId, relay_task_id: input.relay_task_id, delivery_status: status });
+    await this.options.relay.request('node.delivery_receipt', {
+      node_id: this.options.nodeId,
+      relay_task_id: input.relay_task_id,
+      delivery_status: status,
+      ...(status === 'failed' && meta ? meta : {}),
+    });
   }
   async stop(): Promise<void> {
     this.stopped=true; clearTimeout(this.backgroundTimer); clearImmediate(this.receiptKick);

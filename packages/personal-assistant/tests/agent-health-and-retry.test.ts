@@ -1,0 +1,398 @@
+import { describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { InboxStore } from '../src/inbox.js';
+import { ToolReferences } from '../src/tool-references.js';
+import { isTrustedPersonalInput } from '../src/personal-assistant.js';
+import { agentSessionStores, createGlobalAgent } from './global-agent-fixture.js';
+import type { ModelRunProjection, RelayInput, RuntimeEvent } from '@nano/product-contracts';
+
+function makeInput(overrides: Partial<RelayInput> = {}): RelayInput {
+  return {
+    relay_task_id: overrides.relay_task_id ?? 'relay-1',
+    agent_id: overrides.agent_id ?? 'personal-agent',
+    conversation_id: overrides.conversation_id ?? 'c_bn8sop',
+    idempotency_key: overrides.idempotency_key ?? 'agent-dm:m1:personal-agent',
+    metadata: {
+      conversation_type: 'direct',
+      channel: 'web',
+      addressed_to_agent: true,
+      ...(overrides.metadata ?? {}),
+    },
+    message: {
+      id: overrides.message?.id ?? 'm1',
+      content: overrides.message?.content ?? '请补发附件',
+      sender_user_id: overrides.message?.sender_user_id ?? 'u_health',
+      sender_type: overrides.message?.sender_type ?? 'agent',
+      attachments: overrides.message?.attachments ?? [],
+      ...(overrides.message ?? {}),
+    },
+  };
+}
+
+describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
+  it('resets fragments, ingestions, receipts, schedule, and isolated relay_receipt on admitRetry', () => {
+    let clock = 1000;
+    const inbox = new InboxStore(':memory:', () => clock);
+    const first = makeInput({ relay_task_id: 'relay-initial' });
+
+    inbox.acceptRelay(first, true, false, true);
+    const wake1 = inbox.wakePending('personal-agent')!;
+    expect(wake1).toBeDefined();
+    inbox.admitWake('personal-agent', wake1, 'sess-1', 'wake-1');
+
+    // Agent reads the message and fails during turn 10
+    const firstRead = inbox.read('personal-agent', 'sess-1', 'call-1', { target: 'c_bn8sop' }) as {
+      messages: { id: string }[];
+    };
+    expect(firstRead.messages.map(m => m.id)).toEqual(['m1']);
+    inbox.commitRead('sess-1', 'call-1', [{ type: 'text', text: JSON.stringify(firstRead) }], false, 10);
+    // Simulate completedInputs -> failed receipt settlement
+    const completed = inbox.completedInputs('sess-1', 10);
+    expect(completed).toHaveLength(1);
+    inbox.settleRelay(completed[0]!.input, 'failed', {
+      failure_category: 'model_unavailable',
+      failed_model: 'claude-opus-5-5',
+      detail: '503 No available accounts',
+    });
+    inbox.confirmReceipt(completed[0]!.seq, 'failed');
+    const pendingFailed = inbox.pendingRelays('im');
+    expect(pendingFailed.find(r => r.input.relay_task_id === 'relay-initial')?.meta?.failure_category).toBe('model_unavailable');
+    inbox.confirmRelay('relay-initial', 'failed');
+
+    // Now owner clicks "Retry processing" -> IM delivers a new retry relay with retry_notice_message_id
+    clock += 5000;
+    const retryInput = makeInput({
+      relay_task_id: 'relay-retry-1',
+      idempotency_key: 'retry:notice-1:1',
+      metadata: { retry_notice_message_id: 'notice-1', retry_attempt: 1 },
+    });
+    inbox.admitRetry(retryInput, true);
+
+    // Must be wakeable again, readable again, and relay_receipts must NOT inherit 'failed'
+    expect(inbox.wakePending('personal-agent')).toBeDefined();
+    const pendingRetry = inbox.pendingRelays('im');
+    const retryReceipt = pendingRetry.find(r => r.input.relay_task_id === 'relay-retry-1');
+    expect(retryReceipt?.status).toBe('accepted');
+
+    const secondRead = inbox.read('personal-agent', 'sess-1', 'call-2', { target: 'c_bn8sop' }) as {
+      messages: { id: string }[];
+    };
+    expect(secondRead.messages.map(m => m.id)).toEqual(['m1']);
+    inbox.commitRead('sess-1', 'call-2', [{ type: 'text', text: JSON.stringify(secondRead) }], false, 11);
+
+    const retryCompleted = inbox.completedInputs('sess-1', 11);
+    expect(retryCompleted).toHaveLength(1);
+    expect(retryCompleted[0]!.input.relay_task_id).toBe('relay-retry-1');
+    inbox.settleRelay(retryCompleted[0]!.input, 'completed');
+    const settledRetry = inbox.pendingRelays('im').find(r => r.input.relay_task_id === 'relay-retry-1');
+    expect(settledRetry?.status).toBe('completed');
+  });
+
+  it('persists health reports in agent_health_outbox and removes them on deleteAgent', () => {
+    let clock = 1000;
+    const inbox = new InboxStore(':memory:', () => clock);
+
+    inbox.saveHealthReport('pa', { state: 'degraded', failure_category: 'model_unavailable' });
+    const pending1 = inbox.pendingHealthReports();
+    expect(pending1).toHaveLength(1);
+    expect(pending1[0]!.payload.state).toBe('degraded');
+
+    // A newer report overwrites before confirmation of the first
+    clock += 100;
+    inbox.saveHealthReport('pa', { state: 'healthy' });
+    inbox.confirmHealthReport('pa', 1000);
+    expect(inbox.pendingHealthReports()).toHaveLength(1);
+    expect(inbox.pendingHealthReports()[0]!.payload.state).toBe('healthy');
+
+    inbox.confirmHealthReport('pa', 1100);
+    expect(inbox.pendingHealthReports()).toHaveLength(0);
+
+    clock += 100;
+    inbox.saveHealthReport('pa', { state: 'degraded', failure_category: 'auth_failed' });
+    inbox.deletionWork('pa');
+    inbox.purgeAgent('pa', []);
+    expect(inbox.pendingHealthReports()).toHaveLength(0);
+  });
+
+  it('resolves unconsumed inputs for first-call failure once per turn without marking consumed', () => {
+    const inbox = new InboxStore(':memory:');
+    const input = makeInput({ relay_task_id: 'relay-first-call' });
+    inbox.acceptRelay(input, true, false, true);
+    const wake = inbox.wakePending('personal-agent')!;
+    inbox.notification('personal-agent', 'sess-1', 'inbox-wake:1', () => 'new inbox', false, undefined, wake);
+    inbox.admitWake('personal-agent', wake, 'sess-1', 'inbox-wake:1');
+
+    const first = inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1', '42');
+    expect(first).toHaveLength(1);
+    expect(first[0]!.input.relay_task_id).toBe('relay-first-call');
+    // Same turn deduplicated
+    expect(inbox.unconsumedInputsForWake('sess-1', 'inbox-wake:1', '42')).toHaveLength(0);
+    // Input remains unconsumed for recovery/retry
+    expect(inbox.hasUnreadTarget('personal-agent', 'c_bn8sop')).toBe(true);
+  });
+
+  it('projects agent_processing_failed bounce notice in InboxStore.read with short source_message_id and anti-loop hint', () => {
+    const inbox = new InboxStore(':memory:');
+    const refs = new ToolReferences(new DatabaseSync(':memory:'));
+    inbox.attachToolReferences(refs);
+
+    const bounceInput = makeInput({
+      relay_task_id: 'bounce-1',
+      agent_id: 'family-health-assistant',
+      message: {
+        id: 'notice-msg-1234567890abcdef1234567890',
+        content: 'Personal Agent 未能完成处理：模型服务暂时不可用',
+        sender_user_id: 'u_pa',
+        sender_type: 'system',
+        attachments: [],
+        system_notice: {
+          kind: 'agent_processing_failed',
+          agent_id: 'personal-agent',
+          agent_display_name: 'Personal Agent',
+          source_message_id: 'bfb33a2b123f48dba8c041d434d304ec',
+          failure_category: 'model_unavailable',
+          failed_at: '2026-12-10T08:33:49.340Z',
+        },
+      },
+    });
+    inbox.acceptRelay(bounceInput, true, false, true);
+    const rawRead = inbox.read('family-health-assistant', 'sess-health', 'call-bounce', { target: 'c_bn8sop' });
+    const projected = refs.result('family-health-assistant', 'inbox', rawRead, 'read') as {
+      messages: Array<{
+        system_notice?: { kind: string; source_message_id: string; failure_category: string };
+        content: Array<{ type: string; text?: string }>;
+      }>;
+    };
+    expect(projected.messages).toHaveLength(1);
+    const msg = projected.messages[0]!;
+    expect(msg.system_notice?.kind).toBe('agent_processing_failed');
+    expect(msg.system_notice?.failure_category).toBe('model_unavailable');
+    expect((msg.system_notice as Record<string, unknown>).agent_id).toBeUndefined();
+    expect(msg.system_notice?.source_message_id.length).toBeLessThanOrEqual(8);
+    expect(msg.content.some(part => (part.text ?? '').includes('Do NOT automatically resend in a loop'))).toBe(true);
+  });
+
+  it('preserves PA personal_* classification metadata on admitRetry so retried InboxStore.read keeps is_owner and actor_risk', () => {
+    const inbox = new InboxStore(':memory:');
+    const classified = makeInput({
+      relay_task_id: 'relay-pa-1',
+      agent_id: 'pa',
+      metadata: {
+        conversation_type: 'direct',
+        personal_delivery: 'participant',
+        personal_is_owner: true,
+        personal_actor_risk: { status: 'trusted', reason: 'owner' },
+      },
+      message: { id: 'm-pa-1', content: '帮我发一份日程', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    inbox.acceptRelay(classified, true, false, true);
+    const r1 = inbox.read('pa', 'sess-pa', 'c1', { target: 'c_bn8sop' });
+    inbox.commitRead('sess-pa', 'c1', [{ type: 'text', text: JSON.stringify(r1) }], false, 5);
+
+    const retry = makeInput({
+      relay_task_id: 'relay-pa-retry-1',
+      agent_id: 'pa',
+      idempotency_key: 'retry:notice-pa:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'notice-pa', retry_attempt: 1 },
+      message: { id: 'm-pa-1', content: '帮我发一份日程', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    const res = inbox.admitRetry(retry, true);
+    expect(res.hadClassifiedPrior).toBe(true);
+
+    const r2 = inbox.read('pa', 'sess-pa', 'c2', { target: 'c_bn8sop' }) as {
+      messages: Array<{ sender: { is_owner?: boolean }; actor_risk?: { status?: string; reason?: string } }>;
+    };
+    expect(r2.messages).toHaveLength(1);
+    expect(r2.messages[0]!.sender.is_owner).toBe(true);
+    expect(r2.messages[0]!.actor_risk).toEqual({ status: 'trusted', reason: 'owner' });
+  });
+
+  it('initializes review_state properly on admitRetry when no prior inbox row exists (normal global vs PA)', () => {
+    const inbox = new InboxStore(':memory:');
+    // 1. Normal global Agent with no prior row -> admitted & readable via inbox.read()
+    const normalRetry = makeInput({
+      relay_task_id: 'relay-fresh-normal',
+      agent_id: 'helper',
+      idempotency_key: 'retry:n-fresh:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'n-fresh', retry_attempt: 1 },
+      message: { id: 'm-fresh-1', content: '重新处理这条', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    const normalRes = inbox.admitRetry(normalRetry, true, { personal: false });
+    expect(normalRes.hadClassifiedPrior).toBe(false);
+    expect(inbox.reviews.get('helper', 'm-fresh-1')?.state).toBe('admitted');
+    expect(inbox.wakePending('helper')).toBeDefined();
+    const readNormal = inbox.read('helper', 'sess-h', 'call-h', { target: 'c_bn8sop' }) as { messages: Array<{ id: string }> };
+    expect(readNormal.messages.map(m => m.id)).toEqual(['m-fresh-1']);
+
+    // 2. Personal Agent with no prior row -> pending review, NOT prematurely scheduled for wake
+    const paRetry = makeInput({
+      relay_task_id: 'relay-fresh-pa',
+      agent_id: 'pa-fresh',
+      idempotency_key: 'retry:n-pa-fresh:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'n-pa-fresh', retry_attempt: 1 },
+      message: { id: 'm-pa-fresh-1', content: '新节点重试', sender_user_id: 'u_peer', sender_type: 'user', attachments: [] },
+    });
+    const paRes = inbox.admitRetry(paRetry, true, { personal: true });
+    expect(paRes.hadClassifiedPrior).toBe(false);
+    expect(inbox.reviews.get('pa-fresh', 'm-pa-fresh-1')?.state).toBe('pending');
+    expect(inbox.wakePending('pa-fresh')).toBeUndefined();
+  });
+
+  it('trusts host-marked personal_trusted_system_notice without PA LLM input review', () => {
+    expect(isTrustedPersonalInput({ personal_delivery: 'participant', personal_is_owner: false })).toBe(false);
+    expect(
+      isTrustedPersonalInput({
+        personal_delivery: 'participant',
+        personal_is_owner: false,
+        personal_trusted_system_notice: true,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('GlobalAgent turn/end health reporting and structured failure receipts', () => {
+  async function flushAsync() {
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+
+  it('does not mark degraded on /stop cancellation or fallback switch success, and reports degraded + structured meta on 503 failure', async () => {
+    const { store, inbox, binding } = agentSessionStores({
+      agentId: 'pa',
+      sessionId: 'main-pa',
+      conversationId: 'global:pa',
+      ownerId: 'owner',
+      cwd: '/tmp',
+      revision: '1',
+    });
+    const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    let events: RuntimeEvent[] = [];
+    let modelRuns: ModelRunProjection[] = [];
+
+    const agent = createGlobalAgent({
+      nodeId: 'node-1',
+      ownerId: 'owner',
+      store,
+      inbox,
+      agents: [{ agentId: 'pa', revision: '1', mode: 'global', provider: 'zhencan', model: 'claude-opus-5-5', workspace: '/tmp' }],
+      runtime: {
+        async request(method, args: { afterSeq?: number } = {}) {
+          if (method === 'session.work.root') {
+            const filtered = events.filter(e => e.seq > (args.afterSeq ?? -1));
+            const throughSeq = events.at(-1)?.seq ?? -1;
+            return { durable: true, events: filtered, modelRuns, modelVersion: String(events.length), throughSeq, more: false };
+          }
+          if (method === 'session.work.children') return { children: [] };
+          if (method === 'session.work.check') return { rootSettled: false };
+          if (method === 'session.ensure') return { sessionId: binding.sessionId };
+          if (method === 'session.submit') return { accepted: true };
+          return { durable: true, events: [], modelRuns: [] };
+        },
+      },
+      relay: {
+        async request(type, payload) {
+          sent.push({ type, payload });
+          return { type: 'ack', payload: {} };
+        },
+      },
+    });
+
+    try {
+      // 1. /stop cancelled turn must NOT emit degraded health report
+      events = [
+        { seq: 0, type: 'turn/start', time: 1000, data: { turn: 1 } },
+        { seq: 1, type: 'turn/end', time: 1001, data: { turn: 1, reason: { kind: 'cancelled' } } },
+      ];
+      await agent.recover();
+      await flushAsync();
+      expect(sent.filter(item => item.type === 'agent.health.report')).toHaveLength(0);
+
+      // 2. Fallback switching -> completed on backup emits healthy, never degraded
+      modelRuns = [
+        {
+          id: 'run-2',
+          sessionId: binding.sessionId,
+          turn: 2,
+          state: 'switching',
+          attempts: [{ turn: 2, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: '503 No available accounts' } }],
+        },
+      ];
+      events = [
+        ...events,
+        { seq: 2, type: 'turn/start', time: 2000, data: { turn: 2 } },
+        { seq: 3, type: 'turn/end', time: 2001, data: { turn: 2, reason: { kind: 'error', message: '503 No available accounts' } } },
+      ];
+      await agent.recover();
+      await flushAsync();
+      expect(sent.filter(item => item.type === 'agent.health.report')).toHaveLength(0);
+
+      modelRuns = [
+        {
+          ...modelRuns[0]!,
+          state: 'completed',
+          terminal: { kind: 'completed' },
+          switched: 'backup-model',
+          attempts: [
+            ...modelRuns[0]!.attempts,
+            { turn: 3, route: { provider: 'backup', model: 'backup-model' } },
+          ],
+        },
+      ];
+      events = [
+        ...events,
+        { seq: 4, type: 'turn/start', time: 2002, data: { turn: 3 } },
+        { seq: 5, type: 'turn/end', time: 2003, data: { turn: 3, reason: { kind: 'completed' } } },
+      ];
+      await agent.recover();
+      await flushAsync();
+      const afterFallback = sent.filter(item => item.type === 'agent.health.report');
+      expect(afterFallback).toHaveLength(1);
+      expect(afterFallback[0]!.payload.state).toBe('healthy');
+
+      // 3. First-call 503 failure before inbox.read emits degraded report + failed receipt with structured metadata
+      const inbound = makeInput({ relay_task_id: 'relay-503', agent_id: 'pa', message: { id: 'm-503', content: '查一下报告', sender_user_id: 'u_health', sender_type: 'agent', attachments: [] } });
+      inbox.acceptRelay(inbound, true, false, true);
+      const wake = inbox.wakePending('pa')!;
+      inbox.notification('pa', binding.sessionId, 'inbox-wake:503', () => 'inbox update', false, undefined, wake);
+      inbox.admitWake('pa', wake, binding.sessionId, 'inbox-wake:503');
+
+      modelRuns = [
+        ...modelRuns,
+        {
+          id: 'run-4',
+          sessionId: binding.sessionId,
+          turn: 4,
+          state: 'completed',
+          terminal: { kind: 'failed', error: { code: '503', message: '503 No available accounts' } },
+          attempts: [{ turn: 4, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: '503 No available accounts' } }],
+        },
+      ];
+      events = [
+        ...events,
+        { seq: 6, type: 'user/message', time: 3000, data: { turn: 4, source: { channel: 'inbox', messageId: 'inbox-wake:503' } } },
+        { seq: 7, type: 'turn/end', time: 3005, data: { turn: 4, reason: { kind: 'failed', error: { code: '503', message: '503 No available accounts' } } } },
+      ];
+      await agent.recover();
+      await flushAsync();
+
+      const healthReports = sent.filter(item => item.type === 'agent.health.report');
+      expect(healthReports.at(-1)?.payload).toMatchObject({
+        agent_id: 'pa',
+        state: 'degraded',
+        failure_category: 'model_unavailable',
+        failed_model: 'claude-opus-5-5',
+        turn_id: '4',
+      });
+      const failedReceipt = sent.find(
+        item => item.type === 'node.delivery_receipt' && item.payload.relay_task_id === 'relay-503' && item.payload.delivery_status === 'failed',
+      );
+      expect(failedReceipt?.payload).toMatchObject({
+        failure_category: 'model_unavailable',
+        failed_model: 'claude-opus-5-5',
+        turn_id: '4',
+      });
+    } finally {
+      await agent.stop();
+      store.close();
+    }
+  });
+});

@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Routing and Delivery Specification
 
-> 对齐: bugfix-914
+> 对齐: feat-926
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -541,7 +541,7 @@ Gateway 只把含非空真实更新对象的 self-evolution structured result �
 
 ### Requirement: agent 回复失败时即时反馈真实原因
 
-本条以下按聊天绑定、处理和自动展示的规则及 Scenario 适用于 `single_thread`。全局模式对应行为以 [global-agent](global-agent.md) 为准。 global 在对应工作轮次显示真实失败/中断状态，节点断连时显示不可确认或离线；不为此创建聊天失败气泡。
+本条以下按聊天绑定、处理和自动展示的规则及 Scenario 适用于 `single_thread`。全局模式对应行为以 [global-agent](global-agent.md) 为准：global 在对应工作轮次记录真实失败/中断状态的同时，由宿主向 IM 上报运行健康态及入站处理失败的结构化分类元数据，由 IM 持久生成带明确主语的系统提示（不把发送方消息倒退标为失败），节点断连时显示不可确认或离线。
 
 当一轮 agent 回复因故无法完成时,Gateway 即时把该条回复在消息级翻为失败态并附带可读的真实失败原因, 归属到对应 agent。该即时反馈不依赖 IM 的 idle 看门狗;看门狗仅在「整个节点失联、无法发出任何反馈」时作为最后兜底。
 

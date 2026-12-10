@@ -74,6 +74,9 @@ extension Notification.Name {
         guard let agentID = data["agent_id"].stringValue,
               let index = items.firstIndex(where: { $0.agent_id == agentID }) else { return }
         if let status = data["status"].stringValue { items[index].status = status }
+        if case let .object(map) = data, let rawHealth = map["health"] {
+            items[index].health = AgentHealthSummary.decode(from: rawHealth)
+        }
         if let desired = data["desired"].stringValue, let observed = data["observed"].stringValue {
             items[index].lifecycle_disabled = desired == "disabled" && observed == "disabled" && data["revision"] == data["applied_revision"]
         }

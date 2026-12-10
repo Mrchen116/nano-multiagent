@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { imJsonOperation } from './im-json-operation.js';
 import { workerRuntimes } from './worker-runtimes.js';
 import { workObject } from './work-event-codec.js';
+import { agentHealthSummarySchema } from './agent-health.js';
 import type { WorkUsage } from './work-events.js';
 
 const str = z.string(), num = z.number(), flag = z.boolean(), text = str.nullish();
@@ -44,7 +45,8 @@ const activitySession = z.looseObject({
 });
 const connection = {revision:num,node_connection_state:str,record_sync_state:sync,main_session_id:str.nullable(),next_cursor:str.nullable()};
 const activity = z.looseObject({...connection,main_execution:str,latest_tool:latest.extend({turn_id:str,item_id:str,session_id:str}).nullable(),
-  running_count:num.nullable(),waiting_permission_count:num.nullable(),sessions:z.array(activitySession)});
+  running_count:num.nullable(),waiting_permission_count:num.nullable(),sessions:z.array(activitySession),
+  health:agentHealthSummarySchema.nullish()});
 const graphNode = activitySession.extend({ancestor_only:flag.optional(),usage:z.object({total_tokens:num.nullable(),reported_turns:num,missing_turns:num}).optional()});
 const window = z.enum(['3d','2h']);
 const delegation = z.looseObject({...connection,window,from:str,until:str,nodes:z.array(graphNode)});

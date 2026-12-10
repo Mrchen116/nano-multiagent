@@ -616,7 +616,7 @@ BEGIN
  AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
  AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
  AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND u.username='agent:'||b.agent_id)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind')='thread_unfollowed')
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (
@@ -1179,3 +1179,40 @@ AFTER DELETE ON messages
 BEGIN
   DELETE FROM messages_fts WHERE message_id = OLD.id;
 END;
+
+CREATE TABLE IF NOT EXISTS agent_health (
+  agent_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'healthy',
+  health_epoch INTEGER NOT NULL DEFAULT 0,
+  failure_category TEXT,
+  failed_model TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_failure_at TEXT,
+  last_failure_turn_id TEXT,
+  detail TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_bounces (
+  conversation_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  notify_agent_id TEXT NOT NULL,
+  health_epoch INTEGER NOT NULL,
+  notice_message_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, failed_agent_id, notify_agent_id, health_epoch)
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_notices (
+  relay_task_id TEXT PRIMARY KEY,
+  notice_message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  active_retry_relay_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_message ON agent_failure_notices(notice_message_id);
+CREATE INDEX IF NOT EXISTS agent_failure_notices_retry ON agent_failure_notices(active_retry_relay_id);

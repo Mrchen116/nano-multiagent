@@ -13,6 +13,7 @@ import type { AgentConfiguration, AgentLifecycleSnapshot, RelayInput } from '@na
 function receipt(frame:ProtocolFrame) {
   if(frame.type==='agent.session.ensure')return {session_id:frame.payload.session_id};
   if(frame.type==='node.delivery_receipt')return {relay_task_id:frame.payload.relay_task_id};
+  if(frame.type==='agent.health.report')return {agent_id:frame.payload.agent_id,state:frame.payload.state??'healthy'};
   if(frame.type==='agent.message')return {message_id:'published',conversation_id:'room',target_id:'room',target_kind:'conversation_id',source_agent_id:'agent'};
   return {};
 }

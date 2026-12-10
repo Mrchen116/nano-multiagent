@@ -86,7 +86,7 @@ extension ChatAttachment: IMHTTPReply {
 }
 
 extension ChatMessage: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.chatCreateMessage, .chatLookupMessageAttempt]
+    static let imReplies: Set<IMNativeOperation> = [.chatCreateMessage, .chatLookupMessageAttempt, .chatRetryProcessing]
 }
 
 extension Conversation: IMHTTPReply {
@@ -94,7 +94,7 @@ extension Conversation: IMHTTPReply {
 }
 
 extension EmptyResponse: IMHTTPBody, IMHTTPReply {
-    static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket, .controlRefreshWorkers]
+    static let imRequests: Set<IMNativeOperation> = [.chatJoinConversation, .chatRelayWsTicket, .chatRetryProcessing, .controlRefreshWorkers]
     static let imReplies: Set<IMNativeOperation> = [.chatDeleteConversation, .chatDiscardInteractionBackground, .chatRemoveParticipant, .controlDeleteJob, .nodeUpdateBegin, .nodeUpdateCancel]
 }
 

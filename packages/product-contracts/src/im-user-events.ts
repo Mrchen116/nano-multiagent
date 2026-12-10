@@ -1,6 +1,7 @@
 import {eventProposal} from './event-sources.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
+import {agentHealthSummarySchema} from './agent-health.js';
 import { settingsHttp } from './im-settings-http.js';
 
 const id = z.string().min(1);
@@ -14,7 +15,7 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'agent.lifecycle.changed':settingsHttp.lifecycle.response,
   'agent.event_source.status_changed':z.object({agent_id:id,source_id:id}),
   'agent.channel.status_changed':z.object({agent_id:id,channel_id:id}),
-  'agent.status_changed':presence.extend({agent_id:id}),
+  'agent.status_changed':presence.extend({agent_id:id, health:agentHealthSummarySchema.nullish()}),
   'node.status_changed':presence,
   'node.update_changed':z.object({node_id:id}),
   'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),

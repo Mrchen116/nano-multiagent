@@ -1,19 +1,21 @@
 import type { ReactNode } from "react";
-import { Avatar, agentAvatarId } from "../../chat/components/avatar";
+import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
-type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status"> & { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
+type AgentListItem = Pick<AgentSummary, "avatar_variant" | "agent_id" | "display_name" | "description" | "node_id" | "node_name" | "node_status" | "health"> & { owner_id?: string; role?: string; lifecycle_disabled?: boolean };
 
-/** Online when the agent's owning node reports online, via the agent's own
- *  node_status first and the nodes table as fallback. */
-export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "offline" {
-  if (agent.node_status === "online") return "online";
-  if (agent.node_status === "offline") return "offline";
-  if (!agent.node_id) return "offline";
-  const node = nodes.find((n) => n.node_id === agent.node_id);
-  return node?.status === "online" ? "online" : "offline";
+/** Online when the agent's owning node reports online, degraded when online with latest turn degraded. */
+export function statusOf(agent: AgentListItem, nodes: NodeSummary[]): "online" | "degraded" | "offline" {
+  let nodeStatus: "online" | "offline" = "offline";
+  if (agent.node_status === "online") nodeStatus = "online";
+  else if (agent.node_status === "offline") nodeStatus = "offline";
+  else if (agent.node_id) {
+    const node = nodes.find((n) => n.node_id === agent.node_id);
+    nodeStatus = node?.status === "online" ? "online" : "offline";
+  }
+  return agentPresenceStatus(nodeStatus, agent.health);
 }
 
 /** Device label shown at the row's trailing edge. Same precedence as the

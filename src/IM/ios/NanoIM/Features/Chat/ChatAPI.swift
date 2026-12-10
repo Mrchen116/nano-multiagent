@@ -78,6 +78,12 @@ extension IMClient {
         do { return try await get("/im/v1/conversations/\(id.pathComponent)/message-attempts/\(key.pathComponent)", timeout: Self.lookupAttemptTimeout) }
         catch let error as APIError where error.status == 404 { return nil }
     }
+    func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws -> ChatMessage {
+        try await send(
+            "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(noticeMessageID.pathComponent)/retry-processing",
+            body: EmptyResponse()
+        )
+    }
     func upload(_ data: Data, fileName: String, contentType: String, conversationID: String) async throws -> ChatAttachment {
         try await encodedRequest(.mediaUpload, "/im/v1/uploads", body: .binary(data, contentType: contentType),
                           query: IMQuery.mediaUpload(file_name: fileName, conversation_id: conversationID))

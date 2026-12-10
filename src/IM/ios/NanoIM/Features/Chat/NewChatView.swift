@@ -173,7 +173,11 @@ struct ChatContactRow: View {
     var body: some View {
         Button(action: choose) {
             HStack(spacing: 12) {
-                AvatarView(id: .contact(contact), size: 40, online: contact.status == "online")
+                AvatarView(
+                    id: .contact(contact),
+                    size: 40,
+                    presence: contact.kind == "agent" ? contact.presenceStatus : (contact.status == "online" ? .online : nil)
+                )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(contact.display_name).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink)
                     if let disabledReason { Text(disabledReason).font(.caption).foregroundStyle(NanoTheme.muted) }
