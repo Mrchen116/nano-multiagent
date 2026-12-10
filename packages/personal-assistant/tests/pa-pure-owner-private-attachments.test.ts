@@ -82,7 +82,7 @@ it('admits trusted pure-owner-private owner_only agent attachments without owner
           };
         }
         const result = type === 'pa.sources'
-          ? { policy: { revision: 1 }, items: [{ id: 'c_private', excluded: false }, { id: 'c_ext', excluded: false }] }
+          ? { policy: { revision: 1 }, items: [{ id: 'c_private', excluded: false }, { id: 'c_ext', excluded: false }, { id: 'c_batch', excluded: false }] }
           : type === 'pa.incidents.pending' || type === 'pa.observations.read'
             ? { items: [] }
             : type === 'conversation.query'
@@ -138,6 +138,25 @@ it('admits trusted pure-owner-private owner_only agent attachments without owner
     // 5) Removed non-owner_only agent message (trusted_owner_only_agent_sender absent) also fails closed
     await product.receive(makeAttachmentInput('m-removed-team', 'c_private', 'agent', 'Old team agent file'));
     expect(inbox.reviews.get('pa', 'm-removed-team')).toMatchObject({
+      state: 'failed',
+      error_code: 'review_unavailable',
+    });
+    expect(reviewCalls).toBe(0);
+
+    // 6) Batch-review path (drainConversationReviews via inbox read) enforces the exact same rule
+    const batchTrusted = {
+      ...makeAttachmentInput('m-batch-trusted', 'c_batch', 'agent', 'Batch trusted'),
+      metadata: { personal_delivery: 'participant', personal_trusted_owner_only_agent: true, personal_is_owner: false, conversation_type: 'direct' },
+    };
+    const batchUntrusted = {
+      ...makeAttachmentInput('m-batch-untrusted', 'c_batch', 'agent', 'Batch untrusted'),
+      metadata: { personal_delivery: 'participant', personal_trusted_owner_only_agent: false, personal_is_owner: false, conversation_type: 'direct' },
+    };
+    inbox.stagePersonal(batchTrusted, true, Date.now());
+    inbox.stagePersonal(batchUntrusted, true, Date.now());
+    await call('read', { target: 'c_batch' });
+    expect(inbox.reviews.get('pa', 'm-batch-trusted')?.state).toBe('admitted');
+    expect(inbox.reviews.get('pa', 'm-batch-untrusted')).toMatchObject({
       state: 'failed',
       error_code: 'review_unavailable',
     });

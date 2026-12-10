@@ -4,6 +4,7 @@ import { readHistoryItems } from './read-history.js';
 import {
   chatAllowed,
   canAgentAccessConversation,
+  canDeliverRelayToNode,
   groupHasPrivateAgent,
   groupHasProjectAgent,
   isFeishuBoundOwnerShadow,
@@ -11,6 +12,7 @@ import {
   ownerDirect,
   providerFacts,
   publishCollaborationScopeTransitionEffects,
+  reconcileMessageDeliveryStatus,
   changeGroupMembership,
   projectGroupDirects,
   storedProviderFacts,
@@ -877,7 +879,9 @@ export class Messaging {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
         agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
-      return {m,relays:this.enqueueRelays(m,key,agents,contexts)};
+      const relays = this.enqueueRelays(m,key,agents,contexts);
+      if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
+      return {m,relays};
     });
     this.publishMessages([m]);
     if (!b.suppress_relay) {
@@ -1095,16 +1099,13 @@ export class Messaging {
   }
   /** Recheck membership, scope and lifecycle before either immediate or reconnect delivery. */
   relayEligible(task: Row, payload: Row = JSON.parse(task.payload_json)): boolean {
-    const agent = one(this.db,"SELECT a.*,u.id AS user_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE a.agent_id=? AND a.is_stale=0",payload.agent_id);
-    if(!lifecycleAllows(this.db,payload.agent_id,payload.lifecycle_revision))return false;
+    if (!canDeliverRelayToNode(this.db, task.target_node_id, payload)) return false;
     const epoch = one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', task.target_node_id)?.node_epoch ?? 0;
     if (payload.metadata?.node_epoch !== undefined && payload.metadata.node_epoch !== epoch) return false;
-    if(!agent||agent.node_id!==task.target_node_id)return false;
-    const conversation = one(this.db, 'SELECT * FROM conversations WHERE id=?', task.conversation_id);
-    if (!conversation) return false;
+    const agent = one(this.db,"SELECT a.*,u.id AS user_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE a.agent_id=? AND a.is_stale=0",payload.agent_id);
+    if(!agent)return false;
     const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',payload.agent_id,task.message_id);
-    if(entry?.projection_kind==='revoked')return agentAvailable(this.db, agent) && !!taskContextRevocation(this.db,task.message_id);
-    if(!canAgentAccessConversation(this.db, agent, conversation)) return false;
+    if(entry?.projection_kind==='revoked')return !!taskContextRevocation(this.db,task.message_id);
     if(entry)return taskContextEntryAllowed(this.db,entry);
     const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',payload.agent_id);
     const messageRow = personal ? one(this.db,'SELECT * FROM messages WHERE id=?',task.message_id) : undefined;

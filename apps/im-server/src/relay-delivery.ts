@@ -1,4 +1,4 @@
-import {cancelChatRelay, canAgentAccessConversation, chatAllowed} from './collaboration.js';
+import {cancelChatRelay, canAgentAccessConversation, chatAllowed, reconcileMessageDeliveryStatus} from './collaboration.js';
 import { all, now, one, transaction, type ImContext, type Row } from './context.js';
 
 /** Drain persisted relays through a bounded node window; socket writes are never acceptance. */
@@ -44,7 +44,10 @@ export class RelayDelivery {
         const {task, payload, agentId} = candidates.splice(index, 1)[0]!;
         if (!this.ctx.messaging.relayEligible(task, payload)) {
           if (!chatAllowed(this.ctx.db,agentId,task.message_id)) transaction(this.ctx.db,()=>cancelChatRelay(this.ctx.db,task,agentId));
-          else this.ctx.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE relay_task_id=?").run(now(),task.relay_task_id);
+          else transaction(this.ctx.db, () => {
+            this.ctx.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE relay_task_id=?").run(now(),task.relay_task_id);
+            reconcileMessageDeliveryStatus(this.ctx.db,task.message_id);
+          });
           this.retries.delete(task.relay_task_id);
           continue;
         }

@@ -14,9 +14,13 @@ interface Ports<C extends ChatConnection> {
   agentUserId(agentId:string):string;
   resolveTarget(agentId:string,target:string):string;
   access(connection:C,conversationId:string,agentId:string):void;
-  groupReply(messageId:string):void;
+  groupReply(messageId:string, options?:{deferDelivery?:boolean}):Array<{relay_task_id:string;target_node_id:string;payload_json:string;conversation_id:string}>|void;
   /** Broadcast a frame whose durable event already committed. */
   publishCommitted(frame:MessageEventFrame):void;
+  /** Wake active PA bindings after a committed non-delta event. */
+  wakePersonalEvent?(eventId:number):void;
+  /** Drain committed relay tasks to online nodes after transaction commit. */
+  deliverRelays?(relays:Array<{relay_task_id:string;target_node_id:string;payload_json:string;conversation_id:string}>):void;
 }
 /** Apply authenticated stream facts without owning transport or the application container. */
 export class ChatStreaming<C extends ChatConnection> {
@@ -82,8 +86,22 @@ export class ChatStreaming<C extends ChatConnection> {
     }
     let event:ChatEvent;
     switch(p.kind) {
-      case 'message_completed':
-        records.complete(m,p);event={type:'message.completed',data:{...records.message(m.id),content:p.final_content??m.content}};break;
+      case 'message_completed': {
+        const { frame, relays } = transaction(this.db, () => {
+          records.complete(m, p);
+          const completed = records.message(m.id);
+          const completionEvent: ChatEvent = { type: 'message.completed', data: { ...completed, content: p.final_content ?? m.content } };
+          const committedFrame = records.chatEvent(m.conversation_id, m.id, completionEvent, p.delivery_status ?? 'completed', false);
+          const enqueued = completed.delivery_status === 'completed'
+            ? (ports.groupReply(m.id, { deferDelivery: true }) ?? [])
+            : [];
+          return { frame: committedFrame, relays: enqueued };
+        });
+        ports.publishCommitted(frame);
+        ports.wakePersonalEvent?.(frame.event_id);
+        if (relays.length) ports.deliverRelays?.(relays);
+        return { kind: p.kind, run_id: p.run_id, message_id: m.id };
+      }
       case 'message_discarded': {
         // The contract makes one committed fact of the row deletion, the replayable
         // tombstone and the projection rollback; the online broadcast follows the commit
@@ -127,11 +145,7 @@ export class ChatStreaming<C extends ChatConnection> {
         if(m.awaiting_permission_at)records.heartbeat(m.id);
         event={type:'run.heartbeat',data:{source:p.source}};break;
     }
-    records.chatEvent(m.conversation_id,m.id,event,p.delivery_status??(p.kind==='message_completed'?'completed':m.delivery_status));
-    if(p.kind==='message_completed') {
-      const completed = records.message(m.id);
-      if (completed.delivery_status === 'completed') ports.groupReply(m.id);
-    }
+    records.chatEvent(m.conversation_id,m.id,event,p.delivery_status??m.delivery_status);
     return {kind:p.kind,run_id:p.run_id,message_id:m.id};
   }
 

@@ -11,7 +11,7 @@
 #### Scenario: 普通图片与文件上传
 - **GIVEN** 用户已参与一个聊天
 - **WHEN** 用户上传普通图片或通用文件（如 `.csv`、`.zip`、`.yaml`、`.pdf`、`.svg`、`.html` 或未知扩展名文件）并发送消息
-- **THEN** 具有[当前会话读取资格](auth-tenancy.md#requirement-数据面按登录身份聊天成员与资源管理归属确定访问)的人可预览和下载。未登录或无读取资格者持同一 URL 不能读取；全局 Work 可见不改变来源附件资格。
+- **THEN** 具有[当前会话读取资格](../../../../specs/im/auth-tenancy.md#requirement-数据面按登录身份聊天成员与资源管理归属确定访问)的人可预览和下载。未登录或无读取资格者持同一 URL 不能读取；全局 Work 可见不改变来源附件资格。
 - **AND** 通用文件单文件上限 25 MiB、光栅位图（PNG/JPEG/GIF/WebP）保持 10 MiB，空文件（0 字节）被拒绝；非位图扩展名缺失或未知时按扩展名表或 `application/octet-stream` 归一化存储，不按白名单拦截通用格式。
 - **AND** 所有附件下载均返回 `X-Content-Type-Options: nosniff`；非光栅位图（含 `.svg`、`.html`）额外强制返回 `Content-Disposition: attachment`（含清理后的安全 ASCII 回退文件名与 RFC 5987 UTF-8 文件名）与 `Content-Security-Policy: default-src 'none'; sandbox`（不被全局响应头覆盖），且 Web 聊天消息、草稿预览、互动卡片与 Work 卡片均按光栅位图判定内联渲染；光栅位图返回 `Content-Disposition: inline` 以保留原始文件名与后缀。
 - **AND** Gateway 可经幂等会话附件接口（`POST/GET /im/v1/conversations/:id/attachments`，要求 `file=1`、`Idempotency-Key`、写权限与生命周期校验，独立 `file:` 键命名空间）为 Agent 上传和恢复通用文件附件。

@@ -12,7 +12,7 @@ import { Gateway } from "../src/gateway.js";
 import { Messaging } from "../src/messaging.js";
 import { PersonalAgents } from "../src/personal-agent.js";
 import { Work } from "../src/work.js";
-import { applyCollaborationScopeTransitionInTx, publishCollaborationScopeTransitionEffects } from "../src/collaboration.js";
+import { applyCollaborationScopeTransitionInTx, cancelChatRelay, publishCollaborationScopeTransitionEffects } from "../src/collaboration.js";
 import { one, transaction } from "../src/context.js";
 
 const tempDirs: string[] = [];
@@ -58,8 +58,10 @@ it("relays Single-Thread streamed replies in agent-to-agent DMs and skips runnin
     agentUserId: id => ctx.messaging.agentUser(id).id,
     resolveTarget: (id, target) => ctx.messaging.resolveTarget(id, target),
     access: (c, cid, id) => ctx.messaging.access({ ...c, kind: "gateway" }, cid, id, "write"),
-    groupReply: id => ctx.gateway.groupReply(id),
+    groupReply: (id, options) => ctx.gateway.groupReply(id, options),
     publishCommitted: frame => ctx.messaging.publishCommitted(frame),
+    wakePersonalEvent: eventId => ctx.messaging.wakePersonalEvent(eventId),
+    deliverRelays: relays => ctx.messaging.deliverRelays(relays),
   });
 
   // 1) Observer PA chat ('chat' has u1 + a1): turn_start must NOT insert pa_source_events
@@ -171,6 +173,48 @@ it("prevents RelayDelivery.drain head-of-line wedge and aggregates multi-agent g
   // Later receipt from first agent must NOT overwrite 'failed' back to 'completed'
   await ctx.gateway.handle(conn, "node.delivery_receipt", { node_id: "n", request_id: "rq3", relay_task_id: rA!.relay_task_id, delivery_status: "completed" });
   expect(one(db, "SELECT delivery_status FROM messages WHERE id=?", grpMsg.id)?.delivery_status).toBe("failed");
+
+  // 3) Reconcile message status when one peer reported and another peer's relay is cancelled (cancelChatRelay / drain)
+  const grpMsg2 = ctx.messaging.insertMessage("g2", "u1", "user", "Second multi-peer", [], null, "pending", { publish: false });
+  const grpRelays2 = ctx.messaging.dispatchMessageRelays(grpMsg2, { deferDelivery: true });
+  expect(grpRelays2).toHaveLength(2);
+  await ctx.gateway.handle(conn, "node.delivery_receipt", { node_id: "n", request_id: "rq4", relay_task_id: grpRelays2[0]!.relay_task_id, delivery_status: "completed" });
+  expect(one(db, "SELECT delivery_status FROM messages WHERE id=?", grpMsg2.id)?.delivery_status).toBe("pending");
+  const r2Row = one(db, "SELECT * FROM relay_tasks WHERE relay_task_id=?", grpRelays2[1]!.relay_task_id)!;
+  cancelChatRelay(db, r2Row, JSON.parse(r2Row.payload_json).agent_id);
+  expect(one(db, "SELECT delivery_status FROM messages WHERE id=?", grpMsg2.id)?.delivery_status).toBe("completed");
+});
+
+it("computes server-authoritative trusted_owner_only_agent_sender strictly for pure-owner-private active owner_only agents", () => {
+  const { db, ctx, now } = fullImSetup();
+  const principal = { node_id: "n", owner_id: "o1", node_epoch: 1 };
+  const baseArgs = { agent_id: "pa", binding_id: "b1", epoch: 1 };
+  db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('u_priv','agent:a_priv','PrivAgent','o1',?,'active')").run(now);
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,collaboration_scope,created_at,updated_at) VALUES('a_priv','o1','n','PrivAgent','global','owner_only',?,?)").run(now, now);
+  db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,created_at) VALUES('dm_priv','PrivDM','direct','o1','u_pa','company:default',?)").run(now);
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('dm_priv','u_pa'),('dm_priv','u_priv')").run();
+
+  // 1) Pure-owner-private DM + active same-owner owner_only agent -> trusted=true, is_owner=false
+  const privMsg = ctx.messaging.insertMessage("dm_priv", "u_priv", "agent", "Report", [], null, "completed");
+  const admitted = ctx.personal.admitSource(principal, { ...baseArgs, conversation_id: "dm_priv", source_message_id: privMsg.id });
+  expect(admitted).toMatchObject({ allowed: true, is_owner: false, trusted_owner_only_agent_sender: true });
+
+  // 2) Historical message authored by a removed team agent inside pure-owner-private DM -> untrusted
+  const removedTeamMsg = ctx.messaging.insertMessage("dm_priv", "a1", "agent", "Legacy team msg", [], null, "completed");
+  const removedRes = ctx.personal.admitSource(principal, { ...baseArgs, conversation_id: "dm_priv", source_message_id: removedTeamMsg.id });
+  expect(removedRes.trusted_owner_only_agent_sender).toBeUndefined();
+
+  // 3) Chat containing a non-owner_only (team) agent -> untrusted
+  db.prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,space_id,visibility,created_at) VALUES('grp_mix','Mix','group','o1','u1','company:default','private',?)").run(now);
+  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('grp_mix','u1'),('grp_mix','u_pa'),('grp_mix','u_priv'),('grp_mix','a1')").run();
+  const mixMsg = ctx.messaging.insertMessage("grp_mix", "u_priv", "agent", "In mixed group", [], null, "completed");
+  expect(ctx.personal.admitSource(principal, { ...baseArgs, conversation_id: "grp_mix", source_message_id: mixMsg.id }).trusted_owner_only_agent_sender).toBeUndefined();
+
+  // 4) Stale or upgraded-to-team sender -> untrusted
+  db.prepare("UPDATE agent_profiles SET is_stale=1 WHERE agent_id='a_priv'").run();
+  expect(ctx.personal.admitSource(principal, { ...baseArgs, conversation_id: "dm_priv", source_message_id: privMsg.id }).trusted_owner_only_agent_sender).toBeUndefined();
+  db.prepare("UPDATE agent_profiles SET is_stale=0, collaboration_scope='team' WHERE agent_id='a_priv'").run();
+  expect(ctx.personal.admitSource(principal, { ...baseArgs, conversation_id: "dm_priv", source_message_id: privMsg.id }).trusted_owner_only_agent_sender).toBeUndefined();
 });
 
 it("fixes personal-space cross-owner observation, external shadow owner_direct, resolve_target, task_cards reads, patch images, and event-source broadcast", async () => {

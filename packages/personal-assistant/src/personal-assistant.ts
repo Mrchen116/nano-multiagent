@@ -494,7 +494,7 @@ export class PersonalAssistant {
     const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
     let conversation: string;
     try {
-      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase);
+      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase, true);
     } catch (error) {
       if (this.isScopeRestricted(error)) {
         const restricted = this.scopeRestrictedResult(target);
@@ -759,11 +759,11 @@ export class PersonalAssistant {
       throw error;
     }
   }
-  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string): Promise<string> {
+  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string, create = false): Promise<string> {
     if ([config.personal!.ownerId,`user:${config.personal!.ownerId}`,config.personal!.conversationId].includes(target)) return config.personal!.conversationId;
     const id=target.replace(/^conversation:/,'');
     if(id.startsWith('c_'))return id;
-    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target, create: true});
+    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target, ...(create ? {create: true} : {})});
     if(!result.payload.ok) {
       const err = result.payload.error as { code?: string; message?: string } | string | undefined;
       if ((typeof err === 'object' && err?.code === 'collaboration_scope_restricted') || err === 'collaboration_scope_restricted') {
