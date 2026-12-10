@@ -6,7 +6,7 @@ import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools';
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval';
 import type {} from '@deepseek-ai/dsh-permission-presets';
 import type {} from '@deepseek-ai/dsh-working-directory';
-import type { ApprovalConfiguration, MessageApprovalContext } from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime, type ApprovalConfiguration, type MessageApprovalContext } from '@nano/product-contracts';
 import type {} from '../product-bridge.js';
 import type { AgentConfiguration } from '../index.js';
 import { cordisInspectTools } from '../capabilities.js';
@@ -365,7 +365,8 @@ export class NanoApproval extends Service {
     const config = this.config(agent);
     const policy = config?.approval;
     const owner = config?.personal?.ownerId;
-    const delegation = row.runtime === 'antigravity' && dispatchCtx.dispatchSeq !== undefined ? {
+    const usesHostAuto = row.runtime === 'antigravity' || isCustomAcpWorkerRuntime(row.runtime);
+    const delegation = usesHostAuto && dispatchCtx.dispatchSeq !== undefined ? {
       root: agent.id, turn: dispatchCtx.dispatchTurn, dispatchCallId, assignment,
       humanEvidence: dispatchCtx.humanEvidence,
     } : undefined;
@@ -378,7 +379,7 @@ export class NanoApproval extends Service {
         worker:{workerId:row.workerId, label:row.label, runtime:row.runtime}, delegation, tool:action.name, input:action.input,
       }};
       let decision: PreToolDecision = {kind:'ask', reason:'Worker requested permission.'};
-      if (row.runtime === 'antigravity') {
+      if (usesHostAuto) {
         if (policy.dangerouslySkipPermissions) decision = {kind:'allow'};
         else if (policy.enabled) {
           const before = JSON.stringify(retainInstructions(agent, [], owner));

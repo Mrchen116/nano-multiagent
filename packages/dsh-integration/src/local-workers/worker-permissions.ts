@@ -103,13 +103,29 @@ export function identifyHostedAcpTool(
   titles: string[],
   kind: string | undefined,
   input: Record<string, unknown>,
+  options: { allowGenericMcpNaming?: boolean } = {},
 ): 'bound' | 'conflict' | 'ordinary' {
   for (const { server, tools } of hosted) {
     for (const tool of tools) {
-      const direct = `mcp_${server}_${tool}`;
-      const directTitle = `Run ${direct}`;
-      const proxyTarget = input.ServerName === server && input.ToolName === tool;
-      if (!names.includes(direct) && !titles.includes(directTitle) && !proxyTarget) continue;
+      const directNames = new Set([`mcp_${server}_${tool}`]);
+      const directTitles = new Set([`Run mcp_${server}_${tool}`]);
+      if (options.allowGenericMcpNaming) {
+        for (const variant of [
+          `mcp__${server}__${tool}`,
+          `${server}.${tool}`,
+          `${server}/${tool}`,
+          `${server}:${tool}`,
+        ]) {
+          directNames.add(variant);
+          directTitles.add(variant);
+          directTitles.add(`Run ${variant}`);
+        }
+        directTitles.add(`mcp_${server}_${tool}`);
+      }
+      const proxyTarget = input?.ServerName === server && input?.ToolName === tool;
+      const hasDirectName = names.some((name) => directNames.has(name));
+      const hasDirectTitle = titles.some((title) => directTitles.has(title));
+      if (!hasDirectName && !hasDirectTitle && !proxyTarget) continue;
 
       const incompatible =
         (kind && kind !== 'other') ||
@@ -117,16 +133,21 @@ export function identifyHostedAcpTool(
         (input.ServerName != null && input.ServerName !== server) ||
         (input.ToolName != null && input.ToolName !== tool);
       if (incompatible || (!names.length && !titles.length)) return 'conflict';
-      if (names.every((name) => name === direct) && titles.every((title) => title === directTitle))
+      if (
+        names.every((name) => directNames.has(name)) &&
+        titles.every((title) => directTitles.has(title))
+      ) {
         return 'bound';
+      }
       if (
         proxyTarget &&
         names.every((name) => name === 'invoke_mcp_tool') &&
         titles.every(
           (title) => title === `MCP Tool ${tool}` || (names.length > 0 && title === 'Run invoke_mcp_tool'),
         )
-      )
+      ) {
         return 'bound';
+      }
       return 'conflict';
     }
   }

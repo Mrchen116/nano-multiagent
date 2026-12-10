@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {bool, count, id, text} from './runtime-rpc-schema.js';
-import {cliWorkerRuntimes, workerModelOptionSchema} from './worker-runtimes.js';
+import {externalCliWorkerRuntimeSchema, workerModelOptionSchema} from './worker-runtimes.js';
 
 const session = {sessionId:id};
 const origin = {...session, rootSessionId:id.optional(), workChild:bool.optional()};
@@ -30,11 +30,11 @@ export const runtimeNotifications = {
   'model.setup.notice': z.object({id,state:z.enum(['waiting','testing']),message:text.optional(),url:text.optional(),code:text.optional()}),
   'product.cancel': z.object({operationId:id}),
   'runtime.health.started': z.object({probe_id:id}),
-  'runtime.workers.models.observed': z.object({runtime:z.enum(cliWorkerRuntimes),models:z.array(workerModelOptionSchema),
+  'runtime.workers.models.observed': z.object({runtime:externalCliWorkerRuntimeSchema,models:z.array(workerModelOptionSchema),
     defaultModel:text.nullable(),resolvedPath:text.nullish()}),
   'heartbeat.subscription': z.object({...agent, enabled:bool}),
   'approval.request': z.object({...session,requestId:id,toolName:id,callId:id.optional(),reason:text.optional(),toolInput:z.unknown().optional(),
-    worker:z.object({workerId:id,label:text,runtime:id}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
+    worker:z.object({workerId:id,label:text,runtime:id,runtimeDisplayName:text.optional()}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
   'approval.resolved': z.object({...session,requestId:id,outcome:z.enum(['allowed-once','rejected','cancelled','unavailable','timed_out'])}),
 };
 

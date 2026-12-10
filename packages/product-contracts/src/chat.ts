@@ -74,7 +74,7 @@ export interface WorkerPermissionRequest extends StreamCommon {
   session_id: string;
   run_id: string;
   expires_at: number;
-  worker: {workerId: string; label: string; runtime: Exclude<WorkerRuntime, 'dsh'>};
+  worker: {workerId: string; label: string; runtime: Exclude<WorkerRuntime, 'dsh'>; runtime_display_name?: string};
   permission_request: ChatPermission & {
     request_id: string; call_id: string; tool_name: string; question: string; tool_input: Record<string, unknown>;
   };

@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {bool, count, dataObject, id, ids, input, rpc, text} from './runtime-rpc-schema.js';
-import {agentWorkerPolicySchema, registeredDshModelSchema, workerRuntimeCatalogItemSchema, workerRuntimes} from './worker-runtimes.js';
+import {agentWorkerPolicySchema, registeredDshModelSchema, resolvedAcpWorkerLaunchConfigSchema, workerRuntimeCatalogItemSchema, workerRuntimeSchema} from './worker-runtimes.js';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {capabilityBlock} from './capabilities.js';
 import {
@@ -27,7 +27,7 @@ const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dange
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
 const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
-  mode:z.enum(['global','single_thread']).optional(),workerRuntime:z.enum(workerRuntimes).optional(),workerRuntimes:z.array(z.enum(workerRuntimes)).optional(),
+  mode:z.enum(['global','single_thread']).optional(),workerRuntime:workerRuntimeSchema.optional(),workerRuntimes:z.array(workerRuntimeSchema).optional(),
   workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),
   modelFallbacks:z.array(modelRoute).optional(),toolAllowlist:ids.optional(),skillSelection:z.object({mode:z.literal('explicit_denylist'),names:ids}).optional(),
@@ -72,10 +72,11 @@ const batch = z.object({done:bool,frames:z.array(z.unknown())});
 export const hostControl = {
   initialize:rpc(input({protocol:z.literal(1),agents:z.array(agentConfig),bindings:z.array(boundSession),ownerTimezone:id.optional(),
     workerCatalog:z.array(workerRuntimeCatalogItemSchema).optional(),registeredDshModels:z.array(registeredDshModelSchema).optional(),
+    acpWorkers:z.array(resolvedAcpWorkerLaunchConfigSchema).optional(),
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),
     lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional()})])).optional(),
-    nodeDshHome:id.optional(),channelKeyPath:id.optional(),
+    nodeDshHome:id.optional(),channelKeyPath:id.optional(),acpWorkerSecretsPath:id.optional(),
     inspectionCheckout:z.object({cwd:id,deadlineAt:z.number(),requestId:id.optional()}).optional()}),
     z.object({protocol:z.literal(1),runtime:id,version:id,agentDeletion:bool})),
   shutdown:rpc(none,z.object({stopped:z.literal(true)})),

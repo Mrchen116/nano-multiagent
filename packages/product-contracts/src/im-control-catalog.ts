@@ -1,4 +1,4 @@
-import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimes} from './worker-runtimes.js';
+import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimeSchema} from './worker-runtimes.js';
 import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {nodeUpdateView} from './im-node-update-http.js';
@@ -56,7 +56,7 @@ export const catalog = z.looseObject({
 export const approvalView = z.object({inherited_approval_rules:inherited.nullable()});
 const savedModel = model.pick({name:true,display_name:true,provider_display_name:true}).extend({provider:text.optional(),source:z.enum(['explicit','inherited'])});
 const display = z.looseObject({
-  worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(z.enum(workerRuntimes)).optional(),
+  worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(workerRuntimeSchema).optional(),
   profile_version:z.int(),derived_current:flag,models:z.array(savedModel),
   reasoning:z.object({value:text,source:z.enum(['explicit','inherited'])}).nullable(),
   features:z.array(z.object({key:text,label_i18n:text.optional(),help_i18n:text.optional(),enabled:flag.nullable(),source:text})),

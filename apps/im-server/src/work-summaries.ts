@@ -27,6 +27,7 @@ type WorkSummarySession = {
   turn_id: string | null;
   last_active_at: string | null;
   runtime?: string;
+  runtime_display_name?: string;
   has_work_records?: true;
 };
 type CompactionRow = WorkTurnRecord & {control_payload: string};
@@ -47,7 +48,7 @@ export function standaloneCompactions(db: DatabaseSync, session: string, before:
 
 type TimelineRow = WorkTurnRecord & {scope: string; maintenance_stage?: string | null; maintenance_title?: string | null};
 type WorkLifetimeUsage = {total_tokens: number | null; reported_turns: number; missing_turns: number};
-type WorkGraphNode = WorkSummarySession & {ancestor_only: boolean; runtime?: string; usage?: WorkLifetimeUsage};
+type WorkGraphNode = WorkSummarySession & {ancestor_only: boolean; runtime?: string; runtime_display_name?: string; usage?: WorkLifetimeUsage};
 
 const latestTurnJoin = `LEFT JOIN agent_work_turns t ON t.session_id=s.session_id AND t.turn_id=(
   SELECT turn_id FROM agent_work_turns WHERE session_id=s.session_id ORDER BY seq DESC LIMIT 1
@@ -149,9 +150,9 @@ export class WorkSummaries {
     const sessions = rows.slice(0, limit).map(row => {
       if (row.scope !== 'worker') return complete ? row : {...row, status:'unknown'};
       const worker = one(this.db, `SELECT json_extract(s.payload,'$.worker_records_revision') AS detailed,
-          json_extract(s.payload,'$.runtime') AS runtime,t.turn_id,json_extract(t.payload,'$.status') AS turn_status
+          json_extract(s.payload,'$.runtime') AS runtime,json_extract(s.payload,'$.runtime_display_name') AS runtime_display_name,t.turn_id,json_extract(t.payload,'$.status') AS turn_status
         FROM agent_work_sessions s ${latestTurnJoin} WHERE s.session_id=?`, row.session_id)!;
-      return {...row, runtime:worker.runtime, status:complete ? row.status : 'unknown',
+      return {...row, runtime:worker.runtime, ...(worker.runtime_display_name ? {runtime_display_name:worker.runtime_display_name} : {}), status:complete ? row.status : 'unknown',
         ...(worker.detailed && {has_work_records:true, turn_id:worker.turn_id,
           latest_tool:complete && worker.turn_status === 'running' ? this.latestTool(row.session_id, worker.turn_id) : null})};
     });
@@ -217,7 +218,7 @@ export class WorkSummaries {
       SELECT s.parent_session_id FROM ancestry a CROSS JOIN agent_work_sessions s USING(session_id)
       WHERE s.root_agent_id=? AND s.parent_session_id IS NOT NULL AND ${graphChild}
     )
-    SELECT ${summaryFields},json_extract(s.payload,'$.runtime') AS runtime,json_extract(s.payload,'$.worker_records_revision') AS detailed,
+    SELECT ${summaryFields},json_extract(s.payload,'$.runtime') AS runtime,json_extract(s.payload,'$.runtime_display_name') AS runtime_display_name,json_extract(s.payload,'$.worker_records_revision') AS detailed,
       CASE WHEN u.reported_turns>0 THEN u.total_tokens END AS total_tokens,
       COALESCE(u.reported_turns,0) AS reported_turns,
       COALESCE(u.ended_turns-u.reported_turns,0) AS missing_turns
@@ -226,7 +227,7 @@ export class WorkSummaries {
     LEFT JOIN agent_work_lifetime_usage u ON u.root_agent_id=s.root_agent_id
       AND u.session_id=CASE WHEN s.session_id=? THEN '' ELSE s.session_id END
     WHERE s.root_agent_id=? AND (s.scope='global_main' OR ${graphChild})
-    ORDER BY s.session_id`, ...entries, root, main, root) as Array<WorkSummarySession & WorkLifetimeUsage & {runtime:string; detailed:number | null}> : [];
+    ORDER BY s.session_id`, ...entries, root, main, root) as Array<WorkSummarySession & WorkLifetimeUsage & {runtime:string; runtime_display_name:string | null; detailed:number | null}> : [];
     const selectedSet = new Set(entries);
     const ancestors = rows.filter(row => !selectedSet.has(row.session_id)).map(row => row.session_id);
     const activeAncestors = new Set(ancestors.length ? all(this.db, `
@@ -234,10 +235,10 @@ export class WorkSummaries {
       WHERE root_agent_id=? AND session_id IN (${ancestors.map(() => '?').join(',')})
       AND type IN (${activityTypes}) AND (${activityTime}) BETWEEN ? AND ?
     `, root, ...ancestors, from, until).map(row => row.session_id) : []);
-    const nodes: WorkGraphNode[] = rows.map(({total_tokens, reported_turns, missing_turns, runtime, detailed, ...row}) => ({
+    const nodes: WorkGraphNode[] = rows.map(({total_tokens, reported_turns, missing_turns, runtime, runtime_display_name, detailed, ...row}) => ({
       ...row,
       ancestor_only: !selectedSet.has(row.session_id) && !activeAncestors.has(row.session_id),
-      ...(row.scope === 'worker' && {runtime, ...(detailed && {has_work_records:true as const,
+      ...(row.scope === 'worker' && {runtime, ...(runtime_display_name ? {runtime_display_name} : {}), ...(detailed && {has_work_records:true as const,
         latest_tool:row.turn_id ? this.latestTool(row.session_id, row.turn_id) : null})}),
       ...(row.scope !== 'worker' || reported_turns + missing_turns > 0 ? {usage:{total_tokens, reported_turns, missing_turns}} : {}),
     }));

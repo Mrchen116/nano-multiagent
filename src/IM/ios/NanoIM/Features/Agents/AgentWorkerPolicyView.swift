@@ -51,7 +51,7 @@ struct AgentWorkerPolicySection: View {
 
     @ViewBuilder
     private var rowContent: some View {
-        let subtitle = L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault)
+        let subtitle = L("默认：", "Default: ") + WorkerRuntimeOrder.displayName(effectiveDefault, catalog: capabilities?.worker_runtimes)
             + " · " + L("已开放 \(effectiveAllowed.count) 个引擎", "\(effectiveAllowed.count) enabled")
         NavigationLink {
             AgentWorkerPolicyDetailView(
@@ -133,9 +133,8 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var visibleRuntimes: [String] {
-        let allowed = Set(draft.worker_policy?.allowed_runtimes ?? [])
-        let enabled = Set(nodeEnabledRuntimes)
-        return WorkerRuntimeOrder.all.filter { enabled.contains($0) || allowed.contains($0) }
+        let allowed = draft.worker_policy?.allowed_runtimes ?? []
+        return WorkerRuntimeOrder.ordered(nodeEnabledRuntimes + allowed)
     }
 
     private var revokedRuntimes: [String] {
@@ -184,7 +183,7 @@ struct AgentWorkerPolicyDetailView: View {
             if !revokedRuntimes.isEmpty {
                 CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L("节点已停用：\(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map(WorkerRuntimeOrder.displayName).joined(separator: ", ")). Remove before saving."))
+                        Text(L("节点已停用：\(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: "、"))。移除后即可保存。", "Disabled on node: \(revokedRuntimes.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: ", ")). Remove before saving."))
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
@@ -207,7 +206,7 @@ struct AgentWorkerPolicyDetailView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         CrewdenToggleRow(
-                            title: WorkerRuntimeOrder.displayName(rt),
+                            title: WorkerRuntimeOrder.displayName(rt, catalog: catalog),
                             subtitle: statusLine(runtime: rt, entry: entry, isRevoked: isRevoked),
                             symbol: rt == "dsh" ? "sparkles" : "terminal",
                             tone: isRevoked ? .warm : (isDefault ? .brand : .neutral),
@@ -367,7 +366,7 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private func applyNormalized(_ policy: AgentWorkerPolicy) {
-        let ordered = WorkerRuntimeOrder.all.filter { policy.allowed_runtimes.contains($0) }
+        let ordered = WorkerRuntimeOrder.ordered(policy.allowed_runtimes)
         var cleanedModels: [String: WorkerRuntimeModelPolicy] = [:]
         if let raw = policy.runtime_models {
             for rt in ordered {
@@ -772,7 +771,7 @@ struct AgentWorkerRuntimeModelsView: View {
         } message: {
             Text(scopeWidenMessage)
         }
-        .navigationTitle(WorkerRuntimeOrder.displayName(runtime))
+        .navigationTitle(WorkerRuntimeOrder.displayName(runtime, snapshotName: entry?.display_name))
         .navigationBarTitleDisplayMode(.inline)
     }
 

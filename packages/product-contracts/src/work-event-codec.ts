@@ -1,5 +1,5 @@
 import type {DecodedWorkEvent, ReceivedWorkFact, WorkAppendBatch, WorkJournalEvent, WorkEventType} from './work-events.js';
-import {workerRuntimes} from './worker-runtimes.js';
+import {isWorkerRuntime} from './worker-runtimes.js';
 
 /** A domain error mapped by each HTTP/WS adapter, without coupling contracts to HTTP. */
 export class WorkEventError extends Error {}
@@ -48,9 +48,10 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
     switch (type) {
       case 'worker_state':
         if (!['parent_session_id', 'title', 'call_id'].every(key => text(p[key])) ||
-            !(workerRuntimes as readonly string[]).includes(String(p.runtime)) ||
+            !isWorkerRuntime(p.runtime) ||
             !['starting', 'running', 'completed', 'interrupted', 'failed'].includes(String(p.status)))
           throw new WorkEventError('invalid_event');
+        fields(p, ['runtime_display_name'], text);
         fields(p, ['turn_usage'], usage => workObject(usage) &&
           typeof usage.turn_id === 'string' && usage.turn_id.length > 0 &&
           (usage.total_tokens === null || typeof usage.total_tokens === 'number' &&

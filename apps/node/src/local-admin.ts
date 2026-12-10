@@ -14,7 +14,14 @@ import {
   type DesktopLocalInspectResponse,
   type DesktopWorkerProbeItem,
 } from '@nano/product-contracts/desktop-local';
-import { normalizeNodeWorkerRuntimes, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
+import {
+  normalizeNodeWorkerRuntimes,
+  type CustomAcpWorkerRuntime,
+  type CustomAcpWorkerUpsertInput,
+  type WorkerRuntime,
+  type WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts/worker-runtimes';
+import { resolveWorkerExecutable } from '@nano/dsh-integration/client';
 import { bootstrapNode } from './bootstrap.js';
 import {
   BrowserPairingRequestError,
@@ -22,7 +29,7 @@ import {
   inspectDailyBrowserStatus,
   type BrowserPairingDeps,
 } from './browser-pairing.js';
-import { NodeConfiguration, type NodeConfigurationFile } from './configuration.js';
+import { NodeConfiguration, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { bindDevice } from './device-binding.js';
 import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth } from './lifecycle.js';
 import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
@@ -41,14 +48,16 @@ export {connectionConfigPathForOrigin, inspectLocalNode, LocalAdminHttpError} fr
 
 export const desktopActiveFilePath = (configPath: string) => join(dirname(configPath), '.desktop-active.json');
 
-/** Probe local CLI worker runtimes using the unified service search path. */
-export async function probeDesktopWorkers(candidatePath?: string): Promise<DesktopWorkerProbeItem[]> {
-  const uniqueDirs = splitServicePath(
-    buildServicePath({
-      configuredPath: candidatePath,
-      basePath: process.env.PATH,
-    }),
-  );
+/** Probe local CLI and configured custom ACP worker runtimes using the unified service search path. */
+export async function probeDesktopWorkers(
+  candidatePath?: string,
+  acpWorkers?: readonly StoredAcpWorkerConfig[],
+): Promise<DesktopWorkerProbeItem[]> {
+  const effectiveSearchPath = buildServicePath({
+    configuredPath: candidatePath,
+    basePath: process.env.PATH,
+  });
+  const uniqueDirs = splitServicePath(effectiveSearchPath);
 
   const findBinary = async (binary: string): Promise<string | null> => {
     if (process.platform === 'win32') {
@@ -68,36 +77,62 @@ export async function probeDesktopWorkers(candidatePath?: string): Promise<Deskt
     return null;
   };
 
-  const [codexPath, claudePath, agyPath] = await Promise.all([
+  const [codexPath, claudePath, agyPath, customProbes] = await Promise.all([
     findBinary('codex'),
     findBinary('claude'),
     findBinary('agy'),
+    Promise.all(
+      (acpWorkers ?? []).map(async worker => {
+        const resolvedPath = await resolveWorkerExecutable(worker.command, effectiveSearchPath);
+        const envKeys = [...new Set([...(worker.env_keys ?? []), ...Object.keys(worker.env ?? {})])].sort();
+        const item: DesktopWorkerProbeItem = {
+          runtime: worker.id,
+          display_name: worker.display_name,
+          source: 'custom_acp',
+          available: resolvedPath !== null,
+          resolved_path: resolvedPath,
+          detail: resolvedPath ? `已检测到 · ${resolvedPath}` : `未找到命令 ${worker.command}`,
+          acp: {
+            command: worker.command,
+            args: [...worker.args],
+            ...(worker.mode ? { mode: worker.mode } : {}),
+            env_keys: envKeys,
+          },
+        };
+        return item;
+      }),
+    ),
   ]);
   return [
     {
       runtime: 'dsh',
+      source: 'builtin',
       available: true,
       resolved_path: process.execPath,
       detail: '内置受管 DSH 运行时已就绪',
     },
     {
       runtime: 'codex',
+      source: 'builtin',
       available: codexPath !== null,
       resolved_path: codexPath,
       detail: codexPath ? `已检测到 · ${codexPath}` : '未在当前 PATH 中找到 codex',
     },
     {
       runtime: 'claude',
+      source: 'builtin',
       available: claudePath !== null,
       resolved_path: claudePath,
       detail: claudePath ? `已检测到 · ${claudePath}` : '未在当前 PATH 中找到 claude',
     },
     {
       runtime: 'antigravity',
+      source: 'builtin',
       available: agyPath !== null,
       resolved_path: agyPath,
       detail: agyPath ? `已检测到 · ${agyPath}` : '未在当前 PATH 中找到 agy',
     },
+    ...customProbes,
   ];
 }
 
@@ -293,9 +328,151 @@ async function requestBridgeUpdateRuntimeSettings(
   });
 }
 
+function mapAcpBridgeErrorStatus(code: string): number {
+  if (code === 'foreign_owner') return 403;
+  if (code === 'acp_worker_not_found') return 404;
+  if (code === 'node_updating' || code === 'cannot_delete_last_enabled_runtime') return 409;
+  if (
+    code === 'invalid_acp_worker' ||
+    code === 'invalid_worker_runtimes' ||
+    code === 'invalid_node_runtime_settings'
+  ) {
+    return 422;
+  }
+  return 500;
+}
+
+type BridgeUpsertAcpOutcome =
+  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; catalog_item: WorkerRuntimeCatalogItem }
+  | { ok: false; status: number; code: string; message: string };
+
+async function requestBridgeUpsertAcpWorker(
+  configPath: string,
+  ownerId: string,
+  runtimeId: CustomAcpWorkerRuntime,
+  input: CustomAcpWorkerUpsertInput,
+  timeoutMs = 18_000,
+): Promise<BridgeUpsertAcpOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeUpsertAcpOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'upsert-acp-worker',
+          method: localBridgeRequests.upsertAcpWorker.shape.method.value,
+          ownerId,
+          runtime_id: runtimeId,
+          ...input,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const frame: unknown = JSON.parse(buf.slice(0, nl));
+          const success = localBridgeReplies.upsertAcpWorker.safeParse(frame);
+          const failure = localBridgeReplies.failure.safeParse(frame);
+          if (success.success && success.data.id === 'upsert-acp-worker') {
+            resolvePromise({ ok: true, ...success.data.result });
+          } else if (failure.success && failure.data.id === 'upsert-acp-worker') {
+            resolvePromise({
+              ok: false,
+              status: mapAcpBridgeErrorStatus(failure.data.code),
+              code: failure.data.code,
+              message: failure.data.message,
+            });
+          } else {
+            resolvePromise(null);
+          }
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+type BridgeDeleteAcpOutcome =
+  | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[] }
+  | { ok: false; status: number; code: string; message: string };
+
+async function requestBridgeDeleteAcpWorker(
+  configPath: string,
+  ownerId: string,
+  runtimeId: CustomAcpWorkerRuntime,
+  timeoutMs = 10_000,
+): Promise<BridgeDeleteAcpOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeDeleteAcpOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'delete-acp-worker',
+          method: localBridgeRequests.deleteAcpWorker.shape.method.value,
+          ownerId,
+          runtime_id: runtimeId,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        clearTimeout(timer);
+        try {
+          const frame: unknown = JSON.parse(buf.slice(0, nl));
+          const success = localBridgeReplies.deleteAcpWorker.safeParse(frame);
+          const failure = localBridgeReplies.failure.safeParse(frame);
+          if (success.success && success.data.id === 'delete-acp-worker') {
+            resolvePromise({ ok: true, ...success.data.result });
+          } else if (failure.success && failure.data.id === 'delete-acp-worker') {
+            resolvePromise({
+              ok: false,
+              status: mapAcpBridgeErrorStatus(failure.data.code),
+              code: failure.data.code,
+              message: failure.data.message,
+            });
+          } else {
+            resolvePromise(null);
+          }
+        } catch {
+          resolvePromise(null);
+        }
+        socket.end();
+      }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
 function catalogToDesktopProbeItems(catalog: readonly WorkerRuntimeCatalogItem[]): DesktopWorkerProbeItem[] {
   return catalog.map(item => ({
     runtime: item.runtime,
+    ...(item.display_name ? { display_name: item.display_name } : {}),
+    ...(item.source ? { source: item.source } : {}),
     available: item.available,
     resolved_path: item.resolved_path,
     detail: item.detail,
@@ -303,6 +480,7 @@ function catalogToDesktopProbeItems(catalog: readonly WorkerRuntimeCatalogItem[]
     default_model: item.default_model,
     models: item.models,
     checked_at: item.checked_at,
+    ...(item.acp ? { acp: item.acp } : {}),
   }));
 }
 
@@ -313,6 +491,8 @@ export function annotateRestartRequiredWorkers(
 ): DesktopWorkerProbeItem[] {
   return catalogToDesktopProbeItems(liveCatalog).map(item => {
     if (item.runtime === 'dsh' || item.available) return item;
+    // Custom ACP entries with a resolved path failed handshake/auth rather than PATH discovery.
+    if (item.source === 'custom_acp' && item.resolved_path) return item;
     const local = localProbes.find(probe => probe.runtime === item.runtime);
     if (local?.available && local.resolved_path) {
       return {
@@ -349,7 +529,7 @@ export async function refreshLocalNodeWorkers(input: {
   if (live) {
     const [delegated, localProbes] = await Promise.all([
       requestBridgeRefreshWorkers(config.path, input.ownerId),
-      probeDesktopWorkers(workerPath),
+      probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
     ]);
     if (delegated) {
       return {
@@ -362,14 +542,150 @@ export async function refreshLocalNodeWorkers(input: {
   const manager = new WorkerModelCatalogManager(
     () => config.ownerRoot,
     () => config.value,
-    () => probeDesktopWorkers(workerPath),
+    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
     () => buildWorkerProbeEnv(environment),
-    input.proberDeps,
+    { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
   );
   const refreshed = await manager.refresh();
   return {
     worker_runtimes: refreshed,
     workers: catalogToDesktopProbeItems(refreshed),
+    delegated_to_daemon: false,
+  };
+}
+
+/** Create or update a local custom ACP worker via the running daemon bridge or directly on disk when stopped. */
+export async function upsertLocalNodeAcpWorker(input: {
+  origin: string;
+  ownerId: string;
+  runtimeId: CustomAcpWorkerRuntime;
+  input: CustomAcpWorkerUpsertInput;
+  configPath?: string;
+  proberDeps?: WorkerModelProberDeps;
+}): Promise<{
+  worker_runtimes: WorkerRuntimeCatalogItem[];
+  workers: DesktopWorkerProbeItem[];
+  catalog_item: WorkerRuntimeCatalogItem;
+  delegated_to_daemon: boolean;
+}> {
+  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
+  if (!existsSync(configPath)) {
+    throw new LocalAdminHttpError(404, 'not_bound', 'This computer is not connected yet');
+  }
+  const config = await NodeConfiguration.read(configPath);
+  if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
+    throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
+  }
+  const environment = config.value.gateway?.environment;
+  const workerPath = configuredWorkerPath(environment);
+  const beforeState = await gatewayState(config.path);
+  const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  if (live) {
+    const bridged = await requestBridgeUpsertAcpWorker(config.path, input.ownerId, input.runtimeId, input.input);
+    if (bridged) {
+      if (!bridged.ok) {
+        throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+      }
+      const reloaded = await NodeConfiguration.read(config.path);
+      const localProbes = await probeDesktopWorkers(workerPath, reloaded.configuredAcpWorkers());
+      return {
+        worker_runtimes: bridged.worker_runtimes,
+        workers: annotateRestartRequiredWorkers(bridged.worker_runtimes, localProbes),
+        catalog_item: bridged.catalog_item,
+        delegated_to_daemon: true,
+      };
+    }
+  }
+  let applied: Awaited<ReturnType<NodeConfiguration['upsertAcpWorker']>>;
+  try {
+    applied = await config.upsertAcpWorker(input.runtimeId, input.input);
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+        ? (error as { error_code: string }).error_code
+        : 'invalid_acp_worker';
+    throw new LocalAdminHttpError(mapAcpBridgeErrorStatus(code), code, error instanceof Error ? error.message : String(error));
+  }
+  const manager = new WorkerModelCatalogManager(
+    () => config.ownerRoot,
+    () => config.value,
+    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    () => buildWorkerProbeEnv(environment),
+    { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
+  );
+  const catalog = await manager.refresh(undefined, [applied.runtimeId]);
+  const catalogItem = catalog.find(item => item.runtime === applied.runtimeId);
+  if (!catalogItem) {
+    throw new LocalAdminHttpError(500, 'acp_worker_upsert_failed', 'Saved custom ACP worker missing from catalog');
+  }
+  return {
+    worker_runtimes: catalog,
+    workers: catalogToDesktopProbeItems(catalog),
+    catalog_item: catalogItem,
+    delegated_to_daemon: false,
+  };
+}
+
+/** Delete a local custom ACP worker via the running daemon bridge or directly on disk when stopped. */
+export async function deleteLocalNodeAcpWorker(input: {
+  origin: string;
+  ownerId: string;
+  runtimeId: CustomAcpWorkerRuntime;
+  configPath?: string;
+  proberDeps?: WorkerModelProberDeps;
+}): Promise<{
+  worker_runtimes: WorkerRuntimeCatalogItem[];
+  workers: DesktopWorkerProbeItem[];
+  delegated_to_daemon: boolean;
+}> {
+  const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
+  if (!existsSync(configPath)) {
+    throw new LocalAdminHttpError(404, 'not_bound', 'This computer is not connected yet');
+  }
+  const config = await NodeConfiguration.read(configPath);
+  if (!input.ownerId || config.value.node.user_id !== input.ownerId) {
+    throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
+  }
+  const environment = config.value.gateway?.environment;
+  const workerPath = configuredWorkerPath(environment);
+  const beforeState = await gatewayState(config.path);
+  const live = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
+  if (live) {
+    const bridged = await requestBridgeDeleteAcpWorker(config.path, input.ownerId, input.runtimeId);
+    if (bridged) {
+      if (!bridged.ok) {
+        throw new LocalAdminHttpError(bridged.status, bridged.code, bridged.message);
+      }
+      const reloaded = await NodeConfiguration.read(config.path);
+      const localProbes = await probeDesktopWorkers(workerPath, reloaded.configuredAcpWorkers());
+      return {
+        worker_runtimes: bridged.worker_runtimes,
+        workers: annotateRestartRequiredWorkers(bridged.worker_runtimes, localProbes),
+        delegated_to_daemon: true,
+      };
+    }
+  }
+  try {
+    await config.deleteAcpWorker(input.runtimeId);
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+        ? (error as { error_code: string }).error_code
+        : 'acp_worker_delete_failed';
+    throw new LocalAdminHttpError(mapAcpBridgeErrorStatus(code), code, error instanceof Error ? error.message : String(error));
+  }
+  const manager = new WorkerModelCatalogManager(
+    () => config.ownerRoot,
+    () => config.value,
+    () => probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
+    () => buildWorkerProbeEnv(environment),
+    { ...input.proberDeps, resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
+  );
+  await manager.removeRuntime(input.runtimeId);
+  const catalog = await manager.snapshot();
+  return {
+    worker_runtimes: catalog,
+    workers: catalogToDesktopProbeItems(catalog),
     delegated_to_daemon: false,
   };
 }
@@ -461,17 +777,18 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
   if (input.supervisionOnly) return loginStatus;
   const activeTasks = live ? await pingBridgeActiveTasks(configPath) : 0;
   const { proxy, userEnvironment } = extractDesktopProxySettings(value.gateway?.environment);
-  const [liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
+  const [liveCatalog, rawWorkers, cache, acpLaunches, browser, logs] = await Promise.all([
     live ? requestBridgeWorkerSnapshot(configPath, input.ownerId) : Promise.resolve(null),
-    probeDesktopWorkers(workerPath),
+    probeDesktopWorkers(workerPath, config.configuredAcpWorkers()),
     readWorkerModelsCache(config.ownerRoot),
+    config.resolveAcpWorkerLaunchConfigs(),
     inspectDailyBrowserStatus(browserPairingFile(configPath, value.node), undefined, input.browserDeps),
     readLogTail(configPath, input.logQuery),
   ]);
   const workerRuntimesList = config.enabledWorkerRuntimes();
   const workers = liveCatalog
     ? annotateRestartRequiredWorkers(liveCatalog, rawWorkers)
-    : catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache));
+    : catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache, new Set(), new Set(), acpLaunches));
   return {
     ...loginStatus,
     node_id: value.node.node_id,
@@ -696,6 +1013,7 @@ export async function updateLocalNodeConfig(input: {
     normalizedWorkerRuntimes = normalizeNodeWorkerRuntimes(
       input.update.worker_runtimes,
       input.update.worker_runtime,
+      config.allowedCustomRuntimeIds(),
     );
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

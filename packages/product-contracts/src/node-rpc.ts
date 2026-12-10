@@ -2,7 +2,12 @@ import {capabilityBlock} from './capabilities.js';
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
-import {workerRuntimes, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {
+  customAcpWorkerRuntimeSchema,
+  customAcpWorkerUpsertInputSchema,
+  workerRuntimeCatalogItemSchema,
+  workerRuntimeSchema,
+} from './worker-runtimes.js';
 import {
   chatCredentialFieldDescriptorSchema,
   credentialDeliveryModeSchema,
@@ -171,7 +176,7 @@ export const nodeCommands = {
   'node.runtime_settings.update':command(
     'node.runtime_settings.update.result',
     z.object({
-      worker_runtimes:z.array(z.enum(workerRuntimes)).nonempty().optional(),
+      worker_runtimes:z.array(workerRuntimeSchema).nonempty().optional(),
       tool_approval_model:text.nullable().optional(),
     }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined),
     z.object({
@@ -182,6 +187,29 @@ export const nodeCommands = {
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
     ),
     {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
+  ),
+  'node.acp_workers.upsert':command(
+    'node.acp_workers.upsert.result',
+    customAcpWorkerUpsertInputSchema.extend({runtime_id:customAcpWorkerRuntimeSchema}),
+    z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      catalog_item:workerRuntimeCatalogItemSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker configuration.'},
+  ),
+  'node.acp_workers.delete':command(
+    'node.acp_workers.delete.result',
+    z.object({runtime_id:customAcpWorkerRuntimeSchema}),
+    z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Custom ACP worker could not be removed.'},
   ),
   'node.approval.resolve':command('node.approval.resolve.result',z.object({workspace_root:id}),z.object({inherited_approval_rules:z.unknown()})),
   'agent.prompt.preview.request':inspection('agent.prompt.preview',previewInput.extend({agent_id:id}),preview),

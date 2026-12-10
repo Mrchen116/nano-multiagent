@@ -603,6 +603,23 @@ export function updateNodeRuntimeSettings(
   return requestJson(controlHttp.updateRuntimeSettings.request({params:{node_id:nodeId},body:payload}));
 }
 
+/** Create or update one local custom ACP worker runtime on a connected Node. */
+export function upsertNodeAcpWorker(
+  nodeId: string,
+  runtimeId: Parameters<typeof controlHttp.upsertAcpWorker.request>[0]['params']['runtime_id'],
+  payload: Parameters<typeof controlHttp.upsertAcpWorker.request>[0]['body'],
+) {
+  return requestJson(controlHttp.upsertAcpWorker.request({ params: { node_id: nodeId, runtime_id: runtimeId }, body: payload }));
+}
+
+/** Delete one local custom ACP worker runtime from a connected Node. */
+export function deleteNodeAcpWorker(
+  nodeId: string,
+  runtimeId: Parameters<typeof controlHttp.deleteAcpWorker.request>[0]['params']['runtime_id'],
+) {
+  return requestJson(controlHttp.deleteAcpWorker.request({ params: { node_id: nodeId, runtime_id: runtimeId } }));
+}
+
 export async function createNodeAgent(nodeId: string, next: NodeAgentCreateRequest) {
   const raw = await requestJson(controlHttp.create.request({params:{node_id:nodeId},body:next}));
   return normalizeAgentConfigResponse(raw);

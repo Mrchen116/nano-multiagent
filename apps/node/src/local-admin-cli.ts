@@ -35,6 +35,30 @@ const handlers = {
     const {refreshLocalNodeWorkers} = await import('./local-admin.js');
     return refreshLocalNodeWorkers({...opts, ownerId:opts.ownerId ?? ''});
   }),
+  'acp-worker-upsert': handle('acp-worker-upsert', async (input, opts) => {
+    const {upsertLocalNodeAcpWorker} = await import('./local-admin.js');
+    return upsertLocalNodeAcpWorker({
+      ...opts,
+      ownerId: opts.ownerId ?? '',
+      runtimeId: input.runtime_id,
+      input: {
+        display_name: input.display_name,
+        command: input.command,
+        args: input.args,
+        mode: input.mode,
+        env_updates: input.env_updates,
+        enable: input.enable,
+      },
+    });
+  }),
+  'acp-worker-delete': handle('acp-worker-delete', async (input, opts) => {
+    const {deleteLocalNodeAcpWorker} = await import('./local-admin.js');
+    return deleteLocalNodeAcpWorker({
+      ...opts,
+      ownerId: opts.ownerId ?? '',
+      runtimeId: input.runtime_id,
+    });
+  }),
   browser: handle('browser', async (actionInput, opts) => {
     const {manageLocalNodeBrowser} = await import('./local-admin.js');
     return manageLocalNodeBrowser({...opts, ownerId:opts.ownerId ?? '', actionInput});
