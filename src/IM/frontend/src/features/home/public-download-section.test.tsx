@@ -171,7 +171,8 @@ describe('PublicHomePage multi-platform client download entry', () => {
     );
 
     const hero = screen.getByTestId('hero-default-actions');
-    expect(within(hero).getByRole('link', { name: '创建账号' })).toHaveAttribute('href', '/register');
+    expect(within(hero).getByRole('link', { name: '下载客户端' })).toHaveAttribute('href', '#download');
+    expect(within(hero).getByRole('link', { name: '打开网页版' })).toHaveAttribute('href', '/register');
     expect(within(hero).queryByRole('link', { name: '下载 Mac 版' })).not.toBeInTheDocument();
     expect(screen.queryByText(/此 IM/)).not.toBeInTheDocument();
     expect(screen.queryByText(/轨迹直读/)).not.toBeInTheDocument();

@@ -22,15 +22,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_HERO_SRC = (
     REPO_ROOT / "output" / "crewden-hero-film" / "out" / "crewden-hero-en.mp4"
 )
+DEFAULT_HERO_ZH_SRC = (
+    REPO_ROOT / "output" / "crewden-hero-film" / "out" / "crewden-hero-zh.mp4"
+)
 DEFAULT_WALKTHROUGH_SRC = (
+    REPO_ROOT
+    / "output"
+    / "crewden-walkthrough-v5"
+    / "out"
+    / "crewden-walkthrough-zh.mp4"
+)
+DEFAULT_WALKTHROUGH_LEGACY_SRC = (
     REPO_ROOT
     / "output"
     / "crewden-walkthrough-v4"
     / "out"
     / "crewden-walkthrough-v4.mp4"
 )
+DEFAULT_WALKTHROUGH_EN_SRC = (
+    REPO_ROOT
+    / "output"
+    / "crewden-walkthrough-v5"
+    / "out"
+    / "crewden-walkthrough-en.mp4"
+)
 HERO_FILENAME = "crewden-hero-en.mp4"
-WALKTHROUGH_FILENAME = "crewden-walkthrough-v4.mp4"
+HERO_ZH_FILENAME = "crewden-hero-zh.mp4"
+WALKTHROUGH_FILENAME = "crewden-walkthrough-zh.mp4"
+WALKTHROUGH_EN_FILENAME = "crewden-walkthrough-en.mp4"
 
 
 def inspect_mp4_atoms(path: Path) -> list[str]:
@@ -222,11 +241,72 @@ def transcode_web_mp4(src: Path, dst: Path, crf: int, preset: str) -> None:
         raise
 
 
+def resolve_targets(args: argparse.Namespace) -> list[tuple[Path, Path]]:
+    """Resolve `(src, dst)` media pairs for required and optional localized variants.
+
+    Args:
+        args: Parsed CLI namespace from `main`.
+
+    Returns:
+        Ordered list of `(source_path, destination_path)` pairs to transcode and/or verify.
+    """
+    walkthrough_src: Path
+    if args.walkthrough_src is not None:
+        walkthrough_src = args.walkthrough_src
+    elif (
+        DEFAULT_WALKTHROUGH_SRC.is_file()
+        or not DEFAULT_WALKTHROUGH_LEGACY_SRC.is_file()
+    ):
+        walkthrough_src = DEFAULT_WALKTHROUGH_SRC
+    else:
+        walkthrough_src = DEFAULT_WALKTHROUGH_LEGACY_SRC
+
+    targets: list[tuple[Path, Path]] = [
+        (args.hero_src, args.out_dir / HERO_FILENAME),
+        (walkthrough_src, args.out_dir / WALKTHROUGH_FILENAME),
+    ]
+
+    hero_zh_dst = args.out_dir / HERO_ZH_FILENAME
+    if args.hero_zh_src is not None:
+        targets.append((args.hero_zh_src, hero_zh_dst))
+    elif args.check_only and hero_zh_dst.is_file():
+        targets.append((DEFAULT_HERO_ZH_SRC, hero_zh_dst))
+    elif not args.check_only and DEFAULT_HERO_ZH_SRC.is_file():
+        targets.append((DEFAULT_HERO_ZH_SRC, hero_zh_dst))
+
+    walk_en_dst = args.out_dir / WALKTHROUGH_EN_FILENAME
+    if args.walkthrough_en_src is not None:
+        targets.append((args.walkthrough_en_src, walk_en_dst))
+    elif args.check_only and walk_en_dst.is_file():
+        targets.append((DEFAULT_WALKTHROUGH_EN_SRC, walk_en_dst))
+    elif not args.check_only and DEFAULT_WALKTHROUGH_EN_SRC.is_file():
+        targets.append((DEFAULT_WALKTHROUGH_EN_SRC, walk_en_dst))
+
+    return targets
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for transcoding and validating Crewden homepage MP4 assets."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hero-src", type=Path, default=DEFAULT_HERO_SRC)
-    parser.add_argument("--walkthrough-src", type=Path, default=DEFAULT_WALKTHROUGH_SRC)
+    parser.add_argument(
+        "--hero-zh-src",
+        type=Path,
+        default=None,
+        help="Optional ZH brand trailer source MP4 (outputs crewden-hero-zh.mp4).",
+    )
+    parser.add_argument(
+        "--walkthrough-src",
+        type=Path,
+        default=None,
+        help="ZH walkthrough source MP4 (outputs crewden-walkthrough-zh.mp4).",
+    )
+    parser.add_argument(
+        "--walkthrough-en-src",
+        type=Path,
+        default=None,
+        help="Optional EN walkthrough source MP4 (outputs crewden-walkthrough-en.mp4).",
+    )
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--crf", type=int, default=21)
     parser.add_argument("--preset", type=str, default="slow")
@@ -245,10 +325,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
 
-    targets = [
-        (args.hero_src, args.out_dir / HERO_FILENAME),
-        (args.walkthrough_src, args.out_dir / WALKTHROUGH_FILENAME),
-    ]
+    targets = resolve_targets(args)
 
     if not args.check_only:
         for src, dst in targets:
