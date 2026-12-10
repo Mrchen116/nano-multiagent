@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-910
+> 对齐: feat-925
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -326,7 +326,7 @@ PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、G
 
 ### Requirement: PA 内置 skill 启动自举
 
-Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 根会话专属 `nano-pa-ecosystem`，仅 PA 根会话可见、对所有 Worker 与非 PA Agent 隐藏）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件（含旧随包 `tripai-skill`）不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `nano-pa-ecosystem`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
+Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 根会话专属：`nano-pa-ecosystem` 与 `nano-agent-management`，仅 PA 根会话可见、对所有 Worker 与非 PA Agent 隐藏）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件（含旧随包 `tripai-skill`）不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `nano-pa-ecosystem` 与 `nano-agent-management`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
 
 #### Scenario: 内置 Computer Use Skill
 
@@ -395,12 +395,12 @@ Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill
 #### Scenario: 升级自动收敛旧随包携程 Skill 且不残留重复入口
 - **GIVEN** 节点托管目录 `~/.nanoassistant/builtin-skills/personal/` 中遗留旧版随包 `tripai-skill`
 - **WHEN** 新版本 Gateway 启动完成内置 Skill 刷新
-- **THEN** 托管目录 `personal/` 仅保留 `nano-pa-ecosystem`，旧随包 `tripai-skill` 自动清除，用户全局 `~/.agents/skills/` 中的自建 Skill 保持不变
+- **THEN** 托管目录 `personal/` 保留当前随包 PA 专属 Skills（`nano-pa-ecosystem` 与 `nano-agent-management`），旧随包 `tripai-skill` 自动清除，用户全局 `~/.agents/skills/` 中的自建 Skill 保持不变
 
-#### Scenario: 7 个管家类内置 Skill 与 PA 专属生态入口均自动对所有 Worker 隐藏且独立目录可执行脚本
+#### Scenario: 7 个管家类内置 Skill 与 PA 专属内置 Skills 均自动对所有 Worker 隐藏且独立目录可执行脚本
 - **GIVEN** 一个 Global 主 Agent（含 PA）以及由其派出的 DSH 或外部 CLI Worker
 - **WHEN** 检查主 Agent 与 Worker 可见的内置 Skills，并在 Worker 中读取内置共享 Skill 的参考文档或执行其脚本
-- **THEN** `builtin-skills/root/` 下的 7 个管家类内置 Skill 对所有 Worker 均不可见，`builtin-skills/personal/` 下的 PA 专属 `nano-pa-ecosystem` 仅对 PA 根会话可见、对所有 Worker 与非 PA Agent 均不可见；`builtin-skills/shared/` 对主 Agent 与所有 Worker 均可见
+- **THEN** `builtin-skills/root/` 下的 7 个管家类内置 Skill 对所有 Worker 均不可见，`builtin-skills/personal/` 下的 PA 专属 `nano-pa-ecosystem` 与 `nano-agent-management` 仅对 PA 根会话可见、对所有 Worker 与非 PA Agent 均不可见；`builtin-skills/shared/` 对主 Agent 与所有 Worker 均可见
 - **AND** 不再向 `~/.nanoassistant/skills/` 或 `~/.agents/skills/` 写入任何随包内置 Skill 副本，脚本可从 `~/.nanoassistant/builtin-skills/` 直接执行
 
 ### Requirement: PA Agent 从有序的工作区与用户级兼容根发现 Skill
@@ -1321,7 +1321,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **GIVEN** 当前 Agent 已启用某 Nano 插件工具，存在项目/全局 `.agents/skills/` 与 `~/.nanoassistant/builtin-skills/shared/` 中的 Skill，且主 Agent 拥有 IM 聊天、正式记忆与高权管理等专属工具
 - **WHEN** 主 Agent 将任务分别派给 `dsh`、`codex`、`claude` 或 `antigravity` 一级 Worker
 - **THEN** 所有 runtime 的 Worker 在 Agent 开启 `computer_use` 且由主人授权触发时均由宿主自动激活 `computer_use`（无需主 Agent 在派工参数中手工开关）、均能调用当前 Agent 已启用的 Nano 插件工具（不含 `dsh-agent-context` 上下文工具）并走宿主审批、均能发现与读取项目/全局标准 Skill 与 `builtin-skills/shared/` 内置共享 Skill（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界），并均获得对等的通用端到端闭环职责引导（自行方案、执行、核验与按需组织自身内部帮手/独立复核，不写入针对单一沙箱报错的特化补丁）
-- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*` 以及通用根工具 `external_credential`/`dynamic_mcp`）、7 个 `root_only` 内置 Skill 与 PA 根会话专属的 `builtin-skills/personal/` 对所有 Worker 统一不可见且不可通过派工参数开启
+- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`agent_management`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*` 以及通用根工具 `external_credential`/`dynamic_mcp`）、7 个 `root_only` 内置 Skill 与 PA 根会话专属的 `builtin-skills/personal/`（含 `nano-pa-ecosystem` 与 `nano-agent-management`）对所有 Worker 统一不可见且不可通过派工参数开启
 
 ### Requirement: 主会话 fork 默认关闭，可按现有工具规则开启
 
