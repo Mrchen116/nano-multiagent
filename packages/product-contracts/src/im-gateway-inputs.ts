@@ -35,6 +35,13 @@ export const personalGatewayInputs = {
     personal.extend({action:z.literal('status'),...requestKey}),
     personal.extend({action:z.literal('create'),...source,...requestKey,configuration:z.object({agent_id:id,display_name:id})}),
   ]),
+  'pa.agent.management':z.discriminatedUnion('action',[
+    personal.extend({action:z.literal('list')}),
+    personal.extend({action:z.literal('get'),target_agent_id:id}),
+    personal.extend({action:z.literal('update'),target_agent_id:id,...source,expected_profile_version:number.positive(),changes:record}),
+    personal.extend({action:z.literal('get_role'),target_agent_id:id}),
+    personal.extend({action:z.literal('update_role'),target_agent_id:id,...source,expected_role_version:text.nullable(),content:text}),
+  ]),
   'pa.input.context':z.union([personal.extend({...source}),personal.extend({...conversation,source_message_ids:z.array(id)})]),
   'pa.source.admit':personal.extend({...conversation,...source}),
   'pa.incident.report':personal.extend({...source,reason:text,category:text.optional()}),

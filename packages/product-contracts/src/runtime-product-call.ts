@@ -64,6 +64,15 @@ export const productCalls = {
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
+  agent_management:rpc(z.object({
+    action:z.enum(['list','get','update','get_role','update_role']),
+    agent_id:id.optional(),
+    source_message_id:id.optional(),
+    expected_profile_version:z.int().positive().optional(),
+    changes:dataObject.optional(),
+    expected_role_version:text.nullable().optional(),
+    content:text.optional(),
+  }),dataObject),
   'credential.handoff.create':rpc(z.object({
     conversation_id:id.optional(),
     consumer_id:id,

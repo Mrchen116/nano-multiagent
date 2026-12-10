@@ -103,8 +103,8 @@ export const name='capability-fixture';export const inject=['tools'];export func
         expect(results.every((entry:any)=>!entry.result.isError),JSON.stringify(results)).toBe(true);
         expect(JSON.stringify(results)).toContain('OWNER_EXTENSION_EXECUTED');expect(JSON.stringify(results)).toContain('SHELL_EXECUTED');
         const catalog=await client.rpc.request('configuration.catalog',{agentId:'agent',cwd:root}) as any;
-        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation'].includes(name)));
-        if(!personal)expect(names).not.toContain('agent_creation');
+        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation','agent_management'].includes(name)));
+        if(!personal){expect(names).not.toContain('agent_creation');expect(names).not.toContain('agent_management');}
         for(const name of ['bash','read','write','web_search','web_fetch','skill_manage','plugin_manager','owner_tool','task_graph'])expect(names).toContain(name);
         expect(catalog.skills.map((skill:any)=>skill.name)).toEqual(expect.arrayContaining(['owner-skill','nano-ongoing-work']));
         expect(JSON.stringify(results.find((entry:any)=>entry.name==='skill'))).toContain('Follow Through on Ongoing Work');
@@ -136,6 +136,7 @@ export const name='capability-fixture';export const inject=['tools'];export func
         if(personal){
           expect(names).toContain('personal_sources');
           expect(names).toContain('agent_creation');
+          expect(names).toContain('agent_management');
           expect(calls.find(call=>call.method==='personal_sources').args).toEqual({action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1});
           expect(calls.find(call=>call.method==='send_message').args.text).toBe('');
           expect(calls.find(call=>call.method==='send_message').args.interactive).toEqual({format:'openui',catalog_version:'nano-iui-1',source:'root = TextContent("Draft")'});
