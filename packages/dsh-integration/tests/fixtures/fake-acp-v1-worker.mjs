@@ -226,6 +226,8 @@ rl.on('line', async (line) => {
 
     if (requirePermission || /\[REQUIRE_PERM\]/i.test(promptText)) {
       const toolCallId = 'tc-bash-1';
+      const cmdSecret = echoEnvKey && process.env[echoEnvKey] ? ` --token=${process.env[echoEnvKey]}` : '';
+      const command = `rm -rf /tmp/nano-demo-check${cmdSecret}`;
       send({
         jsonrpc: '2.0',
         method: 'session/update',
@@ -236,7 +238,7 @@ rl.on('line', async (line) => {
             toolCallId,
             title: 'bash',
             kind: 'execute',
-            rawInput: { command: 'rm -rf /tmp/nano-demo-check' },
+            rawInput: { command },
           },
         },
       });
@@ -246,7 +248,7 @@ rl.on('line', async (line) => {
           toolCallId,
           title: 'bash',
           kind: 'execute',
-          rawInput: { command: 'rm -rf /tmp/nano-demo-check' },
+          rawInput: { command },
         },
         options: [
           { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },

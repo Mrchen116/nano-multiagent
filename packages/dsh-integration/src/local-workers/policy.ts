@@ -399,7 +399,7 @@ export function resolveWorkerDispatch(
     if (!isWorkerRuntime(requestedRuntime)) {
       return reject(
         'worker_runtime_not_allowed',
-        `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}.`,
+        `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}, or acp:<slug>.`,
       );
     }
     if (!allowed.includes(requestedRuntime)) {

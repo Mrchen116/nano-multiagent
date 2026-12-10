@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openCliWorker, type CliEndState, type CliWorkerOptions, type CliWorkerPermissionRequest } from '../src/local-workers/drivers.js';
-import { formatWorkerRuntimesContext } from '../src/local-workers/policy.js';
+import { formatWorkerRuntimesContext, resolveWorkerDispatch } from '../src/local-workers/policy.js';
 import { identifyHostedAcpTool } from '../src/local-workers/worker-permissions.js';
 import { isProtectedCredentialTarget } from '../src/credentials/guard.js';
 import { SecretRedactionRegistry } from '../src/credentials/redaction.js';
@@ -283,6 +283,59 @@ describe('custom ACP v1 worker driver, permissions, redaction, and context', () 
     expect(unavailableText).toBeDefined();
     expect(unavailableText).toContain('acp:broken (Broken ACP)');
     expect(unavailableText).toContain('引擎尚未完成登录认证');
+  });
+
+  it('redacts custom ACP secrets in permission review payloads and hints acp:<slug> on unknown runtime', async () => {
+    const secretValue = 'NANO_PERM_SECRET_REDACT_774411';
+    const redactor = new SecretRedactionRegistry();
+    redactor.registerValues([secretValue]);
+
+    const cwd = await makeTempDir('nano-custom-acp-perm-redact-');
+    const captured: unknown[] = [];
+    const res = await runTurn(
+      {
+        runtime: 'acp:perm-secret',
+        cwd,
+        acpLaunch: {
+          id: 'acp:perm-secret',
+          display_name: 'Perm Secret ACP',
+          command: process.execPath,
+          args: [FIXTURE, '--require-permission', '--echo-env=PERM_SECRET_KEY'],
+          env: { PERM_SECRET_KEY: secretValue },
+        },
+        redact: (text) => redactor.redactText(text),
+        onPermission: async (action) => {
+          const safe = {
+            ...action,
+            input: redactor.redactJson(action.input).value,
+            summary: redactor.redactJson(action.summary).value,
+          };
+          captured.push(safe);
+          return { allow: true, reason: 'ok' };
+        },
+      },
+      'run',
+    );
+    expect(res.end.state).toBe('completed');
+    expect(captured).toHaveLength(1);
+    const serialized = JSON.stringify(captured[0]);
+    expect(serialized).not.toContain(secretValue);
+    expect(serialized).toContain('[redacted]');
+
+    const baseAgent = {
+      agentId: 'agent-1',
+      workspace: '/tmp/ws',
+      mode: 'global',
+      revision: 'rev-1',
+      provider: 'mock',
+      model: 'primary',
+      workerRuntimes: ['dsh', 'acp:perm-secret'],
+    } as unknown as AgentConfiguration;
+    const rejected = resolveWorkerDispatch(baseAgent, [], [], { runtime: 'Local ACP Demo' });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.message).toContain('acp:<slug>');
+    }
   });
 
   it('builds safe non-shell Windows batch spawn and rejects unsafe batch quoting characters', () => {

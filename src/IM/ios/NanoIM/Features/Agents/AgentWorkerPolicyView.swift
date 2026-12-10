@@ -339,8 +339,12 @@ struct AgentWorkerPolicyDetailView: View {
 
     private func statusLine(runtime: String, entry: WorkerRuntimeCatalogItem?, isRevoked: Bool) -> String {
         if isRevoked { return L("节点已停用", "Disabled on node") }
+        let isCustom = WorkerRuntimeOrder.isCustomAcp(runtime)
+        let customDetail = isCustom ? (entry?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
         let available = runtime == "dsh" ? true : (entry?.available ?? false)
-        if !available { return L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") }
+        if !available {
+            return customDetail.isEmpty ? L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") : customDetail
+        }
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
         let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
             L(" · 推理强度 \($0)", " · effort \($0)")
@@ -352,6 +356,9 @@ struct AgentWorkerPolicyDetailView: View {
                 ? (dshBase ?? capabilities?.platform_default_model ?? entry?.default_model)
                 : entry?.default_model
             return L("已发现 \(count) 个模型", "\(count) models discovered") + (def.map { L(" · 默认 \($0)", " · default \($0)") } ?? "") + effortSuffix
+        }
+        if !customDetail.isEmpty {
+            return customDetail + effortSuffix
         }
         return L("暂无法列出模型（仍可使用引擎默认模型）", "Model list unavailable (engine default still works)") + effortSuffix
     }
@@ -502,11 +509,18 @@ struct AgentWorkerRuntimeModelsView: View {
     }
 
     private var unavailableReason: String {
+        let customDetail = WorkerRuntimeOrder.isCustomAcp(runtime)
+            ? (entry?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : ""
         if runtime != "dsh" && !(entry?.available ?? false) {
-            return L("当前运行中的节点进程尚未检测到该引擎 CLI，安装或重启节点后刷新即可选择模型。", "The running node process has not detected this CLI yet. Install it or restart the node, then refresh.")
+            return customDetail.isEmpty
+                ? L("当前运行中的节点进程尚未检测到该引擎 CLI，安装或重启节点后刷新即可选择模型。", "The running node process has not detected this CLI yet. Install it or restart the node, then refresh.")
+                : customDetail
         }
         if entry?.model_probe_status == "unavailable" {
-            return L("暂无法从该引擎获取模型列表（请确认 CLI 已登录可用后重试）；常规任务仍可使用引擎默认模型。", "Unable to load models from this engine (verify the CLI is signed in and retry). Routine tasks still use the engine default.")
+            return customDetail.isEmpty
+                ? L("暂无法从该引擎获取模型列表（请确认 CLI 已登录可用后重试）；常规任务仍可使用引擎默认模型。", "Unable to load models from this engine (verify the CLI is signed in and retry). Routine tasks still use the engine default.")
+                : customDetail
         }
         return L("尚未探测到该引擎的可用模型列表，点击刷新后即可选择模型；常规任务将继续使用引擎默认模型。", "Models have not been probed yet. Refresh to choose from available models; routine tasks still use the engine default.")
     }

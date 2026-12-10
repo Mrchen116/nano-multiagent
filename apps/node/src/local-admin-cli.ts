@@ -26,10 +26,22 @@ const handlers = {
   inspect: handle('inspect', (_, opts) => inspectLocalNode(opts)),
   supervise: handle('supervise', (_, opts) => inspectLocalNode({...opts, supervisionOnly:true})),
   'probe-workers': handle('probe-workers', async (input, opts) => {
-    const {probeDesktopWorkers} = await import('./local-admin.js');
+    const [{ existsSync }, { connectionConfigPathForOrigin, probeDesktopWorkers }, { NodeConfiguration }] = await Promise.all([
+      import('node:fs'),
+      import('./local-admin.js'),
+      import('./configuration.js'),
+    ]);
     const current = await inspectLocalNode(opts);
     if (current.ownership === 'foreign_owner') throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
-    return {workers: await probeDesktopWorkers(input.path ?? undefined)};
+    let acpWorkers;
+    const cfgPath = connectionConfigPathForOrigin(opts.origin, opts.configPath);
+    if (existsSync(cfgPath)) {
+      const cfg = await NodeConfiguration.read(cfgPath).catch(() => null);
+      if (cfg && (!cfg.value.node.user_id || cfg.value.node.user_id === opts.ownerId)) {
+        acpWorkers = cfg.configuredAcpWorkers();
+      }
+    }
+    return {workers: await probeDesktopWorkers(input.path ?? undefined, acpWorkers)};
   }),
   'refresh-workers': handle('refresh-workers', async (_, opts) => {
     const {refreshLocalNodeWorkers} = await import('./local-admin.js');

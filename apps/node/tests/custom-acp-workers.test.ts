@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dump } from 'js-yaml';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acpWorkerSecretsPath,
   NodeConfiguration,
@@ -11,6 +11,7 @@ import {
   type NodeConfigurationFile,
 } from '../src/configuration.js';
 import { probeDesktopWorkers } from '../src/local-admin.js';
+import { runLocalAdminCli } from '../src/local-admin-cli.js';
 import {
   probeAcpV1Models,
   readWorkerModelsCache,
@@ -213,6 +214,47 @@ describe('Node custom ACP worker configuration, secrets, and probing', () => {
     });
     const cacheFile = await readWorkerModelsCache(ownerRoot);
     expect(cacheFile.runtimes['acp:authfail']?.probe_outcome).toBe('ready');
+  });
+
+  it('preserves configured custom ACP workers when Desktop probe-workers runs during PATH edits', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-probe-cli-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    await config.upsertAcpWorker('acp:demo-probe', {
+      display_name: 'Demo Probe ACP',
+      command: process.execPath,
+      args: [FIXTURE],
+      enable: true,
+    });
+    const chunks: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    });
+    const prevIsTTY = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    try {
+      const code = await runLocalAdminCli(['probe-workers'], {
+        origin: 'http://127.0.0.1:8011',
+        ownerId: 'owner-1',
+        configPath: config.path,
+      });
+      expect(code).toBe(0);
+      const parsed = JSON.parse(chunks.join('')) as {
+        ok: boolean;
+        data: { workers: Array<{ runtime: string; display_name?: string; source?: string; available: boolean }> };
+      };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.data.workers.find(w => w.runtime === 'acp:demo-probe')).toMatchObject({
+        runtime: 'acp:demo-probe',
+        display_name: 'Demo Probe ACP',
+        source: 'custom_acp',
+        available: true,
+      });
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: prevIsTTY, configurable: true });
+      writeSpy.mockRestore();
+    }
   });
 
   it('never uses shell: true in apps/node/src/worker-models.ts', async () => {

@@ -60,9 +60,18 @@
   color: var(--im-text, #22262b);
 }
 
+.acp-modal-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
 .acp-modal-body {
   padding: 14px 18px 16px;
   overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 13px;
@@ -255,7 +264,9 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 8px;
+  padding: 12px 18px 14px;
+  flex-shrink: 0;
+  background: #ffffff;
   border-top: 1px solid var(--im-border, #e5eae4);
 }
 

@@ -955,7 +955,8 @@ export class LocalWorkers {
           throw new Error(`Plugin tool "${toolName}" is not currently enabled for this worker`);
         }
         if (!currentPluginApproval) throw new Error('Worker plugin approval is unavailable');
-        const verdict = await currentPluginApproval(toolName, args, boundSignal);
+        const safeArgs = redactor ? redactJson(args) : args;
+        const verdict = await currentPluginApproval(toolName, safeArgs, boundSignal);
         if (!verdict.allow) throw new Error(verdict.reason || `Plugin tool "${toolName}" was denied`);
         boundSignal.throwIfAborted();
         // Re-check live allowlist after approval yield in case configuration changed mid-review.
@@ -1011,8 +1012,15 @@ export class LocalWorkers {
         onModelsObserved: (models, defaultModel) => {
           if (row.runtime !== 'dsh') this.onModelsObserved?.(row.runtime, models, defaultModel);
         },
-        onPermission: (action, signal) =>
-          currentPermission ? currentPermission(action, signal) : Promise.resolve({ allow: false, reason: 'No live worker approval is available.' }),
+        onPermission: (action, signal) => {
+          if (!currentPermission) {
+            return Promise.resolve({ allow: false, reason: 'No live worker approval is available.' });
+          }
+          const safeAction = redactor
+            ? { ...action, input: redactJson(action.input), summary: redactJson(action.summary) }
+            : action;
+          return currentPermission(safeAction, signal);
+        },
         onReport: (id, message) => notify(id, message, undefined, 'system-notice', message),
         onDetail: (id, rawDetail) => this.serialize(this.changes, row.workerId, async () => {
           const detail = redactJson(rawDetail);
@@ -1230,11 +1238,13 @@ export class LocalWorkers {
         if (turnId) await this.change(row, {}, {callId:dispatchCallId, turnId});
       } catch (error) {
         await this.close(id);
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const safeMessage = this.redactTextForWorker(id, rawMessage);
         await this.change(row, {
           state: 'failed',
-          latestError: clipPreview(error instanceof Error ? error.message : String(error)),
+          latestError: clipPreview(safeMessage),
         });
-        throw error;
+        throw safeMessage === rawMessage ? error : new Error(safeMessage);
       }
       return { workerId: id, accepted: true, ...(computerDeferred ? { computerDeferred: true } : {}) };
     });

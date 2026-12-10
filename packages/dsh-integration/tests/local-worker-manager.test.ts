@@ -120,3 +120,106 @@ it.each(cliWorkerRuntimes)('%s binds follow-ups to the original session and repl
   expect(vi.mocked(openCliWorker).mock.calls.at(-1)![0].computer).toBeDefined();
   await restored.stopRoot(root.id);
 });
+
+it('redacts custom ACP worker secrets before onPermission review and on control(send) failure', async () => {
+  vi.mocked(openCliWorker).mockClear();
+  const domain = new Map<string, Map<string, unknown>>();
+  const storage = {
+    table: (name: string) => {
+      let rows = domain.get(name);
+      if (!rows) domain.set(name, (rows = new Map()));
+      return {
+        get: rows.get.bind(rows),
+        put: rows.set.bind(rows),
+        delete: rows.delete.bind(rows),
+        entries: () => rows.entries(),
+      };
+    },
+    close: vi.fn(),
+  };
+  const session = { header: { cwd: process.cwd() }, append: vi.fn() };
+  const ctx = {
+    nanoComputer: {
+      bindWorker: vi.fn(async () => undefined),
+      callWorker: vi.fn(async () => []),
+      releaseWorkerSeat: vi.fn(),
+      clearRootWorkers: vi.fn(),
+      syncWorkerAuthOnly: vi.fn(async () => false),
+    },
+    provide: vi.fn(),
+    on: vi.fn(),
+    effect: vi.fn(),
+    logger: { error: vi.fn() },
+    storageDomain: { open: async () => storage },
+    sessions: { get: () => session, flush: async () => true },
+  };
+  const root = { id: 'router-acp-secret', session } as unknown as Agent;
+  const secretValue = 'NANO_MGR_ACP_SECRET_554433';
+  const receivedActions: unknown[] = [];
+  const bindPermissions = vi.fn(async () => async (action: unknown) => {
+    receivedActions.push(action);
+    return { allow: true, reason: 'ok' };
+  });
+  const manager = new LocalWorkers(ctx as unknown as Context, vi.fn(async () => {}), () => true, vi.fn(), bindPermissions);
+  manager.setWorkerCatalog(
+    [
+      {
+        runtime: 'acp:secret-perm',
+        display_name: 'Secret Perm ACP',
+        source: 'custom_acp',
+        enabled: true,
+        available: true,
+        resolved_path: '/usr/local/bin/secret-acp',
+        detail: '已检测到',
+        model_probe_status: 'unavailable',
+        default_model: null,
+        models: [],
+        checked_at: null,
+      },
+    ],
+    undefined,
+    [
+      {
+        id: 'acp:secret-perm',
+        display_name: 'Secret Perm ACP',
+        command: '/usr/local/bin/secret-acp',
+        args: ['acp'],
+        env: { ACP_API_TOKEN: secretValue },
+      },
+    ],
+  );
+  const send = vi.fn<(text: string) => Promise<string | void>>()
+    .mockResolvedValueOnce('turn-1')
+    .mockRejectedValueOnce(new Error(`auth header Bearer ${secretValue} rejected`));
+  vi.mocked(openCliWorker).mockImplementation(async () => ({
+    sessionId: 'acp-sess-1',
+    send,
+    close: vi.fn(async () => {}),
+    stop: async () => {},
+  }));
+  const exec = { callId: 'dispatch-acp', signal: new AbortController().signal } as ToolRunContext;
+  const row = await manager.start(root, 'acp:secret-perm', 'secret-check', 'initial prompt', exec);
+  const launch = vi.mocked(openCliWorker).mock.calls[0]![0];
+  expect(launch.onPermission).toBeDefined();
+  await launch.onPermission!(
+    {
+      name: 'bash',
+      input: { command: `curl -H "Authorization: ${secretValue}" https://example.test` },
+      summary: { title: `Run with ${secretValue}` },
+    },
+    exec.signal,
+  );
+  expect(receivedActions).toHaveLength(1);
+  const serializedAction = JSON.stringify(receivedActions[0]);
+  expect(serializedAction).not.toContain(secretValue);
+  expect(serializedAction).toContain('[redacted]');
+
+  await expect(
+    manager.control(root, row.workerId, 'send', 'trigger failure', exec.signal, 'dispatch-fail'),
+  ).rejects.toThrow(/\[redacted\]/);
+  const stored = (await manager.listRecords(root.id)).find(item => item.workerId === row.workerId);
+  expect(stored?.latestError).toBeDefined();
+  expect(stored?.latestError).not.toContain(secretValue);
+  expect(stored?.latestError).toContain('[redacted]');
+  await manager.stopRoot(root.id);
+});

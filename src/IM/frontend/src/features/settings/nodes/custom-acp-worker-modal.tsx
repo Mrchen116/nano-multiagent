@@ -263,7 +263,8 @@ export function CustomAcpWorkerModal({
           </button>
         </div>
 
-        <form className="acp-modal-body" onSubmit={(e) => void handleSubmit(e)}>
+        <form className="acp-modal-form" onSubmit={(e) => void handleSubmit(e)}>
+          <div className="acp-modal-body">
           <div className="acp-modal-field">
             <label htmlFor="acp-worker-display-name">{text("显示名称", "Display name")}</label>
             <input
@@ -381,8 +382,8 @@ export function CustomAcpWorkerModal({
             </div>
             <span className="acp-modal-hint">
               {text(
-                "仅写入本机受保护的 0600 密文文件，不回显明文且不会注入其他引擎。",
-                "Stored in a local 0600 secrets file on this node. Values are never echoed back or shared with other engines.",
+                "仅保存在本机受保护的密文文件中，不回显明文且不会注入其他引擎。",
+                "Stored in a protected local secrets file on this node. Values are never echoed back or shared with other engines.",
               )}
             </span>
 
@@ -491,6 +492,7 @@ export function CustomAcpWorkerModal({
               {displayedError}
             </p>
           )}
+          </div>
 
           <div className="acp-modal-footer">
             <button

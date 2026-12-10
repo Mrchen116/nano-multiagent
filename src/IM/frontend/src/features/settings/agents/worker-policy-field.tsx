@@ -535,12 +535,14 @@ export function WorkerPolicyField({
               const supportedEfforts = selectedModelOpt?.reasoning_efforts ?? [];
               const savedEffort = modelPolicy?.reasoning_effort ?? "";
 
+              const isCustomAcp = isCustomAcpWorkerRuntime(rt);
+              const customDetail = isCustomAcp ? catalogEntry?.detail?.trim() : "";
               const modelSummaryLine = isRevoked
                 ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
                 : isOfflineStale
                   ? text("节点离线，恢复在线后同步本机探测与可用模型", "Node offline; status syncs once reconnected")
                   : !isAvailable
-                    ? text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
+                    ? customDetail || text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
                     : !isChecked
                       ? (probeStatus === "ready" || probeStatus === "cached"
                           ? text(`未启用（已发现 ${models.length} 个可用模型）`, `Disabled (${models.length} models available)`)
@@ -550,10 +552,12 @@ export function WorkerPolicyField({
                             `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
                             `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
                           )
-                        : text(
-                            `暂无法列出模型（常规任务仍可使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
-                            `Model list unavailable (routine tasks still use engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
-                          );
+                        : customDetail
+                          ? `${customDetail}${savedEffort ? text(` · 推理强度 ${savedEffort}`, ` · effort ${savedEffort}`) : ""}`
+                          : text(
+                              `暂无法列出模型（常规任务仍可使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
+                              `Model list unavailable (routine tasks still use engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
+                            );
 
               const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
               const whitelistExcludesRuntimeDefault =
@@ -594,12 +598,12 @@ export function WorkerPolicyField({
                     "This computer is offline, so available models cannot be loaded. Routine tasks will still use the engine default.",
                   )
                 : !isAvailable
-                  ? text(
+                  ? customDetail || text(
                       "当前运行中的节点进程尚未检测到该引擎 CLI，安装或重启节点后刷新即可选择模型。",
                       "The running node process has not detected this CLI yet. Install it or restart the node, then refresh.",
                     )
                   : probeStatus === "unavailable"
-                    ? text(
+                    ? customDetail || text(
                         "暂无法从该引擎获取模型列表（请确认 CLI 已登录可用后重试）；常规任务仍可使用引擎默认模型。",
                         "Unable to load models from this engine (verify the CLI is signed in and retry). Routine tasks still use the engine default.",
                       )
