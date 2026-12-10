@@ -101,6 +101,17 @@ export function classifyDispatchTurn(agent: Agent): {
   };
 }
 
+const CIRCUIT_BREAKER_CONSECUTIVE_LIMIT = 3;
+const CIRCUIT_BREAKER_RECENT_LIMIT = 10;
+const CIRCUIT_BREAKER_WINDOW_SIZE = 50;
+
+interface TurnCircuitState {
+  consecutive: number;
+  recent: boolean[];
+  tripped: boolean;
+  lastReason: string;
+}
+
 /** One automatic reviewer; native dispatch, approval audit and cancellation stay native. */
 export class NanoApproval extends Service {
   static inject = ['tools', 'approval', 'permissionPresets', 'llm', 'agents', 'storageDomain', 'nanoProduct', 'ccApproval', 'codexApproval', 'workingDirectory'];
@@ -108,6 +119,8 @@ export class NanoApproval extends Service {
   private readonly epoch = randomUUID();
   private readonly configOf: (agent: Agent) => AgentConfiguration | undefined;
   private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
+  private readonly circuitStates = new Map<string, TurnCircuitState>();
+  private readonly agentTurnKeys = new Map<string, string>();
   readonly sources = new ApprovalSources();
   constructor(ctx: Context, options: NanoApprovalOptions) {
     super(ctx, 'nanoApproval');
@@ -121,10 +134,14 @@ export class NanoApproval extends Service {
     ctx.effect(() => async () => { await (await this.audit).close(); });
     ctx.permissionPresets.registerAuto(() => {});
     ctx.on('tools/pre-execute', (exec, next) => this.review(exec, next), { prepend: true });
-    ctx.on('agent/disposed', ({ agent }) => { this.sources.release(agent.id); });
+    ctx.on('agent/disposed', ({ agent }) => {
+      this.sources.release(agent.id);
+      this.clearCircuitForAgent(agent.id);
+    });
     ctx.on('approval/request', async (request, next) => {
       const outcome = await next();
       if (outcome === 'allowed-once' && request.callId && this.config(request.agent)?.approval) {
+        this.recordCircuitAllow(this.resolveCircuitScopeKey(request.agent));
         await (await this.audit).table('sessions').update(request.agent.id, entries => [...entries, {
           time: Date.now(), callId: request.callId!, tool: request.toolName, source: 'human', decision: 'allow', reason: '', consecutive: 0,
           total: entries.at(-1)?.total ?? 0,
@@ -144,7 +161,7 @@ export class NanoApproval extends Service {
     const parent = parentId && this.ctx.agents.get(parentId);
     if (agent.session.header.origin === 'subagent' && !agent.session.header.isSeeded && !delegated.get(agent.id) && parent) {
       await delegated.put(agent.id, { epoch: this.epoch, entries: [...await this.inherited(parent.id), ...await this.sources.history(parent, undefined, this.config(parent)?.mode !== 'global')],
-        codexEntries: [...await this.inherited(parent.id, true), ...retainInstructions(parent, [], this.config(parent)?.personal?.ownerId).units.map(retained_instruction=>({retained_instruction})), ...await this.sources.history(parent, undefined, this.config(parent)?.mode !== 'global', { toolResults: true, fullAssistant: true })] });
+        codexEntries: [...await this.inherited(parent.id, true), ...retainInstructions(parent, [], this.config(parent)?.personal?.ownerId).units.map(retained_instruction=>({retained_instruction})), ...await this.sources.history(parent, undefined, this.config(parent)?.mode !== 'global', { toolResults: true, fullAssistant: true, filterNoise: true })] });
     }
     if (config.approval.enabled || config.approval.dangerouslySkipPermissions) this.ctx.permissionPresets.set(agent.session, 'auto');
     // Auto selects ask as a preset side effect; restore the native delegation boundary afterward.
@@ -530,6 +547,7 @@ export class NanoApproval extends Service {
         worker:{workerId:row.workerId, label:row.label, runtime:row.runtime}, delegation, tool:action.name, input:action.input,
       }};
       let decision: PreToolDecision = {kind:'ask', reason:'Worker requested permission.'};
+      const workerScopeKey = `worker:${row.workerId}:${dispatchCallId}`;
       if (row.runtime === 'antigravity') {
         if (policy.dangerouslySkipPermissions) decision = {kind:'allow'};
         else if (policy.enabled) {
@@ -538,12 +556,16 @@ export class NanoApproval extends Service {
             source === 'worker_evidence_changed' && !dispatchCtx.interactive ? {kind:'deny', reason} : {kind:'ask', reason}, () => {
             if (JSON.stringify(retainInstructions(agent, [], owner)) !== before)
               throw new Error('Root human evidence changed during worker review');
-          });
+          }, false, undefined, workerScopeKey);
         }
       }
       signal.throwIfAborted();
       if (decision.kind === 'ask') {
-        if (dispatchCtx.interactive) return ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
+        if (dispatchCtx.interactive) {
+          const humanResult = await ask(callId, action.name, action.summary, decision.reason ?? 'Permission required', signal, policy.askTimeoutSec);
+          if (humanResult.allow) this.recordCircuitAllow(workerScopeKey);
+          return humanResult;
+        }
         const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
         await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
         return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
@@ -595,6 +617,7 @@ export class NanoApproval extends Service {
       return { allow: true, reason: 'safe_tool' };
     }
     let decision: PreToolDecision = { kind: 'ask', reason: `Permission required for plugin tool ${toolName}.` };
+    const workerScopeKey = `worker:${row.workerId}:${dispatchCtx.dispatchCallId}`;
     if (policy.enabled) {
       const owner = config.personal?.ownerId;
       const before = JSON.stringify(retainInstructions(agent, [], owner));
@@ -610,12 +633,14 @@ export class NanoApproval extends Service {
           }
         },
         true,
+        undefined,
+        workerScopeKey,
       );
     }
     signal.throwIfAborted();
     if (decision.kind === 'ask') {
       if (dispatchCtx.interactive) {
-        return dispatchCtx.ask(
+        const humanResult = await dispatchCtx.ask(
           callId,
           toolName,
           { tool: toolName, arguments: args },
@@ -623,6 +648,8 @@ export class NanoApproval extends Service {
           signal,
           policy.askTimeoutSec,
         );
+        if (humanResult.allow) this.recordCircuitAllow(workerScopeKey);
+        return humanResult;
       }
       const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
       await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
@@ -639,16 +666,81 @@ export class NanoApproval extends Service {
     };
   }
 
+  private resolveCircuitScopeKey(agent: Agent, workerScopeKey?: string): string {
+    if (workerScopeKey) return workerScopeKey;
+    const turn = agent.session.snapshotEvents().findLast(event => event.type === 'turn/start')?.data.turn ?? 0;
+    const key = `session:${agent.id}:turn:${turn}`;
+    const prev = this.agentTurnKeys.get(agent.id);
+    if (prev && prev !== key) {
+      this.circuitStates.delete(prev);
+    }
+    this.agentTurnKeys.set(agent.id, key);
+    return key;
+  }
+
+  private clearCircuitForAgent(agentId: string): void {
+    const prev = this.agentTurnKeys.get(agentId);
+    if (prev) {
+      this.circuitStates.delete(prev);
+      this.agentTurnKeys.delete(agentId);
+    }
+    const prefix = `session:${agentId}:`;
+    for (const key of this.circuitStates.keys()) {
+      if (key.startsWith(prefix)) this.circuitStates.delete(key);
+    }
+  }
+
+  private recordCircuitAllow(scopeKey: string): void {
+    const state = this.circuitStates.get(scopeKey);
+    if (!state) return;
+    state.consecutive = 0;
+    state.tripped = false;
+    state.recent.push(false);
+    if (state.recent.length > CIRCUIT_BREAKER_WINDOW_SIZE) state.recent.shift();
+  }
+
+  private recordCircuitDenial(scopeKey: string, reason: string): { tripped: boolean; consecutive: number; recentDenials: number } {
+    let state = this.circuitStates.get(scopeKey);
+    if (!state) {
+      state = { consecutive: 0, recent: [], tripped: false, lastReason: reason };
+      this.circuitStates.set(scopeKey, state);
+    }
+    state.consecutive += 1;
+    state.lastReason = reason;
+    state.recent.push(true);
+    if (state.recent.length > CIRCUIT_BREAKER_WINDOW_SIZE) state.recent.shift();
+    const recentDenials = state.recent.filter(Boolean).length;
+    if (state.consecutive >= CIRCUIT_BREAKER_CONSECUTIVE_LIMIT || recentDenials >= CIRCUIT_BREAKER_RECENT_LIMIT) {
+      state.tripped = true;
+    }
+    return { tripped: state.tripped, consecutive: state.consecutive, recentDenials };
+  }
+
   private async classifyAction(exec: ReviewAction, config: AgentConfiguration, messageContext: MessageApprovalContext | undefined,
-    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void, includeRole = false, threadReplyEvidence?: ThreadReplyEvidence): Promise<PreToolDecision> {
+    escalate: (reason:string, source:string) => Promise<PreToolDecision>, checkWorkerEvidence?: () => void, includeRole = false, threadReplyEvidence?: ThreadReplyEvidence, workerScopeKey?: string): Promise<PreToolDecision> {
     const agent = exec.agent!;
     const policy = config.approval!;
+    const route = this.route(agent, config);
+    const scopeKey = policy.rules === 'codex' ? this.resolveCircuitScopeKey(agent, workerScopeKey) : undefined;
+    if (scopeKey) {
+      const existing = this.circuitStates.get(scopeKey);
+      if (existing?.tripped) {
+        const cbReason = `Codex approval circuit breaker tripped for this turn (${existing.consecutive} consecutive / ${existing.recent.filter(Boolean).length} recent denials). Stop retrying blocked actions and report the blocker to the user or parent.`;
+        await this.record(exec, 'circuit_breaker_tripped', 'deny', cbReason, policy);
+        return {
+          kind: 'deny',
+          reason: withNonInteractiveGuidance(cbReason, agent, route, !!checkWorkerEvidence),
+          info: { name: 'NanoApprovalDenied', code: 'circuit_breaker_tripped', reason: cbReason },
+        };
+      }
+    }
     const header = agent.session.requestHeader();
     const reviewer = policy.reviewer ?? { provider: header?.config.provider ?? config.provider, model: header?.config.model ?? config.model };
     const started = Date.now();
     const unavailable = async (error: unknown, superseded?: number, source = 'classifier_unavailable'): Promise<PreToolDecision> => {
       if (exec.signal.aborted) return { kind: 'cancel' };
       const reason = `Automatic reviewer unavailable: ${String(error)}`;
+      // Non-policy unavailability never resets consecutive denials or counts as a policy verdict.
       await this.record(exec, 'classifier_unavailable', 'no_verdict', reason, policy, { reviewer, elapsedMs: Date.now() - started }, superseded);
       // Provider errors can contain the request body. Only the audit needs that diagnostic.
       const cardReason = source === 'worker_evidence_changed' ? 'Root human evidence changed during worker review.'
@@ -676,9 +768,28 @@ export class NanoApproval extends Service {
     // The audit write yields. Revalidate before publishing the gate result to native dispatch.
     try { checkWorkerEvidence?.(); } catch (error) { return unavailable(error, counts.index, 'worker_evidence_changed'); }
     try { result.assertCurrent?.(); } catch (error) { return unavailable(error, counts.index); }
-    if (verdict.behavior === 'allow') return { kind: 'allow' };
-    if (!checkWorkerEvidence && !['high', 'critical'].includes(verdict.risk ?? '') && (counts.consecutive >= policy.denyLimit || counts.total >= policy.totalDenyLimit)) return escalate(verdict.reason, 'classifier_block');
-    const route = this.route(agent, config);
+    if (verdict.behavior === 'allow') {
+      if (scopeKey) this.recordCircuitAllow(scopeKey);
+      return { kind: 'allow' };
+    }
+    const codexEscalatable = policy.rules === 'codex'
+      ? route === 'interactive' && !checkWorkerEvidence && !threadReplyEvidence && !['high', 'critical'].includes(verdict.risk ?? '')
+      : !checkWorkerEvidence && !['high', 'critical'].includes(verdict.risk ?? '');
+    if (codexEscalatable && (counts.consecutive >= policy.denyLimit || counts.total >= policy.totalDenyLimit)) {
+      return escalate(verdict.reason, 'classifier_block');
+    }
+    if (scopeKey && !codexEscalatable) {
+      const cb = this.recordCircuitDenial(scopeKey, verdict.reason);
+      if (cb.tripped) {
+        const tripReason = `${verdict.reason}\nCodex approval circuit breaker tripped for this turn (${cb.consecutive} consecutive / ${cb.recentDenials} recent denials). Stop retrying blocked actions and report the blocker to the user or parent.`;
+        await this.record(exec, 'circuit_breaker_tripped', 'deny', tripReason, policy, { reviewer, metadata });
+        return {
+          kind: 'deny',
+          reason: withNonInteractiveGuidance(tripReason, agent, route, !!checkWorkerEvidence),
+          info: { name: 'NanoApprovalDenied', code: 'circuit_breaker_tripped', reason: tripReason },
+        };
+      }
+    }
     return {
       kind: 'deny',
       reason: withNonInteractiveGuidance(verdict.reason, agent, route, !!checkWorkerEvidence),

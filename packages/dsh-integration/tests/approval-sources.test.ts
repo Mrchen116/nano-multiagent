@@ -220,7 +220,7 @@ it('retains represented user provenance across live input, history reads and rec
   const history=restored.filter(row=>row.conversations_result);
   const reviewed=reviewInput([...history,...Array.from({length:41},(_,i)=>({id:`later-${i}`,tool_result:'progress'}))],{tool:'bash',arguments:{command:'git push origin report'}},50000);
   expect(reviewed).toContain('do not merge or deploy');
-  expect(reviewed).toContain('\"pa_agent_id\":\"pa\"');
+  expect(reviewed).toContain('pa_agent_id=pa');
 });
 
 it('retains the outcome of computer actions without carrying clipboard content into reviewer history', async () => {

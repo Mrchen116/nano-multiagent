@@ -20,9 +20,10 @@ export interface ReviewPlan<T> {
   retained: () => RetainedInstructions; action: unknown; images?: readonly ImageBlock[];
   requireImageCapability?: boolean;
   liveInstructions?: () => RetainedInstructions;
+  resampleDenial?: (decision: T) => boolean;
   parse: (text:string) => T | undefined;
 }
-type Metadata = {sessionId:string;contextMode:string};
+type Metadata = {sessionId:string;contextMode:string;resampled?:boolean};
 export class ReviewFailure extends Error {
   constructor(readonly kind:'runtime'|'timeout'|'invalid_verdict'|'evidence_unavailable', message:string) { super(message); }
 }
@@ -82,6 +83,27 @@ function actualContextTokensFromEvents(added: readonly SessionEvent[], turn: num
   return total > 0 ? total : undefined;
 }
 
+function combineTurnUsage(first: unknown, second: unknown): unknown {
+  if (!first) return second;
+  if (!second) return first;
+  if (typeof first !== 'object' || typeof second !== 'object' || Array.isArray(first) || Array.isArray(second)) {
+    return second;
+  }
+  const a = first as Record<string, unknown>;
+  const b = second as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...a, ...b };
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const av = a[key];
+    const bv = b[key];
+    if (typeof av === 'number' && typeof bv === 'number') {
+      out[key] = av + bv;
+    } else if (av && bv && typeof av === 'object' && typeof bv === 'object' && !Array.isArray(av) && !Array.isArray(bv)) {
+      out[key] = combineTurnUsage(av, bv);
+    }
+  }
+  return out;
+}
+
 /** Own reviewer sessions and checkpoints; native DSH remains the request-retry owner. */
 export class ReviewSession {
   private readonly trunks=new Map<string,Trunk>();
@@ -110,7 +132,7 @@ export class ReviewSession {
     const old=trunk;
     if(!trunk||trunk.fingerprint!==fingerprint){trunk={fingerprint,busy:false};this.trunks.set(key,trunk);}
     const fork=trunk.busy; if(!fork)trunk.busy=true;
-    let checkpoint=trunk.checkpoint,reviewer=fork?undefined:trunk.reviewer,committed=false;
+    let checkpoint=trunk.checkpoint,reviewer=fork?undefined:trunk.reviewer,committed=false,discardCheckpoint=false;
     const total=new AbortController();
     const totalTimer=setTimeout(()=>total.abort(new ReviewFailure('timeout','Review total recovery deadline exceeded')),3*activityMs+2*policy.maxDelayMs);
     const lifetime=parentSignal?AbortSignal.any([parentSignal,total.signal]):total.signal;
@@ -133,6 +155,8 @@ export class ReviewSession {
       if((plan.images?.length||plan.requireImageCapability)&&!model.inputModalities?.includes('image'))throw new ReviewFailure('evidence_unavailable','Reviewer model does not support images');
       const serialized=evidence.map(row=>JSON.stringify(row));
       while(true) {
+        let attemptCheckpoint:Checkpoint|undefined=checkpoint;
+        const attemptMode=mode;
         try {
           run.signal.throwIfAborted();
           const readLive=plan.liveInstructions;
@@ -143,6 +167,8 @@ export class ReviewSession {
           });
           if(checkpoint&&(!prefix(checkpoint.rows,serialized)||checkpoint.instructionRevision!==instructionRevision)){
             checkpoint=undefined;
+            attemptCheckpoint=undefined;
+            discardCheckpoint=true;
             if(reviewer){await this.discard(reviewer);reviewer=undefined;}
             mode=fork?'fork-rebuild':'rebuild';
           }
@@ -172,11 +198,15 @@ export class ReviewSession {
           if(envelope.kind==='needs_rebuild'){
             // Normal Delta rollover resets checkpoint inline at 1.0x without consuming overflow rebuild budget.
             checkpoint=undefined;
+            attemptCheckpoint=undefined;
+            discardCheckpoint=true;
             if(reviewer){await this.discard(reviewer);reviewer=undefined;}
             mode=fork?'fork-rebuild':'rebuild';
             continue;
           }
           if(envelope.kind==='evidence_unavailable')throw new ReviewFailure('evidence_unavailable',envelope.reason);
+          // Snapshot the exact pre-attempt checkpoint used for this attempt (undefined on full/rebuild).
+          attemptCheckpoint=checkpoint;
           const input=reminder+original+envelope.input;
           run.lastAttemptInputTokens=tokenCost(input);
           if(!reviewer)reviewer=await this.create(plan,system,undefined,effectiveCeiling,systemAndToolsTokens,effort);
@@ -210,14 +240,71 @@ export class ReviewSession {
           const decision=plan.parse(text);
           if(!decision)throw new ReviewFailure('invalid_verdict','Invalid reviewer verdict');
           lifetime.throwIfAborted();
-          // A grant or withdrawal during the model call invalidates the entire verdict.
+          // A grant or withdrawal during attempt 1 invalidates the verdict before any reconsideration.
           assertCurrent?.();
+          const firstUsage=deriveTurnTokenUsage(added.slice(added.findIndex(event=>event.type==='turn/start'),added.findLastIndex(event=>event.type==='turn/end')+1));
+          const firstMetadata:Metadata={sessionId:agent.id,contextMode:mode};
+
+          // Denial Reconsideration: silently resample a terminal deny once from attemptCheckpoint.
+          if(plan.resampleDenial?.(decision)){
+            await this.discard(reviewer);
+            reviewer=undefined;
+            let secondReviewer:Reviewer|undefined;
+            try {
+              lifetime.throwIfAborted();
+              run.restart();
+              secondReviewer=await this.create(plan,system,attemptCheckpoint,effectiveCeiling,systemAndToolsTokens,effort);
+              secondReviewer.effectiveCeiling=effectiveCeiling;
+              secondReviewer.systemAndToolsTokens=systemAndToolsTokens;
+              secondReviewer.run=run;secondReviewer.input=input;secondReviewer.images=plan.images;secondReviewer.first=true;
+              const agent2=secondReviewer.handle.agent;
+              secondReviewer.start=agent2.session.snapshotEvents().length;
+              const cancel2=()=>agent2.cancel({kind:'parent'});
+              run.signal.addEventListener('abort',cancel2,{once:true});
+              try {
+                run.signal.throwIfAborted();
+                const message2=createUserMessage({content:[{type:'text',text:input},...(plan.images??[])],source:{kind:'user'}});
+                secondReviewer.inputId=message2.id;
+                agent2.followup(message2);await agent2.whenIdle();
+                run.signal.throwIfAborted();
+              } finally {run.signal.removeEventListener('abort',cancel2);secondReviewer.run=undefined;}
+              const events2=agent2.session.snapshotEvents(),added2=events2.slice(secondReviewer.start);
+              if(added2.some(event=>event.type==='compaction/start'))throw new ReviewFailure('runtime','Resample compaction');
+              const turn2=inputEvidence(added2,secondReviewer.inputId!).turn;
+              const end2=added2.findLast(event=>event.type==='turn/end'&&event.data.turn===turn2);
+              if(end2?.type!=='turn/end'||end2.data.reason.kind!=='completed')throw new ReviewFailure('runtime','Resample did not complete');
+              const last2=added2.findLast(event=>event.type==='assistant/message'&&event.data.turn===turn2);
+              const text2=last2?.type==='assistant/message'?last2.data.message.content.filter(block=>block.type==='text').map(block=>block.text).join(''):'';
+              const decision2=plan.parse(text2);
+              if(!decision2)throw new ReviewFailure('invalid_verdict','Invalid resample verdict');
+              lifetime.throwIfAborted();
+              // Post-resampling assertCurrent: propagate ContextRebuild to outer loop rather than falling back to stale denial.
+              assertCurrent?.();
+              const secondUsage=deriveTurnTokenUsage(added2.slice(added2.findIndex(event=>event.type==='turn/start'),added2.findLastIndex(event=>event.type==='turn/end')+1));
+              const lastActual2=actualContextTokensFromEvents(added2,turn2);
+              if(!fork&&this.trunks.get(key)===trunk){
+                trunk.checkpoint={rows:serialized,events:[...events2],sessionId:agent2.id,instructionRevision,lastActualContextTokens:lastActual2};
+                trunk.reviewer=secondReviewer;committed=true;discardCheckpoint=false;
+              } else {
+                await this.discard(secondReviewer);
+              }
+              secondReviewer=undefined;
+              return{kind:'decision',value:decision2,usage:combineTurnUsage(firstUsage,secondUsage),metadata:{sessionId:agent2.id,contextMode:mode,resampled:true},assertCurrent};
+            } catch(resampleError) {
+              if(secondReviewer){await this.discard(secondReviewer);secondReviewer=undefined;}
+              if(parentSignal?.aborted)return{kind:'cancelled'};
+              if(resampleError instanceof ContextRebuild)throw resampleError;
+              // Conservative fallback: keep firstDenial and Rollback (leave trunk.checkpoint at attemptCheckpoint).
+              return{kind:'decision',value:decision,usage:firstUsage,metadata:{...firstMetadata,resampled:true},assertCurrent};
+            }
+          }
+
           const lastActualContextTokens=actualContextTokensFromEvents(added,turn);
           if(!fork&&this.trunks.get(key)===trunk){
             trunk.checkpoint={rows:serialized,events:[...events],sessionId:agent.id,instructionRevision,lastActualContextTokens};
-            trunk.reviewer=reviewer;committed=true;
+            trunk.reviewer=reviewer;committed=true;discardCheckpoint=false;
           }
-          return{kind:'decision',value:decision,usage:deriveTurnTokenUsage(added.slice(added.findIndex(event=>event.type==='turn/start'),added.findLastIndex(event=>event.type==='turn/end')+1)),metadata:{sessionId:agent.id,contextMode:mode},assertCurrent};
+          return{kind:'decision',value:decision,usage:firstUsage,metadata:firstMetadata,assertCurrent};
         } catch(error) {
           if(reviewer){await this.discard(reviewer);reviewer=undefined;}
           lifetime.throwIfAborted();
@@ -225,6 +312,7 @@ export class ReviewSession {
           const isOverflow=error instanceof ContextRebuild?error.overflow:run.cause==='context_rebuild';
           const format=error instanceof ReviewFailure&&error.kind==='invalid_verdict';
           const timeout=run.cause==='attempt_timeout';
+          if(context)discardCheckpoint=true;
           if(run.retries>=2||context&&run.rebuilds>=1||format&&run.formats>=1||timeout&&policy.mode==='normal'&&run.retries>=policy.maxRetries||!context&&!format&&!timeout)throw error;
           run.retries++;
           if(context){
@@ -237,7 +325,15 @@ export class ReviewSession {
             }
           }
           if(format)run.formats++;
-          checkpoint=undefined;mode=fork?'fork-rebuild':'rebuild';run.restart();
+          if(timeout&&!context&&!format){
+            // Rollback: preserve attemptCheckpoint across transient timeout retry to keep prompt cache intact.
+            checkpoint=attemptCheckpoint;
+            mode=attemptMode;
+          } else {
+            checkpoint=undefined;
+            mode=fork?'fork-rebuild':'rebuild';
+          }
+          run.restart();
         }
       }
     } catch(error) {
@@ -247,7 +343,11 @@ export class ReviewSession {
     } finally {
       clearTimeout(totalTimer);run.clear();
       if(!committed&&reviewer)await this.discard(reviewer);
-      if(!fork){trunk.reviewer=committed?reviewer:undefined;trunk.busy=false;}
+      if(!fork){
+        if(!committed&&discardCheckpoint&&this.trunks.get(key)===trunk)trunk.checkpoint=undefined;
+        trunk.reviewer=committed?reviewer:undefined;
+        trunk.busy=false;
+      }
     }
   }
 
@@ -264,7 +364,7 @@ export class ReviewSession {
     run.clear=run.pause;run.restart();return run;
   }
   private async discard(reviewer:Reviewer){await reviewer.handle.dispose();this.active.delete(reviewer);}
-  private async create(plan:ReviewPlan<unknown>,system:string,checkpoint:Checkpoint|undefined,effectiveCeiling:number,systemAndToolsTokens:number,effort:ReasoningEffortId|undefined):Promise<Reviewer>{
+  private async create<T>(plan:ReviewPlan<T>,system:string,checkpoint:Checkpoint|undefined,effectiveCeiling:number,systemAndToolsTokens:number,effort:ReasoningEffortId|undefined):Promise<Reviewer>{
     const reviewer={start:checkpoint?.events.length??0,input:'',first:true,effectiveCeiling,systemAndToolsTokens} as Reviewer;
     const sessionId=SessionId(`nano-codex-${randomUUID()}`);
     await this.recordOwner?.(plan.parent.id, sessionId);

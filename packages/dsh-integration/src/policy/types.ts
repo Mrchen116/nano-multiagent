@@ -39,7 +39,7 @@ export interface ApprovalReviewResult {
   decision: ReviewDecision;
   usage?: unknown;
   source?: string;
-  metadata?: { sessionId?: string; contextMode?: string; risk?: string; authorization?: string };
+  metadata?: { sessionId?: string; contextMode?: string; risk?: string; authorization?: string; resampled?: boolean };
   /** Reject a verdict that became stale while awaiting host publication. */
   assertCurrent?: () => void;
 }

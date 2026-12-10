@@ -76,13 +76,14 @@ export class CodexApproval extends Service {
           units: authenticHumanUnits,
           incomplete: false,
         }),
+        resampleDenial: decision => decision.behavior === 'deny',
         parse: parseCodexDecision,
       });
       return { ...result, metadata: { ...result.metadata, risk: result.decision.risk, authorization: result.decision.authorization } };
     }
     const result=await this.execute({purpose:request.worker ? 'worker' : 'tool',parent,signal:request.exec.signal,config:request.config,reviewer:request.reviewer,
       system:async()=> (await codexPolicy(request.config.approval!)) + (request.worker ? `\n\n${workerReviewInstructions}` : ''),
-      evidence:async()=>[...codexEntries(request.sources.restoreEntries(request.inherited,false)),...await request.sources.history(parent,request.exec.callId,request.config.mode !== 'global',{toolResults:true,fullAssistant:true})],
+      evidence:async()=>[...codexEntries(request.sources.restoreEntries(request.inherited,false)),...await request.sources.history(parent,request.exec.callId,request.config.mode !== 'global',{toolResults:true,fullAssistant:true,filterNoise:true})],
       action:{name:request.exec.name,arguments:request.exec.arguments,id:request.exec.callId,schema:this.ctx.tools.schemas(parent).find(tool=>tool.name===request.exec.name),cwd:effectiveCwd,rules:request.config.approval,recipient:request.messageContext},
       retained:()=>retainInstructions(parent,request.sources.restoreEntries(request.inherited,false),request.config.personal?.ownerId),
       ...(parent.session.header.origin === 'subagent' ? { liveInstructions: () => {
@@ -90,6 +91,7 @@ export class CodexApproval extends Service {
         if (!root || root === parent) throw new ReviewFailure('evidence_unavailable', 'Delegated review cannot refresh its bound root instructions');
         return retainInstructions(root, [], request.config.personal?.ownerId);
       } } : {}),
+      resampleDenial: decision => decision.behavior === 'deny',
       parse:parseCodexDecision});
     return {...result,metadata:{...result.metadata,risk:result.decision.risk,authorization:result.decision.authorization}};
   }
