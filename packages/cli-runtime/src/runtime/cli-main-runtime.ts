@@ -124,6 +124,7 @@ interface LiveSessionSlot {
   memoryNotice?: string;
   rehydrated?: boolean;
   retryingRehydrate?: boolean;
+  skippedHostToolCallIds?: Set<string>;
 }
 
 function unsupportedForCliError(feature: string, runtime: string): Error {
@@ -1649,9 +1650,14 @@ export class CliMainRuntime {
           if (fact.type === 'tool_start') {
             const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
             const toolName = String(p.tool_name ?? '');
-            // Host MCP tools (`nano-host` / `nano-computer`) are already traced authoritatively by `onToolTrace`.
-            if (isHostMcpPrefixedTool(toolName)) return;
             const callId = String(p.call_id ?? randomUUID());
+            // Host MCP tools (`nano-host` / `nano-computer`), including Antigravity's `call_mcp_tool` wrapper,
+            // are already traced authoritatively by `onToolTrace`.
+            if (isHostMcpWrappedTool(toolName, p.arguments)) {
+              if (!slot.skippedHostToolCallIds) slot.skippedHostToolCallIds = new Set();
+              slot.skippedHostToolCallIds.add(callId);
+              return;
+            }
             const serializedArgs = typeof p.arguments === 'string'
               ? p.arguments
               : JSON.stringify(p.arguments ?? {});
@@ -1671,8 +1677,8 @@ export class CliMainRuntime {
               presentation?: { detail?: { content?: unknown } };
             };
             const toolName = String(p.tool_name ?? '');
-            if (isHostMcpPrefixedTool(toolName)) return;
             const callId = String(p.call_id ?? '');
+            if (isHostMcpPrefixedTool(toolName) || (callId && slot.skippedHostToolCallIds?.delete(callId))) return;
             if (!callId) return;
             const rawOut = p.presentation?.detail?.content;
             const outText = typeof rawOut === 'string'
@@ -2006,11 +2012,28 @@ function isHostMcpPrefixedTool(toolName: string): boolean {
   );
 }
 
+function isHostMcpWrappedTool(toolName: string, rawArgs: unknown): boolean {
+  if (isHostMcpPrefixedTool(toolName)) return true;
+  if (toolName.toLowerCase() !== 'call_mcp_tool') return false;
+  let parsed: unknown = rawArgs;
+  if (typeof rawArgs === 'string') {
+    try {
+      parsed = JSON.parse(rawArgs);
+    } catch {
+      return false;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const obj = parsed as Record<string, unknown>;
+  const server = String(obj.ServerName ?? obj.serverName ?? obj.server_name ?? obj.server ?? '').toLowerCase();
+  return server === 'nano-host' || server === 'nano-computer';
+}
+
 function normalizeTurnUsage(raw: number | WorkUsage | null | undefined): Record<string, number> | undefined {
   if (raw === null || raw === undefined) return undefined;
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw <= 0) return undefined;
-    return { inputTokens: 0, outputTokens: raw, totalTokens: raw };
+    return { inputTokens: 0, outputTokens: 0, totalTokens: raw };
   }
   const cacheRead = typeof raw.cache_read_tokens === 'number' ? raw.cache_read_tokens : undefined;
   const totalInput = typeof raw.cache_total_input_tokens === 'number'

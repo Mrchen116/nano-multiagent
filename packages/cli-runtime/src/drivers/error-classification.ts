@@ -13,8 +13,10 @@ const CODEX_AUTH_RE =
 const CODEX_RATE_RE =
   /rate_limit|rate limit|usage_limit|usage limit|quota_exceeded|quota exceeded|too many requests|limit reached|\b429\b/i;
 
+const CLAUDE_VERIFICATION_RE =
+  /account can'?t receive replies|verification portal|portal\.anthropic\.com\/verify|verify your account/i;
 const CLAUDE_AUTH_RE =
-  /not logged in|authentication_error|oauth token expired|please run \/login|invalid api key|auth(?:entication)? failed|account can'?t receive replies|verification portal|portal\.anthropic\.com\/verify|verify your account|\b401\b/i;
+  /not logged in|authentication_error|oauth token expired|please run \/login|invalid api key|auth(?:entication)? failed|\b401\b/i;
 const CLAUDE_RATE_RE =
   /rate_limit_error|rate limit|usage limit|5-hour limit|weekly limit|overloaded_error|too many requests|\b429\b/i;
 
@@ -50,6 +52,10 @@ export function classifyCliError(
     return { category: null, confirmAuthWithProbe: false };
   }
   if (runtime === 'claude') {
+    // Verification Portal blocks replies even while local OAuth cache still reports loggedIn=true.
+    if (CLAUDE_VERIFICATION_RE.test(text)) {
+      return { category: 'cli_auth_required', confirmAuthWithProbe: false };
+    }
     if (rpcCode === 401 || CLAUDE_AUTH_RE.test(text)) {
       return { category: 'cli_auth_required', confirmAuthWithProbe: true };
     }

@@ -129,6 +129,7 @@ export default class NanoRuntime {
     process.kill(process.pid, 'SIGTERM');
   });
   private readonly bindings = new Map<string, SessionBinding>();
+  private readonly historicalBindings = new Map<string, SessionBinding>();
   private readonly configurations = new Map<string, AgentConfiguration>();
   private readonly inputs = new Map<string, ReturnType<NanoRuntime['submit']>>();
   private readonly approvals = new Map<string, (answer: ApprovalOutcome, reason?: string) => void>();
@@ -540,7 +541,7 @@ export default class NanoRuntime {
       ctx.inject(['sessionController'], child => { resolve(child.sessionController); });
     });
     new TrajectoryAttachments(ctx);
-    const trajectory = new NativeTrajectory(ctx, { controller: this.sessionController, bindings: this.bindings, configurations: this.configurations });
+    const trajectory = new NativeTrajectory(ctx, { controller: this.sessionController, bindings: this.bindings, configurations: this.configurations, historicalBindings: this.historicalBindings });
     trajectory.register(this.peer, (id, action) => deletion ? deletion.admit(id, action) : action());
     const scheduleNotifyHolds = new Map<string, {gate: PromiseWithResolvers<void>; maintenance?: Promise<unknown>}>();
     const scheduleNotifyPending = new Map<string, Promise<{durable: true}>>();
@@ -659,7 +660,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels);
       }
@@ -685,6 +686,7 @@ export default class NanoRuntime {
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
+      for (const binding of config.historicalTrajectoryBindings ?? []) this.historicalBindings.set(binding.sessionId, binding);
       for (const agent of config.agents) {
         const retired = deletion?.retiredRevision(agent.agentId);
         lifecycle.configure(agent.agentId, retired === undefined ? config.lifecycle?.[agent.agentId] ?? {revision: 1} : {revision: retired, disabled: true, disabledThroughRevision: retired});
@@ -773,6 +775,7 @@ export default class NanoRuntime {
       }
       for(const sessionId of config.taskStops??[])this.tasks.block(sessionId,true);
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
+      for (const binding of config.historicalTrajectoryBindings ?? []) this.historicalBindings.set(binding.sessionId, binding);
       updateServices = { models: await models, knowledge: await knowledge, workflow: await workflow };
       for (const pending of config.pendingConfigurations ?? []) if (!deletion?.retired(pending.config.agentId)) await prepare(pending,true);
       this.accepting = true;
@@ -1592,6 +1595,7 @@ export default class NanoRuntime {
         if (!this.cron.isLogicalClock) throw new RpcError(-32002, 'Logical clock is not enabled on this runtime');
         if (value.nowMs < (this.logicalNowMs ?? 0)) throw new RpcError(-32602, 'Logical clock cannot move backwards');
         this.logicalNowMs = value.nowMs;
+        if (value.clockOnly === true) return { nowMs: value.nowMs };
         const activeAgentIds = [...new Set([...this.configurations.values()].map(item => item.agentId))]
           .filter(agentId => !lifecycle.current(agentId).disabled && deletion?.retired(agentId) !== true);
         const settleRuntime = async () => {

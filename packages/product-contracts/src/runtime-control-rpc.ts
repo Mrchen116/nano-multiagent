@@ -72,7 +72,8 @@ const batch = z.object({done:bool,frames:z.array(z.unknown())});
 // Private host operations share the same carrier as the public product port. Opaque
 // plugin/provider values stay with their owner; the fields read at this boundary are checked.
 export const hostControl = {
-  initialize:rpc(input({protocol:z.literal(1),agents:z.array(agentConfig),bindings:z.array(boundSession),ownerTimezone:id.optional(),
+  initialize:rpc(input({protocol:z.literal(1),agents:z.array(agentConfig),bindings:z.array(boundSession),
+    historicalTrajectoryBindings:z.array(boundSession).optional(),ownerTimezone:id.optional(),
     workerCatalog:z.array(workerRuntimeCatalogItemSchema).optional(),registeredDshModels:z.array(registeredDshModelSchema).optional(),
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),

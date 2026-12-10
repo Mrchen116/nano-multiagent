@@ -284,3 +284,51 @@ it('wakes only a still-enabled PA blocked on its model snapshot and stops after 
   await runtime.resumeModelDependents(() => true);
   expect(target.runtime.available).toBe(false);
 });
+
+it('routes retired historical DSH trajectory.prepare to the DSH partition even after an agent switches to cli-main and ordinary went dormant', async () => {
+  const hosts = new Map<string, Host>();
+  const bindings: SessionBinding[] = [
+    { sessionId: 'dsh-old-root', agentId: 'eng', conversationId: 'history:dsh-old-root', revision: '1', ownerId: 'owner', cwd: '/tmp' },
+    { sessionId: 'cli-new-root', agentId: 'eng', conversationId: 'global:eng', revision: '2', ownerId: 'owner', cwd: '/tmp' },
+  ];
+  const cliEng: AgentConfiguration = { ...config('eng', false), mainRuntime: 'codex' };
+  const runtime = new RuntimePartitions({
+    agents: [cliEng],
+    bindings: () => bindings,
+    lazyOrdinaryDsh: () => true,
+    onError: error => { throw error; },
+    create: p => { const host = new Host(); hosts.set(p.key, host); return host; },
+  });
+  await runtime.start();
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  const ordinary = hosts.get('ordinary')!;
+  const cliMain = hosts.get('cli-main')!;
+  ordinary.result['trajectory.prepare'] = { version: '0.2.2-rc.5' };
+  cliMain.result['trajectory.prepare'] = { version: 'unsupported' };
+
+  // Historical retired DSH session routes to ordinary DSH partition and wakes it lazily from dormant.
+  await expect(runtime.request('trajectory.prepare', {
+    observerId: 'obs-hist',
+    rootAgentId: 'eng',
+    rootSessionId: 'dsh-old-root',
+    sessionId: 'dsh-old-root',
+    ownerId: 'owner',
+    nodeId: 'node',
+    nodeEpoch: 1,
+  })).resolves.toEqual({ version: '0.2.2-rc.5' });
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(ordinary.calls.map(c => c.method)).toContain('trajectory.prepare');
+
+  // Active CLI session still routes to cli-main (not ordinary).
+  await expect(runtime.request('trajectory.prepare', {
+    observerId: 'obs-cli',
+    rootAgentId: 'eng',
+    rootSessionId: 'cli-new-root',
+    sessionId: 'cli-new-root',
+    ownerId: 'owner',
+    nodeId: 'node',
+    nodeEpoch: 1,
+  })).resolves.toEqual({ version: 'unsupported' });
+  expect(cliMain.calls.map(c => c.method)).toContain('trajectory.prepare');
+  await runtime.shutdown();
+});

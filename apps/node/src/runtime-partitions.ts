@@ -202,8 +202,12 @@ export class RuntimePartitions {
    *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
    */
   async personalModelSnapshot(partition: RuntimePartition): Promise<ControlResult<'model.setup.snapshot'>> {
+    const ordinary = this.partitions.get('ordinary')!;
+    if (ordinary.state === 'dormant') {
+      await this.startPartition(ordinary);
+    }
     this.awaitingModelSnapshot.add(partition);
-    const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+    const snapshot = await ordinary.runtime.request('model.setup.snapshot', {});
     // Failures after this point belong to the personal runtime's own crash budget.
     this.awaitingModelSnapshot.delete(partition);
     return modelControl['model.setup.snapshot'].result.parse(snapshot);
@@ -462,6 +466,30 @@ export class RuntimePartitions {
         if (this.started && !partition.runtime.available) await this.startPartition(partition);
       } else {
         partition = candidate.personal ? this.forAgent(candidate.agentId) : this.partitions.get('ordinary')!;
+      }
+    } else if (method === 'trajectory.prepare') {
+      const rootAgentId = typeof value.rootAgentId === 'string' ? value.rootAgentId : undefined;
+      const rootSessionId = typeof value.rootSessionId === 'string' ? value.rootSessionId : undefined;
+      const currentPartition = rootAgentId ? this.agents.get(rootAgentId) : undefined;
+      const agentConfig = currentPartition?.agents.find(a => a.agentId === rootAgentId);
+      const binding = rootSessionId
+        ? this.options.bindings().find(b => b.sessionId === rootSessionId)
+        : undefined;
+      const isHistoricalForCliAgent =
+        !!agentConfig
+        && !!agentConfig.mainRuntime
+        && agentConfig.mainRuntime !== 'dsh'
+        && (!binding || binding.conversationId.startsWith('history:'));
+      if (isHistoricalForCliAgent) {
+        const dshKey = agentConfig.personal
+          ? `personal:${agentConfig.personal.bindingId}:${agentConfig.personal.epoch}`
+          : 'ordinary';
+        partition = this.partitions.get(dshKey) ?? this.create(dshKey);
+        if (this.started && (partition.state === 'dormant' || !partition.runtime.available)) {
+          await this.startPartition(partition);
+        }
+      } else {
+        partition = this.resolve(value);
       }
     } else partition = this.resolve(value);
     if (method === 'session.ensure') {

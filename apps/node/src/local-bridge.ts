@@ -250,31 +250,53 @@ export class LocalNodeBridge {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'epoch_mismatch', message: 'Node binding epoch changed' }));
         return;
       }
-      const binding = this.options
+      const agentBindings = this.options
         .bindings()
-        .find(item => item.agentId === agentId && item.ownerId === ownerId && item.conversationId === `global:${agentId}`);
-      if (!binding) {
+        .filter(item => item.agentId === agentId && item.ownerId === ownerId);
+      const exactBinding = agentBindings.find(
+        item => item.sessionId === sessionId
+          && (item.conversationId === `global:${agentId}` || item.conversationId === `history:${sessionId}`),
+      );
+      const activeBinding = agentBindings.find(item => item.conversationId === `global:${agentId}`);
+      const historyBindings = agentBindings.filter(item => item.conversationId === `history:${item.sessionId}`);
+      const candidates = exactBinding
+        ? [exactBinding]
+        : [
+            ...(activeBinding ? [activeBinding] : []),
+            ...historyBindings.reverse(),
+          ];
+      if (candidates.length === 0) {
         await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'not_found', message: '该执行不可访问' }));
         return;
       }
-      const scope: TrajectoryScope = {
-        observerId,
-        rootAgentId: agentId,
-        rootSessionId: binding.sessionId,
-        sessionId,
-        ownerId,
-        nodeId: this.options.nodeId,
-        nodeEpoch: currentEpoch ?? nodeEpoch ?? 0,
-      };
-      try {
-        const prepared = await this.options.runtime.request('trajectory.prepare', scope);
+      let prepared: unknown;
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        const scope: TrajectoryScope = {
+          observerId,
+          rootAgentId: agentId,
+          rootSessionId: candidate.sessionId,
+          sessionId,
+          ownerId,
+          nodeId: this.options.nodeId,
+          nodeEpoch: currentEpoch ?? nodeEpoch ?? 0,
+        };
+        try {
+          prepared = await this.options.runtime.request('trajectory.prepare', scope);
+          lastError = undefined;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!lastError) {
         activeObservers.add(observerId);
         await sendChunked(localBridgeReply('ready', { type: 'ready', observerId, ...(prepared as object) }));
-      } catch (error) {
+      } else {
         await sendFrame(localBridgeReply('failed', {
           type: 'failed',
           observerId,
-          message: error instanceof Error ? error.message : String(error),
+          message: lastError instanceof Error ? lastError.message : String(lastError),
         }));
       }
       return;

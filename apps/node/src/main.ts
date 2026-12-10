@@ -506,7 +506,21 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
           hostServices: { schedule: true, credentials: true, dynamicMcp: true },
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
-          bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
+          bindings: store.bindings()
+            .filter(binding => !binding.conversationId.startsWith('history:') && partition.agents.some(agent => agent.agentId === binding.agentId))
+            .map(({ conversationId: _, ...binding }) => binding),
+          historicalTrajectoryBindings: store.bindings()
+            .filter(binding => {
+              if (!binding.conversationId.startsWith('history:')) return false;
+              const agent = agents.find(item => item.agentId === binding.agentId);
+              if (!agent || agent.mode !== 'global') return false;
+              const dshKey = agent.personal
+                ? `personal:${agent.personal.bindingId}:${agent.personal.epoch}`
+                : 'ordinary';
+              return dshKey === partition.key;
+            })
+            .map(({ conversationId: _, ...binding }) => binding),
+        });
       },
       onReady: async () => {
         installPartitionConsumers(partition);
@@ -1060,9 +1074,12 @@ configuration.onModelsChanged = modelRevision => {
 };
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
+  const agent = agents.find(item => item.agentId === scope.rootAgentId);
+  const validConversation = binding?.conversationId === `global:${scope.rootAgentId}`
+    || (binding?.conversationId === `history:${scope.rootSessionId}` && agent?.mode === 'global');
   return relay.ready && scope.nodeId === config.node.node_id && scope.ownerId === config.node.user_id
     && scope.nodeEpoch === relay.registration?.node_epoch && binding?.ownerId === scope.ownerId
-    && binding?.agentId === scope.rootAgentId && binding.conversationId === `global:${scope.rootAgentId}`;
+    && binding?.agentId === scope.rootAgentId && validConversation;
 } });
 async function downloadImage(url: string, agentId: string) {
     if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
@@ -1532,6 +1549,22 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
 });
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
+    const activeDshAgentIds = agents
+      .filter(agent =>
+        (!agent.mainRuntime || agent.mainRuntime === 'dsh')
+        && agentLifecycle.allowed(agent.agentId)
+        && !deletionLedger.read(agent.agentId),
+      )
+      .map(agent => agent.agentId);
+    if (activeDshAgentIds.length > 0) {
+      // Sync logical time to DSH partitions before hostScheduler fires due DSH schedules.
+      await settlePartitions(
+        [...runtime.partitions.values()]
+          .filter(partition => partition.key !== 'cli-main' && partition.runtime.available)
+          .map(partition => partition.runtime.request('runtime.clock.advance', { nowMs, clockOnly: true })),
+      );
+      await hostScheduler.advanceTo(nowMs, activeDshAgentIds);
+    }
     await settlePartitions(
       [...runtime.partitions.values()]
         .filter(partition => partition.runtime.available)

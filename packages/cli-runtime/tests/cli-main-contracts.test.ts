@@ -247,7 +247,38 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
       'claude',
       "API Error: Your account can't receive replies from Claude right now. You can find the next step in the Anthropic Verification Portal: https://portal.anthropic.com/verify",
     );
-    expect(claudeGate.category).toBe('cli_auth_required');
+    expect(claudeGate).toEqual({ category: 'cli_auth_required', confirmAuthWithProbe: false });
+  });
+
+  it('advances HostScheduler due DSH agent tasks under logical clock via advanceTo', async () => {
+    const root = makeTmp('nano-logical-dsh-sched-');
+    let nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+    const delivered: Array<{ agentId: string; title: string }> = [];
+    const scheduler = new HostScheduler({
+      resolveAgentHome: () => root,
+      listAgentIds: () => ['dsh_eng'],
+      deliver: async payload => {
+        delivered.push({ agentId: payload.agentId, title: payload.title });
+        return { accepted: true, targetSessionId: 'dsh-root' };
+      },
+    });
+    scheduler.useClock(() => nowMs);
+    const created = await scheduler.create('dsh_eng', 'dsh-root', {
+      title: 'Logical clock DSH ping',
+      prompt: 'check status',
+      rrule: 'DTSTART:20260601T000500Z\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1',
+    });
+    expect(created.id).toBeTruthy();
+
+    // Advance 4m: not due yet.
+    nowMs = Date.parse('2026-06-01T00:04:00.000Z');
+    await scheduler.advanceTo(nowMs, ['dsh_eng']);
+    expect(delivered).toHaveLength(0);
+
+    // Advance past 5m: fires cleanly for DSH agent.
+    nowMs = Date.parse('2026-06-01T00:06:00.000Z');
+    await scheduler.advanceTo(nowMs, ['dsh_eng']);
+    expect(delivered).toEqual([{ agentId: 'dsh_eng', title: 'Logical clock DSH ping' }]);
   });
 
   it('resolves authoritative SingleThread conversationId via callback so per-conversation handoff snapshot is consumed', async () => {
