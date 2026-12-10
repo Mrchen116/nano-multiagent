@@ -141,12 +141,16 @@ export class NodeConfiguration {
 
     if (mainRuntime !== 'dsh') {
       const cliEffort = agent.reasoning_effort?.trim() || undefined;
+      const externalNodeRuntimes = enabledRuntimes.filter(rt => rt !== 'dsh');
+      const allowedExternalRuntimes = externalNodeRuntimes.includes(mainRuntime)
+        ? externalNodeRuntimes
+        : [...externalNodeRuntimes, mainRuntime];
       return {
         agentId: agent.agent_id,
         agentHome,
         mainRuntime,
         workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
-        workerRuntimes: enabledRuntimes.filter(rt => rt !== 'dsh'),
+        workerRuntimes: allowedExternalRuntimes,
         workerPolicy: canonical.worker_policy,
         displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id),
         workspace: agent.workspace_root!,
@@ -233,7 +237,18 @@ export class NodeConfiguration {
       throw Object.assign(new Error('SingleThread agents do not support worker_policy'), { error_code: 'invalid_agent_config' });
     }
     if (candidate.worker_policy !== null) {
-      const enabledRuntimes = new Set(this.enabledWorkerRuntimes());
+      const mainRuntime: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+      if (mainRuntime !== 'dsh' && candidate.worker_policy.allowed_runtimes.includes('dsh')) {
+        throw Object.assign(
+          new Error('External CLI main agents cannot allow dsh background workers'),
+          { error_code: 'unsupported_for_main_runtime' },
+        );
+      }
+      const enabledRuntimes = new Set(
+        mainRuntime === 'dsh'
+          ? this.enabledWorkerRuntimes()
+          : [...this.enabledWorkerRuntimes().filter(rt => rt !== 'dsh'), mainRuntime],
+      );
       const disallowed = candidate.worker_policy.allowed_runtimes.filter(rt => !enabledRuntimes.has(rt));
       if (disallowed.length > 0) {
         throw Object.assign(

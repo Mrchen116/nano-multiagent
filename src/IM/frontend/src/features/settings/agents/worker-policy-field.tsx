@@ -112,10 +112,15 @@ export function computeRevokedRuntimes(
   policy: AgentWorkerPolicy | null | undefined,
   catalog: readonly WorkerRuntimeCatalogItem[],
   serverRevoked?: readonly WorkerRuntime[],
+  mainRuntime: WorkerRuntime = "dsh",
 ): WorkerRuntime[] {
   if (!policy) return [];
   if (catalog.length > 0) {
     const enabledSet = new Set(catalog.filter((item) => item.enabled).map((item) => item.runtime));
+    if (mainRuntime !== "dsh") {
+      enabledSet.delete("dsh");
+      enabledSet.add(mainRuntime);
+    }
     return policy.allowed_runtimes.filter((rt) => !enabledSet.has(rt));
   }
   if (serverRevoked && serverRevoked.length > 0) {
@@ -132,13 +137,14 @@ export function validateWorkerPolicyDraft(
   zh: boolean,
   serverRevoked?: readonly WorkerRuntime[],
   agentDshDefaultModel?: string | null,
+  mainRuntime: WorkerRuntime = "dsh",
 ): string | null {
   if (workMode === "single_thread" || !policy) return null;
   const text = (cn: string, en: string) => (zh ? cn : en);
   if (!Array.isArray(policy.allowed_runtimes) || policy.allowed_runtimes.length === 0) {
     return text("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.");
   }
-  const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked);
+  const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked, mainRuntime);
   if (revoked.length > 0) {
     const names = revoked.map((rt) => runtimeDisplayName(rt, zh)).join(zh ? "、" : ", ");
     return text(
@@ -256,8 +262,8 @@ export function WorkerPolicyField({
 
   const policy = value ?? null;
   const revokedRuntimes = useMemo(
-    () => computeRevokedRuntimes(policy, nodeCatalog, serverRevokedRuntimes),
-    [policy, nodeCatalog, serverRevokedRuntimes],
+    () => computeRevokedRuntimes(policy, nodeCatalog, serverRevokedRuntimes, mainRuntime),
+    [policy, nodeCatalog, serverRevokedRuntimes, mainRuntime],
   );
   const [expanded, setExpanded] = useState(false);
   const [openDrawer, setOpenDrawer] = useState<WorkerRuntime | null>(null);
@@ -270,9 +276,26 @@ export function WorkerPolicyField({
   if (workMode === "single_thread") return null;
 
   const rawEnabledItems = enabledCatalogItems(nodeCatalog);
-  const nodeEnabledItems = mainRuntime !== "dsh"
-    ? rawEnabledItems.filter((item) => item.runtime !== "dsh")
-    : rawEnabledItems;
+  const nodeEnabledItems = (() => {
+    if (mainRuntime === "dsh") return rawEnabledItems;
+    const external = rawEnabledItems.filter((item) => item.runtime !== "dsh");
+    if (external.some((item) => item.runtime === mainRuntime)) return external;
+    const catalogSelf = nodeCatalog.find((item) => item.runtime === mainRuntime);
+    const selfItem: WorkerRuntimeCatalogItem = catalogSelf
+      ? { ...catalogSelf, enabled: true }
+      : {
+          runtime: mainRuntime,
+          enabled: true,
+          available: true,
+          resolved_path: null,
+          detail: "",
+          model_probe_status: "unprobed",
+          default_model: null,
+          models: [],
+          checked_at: null,
+        };
+    return [...external, selfItem];
+  })();
   const nodeEnabledRuntimes = nodeEnabledItems.map((item) => item.runtime);
   const effectiveAllowed: WorkerRuntime[] = policy ? policy.allowed_runtimes : nodeEnabledRuntimes;
   const effectiveDefault: WorkerRuntime = policy
@@ -294,6 +317,7 @@ export function WorkerPolicyField({
     zh,
     serverRevokedRuntimes,
     effectiveAgentDshDefault,
+    mainRuntime,
   );
   const hasModelOverrides = Boolean(policy?.runtime_models && Object.keys(policy.runtime_models).length > 0);
 

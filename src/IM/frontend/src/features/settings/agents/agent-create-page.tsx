@@ -283,8 +283,9 @@ export function AgentCreatePage() {
         zh,
         undefined,
         draft.default_model ?? platformDefaultModel,
+        draft.main_runtime ?? "dsh",
       ),
-    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel],
+    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel, draft.main_runtime],
   );
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(selectedNodeId),

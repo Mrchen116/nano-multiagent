@@ -225,7 +225,11 @@ struct AgentDraft: Equatable, Sendable {
         guard let policy = worker_policy else { return [] }
         let catalog = capabilities?.worker_runtimes ?? []
         if !catalog.isEmpty {
-            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            if main_runtime != "dsh" {
+                enabled.remove("dsh")
+                enabled.insert(main_runtime)
+            }
             return policy.allowed_runtimes.filter { !enabled.contains($0) }
         }
         if !serverRevoked.isEmpty {

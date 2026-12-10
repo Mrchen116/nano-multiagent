@@ -1250,8 +1250,9 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         zh,
         detailQuery.data?.display.data?.revoked_runtimes,
         draft?.default_model ?? platformDefaultModel,
+        draft?.main_runtime ?? "dsh",
       ),
-    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel],
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
   const refreshWorkersMutation = useMutation({
