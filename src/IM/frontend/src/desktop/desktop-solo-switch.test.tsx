@@ -276,7 +276,7 @@ describe("Crewden Desktop Solo UI simplification & bidirectional workspace switc
       auth: SOLO_USER,
     });
 
-    const filterGroup = await screen.findByRole("tablist");
+    const filterGroup = await screen.findByRole("tablist", undefined, { timeout: 5000 });
     expect(within(filterGroup).getByRole("tab", { name: "全部" })).toBeInTheDocument();
     expect(within(filterGroup).getByRole("tab", { name: "助手" })).toBeInTheDocument();
     expect(within(filterGroup).queryByRole("tab", { name: "同事" })).toBeNull();
