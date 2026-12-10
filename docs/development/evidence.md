@@ -33,7 +33,7 @@
 
 ## 保存与引用
 
-- 截图、录屏保存在 gitignored 或仓外目录；交付用的关键旅程录屏按 [journey-recording](journey-recording.md#保存与-pr) 保存到 worktree 清理后仍可打开的位置。`<unit>/M*/evidence/` 保存文字结论、场景/尺寸、可复现定位、小型脱敏请求摘要和对照表。
+- 截图、录屏保存在 gitignored 或仓外目录；交付用的关键旅程录屏按 [journey-recording](journey-recording.md#保存与交付) 保存到 worktree 清理后仍可打开的位置。`<unit>/M*/evidence/` 保存文字结论、场景/尺寸、可复现定位、小型脱敏请求摘要和对照表。
 - PID、完整服务日志、数据库、临时 config、浏览器缓存及原始 LLM 对话只在 gitignored 或仓外按需暂存。unit 记录时间、session ID 和脱敏摘要，取证结束按 [测试资源回收](worktree-runtime.md#测试资源回收) 处理。路径被回收后记录该状态。
 - 涉及凭据、个人数据、完整 prompt 或第三方内容时，仅提交脱敏结论和合适的定位信息。
 

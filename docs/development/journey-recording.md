@@ -1,6 +1,6 @@
 # Nano 关键旅程录屏
 
-何时交付录屏、由谁录、与审查的关系见通用 [关键旅程录屏](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#关键旅程录屏)；怎样选旅程、录得真实易看见 [录屏方法](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/product-journey-review/references/journey-recording.md)。本文只写 Nano 的判断样例、录制入口、保存位置和 PR 写法。
+何时交付录屏、由谁录、与审查的关系见通用 [关键旅程录屏](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#关键旅程录屏)；怎样选旅程、录得真实易看见 [录屏方法](https://github.com/Mrchen116/dev-workflow-skills/blob/main/skills/product-journey-review/references/journey-recording.md)。本文只写 Nano 的判断样例、录制入口、保存位置和交付方式。
 
 ## Nano 中哪些 unit 需要
 
@@ -71,9 +71,8 @@ xcrun simctl io booted recordVideo --codec=h264 "$OUT".mp4   # Ctrl+C 结束
 
 AltStore 真机安装验证不录屏；真机才有的权限或硬件行为无法录制时，写明豁免原因并附截图序列。
 
-## 保存与 PR
+## 保存与交付
 
-- 原件保存到 `~/.cache/nano-evidence/journeys/<unit>/`，命名 `<NN>-<旅程>[-before|-after].mp4`，同目录放 `README.md` 记录版本 SHA、现场、视口、章节、加速与重录说明。该目录不随 worktree 清理或 `e2e-down.sh` 删除；PR 合入且用户看过后可自行清理。
-- PR 按 [PR 模板](../../.github/pull_request_template.md) 的“关键旅程录屏”段填写片段表和章节；位置写本机绝对路径（GitHub 网页编辑 PR 时也可拖入视频附件）。不提交视频到仓库。
-- unit 的 `review.md` 流程收口记录片段与位置；仓内文档写纯文本路径，不对 Git 外的媒体写 Markdown 链接，以免文档检查失败。
-- 最终回复列出录屏路径与最值得看的章节，便于用户直接打开。
+- 原件保存到 `~/.cache/nano-evidence/journeys/<unit>/`，命名 `<NN>-<旅程>[-before|-after].mp4`，同目录放 `README.md` 记录版本 SHA、现场、视口、章节、加速与重录说明。该目录不随 worktree 清理或 `e2e-down.sh` 删除；用户看过后可自行清理。
+- 录屏只在最终回复中交给用户：列出本机绝对路径、时长和最值得看的章节。不写进 PR，也不提交到仓库。
+- unit 的 `review.md` 流程收口只记录已交付的片段与版本；仓内文档写纯文本路径，不对 Git 外的媒体写 Markdown 链接，以免文档检查失败。
