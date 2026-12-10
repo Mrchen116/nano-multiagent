@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)、[specs/im/desktop-client.md](specs/im/desktop-client.md)、[specs/im/auth-tenancy.md](specs/im/auth-tenancy.md)、[specs/im/spec.md](specs/im/spec.md)
 - 实际 `executed_base` / `validated_at`：`efd081b81af97ca5fac48bc6e20e1b9149c54cad` / `cf0627c12c11984e840981ea139e2deebacb6636`（首轮冻结受审提交 `0ff3172bc6015a6b9541a5102029cf4e7374ed40`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`b0f31c85524ac969acecbb4add9bc041121bf7cc` / `9d4e0995eb71fc2d54944152b6a8efef13707c41`（变基同步最新 `origin/develop` 仅重生成单文件 `src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`，经 `pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts`、`pnpm check:ios-runtime`、`pnpm inventory:contracts` 与 `solo-bootstrap.test.ts` 复核完全等价）
+- 最终 `effective_base` / `effective_through` 与保留依据：`b0f31c85524ac969acecbb4add9bc041121bf7cc` / `ad94c82221a00be6f2526c8ecce6155c22c098c2`（变基同步最新 `origin/develop` 重生成 `NativeHTTPValidation.js`，并完成远端双平台 CI 冒烟收尾修复：`contract-inventory-routes.test.ts` 纳入 `solo` profile、`smoke.sh` f-string 引号以及 Solo 停机前先断开宿主通知 WebSocket 加速优雅退出，无前端或产品契约变更，全量契约与 Cargo/Vitest 单测复跑通过）
 - 整体结论：`Approved`
 
 ## 审查结果
