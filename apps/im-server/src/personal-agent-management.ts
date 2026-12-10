@@ -541,6 +541,16 @@ export class PersonalAgentManagement {
     const ctx = this.pa.ctx;
     const ownerId = String(binding.owner_id);
     const ownerUserId = String(binding.owner_user_id);
+    const paProfile = readAgentProfile(ctx.db, String(binding.agent_id), ownerId);
+    if (paProfile) {
+      const paTools: unknown = JSON.parse(paProfile.tool_allowlist_json);
+      if (Array.isArray(paTools) && !paTools.includes('agent_management')) {
+        fail(403, {
+          code: 'agent_management_disabled',
+          message: 'Agent management tool is not enabled for this Personal Assistant.',
+        });
+      }
+    }
 
     if (args.action === 'list') {
       const owner = ownerAccount(ctx.db, ownerId);
@@ -738,6 +748,8 @@ export class PersonalAgentManagement {
         }
 
         const current = this.requireManagedProfile(targetAgentId, ownerId);
+        // Re-verify PA authorization after async recoverEdit before issuing a fresh write.
+        this.admitWrite();
         if (expectedVersion !== current.profile_version) {
           fail(409, {
             code: 'profile_version_conflict',

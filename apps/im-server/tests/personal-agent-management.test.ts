@@ -41,6 +41,7 @@ function insertManagedAgent(
 function setup() {
   const f = personalFixture();
   connectFixtureGateway(f);
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run(JSON.stringify(['task_graph', 'agent_creation', 'agent_management']));
   f.db.prepare("UPDATE nodes SET alias='Mac Studio' WHERE node_id='n'").run();
   f.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,alias,status) VALUES('node-b','o1','macbook','Work MacBook','online')").run();
   f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-b','o1',1)").run();
@@ -299,5 +300,11 @@ it('supports ROLE.md read/update/clear with length limit, version conflict, offl
   f.ctx.gateway.nodes.delete('node-b');
   await expect(f.call({ action: 'get_role', target_agent_id: 'nano-manager' })).rejects.toMatchObject({
     statusCode: 503, detail: { code: 'agent_node_offline' },
+  });
+
+  // Server-side defense-in-depth: disabling agent_management in PA profile rejects direct RPCs
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run(JSON.stringify(['task_graph', 'agent_creation']));
+  await expect(f.call({ action: 'list' })).rejects.toMatchObject({
+    statusCode: 403, detail: { code: 'agent_management_disabled' },
   });
 });
