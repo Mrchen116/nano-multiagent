@@ -1,5 +1,5 @@
 import * as Label from "@radix-ui/react-label";
-import { isDesktopSoloMode } from "../../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { useTranslation } from "../../../i18n";
 import type { AgentConfig, AgentFeature } from "./im-agent-config-api";
 
@@ -76,7 +76,8 @@ interface ScopeFieldProps {
 
 export function CollaborationScopeField({ value, savedScope, personal, readOnly, onChange }: ScopeFieldProps) {
   const { t } = useTranslation();
-  if (isDesktopSoloMode()) return null;
+  const { isSoloPersonalOnly } = useSoloWorkspaceState();
+  if (isSoloPersonalOnly) return null;
   const help = {
     team: "agents.form.behavior.teamHelp",
     project: "agents.form.behavior.projectHelp",

@@ -69,7 +69,12 @@ async function main() {
     if (command !== "serve") {
       throw Error("IM_SOLO_MODE only supports the serve command");
     }
-    if (listenHost !== "127.0.0.1" && listenHost !== "::1" && listenHost !== "localhost") {
+    if (
+      process.env.IM_SOLO_ALLOW_LAN !== "1" &&
+      listenHost !== "127.0.0.1" &&
+      listenHost !== "::1" &&
+      listenHost !== "localhost"
+    ) {
       throw Error(`IM_SOLO_MODE refuses to listen on non-loopback host: ${listenHost}`);
     }
   }

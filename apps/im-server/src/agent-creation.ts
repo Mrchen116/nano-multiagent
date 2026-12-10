@@ -1,6 +1,7 @@
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
+import {isSoloPersonalOnly} from './identity.js';
 import {candidateFingerprint, profileResponse, optionalText, stringList} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, readConfigOperation} from './configuration-records.js';
@@ -12,7 +13,7 @@ import {isRecord} from './node-rpc-values.js';
 
 /** Keep creation and catalog reads within the owning account's node directory. */
 export function requireOwnedNode(ctx: ImContext, id: string, owner: string): Row {
-  const node = one(ctx.db,'SELECT * FROM nodes WHERE node_id=? AND owner_id=?',id,owner);
+  const node = one(ctx.db,'SELECT * FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL',id,owner);
   if (!node) fail(404,'node_id not found');
   return node;
 }
@@ -257,7 +258,7 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       skills,
       skills_selection_mode: b.skills_selection_mode ?? "explicit_denylist",
       tool_allowlist: b.tool_allowlist ?? [],
-      collaboration_scope: b.collaboration_scope ?? 'team',
+      collaboration_scope: isSoloPersonalOnly(ctx) ? 'owner_only' : (b.collaboration_scope ?? 'team'),
       default_model: b.default_model ?? null,
       model_fallbacks: b.model_fallbacks ?? [],
       reasoning_effort: b.reasoning_effort ?? null,

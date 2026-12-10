@@ -21,6 +21,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
 import { isDesktopSoloMode } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 
 import { InAppToast } from "./components/in-app-toast";
@@ -2044,6 +2045,7 @@ export function ChatWorkspacePage() {
   const showDetail = !isMobile || Boolean(conversationId);
   const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
     && conversationsQuery.data !== undefined && localConversations.length === 0;
+  const soloState = useSoloWorkspaceState();
   const shouldAutoRouteSoloOnboarding =
     isDesktopSoloMode() &&
     showFirstUseWelcome &&
@@ -2183,13 +2185,14 @@ export function ChatWorkspacePage() {
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
           onSelectMessage={(id, messageId, threadRoot) => navigate(`/chat/${encodeURIComponent(id)}?message_id=${encodeURIComponent(messageId)}${threadRoot ? `&thread=${encodeURIComponent(threadRoot)}` : ""}`)}
           onNewChat={() => setShowNewChat(true)}
-          onDiscover={isDesktopSoloMode() ? undefined : () => setShowPublicGroups(true)}
+          onDiscover={soloState.isSoloPersonalOnly ? undefined : () => setShowPublicGroups(true)}
           onNewGroup={() => setShowNewGroup(true)}
-          soloMode={isDesktopSoloMode()}
-          onJoinTeam={isDesktopSoloMode() ? () => setShowWorkspaceSwitch(true) : undefined}
+          soloMode={soloState.isSoloPersonalOnly}
+          onInviteOrPair={soloState.isSoloOwnerSession ? () => navigate("/settings/remote-access") : undefined}
+          onJoinTeam={soloState.isSoloHostDesktop ? () => setShowWorkspaceSwitch(true) : undefined}
           contacts={contactsQuery.data}
           onStartDirectChat={openDirectChatWithContact}
-          onOpenPeopleDirectory={isDesktopSoloMode() ? undefined : () => navigate("/people")}
+          onOpenPeopleDirectory={soloState.isSoloPersonalOnly ? undefined : () => navigate("/people")}
           distillMode={distillMode}
           selectedDistillConversationIds={selectedDistillConversationIds}
           selectedDistillSourceNodeId={selectedDistillSourceNodeId}

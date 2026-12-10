@@ -3,7 +3,8 @@ import { Avatar } from "../chat/components/avatar";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 
 import { UserMenuIcon } from "../../app/shell/user-menu-icons";
-import { isDesktopClient, isDesktopSoloAvailable, isDesktopSoloMode } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloAvailable } from "../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { useIsMobile } from "../../hooks/use-is-mobile";
@@ -36,7 +37,7 @@ export function MePage() {
   const user = useAuthStore((s) => s.user);
   const lang = getCurrentLanguage();
   const desktopMode = isDesktopClient();
-  const soloMode = isDesktopSoloMode();
+  const { isSoloHostDesktop, isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
   const soloAvailable = isDesktopSoloAvailable();
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
 
@@ -83,7 +84,7 @@ export function MePage() {
           <p className="m-0 text-[20px] font-extrabold tracking-tight text-[oklch(0.14_0.01_240)] truncate">
             {user?.display_name || user?.username || ""}
           </p>
-          {soloMode ? (
+          {isSoloOwnerSession ? (
             <p
               className="mt-[4px] text-[13px] text-[oklch(0.55_0.01_240)] truncate"
               data-testid="me-identity-username"
@@ -183,7 +184,27 @@ export function MePage() {
         </div>
       )}
 
-      {!soloMode && user?.membership_status === "active" && <div
+      {isSoloOwnerSession && (
+        <div
+          className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
+          data-testid="me-card-remote-access"
+        >
+          <Link to="/settings/remote-access" className={ROW_BASE} data-testid="me-row-remote-access">
+            <span className={ICON_BASE} aria-hidden="true">
+              <UserMenuIcon kind="share" />
+            </span>
+            <div className="flex-1 min-w-0">
+              <p className={LABEL}>{lang === "zh" ? "多设备与团队邀请" : "Multi-device & team invite"}</p>
+              <p className={SUBTITLE}>
+                {lang === "zh" ? "手机扫码免密连接、添加节点或发邀请链接" : "Pair phone/node or share a team invite link"}
+              </p>
+            </div>
+            <span className={CHEVRON} aria-hidden="true">›</span>
+          </Link>
+        </div>
+      )}
+
+      {!isSoloPersonalOnly && user?.membership_status === "active" && <div
         className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
         data-testid="me-card-policies"
       >
@@ -199,7 +220,7 @@ export function MePage() {
         </Link>
       </div>}
 
-      {!soloMode && user?.is_company_admin && user.membership_status === "active" && (
+      {!isSoloPersonalOnly && user?.is_company_admin && user.membership_status === "active" && (
         <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`} data-testid="me-card-company">
           <Link to="/settings/company" className={ROW_BASE} data-testid="me-row-company">
             <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="members" /></span>
@@ -272,7 +293,7 @@ export function MePage() {
               <UserMenuIcon kind="switch" />
             </span>
             <p className={LABEL}>
-              {soloMode
+              {isSoloHostDesktop
                 ? (lang === "zh" ? "加入团队" : "Join a team")
                 : soloAvailable
                   ? (lang === "zh" ? "切换空间" : "Switch workspace")
@@ -283,7 +304,7 @@ export function MePage() {
         </div>
       )}
 
-      {!soloMode && (
+      {!isSoloHostDesktop && (
         <div
           className={`${CARD_BG} ${CARD_BORDER} mt-[14px] rounded-none`}
           data-testid="me-card-signout"

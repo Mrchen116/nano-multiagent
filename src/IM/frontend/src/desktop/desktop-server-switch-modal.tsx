@@ -100,11 +100,19 @@ export function DesktopServerSwitchModal() {
     setBusy(true);
     setActionError(null);
     try {
+      const pairCode = pendingSwitch.pairing_code?.trim();
+      const pairKind = pendingSwitch.pairing_kind ?? "node";
       const updated = await switchDesktopServer(pendingSwitch.target_origin);
       // Preserve the outgoing workspace's scoped offline caches when switching servers.
       applyDesktopWorkspaceSwitchContext(updated);
       setPendingSwitch(null);
-      window.location.assign("/login");
+      if (pairCode) {
+        window.location.assign(
+          `/pair?kind=${encodeURIComponent(pairKind)}#code=${encodeURIComponent(pairCode)}`,
+        );
+      } else {
+        window.location.assign("/login");
+      }
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -158,13 +166,20 @@ export function DesktopServerSwitchModal() {
           {text("外部连接请求", "External connection request")}
         </span>
         <h2 id="desktop-switch-title">
-          {text("确认切换连接的 IM 服务？", "Switch connected IM server?")}
+          {pendingSwitch.pairing_code
+            ? text("确认连接此个人空间并绑定本机节点？", "Connect to this workspace and pair this node?")
+            : text("确认切换连接的 IM 服务？", "Switch connected IM server?")}
         </h2>
         <p style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--im-text-muted)", margin: "6px 0 14px" }}>
-          {text(
-            "检测到来自浏览器的服务切换请求。切换后将进入新服务的登录页，原服务的本机配置仍会独立保留。",
-            "A browser link requested switching to another IM server. Your existing server settings remain saved separately.",
-          )}
+          {pendingSwitch.pairing_code
+            ? text(
+                "确认后将使用一次性配对码免密登录目标空间，并自动将这台机器作为执行节点绑定上线；当前工作区的本机数据仍会独立保留。",
+                "After confirming, Crewden will redeem the one-time pairing code and automatically connect this machine as a node. Your current workspace stays saved separately.",
+              )
+            : text(
+                "检测到来自浏览器的服务切换请求。切换后将进入新服务的登录页，原服务的本机配置仍会独立保留。",
+                "A browser link requested switching to another IM server. Your existing server settings remain saved separately.",
+              )}
         </p>
 
         <div className="desktop-switch-compare">

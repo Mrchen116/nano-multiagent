@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ImContext } from './context.js';
 import { fail } from './context.js';
+import { soloShareOrigin } from './identity.js';
 import {
   classifyOriginSecurity,
   type ParseReleaseManifestOptions,
@@ -99,7 +100,11 @@ export function unixInstallCommand(origin: string) {
 
 function isUnixScriptInstallSupported(originUrl: URL, directory: string, options?: InstallReleaseOptions): boolean {
   const security = classifyOriginSecurity(originUrl.origin);
-  if (security.kind !== 'https' && security.kind !== 'loopback_http') return false;
+  const originAllowed =
+    security.kind === 'https' ||
+    security.kind === 'loopback_http' ||
+    (Boolean(options?.allowPrivateHttp) && security.kind === 'private_http');
+  if (!originAllowed) return false;
   const manifest = releaseManifest(directory, undefined, options);
   return manifest !== null && manifest.release_base_url === undefined;
 }
@@ -164,15 +169,38 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
     releaseBaseUrl: ctx.releaseBaseUrl,
     officialReleases: ctx.officialReleases,
   };
+  const resolveInstallOriginAndOpts = (): { origin: string; options: InstallReleaseOptions } => {
+    if (ctx.soloMode) {
+      const synced = soloShareOrigin(ctx.db);
+      if (synced) {
+        const sec = classifyOriginSecurity(synced);
+        if (
+          (sec.kind === 'https' || sec.kind === 'private_http' || sec.kind === 'loopback_http') &&
+          sec.normalizedOrigin
+        ) {
+          return {
+            origin: sec.normalizedOrigin,
+            options: { ...opts, allowPrivateHttp: true },
+          };
+        }
+      }
+    }
+    return { origin: ctx.publicUrl, options: opts };
+  };
   app.route({ ...jsonRouteOptions(onboardingHttp.install), handler: async (_req, reply) => {
-    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, opts)) {
+    const { origin, options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
       await ctx.officialReleases.waitInitial(1_500);
     }
-    return reply.header('Cache-Control', 'no-store').send(installMaterials(ctx.publicUrl, directory, iosDownloadUrl, opts));
+    return reply.header('Cache-Control', 'no-store').send(installMaterials(origin, directory, iosDownloadUrl, activeOpts));
   } });
-  app.get(serviceHttp.script.url, (_req, reply) => {
-    const originUrl = new URL(ctx.publicUrl);
-    if (!isUnixScriptInstallSupported(originUrl, directory, opts)) fail(503, 'Computer installer is not published yet');
+  app.get(serviceHttp.script.url, async (_req, reply) => {
+    const { origin, options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const originUrl = new URL(origin);
+    if (!isUnixScriptInstallSupported(originUrl, directory, activeOpts)) fail(503, 'Computer installer is not published yet');
     const template = readFileSync(new URL('../assets/install.sh', import.meta.url), 'utf8');
     return reply.header('Cache-Control', 'no-store').type('text/x-shellscript')
       .send(template.replace('__NANO_ORIGIN__', quote(originUrl.origin)));

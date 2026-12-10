@@ -246,7 +246,10 @@ export function RegisterPage() {
         password,
         locale: getCurrentLanguage(),
       });
-      navigate(from.startsWith("/bind/confirm") ? from : "/onboarding", { replace: true, state: { from } });
+      navigate(
+        from.startsWith("/bind/confirm") ? from : config.solo_mode ? "/chat" : "/onboarding",
+        { replace: true, state: { from } },
+      );
     } catch (error) {
       if (error instanceof AuthApiError && error.status === 429) {
         cooldown.start(error.retryAfter);

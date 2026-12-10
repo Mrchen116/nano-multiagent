@@ -166,11 +166,33 @@ pub struct ManagedSoloImProcess {
     pub stdin_guard: Option<ChildStdin>,
     pub pid: u32,
     pub port: u16,
+    pub lan_enabled: bool,
     pub runtime_origin: String,
     pub bootstrap_secret: String,
     pub version_root: PathBuf,
     #[cfg(windows)]
     pub job_handle: Option<WindowsJobObject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SoloNetworkStatus {
+    pub lan_enabled: bool,
+    pub lan_origins: Vec<String>,
+    pub primary_lan_origin: Option<String>,
+    pub tailscale_installed: bool,
+    pub tailscale_running: bool,
+    pub tailscale_enabled: bool,
+    pub tailscale_dns_name: Option<String>,
+    pub tailscale_origin: Option<String>,
+    pub tailscale_error: Option<String>,
+    pub active_share_origin: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Https443ServeTarget {
+    Unconfigured,
+    LocalLoopbackPort(u16),
+    OtherTarget(String),
 }
 
 #[derive(Debug)]
@@ -324,6 +346,713 @@ pub fn read_im_service_url_from_config(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Read `node.node_id` from a `js-yaml` or JSON `config.yaml`.
+pub fn read_node_id_from_config(raw: &str) -> Option<String> {
+    let trimmed_all = raw.trim();
+    if trimmed_all.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed_all) {
+        return val["node"]["node_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    let mut in_node_block = false;
+    let mut child_indent: Option<usize> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 {
+            if let Some(rest) = trimmed.strip_prefix("node:") {
+                let rest_trim = rest.trim();
+                if rest_trim.is_empty() || rest_trim.starts_with('#') {
+                    in_node_block = true;
+                    child_indent = None;
+                    continue;
+                }
+                if let Ok(inline_val) = serde_json::from_str::<Value>(rest_trim) {
+                    if let Some(n) = inline_val["node_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(n.to_string());
+                    }
+                }
+            }
+            in_node_block = false;
+            child_indent = None;
+            continue;
+        }
+        if !in_node_block {
+            continue;
+        }
+        let expected = *child_indent.get_or_insert(indent);
+        if indent != expected {
+            continue;
+        }
+        if let Some(raw_val) = trimmed.strip_prefix("node_id:") {
+            let parsed = unquote_yaml_scalar(raw_val);
+            if !parsed.is_empty() && parsed != "~" && parsed != "null" {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+/// Read `node.node_id` from `<nano_install_root>/connections/solo-local/config.yaml` when present.
+pub fn read_primary_solo_host_node_id(paths: &DesktopPaths) -> Option<String> {
+    let cfg_path = paths.solo_connection_dir().join("config.yaml");
+    let raw = fs::read_to_string(cfg_path).ok()?;
+    read_node_id_from_config(&raw)
+}
+
+/// Return true strictly for RFC1918 private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`),
+/// excluding loopback (`127/8`), link-local (`169.254/16`), CGNAT (`100.64/10`), and unspecified/public IPs.
+pub fn is_rfc1918_private_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_unspecified()
+        && !ip.is_broadcast()
+        && !ip.is_multicast()
+        && ip.is_private()
+}
+
+/// Detect active RFC1918 private IPv4 addresses on this host (primary route first, then active interfaces).
+pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
+    if let Ok(override_raw) = std::env::var("CREWDEN_TEST_LAN_IPS") {
+        let mut out = Vec::new();
+        for token in override_raw.split(',') {
+            if let Ok(ip) = token.trim().parse::<std::net::Ipv4Addr>() {
+                if is_rfc1918_private_ipv4(ip) && !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+        return out;
+    }
+
+    let mut ips: Vec<std::net::Ipv4Addr> = Vec::new();
+    for probe_target in [
+        "192.168.1.1:80",
+        "10.255.255.255:80",
+        "172.16.0.1:80",
+        "1.1.1.1:80",
+    ] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(probe_target).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(local_v4)) = sock.local_addr() {
+                    let ip = *local_v4.ip();
+                    if is_rfc1918_private_ipv4(ip) && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) == 0 && !ifap.is_null() {
+            let mut cur = ifap;
+            while !cur.is_null() {
+                let ifa = &*cur;
+                let flags = ifa.ifa_flags as i32;
+                let is_up = (flags & libc::IFF_UP) != 0;
+                let is_loopback = (flags & libc::IFF_LOOPBACK) != 0;
+                if is_up && !is_loopback && !ifa.ifa_addr.is_null() {
+                    let family = (*ifa.ifa_addr).sa_family as i32;
+                    if family == libc::AF_INET {
+                        let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                        if is_rfc1918_private_ipv4(ip) && !ips.contains(&ip) {
+                            ips.push(ip);
+                        }
+                    }
+                }
+                cur = ifa.ifa_next;
+            }
+            libc::freeifaddrs(ifap);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("ipconfig.exe");
+        configure_hidden_command(&mut cmd);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let Some((_, rhs)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let token = rhs
+                        .trim()
+                        .trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.');
+                    if let Ok(ip) = token.parse::<std::net::Ipv4Addr>() {
+                        if is_rfc1918_private_ipv4(ip)
+                            && !ips.contains(&ip)
+                            && StdTcpListener::bind((ip, 0)).is_ok()
+                        {
+                            ips.push(ip);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ips
+}
+
+pub fn build_lan_origins(port: u16) -> (Vec<String>, Option<String>) {
+    let origins: Vec<String> = detect_lan_ipv4_addresses()
+        .into_iter()
+        .map(|ip| format!("http://{}:{}", ip, port))
+        .collect();
+    let primary = origins.first().cloned();
+    (origins, primary)
+}
+
+/// Resolve the local `tailscale` CLI binary (`CREWDEN_TAILSCALE_BIN` -> `PATH` -> standard OS install locations).
+pub fn resolve_tailscale_bin() -> Option<PathBuf> {
+    if let Some(raw_override) = std::env::var_os("CREWDEN_TAILSCALE_BIN") {
+        let trimmed = raw_override.to_string_lossy().trim().to_string();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            return p.is_file().then_some(p);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        #[cfg(windows)]
+        let names = ["tailscale.exe", "tailscale"];
+        #[cfg(not(windows))]
+        let names = ["tailscale"];
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mac_app = PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+        if mac_app.is_file() {
+            return Some(mac_app);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            let candidate = PathBuf::from(pf).join("Tailscale").join("tailscale.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        let default_win = PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe");
+        if default_win.is_file() {
+            return Some(default_win);
+        }
+    }
+    None
+}
+
+async fn run_tailscale_command(
+    bin: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
+    let mut std_cmd = Command::new(bin);
+    configure_hidden_command(&mut std_cmd);
+    std_cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) => Err(format!("无法执行 tailscale 命令：{}", e)),
+        Err(_) => Err("执行 tailscale 命令超时（10 秒）。".to_string()),
+    }
+}
+
+fn sanitize_tailscale_dns_name(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if cleaned.is_empty() || !cleaned.contains('.') || cleaned.starts_with('.') {
+        return None;
+    }
+    if !cleaned
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn parse_single_serve_cfg_443(cfg: &Value) -> Https443ServeTarget {
+    let Some(obj) = cfg.as_object() else {
+        return Https443ServeTarget::Unconfigured;
+    };
+    if let Some(tcp443) = obj.get("TCP").and_then(|t| t.get("443")) {
+        if let Some(fwd) = tcp443
+            .get("TCPForward")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Https443ServeTarget::OtherTarget(format!("TCP 转发 ({})", fwd));
+        }
+    }
+    let web_443: Vec<(&String, &Value)> = obj
+        .get("Web")
+        .and_then(Value::as_object)
+        .map(|web_map| {
+            web_map
+                .iter()
+                .filter(|(k, _)| k.as_str() == "443" || k.ends_with(":443"))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if web_443.is_empty() {
+        if obj.get("TCP").and_then(|t| t.get("443")).is_some() {
+            return Https443ServeTarget::OtherTarget("TCP:443".to_string());
+        }
+        return Https443ServeTarget::Unconfigured;
+    }
+    if web_443.len() > 1 {
+        return Https443ServeTarget::OtherTarget("多个 Web:443 站点".to_string());
+    }
+    let (_, web_entry) = web_443[0];
+    let Some(handlers) = web_entry.get("Handlers").and_then(Value::as_object) else {
+        return Https443ServeTarget::OtherTarget("Web:443".to_string());
+    };
+    if handlers.is_empty() {
+        if obj.get("TCP").and_then(|t| t.get("443")).is_some() {
+            return Https443ServeTarget::OtherTarget("TCP:443".to_string());
+        }
+        return Https443ServeTarget::Unconfigured;
+    }
+    if handlers.len() != 1 || !handlers.contains_key("/") {
+        return Https443ServeTarget::OtherTarget("自定义子路径映射".to_string());
+    }
+    let root_handler = &handlers["/"];
+    if let Some(proxy) = root_handler.get("Proxy").and_then(Value::as_str) {
+        let trimmed_proxy = proxy.trim().trim_end_matches('/');
+        if let Some(port_str) = trimmed_proxy.strip_prefix("http://127.0.0.1:") {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return Https443ServeTarget::LocalLoopbackPort(port);
+                }
+            }
+        }
+        return Https443ServeTarget::OtherTarget(trimmed_proxy.to_string());
+    }
+    Https443ServeTarget::OtherTarget("静态文件或文本映射".to_string())
+}
+
+/// Inspect `tailscale serve status --json` output to classify whether HTTPS port 443 is unconfigured,
+/// serving a local `http://127.0.0.1:<port>` loopback service, or occupied by another user mapping.
+pub fn parse_tailscale_serve_https_443(serve_json: &Value) -> Https443ServeTarget {
+    if let Some(fg) = serve_json.get("Foreground").and_then(Value::as_object) {
+        for (_, fg_cfg) in fg {
+            if parse_single_serve_cfg_443(fg_cfg) != Https443ServeTarget::Unconfigured {
+                return Https443ServeTarget::OtherTarget("前台 tailscale serve 会话".to_string());
+            }
+        }
+    }
+    parse_single_serve_cfg_443(serve_json)
+}
+
+#[derive(Debug, Clone)]
+struct TailscaleDaemonProbe {
+    installed: bool,
+    bin: Option<PathBuf>,
+    running: bool,
+    dns_name: Option<String>,
+    origin: Option<String>,
+    status_error: Option<String>,
+}
+
+async fn probe_tailscale_daemon() -> TailscaleDaemonProbe {
+    let Some(bin) = resolve_tailscale_bin() else {
+        return TailscaleDaemonProbe {
+            installed: false,
+            bin: None,
+            running: false,
+            dns_name: None,
+            origin: None,
+            status_error: Some(
+                "未检测到本机 Tailscale 客户端，请先安装并登录 Tailscale，或改用局域网访问。"
+                    .to_string(),
+            ),
+        };
+    };
+    let out = match run_tailscale_command(&bin, &["status", "--json"]).await {
+        Ok(o) => o,
+        Err(err) => {
+            return TailscaleDaemonProbe {
+                installed: true,
+                bin: Some(bin),
+                running: false,
+                dns_name: None,
+                origin: None,
+                status_error: Some(err),
+            };
+        }
+    };
+    let raw_stdout = String::from_utf8_lossy(&out.stdout);
+    let Ok(status_json) = serde_json::from_str::<Value>(raw_stdout.trim()) else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return TailscaleDaemonProbe {
+            installed: true,
+            bin: Some(bin),
+            running: false,
+            dns_name: None,
+            origin: None,
+            status_error: Some(if stderr.is_empty() {
+                "无法读取本机 Tailscale 运行状态，请确认 Tailscale 客户端已启动并登录。".to_string()
+            } else {
+                format!("无法读取本机 Tailscale 状态：{}", stderr)
+            }),
+        };
+    };
+    let backend_state = status_json["BackendState"].as_str().unwrap_or("");
+    if backend_state != "Running" {
+        let guidance = match backend_state {
+            "NeedsLogin" | "NeedsMachineAuth" => {
+                "本机 Tailscale 尚未登录，请先在 Tailscale 客户端完成登录。".to_string()
+            }
+            "Stopped" => "本机 Tailscale 当前处于已停止状态，请先开启 Tailscale 连接。".to_string(),
+            "" => "本机 Tailscale 服务尚未就绪，请先启动并登录 Tailscale。".to_string(),
+            other => format!(
+                "本机 Tailscale 尚未就绪（当前状态：{}），请先启动并登录 Tailscale。",
+                other
+            ),
+        };
+        return TailscaleDaemonProbe {
+            installed: true,
+            bin: Some(bin),
+            running: false,
+            dns_name: None,
+            origin: None,
+            status_error: Some(guidance),
+        };
+    }
+    let raw_dns = status_json["Self"]["DNSName"].as_str().unwrap_or("");
+    let Some(dns_name) = sanitize_tailscale_dns_name(raw_dns) else {
+        return TailscaleDaemonProbe {
+            installed: true,
+            bin: Some(bin),
+            running: true,
+            dns_name: None,
+            origin: None,
+            status_error: Some(
+                "当前 Tailscale 网络未分配 MagicDNS 域名（*.ts.net），请在 Tailscale 管理后台开启 MagicDNS 与 HTTPS 证书。"
+                    .to_string(),
+            ),
+        };
+    };
+    let origin = format!("https://{}", dns_name);
+    TailscaleDaemonProbe {
+        installed: true,
+        bin: Some(bin),
+        running: true,
+        dns_name: Some(dns_name),
+        origin: Some(origin),
+        status_error: None,
+    }
+}
+
+async fn query_tailscale_serve_target(bin: &Path) -> Result<Https443ServeTarget, String> {
+    let out = run_tailscale_command(bin, &["serve", "status", "--json"]).await?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "无法查询 tailscale serve 状态。".to_string()
+        } else {
+            format!("查询 tailscale serve 状态失败：{}", stderr)
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(Https443ServeTarget::Unconfigured);
+    }
+    let parsed: Value = serde_json::from_str(trimmed)
+        .map_err(|_| "解析 tailscale serve status --json 输出失败。".to_string())?;
+    Ok(parse_tailscale_serve_https_443(&parsed))
+}
+
+/// Turn off `tailscale serve --https=443 off` if Tailscale was enabled or active for Solo IM
+/// and port 443 currently points to one of Crewden's Solo loopback ports.
+pub async fn disable_tailscale_serve_for_solo(state: &HostSharedState) {
+    let (cfg_ts_enabled, cfg_port) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.solo_tailscale_enabled, cfg.solo_im_port)
+    };
+    let active_proc_port = state.solo_im.lock().unwrap().as_ref().map(|p| p.port);
+    let tracked_port = *state.tailscale_served_port.lock().unwrap();
+    if !cfg_ts_enabled && tracked_port.is_none() {
+        return;
+    }
+    let mut owned_ports = Vec::new();
+    for p in [
+        active_proc_port,
+        (cfg_port > 0).then_some(cfg_port),
+        tracked_port,
+        Some(DEFAULT_SOLO_IM_PORT),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if p > 0 && !owned_ports.contains(&p) {
+            owned_ports.push(p);
+        }
+    }
+    if let Some(bin) = resolve_tailscale_bin() {
+        if let Ok(Https443ServeTarget::LocalLoopbackPort(p)) =
+            query_tailscale_serve_target(&bin).await
+        {
+            if owned_ports.contains(&p) {
+                let _ = run_tailscale_command(&bin, &["serve", "--https=443", "off"]).await;
+            }
+        }
+    }
+    *state.tailscale_served_port.lock().unwrap() = None;
+}
+
+/// Inspect or reconcile Solo LAN + Tailscale HTTPS exposure and return `SoloNetworkStatus`.
+pub async fn reconcile_or_inspect_solo_network(
+    state: &HostSharedState,
+    apply_changes: bool,
+    previous_solo_port: Option<u16>,
+) -> SoloNetworkStatus {
+    let (is_solo, lan_enabled, tailscale_enabled, cfg_port) = {
+        let cfg = state.host_config.read().unwrap();
+        (
+            cfg.is_solo(),
+            cfg.solo_lan_enabled,
+            cfg.solo_tailscale_enabled,
+            cfg.solo_im_port,
+        )
+    };
+    let running_port = state.solo_im.lock().unwrap().as_ref().map(|p| p.port);
+    let active_port = running_port.unwrap_or(if cfg_port > 0 {
+        cfg_port
+    } else {
+        DEFAULT_SOLO_IM_PORT
+    });
+    let (lan_origins, primary_lan_origin) = build_lan_origins(active_port);
+
+    let mut owned_solo_ports = vec![active_port];
+    for candidate in [
+        (cfg_port > 0).then_some(cfg_port),
+        previous_solo_port.filter(|p| *p > 0),
+        *state.tailscale_served_port.lock().unwrap(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !owned_solo_ports.contains(&candidate) {
+            owned_solo_ports.push(candidate);
+        }
+    }
+
+    let probe = probe_tailscale_daemon().await;
+    let mut tailscale_error: Option<String> = None;
+    let mut tailscale_serve_active = false;
+
+    if !probe.installed || !probe.running || probe.origin.is_none() {
+        if tailscale_enabled {
+            tailscale_error = probe.status_error.clone();
+        }
+        if !probe.installed {
+            *state.tailscale_served_port.lock().unwrap() = None;
+        }
+    } else if let Some(ref bin) = probe.bin {
+        match query_tailscale_serve_target(bin).await {
+            Err(err) => {
+                if tailscale_enabled {
+                    tailscale_error = Some(err);
+                }
+            }
+            Ok(target) => {
+                if tailscale_enabled && is_solo {
+                    match target {
+                        Https443ServeTarget::LocalLoopbackPort(p) if p == active_port => {
+                            *state.tailscale_served_port.lock().unwrap() = Some(active_port);
+                            tailscale_serve_active = true;
+                        }
+                        Https443ServeTarget::LocalLoopbackPort(other_port)
+                            if !owned_solo_ports.contains(&other_port) =>
+                        {
+                            tailscale_error = Some(format!(
+                                "Tailscale HTTPS 443 端口当前已被本机其他服务（http://127.0.0.1:{}）占用，为保护你的既有映射未自动覆盖。请先执行 tailscale serve --https=443 off 后重试，或改用局域网访问。",
+                                other_port
+                            ));
+                        }
+                        Https443ServeTarget::Unconfigured
+                        | Https443ServeTarget::LocalLoopbackPort(_) => {
+                            if apply_changes {
+                                let upstream = format!("http://127.0.0.1:{}", active_port);
+                                match run_tailscale_command(
+                                    bin,
+                                    &["serve", "--bg", "--https=443", &upstream],
+                                )
+                                .await
+                                {
+                                    Ok(out) if out.status.success() => {
+                                        *state.tailscale_served_port.lock().unwrap() =
+                                            Some(active_port);
+                                        tailscale_serve_active = true;
+                                    }
+                                    Ok(out) => {
+                                        let stderr =
+                                            String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                        let stdout =
+                                            String::from_utf8_lossy(&out.stdout).trim().to_string();
+                                        let detail = if !stderr.is_empty() { stderr } else { stdout };
+                                        tailscale_error = Some(if detail.is_empty() {
+                                            "开启 Tailscale HTTPS 映射失败，请确认已在 Tailscale 管理后台启用 HTTPS Certificates。".to_string()
+                                        } else {
+                                            format!("开启 Tailscale HTTPS 映射失败：{}", detail)
+                                        });
+                                    }
+                                    Err(err) => {
+                                        tailscale_error = Some(err);
+                                    }
+                                }
+                            } else {
+                                tailscale_error = Some(
+                                    "Tailscale HTTPS 映射尚未生效，请重新开启开关以应用配置。"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        Https443ServeTarget::OtherTarget(desc) => {
+                            tailscale_error = Some(format!(
+                                "Tailscale HTTPS 443 端口当前已被其他映射占用（{}），为保护你的既有映射未自动覆盖。请先清理既有映射或改用局域网访问。",
+                                desc
+                            ));
+                        }
+                    }
+                } else if apply_changes {
+                    if let Https443ServeTarget::LocalLoopbackPort(p) = target {
+                        if owned_solo_ports.contains(&p) {
+                            let _ =
+                                run_tailscale_command(bin, &["serve", "--https=443", "off"]).await;
+                        }
+                    }
+                    *state.tailscale_served_port.lock().unwrap() = None;
+                }
+            }
+        }
+    }
+
+    let active_share_origin = if is_solo {
+        if tailscale_enabled && tailscale_serve_active && probe.origin.is_some() {
+            probe.origin.clone()
+        } else if lan_enabled {
+            primary_lan_origin.clone()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    SoloNetworkStatus {
+        lan_enabled,
+        lan_origins,
+        primary_lan_origin,
+        tailscale_installed: probe.installed,
+        tailscale_running: probe.running,
+        tailscale_enabled,
+        tailscale_dns_name: probe.dns_name,
+        tailscale_origin: probe.origin,
+        tailscale_error,
+        active_share_origin,
+    }
+}
+
+/// Push exact `{ allowed_origins, share_origin, primary_host_node_id }` to the active Solo IM
+/// via `PUT /im/v1/auth/solo-access-policy` with `x-crewden-solo-bootstrap` (tolerating 404 on legacy stubs).
+pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloNetworkStatus) {
+    let (runtime_origin, secret) = {
+        let guard = state.solo_im.lock().unwrap();
+        let Some(proc) = guard.as_ref() else {
+            return;
+        };
+        (proc.runtime_origin.clone(), proc.bootstrap_secret.clone())
+    };
+    let mut allowed_origins: Vec<String> = Vec::new();
+    if net_status.tailscale_enabled && net_status.tailscale_error.is_none() {
+        if let Some(ref ts_origin) = net_status.tailscale_origin {
+            if !ts_origin.is_empty() {
+                allowed_origins.push(ts_origin.clone());
+            }
+        }
+    }
+    if net_status.lan_enabled {
+        for lan_orig in &net_status.lan_origins {
+            if allowed_origins.len() < 32 && !allowed_origins.contains(lan_orig) {
+                allowed_origins.push(lan_orig.clone());
+            }
+        }
+    }
+    let primary_host_node_id = read_primary_solo_host_node_id(&state.paths);
+    let body = json!({
+        "allowed_origins": allowed_origins,
+        "share_origin": net_status.active_share_origin,
+        "primary_host_node_id": primary_host_node_id,
+    });
+
+    match desktop_http::SOLO_ACCESS_POLICY
+        .request(&state.http_client, &runtime_origin, &body)
+        .header("x-crewden-solo-bootstrap", &secret)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    {
+        Ok(res)
+            if res.status().is_success() || res.status() == reqwest::StatusCode::NOT_FOUND => {}
+        Ok(res) => {
+            let status = res.status();
+            let detail = res.text().await.unwrap_or_default();
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!(
+                    "Solo access policy sync returned status {}: {}",
+                    status, detail
+                ),
+            );
+        }
+        Err(err) => {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Solo access policy sync unreachable: {}", err),
+            );
+        }
+    }
 }
 
 fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -527,6 +1256,33 @@ pub fn reap_persisted_solo_im(paths: &DesktopPaths) {
             );
             terminate_os_pid_bounded(info.pid, Duration::from_secs(5));
         }
+        if let Ok(cfg_raw) = fs::read_to_string(paths.host_config_path()) {
+            if let Ok(cfg) = serde_json::from_str::<crate::config::PersistedHostConfig>(&cfg_raw) {
+                if cfg.solo_tailscale_enabled {
+                    if let Some(bin) = resolve_tailscale_bin() {
+                        let mut cmd = Command::new(&bin);
+                        configure_hidden_command(&mut cmd);
+                        if let Ok(out) = cmd.args(["serve", "status", "--json"]).output() {
+                            if out.status.success() {
+                                if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
+                                    if let Https443ServeTarget::LocalLoopbackPort(p) =
+                                        parse_tailscale_serve_https_443(&v)
+                                    {
+                                        if p == info.port || p == cfg.solo_im_port {
+                                            let mut off_cmd = Command::new(&bin);
+                                            configure_hidden_command(&mut off_cmd);
+                                            let _ = off_cmd
+                                                .args(["serve", "--https=443", "off"])
+                                                .output();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     let _ = fs::remove_file(&pid_path);
 }
@@ -588,7 +1344,7 @@ pub async fn stop_active_solo_im(state: &HostSharedState) {
     .await;
 }
 
-/// Stop Solo Node (first) and Solo IM (second) cleanly during host shutdown.
+/// Stop Solo Node (first), Solo IM (second), and any Solo `tailscale serve` mapping cleanly during host shutdown.
 pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
     state.set_notification_session(None);
     if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
@@ -603,9 +1359,19 @@ pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
     })
     .await;
     stop_active_solo_im(state).await;
+    disable_tailscale_serve_for_solo(state).await;
 }
 
-fn pick_solo_im_port(preferred: u16, skip_ports: &[u16]) -> Result<u16, String> {
+fn pick_solo_im_port(
+    preferred: u16,
+    skip_ports: &[u16],
+    bind_all_interfaces: bool,
+) -> Result<u16, String> {
+    let bind_host = if bind_all_interfaces {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
     let first = if preferred >= 1024 {
         preferred
     } else {
@@ -623,13 +1389,16 @@ fn pick_solo_im_port(preferred: u16, skip_ports: &[u16]) -> Result<u16, String> 
         if candidate != 0 && skip_ports.contains(&candidate) {
             continue;
         }
-        if let Ok(listener) = StdTcpListener::bind(("127.0.0.1", candidate)) {
+        if let Ok(listener) = StdTcpListener::bind((bind_host, candidate)) {
             if let Ok(addr) = listener.local_addr() {
                 return Ok(addr.port());
             }
         }
     }
-    Err("无法在本机回环地址 127.0.0.1 分配可用端口，请检查系统防火墙或本地端口限制。".to_string())
+    Err(format!(
+        "无法在本机地址 {} 分配可用端口，请检查系统防火墙或本地端口限制。",
+        bind_host
+    ))
 }
 
 fn read_log_tail(path: &Path, max_lines: usize) -> String {
@@ -757,13 +1526,14 @@ fn is_cancelled(rx: Option<&watch::Receiver<bool>>) -> bool {
     rx.is_some_and(|r| *r.borrow())
 }
 
-/// Start Solo IM from `bundle`, wait for `/health`, bootstrap the `"solo://local"` session,
-/// and bind/start the local Solo Node (`connections/solo-local`) unless explicitly `user_stopped`.
-pub async fn start_and_bootstrap_solo_for_bundle(
+/// Spawn (or gracefully restart) the managed `apps/im-server` Solo IM child process with the
+/// configured `--host` (`127.0.0.1` vs `0.0.0.0` + `IM_SOLO_ALLOW_LAN=1`), wait for `/health`,
+/// sync `connections/solo-local/config.yaml`, and re-bootstrap the `"solo://local"` session.
+pub async fn start_and_rebootstrap_solo_im_process(
     state: &Arc<HostSharedState>,
     bundle: &ActiveBundlePaths,
     mut cancel_rx: Option<watch::Receiver<bool>>,
-) -> Result<(), SoloStartFailure> {
+) -> Result<(Value, u16), SoloStartFailure> {
     if is_cancelled(cancel_rx.as_ref()) {
         return Err(SoloStartFailure::Cancelled);
     }
@@ -798,7 +1568,11 @@ pub async fn start_and_bootstrap_solo_for_bundle(
     // Stop any previous active Solo IM or stale `.solo-im.pid` before probing ports.
     stop_active_solo_im(state).await;
 
-    let preferred_port = state.host_config.read().unwrap().solo_im_port;
+    let (preferred_port, lan_enabled) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.solo_im_port, cfg.solo_lan_enabled)
+    };
+    let bind_host = if lan_enabled { "0.0.0.0" } else { "127.0.0.1" };
     let mut tried_ports: Vec<u16> = Vec::new();
     let mut started_proc: Option<ManagedSoloImProcess> = None;
     let mut last_err = String::new();
@@ -810,6 +1584,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         let port = pick_solo_im_port(
             if attempt == 0 { preferred_port } else { 0 },
             &tried_ports,
+            lan_enabled,
         )
         .map_err(SoloStartFailure::Error)?;
         tried_ports.push(port);
@@ -831,7 +1606,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         let mut cmd = Command::new(&bundle.node_bin);
         configure_hidden_command(&mut cmd);
         cmd.arg(&im_entry)
-            .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(["serve", "--host", bind_host, "--port", &port.to_string()])
             .env("IM_SOLO_MODE", "1")
             .env("IM_SOLO_BOOTSTRAP_SECRET", &bootstrap_secret)
             .env("IM_SOLO_WATCH_STDIN_EOF", "1")
@@ -849,6 +1624,11 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             .stdin(Stdio::piped())
             .stdout(Stdio::from(stdout_log))
             .stderr(Stdio::from(stderr_log));
+        if lan_enabled {
+            cmd.env("IM_SOLO_ALLOW_LAN", "1");
+        } else {
+            cmd.env_remove("IM_SOLO_ALLOW_LAN");
+        }
 
         let mut child = cmd.spawn().map_err(|e| {
             SoloStartFailure::Error(format!(
@@ -879,6 +1659,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             stdin_guard,
             pid,
             port,
+            lan_enabled,
             runtime_origin: runtime_origin.clone(),
             bootstrap_secret,
             version_root: bundle.version_root.clone(),
@@ -1019,6 +1800,21 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         return Err(SoloStartFailure::Cancelled);
     }
 
+    Ok((session_view, preferred_port))
+}
+
+/// Start Solo IM from `bundle`, wait for `/health`, bootstrap the `"solo://local"` session,
+/// bind/start the local Solo Node (`connections/solo-local`) unless explicitly `user_stopped`,
+/// and reconcile Tailscale `serve` + `PUT /im/v1/auth/solo-access-policy`.
+pub async fn start_and_bootstrap_solo_for_bundle(
+    state: &Arc<HostSharedState>,
+    bundle: &ActiveBundlePaths,
+    mut cancel_rx: Option<watch::Receiver<bool>>,
+) -> Result<(), SoloStartFailure> {
+    let (session_view, old_port) =
+        start_and_rebootstrap_solo_im_process(state, bundle, cancel_rx.clone()).await?;
+    let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
+
     let access_token = session_view["access_token"]
         .as_str()
         .unwrap_or("")
@@ -1150,6 +1946,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             }
         }
     }
+
+    let net_status = reconcile_or_inspect_solo_network(state, true, Some(old_port)).await;
+    sync_solo_access_policy(state, &net_status).await;
 
     Ok(())
 }
@@ -1313,5 +2112,79 @@ gateway:
         assert!(paths.solo_im_pid_path().is_file());
         reap_persisted_solo_im(&paths);
         assert!(!paths.solo_im_pid_path().exists());
+    }
+
+    #[test]
+    fn filters_rfc1918_lan_ips_reads_node_id_and_parses_tailscale_serve_status() {
+        use std::net::Ipv4Addr;
+
+        assert!(is_rfc1918_private_ipv4(Ipv4Addr::new(10, 0, 1, 25)));
+        assert!(is_rfc1918_private_ipv4(Ipv4Addr::new(172, 16, 0, 1)));
+        assert!(is_rfc1918_private_ipv4(Ipv4Addr::new(172, 31, 255, 254)));
+        assert!(is_rfc1918_private_ipv4(Ipv4Addr::new(192, 168, 31, 88)));
+
+        for non_lan in [
+            Ipv4Addr::new(127, 0, 0, 1),
+            Ipv4Addr::new(169, 254, 10, 20),
+            Ipv4Addr::new(100, 64, 1, 2),
+            Ipv4Addr::new(172, 15, 0, 1),
+            Ipv4Addr::new(172, 32, 0, 1),
+            Ipv4Addr::new(8, 8, 8, 8),
+            Ipv4Addr::new(0, 0, 0, 0),
+        ] {
+            assert!(
+                !is_rfc1918_private_ipv4(non_lan),
+                "Non-RFC1918 IP {} must be excluded",
+                non_lan
+            );
+        }
+
+        let yaml_cfg = "node:\n  node_id: 'computer-host-01'\n  user_id: u1\nim_service:\n  url: http://127.0.0.1:18011\n";
+        assert_eq!(
+            read_node_id_from_config(yaml_cfg).as_deref(),
+            Some("computer-host-01")
+        );
+        let json_cfg = r#"{"node":{"node_id":"computer-json-02","user_id":"u1"}}"#;
+        assert_eq!(
+            read_node_id_from_config(json_cfg).as_deref(),
+            Some("computer-json-02")
+        );
+
+        assert_eq!(
+            parse_tailscale_serve_https_443(&json!({})),
+            Https443ServeTarget::Unconfigured
+        );
+        assert_eq!(
+            parse_tailscale_serve_https_443(&json!({
+                "TCP": { "443": { "HTTPS": true } },
+                "Web": {
+                    "macbook.tail1234.ts.net:443": {
+                        "Handlers": {
+                            "/": { "Proxy": "http://127.0.0.1:18011" }
+                        }
+                    }
+                }
+            })),
+            Https443ServeTarget::LocalLoopbackPort(18011)
+        );
+        assert_eq!(
+            parse_tailscale_serve_https_443(&json!({
+                "TCP": { "443": { "HTTPS": true } },
+                "Web": {
+                    "macbook.tail1234.ts.net:443": {
+                        "Handlers": {
+                            "/": { "Proxy": "http://127.0.0.1:3000" }
+                        }
+                    }
+                }
+            })),
+            Https443ServeTarget::LocalLoopbackPort(3000)
+        );
+        assert!(matches!(
+            parse_tailscale_serve_https_443(&json!({
+                "TCP": { "443": { "TCPForward": "127.0.0.1:5432" } }
+            })),
+            Https443ServeTarget::OtherTarget(_)
+        ));
     }
 }

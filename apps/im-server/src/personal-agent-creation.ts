@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {sortedJsonUtf8} from '@nano/product-contracts/serialization';
 import {definitionsForRole, featureClosure, sanitizeStaticToolAllowlist} from '@nano/product-contracts/capabilities';
 import {all, one, fail, now, type Row} from './context.js';
+import {isSoloPersonalOnly} from './identity.js';
 import type {PersonalAgents} from './personal-agent.js';
 import {createAgent, readNodeCreationCapabilities, requireOwnedNode} from './agent-creation.js';
 import {parseConfigurationInput} from './configuration-input.js';
@@ -41,7 +42,7 @@ export class PersonalAgentCreation {
     if(args.action==='options') {
       const id=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,id,binding.owner_id);
-      const nodes=all(ctx.db,'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? ORDER BY node_id',binding.owner_id);
+      const nodes=all(ctx.db,'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY node_id',binding.owner_id);
       const capabilities=await readNodeCreationCapabilities(ctx,id,binding.owner_id);
       // Recommend a valid dependency closure, using this computer's actual catalog.
       const roleFeatures=definitionsForRole(false, undefined, 'global');
@@ -50,7 +51,8 @@ export class PersonalAgentCreation {
         return [feature.key,!!available?.default_on && available.available!==false];
       })), roleFeatures);
       const dependencies=roleFeatures.filter(feature=>features[feature.key]);
-      const defaults={work_mode:'global',collaboration_scope:'team',default_model:null,
+      const defaultScope = isSoloPersonalOnly(ctx) ? 'owner_only' : 'team';
+      const defaults={work_mode:'global',collaboration_scope:defaultScope,default_model:null,
         model_fallbacks:[],reasoning_effort:null,approval_mode:null,worker_policy:null,workspace_root:null,features,
         skills_selection_mode:'explicit_denylist' as const,
         skills:[] as string[],
@@ -74,7 +76,10 @@ export class PersonalAgentCreation {
       this.pa.ownerMessage(binding,args.source_message_id);
       const node=args.target_node_id ?? binding.node_id;
       requireOwnedNode(ctx,node,binding.owner_id);
-      const configuration=parseConfigurationInput(args.configuration,true);
+      const parsedConfiguration=parseConfigurationInput(args.configuration,true);
+      const configuration=isSoloPersonalOnly(ctx)
+        ? {...parsedConfiguration,collaboration_scope:'owner_only' as const}
+        : parsedConfiguration;
       if(one(ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',configuration.agent_id)) fail(409,'agent_id already exists');
       const frozen=sortedJsonUtf8(configuration);
       if(record) {

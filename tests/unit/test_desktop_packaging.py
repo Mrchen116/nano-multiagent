@@ -167,3 +167,11 @@ def test_private_versioned_asset_base_preserves_flat_and_official_layouts() -> N
     )
     with pytest.raises(ValueError, match="base-url"):
         builder.desktop_asset_base(None, tag, True)
+
+
+def test_desktop_shell_protocol_versions() -> None:
+    builder = _load_module(
+        "build_desktop_archives", "scripts/build-desktop-archives.py"
+    )
+    assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == 4
+    assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 5

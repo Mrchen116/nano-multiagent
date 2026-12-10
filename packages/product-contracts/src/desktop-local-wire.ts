@@ -100,7 +100,12 @@ export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
 export const desktopBootPayload = z.object({
   bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
-  pendingServerSwitch:z.object({target_origin:str, is_cleartext_http:bool}).nullable().optional(), deepLinkError:str.nullable().optional(),
+  pendingServerSwitch:z.object({
+    target_origin:str,
+    is_cleartext_http:bool,
+    pairing_code:str.nullable().optional(),
+    pairing_kind:z.enum(['client','node']).nullable().optional(),
+  }).nullable().optional(), deepLinkError:str.nullable().optional(),
   readHistory:bool.optional(), readHistorySocket:bool.optional(), hasStoredSession:bool.optional(), cachedUser:identityUser.nullable().optional(),
   workspaceMode:desktopWorkspaceModes.optional(), storageKey:str.optional(), soloAvailable:bool.optional(),
   soloStartupState:desktopSoloStartupStates.optional(), soloStartupError:str.nullable().optional(),

@@ -1,5 +1,78 @@
 import SwiftUI
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+struct PairDeepLink: Equatable, Sendable {
+    let serverInput: String
+    let code: String
+
+    static func isPairURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "crewden" else { return false }
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        return host == "pair" || (host.isEmpty && path == "pair")
+    }
+
+    static func parse(_ url: URL) throws -> PairDeepLink? {
+        guard isPairURL(url) else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw APIError(status: 0, detail: L("配对链接格式无效。", "Invalid pairing link."))
+        }
+        let items = components.queryItems ?? []
+        let imRaw = items.first(where: { $0.name == "im" })?.value
+            ?? items.first(where: { $0.name == "origin" })?.value
+        let codeRaw = items.first(where: { $0.name == "code" })?.value
+        guard let serverInput = imRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !serverInput.isEmpty else {
+            throw APIError(status: 0, detail: L("配对链接缺少目标主机地址（im）。", "Pairing link is missing the server address (im)."))
+        }
+        guard let code = codeRaw?.trimmingCharacters(in: .whitespacesAndNewlines), (4...128).contains(code.count) else {
+            throw APIError(status: 0, detail: L("配对链接缺少有效的配对码（code）。", "Pairing link is missing a valid pairing code (code)."))
+        }
+        return PairDeepLink(serverInput: serverInput, code: code)
+    }
+
+    /// Extracts `(serverOrigin?, code)` from a `crewden://pair?...` deep link, an `http(s)://<host>/pair#code=...` URL, or a bare code.
+    static func extractFromUserInput(_ raw: String) -> (server: String?, code: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), isPairURL(url), let parsed = try? parse(url) {
+            return (parsed.serverInput, parsed.code)
+        }
+        if let components = URLComponents(string: trimmed),
+           let scheme = components.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let host = components.host, !host.isEmpty {
+            var extractedCode: String?
+            if let frag = components.fragment {
+                for pair in frag.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 && kv[0] == "code" {
+                        extractedCode = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                        break
+                    }
+                }
+            }
+            if extractedCode == nil {
+                extractedCode = components.queryItems?.first(where: { $0.name == "code" })?.value
+            }
+            if let code = extractedCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+                var originComp = URLComponents()
+                originComp.scheme = scheme
+                originComp.host = host
+                originComp.port = components.port
+                return (originComp.url?.absoluteString, code)
+            }
+        }
+        return (nil, trimmed)
+    }
+}
+
+struct PendingPairSwitch: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let origin: URL
+    let code: String
+}
 
 @main
 struct NanoIMApp: App {
@@ -26,6 +99,43 @@ struct NanoIMApp: App {
             .scrollContentBackground(.hidden).background(NanoTheme.canvas)
             .tint(NanoTheme.accent)
             .environment(\.locale, Locale(identifier: locale.hasPrefix("zh") ? "zh-Hans" : "en"))
+            .onOpenURL { url in
+                model.handleIncomingURL(url)
+            }
+            .alert(
+                L("切换服务器并配对接入？", "Switch server and pair?"),
+                isPresented: Binding(
+                    get: { model.pendingPairSwitch != nil },
+                    set: { if !$0 { model.cancelPendingPairSwitch() } }
+                ),
+                presenting: model.pendingPairSwitch
+            ) { _ in
+                Button(L("取消", "Cancel"), role: .cancel) {
+                    model.cancelPendingPairSwitch()
+                }
+                Button(L("确认接入", "Switch & Pair")) {
+                    Task { await model.confirmPendingPairSwitch() }
+                }
+            } message: { pending in
+                Text(L(
+                    "当前已登录 \(model.client.baseURL.absoluteString)。确认后将先验证配对码，验证通过后退出当前服务器并接入 \(pending.origin.absoluteString)。",
+                    "You are signed in to \(model.client.baseURL.absoluteString). Confirming will verify the pairing code first, then sign out and connect to \(pending.origin.absoluteString)."
+                ))
+            }
+            .alert(
+                L("配对接入未成功", "Pairing failed"),
+                isPresented: Binding(
+                    get: { model.user != nil && model.pairAlertError != nil },
+                    set: { if !$0 { model.pairAlertError = nil } }
+                ),
+                presenting: model.pairAlertError
+            ) { _ in
+                Button(L("好", "OK"), role: .cancel) {
+                    model.pairAlertError = nil
+                }
+            } message: { message in
+                Text(message)
+            }
             .task { await model.start() }
         }
     }
@@ -37,6 +147,8 @@ final class AppModel {
     var user: AuthUser?
     var ready = false
     var error: String?
+    var pairAlertError: String?
+    var pendingPairSwitch: PendingPairSwitch?
     var busy = false
     var authConfig: IMAuthConfig?
     var authConfigLoading = false
@@ -53,7 +165,17 @@ final class AppModel {
     @ObservationIgnored private var avatarPartition: ChatPartition?
     @ObservationIgnored private var observation: Task<Void, Never>?
     @ObservationIgnored private var clientGeneration = 0
-    init(client: IMClient? = nil, storage: ChatStorageController? = nil) {
+    @ObservationIgnored private var deferredIncomingURL: URL?
+    @ObservationIgnored private let transportOverride: (any HTTPTransport)?
+    @ObservationIgnored private let credentialsFactory: (@Sendable (URL) -> any CredentialStore)?
+    init(
+        client: IMClient? = nil,
+        storage: ChatStorageController? = nil,
+        transportOverride: (any HTTPTransport)? = nil,
+        credentialsFactory: (@Sendable (URL) -> any CredentialStore)? = nil
+    ) {
+        self.transportOverride = transportOverride
+        self.credentialsFactory = credentialsFactory
         if let client {
             self.client = client
             self.storage = storage ?? ChatStorageController(client: client)
@@ -153,6 +275,10 @@ final class AppModel {
     func start() async {
         guard !ready else { return }
         await bootstrapLocal()
+        if let pendingURL = deferredIncomingURL {
+            deferredIncomingURL = nil
+            handleIncomingURL(pendingURL)
+        }
         await correctSession()
     }
 
@@ -207,8 +333,20 @@ final class AppModel {
         #endif
     }
 
+    private func makeClient(baseURL: URL) -> IMClient {
+        if transportOverride != nil || credentialsFactory != nil {
+            let session = Session(
+                baseURL: baseURL,
+                transport: transportOverride ?? LiveTransport(),
+                credentials: credentialsFactory?(baseURL)
+            )
+            return IMClient(baseURL: baseURL, session: session)
+        }
+        return IMClient(baseURL: baseURL)
+    }
+
     private func switchOriginIfNeeded(_ origin: URL) async throws {
-        guard origin != client.baseURL else { return }
+        guard !ServerOrigin.same(origin, client.baseURL) else { return }
         observation?.cancel()
         clearChat()
         self.user = nil
@@ -220,7 +358,7 @@ final class AppModel {
             throw ChatRepositoryError.databaseUnavailable(L("本机聊天内容尚未清理，请重试后切换服务。", "Local chat cleanup is incomplete. Retry before switching servers."))
         }
         clientGeneration += 1
-        let next = IMClient(baseURL: origin)
+        let next = makeClient(baseURL: origin)
         client = next
         storage = ChatStorageController(client: next)
         observe()
@@ -228,7 +366,115 @@ final class AppModel {
 
     private func clientForServer(_ server: String) throws -> IMClient {
         let origin = try parseOrigin(server)
-        return origin == client.baseURL ? client : IMClient(baseURL: origin)
+        return ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
+    }
+
+    private static var pairingDeviceName: String {
+        #if canImport(UIKit)
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Crewden iOS" : name
+        #else
+        return "Crewden iOS"
+        #endif
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard PairDeepLink.isPairURL(url) else { return }
+        if !ready {
+            deferredIncomingURL = url
+            return
+        }
+        do {
+            guard let pairLink = try PairDeepLink.parse(url) else { return }
+            let targetOrigin = try parseOrigin(pairLink.serverInput)
+            if user != nil && !ServerOrigin.same(targetOrigin, client.baseURL) {
+                pendingPairSwitch = PendingPairSwitch(origin: targetOrigin, code: pairLink.code)
+                return
+            }
+            Task {
+                await redeemPairing(
+                    server: targetOrigin.absoluteString,
+                    code: pairLink.code,
+                    surfaceAlertOnFailure: user != nil
+                )
+            }
+        } catch {
+            if user != nil {
+                pairAlertError = error.localizedDescription
+            } else {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func confirmPendingPairSwitch() async {
+        guard let pending = pendingPairSwitch else { return }
+        pendingPairSwitch = nil
+        await redeemPairing(
+            server: pending.origin.absoluteString,
+            code: pending.code,
+            surfaceAlertOnFailure: true
+        )
+    }
+
+    func cancelPendingPairSwitch() {
+        pendingPairSwitch = nil
+    }
+
+    func redeemPairing(server: String, code: String, surfaceAlertOnFailure: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        pairAlertError = nil
+        needsLocalRecovery = false
+        defer { busy = false }
+
+        let extracted = PairDeepLink.extractFromUserInput(code)
+        let effectiveServer = extracted.server ?? server
+        let trimmedCode = extracted.code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...128).contains(trimmedCode.count) else {
+            let msg = L("请输入有效的一次性配对码。", "Enter a valid one-time pairing code.")
+            if surfaceAlertOnFailure || user != nil {
+                pairAlertError = msg
+            } else {
+                error = msg
+            }
+            return
+        }
+
+        do {
+            let origin = try parseOrigin(effectiveServer)
+            let probeClient = ServerOrigin.same(origin, client.baseURL) ? client : makeClient(baseURL: origin)
+            // Redeem FIRST against `origin` via `HTTPTransport` before mutating active origin or purging storage.
+            let verifiedPair = try await probeClient.session.verifyPairCode(
+                code: trimmedCode,
+                deviceName: Self.pairingDeviceName
+            )
+
+            if !ServerOrigin.same(origin, client.baseURL) {
+                try await switchOriginIfNeeded(origin)
+            } else if let existingUser = self.user, existingUser.id != verifiedPair.user.id {
+                observation?.cancel()
+                clearChat()
+                self.user = nil
+                _ = await client.session.signOut()
+                guard await storage.purge(reason: .signedOut) else {
+                    observe()
+                    throw ChatRepositoryError.databaseUnavailable(
+                        L("本机聊天内容尚未清理，请重试后配对接入。", "Local chat cleanup is incomplete. Retry before pairing.")
+                    )
+                }
+                observe()
+            }
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            let adoptedUser = try await client.session.adopt(verifiedPair)
+            await apply(adoptedUser, from: client)
+        } catch {
+            recordAuthError(error)
+            if surfaceAlertOnFailure || user != nil {
+                pairAlertError = self.error
+            }
+        }
     }
 
     func loadAuthConfig(server: String) async {
@@ -574,6 +820,7 @@ private struct RootTabs: View {
             chat.stop()
         }
         .onOpenURL { url in
+            if PairDeepLink.isPairURL(url) { return }
             _ = handleInAppURL(url)
         }
     }

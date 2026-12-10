@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
-import { isDesktopSoloMode } from "../../../desktop/desktop-context";
+import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../../desktop/desktop-workspace-switch-dialog";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
@@ -34,7 +34,7 @@ const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function AccountPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const soloMode = isDesktopSoloMode();
+  const { isSoloHostDesktop, isSoloOwnerSession } = useSoloWorkspaceState();
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
@@ -306,7 +306,7 @@ export function AccountPage() {
                     <div className="account-identity-meta">
                       <strong>{displayName}</strong>
                       <span>
-                        {soloMode
+                        {isSoloOwnerSession
                           ? getCurrentLanguage() === "zh"
                             ? "个人空间"
                             : "Personal space"
@@ -481,7 +481,7 @@ export function AccountPage() {
           </div>
         )}
 
-        {!soloMode && <AccountSecurityCard />}
+        {!isSoloOwnerSession && <AccountSecurityCard />}
         <DesktopHistorySettings />
 
         <section className="settings-card settings-section">
@@ -513,7 +513,7 @@ export function AccountPage() {
                 </p>
               </div>
             </div>
-            {soloMode ? (
+            {isSoloOwnerSession ? (
               <div className="settings-row">
                 <div>
                   <h3>
@@ -523,20 +523,33 @@ export function AccountPage() {
                   </h3>
                   <p>
                     {getCurrentLanguage() === "zh"
-                      ? "需要与团队协作时可随时加入团队，你在这台电脑上的个人对话和助手会独立保留。"
-                      : "Join a team anytime to collaborate with teammates. Your personal conversations and assistants on this computer stay saved separately."}
+                      ? "既可以邀请同事直接进入你的这台个人空间，也可以加入别人的团队服务器；你的个人对话和助手会独立保留。"
+                      : "Invite teammates into this hosted space or join another team server anytime; your personal conversations stay saved separately."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  className="im-btn im-btn-muted"
-                  data-testid="account-connect-team-btn"
-                  onClick={() => setSwitchDialogOpen(true)}
-                >
-                  {getCurrentLanguage() === "zh"
-                    ? "加入团队"
-                    : "Join a team"}
-                </button>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <Link
+                    to="/settings/remote-access"
+                    className="im-btn im-btn-muted"
+                    data-testid="account-remote-access-btn"
+                  >
+                    {getCurrentLanguage() === "zh"
+                      ? "多设备与团队邀请"
+                      : "Multi-device & team invite"}
+                  </Link>
+                  {isSoloHostDesktop && (
+                    <button
+                      type="button"
+                      className="im-btn im-btn-muted"
+                      data-testid="account-connect-team-btn"
+                      onClick={() => setSwitchDialogOpen(true)}
+                    >
+                      {getCurrentLanguage() === "zh"
+                        ? "加入团队"
+                        : "Join a team"}
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="settings-row">

@@ -3,13 +3,20 @@ import {
   identityRequests,
   type AccountSecurity,
   type AuthConfig,
+  type AuthUser,
   type BrowserSession,
+  type CreateSoloPairingInput,
   type IdentityRequest,
   type InviteCodeItem,
   type LoginInput,
   type OAuthProviderName,
+  type PairRedeemInput,
   type RegisterInput,
   type SetupInput,
+  type SoloDeviceItem,
+  type SoloPairingResponse,
+  type SoloTeamHostingState,
+  type UpdateSoloTeamHostingInput,
 } from '@nano/product-contracts/im-identity-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { authFetch } from './auth-fetch';
@@ -154,6 +161,10 @@ export function logoutApi() {
   return sendSession(identityRequests.logout());
 }
 
+export function getMe(): Promise<AuthUser> {
+  return sendAuthed(identityRequests.me());
+}
+
 export function getAccountSecurity(): Promise<AccountSecurity> {
   return sendAuthed(identityRequests.security());
 }
@@ -227,4 +238,37 @@ export function createInvite(input: {
 
 export function revokeInvite(inviteId: string): Promise<InviteCodeItem> {
   return sendAuthed(identityRequests.revokeInvite(inviteId));
+}
+
+export type {
+  CreateSoloPairingInput,
+  PairRedeemInput,
+  SoloDeviceItem,
+  SoloPairingResponse,
+  SoloTeamHostingState,
+  UpdateSoloTeamHostingInput,
+};
+
+export function redeemPairingCode(input: PairRedeemInput) {
+  return sendSession(identityRequests.pairRedeem(input));
+}
+
+export function createSoloPairing(input: CreateSoloPairingInput): Promise<SoloPairingResponse> {
+  return sendAuthed(identityRequests.createSoloPairing(input));
+}
+
+export function listSoloDevices(): Promise<{ items: SoloDeviceItem[] }> {
+  return sendAuthed(identityRequests.soloDevices());
+}
+
+export function revokeSoloDevice(deviceId: string): Promise<{ revoked: true; device_id: string }> {
+  return sendAuthed(identityRequests.revokeSoloDevice(deviceId));
+}
+
+export function getSoloTeamHosting(): Promise<SoloTeamHostingState> {
+  return sendAuthed(identityRequests.soloTeamHosting());
+}
+
+export function updateSoloTeamHosting(input: UpdateSoloTeamHostingInput): Promise<SoloTeamHostingState> {
+  return sendAuthed(identityRequests.updateSoloTeamHosting(input));
 }

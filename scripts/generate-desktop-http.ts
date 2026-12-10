@@ -20,11 +20,12 @@ const handlers = {
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
   switchServer: 'handle_put_server', dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry', soloRetry: 'handle_solo_retry',
+  soloNetwork: 'handle_get_solo_network', updateSoloNetwork: 'handle_put_solo_network',
   openExternal: 'handle_open_external', localInspect: 'handle_local_inspect', localProbeWorkers: 'handle_local_probe_workers',
   localRefreshWorkers: 'handle_local_refresh_workers', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
   trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
-  authSetup: 'handle_im_auth_setup', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
+  authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
 } satisfies Record<DesktopHttpOperation, string>;
 
@@ -43,10 +44,13 @@ const mounts = operations.map(op => {
 }).join('\n');
 
 const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}) =>
-  `pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
-const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
-  'authLogin','authRegister','authSetup','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
+const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}, testOnly = false) =>
+  `${testOnly ? '#[cfg(test)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
+const clients = [
+  ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
+    'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
+  ...(['soloNetwork','updateSoloNetwork'] as const).map(op => constant(op, desktopHttp[op], true)),
+];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {
     const start = name === 'nodeUpdate';
@@ -140,7 +144,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
 ${mounts}
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                ${operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>JSON.stringify(desktopHttp[op].path)).join(' | ')}) {
+                ${[...new Set(operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>JSON.stringify(desktopHttp[op].path)))].join(' | ')}) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await

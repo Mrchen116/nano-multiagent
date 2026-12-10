@@ -160,6 +160,76 @@ final class AppLocalBootstrapTests: XCTestCase {
         try await reopened.close()
     }
 
+    func testPairDeepLinkRequiresConfirmationWhenSignedInAndPreservesWorkspaceOnFailedRedeem() async throws {
+        let base = try XCTUnwrap(root)
+        let alice = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "zh",
+                             membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
+        let soloOwner = AuthUser(id: "u_solo", username: "local", display_name: "我", owner_id: "u_solo", locale: "zh",
+                                 membership_status: "none", is_company_admin: false, owned_node_ids: ["n1"],
+                                 created_at: "now", personal_space_enabled: true, is_solo_owner: true)
+
+        let transport = PairRedeemTestTransport(initialUser: alice, pairedUser: soloOwner)
+        let vaults = VaultRegistry()
+        let initialVault = vaults.store(for: origin)
+        try initialVault.save(StoredSession(refresh_token: "alice-rt", user: alice))
+
+        let location = ChatStorageLocation.directory(base.appendingPathComponent("partition-pair"))
+        let repo = try ChatRepository.open(ChatPartition(origin: origin, userID: alice.id), location: location,
+                                           legacyAttemptRoot: base.appendingPathComponent("legacy-pair"))
+        let ctx = try await repo.writeContext()
+        let cachedRow = try JSONDecoder().decode(Conversation.self, from: Data("""
+            {"id":"cached-team","title":"Team","participants":[],"participant_ids":["alice"],"type":"group",
+             "owner_id":"alice","creator_id":"alice","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}
+            """.utf8))
+        _ = try await repo.applySnapshot([cachedRow], maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+        try await repo.close()
+
+        let session = Session(baseURL: origin, transport: transport, credentials: initialVault,
+                              sendAttempts: SendAttemptStore(directory: base.appendingPathComponent("legacy-pair")))
+        let client = IMClient(baseURL: origin, session: session)
+        let controller = ChatStorageController(client: client, opener: { partition, loc in
+            try ChatRepository.open(partition, location: loc, legacyAttemptRoot: base.appendingPathComponent("legacy-pair"))
+        }) { _ in location }
+        let model = AppModel(
+            client: client,
+            storage: controller,
+            transportOverride: transport,
+            credentialsFactory: { [vaults] url in vaults.store(for: url) }
+        )
+        models.append(model)
+        await model.bootstrapLocal()
+        XCTAssertEqual(model.user?.id, "alice")
+        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+
+        // 1. Cross-server `crewden://pair` deep link MUST stage confirmation before switching or redeeming!
+        let badLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-EXPIRED-0000"))
+        model.handleIncomingURL(badLink)
+        XCTAssertEqual(model.pendingPairSwitch?.origin.absoluteString, "http://192.168.1.20:18011")
+        XCTAssertEqual(model.pendingPairSwitch?.code, "CRWD-EXPIRED-0000")
+        XCTAssertEqual(model.client.baseURL, origin, "Must not switch origin before user confirms")
+        let preConfirmCalls = await transport.redeemCalls
+        XCTAssertEqual(preConfirmCalls, 0)
+
+        // 2. Confirming with an expired/invalid pairing code fails BEFORE switching — preserving Alice's session & local chat!
+        await model.confirmPendingPairSwitch()
+        XCTAssertEqual(model.client.baseURL, origin)
+        XCTAssertEqual(model.user?.id, "alice")
+        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+        XCTAssertNotNil(try initialVault.load())
+        XCTAssertNotNil(model.pairAlertError)
+
+        // 3. Valid pairing code redeems via HTTPTransport first, then switches origin and stores the new ProgramSession!
+        let goodLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-VALID-8888-9999"))
+        model.handleIncomingURL(goodLink)
+        XCTAssertNotNil(model.pendingPairSwitch)
+        await model.confirmPendingPairSwitch()
+        let targetOrigin = URL(string: "http://192.168.1.20:18011")!
+        XCTAssertEqual(model.client.baseURL, targetOrigin)
+        XCTAssertEqual(model.user?.id, "u_solo")
+        XCTAssertEqual(try vaults.store(for: targetOrigin).load()?.refresh_token, "paired-rt")
+        model.chat?.stop()
+    }
+
     private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
@@ -201,5 +271,50 @@ private actor BootstrapTransport: HTTPTransport {
         } else if request.url!.path.hasSuffix("/me") { data = try wireFixture(user) }
         else { throw URLError(.notConnectedToInternet) }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+private final class VaultRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stores: [URL: LockedMemoryCredentials] = [:]
+    func store(for origin: URL) -> LockedMemoryCredentials {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = stores[origin] { return existing }
+        let created = LockedMemoryCredentials()
+        stores[origin] = created
+        return created
+    }
+}
+
+private actor PairRedeemTestTransport: HTTPTransport {
+    private let initialUser: AuthUser
+    private let pairedUser: AuthUser
+    private(set) var redeemCalls = 0
+    init(initialUser: AuthUser, pairedUser: AuthUser) {
+        self.initialUser = initialUser
+        self.pairedUser = pairedUser
+    }
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let path = request.url!.path
+        if path == "/im/v1/auth/pair-redeem" {
+            redeemCalls += 1
+            let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
+            let code = body?["code"] as? String ?? ""
+            if code == "CRWD-VALID-8888-9999" {
+                let data = try TokenPair(access_token: "paired-at", refresh_token: "paired-rt", user: pairedUser).responseFixture()
+                return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let err = Data(#"{"detail":"配对码已过期或无效"}"#.utf8)
+            return (err, HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+        }
+        if path == "/im/v1/auth/logout" {
+            return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if path.hasSuffix("/refresh") {
+            let data = try TokenPair(access_token: "alice-at", refresh_token: "alice-rt", user: initialUser).responseFixture()
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        throw URLError(.notConnectedToInternet)
     }
 }

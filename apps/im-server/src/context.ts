@@ -30,7 +30,9 @@ export interface ImContext {
   releaseBaseUrl?: string;
   officialReleases?: import("./official-release.js").OfficialReleaseRegistry;
   soloMode?: boolean;
+  soloAllowLan?: boolean;
   soloBootstrapSecret?: string;
+  activeListenerPort?: () => string;
   /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */
   now?: () => number;
 }

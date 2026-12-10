@@ -110,7 +110,9 @@ CREATE TABLE IF NOT EXISTS nodes (
     relay_enabled INTEGER NOT NULL DEFAULT 1,
     reporting_enabled INTEGER NOT NULL DEFAULT 1,
     alias TEXT,
-    last_error TEXT
+    last_error TEXT,
+    created_at TEXT,
+    revoked_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS bind_requests (
     bind_id TEXT PRIMARY KEY,
@@ -369,7 +371,11 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
             refresh_hash TEXT NOT NULL,
             browser_session INTEGER NOT NULL DEFAULT 0,
             expires_at INTEGER NOT NULL,
-            revoked INTEGER NOT NULL DEFAULT 0
+            revoked INTEGER NOT NULL DEFAULT 0,
+            device_label TEXT,
+            paired_via_code_id TEXT,
+            created_at INTEGER,
+            last_seen_at INTEGER
         );
 CREATE TABLE IF NOT EXISTS auth_login_events (
             id INTEGER PRIMARY KEY,
@@ -1216,3 +1222,27 @@ CREATE TABLE IF NOT EXISTS agent_failure_notices (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_message ON agent_failure_notices(notice_message_id);
 CREATE INDEX IF NOT EXISTS agent_failure_notices_retry ON agent_failure_notices(active_retry_relay_id);
+
+CREATE TABLE IF NOT EXISTS solo_pairing_codes (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('client','node')),
+  owner_user_id TEXT NOT NULL REFERENCES users(id),
+  label TEXT NOT NULL DEFAULT '',
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  consumed_session_id TEXT,
+  consumed_node_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS solo_pairing_codes_owner ON solo_pairing_codes(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS solo_team_hosting (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  invite_enabled INTEGER NOT NULL DEFAULT 0,
+  active_invite_id TEXT,
+  primary_host_node_id TEXT,
+  share_origin TEXT,
+  allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);

@@ -67,7 +67,25 @@ export interface ServerOptions {
   officialReleaseFallback?: boolean;
   officialReleaseOptions?: OfficialReleaseRegistryOptions;
   soloMode?: boolean;
+  soloAllowLan?: boolean;
   soloBootstrapSecret?: string;
+}
+function isRfc1918Ipv4(hostname: string): boolean {
+  if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return false;
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return false;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9]\d*)$/.test(part)) return false;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  return (
+    nums[0] === 10 ||
+    (nums[0] === 172 && nums[1]! >= 16 && nums[1]! <= 31) ||
+    (nums[0] === 192 && nums[1] === 168)
+  );
 }
 /** Build the exact browser Origin allowlist, pairing same-port loopback aliases when local HTTP is used. */
 export function allowedBrowserOrigins(
@@ -90,6 +108,37 @@ export function allowedBrowserOrigins(
     origins.add(item);
   }
   return [...origins];
+}
+/** Evaluate dynamic browser Origin trust, combining static origins with exact Solo policy sync and controlled LAN access. */
+export function isTrustedBrowserOrigin(ctx: ImContext, origin: string | undefined): boolean {
+  if (typeof origin !== "string" || !origin.trim()) return false;
+  if (allowedBrowserOrigins(ctx.publicUrl).includes(origin)) return true;
+  if (!ctx.soloMode) return false;
+  const policyRow = one(ctx.db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
+  if (typeof policyRow?.allowed_origins_json === "string") {
+    try {
+      const synced = JSON.parse(policyRow.allowed_origins_json);
+      if (Array.isArray(synced) && synced.some((item) => typeof item === "string" && item === origin)) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed stored JSON and fail closed.
+    }
+  }
+  const lanAllowed = Boolean(ctx.soloAllowLan || process.env.IM_SOLO_ALLOW_LAN === "1");
+  if (!lanAllowed) return false;
+  let candidate: URL;
+  try {
+    candidate = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (candidate.origin !== origin || candidate.protocol !== "http:" || candidate.username || candidate.password) {
+    return false;
+  }
+  if (!isRfc1918Ipv4(candidate.hostname)) return false;
+  const activePort = ctx.activeListenerPort?.() ?? (new URL(ctx.publicUrl).port || "80");
+  return (candidate.port || "80") === activePort;
 }
 /** Resolve the JWT signing secret, persisting an auto-generated secret beside file-backed SQLite databases. */
 export function resolveSecret(dbPath?: string): string {
@@ -160,6 +209,7 @@ export async function createServer(options: ServerOptions = {}) {
   )
     throw Error("public mode supports exactly one IM worker");
   const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === "1");
+  const soloAllowLan = options.soloAllowLan ?? (process.env.IM_SOLO_ALLOW_LAN === "1");
   const soloBootstrapSecret = (options.soloBootstrapSecret ?? process.env.IM_SOLO_BOOTSTRAP_SECRET ?? "").trim();
   if (soloMode) {
     if (process.env.IM_PUBLIC_MODE === "1") {
@@ -232,7 +282,13 @@ export async function createServer(options: ServerOptions = {}) {
     releaseBaseUrl,
     officialReleases,
     soloMode,
+    soloAllowLan,
     soloBootstrapSecret: soloMode ? soloBootstrapSecret : undefined,
+    activeListenerPort: () => {
+      const addr = app.server?.address();
+      if (addr && typeof addr === "object" && addr.port) return String(addr.port);
+      return parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    },
     identity: createIdentity(
       db,
       secret,
@@ -258,11 +314,11 @@ export async function createServer(options: ServerOptions = {}) {
       connectHosts.add(`ws://localhost${parsed.port ? `:${parsed.port}` : ""}`);
     }
   }
-  const connectSrc = [...connectHosts].join(" ");
   const publicIdentity = new Set<string>([
     identityHttp.config.route.url,
     identityHttp.sendEmailCode.route.url,
     identityHttp.setup.route.url,
+    identityHttp.pairRedeem.route.url,
     identityHttp.register.route.url,
     identityHttp.login.route.url,
     identityHttp.confirmPasswordReset.route.url,
@@ -279,7 +335,12 @@ export async function createServer(options: ServerOptions = {}) {
   app.addHook("preHandler", async (req, reply) => {
     if (req.method === "OPTIONS") return reply.code(204).send();
     const path = req.url.split("?")[0]!;
-    if (req.is404 && path === identityHttp.soloBootstrap.route.url) return;
+    if (
+      req.is404 &&
+      (path === identityHttp.soloBootstrap.route.url || path === identityHttp.soloAccessPolicy.route.url)
+    ) {
+      return;
+    }
     if (
       path.startsWith("/im/v1/") &&
       !isPublicAuthPath(path) &&
@@ -309,7 +370,7 @@ export async function createServer(options: ServerOptions = {}) {
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
-    if (allowedBrowserOrigins(publicUrl!).includes(req.headers.origin ?? ""))
+    if (isTrustedBrowserOrigin(ctx, req.headers.origin))
       reply
         .header("Access-Control-Allow-Origin", req.headers.origin!)
         .header("Access-Control-Allow-Credentials", "true")
@@ -321,11 +382,34 @@ export async function createServer(options: ServerOptions = {}) {
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
     if (path.startsWith("/im/v1/auth/")) reply.header("Cache-Control", "no-store");
-    if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy"))
+    if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
+      const dynamicConnectHosts = new Set<string>(connectHosts);
+      if (ctx.soloMode) {
+        const policyRow = one(db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
+        if (typeof policyRow?.allowed_origins_json === "string") {
+          try {
+            const synced = JSON.parse(policyRow.allowed_origins_json);
+            if (Array.isArray(synced)) {
+              for (const item of synced) {
+                if (typeof item === "string") {
+                  try {
+                    const u = new URL(item);
+                    dynamicConnectHosts.add(`${u.protocol === "https:" ? "wss" : "ws"}://${u.host}`);
+                  } catch { /* ignore */ }
+                }
+              }
+            }
+          } catch { /* ignore */ }
+        }
+        if (typeof req.headers.host === "string" && isTrustedBrowserOrigin(ctx, `http://${req.headers.host}`)) {
+          dynamicConnectHosts.add(`ws://${req.headers.host}`);
+        }
+      }
       reply.header(
         "Content-Security-Policy",
-        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
+        `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; frame-src 'self' blob:; connect-src 'self' ${[...dynamicConnectHosts].join(" ")}; object-src 'none'; base-uri 'self'; frame-ancestors ${viewerAsset ? "'self'" : "'none'"}; form-action 'self'`,
       );
+    }
     if (
       reply.statusCode < 400 &&
       req.method !== "OPTIONS" &&
@@ -578,7 +662,7 @@ export async function createServer(options: ServerOptions = {}) {
     }
     if (
       path === "/" || path === "/about" ||
-      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me)(\/|$)/.test(path)
+      /^\/(blog|chat|tasks|people|settings|bind\/confirm|setup|login|register|forgot-password|reset-password|auth\/oauth\/complete|membership|onboarding|me|pair)(\/|$)/.test(path)
     ) {
       const index = join(dist, "index.html");
       if (existsSync(index)) {

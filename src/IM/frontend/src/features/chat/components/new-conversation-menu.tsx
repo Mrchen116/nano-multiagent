@@ -2,10 +2,11 @@ import { useConversationMenu } from "./use-conversation-menu";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
 
 /** A single creation entry keeps both chat actions reachable on narrow screens. */
-export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onJoinTeam }: {
+export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onInviteOrPair, onJoinTeam }: {
   onNewChat?(): void;
   onNewGroup(): void;
   onDiscover?(): void;
+  onInviteOrPair?(): void;
   onJoinTeam?(): void;
 }) {
   const { t } = useTranslation();
@@ -44,6 +45,16 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onJoinT
       {onDiscover && <button type="button" role="menuitem" onClick={() => select(onDiscover)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5M7 10h6M10 7v6" /></svg>
         {t("tasks.discover")}
+      </button>}
+      {onInviteOrPair && <button type="button" role="menuitem" data-testid="new-conv-invite-team" onClick={() => select(onInviteOrPair)}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="18" cy="5" r="3" />
+          <circle cx="6" cy="12" r="3" />
+          <circle cx="18" cy="19" r="3" />
+          <path d="m8.6 13.5 6.8 4m0-11-6.8 4" />
+        </svg>
+        {getCurrentLanguage() === "zh" ? "邀请同事 / 多设备" : "Invite teammates / Multi-device"}
       </button>}
       {onJoinTeam && <button type="button" role="menuitem" data-testid="new-conv-join-team" onClick={() => select(onJoinTeam)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"

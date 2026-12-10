@@ -29,7 +29,7 @@ function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProf
 function requireNode(ctx: ImContext, node: string, owner: string) {
   const n = one(
     ctx.db,
-    "SELECT * FROM nodes WHERE node_id=? AND owner_id=?",
+    "SELECT * FROM nodes WHERE node_id=? AND owner_id=? AND revoked_at IS NULL",
     node,
     owner,
   );
@@ -37,8 +37,9 @@ function requireNode(ctx: ImContext, node: string, owner: string) {
   return n;
 }
 function nodeResponse(n: Row) {
+  const { created_at: _createdAt, revoked_at: _revokedAt, ...rest } = n;
   return {
-    ...n,
+    ...rest,
     owner_id: n.owner_id ?? "",
     relay_enabled: !!n.relay_enabled,
     reporting_enabled: !!n.reporting_enabled,
@@ -127,7 +128,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   app.route({...jsonRouteOptions(controlHttp.nodes),handler:async (req, reply) => {
     const owner = (await user(req)).owner_id;
-    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? ORDER BY node_id", owner)
+    const nodes: Row[] = all(ctx.db, "SELECT * FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY node_id", owner)
       .map(node => ({...nodeResponse(node), ...(ctx.updates ? {update: ctx.updates.view(node)} : {})}));
     if (query(req, controlHttp.nodes.route).include === "creation_capabilities") {
       reply.header("Cache-Control", "private, no-store");
@@ -313,7 +314,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     return all(
       ctx.db,
-      "SELECT p.*,n.status AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND n.owner_id=? ORDER BY p.created_at,p.rowid",
+      "SELECT p.*,CASE WHEN n.revoked_at IS NOT NULL THEN 'offline' ELSE COALESCE(n.status,'offline') END AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL) ORDER BY p.created_at,p.rowid",
       u.owner_id,
       u.owner_id,
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({

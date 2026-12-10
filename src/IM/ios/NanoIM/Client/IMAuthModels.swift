@@ -16,6 +16,7 @@ struct AuthUser: Codable, Sendable, Equatable {
     var email: String? = nil
     var email_verified: Bool? = nil
     var has_password: Bool? = nil
+    var is_solo_owner: Bool? = nil
     var accountEnabled: Bool { personal_space_enabled == true || membership_status == "active" }
 }
 
@@ -35,12 +36,18 @@ extension AuthUser: IMHTTPReply {
 }
 
 extension TokenPair: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.identityLogin, .identityRefresh, .identityRegister, .identityChangePassword]
+    static let imReplies: Set<IMNativeOperation> = [.identityLogin, .identityRefresh, .identityRegister, .identityChangePassword, .identityPairRedeem]
 
     static func decode(_ data: Data, for operation: IMNativeOperation) throws -> Self {
         try IMHTTPRoute.validateReply(data, path: operation.template, method: operation.method, operations: imReplies.intersection([operation]))
         return try JSONDecoder().decode(Self.self, from: data)
     }
+}
+
+struct IMPairRedeemBody: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.identityPairRedeem]
+    let code: String
+    let device_name: String?
 }
 
 struct IMLoginBody: IMHTTPBody {
@@ -95,6 +102,8 @@ struct IMAuthConfig: Codable, Sendable, Equatable, IMHTTPReply {
     let email_verification_required: Bool
     let password_reset_mode: String
     let oauth_providers: [String]
+    var solo_mode: Bool? = nil
+    var team_hosting_enabled: Bool? = nil
 }
 
 struct IMSendEmailCodeBody: IMHTTPBody {

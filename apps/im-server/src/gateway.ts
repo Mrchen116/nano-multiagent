@@ -25,7 +25,7 @@ import { conversationAccess, conversationReaderIds, conversationRowAccess, direc
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import type { ChatMessage } from '@nano/product-contracts';
 import { accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
-import { allowedBrowserOrigins } from "./server.js";
+import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
@@ -132,7 +132,7 @@ export class Gateway {
   valid(c: Connection) {
     const r = one(
       this.ctx.db,
-      "SELECT owner_id,node_epoch FROM node_binding_state WHERE node_id=?",
+      "SELECT s.owner_id,s.node_epoch FROM node_binding_state s LEFT JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND (n.node_id IS NULL OR n.revoked_at IS NULL)",
       c.node_id,
     );
     return (
@@ -478,7 +478,7 @@ export class Gateway {
     const viewerRow = one(db, 'SELECT id,owner_id,membership_status,personal_space_enabled FROM users WHERE id=?', b.userId);
     const viewerOwnerId = viewerRow?.owner_id ?? b.userId;
     for (const node of all(db,
-      "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=?", viewerOwnerId)) {
+      "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=? AND revoked_at IS NULL", viewerOwnerId)) {
       this.write(b.socket, { op: "event", event_type: "node.status_changed", data: node });
     }
     const visibleAgents = all(
@@ -562,8 +562,8 @@ export class Gateway {
     c.agent_deletion_v1=p.capabilities?.agent_deletion_v1===true;
     this.nodes.set(c.node_id, c);
     db.prepare(
-      `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version) VALUES(?,?,?,'online',?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version`,
-    ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "");
+      `INSERT INTO nodes(node_id,owner_id,node_name,status,last_heartbeat_at,agent_count,version,created_at) VALUES(?,?,?,'online',?,?,?,?) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,node_name=excluded.node_name,status='online',last_error=NULL,last_heartbeat_at=excluded.last_heartbeat_at,agent_count=excluded.agent_count,version=excluded.version,created_at=COALESCE(nodes.created_at,excluded.created_at)`,
+    ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "", now());
     this.ctx.updates?.register(c, p.release);
     let withdrawals:ChatMessage[]=[];
     transaction(db,()=>{
@@ -1478,7 +1478,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
   });
   app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
     const origin = req.headers.origin;
-    if (!allowedBrowserOrigins(ctx.publicUrl).includes(origin ?? "")) {
+    if (!isTrustedBrowserOrigin(ctx, origin)) {
       socket.close(1008);
       return;
     }

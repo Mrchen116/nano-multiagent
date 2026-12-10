@@ -25,13 +25,17 @@ import {
   browserSessionCookieName,
   digest,
   humanUserSql,
+  isSoloInviteEnabled,
+  isSoloPersonalOnly,
+  isSoloTeamHostingActive,
   normalizeEmail,
   requireCompanyAdmin,
+  soloShareOrigin,
   type User,
 } from "./identity.js";
 import { renderEmailCodeMessage, renderPasswordChangedNotice } from './mailer.js';
 import { oauthNonceCookieName, sanitizeReturnTo } from './oauth.js';
-import { allowedBrowserOrigins } from './server.js';
+import { isTrustedBrowserOrigin } from './server.js';
 
 type Row = Record<string, any>;
 function string(input: Row, key: string, minimum = 0, maximum = Infinity): string {
@@ -84,10 +88,16 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   const isHttps = new URL(ctx.publicUrl).protocol === "https:";
   const sessionCookieName = browserSessionCookieName(ctx.publicUrl);
   const nonceCookieName = oauthNonceCookieName(ctx.publicUrl);
-  const cookie = (value: string, age: number) =>
-    `${sessionCookieName}=${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Strict${isHttps ? "; Secure" : ""}`;
-  const nonceCookie = (value: string, age: number) =>
-    `${nonceCookieName}=${value}; Max-Age=${age}; Path=/im/v1/auth/oauth; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
+  const shouldUseSecureCookie = (request: FastifyRequest): boolean => {
+    if (isHttps) return true;
+    const origin = request.headers.origin;
+    return typeof origin === "string" && origin.startsWith("https://") && isTrustedBrowserOrigin(ctx, origin);
+  };
+  const cookie = (request: FastifyRequest, value: string, age: number) =>
+    `${sessionCookieName}=${value}; Max-Age=${age}; Path=/; HttpOnly; SameSite=Strict${shouldUseSecureCookie(request) ? "; Secure" : ""}`;
+  const nonceCookie = (request: FastifyRequest, value: string, age: number) =>
+    `${nonceCookieName}=${value}; Max-Age=${age}; Path=/im/v1/auth/oauth; HttpOnly; SameSite=Lax${shouldUseSecureCookie(request) ? "; Secure" : ""}`;
+  const effectivePublicOrigin = () => (ctx.soloMode ? soloShareOrigin(ctx.db) : null) ?? ctx.publicUrl;
 
   const respond = (
     operation:
@@ -105,7 +115,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     const session = pair.refresh_token.split(".").length === 3
       ? identity.refreshBrowser(pair.refresh_token)
       : pair;
-    reply.header("Set-Cookie", cookie(session.refresh_token, identity.refreshTtl));
+    reply.header("Set-Cookie", cookie(request, session.refresh_token, identity.refreshTtl));
     return operation.session.browser.parse({ access_token: session.access_token, user: session.user });
   };
 
@@ -156,11 +166,21 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
   };
   const capabilities = () => {
     const base = publicAuthCapabilities(authConfig, Boolean(ctx.mailer));
+    if (ctx.soloMode) {
+      const inviteEnabled = isSoloInviteEnabled(ctx.db);
+      return {
+        ...base,
+        registration_mode: (inviteEnabled ? "invite" : "closed") as "invite" | "closed",
+        oauth_providers: oauthClient.enabledProviders(),
+        setup_required: false,
+        solo_mode: true,
+        team_hosting_enabled: isSoloTeamHostingActive(ctx.db),
+      };
+    }
     return {
       ...base,
       oauth_providers: oauthClient.enabledProviders(),
       setup_required: identity.isSetupRequired(),
-      ...(ctx.soloMode ? { solo_mode: true } : {}),
     };
   };
 
@@ -193,6 +213,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     path === identityHttp.setup.route.url ||
     path === identityHttp.register.route.url ||
     path === identityHttp.login.route.url ||
+    path === identityHttp.pairRedeem.route.url ||
     path === identityHttp.refresh.route.url ||
     path === identityHttp.logout.route.url ||
     path === identityHttp.oauthExchange.route.url ||
@@ -208,6 +229,8 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.rateLimit("register:service", 100, 3600);
     } else if (path === identityHttp.login.route.url) {
       identity.rateLimit("login:source:" + source(request), 30, 300);
+    } else if (path === identityHttp.pairRedeem.route.url) {
+      identity.rateLimit("pair-redeem:source:" + source(request), 10, 300);
     } else if (path === identityHttp.refresh.route.url) {
       identity.rateLimit("refresh:source:" + source(request), 60, 60);
     } else if (path === identityHttp.sendEmailCode.route.url) {
@@ -226,11 +249,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.rateLimit("bind-email:source:" + source(request), 10, 900);
     } else if (path.startsWith("/im/v1/device-binding/")) {
       identity.rateLimit("bind:source:" + source(request), 60, 60);
+      if (path === deviceHttp["accept-pairing"].route.url) {
+        identity.rateLimit("pair-accept:source:" + source(request), 10, 300);
+      }
     }
 
     if (browser(request) && browserOriginProtected(path)) {
-      const allowed = allowedBrowserOrigins(ctx.publicUrl);
-      if (typeof request.headers.origin !== "string" || !allowed.includes(request.headers.origin))
+      if (!isTrustedBrowserOrigin(ctx, request.headers.origin))
         throw new IdentityError(403, "browser origin not allowed");
     }
   });
@@ -245,32 +270,51 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
 
   if (ctx.soloMode && ctx.soloBootstrapSecret) {
     const expectedSecret = Buffer.from(ctx.soloBootstrapSecret, "utf8");
+    const forbiddenProxyHeaders = [
+      "x-forwarded-for",
+      "x-forwarded-proto",
+      "x-real-ip",
+      "tailscale-user-login",
+      "forwarded",
+    ] as const;
+    const assertSoloHostPrivilege = (request: FastifyRequest) => {
+      if (browser(request)) {
+        throw new IdentityError(403, {
+          code: "solo_bootstrap_forbidden",
+          message: "solo bootstrap does not issue browser cookies",
+        });
+      }
+      const peer = request.raw.socket.remoteAddress ?? "";
+      if (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1") {
+        throw new IdentityError(403, {
+          code: "solo_bootstrap_forbidden",
+          message: "solo bootstrap requires a loopback peer",
+        });
+      }
+      for (const headerName of forbiddenProxyHeaders) {
+        if (request.headers[headerName] !== undefined) {
+          throw new IdentityError(403, {
+            code: "solo_bootstrap_forbidden",
+            message: "reverse-proxied requests are forbidden on solo host endpoints",
+          });
+        }
+      }
+      const rawHeader = request.headers["x-crewden-solo-bootstrap"];
+      const provided = typeof rawHeader === "string" ? rawHeader.trim() : "";
+      const providedBuf = Buffer.from(provided, "utf8");
+      if (providedBuf.length !== expectedSecret.length || !timingSafeEqual(providedBuf, expectedSecret)) {
+        throw new IdentityError(403, {
+          code: "solo_bootstrap_forbidden",
+          message: "invalid solo bootstrap secret",
+        });
+      }
+    };
+
     app.route({
       ...identityHttp.soloBootstrap.route,
       config: { selfManagedAuth: true },
       handler: async (request, reply) => {
-        if (browser(request)) {
-          throw new IdentityError(403, {
-            code: "solo_bootstrap_forbidden",
-            message: "solo bootstrap does not issue browser cookies",
-          });
-        }
-        const peer = request.raw.socket.remoteAddress ?? "";
-        if (peer !== "127.0.0.1" && peer !== "::1" && peer !== "::ffff:127.0.0.1") {
-          throw new IdentityError(403, {
-            code: "solo_bootstrap_forbidden",
-            message: "solo bootstrap requires a loopback peer",
-          });
-        }
-        const rawHeader = request.headers["x-crewden-solo-bootstrap"];
-        const provided = typeof rawHeader === "string" ? rawHeader.trim() : "";
-        const providedBuf = Buffer.from(provided, "utf8");
-        if (providedBuf.length !== expectedSecret.length || !timingSafeEqual(providedBuf, expectedSecret)) {
-          throw new IdentityError(403, {
-            code: "solo_bootstrap_forbidden",
-            message: "invalid solo bootstrap secret",
-          });
-        }
+        assertSoloHostPrivilege(request);
         const input = decodeInput(identityHttp.soloBootstrap.body, body(request));
         const pair = await identity.soloBootstrapAccount({
           displayName: input.display_name,
@@ -280,7 +324,102 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         return identityHttp.soloBootstrap.session.program.parse(pair);
       },
     });
+
+    app.route({
+      ...identityHttp.soloAccessPolicy.route,
+      config: { selfManagedAuth: true },
+      handler: async (request, reply) => {
+        assertSoloHostPrivilege(request);
+        const input = decodeInput(identityHttp.soloAccessPolicy.body, body(request));
+        const result = identity.updateSoloAccessPolicy(input);
+        reply.header("Cache-Control", "no-store");
+        return identityHttp.soloAccessPolicy.response.parse(result);
+      },
+    });
   }
+
+  app.route({
+    ...identityHttp.pairRedeem.route,
+    handler: async (request, reply) => {
+      const payload = decodeInput(identityHttp.pairRedeem.body, body(request));
+      const redeemed = identity.redeemSoloPairing(payload, String(request.headers["user-agent"] ?? ""));
+      reply.header("Cache-Control", "no-store");
+      if (!browser(request)) {
+        return identityHttp.pairRedeem.session.program.parse(redeemed);
+      }
+      const session =
+        redeemed.refresh_token.split(".").length === 3
+          ? identity.refreshBrowser(redeemed.refresh_token)
+          : redeemed;
+      reply.header("Set-Cookie", cookie(request, session.refresh_token, identity.refreshTtl));
+      return identityHttp.pairRedeem.session.browser.parse({
+        access_token: session.access_token,
+        user: session.user,
+        kind: redeemed.kind,
+      });
+    },
+  });
+
+  app.route({
+    ...identityHttp.createSoloPairing.route,
+    handler: async (request, reply) => {
+      const user = identity.authenticateRequest(request);
+      const payload = decodeInput(identityHttp.createSoloPairing.body, body(request));
+      const created = await identity.createSoloPairing(user, payload);
+      reply.header("Cache-Control", "no-store");
+      return identityHttp.createSoloPairing.response.parse(created);
+    },
+  });
+
+  app.route({
+    ...identityHttp.soloDevices.route,
+    handler: async (request, reply) => {
+      const user = identity.authenticateRequest(request);
+      reply.header("Cache-Control", "no-store");
+      return identityHttp.soloDevices.response.parse(identity.listSoloDevices(user));
+    },
+  });
+
+  app.route({
+    ...identityHttp.revokeSoloDevice.route,
+    handler: async (request, reply) => {
+      const user = identity.authenticateRequest(request);
+      const rawDeviceId = String(params(request).device_id ?? "");
+      const revoked = identity.revokeSoloDevice(user, rawDeviceId);
+      if (revoked.revokedSessionId) {
+        await ctx.gateway.closeSession(revoked.revokedSessionId);
+      }
+      if (revoked.revokedNodeId) {
+        ctx.gateway.revokeNode(revoked.revokedNodeId);
+      }
+      reply.header("Cache-Control", "no-store");
+      return identityHttp.revokeSoloDevice.response.parse({
+        revoked: true,
+        device_id: revoked.device_id,
+      });
+    },
+  });
+
+  app.route({
+    ...identityHttp.soloTeamHosting.route,
+    handler: async (request, reply) => {
+      const user = identity.authenticateRequest(request);
+      reply.header("Cache-Control", "no-store");
+      return identityHttp.soloTeamHosting.response.parse(identity.getSoloTeamHosting(user));
+    },
+  });
+
+  app.route({
+    ...identityHttp.updateSoloTeamHosting.route,
+    handler: async (request, reply) => {
+      const user = identity.authenticateRequest(request);
+      const payload = decodeInput(identityHttp.updateSoloTeamHosting.body, body(request));
+      const updated = identity.updateSoloTeamHosting(user, payload, ctx.publicUrl);
+      broadcastContactDirectoryChange(ctx);
+      reply.header("Cache-Control", "no-store");
+      return identityHttp.updateSoloTeamHosting.response.parse(updated);
+    },
+  });
 
   app.route({
     ...identityHttp.sendEmailCode.route,
@@ -370,6 +509,9 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         registrationMode: caps.registration_mode,
         emailVerificationRequired: caps.email_verification_required,
       });
+      if (pair.user.membership_status === "active") {
+        broadcastContactDirectoryChange(ctx);
+      }
       reply.code(201);
       return respond(identityHttp.register, pair, request, reply);
     },
@@ -444,7 +586,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (clientType === "web") {
         const rawNonce = randomBytes(24).toString("base64url");
         nonceHash = digest(rawNonce);
-        reply.header("Set-Cookie", nonceCookie(rawNonce, 600));
+        reply.header("Set-Cookie", nonceCookie(request, rawNonce, 600));
       }
       const state = identity.createOAuthState({
         provider,
@@ -473,7 +615,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
 
       const stateRow = rawState ? identity.consumeOAuthState(rawState, provider, cookieNonce) : undefined;
       if (stateRow?.client_type === "web" || cookieNonce) {
-        reply.header("Set-Cookie", nonceCookie("", 0));
+        reply.header("Set-Cookie", nonceCookie(request, "", 0));
       }
       reply.header("Cache-Control", "no-store");
 
@@ -557,7 +699,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         const session = exchanged.refresh_token.split(".").length === 3
           ? identity.refreshBrowser(exchanged.refresh_token)
           : exchanged;
-        reply.header("Set-Cookie", cookie(session.refresh_token, identity.refreshTtl));
+        reply.header("Set-Cookie", cookie(request, session.refresh_token, identity.refreshTtl));
         return identityHttp.oauthExchange.session.browser.parse({
           access_token: session.access_token,
           user: session.user,
@@ -595,7 +737,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         if (!(error instanceof IdentityError) || !browser(request)) throw error;
       }
       reply.header("Cache-Control", "no-store");
-      if (browser(request)) reply.header("Set-Cookie", cookie("", 0));
+      if (browser(request)) reply.header("Set-Cookie", cookie(request, "", 0));
       return identityHttp.logout.response.parse({ ok: true });
     },
   });
@@ -693,7 +835,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (payload.client === "web") {
         const rawNonce = randomBytes(24).toString("base64url");
         nonceHash = digest(rawNonce);
-        reply.header("Set-Cookie", nonceCookie(rawNonce, 600));
+        reply.header("Set-Cookie", nonceCookie(request, rawNonce, 600));
       }
       const state = identity.createOAuthState({
         provider,
@@ -791,6 +933,12 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...identityHttp.join.route,
     handler: (request) => {
       const user = identity.authenticateRequest(request);
+      if (isSoloPersonalOnly(ctx)) {
+        throw new IdentityError(409, {
+          code: "team_hosting_disabled",
+          message: "team hosting is not enabled on this Solo workspace",
+        });
+      }
       if (user.membership_status === "suspended") throw new IdentityError(409, "company membership suspended");
       if (user.membership_status === "none") {
         identity.transaction(() => {
@@ -810,7 +958,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (!options.success) throw new IdentityError(422, "invalid cursor");
       const cursor = options.data.cursor ?? "";
       const rows = identity.all(
-        `SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,(SELECT count(*) FROM nodes n WHERE n.owner_id=u.id AND (u.personal_space_enabled=0 OR EXISTS(SELECT 1 FROM agent_profiles p WHERE p.node_id=n.node_id AND p.space_id='company:default'))) AS node_count,(SELECT count(*) FROM agent_profiles a WHERE a.owner_id=u.id AND a.space_id='company:default' AND a.is_stale=0) AS agent_count FROM users u WHERE ${humanUserSql("u")} AND u.membership_status!='none' AND u.id>? ORDER BY u.id LIMIT 51`,
+        `SELECT u.id,u.username,u.display_name,u.membership_status,u.is_company_admin,u.avatar_version,(SELECT count(*) FROM nodes n WHERE n.owner_id=u.id AND n.revoked_at IS NULL AND (u.personal_space_enabled=0 OR EXISTS(SELECT 1 FROM agent_profiles p WHERE p.node_id=n.node_id AND p.space_id='company:default'))) AS node_count,(SELECT count(*) FROM agent_profiles a WHERE a.owner_id=u.id AND a.space_id='company:default' AND a.is_stale=0) AS agent_count FROM users u WHERE ${humanUserSql("u")} AND u.membership_status!='none' AND u.id>? ORDER BY u.id LIMIT 51`,
         cursor,
       );
       return identityHttp.members.response.parse({
@@ -830,7 +978,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const actor = admin(request);
       const { user_id } = params(request);
       return identityHttp.createMemberResetLink.response.parse(
-        identity.createPasswordResetLink(user_id, actor.id, ctx.publicUrl, { requireCompanyMember: true }),
+        identity.createPasswordResetLink(user_id, actor.id, effectivePublicOrigin(), { requireCompanyMember: true }),
       );
     },
   });
@@ -853,7 +1001,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     ...identityHttp.invites.route,
     handler: async (request) => {
       admin(request);
-      return identityHttp.invites.response.parse({ invites: identity.listInvites(ctx.publicUrl) });
+      return identityHttp.invites.response.parse({ invites: identity.listInvites(effectivePublicOrigin()) });
     },
   });
 
@@ -867,7 +1015,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         identity.createInvite(
           actor.id,
           { note: payload.note, maxUses: payload.max_uses, expiresInHours: payload.expires_in_hours },
-          ctx.publicUrl,
+          effectivePublicOrigin(),
         ),
       );
     },
@@ -878,7 +1026,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     handler: async (request) => {
       admin(request);
       const { invite_id } = params(request);
-      return identityHttp.revokeInvite.response.parse(identity.revokeInvite(invite_id, ctx.publicUrl));
+      return identityHttp.revokeInvite.response.parse(identity.revokeInvite(invite_id, effectivePublicOrigin()));
     },
   });
 
@@ -908,6 +1056,16 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
           identity.authenticateRequest(request).id,
         ),
     });
+  app.route({
+    ...jsonRouteOptions(deviceHttp["accept-pairing"]),
+    handler: async (request) => {
+      const payload = body(request);
+      return identity.deviceAcceptPairing(
+        string(payload, "browser_token", 1, 128),
+        string(payload, "pairing_code", 4, 128),
+      );
+    },
+  });
   for (const action of [
     "prove",
     "prepare",

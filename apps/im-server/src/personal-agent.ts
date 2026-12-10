@@ -1,7 +1,7 @@
 import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
-import { externalAvatarId } from "./identity.js";
+import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
 import { isPersonalCollaborationScope } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
@@ -617,19 +617,23 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
+    const soloPersonalOnly = isSoloPersonalOnly(ctx);
+    const effectiveInputScope = input.collaboration_scope === undefined
+      ? undefined
+      : (soloPersonalOnly ? 'owner_only' : input.collaboration_scope);
     return ops.serialized(`personal:${u.owner_id}`,async()=>{
       let b=pa.binding(u.owner_id);
       const confirming = input.confirm_binding_id !== undefined;
       if (confirming && (!b || b.binding_id !== input.confirm_binding_id || b.request_key !== input.request_key || b.node_id !== input.node_id)) {
         fail(409, 'personal_agent_creation_changed');
       }
-      const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=?',id,u.owner_id,u.owner_id);
+      const nodeBinding=(id:string)=>one(ctx.db,'SELECT s.node_id,s.node_epoch FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND s.owner_id=? AND n.owner_id=? AND n.revoked_at IS NULL',id,u.owner_id,u.owner_id);
       if(!nodeBinding(input.node_id)) {
         if(b?.status==='pending' && b.node_id===input.node_id && b.request_key===input.request_key) discardUncommittedBinding(b,u.owner_id);
         fail(404,'node_not_found');
       }
       if(b?.status==='active') {
-        if(b.request_key===input.request_key && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+        if(b.request_key===input.request_key && effectiveInputScope!==undefined && effectiveInputScope!==(b.collaboration_scope ?? 'team')) {
           fail(409,'collaboration_scope_conflict');
         }
         return pa.state(u.owner_id);
@@ -637,7 +641,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       let alreadyCommitted=false;
       if(b) {
         const sameRequest=b.request_key===input.request_key;
-        if(sameRequest && input.collaboration_scope!==undefined && input.collaboration_scope!==(b.collaboration_scope ?? 'team')) {
+        if(sameRequest && effectiveInputScope!==undefined && effectiveInputScope!==(b.collaboration_scope ?? 'team')) {
           fail(409,'collaboration_scope_conflict');
         }
         try {
@@ -688,7 +692,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           fail(404,'node_not_found');
         }
         if(!b) {
-          const requestedScope = input.collaboration_scope ?? 'team';
+          const requestedScope = soloPersonalOnly ? 'owner_only' : (input.collaboration_scope ?? 'team');
           const id=randomUUID(),agent=`pa_${id.replaceAll('-','').slice(0,12)}`,conversation=chatId('c_');
           transaction(ctx.db,()=>{
             ctx.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(u.id);

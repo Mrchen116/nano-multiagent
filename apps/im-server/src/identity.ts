@@ -4,14 +4,22 @@ import {
   identityUser,
   type AccountSecurity,
   type AuthUser,
+  type CreateSoloPairingInput,
   type InviteCodeItem,
   type OAuthProviderName,
+  type PairRedeemInput,
   type RegistrationMode,
+  type SoloAccessPolicyInput,
+  type SoloDeviceItem,
+  type SoloPairingResponse,
+  type SoloTeamHostingState,
+  type UpdateSoloTeamHostingInput,
 } from '@nano/product-contracts/im-identity-http';
 import type { OAuthProfile } from './oauth.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import type { ChatMessage } from '@nano/product-contracts';
+import { classifyOriginSecurity, type ChatMessage } from '@nano/product-contracts';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
+import QRCode from 'qrcode';
 import {
   createHash,
   createHmac,
@@ -239,6 +247,97 @@ export function isReservedUsername(username: string): boolean {
 export function humanUserSql(alias = "u"): string {
   return `(${alias}.username NOT LIKE 'agent:%' AND ${alias}.username NOT LIKE 'shadow:%' AND ${alias}.username!='system' AND ((${alias}.password_hash IS NOT NULL AND ${alias}.password_hash!='') OR EXISTS (SELECT 1 FROM user_oauth_accounts _oa WHERE _oa.user_id=${alias}.id)))`;
 }
+const SOLO_PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** Return whether Solo team hosting is active (invites currently enabled or additional active team members present). */
+export function isSoloTeamHostingActive(db: DatabaseSync): boolean {
+  const hosting = db.prepare("SELECT invite_enabled FROM solo_team_hosting WHERE singleton=1").get() as Row | undefined;
+  if (hosting && Number(hosting.invite_enabled) === 1) return true;
+  const countRow = db
+    .prepare(`SELECT count(*) AS n FROM users u WHERE ${humanUserSql("u")} AND u.membership_status='active'`)
+    .get() as Row | undefined;
+  return Number(countRow?.n ?? 0) > 1;
+}
+
+/** Return whether Solo invites are currently enabled for new registrations. */
+export function isSoloInviteEnabled(db: DatabaseSync): boolean {
+  const hosting = db.prepare("SELECT invite_enabled FROM solo_team_hosting WHERE singleton=1").get() as Row | undefined;
+  return Boolean(hosting && Number(hosting.invite_enabled) === 1);
+}
+
+/** Return whether the server is in personal-only Solo mode (before team hosting is active). */
+export function isSoloPersonalOnly(ctx: { soloMode?: boolean; db: DatabaseSync }): boolean {
+  return Boolean(ctx.soloMode) && !isSoloTeamHostingActive(ctx.db);
+}
+
+/** Read the currently synced Solo external share origin, if any. */
+export function soloShareOrigin(db: DatabaseSync): string | null {
+  const row = db.prepare("SELECT share_origin FROM solo_team_hosting WHERE singleton=1").get() as Row | undefined;
+  const raw = typeof row?.share_origin === "string" ? row.share_origin.trim() : "";
+  return raw || null;
+}
+
+/** Validate and normalize an exact Solo origin (HTTPS or private/loopback HTTP; never wildcards or public cleartext HTTP). */
+export function normalizeSoloOrigin(raw: string, errorCode = "invalid_share_origin"): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("*") || /['"\\\s`$]/.test(trimmed)) {
+    throw new IdentityError(422, { code: errorCode, message: "origin must be an exact URL without wildcards" });
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new IdentityError(422, { code: errorCode, message: "invalid origin URL" });
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    (parsed.pathname !== "/" && parsed.pathname !== "")
+  ) {
+    throw new IdentityError(422, {
+      code: errorCode,
+      message: "origin must not contain path, query, fragment, or credentials",
+    });
+  }
+  const sec = classifyOriginSecurity(parsed.origin);
+  if (sec.kind !== "https" && sec.kind !== "private_http" && sec.kind !== "loopback_http") {
+    throw new IdentityError(422, {
+      code: errorCode,
+      message: "public cleartext HTTP origin is not allowed",
+    });
+  }
+  return sec.normalizedOrigin!;
+}
+
+/** Normalize user-entered pairing codes (`CRWD-XXXX-XXXX-XXXX`) before SHA-256 lookup. */
+export function normalizePairingCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, "");
+  const core = cleaned.startsWith("CRWD") ? cleaned.slice(4) : cleaned;
+  if (/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{12}$/.test(core)) {
+    return `CRWD-${core.slice(0, 4)}-${core.slice(4, 8)}-${core.slice(8, 12)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
+function parseEpochSeconds(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.floor(value);
+  if (typeof value !== "string" || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+function summarizeDeviceUserAgent(ua: string, isDesktopNode: boolean): string {
+  const text = ua.trim();
+  if (/iPhone/i.test(text)) return "iPhone";
+  if (/iPad/i.test(text)) return "iPad";
+  if (/Android/i.test(text)) return "Android";
+  if (/Macintosh|Mac OS X/i.test(text)) return isDesktopNode ? "Mac Desktop" : "Mac Browser";
+  if (/Windows/i.test(text)) return isDesktopNode ? "Windows Desktop" : "Windows Browser";
+  if (/Linux/i.test(text)) return isDesktopNode ? "Linux Desktop" : "Linux Browser";
+  return isDesktopNode ? "Paired Desktop" : "Paired Device";
+}
 /** Return whether a database user row represents a sign-in-capable human account. */
 export function isHumanAccount<T extends Row>(db: DatabaseSync, user: T | undefined): user is T {
   if (!user || isReservedUsername(String(user.username ?? ""))) return false;
@@ -334,11 +433,20 @@ export class Identity {
       throw error;
     }
   }
+  soloOwnerId(): string | undefined {
+    if (!this.options.soloMode) return undefined;
+    const init = this.get("SELECT admin_id FROM company_initialization WHERE singleton=1");
+    if (init?.admin_id) return String(init.admin_id);
+    const first = this.get(
+      `SELECT u.id FROM users u WHERE ${humanUserSql("u")} ORDER BY u.created_at ASC, u.rowid ASC LIMIT 1`,
+    );
+    return first ? String(first.id) : undefined;
+  }
   user(id: string): User | undefined {
     const row = this.get("SELECT * FROM users WHERE id=?", id);
     if (!row) return undefined;
     const owned = this.all(
-      "SELECT node_id FROM nodes WHERE owner_id=? ORDER BY rowid",
+      "SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid",
       row.owner_id,
     ).map((n) => n.node_id);
     return {
@@ -357,6 +465,7 @@ export class Identity {
       email: row.email ?? null,
       email_verified: Boolean(row.email && row.email_verified_at),
       has_password: Boolean(row.password_hash),
+      ...(this.options.soloMode ? { is_solo_owner: row.id === this.soloOwnerId() } : {}),
     };
   }
   publicUser(user: User): AuthUser {
@@ -579,12 +688,18 @@ export class Identity {
         throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
       }
       if (mode === "invite") this.consumeInviteCode(input.inviteCode);
+      const autoActivateSoloMember =
+        Boolean(this.options.soloMode) &&
+        mode === "invite" &&
+        isSoloInviteEnabled(this.db) &&
+        Boolean(this.get("SELECT 1 FROM company_initialization WHERE singleton=1"));
+      const initialMembershipStatus = autoActivateSoloMember ? "active" : "none";
       const finalUsername = explicitUsername || this.allocateUsername(email!.split("@")[0]);
       const finalDisplayName = (input.displayName ?? "").trim() || finalUsername;
       const id = this.nextUserId();
       try {
         this.run(
-          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,'none',?,?)",
+          "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)",
           id,
           finalUsername,
           finalDisplayName,
@@ -592,6 +707,7 @@ export class Identity {
           hash,
           (input.locale ?? "en").trim() || "en",
           new Date().toISOString(),
+          initialMembershipStatus,
           email,
           verifiedAt,
         );
@@ -601,6 +717,13 @@ export class Identity {
         if (msg.includes("users_email_unique") || msg.includes("users.email"))
           throw new IdentityError(409, { code: "email_already_exists", message: "email already exists" });
         throw error;
+      }
+      if (autoActivateSoloMember) {
+        this.run(
+          "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
+          this.soloOwnerId() ?? id,
+          id,
+        );
       }
       return { ok: true as const, pair: this.issuePair(this.user(id)!) };
     });
@@ -832,18 +955,25 @@ export class Identity {
       this.requestScopes.set(request, scopes);
     }
   }
-  private issuePair(user: User, sid?: string, oldJti?: string) {
-    const exp = now() + this.refreshTtl,
+  private issuePair(
+    user: User,
+    sid?: string,
+    oldJti?: string,
+    meta?: { deviceLabel?: string | null; pairedViaCodeId?: string | null },
+  ) {
+    const current = now(),
+      exp = current + this.refreshTtl,
       jti = randomBytes(24).toString("hex");
     if (sid) {
       if (
         this.run(
-          "UPDATE auth_sessions SET refresh_hash=?,expires_at=? WHERE session_id=? AND refresh_hash=? AND revoked=0 AND expires_at>? AND epoch=(SELECT auth_epoch FROM users WHERE id=auth_sessions.user_id)",
+          "UPDATE auth_sessions SET refresh_hash=?,expires_at=?,last_seen_at=? WHERE session_id=? AND refresh_hash=? AND revoked=0 AND expires_at>? AND epoch=(SELECT auth_epoch FROM users WHERE id=auth_sessions.user_id)",
           digest(jti),
           exp,
+          current,
           sid,
           digest(oldJti!),
-          now(),
+          current,
         ).changes !== 1
       )
         throw new IdentityError(401, "refresh token already used");
@@ -851,18 +981,22 @@ export class Identity {
       sid = secret(24);
       this.run(
         "DELETE FROM auth_sessions WHERE session_id IN (SELECT session_id FROM auth_sessions WHERE expires_at<=? LIMIT 100)",
-        now(),
+        current,
       );
       this.run(
-        "INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,expires_at) VALUES(?,?,?,?,?)",
+        "INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,expires_at,device_label,paired_via_code_id,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?)",
         sid,
         user.id,
         user.auth_epoch,
         digest(jti),
         exp,
+        meta?.deviceLabel ?? null,
+        meta?.pairedViaCodeId ?? null,
+        current,
+        current,
       );
     }
-    const common = { sub: user.id, sid, epoch: user.auth_epoch, iat: now() };
+    const common = { sub: user.id, sid, epoch: user.auth_epoch, iat: current };
     return {
       access_token: this.issueAccess(user, sid),
       refresh_token: this.sign({ ...common, type: "refresh", exp, jti }),
@@ -901,7 +1035,13 @@ export class Identity {
    */
   refreshBrowser(token: string) {
     const { sid, jti, user } = this.browserCredential(token);
-    this.run("UPDATE auth_sessions SET browser_session=1,expires_at=? WHERE session_id=?", now() + this.refreshTtl, sid);
+    const current = now();
+    this.run(
+      "UPDATE auth_sessions SET browser_session=1,expires_at=?,last_seen_at=? WHERE session_id=?",
+      current + this.refreshTtl,
+      current,
+      sid,
+    );
     return {
       access_token: this.issueAccess(user, sid),
       refresh_token: `${sid}.${jti}`,
@@ -939,17 +1079,19 @@ export class Identity {
   }
   issueTicket(sid: string): string {
     const ticket = secret();
-    this.run("DELETE FROM auth_ws_tickets WHERE expires_at<=?", now());
+    const current = now();
+    this.run("DELETE FROM auth_ws_tickets WHERE expires_at<=?", current);
     if (
       this.run(
         "INSERT INTO auth_ws_tickets(ticket_hash,session_id,expires_at) SELECT ?,s.session_id,? FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id=? AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND (u.personal_space_enabled=1 OR u.membership_status='active')",
         digest(ticket),
-        now() + 30,
+        current + 30,
         sid,
-        now(),
+        current,
       ).changes !== 1
     )
       throw new IdentityError(401, "inactive session");
+    this.run("UPDATE auth_sessions SET last_seen_at=? WHERE session_id=?", current, sid);
     return ticket;
   }
   consumeTicket(ticket: string): Row | undefined {
@@ -1394,21 +1536,35 @@ export class Identity {
               return { ok: false as const, errorCode: "invite_code_invalid" };
             }
           }
+          const autoActivateSoloMember =
+            Boolean(this.options.soloMode) &&
+            input.registrationMode === "invite" &&
+            isSoloInviteEnabled(this.db) &&
+            Boolean(this.get("SELECT 1 FROM company_initialization WHERE singleton=1"));
+          const initialMembershipStatus = autoActivateSoloMember ? "active" : "none";
           userId = this.nextUserId();
           const username = this.allocateUsername(profile.usernameHint ?? normalizedEmail.split("@")[0]);
           const displayName = (profile.displayName ?? "").trim().slice(0, 128) || username;
           const timestamp = new Date().toISOString();
           this.run(
-            "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,NULL,?,?,1,'none',?,?)",
+            "INSERT INTO users(id,username,display_name,owner_id,password_hash,locale,created_at,personal_space_enabled,membership_status,email,email_verified_at) VALUES(?,?,?,?,NULL,?,?,1,?,?,?)",
             userId,
             username,
             displayName,
             userId,
             input.locale.trim() || "en",
             timestamp,
+            initialMembershipStatus,
             normalizedEmail,
             timestamp,
           );
+          if (autoActivateSoloMember) {
+            this.run(
+              "INSERT INTO company_member_events(actor_id,user_id,action) VALUES(?,?,'invite_join')",
+              this.soloOwnerId() ?? userId,
+              userId,
+            );
+          }
           this.run(
             "INSERT INTO user_oauth_accounts(id,user_id,provider,provider_user_id,provider_email,created_at) VALUES(?,?,?,?,?,?)",
             "oa_" + randomBytes(10).toString("hex"),
@@ -1625,7 +1781,7 @@ export class Identity {
   }
   authenticateRuntime(token: string): RuntimeIdentity | null {
     const row = this.get(
-      "SELECT s.* FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id AND n.owner_id=s.owner_id JOIN users u ON u.owner_id=s.owner_id AND (u.personal_space_enabled=1 OR u.membership_status='active') WHERE s.runtime_token_hash=?",
+      "SELECT s.* FROM node_binding_state s JOIN nodes n ON n.node_id=s.node_id AND n.owner_id=s.owner_id AND n.revoked_at IS NULL JOIN users u ON u.owner_id=s.owner_id AND (u.personal_space_enabled=1 OR u.membership_status='active') WHERE s.runtime_token_hash=?",
       digest(token),
     );
     return row
@@ -1676,9 +1832,11 @@ export class Identity {
   }): Row {
     return this.transaction(() => {
       this.run("DELETE FROM node_binding_operations WHERE expires_at<?", Date.now() / 1000);
-      const node = this.get("SELECT owner_id FROM nodes WHERE node_id=?", input.node_id),
+      const node = this.get("SELECT owner_id,revoked_at FROM nodes WHERE node_id=?", input.node_id),
         key = this.get("SELECT * FROM node_credential_keys WHERE node_id=?", input.node_id);
-      if (node && !key) throw new IdentityError(409, "device requires offline local enrollment");
+      if (node && node.revoked_at == null && !key) {
+        throw new IdentityError(409, "device requires offline local enrollment");
+      }
       const keyText = key?.public_key ?? input.public_key,
         keyId = key?.key_id ?? input.key_id;
       if (
@@ -1909,11 +2067,13 @@ export class Identity {
       }
       if (op.expected_owner!==user.owner_id) this.run(`DELETE FROM agent_channel_removals WHERE node_id=?
         AND agent_id IN (SELECT agent_id FROM agent_deletions WHERE state='deleted')`,op.node_id);
+      const createdAtIso = new Date().toISOString();
       this.run(
-        "INSERT INTO nodes(node_id,node_name,owner_id,status) VALUES(?,?,?,'offline') ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,status='offline'",
+        "INSERT INTO nodes(node_id,node_name,owner_id,status,relay_enabled,created_at,revoked_at) VALUES(?,?,?,'offline',1,?,NULL) ON CONFLICT(node_id) DO UPDATE SET node_name=excluded.node_name,owner_id=excluded.owner_id,status='offline',relay_enabled=1,created_at=COALESCE(nodes.created_at,excluded.created_at),revoked_at=NULL",
         op.node_id,
         op.node_name,
         user.owner_id,
+        createdAtIso,
       );
       for (const table of [
         "agent_profiles",
@@ -1933,7 +2093,7 @@ export class Identity {
         op.node_id,
       );
       this.run(
-        "INSERT OR IGNORE INTO node_credential_keys VALUES(?,?,?,'X25519-HKDF-SHA256-AES-256-GCM',?,datetime('now'))",
+        "INSERT INTO node_credential_keys VALUES(?,?,?,'X25519-HKDF-SHA256-AES-256-GCM',?,datetime('now')) ON CONFLICT(node_id) DO UPDATE SET owner_id=excluded.owner_id,key_id=excluded.key_id,public_key=excluded.public_key,updated_at=excluded.updated_at",
         op.node_id,
         user.owner_id,
         op.key_id,
@@ -2023,6 +2183,550 @@ export class Identity {
         id,
       );
       return { state: "committed" };
+    });
+  }
+
+  private assertSoloOwner(user: User): void {
+    if (!this.options.soloMode) {
+      throw new IdentityError(403, {
+        code: "solo_mode_required",
+        message: "this operation is only available in Solo mode",
+      });
+    }
+    const ownerId = this.soloOwnerId();
+    if (!ownerId || user.id !== ownerId) {
+      throw new IdentityError(403, {
+        code: "solo_owner_required",
+        message: "only the Solo workspace owner may perform this operation",
+      });
+    }
+  }
+
+  /** Sync exact external allowed origins, active share_origin, and primary_host_node_id from the Desktop host. */
+  updateSoloAccessPolicy(input: SoloAccessPolicyInput): { ok: true } {
+    if (!this.options.soloMode) {
+      throw new IdentityError(404, "not found");
+    }
+    const normalizedOrigins = [...new Set(input.allowed_origins.map((raw) => normalizeSoloOrigin(raw, "invalid_allowed_origin")))];
+    const hasShareOrigin = input.share_origin !== undefined;
+    const normalizedShareOrigin =
+      input.share_origin == null ? null : normalizeSoloOrigin(input.share_origin, "invalid_share_origin");
+    const hasPrimaryNode = input.primary_host_node_id !== undefined;
+    const normalizedPrimaryNode =
+      input.primary_host_node_id == null ? null : input.primary_host_node_id.trim() || null;
+
+    this.transaction(() => {
+      const current = now();
+      const existing = this.get("SELECT * FROM solo_team_hosting WHERE singleton=1");
+      const nextShareOrigin = hasShareOrigin ? normalizedShareOrigin : (existing?.share_origin ?? null);
+      const nextPrimaryNode = hasPrimaryNode ? normalizedPrimaryNode : (existing?.primary_host_node_id ?? null);
+      this.run(
+        `INSERT INTO solo_team_hosting(singleton,invite_enabled,active_invite_id,primary_host_node_id,share_origin,allowed_origins_json,updated_at)
+         VALUES(1,0,NULL,?,?,?,?)
+         ON CONFLICT(singleton) DO UPDATE SET
+           primary_host_node_id=excluded.primary_host_node_id,
+           share_origin=excluded.share_origin,
+           allowed_origins_json=excluded.allowed_origins_json,
+           updated_at=excluded.updated_at`,
+        nextPrimaryNode,
+        nextShareOrigin,
+        JSON.stringify(normalizedOrigins),
+        current,
+      );
+    });
+    return { ok: true };
+  }
+
+  /** Issue a 10-minute single-use 60-bit pairing code and SVG QR for a mobile client or secondary node. */
+  async createSoloPairing(ownerUser: User, input: CreateSoloPairingInput): Promise<SoloPairingResponse> {
+    this.assertSoloOwner(ownerUser);
+    const shareOrigin = normalizeSoloOrigin(input.share_origin, "invalid_share_origin");
+    const seg = () =>
+      Array.from({ length: 4 }, () => SOLO_PAIRING_ALPHABET[randomInt(SOLO_PAIRING_ALPHABET.length)]!).join("");
+    const code = `CRWD-${seg()}-${seg()}-${seg()}`;
+    const pairingId = "pair_" + randomBytes(10).toString("hex");
+    const current = now();
+    const expiresAt = current + 600;
+    const label = (input.label ?? "").trim().slice(0, 128);
+
+    this.transaction(() => {
+      this.run("DELETE FROM solo_pairing_codes WHERE expires_at<=? AND consumed_at IS NULL", current - 86400);
+      this.run(
+        "INSERT INTO solo_pairing_codes(id,code_hash,kind,owner_user_id,label,expires_at,created_at) VALUES(?,?,?,?,?,?,?)",
+        pairingId,
+        digest(code),
+        input.kind,
+        ownerUser.id,
+        label,
+        expiresAt,
+        current,
+      );
+    });
+
+    const isNode = input.kind === "node";
+    const pairUrl = isNode ? `${shareOrigin}/pair?kind=node#code=${code}` : `${shareOrigin}/pair#code=${code}`;
+    const iosDeepLink = isNode ? null : `crewden://pair?im=${encodeURIComponent(shareOrigin)}&code=${code}`;
+    const desktopDeepLink = isNode
+      ? `crewden-desktop://pair-node?im=${encodeURIComponent(shareOrigin)}&code=${code}`
+      : null;
+    const cliCommand = isNode
+      ? `curl -fsSL '${shareOrigin}/install.sh' -o /tmp/crewden-node-install.sh && bash /tmp/crewden-node-install.sh --pairing-code ${code}`
+      : null;
+    const qrSvg = await QRCode.toString(pairUrl, { type: "svg", margin: 1 });
+
+    return {
+      pairing_id: pairingId,
+      kind: input.kind,
+      code,
+      share_origin: shareOrigin,
+      pair_url: pairUrl,
+      ios_deep_link: iosDeepLink,
+      desktop_deep_link: desktopDeepLink,
+      cli_command: cliCommand,
+      qr_svg: qrSvg,
+      expires_at: expiresAt,
+    };
+  }
+
+  /** Atomically consume a one-time pairing code and establish an authenticated Owner session. */
+  redeemSoloPairing(input: PairRedeemInput, userAgent = "") {
+    if (!this.options.soloMode) {
+      throw new IdentityError(403, {
+        code: "solo_mode_required",
+        message: "pairing redemption is only available in Solo mode",
+      });
+    }
+    const codeHash = digest(normalizePairingCode(input.code));
+    return this.transaction(() => {
+      const current = now();
+      const row = this.get("SELECT * FROM solo_pairing_codes WHERE code_hash=?", codeHash);
+      if (!row) {
+        throw new IdentityError(401, { code: "pairing_code_invalid", message: "pairing code is invalid" });
+      }
+      if (row.consumed_at != null) {
+        throw new IdentityError(409, {
+          code: "pairing_code_consumed",
+          message: "pairing code has already been used",
+        });
+      }
+      if (Number(row.expires_at) <= current) {
+        throw new IdentityError(410, {
+          code: "pairing_code_expired",
+          message: "pairing code has expired",
+        });
+      }
+      const expectedKind = input.bind_desktop_node === true ? "node" : "client";
+      if (row.kind !== expectedKind) {
+        throw new IdentityError(409, {
+          code: "pairing_code_kind_mismatch",
+          message:
+            expectedKind === "node"
+              ? "expected a node pairing code"
+              : "node pairing codes require bind_desktop_node or CLI node pairing",
+        });
+      }
+      const owner = this.user(String(row.owner_user_id));
+      if (!owner || !accountEnabled(owner)) {
+        throw new IdentityError(401, "owner account unavailable");
+      }
+      const deviceLabel =
+        (input.device_name ?? "").trim().slice(0, 128) ||
+        String(row.label ?? "").trim() ||
+        summarizeDeviceUserAgent(userAgent, row.kind === "node");
+      const pair = this.issuePair(owner, undefined, undefined, {
+        deviceLabel,
+        pairedViaCodeId: String(row.id),
+      });
+      const sid = String(this.decode(pair.access_token, "access").sid);
+      const updated = this.run(
+        "UPDATE solo_pairing_codes SET consumed_at=?,consumed_session_id=? WHERE id=? AND consumed_at IS NULL AND expires_at>?",
+        current,
+        sid,
+        row.id,
+        current,
+      );
+      if (updated.changes !== 1) {
+        throw new IdentityError(409, {
+          code: "pairing_code_consumed",
+          message: "pairing code has already been used",
+        });
+      }
+      this.run(
+        "INSERT INTO auth_login_events(user_id,logged_in_at,user_agent) VALUES(?,?,?)",
+        owner.id,
+        current,
+        userAgent.slice(0, 512),
+      );
+      return {
+        ...pair,
+        kind: row.kind as "client" | "node",
+      };
+    });
+  }
+
+  /** Atomically consume a `node` pairing code to authorize an `awaiting_account` X25519 device binding operation. */
+  deviceAcceptPairing(browserToken: string, pairingCode: string) {
+    if (!this.options.soloMode) {
+      throw new IdentityError(403, {
+        code: "solo_mode_required",
+        message: "node pairing codes are only available in Solo mode",
+      });
+    }
+    const codeHash = digest(normalizePairingCode(pairingCode));
+    return this.transaction(() => {
+      const current = now();
+      const op = this.get(
+        "SELECT * FROM node_binding_operations WHERE browser_token_hash=?",
+        digest(browserToken),
+      );
+      if (!op || op.expires_at <= Date.now() / 1000 || op.state !== "awaiting_account") {
+        throw new IdentityError(409, "binding operation invalid or expired");
+      }
+      const codeRow = this.get("SELECT * FROM solo_pairing_codes WHERE code_hash=?", codeHash);
+      if (!codeRow) {
+        throw new IdentityError(401, { code: "pairing_code_invalid", message: "pairing code is invalid" });
+      }
+      if (codeRow.consumed_at != null) {
+        throw new IdentityError(409, {
+          code: "pairing_code_consumed",
+          message: "pairing code has already been used",
+        });
+      }
+      if (Number(codeRow.expires_at) <= current) {
+        throw new IdentityError(410, {
+          code: "pairing_code_expired",
+          message: "pairing code has expired",
+        });
+      }
+      if (codeRow.kind !== "node") {
+        throw new IdentityError(409, {
+          code: "pairing_code_kind_mismatch",
+          message: "expected a node pairing code",
+        });
+      }
+      const user = this.active(String(codeRow.owner_user_id));
+      this.checkTransferRecipient(op.node_id, user);
+      const consumed = this.run(
+        "UPDATE solo_pairing_codes SET consumed_at=?,consumed_node_id=? WHERE id=? AND consumed_at IS NULL AND expires_at>?",
+        current,
+        op.node_id,
+        codeRow.id,
+        current,
+      );
+      if (consumed.changes !== 1) {
+        throw new IdentityError(409, {
+          code: "pairing_code_consumed",
+          message: "pairing code has already been used",
+        });
+      }
+      this.run(
+        "UPDATE node_binding_operations SET target_user_id=?,target_owner=?,state='awaiting_local_confirmation' WHERE operation_id=?",
+        user.id,
+        user.owner_id,
+        op.operation_id,
+      );
+      return {
+        ok: true as const,
+        target_user_id: user.id,
+        target_owner: user.owner_id,
+      };
+    });
+  }
+
+  /** Identify the protected primary host node ID for this Solo workspace. */
+  resolvePrimaryHostNodeId(ownerId: string): string | null {
+    const synced = this.get("SELECT primary_host_node_id FROM solo_team_hosting WHERE singleton=1");
+    const explicit = typeof synced?.primary_host_node_id === "string" ? synced.primary_host_node_id.trim() : "";
+    if (explicit) return explicit;
+    const fallback = this.get(
+      `SELECT n.node_id FROM nodes n
+       WHERE n.owner_id=? AND n.revoked_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM solo_pairing_codes p WHERE p.consumed_node_id=n.node_id)
+       ORDER BY n.rowid ASC LIMIT 1`,
+      ownerId,
+    );
+    return fallback?.node_id ? String(fallback.node_id) : null;
+  }
+
+  /** List non-revoked nodes and active paired client sessions for the Solo workspace owner. */
+  listSoloDevices(ownerUser: User): { items: SoloDeviceItem[] } {
+    this.assertSoloOwner(ownerUser);
+    const primaryHostNodeId = this.resolvePrimaryHostNodeId(ownerUser.owner_id);
+    const current = now();
+    const nodes = this.all(
+      "SELECT * FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid ASC",
+      ownerUser.owner_id,
+    );
+    const hostItems: SoloDeviceItem[] = [];
+    const pairedNodeItems: SoloDeviceItem[] = [];
+    for (const n of nodes) {
+      const isHost = primaryHostNodeId !== null && n.node_id === primaryHostNodeId;
+      const item: SoloDeviceItem = {
+        device_id: `node:${n.node_id}`,
+        kind: isHost ? "host_node" : "paired_node",
+        name: String(n.alias ?? "").trim() || String(n.node_name || n.node_id),
+        status: n.status === "online" ? "online" : "offline",
+        subtitle: n.version ? `${n.node_id} · ${n.version}` : String(n.node_id),
+        created_at: parseEpochSeconds(n.created_at),
+        last_seen_at: parseEpochSeconds(n.last_heartbeat_at),
+        revocable: !isHost,
+      };
+      if (isHost) hostItems.push(item);
+      else pairedNodeItems.push(item);
+    }
+
+    const sessions = this.all(
+      `SELECT s.*, p.label AS code_label
+       FROM auth_sessions s
+       LEFT JOIN solo_pairing_codes p ON p.id=s.paired_via_code_id
+       WHERE s.user_id=?
+         AND s.paired_via_code_id IS NOT NULL
+         AND s.revoked=0
+         AND s.expires_at>?
+         AND s.epoch=(SELECT auth_epoch FROM users WHERE id=s.user_id)
+       ORDER BY COALESCE(s.created_at, 0) DESC, s.rowid DESC`,
+      ownerUser.id,
+      current,
+    );
+    const sessionItems: SoloDeviceItem[] = sessions.map((s) => {
+      const createdAt = s.created_at != null ? Number(s.created_at) : null;
+      const lastSeenAt = s.last_seen_at != null ? Number(s.last_seen_at) : createdAt;
+      return {
+        device_id: `client:${s.session_id}`,
+        kind: "client_session",
+        name: String(s.device_label ?? "").trim() || String(s.code_label ?? "").trim() || "Paired Device",
+        status: "active",
+        subtitle: s.browser_session ? "Web" : "App",
+        created_at: createdAt,
+        last_seen_at: lastSeenAt,
+        revocable: true,
+      };
+    });
+
+    return { items: [...hostItems, ...pairedNodeItems, ...sessionItems] };
+  }
+
+  /** Revoke a paired client session or external paired node while protecting the primary host node. */
+  revokeSoloDevice(
+    ownerUser: User,
+    rawDeviceId: string,
+  ): { device_id: string; revokedSessionId?: string; revokedNodeId?: string } {
+    this.assertSoloOwner(ownerUser);
+    const deviceId = rawDeviceId.trim();
+    if (deviceId.startsWith("client:")) {
+      const sessionId = deviceId.slice("client:".length);
+      if (!sessionId) {
+        throw new IdentityError(404, { code: "device_not_found", message: "client session not found" });
+      }
+      this.transaction(() => {
+        const session = this.get(
+          "SELECT session_id,paired_via_code_id FROM auth_sessions WHERE session_id=? AND user_id=?",
+          sessionId,
+          ownerUser.id,
+        );
+        if (!session) {
+          throw new IdentityError(404, { code: "device_not_found", message: "client session not found" });
+        }
+        if (!session.paired_via_code_id) {
+          throw new IdentityError(409, {
+            code: "cannot_revoke_host_session",
+            message: "primary host bootstrap session cannot be revoked",
+          });
+        }
+        this.run("UPDATE auth_sessions SET revoked=1 WHERE session_id=?", sessionId);
+        this.run("DELETE FROM auth_ws_tickets WHERE session_id=?", sessionId);
+      });
+      return { device_id: deviceId, revokedSessionId: sessionId };
+    }
+
+    if (deviceId.startsWith("node:")) {
+      const nodeId = deviceId.slice("node:".length);
+      if (!nodeId) {
+        throw new IdentityError(404, { code: "device_not_found", message: "node not found" });
+      }
+      this.transaction(() => {
+        const node = this.get(
+          "SELECT * FROM nodes WHERE node_id=? AND owner_id=?",
+          nodeId,
+          ownerUser.owner_id,
+        );
+        if (!node) {
+          throw new IdentityError(404, { code: "device_not_found", message: "node not found" });
+        }
+        const primaryHostNodeId = this.resolvePrimaryHostNodeId(ownerUser.owner_id);
+        if (primaryHostNodeId !== null && nodeId === primaryHostNodeId) {
+          throw new IdentityError(409, {
+            code: "cannot_revoke_primary_host_node",
+            message: "primary host node cannot be revoked",
+          });
+        }
+        const current = now();
+        this.run(
+          "UPDATE nodes SET revoked_at=?,status='offline',relay_enabled=0 WHERE node_id=? AND owner_id=?",
+          current,
+          nodeId,
+          ownerUser.owner_id,
+        );
+        this.run(
+          "UPDATE node_binding_state SET runtime_token_hash=NULL,node_epoch=node_epoch+1 WHERE node_id=?",
+          nodeId,
+        );
+        this.run("DELETE FROM node_credential_keys WHERE node_id=?", nodeId);
+        const fallbackNode =
+          primaryHostNodeId ??
+          (this.get(
+            "SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid ASC LIMIT 1",
+            ownerUser.owner_id,
+          )?.node_id as string | undefined) ??
+          null;
+        this.run(
+          "UPDATE users SET default_entry_node_id=? WHERE id=? AND default_entry_node_id=?",
+          fallbackNode,
+          ownerUser.id,
+          nodeId,
+        );
+      });
+      return { device_id: deviceId, revokedNodeId: nodeId };
+    }
+
+    throw new IdentityError(404, { code: "device_not_found", message: "unknown device_id" });
+  }
+
+  private projectSoloTeamHostingState(): SoloTeamHostingState {
+    const hosting = this.get("SELECT * FROM solo_team_hosting WHERE singleton=1");
+    const inviteEnabled = Boolean(hosting && Number(hosting.invite_enabled) === 1);
+    const teamHostingEnabled = isSoloTeamHostingActive(this.db);
+    const shareOrigin = typeof hosting?.share_origin === "string" && hosting.share_origin.trim()
+      ? hosting.share_origin.trim().replace(/\/$/, "")
+      : null;
+    const current = now();
+    const activeInvite =
+      inviteEnabled && hosting?.active_invite_id
+        ? this.get(
+            "SELECT * FROM auth_invite_codes WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+            hosting.active_invite_id,
+            current,
+          )
+        : undefined;
+    if (!activeInvite) {
+      return {
+        invite_enabled: inviteEnabled,
+        team_hosting_enabled: teamHostingEnabled,
+        invite_id: null,
+        invite_code: null,
+        invite_url: null,
+        created_at: null,
+      };
+    }
+    const code = String(activeInvite.code);
+    return {
+      invite_enabled: inviteEnabled,
+      team_hosting_enabled: teamHostingEnabled,
+      invite_id: String(activeInvite.id),
+      invite_code: code,
+      invite_url: shareOrigin ? `${shareOrigin}/register?invite=${encodeURIComponent(code)}` : null,
+      created_at: Number(activeInvite.created_at),
+    };
+  }
+
+  /** Read current Solo team-hosting invite state for the workspace owner. */
+  getSoloTeamHosting(ownerUser: User): SoloTeamHostingState {
+    this.assertSoloOwner(ownerUser);
+    return this.projectSoloTeamHostingState();
+  }
+
+  /** Enable, rotate, or disable in-place Solo team-hosting invites while preserving owner agent isolation. */
+  updateSoloTeamHosting(
+    ownerUser: User,
+    input: UpdateSoloTeamHostingInput,
+    fallbackPublicUrl: string,
+  ): SoloTeamHostingState {
+    this.assertSoloOwner(ownerUser);
+    return this.transaction(() => {
+      const current = now();
+      const hosting = this.get("SELECT * FROM solo_team_hosting WHERE singleton=1");
+      const prevEnabled = Boolean(hosting && Number(hosting.invite_enabled) === 1);
+      const nextEnabled =
+        input.invite_enabled !== undefined
+          ? input.invite_enabled
+          : input.rotate_invite
+            ? true
+            : prevEnabled;
+
+      if (nextEnabled) {
+        const companyExists = this.get("SELECT * FROM company_initialization WHERE singleton=1");
+        if (!companyExists) {
+          // Ensure pre-existing owner agents and PA remain private (owner_only) before opening team hosting.
+          this.run(
+            "UPDATE agent_profiles SET collaboration_scope='owner_only' WHERE owner_id=? AND collaboration_scope!='owner_only'",
+            ownerUser.owner_id,
+          );
+          this.run(
+            "UPDATE pa_binding_scopes SET collaboration_scope='owner_only' WHERE binding_id IN (SELECT binding_id FROM personal_agent_bindings WHERE owner_id=?)",
+            ownerUser.owner_id,
+          );
+          this.initializeCompanyInTransaction(ownerUser.id, []);
+        } else if (ownerUser.membership_status !== "active" || !ownerUser.is_company_admin) {
+          this.run("UPDATE users SET membership_status='active',is_company_admin=1 WHERE id=?", ownerUser.id);
+        }
+
+        const existingInvite =
+          hosting?.active_invite_id
+            ? this.get(
+                "SELECT * FROM auth_invite_codes WHERE id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND (max_uses IS NULL OR use_count<max_uses)",
+                hosting.active_invite_id,
+                current,
+              )
+            : undefined;
+        let activeInviteId: string;
+        if (input.rotate_invite || !existingInvite) {
+          if (hosting?.active_invite_id) {
+            this.run(
+              "UPDATE auth_invite_codes SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+              current,
+              hosting.active_invite_id,
+            );
+          }
+          const created = this.createInvite(
+            ownerUser.id,
+            { note: "Solo team hosting" },
+            (typeof hosting?.share_origin === "string" && hosting.share_origin.trim()) || fallbackPublicUrl,
+          );
+          activeInviteId = created.id;
+        } else {
+          activeInviteId = String(existingInvite.id);
+        }
+
+        this.run(
+          `INSERT INTO solo_team_hosting(singleton,invite_enabled,active_invite_id,primary_host_node_id,share_origin,allowed_origins_json,updated_at)
+           VALUES(1,1,?,NULL,NULL,'[]',?)
+           ON CONFLICT(singleton) DO UPDATE SET
+             invite_enabled=1,
+             active_invite_id=excluded.active_invite_id,
+             updated_at=excluded.updated_at`,
+          activeInviteId,
+          current,
+        );
+      } else {
+        if (hosting?.active_invite_id) {
+          this.run(
+            "UPDATE auth_invite_codes SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+            current,
+            hosting.active_invite_id,
+          );
+        }
+        this.run(
+          `INSERT INTO solo_team_hosting(singleton,invite_enabled,active_invite_id,primary_host_node_id,share_origin,allowed_origins_json,updated_at)
+           VALUES(1,0,NULL,NULL,NULL,'[]',?)
+           ON CONFLICT(singleton) DO UPDATE SET
+             invite_enabled=0,
+             active_invite_id=NULL,
+             updated_at=excluded.updated_at`,
+          current,
+        );
+      }
+
+      return this.projectSoloTeamHostingState();
     });
   }
 }

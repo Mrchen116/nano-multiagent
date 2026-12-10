@@ -54,6 +54,7 @@ export interface ConversationSidebarProps {
   onNewGroup(): void;
   onNewChat?(): void;
   soloMode?: boolean;
+  onInviteOrPair?(): void;
   onJoinTeam?(): void;
   contacts?: Contact[];
   onStartDirectChat?(contact: Contact): void | Promise<void>;
@@ -147,6 +148,7 @@ export function ConversationSidebar({
   onNewGroup,
   onNewChat,
   soloMode = false,
+  onInviteOrPair,
   onJoinTeam,
   contacts,
   onStartDirectChat,
@@ -374,7 +376,7 @@ export function ConversationSidebar({
       <header className="chat-sidebar-header">
         <div className="chat-sidebar-header-row" inert={searchActive}>
           <span className="chat-sidebar-title">{t("chat.list.header")}</span>
-          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onJoinTeam={onJoinTeam} />
+          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onInviteOrPair={onInviteOrPair} onJoinTeam={onJoinTeam} />
         </div>
         {distillMode && (
           <div className="chat-sidebar-distill-actions">
