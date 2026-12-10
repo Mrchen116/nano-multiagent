@@ -124,6 +124,7 @@ export function assemblePersonalAssistantRuntime(
   options: PersonalAssistantRuntimeOptions,
 ): PersonalAssistantRuntime {
   let readClockNow: () => number = options.clockNow ?? (() => Date.now());
+  options.inbox.useClock(() => readClockNow());
   let proactive: ProactiveCoordinator | undefined;
 
   // Bind late-resolved callbacks through closures so construction order cannot leave stale hooks.
@@ -233,6 +234,7 @@ export function assemblePersonalAssistantRuntime(
     proactive,
     useClock(now: () => number): void {
       readClockNow = now;
+      options.inbox.useClock(now);
       tasks.useClock(now);
       proactive?.useClock(now);
     },

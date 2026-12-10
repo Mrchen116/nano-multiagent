@@ -37,7 +37,9 @@ export class InboxStore {
   private readonly childOnlyRecovery = new Set<string>();
   private readonly db: DatabaseSync;
   private toolReferences?: ToolReferences;
-  constructor(path: string, private readonly clockNow: () => number = () => Date.now()) {
+  private clockNow: () => number;
+  constructor(path: string, clockNow: () => number = () => Date.now()) {
+    this.clockNow = clockNow;
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
@@ -83,12 +85,17 @@ export class InboxStore {
       CREATE INDEX IF NOT EXISTS relay_receipts_pending ON relay_receipts(confirmed)
         WHERE confirmed>=0 AND (confirmed=0 OR read_pending=1);
     `);
-    this.reviews = new InboxReviews(this.db, this.clockNow);
+    this.reviews = new InboxReviews(this.db, () => this.clockNow());
     const publicationColumns = (this.db.prepare('PRAGMA table_info(publications)').all() as {name:string}[]).map(column => column.name);
     if (!publicationColumns.includes('agent_id')) this.db.exec('ALTER TABLE publications ADD COLUMN agent_id TEXT');
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
+  }
+  /** Switch the clock used by Inbox scheduling and review backoff queries. */
+  useClock(clockNow: () => number): void {
+    this.clockNow = clockNow;
+    this.reviews.useClock(clockNow);
   }
   /** Read immutable admission data before deciding whether a transport duplicate is current. */
   input(agentId:string,messageId:string):RelayInput|undefined {
@@ -114,7 +121,7 @@ export class InboxStore {
   /** Complete a scope-filtered relay without creating an Inbox item or a delivery badge. */
   skip(input:RelayInput):void {
     this.db.prepare('INSERT OR IGNORE INTO scope_cancelled VALUES(?,?)').run(input.agent_id,input.message.id);
-    this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
+    this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
     this.finishControl(input);
     if(!input.metadata.pa_observation) {
       const prior=this.db.prepare('SELECT status FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1').get(input.agent_id,input.message.id);
@@ -147,7 +154,7 @@ export class InboxStore {
         const input=JSON.parse(row.payload) as RelayInput;
         if(allowed(input)){keep.set(row.seq,row);continue;}
         this.db.prepare('INSERT OR IGNORE INTO scope_cancelled VALUES(?,?)').run(agent,input.message.id);
-        this.db.prepare(`UPDATE inbox SET consumed=1,review_event_delivered=1,
+        this.db.prepare(`UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL,
           review_state=CASE WHEN review_state IN ('pending','reviewing') THEN 'rejected' ELSE review_state END,
           review_error_code=CASE WHEN review_state IN ('pending','reviewing') THEN 'collaboration_scope_restricted' ELSE review_error_code END,
           review_reason=CASE WHEN review_state IN ('pending','reviewing') THEN 'Retired by collaboration scope' ELSE review_reason END
@@ -236,7 +243,7 @@ export class InboxStore {
   /** Retire pending execution without deleting raw inbox, journal, receipts or ACK cursors. */
   cancelAgent(agentId: string, sessionIds: string[] = []): void {
     writeTransaction(this.db, () => {
-      this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1 WHERE agent_id=?').run(agentId);
+      this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL WHERE agent_id=?').run(agentId);
       this.admitWake(agentId,this.watermark(agentId));
       this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=?').run(agentId);
@@ -718,7 +725,7 @@ export class InboxStore {
   revokeSystemContext(agentId:string,messageId:string):void {
     this.db.prepare(`DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) part JOIN inbox i ON i.seq=json_extract(part.value,'$.seq') WHERE i.agent_id=? AND i.message_id=?)`).run(agentId,messageId);
     this.db.prepare(`DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) part JOIN inbox i ON i.seq=json_extract(part.value,'$.seq') WHERE i.agent_id=? AND i.message_id=?)`).run(agentId,messageId);
-    this.db.prepare('UPDATE inbox SET consumed=1 WHERE agent_id=? AND message_id=?').run(agentId,messageId);
+    this.db.prepare('UPDATE inbox SET consumed=1,review_retry_after=NULL WHERE agent_id=? AND message_id=?').run(agentId,messageId);
   }
   /** List unread sources; personal projection omits host scheduling state. */
   check(agent: string, personal = false, timezone?:string, entries=this.entries(agent)) {
@@ -749,7 +756,7 @@ export class InboxStore {
       sources.set(row.target, source);
     }
     const sorted=[...sources.values()].sort((a,b)=>(instants.get(b.target)??-Infinity)-(instants.get(a.target)??-Infinity) || (a.target<b.target?-1:a.target>b.target?1:0));
-    return { sources: sorted, ...(personal?{review_failures:this.reviews.failures(agent).map(({event_id,event_delivered,...failure})=>failure)}:{}) };
+    return { sources: sorted, ...(personal?{review_failures:this.reviews.failures(agent).map(({event_id:_e,event_delivered:_d,retry_after:_a,retry_count:_c,generation:_g,...failure})=>failure)}:{}) };
   }
   private targetName(agent: string, target: string, input: RelayInput): string {
     const base = splitThreadTarget(target).base;
