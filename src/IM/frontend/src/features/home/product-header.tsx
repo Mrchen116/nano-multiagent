@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { NanoBrand } from '../../app/shell/nano-brand';
@@ -24,8 +24,23 @@ export function ProductHeader({ page = 'home', accountName }: {
   const location = useLocation();
   const user = useAuthStore(s => s.user);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const isSitePage = page === 'home' || page === 'blog';
+
+  useEffect(() => {
+    if (!isSitePage || typeof window === 'undefined') return;
+    const scroller = headerRef.current?.closest('.public-home') as HTMLElement | null;
+    const syncScrolled = () => {
+      const top = scroller ? scroller.scrollTop : window.scrollY;
+      setScrolled(top > 10);
+    };
+    syncScrolled();
+    const target: EventTarget = scroller ?? window;
+    target.addEventListener('scroll', syncScrolled, { passive: true });
+    return () => target.removeEventListener('scroll', syncScrolled);
+  }, [isSitePage]);
   const navItems: SiteNavItem[] = [
     { key: 'product', to: '/about', active: page === 'home' },
     { key: 'download', to: '/about#download', hashId: 'download' },
@@ -59,7 +74,8 @@ export function ProductHeader({ page = 'home', accountName }: {
 
   return (
     <header
-      className={`product-header product-header--${isSitePage ? 'home' : page}${page === 'blog' ? ' product-header--blog' : ''}`}
+      ref={headerRef}
+      className={`product-header product-header--${isSitePage ? 'home' : page}${page === 'blog' ? ' product-header--blog' : ''}${isSitePage && (scrolled || menuOpen) ? ' is-scrolled' : ''}`}
       onKeyDown={event => {
         if (event.key === 'Escape' && menuOpen) {
           setMenuOpen(false);
@@ -69,7 +85,7 @@ export function ProductHeader({ page = 'home', accountName }: {
     >
       <div className="product-header-inner">
         <Link to={brandPath} className="product-brand" aria-label={t('publicHome.home')}>
-          <NanoBrand />
+          <NanoBrand variant={isSitePage ? 'desktop' : 'default'} />
         </Link>
         {isSitePage && (
           <nav className="product-nav" aria-label={t('publicHome.navigation')}>

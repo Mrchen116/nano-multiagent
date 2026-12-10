@@ -5,12 +5,18 @@ import { isSafeRegularFile, openSafeFile, sendStaticRangeFile } from './static-r
 
 export const PUBLIC_MEDIA_FILES = {
   hero: 'crewden-hero-en.mp4',
-  walkthrough: 'crewden-walkthrough-v4.mp4',
+  hero_zh: 'crewden-hero-zh.mp4',
+  walkthrough: 'crewden-walkthrough-zh.mp4',
+  walkthrough_en: 'crewden-walkthrough-en.mp4',
+  walkthrough_legacy: 'crewden-walkthrough-v4.mp4',
 } as const;
 
 const allowedMediaFiles: Readonly<Record<string, string>> = {
   [PUBLIC_MEDIA_FILES.hero]: 'video/mp4',
+  [PUBLIC_MEDIA_FILES.hero_zh]: 'video/mp4',
   [PUBLIC_MEDIA_FILES.walkthrough]: 'video/mp4',
+  [PUBLIC_MEDIA_FILES.walkthrough_en]: 'video/mp4',
+  [PUBLIC_MEDIA_FILES.walkthrough_legacy]: 'video/mp4',
 };
 
 /** Inspect which whitelisted public homepage videos exist as regular files under `directory`.
@@ -23,14 +29,26 @@ const allowedMediaFiles: Readonly<Record<string, string>> = {
  */
 export async function inspectPublicMedia(directory?: string): Promise<PublicMediaMaterials> {
   const root = directory?.trim();
-  if (!root) return { hero: null, walkthrough: null };
-  const [hasHero, hasWalkthrough] = await Promise.all([
+  if (!root) {
+    return { hero: null, hero_zh: null, walkthrough: null, walkthrough_en: null };
+  }
+  const [hasHero, hasHeroZh, hasWalkthrough, hasWalkthroughLegacy, hasWalkthroughEn] = await Promise.all([
     isSafeRegularFile(root, [PUBLIC_MEDIA_FILES.hero]),
+    isSafeRegularFile(root, [PUBLIC_MEDIA_FILES.hero_zh]),
     isSafeRegularFile(root, [PUBLIC_MEDIA_FILES.walkthrough]),
+    isSafeRegularFile(root, [PUBLIC_MEDIA_FILES.walkthrough_legacy]),
+    isSafeRegularFile(root, [PUBLIC_MEDIA_FILES.walkthrough_en]),
   ]);
+  const walkthroughUrl = hasWalkthrough
+    ? `/media/${PUBLIC_MEDIA_FILES.walkthrough}`
+    : hasWalkthroughLegacy
+      ? `/media/${PUBLIC_MEDIA_FILES.walkthrough_legacy}`
+      : null;
   return {
     hero: hasHero ? { video_url: `/media/${PUBLIC_MEDIA_FILES.hero}` } : null,
-    walkthrough: hasWalkthrough ? { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough}` } : null,
+    hero_zh: hasHeroZh ? { video_url: `/media/${PUBLIC_MEDIA_FILES.hero_zh}` } : null,
+    walkthrough: walkthroughUrl ? { video_url: walkthroughUrl } : null,
+    walkthrough_en: hasWalkthroughEn ? { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough_en}` } : null,
   };
 }
 

@@ -192,7 +192,7 @@ export function PublicBlogPage({
 
       <footer className="crew-footer">
         <div className="crew-footer-inner">
-          <Link to="/about" aria-label={t('publicHome.home')}><NanoBrand /></Link>
+          <Link to="/about" aria-label={t('publicHome.home')}><NanoBrand variant="desktop" /></Link>
           <span>{t('crewdenHome.footer')}</span>
           <Link to="/about">{t('crewdenStory.nav.product')}</Link>
           <Link to="/about#download">{t('crewdenStory.nav.download')}</Link>

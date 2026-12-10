@@ -4,7 +4,7 @@ import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { MacInstallGuide } from '../../desktop/mac-install-guide';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronDown, Copy, Play } from 'lucide-react';
+import { Check, ChevronDown, Copy, Download, Play } from 'lucide-react';
 import { isDesktopClient } from '../../desktop/desktop-context';
 import { useTranslation } from '../../i18n';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
@@ -146,10 +146,14 @@ export function HeroDownloadActions({
   materials,
   hasWalkthrough = false,
   onWatch,
+  hasHeroVideo = false,
+  onOpenTrailer,
 }: {
   materials: PublicInstallMaterials | null;
   hasWalkthrough?: boolean;
   onWatch(): void;
+  hasHeroVideo?: boolean;
+  onOpenTrailer?(): void;
 }) {
   const { t } = useTranslation();
   const dl = (key: string, opts?: Record<string, unknown>) => t(`crewdenDownload.${key}`, opts);
@@ -158,6 +162,20 @@ export function HeroDownloadActions({
   const isMobileViewport = useIsMobileViewport();
   const webEntryPath = user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register';
   const webEntryLabel = user ? dl('openWorkspace') : dl('useInBrowser');
+  const trailerPill =
+    hasHeroVideo && onOpenTrailer ? (
+      <button
+        type="button"
+        className="crew-trailer-pill"
+        onClick={onOpenTrailer}
+        data-testid="hero-trailer-pill"
+      >
+        <span className="crew-trailer-pill-disc" aria-hidden="true">
+          <Play fill="currentColor" size={10} />
+        </span>
+        <span>{t('crewdenHome.video.heroPill')}</span>
+      </button>
+    ) : null;
 
   if (isDesktopClient()) {
     return (
@@ -170,6 +188,7 @@ export function HeroDownloadActions({
             {hasWalkthrough && <Play size={14} aria-hidden="true" />}
             <span>{hasWalkthrough ? t('crewdenHome.watchWalkthrough') : t('crewdenHome.exploreCapabilities')}</span>
           </button>
+          {trailerPill}
         </div>
       </div>
     );
@@ -218,6 +237,7 @@ export function HeroDownloadActions({
           <Link className="crew-secondary-cta" to={webEntryPath}>
             {webEntryLabel}
           </Link>
+          {trailerPill}
         </div>
         <div className="crew-hero-platforms">
           <span>{heroMeta}</span>
@@ -238,20 +258,20 @@ export function HeroDownloadActions({
   return (
     <div className="crew-hero-cta-group" data-testid="hero-default-actions">
       <div className="crew-actions">
-        <Link className="crew-primary" to={webEntryPath}>
-          {user ? dl('openWorkspace') : t('auth.register.submit')}
-        </Link>
-        <button type="button" className="crew-secondary-cta" onClick={onWatch}>
-          {hasWalkthrough && <Play size={14} aria-hidden="true" />}
-          <span>{hasWalkthrough ? t('crewdenHome.watchWalkthrough') : t('crewdenHome.exploreCapabilities')}</span>
-        </button>
-      </div>
-      <div className="crew-hero-platforms">
-        {platform === 'ios' && <span>{dl('iosSoonHeroHint')}</span>}
-        <a className="crew-hero-platforms-link" href="#download">
-          {platform === 'ios' ? dl('otherFromIos') : dl('allPlatformsLink')}
+        <a className="crew-primary crew-primary--download" href="#download">
+          <Download size={16} strokeWidth={2.2} aria-hidden="true" />
+          <span>{t('crewdenHome.finale.ctaPrimary')}</span>
         </a>
+        <Link className="crew-secondary-cta" to={webEntryPath}>
+          {webEntryLabel}
+        </Link>
+        {trailerPill}
       </div>
+      {platform === 'ios' && (
+        <div className="crew-hero-platforms">
+          <span>{dl('iosSoonHeroHint')}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -315,8 +335,12 @@ export function PublicDownloadSection({
           <h4>macOS</h4>
           <div className="crew-plat-req">
             {dl('macosReq')}{mac && ` · v${mac.version}`}
-            {mac?.download_url && <> · <MacInstallGuide materials={mac} /></>}
           </div>
+          {mac?.download_url && (
+            <div className="crew-plat-subaction">
+              <MacInstallGuide materials={mac} />
+            </div>
+          )}
           <p className="crew-plat-desc">{dl('macosDesc')}</p>
           {mac?.download_url ? (
             <a className="crew-plat-btn" href={mac.download_url} target="_blank" rel="noreferrer">
@@ -342,15 +366,14 @@ export function PublicDownloadSection({
           <h4>Windows</h4>
           <div className="crew-plat-req">
             {win?.version ? `${dl('windowsReq')} · v${win.version}` : dl('windowsReq')}
-            {win?.connect_url && (
-              <>
-                {' · '}
-                <a className="crew-hero-platforms-link" href={win.connect_url}>
-                  {dl('windowsConnect')}
-                </a>
-              </>
-            )}
           </div>
+          {win?.connect_url && (
+            <div className="crew-plat-subaction">
+              <a className="crew-hero-platforms-link" href={win.connect_url}>
+                {dl('windowsConnect')}
+              </a>
+            </div>
+          )}
           <p className="crew-plat-desc">{dl('windowsDesc')}</p>
           {win?.download_url ? (
             <a className="crew-plat-btn" href={win.download_url} target="_blank" rel="noreferrer">

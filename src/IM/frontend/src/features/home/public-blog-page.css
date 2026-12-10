@@ -1,9 +1,10 @@
 /* Crewden Public Engineering Blog (/blog) — shares v5 Crisp Gallery White × Airy Lilac × Warm Butter system */
 .crew-blog-hero {
-  padding: 52px 32px 72px;
+  margin-top: calc(-1 * var(--crew-header-h, 64px));
+  padding: calc(var(--crew-header-h, 64px) + 52px) 32px 72px;
   background:
-    radial-gradient(ellipse 46% 36% at 24% -6%, rgba(154, 132, 236, 0.12), transparent 72%),
-    radial-gradient(ellipse 46% 34% at 78% -4%, rgba(255, 231, 153, 0.22), transparent 72%),
+    radial-gradient(ellipse 50% 40% at 22% 0%, rgba(154, 132, 236, 0.11), transparent 74%),
+    radial-gradient(ellipse 50% 38% at 78% 0%, rgba(255, 231, 153, 0.18), transparent 74%),
     var(--crew-bg);
 }
 
@@ -358,7 +359,7 @@
 
 @media (max-width: 560px) {
   .crew-blog-hero {
-    padding: 32px 18px 48px;
+    padding: calc(var(--crew-header-h, 58px) + 32px) 18px 48px;
   }
   .crew-blog-masthead {
     margin-bottom: 28px;

@@ -4,8 +4,11 @@ import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { Play, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
+import heroPosterEnUrl from './assets/hero-poster-en.webp';
 import heroPosterUrl from './assets/hero-poster.webp';
+import walkthroughPosterEnUrl from './assets/walkthrough-poster-en.webp';
 import walkthroughPosterUrl from './assets/walkthrough-poster.webp';
+import { AssistantPortrait } from './showcase-illustrations';
 import './showcase-videos.css';
 
 export interface WalkthroughChapter {
@@ -17,18 +20,47 @@ export interface WalkthroughChapter {
 
 export const WALKTHROUGH_CHAPTERS: readonly WalkthroughChapter[] = [
   { id: 'gap', seconds: 0, timecode: '00:00', order: '01' },
-  { id: 'memory', seconds: 35, timecode: '00:35', order: '02' },
-  { id: 'parallel', seconds: 69, timecode: '01:09', order: '03' },
-  { id: 'proactive', seconds: 102, timecode: '01:42', order: '04' },
+  { id: 'memory', seconds: 15, timecode: '00:15', order: '02' },
+  { id: 'parallel', seconds: 38, timecode: '00:38', order: '03' },
+  { id: 'proactive', seconds: 68, timecode: '01:08', order: '04' },
 ];
 
 const DEV_MEDIA_PATHS = {
   hero: '/media/crewden-hero-en.mp4',
-  walkthrough: '/media/crewden-walkthrough-v4.mp4',
+  hero_zh: '/media/crewden-hero-zh.mp4',
+  walkthrough: '/media/crewden-walkthrough-zh.mp4',
+  walkthrough_legacy: '/media/crewden-walkthrough-v4.mp4',
+  walkthrough_en: '/media/crewden-walkthrough-en.mp4',
 } as const;
+
+const EMPTY_PUBLIC_MEDIA: PublicMediaMaterials = {
+  hero: null,
+  hero_zh: null,
+  walkthrough: null,
+  walkthrough_en: null,
+};
 
 function readPublicMediaBootstrap(): PublicMediaMaterials | null {
   return typeof document === 'undefined' ? null : readBootstrap(document, publicMedia);
+}
+
+/** Resolve localized hero trailer and walkthrough video URLs with cross-locale fallback. */
+export function resolveLocalizedPublicMedia(
+  media: PublicMediaMaterials,
+  language?: string | null,
+): {
+  isZh: boolean;
+  heroVideoUrl: string | null;
+  walkthroughVideoUrl: string | null;
+} {
+  const isZh = Boolean(language?.startsWith('zh'));
+  const heroVideoUrl = isZh
+    ? (media.hero_zh?.video_url ?? media.hero?.video_url ?? null)
+    : (media.hero?.video_url ?? media.hero_zh?.video_url ?? null);
+  const walkthroughVideoUrl = isZh
+    ? (media.walkthrough?.video_url ?? media.walkthrough_en?.video_url ?? null)
+    : (media.walkthrough_en?.video_url ?? media.walkthrough?.video_url ?? null);
+  return { isZh, heroVideoUrl, walkthroughVideoUrl };
 }
 
 /** Resolve active chapter index for a given playback time in seconds. */
@@ -42,12 +74,12 @@ export function chapterIndexForTime(seconds: number): number {
 
 /** Read homepage video availability from HTML bootstrap (zero network probes in production).
  *
- * In local Vite dev where HTML is not server-injected, falls back to lightweight `HEAD`
+ * In local Vite dev where HTML is not server-injected, falls back to lightweight 1-byte range
  * probes against `/media/*` so the Vite proxy works seamlessly.
  */
 export function usePublicMediaMaterials(): PublicMediaMaterials {
   const [materials, setMaterials] = useState<PublicMediaMaterials>(
-    () => readPublicMediaBootstrap() ?? { hero: null, walkthrough: null },
+    () => readPublicMediaBootstrap() ?? EMPTY_PUBLIC_MEDIA,
   );
 
   useEffect(() => {
@@ -74,8 +106,21 @@ export function usePublicMediaMaterials(): PublicMediaMaterials {
       }
     };
 
-    void Promise.all([probe(DEV_MEDIA_PATHS.hero), probe(DEV_MEDIA_PATHS.walkthrough)]).then(([hero, walkthrough]) => {
-      if (!controller.signal.aborted) setMaterials({ hero, walkthrough });
+    void Promise.all([
+      probe(DEV_MEDIA_PATHS.hero),
+      probe(DEV_MEDIA_PATHS.hero_zh),
+      probe(DEV_MEDIA_PATHS.walkthrough),
+      probe(DEV_MEDIA_PATHS.walkthrough_legacy),
+      probe(DEV_MEDIA_PATHS.walkthrough_en),
+    ]).then(([hero, heroZh, walkthrough, walkthroughLegacy, walkthroughEn]) => {
+      if (!controller.signal.aborted) {
+        setMaterials({
+          hero,
+          hero_zh: heroZh,
+          walkthrough: walkthrough ?? walkthroughLegacy,
+          walkthrough_en: walkthroughEn,
+        });
+      }
     });
 
     return () => controller.abort();
@@ -84,22 +129,26 @@ export function usePublicMediaMaterials(): PublicMediaMaterials {
   return materials;
 }
 
-/** Hero widescreen 16:9 brand film trigger and warm-obsidian cinema lightbox modal. */
+/** Compact tactile 16:9 38s brand trailer preview card and cinema lightbox modal. */
 export function BrandCinemaStage({
   videoUrl,
   isOpen,
+  openerTestId = 'hero-cinema-trigger',
   onOpen,
   onClose,
   onPlay,
 }: {
   videoUrl: string | null;
   isOpen: boolean;
+  openerTestId?: string;
   onOpen(): void;
   onClose(): void;
   onPlay(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const txt = (key: string) => t(`crewdenHome.video.${key}`);
+  const isZh = Boolean(i18n.language?.startsWith('zh'));
+  const heroPoster = isZh ? heroPosterUrl : heroPosterEnUrl;
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -112,7 +161,7 @@ export function BrandCinemaStage({
     return (
       <div className="crew-cinema-stage" data-testid="hero-cinema-fallback">
         <figure className="crew-cinema-frame">
-          <img src={heroPosterUrl} alt={txt('posterAlt')} loading="eager" decoding="async" />
+          <img src={heroPoster} alt={txt('posterAlt')} loading="lazy" decoding="async" />
           <div className="crew-cinema-scrim" aria-hidden="true" />
         </figure>
         <div className="crew-cinema-fallback-bar">
@@ -142,10 +191,10 @@ export function BrandCinemaStage({
             aria-label={txt('triggerAria')}
             data-testid="hero-cinema-trigger"
           >
-            <img src={heroPosterUrl} alt={txt('posterAlt')} loading="eager" decoding="async" />
+            <img src={heroPoster} alt={txt('posterAlt')} loading="lazy" decoding="async" />
             <div className="crew-cinema-scrim" aria-hidden="true" />
             <span className="crew-cinema-play-disc" aria-hidden="true">
-              <Play fill="currentColor" size={22} />
+              <Play fill="currentColor" size={18} />
             </span>
             <div className="crew-cinema-plaque">
               <span className="crew-cinema-pill">
@@ -159,7 +208,17 @@ export function BrandCinemaStage({
 
         <Dialog.Portal>
           <Dialog.Overlay className="crew-cinema-overlay" />
-          <Dialog.Content className="crew-cinema-dialog" aria-describedby={undefined}>
+          <Dialog.Content
+            className="crew-cinema-dialog"
+            aria-describedby={undefined}
+            onCloseAutoFocus={event => {
+              const opener = document.querySelector<HTMLElement>(`[data-testid="${openerTestId}"]`);
+              if (opener) {
+                event.preventDefault();
+                opener.focus();
+              }
+            }}
+          >
             <div className="crew-cinema-dialog-head">
               <Dialog.Title className="crew-cinema-dialog-title">
                 {txt('modalTitle')} · {txt('duration')}
@@ -176,7 +235,7 @@ export function BrandCinemaStage({
                 ref={videoRef}
                 className="crew-cinema-video"
                 src={videoUrl}
-                poster={heroPosterUrl}
+                poster={heroPoster}
                 controls
                 playsInline
                 autoPlay
@@ -192,7 +251,7 @@ export function BrandCinemaStage({
   );
 }
 
-/** Act 2 asymmetric in-place 2-minute product walkthrough player + 4-chapter interactive rail. */
+/** Act 3 tactile 88-second product walkthrough player + 4-chapter interactive rail. */
 export function WalkthroughShowcase({
   videoUrl,
   isActive,
@@ -202,12 +261,21 @@ export function WalkthroughShowcase({
   isActive: boolean;
   onActivate(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const txt = (key: string, opts?: Record<string, unknown>) => t(`crewdenHome.walkthrough.${key}`, opts);
+  const isZh = Boolean(i18n.language?.startsWith('zh'));
+  const walkthroughPoster = isZh ? walkthroughPosterUrl : walkthroughPosterEnUrl;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingSeekRef = useRef<number | null>(null);
   const [activeChapter, setActiveChapter] = useState(0);
   const [hasStarted, setHasStarted] = useState(false);
+
+  useEffect(() => {
+    videoRef.current?.pause();
+    pendingSeekRef.current = null;
+    setActiveChapter(0);
+    setHasStarted(false);
+  }, [videoUrl]);
 
   useEffect(() => {
     if (!isActive && videoRef.current && !videoRef.current.paused) {
@@ -260,8 +328,11 @@ export function WalkthroughShowcase({
   return (
     <section className="crew-band crew-band--warm" id="walkthrough" aria-labelledby="crew-walkthrough-title">
       <div className="crew-shell">
-        <div className="crew-section-head">
-          <h2 id="crew-walkthrough-title">{txt('title')}</h2>
+        <div className="crew-section-head crew-walk-head">
+          <div className="crew-walk-title-group">
+            <span className="crew-walk-sticker">{txt('sticker')}</span>
+            <h2 id="crew-walkthrough-title">{txt('title')}</h2>
+          </div>
           <p>{videoUrl ? txt('subtitle') : txt('subtitleFallback')}</p>
         </div>
 
@@ -272,7 +343,7 @@ export function WalkthroughShowcase({
                 ref={videoRef}
                 className="crew-walk-video"
                 src={videoUrl}
-                poster={walkthroughPosterUrl}
+                poster={walkthroughPoster}
                 controls={hasStarted}
                 playsInline
                 preload="none"
@@ -304,43 +375,50 @@ export function WalkthroughShowcase({
             </div>
           ) : (
             <figure className="crew-walk-player crew-walk-player--fallback" data-testid="walkthrough-fallback-figure">
-              <img src={walkthroughPosterUrl} alt={txt('posterAlt')} loading="lazy" decoding="async" />
+              <img src={walkthroughPoster} alt={txt('posterAlt')} loading="lazy" decoding="async" />
             </figure>
           )}
 
-          {videoUrl ? (
-            <ol className="crew-chapter-rail" aria-label={txt('chaptersAria')}>
-              {WALKTHROUGH_CHAPTERS.map((chapter, index) => (
-                <li key={chapter.id}>
-                  <button
-                    type="button"
-                    className={`crew-chapter-item${activeChapter === index ? ' is-active' : ''}`}
-                    aria-current={activeChapter === index ? 'true' : undefined}
-                    onClick={() => startAt(index)}
-                    data-testid={`walkthrough-chapter-${chapter.id}`}
-                  >
-                    <span className="crew-chapter-time">{chapter.timecode}</span>
+          <div className="crew-chapter-rail-wrap">
+            <div className="crew-chapter-buddies" aria-hidden="true">
+              <AssistantPortrait personal={false} variant={2} size={36} />
+              <AssistantPortrait personal={false} variant={7} size={36} />
+            </div>
+
+            {videoUrl ? (
+              <ol className="crew-chapter-rail" aria-label={txt('chaptersAria')}>
+                {WALKTHROUGH_CHAPTERS.map((chapter, index) => (
+                  <li key={chapter.id}>
+                    <button
+                      type="button"
+                      className={`crew-chapter-item${activeChapter === index ? ' is-active' : ''}`}
+                      aria-current={activeChapter === index ? 'true' : undefined}
+                      onClick={() => startAt(index)}
+                      data-testid={`walkthrough-chapter-${chapter.id}`}
+                    >
+                      <span className="crew-chapter-time">{chapter.timecode}</span>
+                      <span className="crew-chapter-title">{txt(`chapters.${chapter.id}.title`)}</span>
+                      <p className="crew-chapter-desc">{txt(`chapters.${chapter.id}.desc`)}</p>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <ol
+                className="crew-chapter-rail crew-chapter-rail--static"
+                aria-label={txt('chaptersFallbackAria')}
+                data-testid="walkthrough-fallback-chapters"
+              >
+                {WALKTHROUGH_CHAPTERS.map(chapter => (
+                  <li key={chapter.id} className="crew-chapter-item">
+                    <span className="crew-chapter-time">{chapter.order}</span>
                     <span className="crew-chapter-title">{txt(`chapters.${chapter.id}.title`)}</span>
                     <p className="crew-chapter-desc">{txt(`chapters.${chapter.id}.desc`)}</p>
-                  </button>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <ol
-              className="crew-chapter-rail crew-chapter-rail--static"
-              aria-label={txt('chaptersFallbackAria')}
-              data-testid="walkthrough-fallback-chapters"
-            >
-              {WALKTHROUGH_CHAPTERS.map(chapter => (
-                <li key={chapter.id} className="crew-chapter-item">
-                  <span className="crew-chapter-time">{chapter.order}</span>
-                  <span className="crew-chapter-title">{txt(`chapters.${chapter.id}.title`)}</span>
-                  <p className="crew-chapter-desc">{txt(`chapters.${chapter.id}.desc`)}</p>
-                </li>
-              ))}
-            </ol>
-          )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
         </div>
       </div>
     </section>

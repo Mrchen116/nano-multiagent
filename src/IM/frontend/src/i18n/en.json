@@ -2827,9 +2827,9 @@
     }
   },
   "crewdenHome": {
-    "titleFirst": "Beyond chat.",
-    "titleSecond": "Work with AI over time.",
-    "intro": "No more starting from zero when a tab closes. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room.",
+    "titleFirst": "Every person. Every machine.",
+    "titleSecond": "One team of local coding agents.",
+    "intro": "Run local Claude Code & Codex across everyone’s computers in one shared room — code stays on disk.",
     "watch": "See it in action",
     "scenario": "A new release date. One team moving together.",
     "navigation": "Collaboration demo stages",
@@ -2930,169 +2930,341 @@
         "detail": "The customer notes are drafted. Export regression and permission checks have passed. Nothing has been released; the final decision is yours."
       }
     },
-    "definition": "A shared workspace for people and AI.",
+    "definition": "",
     "watchWalkthrough": "Watch walkthrough",
     "exploreCapabilities": "Explore capabilities",
     "video": {
-      "posterAlt": "Sunlit oak studio desk and tree shadows — Crewden brand film poster",
-      "triggerAria": "Play Crewden brand film (1 minute)",
-      "plaqueLabel": "Watch the film",
-      "duration": "01:00",
-      "modalTitle": "Crewden Brand Film",
+      "posterAlt": "Crewden multi-person multi-machine AI team brand trailer poster",
+      "triggerAria": "Play Crewden brand trailer (38 seconds)",
+      "heroPill": "38s trailer",
+      "plaqueLabel": "38s brand trailer",
+      "duration": "00:38",
+      "modalTitle": "Crewden Brand Trailer",
       "closeLabel": "Close",
-      "closeAria": "Close brand film player",
-      "fallbackCaption": "A shared chat workspace where people and AI work together over time",
-      "fallbackAction": "Explore core capabilities ↓"
+      "closeAria": "Close brand trailer player",
+      "fallbackCaption": "Every person. Every machine. One real AI team.",
+      "fallbackAction": "Explore core capabilities ↑"
     },
     "walkthrough": {
-      "title": "See how a real team works in Crewden.",
-      "subtitle": "A 2-minute real engineering walkthrough: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
-      "subtitleFallback": "Four stages of real engineering teamwork in Crewden: from room alignment and long-term memory to local parallel coding, proactive QA, and next-morning delivery.",
-      "badge": "02:08 · ZH audio",
-      "posterAlt": "Crewden real group chat interface — 2-minute engineering walkthrough poster",
+      "sticker": "🎬 Real multi-machine run",
+      "title": "See how a real team ships in Crewden.",
+      "subtitle": "88 seconds of real multi-machine engineering: room alignment, shared memory, parallel Claude Code + Codex across boxes, proactive QA, and morning delivery.",
+      "subtitleFallback": "Four stages of real multi-machine engineering: room memory recall, parallel local coding across computers, proactive QA, and morning delivery.",
+      "badge": "01:28 · Real multi-machine run",
+      "posterAlt": "Crewden multi-machine group room — 01:28 real engineering walkthrough poster",
       "playAt": "Play walkthrough · {{timecode}}",
       "chaptersAria": "Walkthrough chapter navigation",
       "chaptersFallbackAria": "Four stages of the engineering walkthrough",
       "chapters": {
         "gap": {
           "title": "Where single-window tools break",
-          "desc": "Coding terminals are strong, yet they sit outside team chat, forget across windows, and stop the moment a run ends."
+          "desc": "Solo terminals are fast, yet they sit outside team chat, forget across tabs, and stop the moment a run ends."
         },
         "memory": {
-          "title": "Room co-creation & persistent memory",
-          "desc": "Product assistant Azhou pulls in peer comparisons while personal assistant Xiaoman recalls last month’s queue constraint."
+          "title": "Room co-creation & shared memory",
+          "desc": "Product buddy Milo drops peer benchmarks while personal assistant Nova recalls last month’s pg-boss queue rule."
         },
         "parallel": {
-          "title": "Local parallel coding & proactive QA",
-          "desc": "Work runs in isolated branches with Claude Code / Codex while QA colleague Xiaoheng catches a weak-network retry bug."
+          "title": "Multi-machine coding & proactive QA",
+          "desc": "Chen’s Linux runs Claude Code on the worker while your MacBook runs Codex on UI — QA buddy Scout catches a weak-net bug."
         },
         "proactive": {
           "title": "Morning canary report & private draft",
-          "desc": "With no new prompt, Xiaoheng posts the overnight canary digest and Xiaoman leaves a customer follow-up draft in your DM."
+          "desc": "With zero prompting, Scout posts the overnight canary digest and Nova leaves a customer draft in your DM."
         }
       }
     },
     "capabilities": {
-      "title": "Built for ongoing work, not one-off prompts.",
-      "subtitle": "Shared rooms, clear role boundaries, persistent memory, and real local execution—everything AI needs to work like a real teammate.",
-      "room": {
-        "eyebrow": "01 · Shared rooms",
-        "title": "One message. People and AI moving in parallel.",
-        "body": "Stop copying context between isolated chat tabs. Teammates, your personal assistant, and specialist AI colleagues see the same room, take ownership in parallel, and bring results back for your sign-off.",
-        "takeaway": "Key decisions and external messages always stay with you",
-        "windowTitle": "# product-eng",
-        "windowMeta": "2 teammates · 3 AI online",
-        "statusPending": "Awaiting your sign-off",
-        "statusApproved": "Confirmed by you",
-        "humanInitial": "LL",
-        "humanName": "Lin Lan",
-        "humanRole": "Product",
-        "humanMessage": "Customer wants large-table export on Friday—let’s switch to async background export with progress updates.",
-        "lanes": {
-          "pa": {
-            "initial": "XM",
-            "name": "Xiaoman",
-            "tag": "Personal assistant",
-            "action": "Recalled last month’s queue rule and left a summary-first customer draft in your private DM"
+      "titlePrefix": "Less babysitting. ",
+      "titleHighlight": "Way more output",
+      "titleSuffix": "",
+      "tablistAria": "Crewden core advantages",
+      "prevTabAria": "Previous advantage",
+      "nextTabAria": "Next advantage",
+      "tabs": {
+        "calm": {
+          "label": "Less babysitting",
+          "expandedTab": "Stop babysitting 6 terminals — AI buddies coordinate.",
+          "subline": "Click any nagging popup on the left to see how the AI crew handles it",
+          "beforeTag": "Old way · 6 tabs nag you",
+          "beforeMetric": "19 interrupts",
+          "stressedYou": "You = human router",
+          "panes": {
+            "p1": {
+              "alert": "[Y/n] Edit DB?"
+            },
+            "p2": {
+              "alert": "Paste schema!"
+            },
+            "p3": {
+              "alert": "Port conflict!"
+            },
+            "p4": {
+              "alert": "[Y/n] Run test?"
+            },
+            "p5": {
+              "alert": "Lost context!"
+            },
+            "p6": {
+              "alert": "Stuck 22 mins"
+            }
           },
-          "dev": {
-            "initial": "AC",
-            "name": "Achen",
-            "tag": "Specialist Dev",
-            "action": "Paired with local Claude Code on an isolated branch for streaming export (+420 / ‑68)"
+          "afterTag": "Crewden crew",
+          "afterMetric": "0 pings · 1 tap",
+          "resolutions": {
+            "r1": "Backend & UI auto-synced schema",
+            "r2": "Isolated branches · 24/24 green",
+            "r3": "Shared context · notes drafted"
           },
-          "qa": {
-            "initial": "XH",
-            "name": "Xiaoheng",
-            "tag": "Specialist QA",
-            "action": "Ran 18 weak-network regression checks (18/18 green) and caught a retry bug before merge"
+          "statusReady": "Ready for sign-off",
+          "statusDone": "Shipped 🎉",
+          "mergeAction": "Ship it",
+          "mergedState": "🎉 Shipped!",
+          "resetAction": "Reset"
+        },
+        "memory": {
+          "label": "Shared memory",
+          "expandedTab": "Not another blank thread — teammates that remember.",
+          "subline": "Pick a 1-line prompt to compare stacked room memory vs. blank amnesia tabs",
+          "pickerAria": "Choose a test prompt",
+          "pickerLabel": "Try 1 line:",
+          "afterTag": "Crewden teammate",
+          "autoRecall": "Always remembers",
+          "beforeTag": "Fresh blank tab",
+          "zeroContext": "Wiped clean",
+          "missingLabel": "Missing · Blank",
+          "prompts": {
+            "q1": {
+              "input": "💬 “Make table export async”",
+              "brick1Title": "Stack memory",
+              "pin1": "Reuse existing pg-boss queue",
+              "brick2Title": "QA rule",
+              "pin2": "Run 18 weak-net resume checks",
+              "winResult": "Built right on pg-boss in 1 pass",
+              "failTitle": "Spins up duplicate Redis queue"
+            },
+            "q2": {
+              "input": "💬 “Add auth to billing API”",
+              "brick1Title": "Security rule",
+              "pin1": "Check tenantId + billing owner",
+              "brick2Title": "Test habit",
+              "pin2": "Add cross-tenant denial tests",
+              "winResult": "Tenant RBAC + tests in 1 pass",
+              "failTitle": "Checks login only — leaks tenants"
+            },
+            "q3": {
+              "input": "💬 “Friday canary as usual”",
+              "brick1Title": "Release habit",
+              "pin1": "5% traffic + 30m error watch",
+              "brick2Title": "Comms rule",
+              "pin2": "Plan in room, client draft in DM",
+              "winResult": "5% canary & private draft ready",
+              "failTitle": "Stalls asking you 5 questions"
+            }
           }
         },
-        "decisionPending": "Merge async export branch & send customer update",
-        "decisionDone": "Plan locked—Xiaoman and Xiaoheng received your sign-off",
-        "approveAction": "Approve plan",
-        "approvedState": "Approved",
-        "resetAction": "Reset"
-      },
-      "pa": {
-        "eyebrow": "02 · Your personal assistant",
-        "title": "Remembers you across chats. Keeps private life private.",
-        "body": "One continuous assistant follows your preferences across work channels and personal plans—while keeping drafts and private notes strictly inside your DM.",
-        "switchAria": "Switch personal assistant context",
-        "contexts": {
-          "work": {
-            "tab": "# New Release",
-            "event": "Launch moved from Wednesday to Friday; customer notes and client schedule need to align.",
-            "memoryLabel": "Remembers your preference",
-            "memoryBody": "“Lead customer notes with the conclusion, then list key dates.”",
-            "vault": "Delivered only to your private DM with Xiaoman · Never auto-sent"
-          },
-          "life": {
-            "tab": "Weekend Meetup",
-            "event": "Friends moved Saturday’s meetup to 9:30 AM at Riverside Gate.",
-            "memoryLabel": "Remembers your habit",
-            "memoryBody": "“When plans shift, refresh my departure checklist automatically.”",
-            "vault": "Saved only in your personal checklist · Invisible to team rooms"
+        "relay": {
+          "label": "24/7 momentum",
+          "expandedTab": "Close your laptop and sleep — 24/7 machines keep shipping.",
+          "subline": "Switch hours: while you rest offline, always-on machines relay the work",
+          "trackAria": "Overnight relay timeline",
+          "nextAction": "Next scene",
+          "humanSideTag": "Your world · Offline",
+          "machineSideTag": "Always-on crew",
+          "stops": {
+            "t1": {
+              "time": "19:30",
+              "label": "🌇 Close laptop",
+              "humanState": "MacBook closed · headed home",
+              "humanBadge": "Left 1 goal in chat",
+              "badge": "🚀 Branch live",
+              "machineTitle": "Office Linux starts refactor",
+              "outcome": "git switch -c fix/export -> coding..."
+            },
+            "t2": {
+              "time": "23:15",
+              "label": "🌙 Sound asleep",
+              "humanState": "Sleeping · 0 notifications",
+              "humanBadge": "Zero midnight babysitting",
+              "badge": "🐛 Bug patched",
+              "machineTitle": "QA caught timeout → Dev fixed",
+              "outcome": "timeout caught -> +34/-8 -> 18/18 green ✓"
+            },
+            "t3": {
+              "time": "08:30",
+              "label": "☀️ Coffee & ship",
+              "humanState": "Morning coffee + phone",
+              "humanBadge": "1 tap to ship",
+              "badge": "📱 Phone digest",
+              "machineTitle": "PR #142 ready on your phone",
+              "outcome": "PR #142 (+182/-32) · 18/18 green ✓"
+            }
           }
         },
-        "identityPill": "Xiaoman · Personal assistant",
-        "scopeNote": "Private by default"
-      },
-      "specialist": {
-        "eyebrow": "03 · Specialists & proactive work",
-        "title": "No prompt needed. Work keeps moving while you’re away.",
-        "body": "Specialist AI colleagues hold ongoing roles, remember project constraints across days, and wake up on real changes so results are ready when you return.",
-        "roster": {
-          "dev": "Achen · Specialist Dev",
-          "qa": "Xiaoheng · Specialist QA"
-        },
-        "timeline": {
-          "memory": {
-            "time": "Last Tue",
-            "label": "Long-term memory captured",
-            "detail": "Saved the room’s architectural rule: “Large exports must reuse the existing async queue.”"
-          },
-          "overnight": {
-            "time": "23:40 last night",
-            "label": "Proactive check, zero prompt",
-            "detail": "Xiaoheng ran overnight canary stress tests and caught a duplicate-enqueue retry bug."
-          },
-          "morning": {
-            "time": "09:00 today",
-            "label": "Ready before standup",
-            "detail": "Canary digest posted in #product-eng; customer follow-up draft waiting in your DM."
+        "native": {
+          "label": "Your own CLIs",
+          "expandedTab": "Use the Claude Code & Codex you already trust — with your existing plans.",
+          "subline": "Keep the full CLI capability you rely on — your Coding Plans, local Skills, and repos work as-is",
+          "ownTag": "Your existing setup",
+          "item1Label": "Coding Plan",
+          "item2Label": "Local Skills & MCP",
+          "item2Value": "Kept intact ✓",
+          "item3Label": "Repos & SSH keys",
+          "item3Value": "Stay on disk ✓",
+          "hubTitle": "Full Native CLI",
+          "localTag": "Runs right on disk",
+          "pickerAria": "Tap a keycap to switch your trusted local Agent",
+          "engines": {
+            "claude": {
+              "name": "Claude Code",
+              "plan": "Claude Pro / Max ✓",
+              "cmd": "~/Repos/api $ claude  ✓ uses your Claude Plan · local Skills ready"
+            },
+            "codex": {
+              "name": "Codex",
+              "plan": "ChatGPT Plus / Pro ✓",
+              "cmd": "~/Repos/web $ codex   ✓ uses your Coding Plan · local Git worktree"
+            },
+            "antigravity": {
+              "name": "Antigravity",
+              "plan": "Existing account & API ✓",
+              "cmd": "~/Repos/e2e $ agy     ✓ full native loop · local Chrome E2E"
+            }
           }
         }
       },
-      "node": {
-        "eyebrow": "04 · Local execution & boundaries",
-        "title": "Real work on your computer, with clear boundaries.",
-        "body": "Crewden Desktop ships with an always-on local node so AI colleagues can edit files, run tests, or pair with local Claude Code & Codex inside folders you authorize.",
-        "boundaries": {
-          "byok": "Bring your own model API or supported subscription",
-          "confirm": "Sensitive commands & external sends require your approval",
-          "privacy": "Personal context stays isolated from team channels"
-        },
-        "consoleName": "MacBook Pro · Local Node",
-        "toggleAria": "Toggle local computer online state",
-        "onlineButton": "Online",
-        "offlineButton": "Offline / asleep",
-        "workspaceLabel": "Authorized folder",
-        "workspacePath": "~/Repos/your-project",
-        "tools": {
-          "claude": "Claude Code",
-          "codex": "Codex",
-          "branch": "Isolated branches"
-        },
-        "onlineLabel": "Node online",
-        "onlineDesc": "Even when you step away, tasks keep running inside your authorized folder and stream live progress to mobile and web—while sensitive actions still wait for your click.",
-        "offlineLabel": "Paused while offline",
-        "offlineDesc": "When your computer sleeps or disconnects, local code & file tasks pause automatically and resume when it’s back online. History and chat stay accessible everywhere."
+      "trustStrip": {
+        "aria": "Core guarantees",
+        "native": "Your trusted Claude Code · Codex · Antigravity",
+        "local": "Repos & keys stay on disk",
+        "byok": "Reuse existing Coding Plans & APIs",
+        "control": "You approve key actions"
       }
     },
     "seo": {
-      "title": "Crewden — Beyond chat. Work with AI over time.",
-      "description": "A shared workspace for people and AI. Your personal assistant and specialist AI colleagues remember context, follow through, and keep work moving in one room."
+      "title": "Crewden — Every person, every machine, one AI team",
+      "description": "Connect your laptop, always-on servers, and teammates' computers into one shared chat. Orchestrate local Claude Code, Codex, and persistent AI teammates with less babysitting and way more output."
+    },
+    "heroStage": {
+      "modeAria": "Switch between team and solo multi-machine",
+      "machinesAria": "Desks and machines working in parallel",
+      "deliverablesAria": "Parallel deliverables",
+      "replayAction": "Replay",
+      "localDiskBadge": "Repos stay on local disk",
+      "bridgeBadge": "4 local machines running · 0 repo uploads",
+      "youBadge": "You",
+      "mergeAction": "1-click approve & merge",
+      "mergedState": "Merged",
+      "resetAction": "Reset",
+      "equationAria": "Effort vs output",
+      "modes": {
+        "team": {
+          "tab": "Team · 4 desks",
+          "windowTitle": "product-eng",
+          "onlineMeta": "4 machines live",
+          "prompt": "“Ship the new checkout flow today!”",
+          "equationOutput": "1 message → 4 local computers ship together",
+          "machines": {
+            "m1": {
+              "name": "Your MacBook",
+              "done": "Your MacBook · Codex shipped UI ✓"
+            },
+            "m2": {
+              "name": "Chen · Linux",
+              "done": "Chen Linux · Claude Code fixed API ✓"
+            },
+            "m3": {
+              "name": "Heng · QA Box",
+              "done": "Heng QA · 18 weak-net checks green ✓"
+            },
+            "m4": {
+              "name": "24/7 Mini",
+              "done": "Mac Mini · release notes ready ✓"
+            }
+          },
+          "deliverables": {
+            "d1": {
+              "title": "Backend API",
+              "tag": "+148 / -24 ✓"
+            },
+            "d2": {
+              "title": "Checkout UI",
+              "tag": "Integrated ✓"
+            },
+            "d3": {
+              "title": "Weak-net QA",
+              "tag": "18/18 green ✓"
+            }
+          },
+          "bridgeBadge": "4 local machines running · 0 repo uploads"
+        },
+        "solo": {
+          "tab": "Solo · My devices",
+          "windowTitle": "my-machines",
+          "onlineMeta": "4 devices linked",
+          "prompt": "“Refactor search, benchmark & ping my phone!”",
+          "equationOutput": "1 ping away → home & office boxes ship",
+          "machines": {
+            "m1": {
+              "name": "Phone on the go",
+              "done": "Sent 1-line goal from phone ✓"
+            },
+            "m2": {
+              "name": "Office Linux",
+              "done": "Office Linux · Claude Code P99 -72% ✓"
+            },
+            "m3": {
+              "name": "Laptop Mac",
+              "done": "MacBook · Codex built benchmark doc ✓"
+            },
+            "m4": {
+              "name": "Home Mini",
+              "done": "Home Mac Mini · 42/42 checks green ✓"
+            }
+          },
+          "deliverables": {
+            "d1": {
+              "title": "Index refactor",
+              "tag": "P99 -72% ✓"
+            },
+            "d2": {
+              "title": "Bench report",
+              "tag": "Sent to phone ✓"
+            },
+            "d3": {
+              "title": "Night QA",
+              "tag": "42/42 green ✓"
+            }
+          },
+          "bridgeBadge": "1 ping on phone · 3 local boxes running"
+        }
+      }
+    },
+    "finale": {
+      "title": "✨ Ready to assemble your crew?",
+      "subtitle": "38s brand trailer · Every person, every machine, one real AI team.",
+      "ctaTitle": "Bring your machines and teammates into one AI workspace.",
+      "ctaSubtitle": "Start on one computer with the local CLIs and Coding Plans you already use — link 24/7 boxes or invite teammates anytime.",
+      "ctaPrimary": "Download Crewden",
+      "ctaSecondary": "Open web app"
+    },
+    "interactiveTitle": {
+      "prefix1": "Link ",
+      "who": {
+        "0": "every teammate’s Mac & PC",
+        "1": "your laptop & home server",
+        "2": "remote teammates’ boxes"
+      },
+      "suffix1": "",
+      "prefix2": "into ",
+      "team": {
+        "0": "one real AI team",
+        "1": "a 24/7 shipping crew",
+        "2": "self-coordinating pals"
+      },
+      "suffix2": "",
+      "sticker": "⚡ 0 tab-juggling",
+      "clickHint": "Click to switch"
     }
   },
   "crewdenDownload": {
@@ -3205,48 +3377,49 @@
     },
     "example": "Product example",
     "setup": {
-      "title": "Start with a space of your own.",
-      "intro": "Start with your own assistant. Bring in teammates and specialist AI colleagues when you need them.",
+      "sticker": "🚀 Quick setup",
+      "title": "Connect your first machine in 3 quick steps.",
+      "intro": "Start solo with one computer and your local CLIs — link always-on boxes or invite teammates anytime.",
       "account": {
-        "title": "Create an account",
-        "body": "Get your personal space. Explore first, or continue straight into setup."
+        "title": "Install & link your machine",
+        "body": "Desktop bundles a resident local node — your repos and keys stay right on disk."
       },
       "computer": {
-        "title": "Connect a computer",
-        "body": "Give your assistant a place to run tasks and work with files."
+        "title": "Use your trusted Claude Code & Codex",
+        "body": "Run your full local CLIs and Skills directly with the Coding Plans or API keys you already have."
       },
       "assistant": {
-        "title": "Connect a model. Meet your assistant.",
-        "body": "Add a model service, name your assistant, and agree on how it can help in chat."
+        "title": "Add 24/7 boxes & teammates",
+        "body": "Link a home Mini or Linux server, or invite teammates’ machines into one shared room."
       },
-      "requirements": "To run your assistant, you need a computer that can stay online and a model API or supported subscription. Model usage is billed by your provider."
+      "requirements": "On Intel Mac, Linux / WSL, or a cloud VM? Link a 24/7 headless background node in one command."
     },
     "questions": {
-      "title": "A few things to know before you start",
-      "intro": "Understand the setup and boundaries, then decide how to begin.",
+      "sticker": "💬 FAQ",
+      "title": "Questions you might have",
       "solo": {
-        "question": "Can I use Crewden on my own?",
-        "answer": "Yes. Start with a private space and a personal assistant for your own work. Keep the same assistant if you later join a team, and configure specialist AI colleagues as needed."
+        "question": "Can I use Crewden solo without a team?",
+        "answer": "Works great solo! Link your laptop, home Mac Mini, or office Linux box with your phone into one personal multi-machine crew — add human teammates anytime later."
       },
       "ready": {
-        "question": "Can my assistant work as soon as I sign up?",
-        "answer": "Signing up creates your account and personal space. To run your own assistant, you also need to connect a computer, add a model service, and complete assistant setup. The setup flow guides you through this, and you can leave and continue later."
+        "question": "How fast can I start running real tasks?",
+        "answer": "Sign up to enter the web room immediately; install the desktop app (or 1-line headless node) and link your existing Claude Code, Codex, or API key in ~2 minutes to start running real tasks."
       },
       "models": {
-        "question": "Do I bring my own model service?",
-        "answer": "Yes. Connect a model API or a subscription authorization supported by the product. The available options are shown during setup. Your model provider bills for usage."
+        "question": "Can I use my existing Coding Plans or API keys?",
+        "answer": "Yes. Whether you already use Claude Code (Pro / Max), Codex (Plus / Pro), or your own model API keys, Crewden runs them natively on your machines — no duplicate subscriptions needed."
       },
       "privacy": {
-        "question": "Will my team see my private conversations?",
-        "answer": "Joining a team does not automatically expose your assistant’s private conversations or work. Shared resources follow conversation membership and access permissions. Messages your assistant sends to others must also follow your authorization and disclosure scope."
+        "question": "Are my private DMs and source code kept private?",
+        "answer": "Yes. Private DMs with your personal assistant stay strictly private, and your source code and SSH keys stay on each machine’s local disk rather than being uploaded to a shared cloud sandbox."
       },
       "offline": {
-        "question": "Will my assistant work when my computer is off?",
-        "answer": "Your assistant executes work on the connected computer. When that computer is offline, work that depends on it pauses or becomes unavailable until it reconnects. You can view and communicate from a phone or another browser, but the execution computer still needs to be online."
+        "question": "Can my crew keep working when I close my laptop?",
+        "answer": "Tasks execute on whichever computer hosts that agent. Close your sole laptop and tasks on it pause safely until you reopen it; add an always-on home Mac Mini, office Linux box, or cloud VM as a 24/7 node, and your crew keeps coding, testing, and pushing digests to your phone overnight!"
       },
       "roles": {
-        "question": "Are specialist AI colleagues already set up for me?",
-        "answer": "You can create and configure specialist AI colleagues with responsibilities, models, work environments, and tools for your needs. The engineering and QA roles shown here illustrate collaboration; signing up does not automatically configure or validate those roles."
+        "question": "How do I set up specialist AI teammates like Backend or QA?",
+        "answer": "Create specialist AI teammates (Backend, QA, Docs, Ops) in a couple clicks by giving them a role prompt, a host machine, and tool permissions — they stay in your rooms and accumulate shared project memory over time."
       }
     },
     "companions": {

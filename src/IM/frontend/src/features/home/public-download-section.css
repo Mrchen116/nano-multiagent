@@ -1,6 +1,6 @@
-/* Hero CTA & Unified Download Hub (v5: Obsidian Primary + Crisp White Hairline Secondary + Balanced Lilac/Butter Accents) */
+/* Hero CTA, 38s Trailer Pill & Tactile Download Hub */
 .crew-hero-cta-group {
-  margin-top: 24px;
+  margin-top: 18px;
 }
 
 .crew-actions {
@@ -19,18 +19,20 @@
   height: 44px;
   padding: 0 24px;
   border-radius: 999px;
-  border: 0;
+  border: 2px solid #18171c;
   background: var(--crew-ink);
   color: #ffffff;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 650;
   white-space: nowrap;
-  box-shadow: 0 10px 24px -14px rgba(24, 23, 28, 0.42);
-  transition: background 140ms ease;
+  box-shadow: 3px 3px 0 #6747e6;
+  transition: background 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
 
 .crew-primary:hover {
   background: var(--crew-ink-hover);
+  transform: translateY(-1px);
+  box-shadow: 4px 4px 0 #6747e6;
 }
 
 .crew-primary--download svg {
@@ -46,20 +48,60 @@
   height: 44px;
   padding: 0 22px;
   border-radius: 999px;
-  border: 1px solid var(--crew-line-strong);
+  border: 1.8px solid #18171c;
   background: #ffffff;
   color: var(--crew-ink);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 650;
   white-space: nowrap;
-  box-shadow: 0 2px 8px -4px rgba(24, 23, 28, 0.08);
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  box-shadow: 2.5px 2.5px 0 #18171c;
+  transition: background 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
 
 .crew-secondary-cta:hover {
-  background: var(--crew-lilac-soft);
-  border-color: var(--crew-lilac-border);
-  color: var(--crew-ink);
+  background: #f3effd;
+  transform: translateY(-1px);
+  box-shadow: 3.5px 3.5px 0 #18171c;
+}
+
+.crew-trailer-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px 0 10px;
+  border-radius: 999px;
+  border: 1.8px solid #18171c;
+  background: #fff5c8;
+  color: #18171c;
+  font-size: 13.5px;
+  font-weight: 750;
+  white-space: nowrap;
+  box-shadow: 2.5px 2.5px 0 #18171c;
+  transition: background 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.crew-trailer-pill:hover {
+  background: #ffea96;
+  transform: translateY(-1px);
+  box-shadow: 3.5px 3.5px 0 #18171c;
+}
+
+.crew-trailer-pill-disc {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #6747e6;
+  border: 1.5px solid #18171c;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.crew-trailer-pill-disc svg {
+  margin-left: 1px;
 }
 
 .crew-hero-platforms {
@@ -74,25 +116,33 @@
   color: var(--crew-muted);
 }
 
-.crew-hero-platforms-link {
+.crew-hero-platforms-link,
+.crew-hero-platforms-btn {
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--crew-ink);
+  font-size: inherit;
   font-weight: 500;
   text-decoration: underline;
   text-decoration-color: var(--crew-line-strong);
   text-underline-offset: 3px;
 }
 
-.crew-hero-platforms-link:hover {
+.crew-hero-platforms-link:hover,
+.crew-hero-platforms-btn:hover {
   text-decoration-color: var(--crew-ink);
 }
 
-/* Unified Download Card Box inside Act 4 #getting-started */
+/* Unified Tactile Download Hub inside Act 4 #getting-started */
 .crew-download-shell {
-  background: #ffffff;
-  border: 1px solid var(--crew-line);
-  border-radius: 20px;
+  background-color: #fcfbf8;
+  background-image: radial-gradient(#e4e1ee 1.15px, transparent 1.15px);
+  background-size: 20px 20px;
+  border: 2px solid #18171c;
+  border-radius: 24px;
   padding: 28px 30px 24px;
-  box-shadow: 0 20px 44px -36px rgba(24, 23, 21, 0.2);
+  box-shadow: 5px 5px 0 #18171c;
 }
 
 .crew-download-head {
@@ -109,7 +159,7 @@
   font-size: 22px;
   line-height: 1.25;
   letter-spacing: -0.02em;
-  font-weight: 600;
+  font-weight: 750;
   color: var(--crew-ink);
 }
 
@@ -129,7 +179,7 @@
 .crew-download-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 18px;
 }
 
 .crew-plat-card {
@@ -137,16 +187,20 @@
   display: flex;
   flex-direction: column;
   padding: 20px;
-  border-radius: 14px;
-  background: var(--crew-bg-warm);
-  border: 1px solid var(--crew-line);
-  transition: border-color 150ms ease, background 150ms ease;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1.8px solid #d6d4e2;
+  transition: border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+.crew-plat-card:hover {
+  border-color: #18171c;
 }
 
 .crew-plat-card.is-detected {
   background: #ffffff;
-  border: 1.5px solid var(--crew-ink);
-  box-shadow: 0 14px 28px -20px rgba(24, 23, 21, 0.24);
+  border: 2px solid #6747e6;
+  box-shadow: 4px 4px 0 #6747e6;
 }
 
 .crew-plat-top {
@@ -158,36 +212,38 @@
 }
 
 .crew-plat-glyph {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--crew-bg-track);
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: #f3f2f8;
+  border: 1.5px solid #d6d4e2;
   color: var(--crew-ink);
   display: grid;
   place-items: center;
 }
 
 .crew-plat-card.is-detected .crew-plat-glyph {
-  background: var(--crew-butter);
-  color: var(--crew-butter-ink);
+  background: #fff1b8;
+  border-color: #18171c;
+  color: #18171c;
 }
 
 .crew-plat-badge {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 750;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--crew-butter);
-  color: var(--crew-butter-ink);
-  border: 1px solid var(--crew-butter-border);
+  background: #fff1b8;
+  color: #18171c;
+  border: 1.5px solid #18171c;
   white-space: nowrap;
 }
 
 .crew-plat-card h4 {
   margin: 0 0 4px;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 17.5px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
   color: var(--crew-ink);
 }
 
@@ -195,7 +251,13 @@
   font-size: 12.5px;
   color: var(--crew-muted);
   line-height: 1.5;
+  margin-bottom: 6px;
+}
+
+.crew-plat-subaction {
   margin-bottom: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 .crew-plat-desc {
@@ -215,25 +277,25 @@
   min-height: 42px;
   padding: 10px 16px;
   border-radius: 999px;
-  border: 1px solid var(--crew-line-strong);
+  border: 1.8px solid #18171c;
   background: #ffffff;
-  color: var(--crew-ink-2);
+  color: var(--crew-ink);
   font-size: 13.5px;
-  font-weight: 500;
+  font-weight: 650;
   text-align: center;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
 }
 
 a.crew-plat-btn:hover {
-  background: var(--crew-bg-warm);
-  border-color: var(--crew-ink);
-  color: var(--crew-ink);
+  background: #fff6cf;
+  transform: translateY(-1px);
 }
 
 .crew-plat-card.is-detected a.crew-plat-btn {
   background: var(--crew-ink);
   border-color: var(--crew-ink);
   color: #ffffff;
+  box-shadow: 2.5px 2.5px 0 #6747e6;
 }
 
 .crew-plat-card.is-detected a.crew-plat-btn:hover {
@@ -259,7 +321,7 @@ a.crew-plat-btn:hover {
 .crew-headless-bar {
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 1px solid var(--crew-line);
+  border-top: 1.5px dashed #d6d4e2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -278,7 +340,7 @@ a.crew-plat-btn:hover {
   background: transparent;
   color: var(--crew-ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 650;
   text-decoration: underline;
   text-decoration-color: var(--crew-line-strong);
   text-underline-offset: 3px;
@@ -301,9 +363,9 @@ a.crew-plat-btn:hover {
 .crew-headless-panel {
   margin-top: 12px;
   padding: 16px 18px;
-  border-radius: 13px;
-  background: var(--crew-bg-warm);
-  border: 1px solid var(--crew-line);
+  border-radius: 15px;
+  background: #ffffff;
+  border: 1.8px solid #18171c;
 }
 
 .crew-headless-panel p {
@@ -324,9 +386,9 @@ a.crew-plat-btn:hover {
   min-width: 0;
   margin: 0;
   padding: 10px 12px;
-  border-radius: 9px;
-  background: #ffffff;
-  border: 1px solid var(--crew-line-strong);
+  border-radius: 10px;
+  background: #fcfbf8;
+  border: 1.5px solid #d6d4e2;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   color: var(--crew-ink);
@@ -338,19 +400,18 @@ a.crew-plat-btn:hover {
   align-items: center;
   gap: 6px;
   min-height: 38px;
-  padding: 0 14px;
+  padding: 0 15px;
   border-radius: 999px;
-  border: 1px solid var(--crew-line-strong);
-  background: #ffffff;
-  color: var(--crew-ink);
+  border: 1.8px solid #18171c;
+  background: #fff2b8;
+  color: #18171c;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 700;
   white-space: nowrap;
 }
 
 .crew-headless-copy:hover {
-  background: var(--crew-butter-soft);
-  border-color: var(--crew-butter-border);
+  background: #ffe586;
 }
 
 .crew-headless-win-note {
@@ -361,7 +422,7 @@ a.crew-plat-btn:hover {
 
 .crew-headless-win-note a {
   color: var(--crew-ink);
-  font-weight: 500;
+  font-weight: 600;
   text-decoration: underline;
   text-decoration-color: var(--crew-line-strong);
   text-underline-offset: 3px;
@@ -379,7 +440,7 @@ a.crew-plat-btn:hover {
 @media (max-width: 560px) {
   .crew-download-shell {
     padding: 20px 16px 18px;
-    border-radius: 16px;
+    border-radius: 18px;
   }
   .crew-download-head-copy h3 {
     font-size: 19px;
@@ -398,6 +459,7 @@ a.crew-plat-btn:hover {
   .crew-plat-btn,
   .crew-primary,
   .crew-secondary-cta,
+  .crew-trailer-pill,
   .crew-headless-toggle svg {
     transition: none;
   }

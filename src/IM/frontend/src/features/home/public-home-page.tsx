@@ -6,7 +6,14 @@ import { useTranslation } from '../../i18n';
 import { ProductHeader } from './product-header';
 import { ProductStorySections } from './product-story';
 import { HeroDownloadActions, usePublicInstallMaterials } from './public-download-section';
-import { BrandCinemaStage, WalkthroughShowcase, usePublicMediaMaterials } from './showcase-videos';
+import { HeroMultiMachineStage, InteractiveHeroHeadline, type HeroStageMode } from './hero-stage';
+import { AssistantPortrait } from './showcase-illustrations';
+import {
+  BrandCinemaStage,
+  WalkthroughShowcase,
+  resolveLocalizedPublicMedia,
+  usePublicMediaMaterials,
+} from './showcase-videos';
 import { FeatureShowcase } from './feature-showcase';
 import { isDesktopClient } from '../../desktop/desktop-context';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
@@ -59,6 +66,8 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   const { materials } = usePublicInstallMaterials();
   const media = usePublicMediaMaterials();
   const [activeVideo, setActiveVideo] = useState<ActiveVideo>('none');
+  const [heroOpener, setHeroOpener] = useState<'hero' | 'finale'>('finale');
+  const [heroMode, setHeroMode] = useState<HeroStageMode>('team');
   const desktop = isDesktopClient();
   const cachedAuthConfig = getCachedAuthConfig();
 
@@ -125,7 +134,9 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
     return <Navigate to={redirectTo} replace />;
   }
 
-  const hasWalkthrough = Boolean(media.walkthrough?.video_url);
+  const { heroVideoUrl, walkthroughVideoUrl } = resolveLocalizedPublicMedia(media, i18n.language);
+  const hasHeroVideo = Boolean(heroVideoUrl);
+  const hasWalkthrough = Boolean(walkthroughVideoUrl);
 
   function scrollToShowcase() {
     const el = document.getElementById(hasWalkthrough ? 'walkthrough' : 'capabilities');
@@ -137,7 +148,6 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
   }
 
   const titleFirst = text('titleFirst');
-  const titleSecond = text('titleSecond');
   const needsDesktopSpace = /[A-Za-z0-9.!?,]$/.test(titleFirst);
 
   return (
@@ -148,47 +158,102 @@ export function PublicHomePage({ restoreSession = false }: { restoreSession?: bo
       <main id="home-main">
         <section className="crew-hero" aria-labelledby="home-title">
           <div className="crew-hero-copy">
-            <h1 id="home-title">
-              {titleFirst}
-              {needsDesktopSpace ? <span className="crew-hero-space">{' '}</span> : null}
-              <br className="crew-hero-br" />
-              {titleSecond}
-            </h1>
+            <InteractiveHeroHeadline mode={heroMode} onModeChange={setHeroMode} />
             <p className="crew-hero-sub">
-              <strong>{text('definition')}</strong>
-              {needsDesktopSpace ? ' ' : null}
+              {text('definition') ? (
+                <>
+                  <strong>{text('definition')}</strong>
+                  {needsDesktopSpace ? ' ' : null}
+                </>
+              ) : null}
               {text('intro')}
             </p>
             <HeroDownloadActions
               materials={materials}
               hasWalkthrough={hasWalkthrough}
               onWatch={scrollToShowcase}
+              hasHeroVideo={hasHeroVideo}
+              onOpenTrailer={() => {
+                setHeroOpener('hero');
+                setActiveVideo('hero');
+              }}
             />
           </div>
 
-          <BrandCinemaStage
-            videoUrl={media.hero?.video_url ?? null}
-            isOpen={activeVideo === 'hero'}
-            onOpen={() => setActiveVideo('hero')}
-            onClose={() => setActiveVideo(prev => (prev === 'hero' ? 'none' : prev))}
-            onPlay={() => setActiveVideo('hero')}
-          />
+          <HeroMultiMachineStage mode={heroMode} onModeChange={setHeroMode} />
         </section>
 
+        <FeatureShowcase />
+
         <WalkthroughShowcase
-          videoUrl={media.walkthrough?.video_url ?? null}
+          videoUrl={walkthroughVideoUrl}
           isActive={activeVideo === 'walkthrough'}
           onActivate={() => setActiveVideo('walkthrough')}
         />
 
-        <FeatureShowcase />
-
         <ProductStorySections materials={materials} />
+
+        <section className="crew-band crew-band--white crew-finale" id="brand-film" aria-labelledby="crew-finale-title">
+          <div className="crew-shell">
+            <div className="crew-finale-wrap">
+              <div className="crew-finale-buddies" aria-hidden="true">
+                <span className="crew-finale-buddy crew-finale-buddy--1">
+                  <AssistantPortrait personal variant={0} size={46} />
+                </span>
+                <span className="crew-finale-buddy crew-finale-buddy--2">
+                  <AssistantPortrait personal={false} variant={2} size={46} />
+                </span>
+                <span className="crew-finale-buddy crew-finale-buddy--3">
+                  <AssistantPortrait personal variant={5} size={48} />
+                </span>
+                <span className="crew-finale-buddy crew-finale-buddy--4">
+                  <AssistantPortrait personal={false} variant={7} size={46} />
+                </span>
+                <span className="crew-finale-buddy crew-finale-buddy--5">
+                  <AssistantPortrait personal variant={3} size={46} />
+                </span>
+              </div>
+
+              <div className="crew-finale-card" data-testid="closing-cta-band">
+                <div className="crew-finale-main">
+                  <span className="crew-finale-kicker">{text('finale.title')}</span>
+                  <h2 id="crew-finale-title">{text('finale.ctaTitle')}</h2>
+                  <p>{text('finale.ctaSubtitle')}</p>
+                  <div className="crew-finale-cta-actions">
+                    <a className="crew-primary" href="#download">
+                      {text('finale.ctaPrimary')}
+                    </a>
+                    <Link
+                      className="crew-secondary-cta"
+                      to={user ? (accountEnabled(user) ? '/chat' : '/membership') : '/register'}
+                    >
+                      {user ? t('crewdenDownload.openWorkspace') : text('finale.ctaSecondary')}
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="crew-finale-trailer">
+                  <BrandCinemaStage
+                    videoUrl={heroVideoUrl}
+                    isOpen={activeVideo === 'hero'}
+                    openerTestId={heroOpener === 'hero' ? 'hero-trailer-pill' : 'hero-cinema-trigger'}
+                    onOpen={() => {
+                      setHeroOpener('finale');
+                      setActiveVideo('hero');
+                    }}
+                    onClose={() => setActiveVideo(prev => (prev === 'hero' ? 'none' : prev))}
+                    onPlay={() => setActiveVideo('hero')}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <footer className="crew-footer">
         <div className="crew-footer-inner">
-          <Link to="/about" aria-label={t('publicHome.home')}><NanoBrand /></Link>
+          <Link to="/about" aria-label={t('publicHome.home')}><NanoBrand variant="desktop" /></Link>
           <span>{text('footer')}</span>
           <Link to="/blog">{t('crewdenStory.nav.blog')}</Link>
           <a href="#download">{t('crewdenStory.nav.download')}</a>

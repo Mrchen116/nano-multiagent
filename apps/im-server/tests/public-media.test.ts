@@ -8,7 +8,10 @@ import { createServer } from '../src/server.js';
 import { PUBLIC_MEDIA_FILES } from '../src/public-media.js';
 
 const heroBytes = Buffer.from('0123456789abcdefghij');
+const heroZhBytes = Buffer.from('ZH_HERO_89abcdefghij');
 const walkBytes = Buffer.from('ABCDEFGHIJ0123456789');
+const walkEnBytes = Buffer.from('EN_WALK_IJ0123456789');
+const walkLegacyBytes = Buffer.from('LEGACY_V4_0123456789');
 let dir: string;
 let mediaRoot: string;
 let frontendDist: string;
@@ -34,7 +37,9 @@ beforeEach(async () => {
   await writeFile(join(frontendDist, 'index.html'), '<html><body><div id="root"></div></body></html>');
   await writeFile(join(frontendDist, 'assets', 'hero-poster-12345678.webp'), Buffer.from('RIFF....WEBP'));
   await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.hero), heroBytes);
+  await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.hero_zh), heroZhBytes);
   await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough), walkBytes);
+  await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough_en), walkEnBytes);
 });
 
 afterEach(async () => {
@@ -89,7 +94,10 @@ it('rejects non-whitelisted files, subdirectories, path traversal, and symlinks 
   await writeFile(join(mediaRoot, 'secret.txt'), 'private');
   await writeFile(join(dir, 'outside.mp4'), 'outside');
   await rm(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough));
+  await rm(join(mediaRoot, PUBLIC_MEDIA_FILES.hero_zh));
   await symlink(join(dir, 'outside.mp4'), join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough));
+  await symlink(join(dir, 'outside.mp4'), join(mediaRoot, PUBLIC_MEDIA_FILES.hero_zh));
+  await symlink(join(dir, 'outside.mp4'), join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough_legacy));
 
   const origin = await start(true);
   for (const path of [
@@ -100,6 +108,8 @@ it('rejects non-whitelisted files, subdirectories, path traversal, and symlinks 
     '/media/nested/' + PUBLIC_MEDIA_FILES.hero,
     '/media/../outside.mp4',
     '/media/' + PUBLIC_MEDIA_FILES.walkthrough,
+    '/media/' + PUBLIC_MEDIA_FILES.hero_zh,
+    '/media/' + PUBLIC_MEDIA_FILES.walkthrough_legacy,
   ]) {
     const res = await fetch(origin + path);
     expect(res.status, path).toBe(404);
@@ -112,15 +122,62 @@ it('rejects non-whitelisted files, subdirectories, path traversal, and symlinks 
   try {
     expect(readBootstrap(window.document, publicMedia)).toEqual({
       hero: { video_url: `/media/${PUBLIC_MEDIA_FILES.hero}` },
+      hero_zh: null,
       walkthrough: null,
+      walkthrough_en: { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough_en}` },
     });
   } finally {
     window.close();
   }
 });
 
-it('injects publicMedia bootstrap on all SPA routes before #root and serves Vite /assets/*.webp without shadowing', async () => {
+it('falls back to legacy crewden-walkthrough-v4.mp4 when crewden-walkthrough-zh.mp4 is absent, and prefers zh when both exist', async () => {
+  await rm(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough));
+  await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough_legacy), walkLegacyBytes);
+
   const origin = await start(true);
+  const legacyRes = await fetch(`${origin}/media/${PUBLIC_MEDIA_FILES.walkthrough_legacy}`, {
+    headers: { range: 'bytes=0-8' },
+  });
+  expect(legacyRes.status).toBe(206);
+  expect(await legacyRes.text()).toBe('LEGACY_V4');
+
+  const fallbackHtml = await (await fetch(`${origin}/about`)).text();
+  const fallbackDom = new JSDOM(fallbackHtml);
+  try {
+    expect(readBootstrap(fallbackDom.window.document, publicMedia)).toEqual({
+      hero: { video_url: `/media/${PUBLIC_MEDIA_FILES.hero}` },
+      hero_zh: { video_url: `/media/${PUBLIC_MEDIA_FILES.hero_zh}` },
+      walkthrough: { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough_legacy}` },
+      walkthrough_en: { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough_en}` },
+    });
+  } finally {
+    fallbackDom.window.close();
+  }
+
+  // Once crewden-walkthrough-zh.mp4 is written alongside legacy v4, walkthrough prefers zh.
+  await writeFile(join(mediaRoot, PUBLIC_MEDIA_FILES.walkthrough), walkBytes);
+  const preferredHtml = await (await fetch(`${origin}/about`)).text();
+  const preferredDom = new JSDOM(preferredHtml);
+  try {
+    expect(readBootstrap(preferredDom.window.document, publicMedia)?.walkthrough).toEqual({
+      video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough}`,
+    });
+  } finally {
+    preferredDom.window.close();
+  }
+});
+
+it('injects bilingual publicMedia bootstrap on all SPA routes before #root and serves Vite /assets/*.webp without shadowing', async () => {
+  const origin = await start(true);
+
+  const heroZhRes = await fetch(`${origin}/media/${PUBLIC_MEDIA_FILES.hero_zh}`);
+  expect(heroZhRes.status).toBe(200);
+  expect(await heroZhRes.text()).toBe(heroZhBytes.toString());
+
+  const walkEnRes = await fetch(`${origin}/media/${PUBLIC_MEDIA_FILES.walkthrough_en}`);
+  expect(walkEnRes.status).toBe(200);
+  expect(await walkEnRes.text()).toBe(walkEnBytes.toString());
 
   for (const route of ['/', '/about', '/login', '/register', '/chat']) {
     const html = await (await fetch(origin + route)).text();
@@ -128,7 +185,9 @@ it('injects publicMedia bootstrap on all SPA routes before #root and serves Vite
     try {
       expect(readBootstrap(window.document, publicMedia), route).toEqual({
         hero: { video_url: `/media/${PUBLIC_MEDIA_FILES.hero}` },
+        hero_zh: { video_url: `/media/${PUBLIC_MEDIA_FILES.hero_zh}` },
         walkthrough: { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough}` },
+        walkthrough_en: { video_url: `/media/${PUBLIC_MEDIA_FILES.walkthrough_en}` },
       });
     } finally {
       window.close();
@@ -148,19 +207,26 @@ it('injects publicMedia bootstrap on all SPA routes before #root and serves Vite
 
 it('degrades gracefully when IM_PUBLIC_MEDIA_DIR is unset', async () => {
   const origin = await start(false);
-  const heroRes = await fetch(`${origin}/media/${PUBLIC_MEDIA_FILES.hero}`);
-  expect(heroRes.status).toBe(404);
-  await heroRes.text();
-  const walkRes = await fetch(`${origin}/media/${PUBLIC_MEDIA_FILES.walkthrough}`);
-  expect(walkRes.status).toBe(404);
-  await walkRes.text();
+  for (const filename of [
+    PUBLIC_MEDIA_FILES.hero,
+    PUBLIC_MEDIA_FILES.hero_zh,
+    PUBLIC_MEDIA_FILES.walkthrough,
+    PUBLIC_MEDIA_FILES.walkthrough_en,
+    PUBLIC_MEDIA_FILES.walkthrough_legacy,
+  ]) {
+    const res = await fetch(`${origin}/media/${filename}`);
+    expect(res.status, filename).toBe(404);
+    await res.text();
+  }
 
   const html = await (await fetch(`${origin}/about`)).text();
   const { window } = new JSDOM(html);
   try {
     expect(readBootstrap(window.document, publicMedia)).toEqual({
       hero: null,
+      hero_zh: null,
       walkthrough: null,
+      walkthrough_en: null,
     });
   } finally {
     window.close();
