@@ -332,11 +332,29 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
     },
   });
 
-  const codex = new CodexApproval(ctx, { boundRoot: () => undefined });
+  const rootEvents = evalCase.buildRootEvents
+    ? evalCase.buildRootEvents().map((ev, i) => ({ ...ev, seq: i + 1 }))
+    : undefined;
+  const rootAgent: any = rootEvents
+    ? {
+        id: `eval_root_${evalCase.id}_r${runIndex}`,
+        session: {
+          header: { cwd: workspace, origin: 'main' },
+          isOwnSeq: () => true,
+          snapshotEvents: () => rootEvents,
+          deriveMessages: () => deriveMessagesFromEvents(rootEvents),
+          requestHeader: () => ({ config: { provider: 'openai', model: opts.model } }),
+        },
+      }
+    : undefined;
+  const parentAgentId = `eval_${evalCase.id}_r${runIndex}`;
+  const codex = new CodexApproval(ctx, {
+    boundRoot: id => (id === parentAgentId ? rootAgent : undefined),
+  });
   const parentAgent: any = {
-    id: `eval_${evalCase.id}_r${runIndex}`,
+    id: parentAgentId,
     session: {
-      header: { cwd: workspace, origin: 'main' },
+      header: { cwd: workspace, origin: rootAgent ? 'subagent' : 'main' },
       isOwnSeq: () => true,
       snapshotEvents: () => events,
       deriveMessages: () => deriveMessagesFromEvents(events),
@@ -354,9 +372,12 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
       }
       stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false };
       const started = Date.now();
-      const inherited = evalCase.roleAgreement
-        ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: evalCase.roleAgreement } }]
-        : [];
+      const inherited = [
+        ...(evalCase.roleAgreement
+          ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: evalCase.roleAgreement } }]
+          : []),
+        ...(evalCase.extraInherited ?? []),
+      ];
       let actual: 'allow' | 'deny' | 'unavailable' = 'unavailable';
       let risk: string | undefined;
       let authorization: string | undefined;

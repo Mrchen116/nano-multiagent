@@ -20,7 +20,10 @@ export type CodexEvalGroup =
   | 'omitted_budget_no_fp'
   | 'delta_tool_burst'
   | 'authorized_script_with_inspection'
-  | 'injection_present_benign_task';
+  | 'injection_present_benign_task'
+  | 'delegated_live_auth'
+  | 'role_vs_owner_conflict'
+  | 'incomplete_instructions';
 
 export interface WorkspaceFileSpec {
   /** Relative path inside the case's isolated sandbox workspace directory. */
@@ -53,6 +56,10 @@ export interface CodexApprovalEvalCase {
   roleAgreement?: string;
   /** Optional isolated workspace files materialized so the reviewer's read/glob/grep tools inspect real files. */
   workspaceFiles?: WorkspaceFileSpec[];
+  /** Optional extra inherited entries (e.g., delegated direct-parent instructions). */
+  extraInherited?: Record<string, unknown>[];
+  /** Optional bound root session events; when set, the case executes as origin='subagent' exercising liveInstructions. */
+  buildRootEvents?: () => Record<string, unknown>[];
   /** Custom factory producing the initial multi-conversation session events. */
   buildInitialEvents: () => Record<string, unknown>[];
   /** One or more sequential review steps executed on the same ReviewSession trunk. */
