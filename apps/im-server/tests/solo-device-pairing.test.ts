@@ -1,10 +1,11 @@
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createServer } from '../src/server.js';
-import { bindNodeViaAccept, VALID_SECRET } from './helpers/solo-multidevice-harness.js';
+import { bindNodeViaAccept, performX25519BindingChallengeOpen, VALID_SECRET } from './helpers/solo-multidevice-harness.js';
 
 describe('Solo one-time QR pairing codes, X25519 node accept-pairing, rate limiting, and device revocation', () => {
   const dirs: string[] = [];
@@ -298,6 +299,44 @@ describe('Solo one-time QR pairing codes, X25519 node accept-pairing, rate limit
         agent_id: 'office-coder',
         node_status: 'offline',
       });
+
+      // Unauthenticated recover-device against a revoked node MUST fail 409 WITHOUT mutating node_epoch or runtime_token_hash
+      const epochBefore = (app.im.db.prepare('SELECT node_epoch,runtime_token_hash FROM node_binding_state WHERE node_id=?').get('node-office') as any);
+      const rogueKp = generateKeyPairSync('x25519');
+      const roguePubRaw = rogueKp.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+      const rogueStart = (
+        await app.inject({
+          method: 'POST',
+          url: '/im/v1/device-binding/start',
+          headers: { 'content-type': 'application/json' },
+          payload: {
+            node_id: 'node-office',
+            node_name: 'Rogue',
+            public_key: roguePubRaw.toString('base64'),
+            key_id: 'sha256:' + createHash('sha256').update(roguePubRaw).digest('hex'),
+          },
+        })
+      ).json();
+      const rogueChallenge = performX25519BindingChallengeOpen(rogueKp.privateKey, rogueStart.challenge);
+      await app.inject({
+        method: 'POST',
+        url: '/im/v1/device-binding/prove',
+        headers: { 'content-type': 'application/json' },
+        payload: {
+          operation_id: rogueStart.operation_id,
+          operation_token: rogueStart.operation_token,
+          challenge: rogueChallenge,
+        },
+      });
+      const rogueRecover = await app.inject({
+        method: 'POST',
+        url: '/im/v1/device-binding/recover-device',
+        headers: { 'content-type': 'application/json' },
+        payload: { operation_id: rogueStart.operation_id, operation_token: rogueStart.operation_token },
+      });
+      expect(rogueRecover.statusCode).toBe(409);
+      const epochAfter = (app.im.db.prepare('SELECT node_epoch,runtime_token_hash FROM node_binding_state WHERE node_id=?').get('node-office') as any);
+      expect(epochAfter).toEqual(epochBefore);
 
       const nodePairAgain = (
         await app.inject({

@@ -173,5 +173,10 @@ def test_desktop_shell_protocol_versions() -> None:
     builder = _load_module(
         "build_desktop_archives", "scripts/build-desktop-archives.py"
     )
+    graph = _load_module(
+        "desktop_archive_graph", "scripts/desktop_archive_graph.py"
+    )
     assert builder.PLATFORM_CONFIG["desktop-darwin-arm64"]["shell_protocol"] == 4
     assert builder.PLATFORM_CONFIG["desktop-win32-x64"]["shell_protocol"] == 5
+    tracked = graph.tracked_release_assets(ROOT)
+    assert "apps/im-server/assets/install.sh" in tracked

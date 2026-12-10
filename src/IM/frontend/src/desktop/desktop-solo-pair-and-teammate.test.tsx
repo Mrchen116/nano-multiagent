@@ -186,4 +186,45 @@ describe("Desktop Solo /pair redemption & invited teammate isolation", () => {
     expect(screen.queryByTestId("account-remote-access-btn")).toBeNull();
     expect(await screen.findByTestId("account-security-card")).toBeInTheDocument();
   });
+
+  it("renders localized Chinese recovery guidance when /pair receives 409 pairing_code_consumed", async () => {
+    setDesktopBootContextForTest(undefined);
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/im/v1/auth/pair-redeem")) {
+        return new Response(
+          JSON.stringify({
+            detail: {
+              code: "pairing_code_consumed",
+              message: "pairing code has already been used",
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/im/v1/auth/config")) {
+        return Response.json({
+          registration_mode: "closed",
+          email_enabled: false,
+          email_verification_required: false,
+          password_reset_mode: "admin",
+          oauth_providers: [],
+          setup_required: false,
+          solo_mode: true,
+          team_hosting_enabled: false,
+        });
+      }
+      return Response.json({ items: [] });
+    }) as typeof fetch;
+
+    renderRouter({
+      routes: appRoutes,
+      initialEntries: ["/pair#code=CRWD-USED-1234-5678"],
+      auth: null,
+    });
+
+    const errBox = await screen.findByRole("alert");
+    expect(errBox).toHaveTextContent("该一次性配对码已被使用");
+    expect(errBox).not.toHaveTextContent("pairing code has already been used");
+  });
 });

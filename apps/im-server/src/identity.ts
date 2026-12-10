@@ -2161,6 +2161,22 @@ export class Identity {
       const op = this.operation(id, token);
       if (op.state !== "awaiting_account")
         throw new IdentityError(409, "fresh device proof required");
+      const node = this.get(
+        "SELECT revoked_at FROM nodes WHERE node_id=?",
+        op.node_id,
+      );
+      if (!node || node.revoked_at != null)
+        throw new IdentityError(409, "binding runtime revoked");
+      const registeredKey = this.get(
+        "SELECT key_id,public_key FROM node_credential_keys WHERE node_id=?",
+        op.node_id,
+      );
+      if (
+        !registeredKey ||
+        registeredKey.key_id !== op.key_id ||
+        registeredKey.public_key !== op.public_key
+      )
+        throw new IdentityError(409, "binding runtime revoked");
       const row = this.get(
         "SELECT s.*,u.id AS user_id FROM node_binding_state s JOIN users u ON u.owner_id=s.owner_id AND (u.personal_space_enabled=1 OR u.membership_status='active') WHERE s.node_id=?",
         op.node_id,

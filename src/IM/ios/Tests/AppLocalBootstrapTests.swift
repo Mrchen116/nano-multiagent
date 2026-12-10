@@ -217,6 +217,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
         XCTAssertNotNil(try initialVault.load())
         XCTAssertNotNil(model.pairAlertError)
+        XCTAssertNotEqual(model.pairAlertError, "pairing code has expired")
 
         // 3. Valid pairing code redeems via HTTPTransport first, then switches origin and stores the new ProgramSession!
         let goodLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-VALID-8888-9999"))
@@ -305,8 +306,8 @@ private actor PairRedeemTestTransport: HTTPTransport {
                 let data = try TokenPair(access_token: "paired-at", refresh_token: "paired-rt", user: pairedUser).responseFixture()
                 return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
-            let err = Data(#"{"detail":"配对码已过期或无效"}"#.utf8)
-            return (err, HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+            let err = Data(#"{"code":"pairing_code_expired","detail":"pairing code has expired"}"#.utf8)
+            return (err, HTTPURLResponse(url: request.url!, statusCode: 410, httpVersion: nil, headerFields: nil)!)
         }
         if path == "/im/v1/auth/logout" {
             return (Data(#"{"ok":true}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)

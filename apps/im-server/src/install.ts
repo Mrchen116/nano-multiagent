@@ -205,18 +205,30 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
     return reply.header('Cache-Control', 'no-store').type('text/x-shellscript')
       .send(template.replace('__NANO_ORIGIN__', quote(originUrl.origin)));
   });
-  app.get(serviceHttp.unix.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, undefined, opts);
+  app.get(serviceHttp.unix.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, undefined, activeOpts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get(serviceHttp.windows.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'win32-x64', opts);
+  app.get(serviceHttp.windows.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'win32-x64', activeOpts);
     if (!manifest) fail(503, 'Windows installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
-  app.get(serviceHttp.macDesktop.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'desktop-darwin-arm64', opts);
+  app.get(serviceHttp.macDesktop.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'desktop-darwin-arm64', activeOpts);
     if (!manifest) fail(503, 'macOS Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
@@ -232,14 +244,22 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
       return reply.header('Cache-Control', 'no-store').send(manifest);
     });
   }
-  app.get(serviceHttp.windowsDesktop.route.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, 'desktop-win32-x64', opts);
+  app.get(serviceHttp.windowsDesktop.route.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, 'desktop-win32-x64', activeOpts);
     if (!manifest) fail(503, 'Windows Desktop installer is not published yet');
     return reply.header('Cache-Control', 'no-store').send(manifest);
   });
   // Old scripts still request the IM path; redirect without reading the archive.
-  app.get(serviceHttp.archiveRedirect.url, (_req, reply) => {
-    const manifest = releaseManifest(directory, undefined, opts);
+  app.get(serviceHttp.archiveRedirect.url, async (_req, reply) => {
+    const { options: activeOpts } = resolveInstallOriginAndOpts();
+    if (ctx.officialReleases && !hasLocalReleaseManifest(directory, activeOpts)) {
+      await ctx.officialReleases.waitInitial(1_500);
+    }
+    const manifest = releaseManifest(directory, undefined, activeOpts);
     if (!manifest) fail(503, 'Computer installer is not published yet');
     return reply.header('Cache-Control', 'no-store').redirect(manifest.download_url, 302);
   });

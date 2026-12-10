@@ -1556,8 +1556,44 @@ async fn handle_put_solo_network(
                 Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
             };
             match start_and_rebootstrap_solo_im_process(&state, &bundle, None).await {
-                Ok((_, old_p)) => {
+                Ok((session_view, old_p)) => {
                     old_port_opt = Some(old_p);
+                    let (new_port, runtime_origin) = {
+                        let cfg = state.host_config.read().unwrap();
+                        (cfg.solo_im_port, cfg.runtime_im_origin())
+                    };
+                    if new_port != old_p {
+                        let user_stopped = fs::read_to_string(
+                            state.paths.solo_connection_dir().join(".desktop-active.json"),
+                        )
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                        .and_then(|v| v["user_stopped"].as_bool())
+                        .unwrap_or(false);
+                        if !user_stopped {
+                            let user_id = session_view["user"]["id"].as_str().unwrap_or("");
+                            let owner_id = session_view["user"]["owner_id"]
+                                .as_str()
+                                .unwrap_or(user_id)
+                                .to_string();
+                            let state_for_node = state.clone();
+                            let bundle_for_node = bundle.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _guard = state_for_node.node_lifecycle.lock().unwrap();
+                                let _ = run_local_admin_sync(
+                                    &state_for_node.paths,
+                                    &bundle_for_node,
+                                    &runtime_origin,
+                                    LocalAdminCommand::Lifecycle,
+                                    Some(&owner_id),
+                                    None,
+                                    Some(&json!({ "action": "restart" })),
+                                    Some(SOLO_STORAGE_KEY),
+                                );
+                            })
+                            .await;
+                        }
+                    }
                     state.set_solo_ready();
                     state.ui_bridge.notify_host_context_updated();
                 }

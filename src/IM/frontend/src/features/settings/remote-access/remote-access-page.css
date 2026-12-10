@@ -1,8 +1,16 @@
+.remote-access-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .remote-access-page {
   width: 100%;
   max-width: 1040px;
   margin: 0 auto;
-  padding: 24px 20px 48px;
+  padding: 24px 20px 64px;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -88,10 +96,11 @@
 
 .remote-access-origin-pill {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 999px;
+  gap: 6px 8px;
+  padding: 7px 12px;
+  border-radius: 16px;
   border: 1.5px solid #d7d3fb;
   background: #f4f2ff;
   font-size: 12.5px;
@@ -100,10 +109,28 @@
   max-width: 100%;
 }
 
+.remote-access-origin-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .remote-access-origin-pill code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+  min-width: 0;
   word-break: break-all;
+}
+
+.remote-access-origin-copy {
+  border: none;
+  background: transparent;
+  color: #4b3ee0;
+  font-weight: 700;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .remote-access-origin-pill.is-offline {

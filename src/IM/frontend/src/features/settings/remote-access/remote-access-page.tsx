@@ -273,21 +273,24 @@ export function RemoteAccessPage() {
 
   if (!isSoloOwnerSession) {
     return (
-      <div className="remote-access-page" data-testid="remote-access-forbidden">
-        <div className="remote-access-card">
-          <h2>{text("仅限本机空间主人管理", "Host workspace owner only")}</h2>
-          <p>{text("只有这台个人空间的主人可以管理多设备配对与团队邀请开关。", "Only the owner of this hosted personal space can manage device pairing and team invites.")}</p>
-          <Link to="/chat" className="im-btn im-btn-primary" style={{ alignSelf: "flex-start" }}>
-            {text("返回聊天", "Back to chat")}
-          </Link>
+      <section className="remote-access-scroll" data-testid="remote-access-scroll">
+        <div className="remote-access-page" data-testid="remote-access-forbidden">
+          <div className="remote-access-card">
+            <h2>{text("仅限本机空间主人管理", "Host workspace owner only")}</h2>
+            <p>{text("只有这台个人空间的主人可以管理多设备配对与团队邀请开关。", "Only the owner of this hosted personal space can manage device pairing and team invites.")}</p>
+            <Link to="/chat" className="im-btn im-btn-primary" style={{ alignSelf: "flex-start" }}>
+              {text("返回聊天", "Back to chat")}
+            </Link>
+          </div>
         </div>
-      </div>
+      </section>
     );
   }
 
   const net = networkQuery.data;
 
   return (
+    <section className="remote-access-scroll" data-testid="remote-access-scroll">
     <div className="remote-access-page" data-testid="remote-access-page">
       {isMobile && (
         <Link to="/me" style={{ fontSize: 13.5, fontWeight: 600, color: "#5b4df5", textDecoration: "none" }}>
@@ -328,19 +331,12 @@ export function RemoteAccessPage() {
           </div>
           {activeShareOrigin ? (
             <div className="remote-access-origin-pill" data-testid="active-share-origin-pill">
-              <span>● {text("当前可用地址", "Active address")}</span>
+              <span className="remote-access-origin-label">● {text("当前可用地址", "Active address")}</span>
               <code>{activeShareOrigin}</code>
               <button
                 type="button"
+                className="remote-access-origin-copy"
                 onClick={() => copyText("origin", activeShareOrigin)}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  color: "#4b3ee0",
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  fontSize: 12,
-                }}
               >
                 {copiedKey === "origin" ? text("已复制", "Copied") : text("复制", "Copy")}
               </button>
@@ -928,5 +924,6 @@ export function RemoteAccessPage() {
         </div>
       )}
     </div>
+    </section>
   );
 }

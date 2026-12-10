@@ -82,7 +82,41 @@ export function PairRedeemPage() {
     } catch (err) {
       setStatus("error");
       if (err instanceof AuthApiError) {
-        if (err.status === 400 || err.status === 404) {
+        if (err.code === "pairing_code_consumed") {
+          setErrorMessage(
+            text(
+              "该一次性配对码已被使用，请在主电脑的「多设备与团队邀请」中重新生成。",
+              "This one-time pairing code has already been used. Generate a new one on your host computer.",
+            ),
+          );
+        } else if (err.code === "pairing_code_expired" || err.status === 410) {
+          setErrorMessage(
+            text(
+              "该配对码已超过 10 分钟有效期，请在主电脑上重新生成。",
+              "This pairing code has expired (10-minute limit). Generate a new one on your host computer.",
+            ),
+          );
+        } else if (err.code === "pairing_code_kind_mismatch") {
+          setErrorMessage(
+            text(
+              "该配对码仅用于连接其他节点，请在手机配对时点击「添加我的手机」生成配对码。",
+              "This code is for pairing an execution node. Click \"Add phone\" on your host computer to pair this device.",
+            ),
+          );
+        } else if (err.code === "solo_mode_required" || err.status === 403) {
+          setErrorMessage(
+            text(
+              "当前服务不支持个人空间免密配对，请使用账号密码或团队邀请链接登录。",
+              "Passwordless pairing is only supported on personal Solo workspaces. Sign in with your account or invite link.",
+            ),
+          );
+        } else if (
+          err.code === "pairing_code_invalid" ||
+          err.status === 400 ||
+          err.status === 401 ||
+          err.status === 404 ||
+          err.status === 409
+        ) {
           setErrorMessage(
             text(
               "配对码无效、已过期或已被使用，请在主电脑上重新生成。",

@@ -108,6 +108,11 @@ struct APIError: Error, LocalizedError, Sendable {
             case "oauth_code_invalid": return L("登录凭据已失效，请重新发起第三方登录。", "Sign-in code expired. Please sign in again.")
             case "email_auth_disabled": return L("当前服务器未开启邮件服务，请联系管理员处理。", "Email service is not enabled on this server. Contact your administrator.")
             case "member_suspended": return L("该成员已被停用，请先恢复状态后再生成重置链接。", "This member is suspended. Restore membership before creating a reset link.")
+            case "pairing_code_invalid": return L("配对码无效，请核对后重试或在主电脑上重新生成。", "This pairing code is invalid. Check it or generate a new one on your host computer.")
+            case "pairing_code_expired": return L("该配对码已超过 10 分钟有效期，请在主电脑上重新生成。", "This pairing code has expired (10-minute limit). Generate a new one on your host computer.")
+            case "pairing_code_consumed": return L("该一次性配对码已被使用，请在主电脑上重新生成。", "This one-time pairing code has already been used. Generate a new one on your host computer.")
+            case "pairing_code_kind_mismatch": return L("该配对码仅用于连接其他节点，请在主电脑点击「添加我的手机」生成配对码。", "This code is for pairing an execution node. Click \"Add phone\" on your host computer to pair this device.")
+            case "solo_mode_required": return L("当前服务器不支持个人空间免密配对，请使用账号密码或邀请链接登录。", "Passwordless pairing is only supported on personal Solo workspaces. Sign in with your account or invite link.")
             default: break
             }
         }
