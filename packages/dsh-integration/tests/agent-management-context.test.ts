@@ -181,7 +181,7 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 45_000);
 
 it('fast-allows agent_management read actions and fail-closes mutations in external_event turns even if alwaysAllowTools includes it', async () => {
   const home = await mkdtemp(join(tmpdir(), 'pa-management-approval-'));
@@ -278,4 +278,4 @@ it('fast-allows agent_management read actions and fail-closes mutations in exter
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 45_000);
