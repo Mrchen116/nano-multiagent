@@ -107,7 +107,7 @@ export class InboxReviews {
     // Unclassified rows interrupted before source admission return to pending for restorePersonalInputs.
     db.prepare(`UPDATE inbox SET review_state='pending',review_reason=NULL,review_error_code=NULL,
       review_event_id=NULL,review_event_delivered=0,review_retry_after=NULL
-      WHERE review_state='reviewing' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=1`).run();
+      WHERE consumed=0 AND review_state='reviewing' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=1`).run();
     // Classified rows interrupted mid-review schedule an immediate bounded retry unless retries are exhausted.
     const now = this.clockNow();
     db.prepare(`UPDATE inbox SET review_state='failed',review_error_code='interrupted',
@@ -116,7 +116,7 @@ export class InboxReviews {
       review_event_id=CASE WHEN review_retry_count<? THEN NULL ELSE 'input-review:'||agent_id||':'||message_id||':'||review_generation END,
       review_event_delivered=0,
       review_retry_count=review_retry_count+1
-      WHERE review_state='reviewing' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0`)
+      WHERE consumed=0 AND review_state='reviewing' AND coalesce(json_extract(payload,'$.metadata.personal_unclassified'),0)=0`)
       .run(this.retryDelaysMs.length, now, this.retryDelaysMs.length);
   }
 

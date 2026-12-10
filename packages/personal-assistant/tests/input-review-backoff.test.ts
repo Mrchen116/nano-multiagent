@@ -158,10 +158,20 @@ it('recovers startup interrupted review immediately on recovery and settles rela
     // Claim 5th attempt right before crash (leaving review_state='reviewing', retry_count=4).
     const finalClaim = inbox.reviews.beginBatch('pa', 'c_peer', 20, now);
     expect(finalClaim.map(c => c.input.message.id)).toEqual(['m-crash-exhaust']);
+    // Also verify a cancelAgent-retired reviewing row for another PA is never resurrected on reopen.
+    const retiredInput: RelayInput = { ...dmInput('m-retired'), agent_id: 'pa-retired', relay_task_id: 'relay-m-retired', idempotency_key: 'key-m-retired' };
+    inbox.acceptRelay(retiredInput, false);
+    inbox.stagePersonal({ ...retiredInput, metadata: { personal_delivery: 'participant', personal_is_owner: false, conversation_type: 'direct' } }, true, 0);
+    inbox.reviews.begin('pa-retired', 'm-retired');
+    inbox.cancelAgent('pa-retired');
     inbox.close();
 
     // Restart node: reopen InboxStore with synchronized logical clock.
     inbox = new InboxStore(dbPath, () => now);
+    expect(inbox.reviews.failures('pa-retired', false)).toEqual([]);
+    expect(inbox.reviews.failures('pa-retired', true)).toEqual([]);
+    expect(inbox.reviews.nextDueAt('pa-retired')).toBeUndefined();
+    expect(inbox.check('pa-retired', true).review_failures).toEqual([]);
     expect(inbox.reviews.get('pa', 'm-recover')).toMatchObject({
       state: 'failed',
       error_code: 'interrupted',
