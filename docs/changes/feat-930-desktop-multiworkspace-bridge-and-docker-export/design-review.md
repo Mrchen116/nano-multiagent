@@ -271,3 +271,39 @@
   2) 明确 `PATCH /im/v1/agents/:agent_id/config` 必须携带含 `profile_version`、刚创建的完整 `UpdateConfigurationInput` 字段与 `heartbeat` 的全量负载；
   3) 明确文件级 `knowledge` 配置严禁放入任何 `/im/v1/*` HTTP 请求体，非默认 `knowledge` 仅由本机 `local-admin finalize-solo-agent-clone`（或守护进程本地队列）在本地 `<team-hash>/config.yaml` 同步。
 - **`R2-R1`**：`accepted`。已在 `design.md` `D3.2` 明确为同镜像初始化服务 `crewden-im-init` 显式声明 `entrypoint: ["/bin/sh", "-ec"]`，覆盖官方 `Dockerfile` 默认的 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`。
+
+
+---
+
+## Round 3
+
+- **reviewer**: independent Gate 2 design reviewer (`subagent:79290c74-5c7a-40d7-85a2-e7c4165772f5`)
+- **target**: `docs/changes/feat-930-desktop-multiworkspace-bridge-and-docker-export/{design.md,design-review.md}` @ `1ad724a14afd02e900b13583938a4efcdd30f2e7`（对比 `a06deb38a741e21621e81100a1168c05e8fca04e..1ad724a14afd02e900b13583938a4efcdd30f2e7`）
+- **review_mode**: `closure`
+- **mode_reason**: 本轮 diff 仅针对 Round 2 唯一剩余问题 `R2-W1`（及 `R1-W2` 残余项）与可选建议 `R2-R1` 做局部契约消歧，无新增需求、架构边界或 Milestone 变化；采用 `closure` 核实历史问题闭环证据
+- **started_at**: `2026-12-11T05:20:12+09:00`
+- **completed_at**: `2026-12-11T05:21:00+09:00`
+- **duration**: `48s`
+
+### Verdict
+
+**Approved** — `0 CRITICAL, 0 WARNING`
+
+### Coverage & Evidence
+
+- 已核对 `git diff a06deb38a741e21621e81100a1168c05e8fca04e..1ad724a14afd02e900b13583938a4efcdd30f2e7` 中 `design.md`（第 8–10、41、63、110、121、148、167、171 行）与 `design-review.md`（第 267–273 行），并实跑 `./scripts/docs-check` 通过（252 份受维护 Markdown 文档、75 条必需路由）。
+- 同时核实建议 `R2-R1` 已在 `design.md:148` 采纳落地（`crewden-im-init` 显式声明 `entrypoint: ["/bin/sh", "-ec"]` 覆盖 `Dockerfile:115` 的 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`）；未受影响部分沿用 Round 1（`full`）与 Round 2（`delta`）已核实通过的证据。
+
+### Historical Issues Closure
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R2-W1`（含 `R1-W2` 残余项） | `accepted`：将补写 `heartbeat` 的上游路由修正为 `controlHttp.configure`（`PATCH /im/v1/agents/:agent_id/config`）并携带完整 `UpdateConfigurationInput` + `profile_version` + `heartbeat`，明确禁止任何 `/im/v1/*` 请求体携带 `knowledge`/`memoryMode`/`dreaming`（非默认 `knowledge` 仅经本机 `apps/node` 本地配置队列同步 `<team-hash>/config.yaml`） | 核对 `design.md:41, 63, 110, 121, 167, 171` 与 `packages/product-contracts/src/im-control-http.ts:58-59`、`im-http-routes.ts:40`、`apps/im-server/src/configuration-input.ts:47-96`：上游路由路径、生成常量、全量请求体与文件级字段隔离均 100% 契合真实代码契约 | `closed` |
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
