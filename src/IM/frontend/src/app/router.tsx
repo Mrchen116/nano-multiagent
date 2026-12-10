@@ -1,5 +1,5 @@
 import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
-import { Suspense } from "react";
+import { Suspense, type ReactElement } from "react";
 
 import { App } from "./App";
 import { isLegacyBrowserLookbehindError, lazyWithChunkRecovery } from "./lazy-chunk-recovery";
@@ -25,6 +25,7 @@ import { PoliciesPage } from "../features/settings/policies/policies-page";
 import { SettingsPageShell } from "../features/settings/settings-page-shell";
 import { PublicHomePage } from '../features/home/public-home-page';
 import { PublicBlogPage } from '../features/home/public-blog-page';
+import { isDesktopSoloMode } from "../desktop/desktop-context";
 import { DesktopRouteAttentionLayout } from "../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../hooks/use-is-mobile";
 import { useTranslation } from "../i18n";
@@ -55,6 +56,10 @@ function ChatRouteError() {
   );
 }
 
+function SoloHiddenTeamRoute({ children }: { children: ReactElement }) {
+  return isDesktopSoloMode() ? <Navigate to="/chat" replace /> : children;
+}
+
 export const appRoutes: RouteObject[] = [
   {
     element: <DesktopRouteAttentionLayout />,
@@ -65,7 +70,7 @@ export const appRoutes: RouteObject[] = [
   { path: "/blog", element: <PublicBlogPage /> },
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
   { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
-  { path: "/membership", element: <MembershipPage /> },
+  { path: "/membership", element: <SoloHiddenTeamRoute><MembershipPage /></SoloHiddenTeamRoute> },
   { path: "/setup", element: <InitialSetupPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
@@ -84,7 +89,7 @@ export const appRoutes: RouteObject[] = [
         children: [
       { path: "chat", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
       { path: "chat/:conversationId", element: <Suspense fallback={null}><ChatWorkspacePage /></Suspense>, errorElement: <ChatRouteError /> },
-      { path: "people", element: <PeopleDirectoryPage /> },
+      { path: "people", element: <SoloHiddenTeamRoute><PeopleDirectoryPage /></SoloHiddenTeamRoute> },
       { path: "me", element: <MePage /> },
       { path: "tasks", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
       { path: "tasks/:graphId", element: <Suspense fallback={null}><TaskGraphsPage /></Suspense> },
@@ -127,7 +132,7 @@ export const appRoutes: RouteObject[] = [
             ]
           },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
-          { path: "company", element: <CompanyMembersPage /> },
+          { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
           {
             path: "policies",
             element: <PoliciesPage />

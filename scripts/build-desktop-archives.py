@@ -45,7 +45,7 @@ NODE_DIST_BASE = f"https://nodejs.org/dist/v{NODE_VERSION}"
 
 PLATFORM_CONFIG = {
     "desktop-darwin-arm64": {
-        "shell_protocol": 2,
+        "shell_protocol": 3,
         "node_archive": f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
         "node_subdir": f"node-v{NODE_VERSION}-darwin-arm64",
         "installer_name": "Crewden-Desktop-arm64.dmg",
@@ -64,7 +64,7 @@ PLATFORM_CONFIG = {
         },
     },
     "desktop-win32-x64": {
-        "shell_protocol": 3,
+        "shell_protocol": 4,
         "node_archive": f"node-v{NODE_VERSION}-win-x64.zip",
         "node_subdir": f"node-v{NODE_VERSION}-win-x64",
         "installer_name": "Crewden-Desktop-Setup-x64.exe",
@@ -511,7 +511,11 @@ def main() -> None:
     if args.extra_app_note:
         app["ui/frontend/build-note.txt"] = args.extra_app_note.encode("utf-8")
 
-    if "apps/node/lib/cli.js" not in app:
+    if (
+        "apps/node/lib/cli.js" not in app
+        or "apps/im-server/lib/main.js" not in app
+        or "apps/im-server/lib/schema.sql" not in app
+    ):
         raise RuntimeError(
             "Build the Node workspace (`pnpm build`) before creating desktop archives"
         )

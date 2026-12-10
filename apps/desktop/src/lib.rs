@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod config;
 pub mod generated_contracts;
 pub mod host_server;
+pub mod local_im;
 pub mod local_node;
 pub mod notifications;
 mod read_history;
@@ -43,7 +44,7 @@ fn allow_foreground_activation(pid: u32) {
     }
 }
 
-fn is_os_pid_alive(pid: u32) -> bool {
+pub(crate) fn is_os_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -235,13 +236,13 @@ fn spawn_managed_node_supervisor(
     background_login: bool,
 ) {
     let runtime = tokio::runtime::Handle::current();
-    let login_origin = state.host_config.read().unwrap().im_origin.clone();
+    let login_key = state.host_config.read().unwrap().storage_key();
     let login_owner = state
         .sessions
         .read()
         .unwrap()
         .by_origin
-        .get(&login_origin)
+        .get(&login_key)
         .map(|s| s.owner_id.clone());
     std::thread::spawn(move || {
         let mut first_check = true;
@@ -255,16 +256,20 @@ fn spawn_managed_node_supervisor(
                 if state.shutdown_tx.lock().unwrap().is_none() {
                     return;
                 }
-                if state.is_seed_ready() {
-                    let origin = state.host_config.read().unwrap().im_origin.clone();
+                let cfg = state.host_config.read().unwrap().clone();
+                if state.is_seed_ready()
+                    && (!cfg.is_solo() || (state.is_solo_ready() && !state.is_solo_update_paused()))
+                {
+                    let storage_key = cfg.storage_key();
+                    let runtime_origin = cfg.runtime_im_origin();
                     let owner = state
                         .sessions
                         .read()
                         .unwrap()
                         .by_origin
-                        .get(&origin)
+                        .get(&storage_key)
                         .map(|s| s.owner_id.clone());
-                    let next = (origin.clone(), owner.clone());
+                    let next = (storage_key.clone(), owner.clone());
                     if context.as_ref() != Some(&next) {
                         if context.is_some() { login_pending = false; }
                         context = Some(next);
@@ -275,26 +280,27 @@ fn spawn_managed_node_supervisor(
                     if let Some(owner) = owner {
                         let login = login_pending
                             && first_check
-                            && origin == login_origin
+                            && storage_key == login_key
                             && Some(&owner) == login_owner.as_ref();
                         match supervise_node(
                             &state,
                             &runtime,
-                            &origin,
+                            &storage_key,
+                            &runtime_origin,
                             &owner,
                             first_check,
                             login,
                             &mut expected_running,
                         ) {
                             Ok(true) => {
-                                crate::updater::clear_startup_promotion_backup(&state, &origin);
+                                crate::updater::clear_startup_promotion_backup(&state, &storage_key);
                                 first_check = false;
                                 login_pending = false;
                             }
                             Ok(false) => {}
                             Err(error) => {
                                 append_host_log(Some(&state.paths), "WARN", &error);
-                                if first_check && crate::updater::rollback_startup_promotion_if_needed(&state, &origin) {
+                                if first_check && crate::updater::rollback_startup_promotion_if_needed(&state, &storage_key) {
                                     // Immediately retry starting the restored previous bundle without waiting 30s.
                                     delay = Duration::from_millis(200);
                                 } else {
@@ -315,14 +321,15 @@ fn spawn_managed_node_supervisor(
 fn supervise_node(
     state: &crate::host_server::HostSharedState,
     runtime: &tokio::runtime::Handle,
-    origin: &str,
+    storage_key: &str,
+    runtime_origin: &str,
     owner: &str,
     first_check: bool,
     login: bool,
     expected_running: &mut bool,
 ) -> Result<bool, String> {
     let paths = &state.paths;
-    let dir = paths.connection_dir(origin)?;
+    let dir = paths.connection_dir(storage_key)?;
     let pointer = dir.join(".desktop-active.json");
     if !pointer.is_file()
         || dir.join(".desktop-switch.json").exists()
@@ -352,9 +359,17 @@ fn supervise_node(
             return Ok(true);
         }
     }
-    let bundle = resolve_active_bundle(paths, origin, state.dev_repo_root.as_deref())?;
-    let inspect =
-        run_local_admin_sync(paths, &bundle, origin, LocalAdminCommand::Supervise, Some(owner), None, None)?;
+    let bundle = resolve_active_bundle(paths, storage_key, state.dev_repo_root.as_deref())?;
+    let inspect = run_local_admin_sync(
+        paths,
+        &bundle,
+        runtime_origin,
+        LocalAdminCommand::Supervise,
+        Some(owner),
+        None,
+        None,
+        Some(storage_key),
+    )?;
     if !inspect.ok {
         return Err(inspect.body["detail"].to_string());
     }
@@ -391,11 +406,12 @@ fn supervise_node(
     let result = run_local_admin_sync(
         paths,
         &bundle,
-        origin,
+        runtime_origin,
         LocalAdminCommand::Lifecycle,
         Some(owner),
         None,
         Some(&json!({ "action": action })),
+        Some(storage_key),
     )?;
     if !result.ok {
         return Err(result.body["detail"].to_string());
@@ -410,10 +426,11 @@ fn acquire_instance_or_forward(
 ) -> Result<Option<InstanceLock>, String> {
     if cli.stop {
         let _ = forward_to_running_instance(paths, cli);
-        let deadline = std::time::Instant::now() + DESKTOP_QUIT_GRACE + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if let Ok(Some(lock)) = InstanceLock::try_acquire(&paths.instance_lock_path()) {
                 stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());
+                crate::local_im::reap_persisted_solo_im(paths);
                 drop(lock);
                 return Ok(None);
             }
@@ -474,6 +491,7 @@ pub fn run_from_env() -> Result<(), String> {
                 let _ = rx.await;
             }
             running.state.finish_auth_for_exit(DESKTOP_QUIT_GRACE).await;
+            crate::local_im::shutdown_solo_stack_for_exit(&running.state).await;
             let _ = fs::remove_file(paths.host_state_path());
             Ok(())
         });

@@ -384,7 +384,7 @@ struct AgentConfigView: View {
     // MARK: - Section 4: Model, Approval & Background Engines
 
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
-        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][capabilities?.inherited_approval_rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
+        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][capabilities?.inherited_approval_rules ?? ""] ?? L("待节点确认", "Awaiting node")
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
@@ -522,14 +522,14 @@ struct AgentConfigView: View {
                         Text(L("操作审批", "Operation approval"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(NanoTheme.ink)
-                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
+                        Text(L("下轮生效 · 节点默认：\(inherited)", "Next task · Node default: \(inherited)"))
                             .font(.caption)
                             .foregroundStyle(NanoTheme.muted)
                     }
                 }
                 CrewdenSegmentControl(
                     options: [
-                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
+                        CrewdenSegmentOption(value: "", title: L("沿用节点", "Follow node")),
                         CrewdenSegmentOption(value: "cc", title: "CC"),
                         CrewdenSegmentOption(value: "codex", title: "Codex"),
                     ],
@@ -751,7 +751,7 @@ struct AgentConfigView: View {
                     Text(L("工作目录", "Working directory"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(NanoTheme.muted)
-                    Text(config.workspace_root ?? L("等待电脑确认工作目录", "Waiting for the computer to confirm the working directory"))
+                    Text(config.workspace_root ?? L("等待节点确认工作目录", "Waiting for the node to confirm the working directory"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(NanoTheme.ink)
                         .textSelection(.enabled)
@@ -909,7 +909,7 @@ struct AgentConfigView: View {
             draft.fixed_tools = capabilities?.fixed_tools ?? []
             settingsRead = value.display; ready = value.ready
             if value.pending_operation != nil { pending = true }
-            capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待电脑确认配置", "Waiting for configuration from the computer")
+            capabilityError = value.ready || value.pending_operation != nil ? nil : L("等待节点确认配置", "Waiting for configuration from the node")
             error = nil
         } catch {
             guard !Task.isCancelled else { return }
@@ -970,7 +970,7 @@ struct AgentConfigView: View {
                 config = value; draft = current; saved = true; error = nil
             } else if value.profile_version != config?.profile_version {
                 currentConfig = value; conflicted = true; saved = false
-                error = L("电脑已确认其他配置，请核对当前版本及草稿。", "The computer confirmed different settings. Review the current version against your draft.")
+                error = L("节点已确认其他配置，请核对当前版本及草稿。", "The node confirmed different settings. Review the current version against your draft.")
             } else {
                 error = L("服务器版本未改变；草稿已保留，可核对后重试。", "The server version is unchanged. Review the preserved draft before retrying.")
             }
@@ -1044,7 +1044,7 @@ struct AgentToolsAndFeaturesView: View {
                         if index > 0 { CrewdenDivider() }
                         let isOn = resolvedFeatures[feature.key] ?? draft.isFeatureEnabled(feature)
                         let baseSubtitle = agentFeatureSubtitle(feature.key, personal: personal, workMode: draft.work_mode)
-                        let unavailableText = feature.available ? nil : L("当前电脑暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this computer (missing required tools or skills).")
+                        let unavailableText = feature.available ? nil : L("当前节点暂不支持该特性（缺少必需工具或技能）。", "Currently unavailable on this node (missing required tools or skills).")
                         let subtitle = [baseSubtitle, unavailableText].compactMap { $0 }.joined(separator: "\n")
                         CrewdenToggleRow(
                             title: agentFeatureName(feature.key),

@@ -39,7 +39,7 @@ private struct PersonalSavedRuntimeSettings: Decodable, Sendable, IMHTTPReply {
 
     var statusText: String {
         if pending_operation != nil {
-            return L("待电脑确认", "Pending confirmation")
+            return L("待节点确认", "Pending confirmation")
         }
         let base = proactiveEnabled ? L("已开启", "On") : L("已关闭", "Off")
         if node?.state == "offline" {
@@ -109,7 +109,7 @@ struct PersonalAgentManagementView: View {
             }
             if ready && !current && error == nil {
                 CrewdenFeedbackBanner(
-                    notice: L("工作电脑当前离线或助手暂不可用，以下配置仅供查看。", "Work computer is offline or assistant is unavailable. Settings are read-only.")
+                    notice: L("运行节点当前离线或助手暂不可用，以下配置仅供查看。", "Node is offline or assistant is unavailable. Settings are read-only.")
                 )
             }
             if !ready && error == nil {

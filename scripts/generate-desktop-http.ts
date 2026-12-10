@@ -19,7 +19,7 @@ const handlers = {
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
-  switchServer: 'handle_put_server', dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry',
+  switchServer: 'handle_put_server', dismissPendingServer: 'handle_dismiss_pending_server', seedRetry: 'handle_seed_retry', soloRetry: 'handle_solo_retry',
   openExternal: 'handle_open_external', localInspect: 'handle_local_inspect', localProbeWorkers: 'handle_local_probe_workers',
   localRefreshWorkers: 'handle_local_refresh_workers', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
@@ -45,7 +45,7 @@ const mounts = operations.map(op => {
 const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
 const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}) =>
   `pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
-const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','context',
+const clients = (['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
   'authLogin','authRegister','authSetup','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op]));
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {

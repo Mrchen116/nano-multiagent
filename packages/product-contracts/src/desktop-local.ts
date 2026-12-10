@@ -44,6 +44,7 @@ export const DEFAULT_DESKTOP_NO_PROXY = 'localhost,127.0.0.1,::1';
 export type {
   DesktopProxySettings, DesktopLocalOwnership, DesktopWorkerProbeItem, DesktopBrowserPairingState, DesktopBrowserProfileItem,
   DesktopBrowserStatus, DesktopBrowserActionInput, DesktopBrowserActionResponse, DesktopLocalInspectResponse, DesktopLocalConfigInput,
+  DesktopWorkspaceMode, DesktopSoloStartupState,
 } from './desktop-local-wire.js';
 
 export interface DesktopTrajectoryAuthorizeResponse {

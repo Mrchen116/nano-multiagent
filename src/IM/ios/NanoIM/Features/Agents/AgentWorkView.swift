@@ -127,7 +127,7 @@ struct AgentWorkView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if let root, !online || root.record_sync_state != "current" {
-                    Text(!online ? L("电脑离线，显示已保存的记录。暂时无法处理授权。", "Computer offline. Saved records are available, approvals are paused.")
+                    Text(!online ? L("节点离线，显示已保存的记录。暂时无法处理授权。", "Node offline. Saved records are available, approvals are paused.")
                         : root.record_sync_state == "catching_up" ? L("正在补齐最近的记录…", "Catching up on recent work…")
                         : L("显示已保存的记录，最新进度尚未确认。", "Showing saved work. Latest progress unconfirmed."))
                         .font(.footnote).foregroundStyle(.secondary)

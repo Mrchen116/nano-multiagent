@@ -19,7 +19,9 @@ import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-set
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
+import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
+import { isDesktopSoloMode } from "../../desktop/desktop-context";
+import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -430,6 +432,7 @@ export function ChatWorkspacePage() {
   const [showPublicGroups, setShowPublicGroups] = useState(false);
   const closePublicGroups = useCallback(() => setShowPublicGroups(false), []);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showWorkspaceSwitch, setShowWorkspaceSwitch] = useState(false);
   const [showGroupSettings, setShowGroupSettings] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<ChatWorkspaceError | null>(null);
   const [distillMode, setDistillMode] = useState(false);
@@ -2041,6 +2044,12 @@ export function ChatWorkspacePage() {
   const showDetail = !isMobile || Boolean(conversationId);
   const showFirstUseWelcome = !isOfflineCached && !conversationId && membershipStatus !== "active" && personalSpace && personalAgent.data !== undefined && !personalBinding && !personalSetupPending
     && conversationsQuery.data !== undefined && localConversations.length === 0;
+  const shouldAutoRouteSoloOnboarding =
+    isDesktopSoloMode() &&
+    showFirstUseWelcome &&
+    personalAgent.dataUpdatedAt > 0 &&
+    conversationsQuery.dataUpdatedAt > 0 &&
+    !(location.state as { skipOnboarding?: boolean } | null)?.skipOnboarding;
   const visibleWorkspaceError = workspaceError?.conversationId === (conversationId ?? "")
     ? workspaceError
     : null;
@@ -2085,6 +2094,9 @@ export function ChatWorkspacePage() {
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
+  if (shouldAutoRouteSoloOnboarding) {
+    return <Navigate to="/onboarding" replace />;
+  }
   return (
     <AvatarIdentities actors={workspaceActors} source="members">
     <div className="chat-workspace" ref={chatRootRef}>
@@ -2171,11 +2183,13 @@ export function ChatWorkspacePage() {
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
           onSelectMessage={(id, messageId, threadRoot) => navigate(`/chat/${encodeURIComponent(id)}?message_id=${encodeURIComponent(messageId)}${threadRoot ? `&thread=${encodeURIComponent(threadRoot)}` : ""}`)}
           onNewChat={() => setShowNewChat(true)}
-          onDiscover={() => setShowPublicGroups(true)}
+          onDiscover={isDesktopSoloMode() ? undefined : () => setShowPublicGroups(true)}
           onNewGroup={() => setShowNewGroup(true)}
+          soloMode={isDesktopSoloMode()}
+          onJoinTeam={isDesktopSoloMode() ? () => setShowWorkspaceSwitch(true) : undefined}
           contacts={contactsQuery.data}
           onStartDirectChat={openDirectChatWithContact}
-          onOpenPeopleDirectory={() => navigate("/people")}
+          onOpenPeopleDirectory={isDesktopSoloMode() ? undefined : () => navigate("/people")}
           distillMode={distillMode}
           selectedDistillConversationIds={selectedDistillConversationIds}
           selectedDistillSourceNodeId={selectedDistillSourceNodeId}
@@ -2589,6 +2603,10 @@ export function ChatWorkspacePage() {
           }}
         />
       )}
+      <DesktopWorkspaceSwitchDialog
+        open={showWorkspaceSwitch}
+        onClose={() => setShowWorkspaceSwitch(false)}
+      />
     </div>
     </AvatarIdentities>
   );

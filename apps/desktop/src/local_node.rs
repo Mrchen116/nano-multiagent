@@ -585,21 +585,30 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
         .ok()
         .and_then(|raw| serde_json::from_str::<StoredSessionsFile>(&raw).ok())
         .unwrap_or_default();
-    for (im_origin, session) in sessions.by_origin {
-        if let Ok(active_path) = paths.desktop_active_path(&im_origin) {
+    for (storage_key, session) in sessions.by_origin {
+        if let Ok(active_path) = paths.desktop_active_path(&storage_key) {
             if !active_path.is_file() {
                 continue;
             }
         }
-        if let Ok(bundle) = resolve_active_bundle(paths, &im_origin, dev_repo_root) {
+        let runtime_origin = if storage_key == crate::config::SOLO_STORAGE_KEY {
+            fs::read_to_string(paths.solo_connection_dir().join("config.yaml"))
+                .ok()
+                .and_then(|raw| crate::local_im::read_im_service_url_from_config(&raw))
+                .unwrap_or_else(|| format!("http://127.0.0.1:{}", crate::config::DEFAULT_SOLO_IM_PORT))
+        } else {
+            storage_key.clone()
+        };
+        if let Ok(bundle) = resolve_active_bundle(paths, &storage_key, dev_repo_root) {
             let _ = run_local_admin_sync(
                 paths,
                 &bundle,
-                &im_origin,
+                &runtime_origin,
                 LocalAdminCommand::Lifecycle,
                 Some(&session.owner_id),
                 None,
                 Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
+                Some(&storage_key),
             );
         }
     }
@@ -1183,6 +1192,7 @@ pub fn run_local_admin_sync(
     owner_id: Option<&str>,
     log_query: Option<&str>,
     stdin_payload: Option<&Value>,
+    storage_key: Option<&str>,
 ) -> Result<LocalAdminResult, String> {
     let mut cmd = Command::new(&bundle.node_bin);
     configure_hidden_command(&mut cmd);
@@ -1194,6 +1204,10 @@ pub fn run_local_admin_sync(
         return Err(format!("Invalid local-admin {subcommand:?} request"));
     }
     cmd.arg("--origin").arg(im_origin);
+    if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
+        cmd.arg("--config")
+            .arg(paths.solo_connection_dir().join("config.yaml"));
+    }
     if let Some(owner) = owner_id {
         if !owner.is_empty() {
             cmd.arg("--owner-id").arg(owner);

@@ -73,7 +73,7 @@ struct AgentsView: View {
                             CrewdenIconBadge(symbol: search.isEmpty ? "person.2.fill" : "magnifyingglass", tone: .brand, size: 42)
                             Text(search.isEmpty ? L("还没有助手", "No assistants yet") : L("没有找到助手", "No matching assistants"))
                                 .font(.headline)
-                            Text(search.isEmpty ? L("连接电脑后就可以创建你的第一位助手。", "Connect a computer to create your first assistant.") : L("试试其他名称、ID 或设备名。", "Try another name, ID, or computer name."))
+                            Text(search.isEmpty ? L("连接节点后就可以创建你的第一位助手。", "Connect a node to create your first assistant.") : L("试试其他名称、ID 或节点名。", "Try another name, ID, or node name."))
                                 .font(.caption)
                                 .foregroundStyle(NanoTheme.muted)
                                 .multilineTextAlignment(.center)
@@ -379,7 +379,7 @@ struct AgentProfileView: View {
                     .background(assistantPaper(agentID, shownContact.avatar_variant), in: RoundedRectangle(cornerRadius: 22))
                 if let error { ErrorNotice(message: error) }
                 if let statusError { Text(statusError).font(.footnote).foregroundStyle(.secondary) }
-                else if shownContact.status == "offline" { Text(L("电脑重新上线后，助手就能回复。", "The assistant can reply once its computer reconnects.")).font(.footnote).foregroundStyle(.secondary) }
+                else if shownContact.status == "offline" { Text(L("节点重新上线后，助手就能回复。", "The assistant can reply once its node reconnects.")).font(.footnote).foregroundStyle(.secondary) }
                 if shownContact.work_mode == "global" {
                     NavigationLink {
                         AgentWorkView(client: client, agentID: agentID, canManage: owned, onOpenChat: onOpenChat, displayName: shownContact.display_name)
@@ -411,7 +411,7 @@ struct AgentProfileView: View {
                 }
                 DisclosureGroup(L("助手资料", "Assistant details")) {
                     VStack(alignment: .leading, spacing: 12) {
-                        if let computer = shownContact.node_name { LabeledContent(L("工作电脑", "Work computer"), value: computer) }
+                        if let computer = shownContact.node_name { LabeledContent(L("运行节点", "Node"), value: computer) }
                         LabeledContent(L("助手 ID", "Assistant ID"), value: agentID).textSelection(.enabled)
                         LabeledContent(L("管理者", "Owner"), value: shownContact.owner_display_name ?? shownContact.owner_id ?? "—")
                         LabeledContent(L("工作模式", "Work mode"), value: shownContact.work_mode == "global" ? L("全局模式", "Global") : L("单会话", "Single conversation"))
@@ -655,14 +655,14 @@ struct AgentCreateView: View {
                     // Run location
                     CrewdenSection(L("运行位置", "Run on")) {
                         let selectedNodeObj = nodes.first(where: { $0.id == selectedNode })
-                        let nodeTitle = selectedNodeObj.map { $0.name + " · " + settingsStatus($0.status) } ?? L("选择电脑", "Select computer")
+                        let nodeTitle = selectedNodeObj.map { $0.name + " · " + settingsStatus($0.status) } ?? L("选择节点", "Select node")
                         Menu {
-                            Picker(L("电脑", "Computer"), selection: $selectedNode) {
-                                Text(L("选择电脑", "Select computer")).tag("")
+                            Picker(L("节点", "Node"), selection: $selectedNode) {
+                                Text(L("选择节点", "Select node")).tag("")
                                 ForEach(nodes) { Text($0.name + " · " + settingsStatus($0.status)).tag($0.node_id) }
                             }
                         } label: {
-                            CrewdenRow(L("运行电脑", "Computer"), subtitle: nodeTitle, symbol: "desktopcomputer", tone: .brand) {
+                            CrewdenRow(L("运行节点", "Node"), subtitle: nodeTitle, symbol: "desktopcomputer", tone: .brand) {
                                 Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                             }
                         }
@@ -670,7 +670,7 @@ struct AgentCreateView: View {
 
                         if nodes.isEmpty && !directory.isLoading && nodesError == nil {
                             CrewdenDivider()
-                            Text(L("还没有已连接的电脑。请先在“我的”绑定设备。", "No connected computers. Bind one in Me first."))
+                            Text(L("还没有已连接的节点。请先在“我的”绑定节点。", "No connected nodes. Bind one in Me first."))
                                 .font(.caption)
                                 .foregroundStyle(NanoTheme.muted)
                                 .padding(14)
@@ -681,7 +681,7 @@ struct AgentCreateView: View {
                                 ModelServicesView(client: client, nodeID: selectedNode)
                             } label: {
                                 CrewdenNavRow(
-                                    title: L("管理这台电脑的模型服务", "Manage this computer's models"),
+                                    title: L("管理此节点的模型服务", "Manage this node's models"),
                                     symbol: "square.stack.3d.up",
                                     tone: .neutral
                                 )
@@ -697,7 +697,7 @@ struct AgentCreateView: View {
                         }
                         if selectedNodeObj?.status == "offline" {
                             CrewdenDivider()
-                            Text(L("电脑离线，恢复连接后可创建助手。", "This computer is offline. Reconnect it to create an assistant."))
+                            Text(L("节点离线，恢复连接后可创建助手。", "This node is offline. Reconnect it to create an assistant."))
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                                 .padding(14)
@@ -757,13 +757,13 @@ struct AgentCreateView: View {
                             CrewdenDivider()
                             CrewdenToggleRow(
                                 title: L("自定义工作目录", "Custom working directory"),
-                                subtitle: customWorkspace ? nil : L("使用电脑默认目录", "Use the computer's default directory"),
+                                subtitle: customWorkspace ? nil : L("使用节点默认目录", "Use the node's default directory"),
                                 isOn: $customWorkspace
                             )
                             if customWorkspace {
                                 CrewdenFieldRow(
                                     label: L("工作目录路径", "Directory path"),
-                                    prompt: L("电脑上的绝对路径", "Absolute path on computer"),
+                                    prompt: L("节点上的绝对路径", "Absolute path on node"),
                                     text: $draft.workspace_root,
                                     monospaced: true,
                                     autocapitalization: .never,
@@ -813,7 +813,7 @@ struct AgentCreateView: View {
                 }
                 .disabled(pending)
 
-                CrewdenFeedbackBanner(error: nodesError ?? catalogError, retryTitle: L("重新读取电脑与能力", "Retry computer and capabilities")) {
+                CrewdenFeedbackBanner(error: nodesError ?? catalogError, retryTitle: L("重新读取节点与能力", "Retry node and capabilities")) {
                     optionsRetry += 1
                 }
                 CrewdenFeedbackBanner(error: error)
@@ -821,7 +821,7 @@ struct AgentCreateView: View {
                 if pending {
                     CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(L("创建已提交，等待电脑确认。", "Creation submitted; waiting for the computer."))
+                            Text(L("创建已提交，等待节点确认。", "Creation submitted; waiting for the node."))
                                 .font(.subheadline)
                             Button(L("重读创建结果", "Check creation result")) { Task { await reconcile() } }
                                 .buttonStyle(.crewdenSecondaryFull)
@@ -909,7 +909,7 @@ struct AgentCreateView: View {
 
     private var createModelAndApprovalSection: some View {
         let rules = (customWorkspace || !approvalWorkspace.isEmpty) ? resolvedApproval : capabilities?.inherited_approval_rules
-        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待电脑确认", "Awaiting computer")
+        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待节点确认", "Awaiting node")
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
@@ -1027,13 +1027,13 @@ struct AgentCreateView: View {
                     CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("操作审批", "Operation approval")).font(.subheadline.weight(.medium))
-                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
+                        Text(L("下轮生效 · 节点默认：\(inherited)", "Next task · Node default: \(inherited)"))
                             .font(.caption).foregroundStyle(NanoTheme.muted)
                     }
                 }
                 CrewdenSegmentControl(
                     options: [
-                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
+                        CrewdenSegmentOption(value: "", title: L("沿用节点", "Follow node")),
                         CrewdenSegmentOption(value: "cc", title: "CC"),
                         CrewdenSegmentOption(value: "codex", title: "Codex"),
                     ],
@@ -1222,7 +1222,7 @@ func isAgentStateConflict(_ error: Error) -> Bool {
 func agentError(_ error: Error) -> String {
     if let error = error as? APIError {
         if error.code == "config_apply_pending" { return L("已提交，等待节点确认。请重读状态，勿重复保存。", "Submitted; waiting for the node. Reload status before saving again.") }
-        if error.code == "agent_node_offline" { return L("所属电脑离线，草稿已保留，请恢复连接后重试。", "The computer is offline. Your draft is preserved; reconnect before trying again.") }
+        if error.code == "agent_node_offline" { return L("所属节点离线，草稿已保留，请恢复连接后重试。", "The node is offline. Your draft is preserved; reconnect before trying again.") }
         if error.status == 409 { return L("状态冲突；草稿已保留，请重读并核对。", "State conflict; draft preserved. Reload and review.") + "\n" + error.detail }
         if error.status == 403 || error.status == 404 { return L("当前账号无法访问，或资源已移除。", "This account cannot access the resource, or it was removed.") + "\n" + error.detail }
     }

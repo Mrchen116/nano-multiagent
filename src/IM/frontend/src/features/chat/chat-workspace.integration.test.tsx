@@ -2106,7 +2106,7 @@ describe("ChatWorkspacePage — integration", () => {
     }));
     await screen.findByText(message.content, { selector: "span" });
     await act(async () => { finishPost(jsonResponse(message)); });
-    expect(await screen.findByText("Waiting for computer update")).toBeInTheDocument();
+    expect(await screen.findByText("Waiting for node update")).toBeInTheDocument();
     await waitFor(()=>expect(screen.getByRole("textbox")).toHaveValue(""));
     expect(screen.getAllByText(message.content,{selector:"span"})).toHaveLength(1);
   });

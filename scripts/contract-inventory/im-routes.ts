@@ -6,10 +6,11 @@ import { imHttpRoutes } from '@nano/product-contracts/im-http-routes';
 import { createServer } from '../../apps/im-server/src/server.js';
 
 const profiles = {
-  default: { downloads: false, release: false },
-  downloads: { downloads: true, release: false },
-  release: { downloads: false, release: true },
-  published: { downloads: true, release: true },
+  default: { downloads: false, release: false, solo: false },
+  downloads: { downloads: true, release: false, solo: false },
+  release: { downloads: false, release: true, solo: false },
+  published: { downloads: true, release: true, solo: false },
+  solo: { downloads: false, release: false, solo: true },
 } as const;
 
 type Profile = keyof typeof profiles;
@@ -84,6 +85,7 @@ export async function inventoryImRoutes(requests: readonly ImRequest[] = []) {
           downloadDir: flags.downloads ? directory : '',
           releaseBaseUrl: flags.release ? 'https://publisher.invalid' : '',
           nodeReleaseDir: directory,
+          ...(flags.solo ? { soloMode: true, soloBootstrapSecret: 'a'.repeat(64) } : {}),
         });
       } finally {
         initialization.unsubscribe(capture);

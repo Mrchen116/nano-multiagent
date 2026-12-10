@@ -157,7 +157,13 @@ pub(crate) fn valid_desktop_boot(v: &Value) -> bool {
         && obj.get("avatar_version").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("email").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("email_verified").is_none_or(|v| v.is_boolean())
-        && obj.get("has_password").is_none_or(|v| v.is_boolean())) || v.is_null()))
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())) || v.is_null())
+        && obj.get("workspaceMode").is_none_or(|v| matches!(v.as_str(), Some("solo" | "remote")))
+        && obj.get("storageKey").is_none_or(|v| v.is_string())
+        && obj.get("soloAvailable").is_none_or(|v| v.is_boolean())
+        && obj.get("soloStartupState").is_none_or(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
+        && obj.get("soloStartupError").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("lastRemoteImOrigin").is_none_or(|v| v.is_string() || v.is_null()))
 }
 
 fn admin_inspect_input(v: &Value) -> bool {

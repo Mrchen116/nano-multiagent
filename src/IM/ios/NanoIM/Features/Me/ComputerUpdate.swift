@@ -34,7 +34,7 @@ struct ComputerUpdateSection: View {
     @State private var error: String?
 
     var body: some View {
-        CrewdenSection(L("电脑端更新", "Computer updates")) {
+        CrewdenSection(L("节点更新", "Node updates")) {
             CrewdenRow(L("更新状态", "Update status"), symbol: "arrow.down.circle", tone: update.canStart ? .brand : .neutral) {
                 CrewdenStatusPill(text: label(update.status), tone: update.canStart ? .brand : (update.status == "current" || update.status == "succeeded" ? .success : .neutral))
             }
@@ -65,7 +65,7 @@ struct ComputerUpdateSection: View {
                 .padding(14)
             } else if update.canStart {
                 CrewdenDivider()
-                Button(L("更新电脑端", "Update computer")) {
+                Button(L("更新节点", "Update node")) {
                     Task { await submit(cancel: false) }
                 }
                 .buttonStyle(.crewdenPrimaryFull)
@@ -88,15 +88,15 @@ struct ComputerUpdateSection: View {
         case "requested": L("已请求", "Requested")
         case "downloading": L("正在下载", "Downloading")
         case "installing": L("正在安装", "Installing")
-        case "waiting": L("等待电脑空闲", "Waiting for computer to become idle")
+        case "waiting": L("等待节点空闲", "Waiting for node to become idle")
         case "switching": L("正在切换版本", "Switching versions")
         case "verifying": L("正在验证", "Verifying")
         case "rolling_back": L("正在回退", "Rolling back")
         case "rolled_back": L("已回退", "Rolled back")
-        case "recovery_required": L("需要在电脑上恢复", "Recovery needed on computer")
-        case "legacy": L("需要在电脑上升级", "Upgrade on computer")
-        case "incompatible": L("当前设备不兼容", "Incompatible")
-        case "offline": L("电脑离线", "Computer offline")
+        case "recovery_required": L("需要在节点上恢复", "Recovery needed on node")
+        case "legacy": L("需要在节点上升级", "Upgrade on node")
+        case "incompatible": L("当前节点不兼容", "Incompatible")
+        case "offline": L("节点离线", "Node offline")
         case "source": L("源码安装", "Source installation")
         case "unpublished": L("暂无发行版本", "No release published")
         case "available": L("有更新", "Update available")
@@ -137,8 +137,8 @@ struct ComputerInstallView: View {
     private var content: String {
         if manual { return command }
         let instruction = recoveryCommand == nil
-        ? L("请在这台电脑安装 Crewden，运行下面的安装命令，然后把设备绑定链接发给我。", "Install Crewden on this computer with the command below and give me the device binding link.")
-        : L("请在这台电脑运行以下 Crewden 安装命令，保留现有配置，确认设备重新在线。", "Run the Crewden installation command below on this computer, preserve its configuration, and verify it reconnects.")
+        ? L("请在此节点安装 Crewden，运行下面的安装命令，然后把节点绑定链接发给我。", "Install Crewden on this node with the command below and give me the binding link.")
+        : L("请在此节点运行以下 Crewden 安装命令，保留现有配置，确认节点重新在线。", "Run the Crewden installation command below on this node, preserve its configuration, and verify it reconnects.")
         return instruction + "\n\n" + command
     }
     var body: some View {
@@ -159,14 +159,14 @@ struct ComputerInstallView: View {
                 CrewdenSection(
                     L("安装命令", "Install command"),
                     footer: recoveryCommand == nil
-                        ? L("在要连接的电脑上完成安装，再用绑定链接确认。", "Finish installation on the computer and confirm its binding link.")
-                        : L("完成后返回设备详情查看实际上报的版本。", "Return to the computer details to see the reported version."),
+                        ? L("在目标节点上完成安装，再用绑定链接确认。", "Finish installation on the node and confirm its binding link.")
+                        : L("完成后返回节点详情查看实际上报的版本。", "Return to the node details to see the reported version."),
                     contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)
                 ) {
                     VStack(alignment: .leading, spacing: 12) {
                         CrewdenSegmentControl(
                             options: [
-                                CrewdenSegmentOption(value: false, title: L("交给电脑上的助手", "Ask an assistant")),
+                                CrewdenSegmentOption(value: false, title: L("交给节点上的助手", "Ask an assistant")),
                                 CrewdenSegmentOption(value: true, title: L("在终端执行", "Use Terminal")),
                             ],
                             selection: $manual
@@ -186,14 +186,14 @@ struct ComputerInstallView: View {
                             UIPasteboard.general.string = content
                             copied = true
                         } label: {
-                            Label(copied ? L("已复制", "Copied") : L("复制到电脑", "Copy instructions"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                            Label(copied ? L("已复制", "Copied") : L("复制说明", "Copy instructions"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         }
                         .buttonStyle(.crewdenPrimaryFull)
                     }
                 }
             }
         }
-        .navigationTitle(L("连接电脑", "Connect computer")).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(L("连接节点", "Connect node")).navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .task { await load() }.onChange(of: manual) { _, _ in copied = false }
     }

@@ -222,7 +222,7 @@
       "account": "Account",
       "accountSubtitle": "Profile and spaces",
       "nodes": "Nodes",
-      "nodesSubtitle": "Computers and servers running your assistants",
+      "nodesSubtitle": "Nodes running your assistants",
       "nodesConnectedPrefix": "Runs your assistants",
       "models": "AI Models & API",
       "modelsSubtitle": "AI model providers and API keys",
@@ -272,15 +272,15 @@
     },
     "nodes": {
       "title": "Nodes",
-      "subtitle": "Manage connected nodes (computers and servers) and updates.",
+      "subtitle": "Manage connected nodes and updates.",
       "loading": "Loading nodes…",
-      "empty": "No devices bound yet",
-      "emptyBody": "Bind a device to run and manage your own Agents.",
-      "bindStart": "Start Gateway on your device and connect it to this IM.",
+      "empty": "No nodes bound yet",
+      "emptyBody": "Bind a node to run and manage your own Agents.",
+      "bindStart": "Start Gateway on your node and connect it to this IM.",
       "bindConfirm": "Open the binding link provided by Gateway and confirm with your current account.",
-      "refresh": "Refresh devices",
+      "refresh": "Refresh nodes",
       "refreshing": "Refreshing…",
-      "loadFailed": "Unable to load devices. Please try again.",
+      "loadFailed": "Unable to load nodes. Please try again.",
       "aliasLabel": "Alias {{nodeId}}",
       "liveSnapshot": "Live Snapshot",
       "heartbeat": "Heartbeat",
@@ -392,13 +392,13 @@
       },
       "linked": {
         "heading": "Related settings",
-        "subtitle": "Connect and manage computers in their own page.",
-        "computers": "My computers",
-        "summary": "{{count}} computers connected",
-        "summary_one": "{{count}} computer connected",
-        "summary_other": "{{count}} computers connected",
-        "empty": "No computers connected. Connect one to run your assistant.",
-        "manage": "Manage computers"
+        "subtitle": "Connect and manage nodes in their own page.",
+        "computers": "My nodes",
+        "summary": "{{count}} nodes connected",
+        "summary_one": "{{count}} node connected",
+        "summary_other": "{{count}} nodes connected",
+        "empty": "No nodes connected. Connect one to run your assistant.",
+        "manage": "Manage nodes"
       },
       "security": {
         "heading": "Sign-in & security",
@@ -1387,7 +1387,7 @@
       "manage": "Manage plugins"
     },
     "settings": {
-      "offline": "Computer offline · Read-only",
+      "offline": "Node offline · Read-only",
       "unknown": "Connection unconfirmed · Read-only",
       "refreshing": "Refreshing · Read-only",
       "refreshingEditable": "Refreshing · You can edit; save after confirmation",
@@ -1568,7 +1568,7 @@
       "runningCount": "{{count}} running",
       "more": "Load more",
       "open": "Open Work",
-      "computer": "Computer"
+      "computer": "Node"
     },
     "messagePane": {
       "accessErrorTitle": "Conversation unavailable",
@@ -2451,32 +2451,32 @@
     "continue": "Set up your assistant",
     "team": "Team membership",
     "bindNext": "Continue model and assistant setup",
-    "bindWaiting": "Confirmed. Waiting for your computer to finish connecting…",
+    "bindWaiting": "Confirmed. Waiting for your node to finish connecting…",
     "transferHistory": "The device, assistants, and assistant work history will transfer to this account. Private assistants move into the recipient’s personal space. Existing private chats, attachments, and task graphs will not transfer.",
-    "bindTitle": "Connect your computer",
-    "bindDescription": "This computer will connect to your personal space and run the assistants you create.",
-    "bindAccept": "Connect this computer",
+    "bindTitle": "Connect your node",
+    "bindDescription": "This node will connect to your personal space and run the assistants you create.",
+    "bindAccept": "Connect this node",
     "bindAccount": "Signed in as",
-    "bindComplete": "Account and computer confirmed.",
-    "bindWorkspace": "Your computer.\nYour assistant’s workspace.",
+    "bindComplete": "Account and node confirmed.",
+    "bindWorkspace": "Your node.\nYour assistant’s workspace.",
     "bindSceneDetail": "A place to turn ideas into work, and keep things moving.",
-    "bindSceneFoot": "This computer joins your account only after you confirm.",
-    "bindComputer": "Computer to connect",
-    "bindLoading": "Loading computer details…",
+    "bindSceneFoot": "This node joins your account only after you confirm.",
+    "bindComputer": "Node to connect",
+    "bindLoading": "Loading node details…",
     "bindConfirmLabel": "Confirm connection",
     "bindConnectingLabel": "Connecting",
     "bindConnectedLabel": "Binding complete",
     "bindConnectingTitle": "Preparing your assistant’s workspace",
-    "bindConnectedTitle": "This computer is linked to your account",
-    "bindConnectedNote": "Return to setup to check the connection. Once the computer is online, you can connect a model.",
-    "bindWaitingNote": "Your account is confirmed. Keep the installer open on your computer until the connection is complete.",
+    "bindConnectedTitle": "This node is linked to your account",
+    "bindConnectedNote": "Return to setup to check the connection. Once the node is online, you can connect a model.",
+    "bindWaitingNote": "Your account is confirmed. Keep the installer open on your node until the connection is complete.",
     "bindProgress": "Connection progress",
     "bindAccountCheck": "Confirm the account",
     "bindAccountHint": "Make sure this is the account you want to use",
     "bindAccountDone": "Confirmed by you",
-    "bindComputerCheck": "Connect the computer",
-    "bindComputerHint": "This page updates when your computer finishes connecting",
-    "bindComputerDone": "Confirmed by the computer"
+    "bindComputerCheck": "Connect the node",
+    "bindComputerHint": "This page updates when your node finishes connecting",
+    "bindComputerDone": "Confirmed by the node"
   },
   "nodeUpdate": {
     "available": {
@@ -2501,7 +2501,7 @@
     },
     "switching": {
       "title": "Updating",
-      "body": "Your computer will return shortly. New messages will wait for the update."
+      "body": "Your node will return shortly. New messages will wait for the update."
     },
     "verifying": {
       "title": "Checking connection",
@@ -2513,7 +2513,7 @@
     },
     "succeeded": {
       "title": "Updated",
-      "body": "Your computer is connected and your assistant is ready."
+      "body": "Your node is connected and your assistant is ready."
     },
     "cancelled": {
       "title": "Update cancelled",
@@ -2529,27 +2529,27 @@
     },
     "interrupted": {
       "title": "Update interrupted",
-      "body": "The update process stopped. Retry when your computer is online."
+      "body": "The update process stopped. Retry when your node is online."
     },
     "recovery_required": {
-      "title": "Computer needs recovery",
-      "body": "Your computer has not recovered. Chats and files are kept. Run the recovery command on this computer."
+      "title": "Node needs recovery",
+      "body": "Your node has not recovered. Chats and files are kept. Run the recovery command on this node."
     },
     "offline": {
-      "title": "Update when computer is online",
-      "body": "Open Crewden on this computer, then return here to update."
+      "title": "Update when node is online",
+      "body": "Open Crewden on this node, then return here to update."
     },
     "current": {
       "title": "Up to date",
-      "body": "This computer has the version recommended by your service."
+      "body": "This node has the version recommended by your service."
     },
     "legacy": {
       "title": "Enable button updates",
-      "body": "Run a one-time upgrade on this computer to enable updates here."
+      "body": "Run a one-time upgrade on this node to enable updates here."
     },
     "source": {
       "title": "Update through your deployment",
-      "body": "This computer runs from source. Use your existing deployment process."
+      "body": "This node runs from source. Use your existing deployment process."
     },
     "unpublished": {
       "title": "No installable version",
@@ -2567,46 +2567,46 @@
     "recover": "Recovery instructions",
     "copy": "Copy command",
     "copied": "Copied",
-    "commandHelp": "Finish current tasks, then run this command in a terminal on this computer, or ask its local agent to run it. Your identity, assistants, models and files will be kept.",
+    "commandHelp": "Finish current tasks, then run this command in a terminal on this node, or ask its local agent to run it. Your identity, assistants, models and files will be kept.",
     "requestError": "The operation may have changed. Refreshing its status; check before retrying.",
     "progressChip": "Update in progress",
     "recoveryChip": "Recovery needed",
-    "waitMessage": "Waiting for computer update",
-    "waitRecovery": "Will continue when the computer recovers. No need to resend."
+    "waitMessage": "Waiting for node update",
+    "waitRecovery": "Will continue when the node recovers. No need to resend."
   },
   "computers": {
-    "operatingSystem": "Computer operating system",
-    "reconnectAction": "Reconnect this computer",
-    "recoveryBody": "Open Crewden on this computer to reconnect. Your chats and files are kept.",
+    "operatingSystem": "Operating system",
+    "reconnectAction": "Reconnect this node",
+    "recoveryBody": "Open Crewden on this node to reconnect. Your chats and files are kept.",
     "windows": {
       "unavailable": "Windows installer unavailable",
       "unavailableHelp": "Windows installation is currently unavailable on this service. You can return and continue later.",
       "checkAgain": "Check again",
       "download": "Download Windows installer",
       "redownload": "Download again",
-      "alreadyInstalled": "Already installed? Connect this computer",
+      "alreadyInstalled": "Already installed? Connect this node",
       "reopen": "Reopen Crewden",
       "open": "Open Crewden to connect",
       "initialTitle": "Install Crewden for Windows",
       "initialHelp": "Double-click the downloaded installer, then return here to connect.",
-      "downloadedTitle": "Connect this computer",
-      "downloadedHelp": "Finish installing on this computer, then open Crewden to connect your account.",
-      "waitingTitle": "Confirm your account and computer",
+      "downloadedTitle": "Connect this node",
+      "downloadedHelp": "Finish installing on this machine, then open Crewden to connect your account.",
+      "waitingTitle": "Confirm your account and node",
       "waitingHelp": "Check the service address in Crewden, then confirm your account in the browser. If nothing opened, try again.",
-      "waiting": "Waiting for your computer to come online",
-      "online": "You can now connect a model on this computer."
+      "waiting": "Waiting for your node to come online",
+      "online": "You can now connect a model on this node."
     },
     "account": "My account",
-    "summary": "{{total}} computers · {{online}} online",
-    "subtitle": "Your computers and assistants",
-    "connect": "Connect computer",
-    "connected": "Connected computers",
+    "summary": "{{total}} nodes · {{online}} online",
+    "subtitle": "Your nodes and assistants",
+    "connect": "Connect node",
+    "connected": "Connected nodes",
     "private": "Only visible to you",
-    "unnamed": "Unnamed computer",
+    "unnamed": "Unnamed node",
     "viewDetails": "View {{name}} details",
     "details": "Details",
-    "detailsTitle": "Computer details",
-    "backToList": "Back to computers",
+    "detailsTitle": "Node details",
+    "backToList": "Back to nodes",
     "recoveryTitle": "Recovery and installation",
     "lastVersion": "Last version",
     "assistantCount_zero": "No assistants",
@@ -2614,63 +2614,63 @@
     "assistantCount_other": "{{count}} assistants",
     "assistantCount": "{{count}} assistants",
     "lastSeen": "Last online {{time}}",
-    "reconnect": "Open Crewden on this computer to reconnect",
+    "reconnect": "Open Crewden on this node to reconnect",
     "noConnection": "No connection recorded",
-    "help": "Your assistants work on your computers. Keep Crewden running to continue the conversation anytime.",
-    "emptyTitle": "Connect your first computer",
-    "emptyBody": "Install Crewden on a computer to give your assistants a place to work.",
+    "help": "Your assistants work on your nodes. Keep Crewden running to continue the conversation anytime.",
+    "emptyTitle": "Connect your first node",
+    "emptyBody": "Install Crewden on a node to give your assistants a place to work.",
     "loadHelp": "Check your connection and try again.",
     "stale": "Could not refresh. Showing the last known status.",
-    "name": "Computer name",
+    "name": "Node name",
     "rename": "Rename",
     "saveName": "Save name",
-    "nameRequired": "Enter a computer name",
+    "nameRequired": "Enter a node name",
     "saveFailed": "Could not save. Your name is kept; please try again.",
-    "saved": "Computer name updated",
-    "offlineManage": "Open Crewden on this computer. You can rename it or create an assistant after it reconnects.",
-    "updateManage": "You can rename this computer or create assistants after it recovers.",
+    "saved": "Node name updated",
+    "offlineManage": "Open Crewden on this node. You can rename it or create an assistant after it reconnects.",
+    "updateManage": "You can rename this node or create assistants after it recovers.",
     "lastOnline": "Last online",
-    "assistantsHere": "Assistants on this computer",
+    "assistantsHere": "Assistants on this node",
     "noAssistants": "No assistants yet",
     "assistantsFailed": "Could not load assistants",
     "createAssistant": "Create assistant",
     "diagnostics": "Connection diagnostics",
-    "id": "Computer ID",
+    "id": "Node ID",
     "connectionLog": "Connection record",
     "noError": "No error recorded",
-    "notFound": "This computer is no longer listed. Return and refresh.",
+    "notFound": "This node is no longer listed. Return and refresh.",
     "releaseReady": "Crewden {{version}} is ready",
     "updateStages": "Update stages",
-    "continueOnComputer": "Continue on this computer",
-    "getStarted": "Give your assistants a place to work",
+    "continueOnComputer": "Continue on this node",
+    "getStarted": "Set up a node for your assistants",
     "recoveryOn": "Complete these steps on “{{name}}”. Its status will update when it reconnects.",
-    "connectBody": "Install Crewden on the computer where your assistants will work, then confirm with your current account.",
+    "connectBody": "Install Crewden on the machine where your assistants will work, then confirm with your current account.",
     "installFailed": "Could not load installation instructions. Please retry.",
-    "noInstaller": "No computer installer is available from this service yet. Please try again later.",
+    "noInstaller": "No node installer is available from this service yet. Please try again later.",
     "installMethod": "Installation method",
     "agentMode": "Ask a local agent",
     "manualMode": "Install manually",
-    "openAgent": "Open Codex or Claude Code on your computer.",
-    "openTerminal": "Open a terminal on this computer.",
+    "openAgent": "Open Codex or Claude Code on your node.",
+    "openTerminal": "Open a terminal on this node.",
     "giveInstructions": "Copy the instructions and give them to your local agent.",
     "pasteCommand": "Paste the command and follow the installation steps.",
-    "confirmBinding": "Confirm the binding in your browser, then return to the computer list.",
-    "returnAfterRecovery": "Wait for the computer to reconnect, then return to the list.",
+    "confirmBinding": "Confirm the binding in your browser, then return to the node list.",
+    "returnAfterRecovery": "Wait for the node to reconnect, then return to the list.",
     "copyInstructions": "Copy instructions",
     "copyCommand": "Copy command",
     "copyFailed": "Could not copy automatically. Select the text above and copy it manually.",
     "platforms": "Supports macOS / Linux. On Windows, use WSL.",
-    "refreshList": "Finished on the computer? Refresh list",
-    "agentInstructions": "Help me install or recover the Crewden computer client and connect to {{origin}}. Wait for current tasks to finish, then run the command provided by this service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Let me confirm any binding; do not request passwords or model keys.",
+    "refreshList": "Finished on the node? Refresh list",
+    "agentInstructions": "Help me install or recover the Crewden node and connect to {{origin}}. Wait for current tasks to finish, then run the command provided by this service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Let me confirm any binding; do not request passwords or model keys.",
     "stage": {
       "prepare": "Prepare",
       "idle": "Wait for idle",
       "switch": "Switch"
     },
-    "agentRecoveryInstructions": "Help me recover Crewden on this computer. Wait for current tasks to finish, then run the recovery command provided by the service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Ask me to complete any confirmation; do not request passwords or model keys.",
-    "title": "Computers",
-    "summary_one": "{{total}} computer · {{online}} online",
-    "summary_other": "{{total}} computers · {{online}} online"
+    "agentRecoveryInstructions": "Help me recover Crewden on this node. Wait for current tasks to finish, then run the recovery command provided by the service:\n{{command}}\nPreserve existing configuration, identity, credentials and work files. Do not deploy the IM server. Ask me to complete any confirmation; do not request passwords or model keys.",
+    "title": "Nodes",
+    "summary_one": "{{total}} node · {{online}} online",
+    "summary_other": "{{total}} nodes · {{online}} online"
   },
   "pa": {
     "firstChatTitle": "Start with something small",
@@ -2756,7 +2756,7 @@
     "progressError": "We couldn’t check your setup progress.",
     "steps": {
       "computer": {
-        "title": "Connect a computer",
+        "title": "Connect a node",
         "body": "Give your assistant a place to work and save files."
       },
       "model": {
@@ -2769,7 +2769,7 @@
       }
     },
     "actions": {
-      "computer": "Connect your first computer",
+      "computer": "Connect your first node",
       "model": "Continue model setup",
       "assistant": "Create your personal assistant"
     },

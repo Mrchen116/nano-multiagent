@@ -53,6 +53,8 @@ export interface ConversationSidebarProps {
   onDiscover?(): void;
   onNewGroup(): void;
   onNewChat?(): void;
+  soloMode?: boolean;
+  onJoinTeam?(): void;
   contacts?: Contact[];
   onStartDirectChat?(contact: Contact): void | Promise<void>;
   onOpenPeopleDirectory?(): void;
@@ -144,6 +146,8 @@ export function ConversationSidebar({
   onDiscover,
   onNewGroup,
   onNewChat,
+  soloMode = false,
+  onJoinTeam,
   contacts,
   onStartDirectChat,
   onOpenPeopleDirectory,
@@ -159,7 +163,13 @@ export function ConversationSidebar({
   onStartDistill
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
-  const [filter, setFilter] = useState<FilterKey>(initialSearch?.filter ?? "all");
+  const visibleFilters = useMemo(
+    () => (soloMode ? FILTER_ORDER.filter((key) => key !== "direct-user") : FILTER_ORDER),
+    [soloMode],
+  );
+  const [filter, setFilter] = useState<FilterKey>(() =>
+    soloMode && initialSearch?.filter === "direct-user" ? "all" : (initialSearch?.filter ?? "all"),
+  );
   const [search, setSearch] = useState(initialSearch?.query ?? "");
   const [searchActive, setSearchActive] = useState(Boolean(initialSearch?.query));
   const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
@@ -364,7 +374,7 @@ export function ConversationSidebar({
       <header className="chat-sidebar-header">
         <div className="chat-sidebar-header-row" inert={searchActive}>
           <span className="chat-sidebar-title">{t("chat.list.header")}</span>
-          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} />
+          <NewConversationMenu onNewChat={onNewChat} onNewGroup={onNewGroup} onDiscover={onDiscover} onJoinTeam={onJoinTeam} />
         </div>
         {distillMode && (
           <div className="chat-sidebar-distill-actions">
@@ -437,7 +447,7 @@ export function ConversationSidebar({
       ) : null}
       {!searchActive && personalAgentEntry}
       <div className="chat-sidebar-filters" role="tablist">
-        {FILTER_ORDER.map((key) => (
+        {visibleFilters.map((key) => (
           <button
             key={key}
             type="button"

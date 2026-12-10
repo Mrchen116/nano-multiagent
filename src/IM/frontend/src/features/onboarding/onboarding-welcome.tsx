@@ -13,12 +13,12 @@ export function OnboardingWelcome({ name, onStart }: { name: string; onStart(): 
       <h1>{text(`${name}，让助手加入你的日常。`, `${name}, make room for your assistant.`)}</h1>
       <p className="onboarding-welcome-lead">{text('把零散想法理清，把一件想做的事往前推。从一句话开始，慢慢找到你们的合作方式。', 'Untangle an idea or take the next step on something you care about. Start with a conversation and find your way of working together.')}</p>
       <div className="onboarding-welcome-prep"><h2>{text('开始前，准备好两样东西', 'Two things to have ready')}</h2>
-        <p><span aria-hidden="true"><Laptop /></span><span><strong>{text('一台可以保持在线的电脑', 'A computer you can keep online')}</strong><small>{text('安装 Crewden 电脑端，供助手执行任务、保存工作文件。', 'Install the Crewden computer client so your assistant can run tasks and keep work files.')}</small></span></p>
+        <p><span aria-hidden="true"><Laptop /></span><span><strong>{text('一个可以保持在线的节点', 'A node you can keep online')}</strong><small>{text('安装 Crewden 节点，供助手执行任务、保存工作文件。', 'Install a Crewden node so your assistant can run tasks and keep work files.')}</small></span></p>
         <p><span aria-hidden="true"><KeyRound /></span><span><strong>{text('一个可用的模型服务', 'Access to a model service')}</strong><small>{text('使用 API 密钥或支持的订阅授权。模型费用由对应服务商收取。', 'Use an API key or a supported subscription. Model costs are charged by your provider.')}</small></span></p>
       </div>
       <button className="onboarding-primary" onClick={onStart}>{text('设置我的助手', 'Set up my assistant')} <span aria-hidden="true">→</span></button>
       <Link className="onboarding-welcome-skip" to="/chat">{text('先进入空间看看', 'Explore my space first')}</Link>
-      <p className="onboarding-welcome-resume">{text('连接电脑 → 连接模型 → 为助手命名。可以中途离开，回来继续。', 'Connect a computer, connect a model, then name your assistant. You can leave and continue later.')}</p>
+      <p className="onboarding-welcome-resume">{text('连接节点 → 连接模型 → 为助手命名。可以中途离开，回来继续。', 'Connect a node, connect a model, then name your assistant. You can leave and continue later.')}</p>
     </section>
     <aside className="onboarding-welcome-preview" aria-label={text('个人助手使用示意', 'Illustration of using an assistant')}>
       <div className="onboarding-preview-label">{text('设置完成后 · 使用示意', 'After setup · Illustration')}</div>

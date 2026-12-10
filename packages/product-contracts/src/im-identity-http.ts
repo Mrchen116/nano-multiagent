@@ -73,6 +73,11 @@ const setupBody = z.object({
   locale: textField(0, 8).optional(),
 });
 
+const soloBootstrapBody = z.object({
+  display_name: textField(0, 128).optional(),
+  locale: textField(0, 8).optional(),
+});
+
 const credential = z.object({refresh_token: z.string().min(1)});
 const actions = z.enum(['approve','suspend']);
 const memberParams = z.object({user_id: z.string(), action: actions});
@@ -85,6 +90,7 @@ export const authConfigResponse = z.object({
   password_reset_mode: passwordResetModes,
   oauth_providers: z.array(oauthProviders),
   setup_required: z.boolean().default(false),
+  solo_mode: z.boolean().optional(),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -188,6 +194,7 @@ export const identityHttp = {
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
   setup: {route: route('/im/v1/auth/setup','POST'), body: setupBody, session: sessions},
+  soloBootstrap: {route: route('/im/v1/auth/solo-bootstrap','POST'), body: soloBootstrapBody, session: {program: sessions.program}},
   register: {route: route('/im/v1/auth/register','POST'), body: registerBody, session: sessions},
   login: {route: route('/im/v1/auth/login','POST'), body: loginBody, session: sessions},
   confirmPasswordReset: {route: route('/im/v1/auth/password-reset/confirm','POST'), body: confirmPasswordResetBody, response: z.object({ok:z.literal(true)})},
@@ -218,6 +225,7 @@ export type IdentityBodySchema<T> = Pick<z.ZodType<T>, 'safeParse'>;
 export type LoginInput = z.input<typeof loginBody>;
 export type RegisterInput = z.input<typeof registerBody>;
 export type SetupInput = z.input<typeof setupBody>;
+export type SoloBootstrapInput = z.input<typeof soloBootstrapBody>;
 export type MemberAction = z.output<typeof actions>;
 
 /** Keep the response type attached to its encoded request as it passes through the client transport. */

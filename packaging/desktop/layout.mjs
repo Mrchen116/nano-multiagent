@@ -50,6 +50,16 @@ if (action === 'runtime') {
     dsh.resolve(name + '/package.json');
   }
   await import(pathToFileURL(at.resolve('@nano/personal-assistant')).href);
+  const imAt = createRequire(join(stage, 'apps/im-server/lib/main.js'));
+  imAt.resolve('fastify');
+  const sharpMod = await import(pathToFileURL(imAt.resolve('sharp')).href);
+  const sharp = sharpMod.default ?? sharpMod;
+  const png = await sharp({
+    create: { width: 1, height: 1, channels: 4, background: { r: 107, g: 67, b: 216, alpha: 1 } },
+  }).png().toBuffer();
+  if (!png || png.length < 8) {
+    throw new Error('Bundled sharp native smoke failed to encode PNG');
+  }
 } else {
   throw new Error('Unknown layout operation');
 }

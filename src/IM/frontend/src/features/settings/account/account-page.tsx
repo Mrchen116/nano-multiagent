@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
+import { isDesktopSoloMode } from "../../../desktop/desktop-context";
+import { DesktopWorkspaceSwitchDialog } from "../../../desktop/desktop-workspace-switch-dialog";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useAuthStore } from "../../auth/auth-store";
@@ -32,6 +34,8 @@ const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function AccountPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const soloMode = isDesktopSoloMode();
+  const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
   const query = useQuery({
@@ -301,7 +305,13 @@ export function AccountPage() {
                     </button>
                     <div className="account-identity-meta">
                       <strong>{displayName}</strong>
-                      <span>@{profile.username}</span>
+                      <span>
+                        {soloMode
+                          ? getCurrentLanguage() === "zh"
+                            ? "个人空间"
+                            : "Personal space"
+                          : `@${profile.username}`}
+                      </span>
                     </div>
                     <div className="account-avatar-actions">
                       <input
@@ -471,7 +481,7 @@ export function AccountPage() {
           </div>
         )}
 
-        <AccountSecurityCard />
+        {!soloMode && <AccountSecurityCard />}
         <DesktopHistorySettings />
 
         <section className="settings-card settings-section">
@@ -503,39 +513,66 @@ export function AccountPage() {
                 </p>
               </div>
             </div>
-            <div className="settings-row">
-              <div>
-                <h3>
-                  {t("settings.account.spaces.team")}{" "}
-                  <span
-                    className={`settings-badge ${member === "active" ? "" : "neutral"}`}
-                  >
-                    {t(`settings.account.spaces.states.${teamState}`)}
-                  </span>
-                </h3>
-                <p>{t(`settings.account.spaces.hints.${member}`)}</p>
-              </div>
-              {member !== "active" ? (
-                <Link
-                  className="settings-link"
-                  to="/membership"
-                  state={{ from: "/settings/account" }}
+            {soloMode ? (
+              <div className="settings-row">
+                <div>
+                  <h3>
+                    {getCurrentLanguage() === "zh"
+                      ? "团队协作"
+                      : "Team collaboration"}
+                  </h3>
+                  <p>
+                    {getCurrentLanguage() === "zh"
+                      ? "需要与团队协作时可随时加入团队，你在这台电脑上的个人对话和助手会独立保留。"
+                      : "Join a team anytime to collaborate with teammates. Your personal conversations and assistants on this computer stay saved separately."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="im-btn im-btn-muted"
+                  data-testid="account-connect-team-btn"
+                  onClick={() => setSwitchDialogOpen(true)}
                 >
-                  {t(
-                    member === "none"
-                      ? "settings.account.spaces.join"
-                      : member === "pending"
-                        ? "settings.account.spaces.application"
-                        : "settings.account.spaces.membership",
-                  )}{" "}
-                  →
-                </Link>
-              ) : authUser?.is_company_admin ? (
-                <Link className="settings-link" to="/settings/company">
-                  {t("settings.account.spaces.manageMembers")} →
-                </Link>
-              ) : null}
-            </div>
+                  {getCurrentLanguage() === "zh"
+                    ? "加入团队"
+                    : "Join a team"}
+                </button>
+              </div>
+            ) : (
+              <div className="settings-row">
+                <div>
+                  <h3>
+                    {t("settings.account.spaces.team")}{" "}
+                    <span
+                      className={`settings-badge ${member === "active" ? "" : "neutral"}`}
+                    >
+                      {t(`settings.account.spaces.states.${teamState}`)}
+                    </span>
+                  </h3>
+                  <p>{t(`settings.account.spaces.hints.${member}`)}</p>
+                </div>
+                {member !== "active" ? (
+                  <Link
+                    className="settings-link"
+                    to="/membership"
+                    state={{ from: "/settings/account" }}
+                  >
+                    {t(
+                      member === "none"
+                        ? "settings.account.spaces.join"
+                        : member === "pending"
+                          ? "settings.account.spaces.application"
+                          : "settings.account.spaces.membership",
+                    )}{" "}
+                    →
+                  </Link>
+                ) : authUser?.is_company_admin ? (
+                  <Link className="settings-link" to="/settings/company">
+                    {t("settings.account.spaces.manageMembers")} →
+                  </Link>
+                ) : null}
+              </div>
+            )}
           </div>
         </section>
         <section className="settings-card settings-section">
@@ -584,6 +621,10 @@ export function AccountPage() {
           onConfirm={(blob) => {
             uploadAvatarMutation.mutate(blob);
           }}
+        />
+        <DesktopWorkspaceSwitchDialog
+          open={switchDialogOpen}
+          onClose={() => setSwitchDialogOpen(false)}
         />
       </div>
     </section>

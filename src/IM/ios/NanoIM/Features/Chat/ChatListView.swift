@@ -385,13 +385,13 @@ struct DistillView: View {
                 } else {
                     CrewdenSection(
                         L("从哪些对话整理？", "Choose conversations"),
-                        footer: L("一次可以整理同一台电脑上的多段对话。", "Choose conversations from one computer at a time.")
+                        footer: L("一次可以整理同一节点上的多段对话。", "Choose conversations from one node at a time.")
                     ) {
                         ForEach(Array(candidates.enumerated()), id: \.element.id) { index, item in
                             if index > 0 { CrewdenDivider() }
                             CrewdenToggleRow(
                                 title: item.title,
-                                subtitle: item.source_node_id.map { L("设备：", "Computer: ") + $0 },
+                                subtitle: item.source_node_id.map { L("节点：", "Node: ") + $0 },
                                 isOn: Binding(get: { selected.contains(item.id) }, set: {
                                     if $0 { selected.insert(item.id) } else { selected.remove(item.id) }
                                     if !executionCandidates.contains(execution) { execution = executionCandidates.count == 1 ? executionCandidates[0] : "" }

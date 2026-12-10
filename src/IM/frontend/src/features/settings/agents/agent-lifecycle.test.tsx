@@ -43,7 +43,7 @@ it('stops while offline without saving a draft and cannot enable until cleanup i
   });
   vi.stubGlobal('fetch', fetch); mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Disable Agent' }));
-  await screen.findByText('The computer is offline. Disabling will continue when it reconnects.');
+  await screen.findByText('The node is offline. Disabling will continue when it reconnects.');
   expect(screen.getByRole('button', { name: 'Disabling…' })).toBeDisabled();
   expect(screen.queryByText('Disabled')).toBeNull();
   expect(screen.getByLabelText('Draft')).toHaveValue('Unsaved name');
@@ -131,7 +131,7 @@ it('keeps a confirmed directory badge when the same stop request returns its ear
   // The open directory already applied the node's confirmation.
   client.setQueryData(key,[{agent_id:'a',lifecycle_disabled:true}]);
   finishStop(Response.json(snapshot('disabled','stopping',2)));
-  await screen.findByText('The computer is offline. Disabling will continue when it reconnects.');
+  await screen.findByText('The node is offline. Disabling will continue when it reconnects.');
   expect(client.getQueryData(key)).toEqual([{agent_id:'a',lifecycle_disabled:true}]);
 });
 

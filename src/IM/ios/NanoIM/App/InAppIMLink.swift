@@ -259,7 +259,7 @@ enum InAppIMRoute: Equatable, Hashable, Sendable {
             if pairBrowser {
                 return text("连接日常 Chrome", "Connect Daily Chrome")
             }
-            return text("节点管理", "Computers")
+            return text("节点管理", "Nodes")
 
         case .settingsModels:
             return text("模型服务", "Model services")

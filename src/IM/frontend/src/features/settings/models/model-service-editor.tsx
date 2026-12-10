@@ -122,11 +122,55 @@ export function serviceDraft(service: ModelService, revision: string): ServiceDr
   };
 }
 
+const KNOWN_PROVIDER_BRAND_NAMES: Readonly<Record<string, string>> = {
+  openai: 'OpenAI',
+  'openai-codex': 'ChatGPT',
+  anthropic: 'Anthropic',
+  deepseek: 'DeepSeek',
+  google: 'Google Gemini',
+  'google-vertex': 'Google Vertex AI',
+  openrouter: 'OpenRouter',
+  xai: 'xAI',
+  groq: 'Groq',
+  mistral: 'Mistral',
+  cerebras: 'Cerebras',
+  together: 'Together AI',
+  fireworks: 'Fireworks AI',
+  perplexity: 'Perplexity',
+  cohere: 'Cohere',
+  bedrock: 'Amazon Bedrock',
+  'amazon-bedrock': 'Amazon Bedrock',
+  azure: 'Azure OpenAI',
+  'azure-openai': 'Azure OpenAI',
+  moonshot: 'Moonshot',
+  siliconflow: 'SiliconFlow',
+  zhipu: 'Zhipu AI',
+  qwen: 'Qwen',
+  dashscope: 'Qwen',
+  minimax: 'MiniMax',
+  volcengine: 'Volcengine',
+  ark: 'Volcengine',
+};
+
+export function formatCatalogProviderName(provider: string, displayName?: string): string {
+  const trimmed = displayName?.trim();
+  if (trimmed && trimmed !== provider) return trimmed;
+  const known = KNOWN_PROVIDER_BRAND_NAMES[provider.toLowerCase()];
+  if (known) return known;
+  return provider
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(part => (part.toLowerCase() === 'ai' ? 'AI' : part.charAt(0).toUpperCase() + part.slice(1)))
+    .join(' ');
+}
+
 /** Initialize a catalog service using its declared model metadata, or a custom API. */
 export function newServiceDraft(revision: string, provider?: CatalogProvider): ServiceDraft {
   const model = provider?.models[0];
   return {
-    revision, source: provider?.provider ?? 'custom', display_name: provider?.display_name ?? '',
+    revision,
+    source: provider?.provider ?? 'custom',
+    display_name: provider ? formatCatalogProviderName(provider.provider, provider.display_name) : '',
     protocol: provider ? undefined : 'openai-completions', base_url: '', api_key: '', credential_stored: false,
     models: [model ? {
       id: model.id, display_name: model.name, context_window: model.contextWindow,
@@ -336,7 +380,7 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled}
           options={[
-            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
             { value: 'custom', label: text('自定义 API', 'Custom API') },
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
@@ -356,18 +400,20 @@ export function ModelServiceEditor({
           value={draft.source}
           disabled={disabled || !!draft.provider}
           options={[
-            ...(!provider ? [{ value: draft.source, label: draft.source }] : []),
-            ...catalog.map(p => ({ value: p.provider, label: p.display_name })),
+            ...(!provider ? [{ value: draft.source, label: formatCatalogProviderName(draft.source) }] : []),
+            ...catalog.map(p => ({ value: p.provider, label: formatCatalogProviderName(p.provider, p.display_name) })),
           ]}
           onValueChange={val => onChange(newServiceDraft(draft.revision, catalog.find(p => p.provider === val)))}
         />
         {!firstRun && <small>{draft.provider ? text('服务商创建后固定。其他地址或凭据可添加自定义服务。', 'The provider is fixed. Add a custom API for another endpoint or credential.') : text('使用服务商默认连接方式和模型目录。多套凭据请添加自定义服务。', 'Uses provider defaults and its model catalog. Use a custom API for additional credentials.')}</small>}
       </div>
     )}
-    {(!firstRun || custom) && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
+    {!firstRun && <label>{text('服务名称', 'Service name')}<input value={draft.display_name} required maxLength={100} onChange={e => change({ display_name: e.target.value })} placeholder={text('例如：团队模型服务', 'For example: Team models')} /></label>}
     {custom && <div className="model-grid">
-      <label>{text('API 地址', 'API URL')}
+      <div className="model-field">
+        <label htmlFor={`${prefix}-base-url`}>{text('API 地址', 'API URL')}</label>
         <input
+          id={`${prefix}-base-url`}
           type="url"
           required
           value={draft.base_url}
@@ -382,7 +428,7 @@ export function ModelServiceEditor({
             )}
           </small>
         )}
-      </label>
+      </div>
       <div className="model-field">
         <label htmlFor={`${prefix}-protocol`}>{text('协议', 'Protocol')}</label>
         <ModelSelect
@@ -400,8 +446,10 @@ export function ModelServiceEditor({
         />
       </div>
     </div>}
-    <label>{text('API Key', 'API Key')}
+    <div className="model-field">
+      <label htmlFor={`${prefix}-api-key`}>{text('API Key', 'API Key')}</label>
       <input
+        id={`${prefix}-api-key`}
         aria-label="API Key"
         type="password"
         autoComplete="off"
@@ -413,10 +461,12 @@ export function ModelServiceEditor({
         {draft.credential_stored
           ? text('已保存 · 留空保留，输入新密钥则替换。', 'Key saved · leave blank to keep it, or enter a replacement.')
           : isGemini
-            ? text('Gemini API 协议必须填写 API Key；凭据只保存在所选电脑，保存后不会回显。', 'Gemini API requires an API key. Credentials stay on the selected computer and are never shown again.')
-            : text('凭据只保存在所选电脑，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected computer and are never shown again. Leave blank for a keyless service.')}
+            ? text('Gemini API 协议必须填写 API Key；凭据只保存在本机。', 'Gemini API requires an API key. Stored on this computer only.')
+            : firstRun
+              ? text('仅保存在当前节点；本地免密服务可留空。', 'Stored on this node only · leave blank for keyless local services.')
+              : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
       </small>
-    </label>
+    </div>
     {!firstRun && <>
       <div className="model-subhead">
         <h3>{text('模型', 'Models')}</h3>
@@ -588,6 +638,5 @@ export function ModelServiceEditor({
       </div>;
     })}
     {!custom && <details><summary>{text('高级设置', 'Advanced settings')}</summary><label>{text('API 地址覆盖（可选）', 'API URL override (optional)')}<input type="url" value={draft.base_url} onChange={e => change({ base_url: e.target.value })} placeholder={text('留空使用服务商默认地址', 'Leave blank for the provider default')} /></label></details>}
-    {firstRun && <p className="model-hint">{text('先接通一个模型即可。更多模型和详细配置，可以之后在“模型服务”中调整。', 'One model is enough to start. Add more models and adjust details later in Model services.')}</p>}
   </fieldset>;
 }

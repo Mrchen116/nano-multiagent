@@ -18,6 +18,7 @@ import * as Label from "@radix-ui/react-label";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useBlocker, useNavigate, useParams } from "react-router-dom";
 
+import { isDesktopSoloMode } from "../../../desktop/desktop-context";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
@@ -76,6 +77,7 @@ function normalizeDraft(draft: CreateAgentFormState, modelOptions: ModelOption[]
     agent_id: draft.agent_id.trim(),
     initial_role: draft.initial_role?.trim() ? draft.initial_role : undefined,
     ...fields,
+    collaboration_scope: isDesktopSoloMode() ? "owner_only" : draft.collaboration_scope,
     reasoning_effort: normalizeReasoningEffort(modelOptions, fields.default_model, draft.reasoning_effort),
     worker_policy: draft.work_mode === "single_thread" ? null : (draft.worker_policy ?? null),
     workspace_root: draft.workspace_root?.trim() || null,
@@ -188,7 +190,11 @@ export function AgentCreatePage() {
   const zh = i18n.language.startsWith("zh");
   const isMobile = useIsMobile();
   const [refreshWorkersError, setRefreshWorkersError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<CreateAgentFormState>(() => ({...EMPTY_DRAFT,avatar_variant:avatarVariantFor(randomUuid())}));
+  const [draft, setDraft] = useState<CreateAgentFormState>(() => ({
+    ...EMPTY_DRAFT,
+    collaboration_scope: isDesktopSoloMode() ? "owner_only" : EMPTY_DRAFT.collaboration_scope,
+    avatar_variant: avatarVariantFor(randomUuid()),
+  }));
   const [selectedNodeId, setSelectedNodeId] = useState(nodeId);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("default");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);

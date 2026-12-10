@@ -29,6 +29,8 @@ export interface ImContext {
   allowPrivateHttp?: boolean;
   releaseBaseUrl?: string;
   officialReleases?: import("./official-release.js").OfficialReleaseRegistry;
+  soloMode?: boolean;
+  soloBootstrapSecret?: string;
   /** Optional clock override injected exclusively by offline EvaluationChat harnesses. */
   now?: () => number;
 }

@@ -209,11 +209,19 @@ sequenceDiagram
 
 | 平台 | 处置方式 | 说明与验证投影 |
 |---|---|---|
-| `Web` | `shared` | `src/IM/frontend` 在 `isDesktopSoloMode()` 为 `true` 时自动把无 PA/无历史本机用户导向 `/onboarding`（跳过 Step 0）、在 `UserMenu` / `MePage` / `AccountPage` / `OnboardingPage` / `PersonalAgentDialog` / `AgentCreatePage` / `AgentDetailPage` 精简不适用多租户与密码入口、提供通用 `DesktopWorkspaceSwitchDialog` 与 `DesktopServerBar` 双向切服入口；普通浏览器访问远端/自建 IM 时 `isDesktopSoloMode()` 恒为 `false`，体验零变化。 |
-| `Desktop (macOS)` | `native-sync` | Apple Silicon DMG 归档纳入 `apps/im-server`（含 arm64 `sharp`）、递增 `shell_protocol` 至 `3`；Rust 宿主实现 `local_im.rs` 单实例排他与管道 EOF 父进程死亡联动、双键模型与 `local-admin --config`、内存密钥自举与 30 天过期自愈、宿主准备/诊断页即时「连接团队」入口、全路径停机与异步安全热更新回滚。 |
+| `Web` | `shared` | `src/IM/frontend` 在 `isDesktopSoloMode()` 为 `true` 时自动把无 PA/无历史本机用户导向两步 `/onboarding`（跳过 Step 0，支持 ChatGPT 一键直登、标准品牌服务商名与「怎么称呼你」）、在 `UserMenu` / `MePage` / `AccountPage` / `ConversationSidebar`（隐藏「同事」分类并在 `+` 菜单提供「加入团队」） / `NodesPage`（隐藏无效「连接节点」） / `PersonalAgentDialog` / `AgentCreatePage` / `AgentDetailPage` 精简不适用多租户与密码入口、提供自然语言「加入团队 / 回到个人空间」双向切服入口，并将宿主实体统一称为「节点」；普通浏览器访问远端/自建 IM 时 `isDesktopSoloMode()` 恒为 `false`。 |
+| `Desktop (macOS)` | `native-sync` | Apple Silicon DMG 归档纳入 `apps/im-server`（含 arm64 `sharp`）、递增 `shell_protocol` 至 `3`；Rust 宿主实现 `local_im.rs` 单实例排他与管道 EOF 父进程死亡联动、系统用户称呼自动探测（`id -F` / 环境变量回退）、双键模型与 `local-admin --config`、内存密钥自举与 30 天过期自愈、宿主准备/诊断页即时「加入团队」入口、托盘菜单「节点与运行设置…」同步、全路径停机与异步安全热更新回滚。 |
 | `Desktop (Windows)` | `native-sync` | Windows x64 Setup 归档纳入 `apps/im-server`（含 win32-x64 `sharp`）、递增 `shell_protocol` 至 `4`；Rust 宿主同 macOS 并使用 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）绑定父进程死亡清理及命名管道 IPC 隔离，并在安装器首启与覆盖升级 CI 冒烟验证。 |
-| `iOS` | `platform-exempt` | 原生 iOS 客户端不内嵌 IM 服务端；仅同步生成 `GeneratedContracts.swift` 与 `NativeHTTPValidation.js` 兼容 `GET /im/v1/auth/config` 新增的可选 `solo_mode` 字段（缺省安全回退为 `false`），无原生 UI 或运行行为变化。 |
-| `Node (macOS / Windows / Linux)` | `shared` | 复用既有 `apps/node` 的 `local-admin --config` 与 `connect/inspect/lifecycle` 契约，不破坏 Linux 独立后台节点与远端连接行为。 |
+| `iOS` | `native-sync` | 原生 iOS 客户端同步生成 `GeneratedContracts.swift` 与 `NativeHTTPValidation.js` 兼容 `GET /im/v1/auth/config` 新增的可选 `solo_mode` 字段，并同步将全端宿主实体文案由「电脑」统一为「节点」（如「我的节点」「选择节点」「节点离线」等，保留 `computer_use`「电脑操作」与手机发链接到电脑指代）。 |
+| `Node (macOS / Windows / Linux)` | `native-sync` | 复用 `apps/node` 的 `local-admin --config` 与 `connect/inspect/lifecycle` 契约，并在 `apps/node/src/model-setup.ts`（配合 `packages/dsh-integration/src/model-setup.ts`）使 ChatGPT 订阅（`openai-codex`）登录一次挂载目录全部可用模型、以旗舰模型为默认并只探测主模型连通性。 |
+
+### 真机体验快修补充（As-built，事后形成）
+
+用户在真机试玩 `Crewden.app` 后选择快修模式打磨体验，实际增量实现如下：
+1. **本机身份去工程占位**：`apps/desktop/src/local_im.rs` 新增 `detect_os_user_display_name()` 并在 `POST /im/v1/auth/solo-bootstrap` 传入 `display_name`；`apps/im-server/src/identity.ts` 优先采用系统用户名（缺省回退 `"我"`），且对仍持旧默认占位（`"本机用户"` / `"Local User"` / `"我"` / `"Me"`）的存量行幂等修复，保留用户手改昵称；开箱第二步补充「怎么称呼你」调用 `PATCH /im/v1/me` 更新显示名；个人菜单与账号页在 Solo 模式下以「个人空间」替代 `@local`。
+2. **自然语言团队入口与个人空间去死胡同**：跨宿主准备页、诊断页、`DesktopWorkspaceSwitchDialog`、`DesktopServerBar`、`DesktopServerSwitchModal`、`UserMenu`、`MePage`、`AccountPage` 统一去除“自建服务器 / IM 服务地址”表述，简化为「加入团队」与「回到个人空间」；Solo 模式下 `ConversationSidebar` 隐藏永远为空的「同事」筛选项并在 `NewConversationMenu`（`+`）内新增「加入团队」，`NodesPage` 隐藏无效的「连接节点」按钮。
+3. **ChatGPT 订阅一键直登与两步开箱视觉对齐**：`ModelServicesPanel` 移除未登录前的模型下拉选择，授权成功后由 `apps/node/src/model-setup.ts` 注册 `openai-codex` 目录全部模型（显示名 `ChatGPT`，默认置顶 `gpt-6.2-sol`）；`OnboardingPage` 与 `ModelServiceEditor` 采用固定高度墨线点阵卡片消除切换跳动与焦点框裁切，首次设置隐藏冗余服务名与废话提示、规范内置服务商标准品牌大小写（`OpenAI` / `Anthropic` / `DeepSeek` 等），并在未手改助手名时随语言切换自动联动 `小助理` ↔ `My assistant`。
+4. **全端“节点”术语统一**：Web/Desktop（`zh.json`、`en.json`、`DesktopLocalComputerCard`「本机节点」及设置/引导页）、桌面托盘（`apps/desktop/src/tray.rs`）与原生 iOS（`NanoIM/Features/{Me,Agents,Chat}`、`InAppIMLink.swift`）统一将宿主实体改称「节点 / Node」。
 
 ## 本次审查安排
 

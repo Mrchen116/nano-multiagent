@@ -139,13 +139,13 @@ struct PersonalAssistantSetup: View {
                                 modelOptions
                             }.padding(.vertical, 10)
                         } label: {
-                            Label(L("工作电脑与模型", "Computer and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
+                            Label(L("工作节点与模型", "Node and model"), systemImage: "desktopcomputer").font(.subheadline.weight(.medium))
                         }
                     } else if onboarding.nodes.isEmpty {
                         firstComputer(onboarding)
                     } else {
                         VStack(alignment: .leading, spacing: 15) {
-                            Label(L("工作电脑", "Work computer"), systemImage: "desktopcomputer").font(.title3.bold())
+                            Label(L("工作节点", "Node"), systemImage: "desktopcomputer").font(.title3.bold())
                             computerOptions(onboarding)
                         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 17))
@@ -236,8 +236,8 @@ struct PersonalAssistantSetup: View {
             .background(Color("Butter").opacity(0.7), in: RoundedRectangle(cornerRadius: 18))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("先连接一台电脑", "Connect your first computer")).font(.title.bold())
-                Text(L("助手在电脑上工作，你在手机上和它聊天。先去电脑安装 Crewden，再回来连接。", "Your assistant works on your computer. Install Crewden there, then come back to connect and chat on your phone."))
+                Text(L("先连接一个节点", "Connect your first node")).font(.title.bold())
+                Text(L("助手在节点上工作，你在手机上和它聊天。先去安装并启动 Crewden 节点，再回来连接。", "Your assistant works on your node. Install Crewden there, then come back to connect and chat on your phone."))
                     .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             connectionActions(onboarding)
@@ -251,12 +251,12 @@ struct PersonalAssistantSetup: View {
         NavigationLink {
             SettingsBindingView(client: client, user: user, onAccountUpdated: { Task { await refresh() } })
         } label: {
-            Label(L("已有电脑绑定链接", "I have a binding link"), systemImage: "link")
+            Label(L("已有节点绑定链接", "I have a binding link"), systemImage: "link")
                 .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
         }
         if onboarding.install.available {
             DisclosureGroup(L("用命令安装", "Install with a command")) {
-                Button(copyDone ? L("已复制安装命令", "Installation command copied") : L("复制电脑安装命令", "Copy computer install command"), systemImage: "doc.on.doc") {
+                Button(copyDone ? L("已复制安装命令", "Installation command copied") : L("复制节点安装命令", "Copy node install command"), systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = onboarding.install.command
                     copyDone = true
                 }
@@ -273,14 +273,14 @@ struct PersonalAssistantSetup: View {
                     .disabled(busy)
             }
         } else if !onboarding.nodes.isEmpty {
-            Picker(L("电脑", "Computer"), selection: $draft.nodeID) {
+            Picker(L("节点", "Node"), selection: $draft.nodeID) {
                 ForEach(onboarding.nodes) { item in
                     Text(item.name + " · " + settingsStatus(item.status)).tag(item.id)
                 }
             }.pickerStyle(.menu).disabled(busy).accessibilityIdentifier("assistant.setup.computer")
         }
         if node?.status != "online" && (personal?.creation == nil || alternatives.isEmpty) {
-            Text(node == nil ? L("在电脑上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your computer, then connect it with the binding link.") : L("打开这台电脑上的 Crewden 以继续设置。", "Open Crewden on this computer to continue.")).font(.callout)
+            Text(node == nil ? L("在目标设备上安装 Crewden，然后用绑定链接连接。", "Install Crewden on your node, then connect it with the binding link.") : L("启动此节点上的 Crewden 以继续设置。", "Start Crewden on this node to continue.")).font(.callout)
             connectionActions(onboarding)
         }
     }

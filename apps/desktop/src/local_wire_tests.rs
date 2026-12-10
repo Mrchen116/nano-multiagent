@@ -37,6 +37,7 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
         Some("owner"),
         None,
         None,
+        None,
     )
     .unwrap();
     assert!(inspect.ok);
@@ -49,6 +50,7 @@ async fn desktop_node_cli_pipe_and_web_boot_roundtrip() {
         Some("owner"),
         None,
         Some(&json!({"agent_id":"a","target_path":".","mode":"reveal"})),
+        None,
     )
     .unwrap();
     assert!(!denied.ok);

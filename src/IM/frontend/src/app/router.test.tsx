@@ -283,8 +283,8 @@ describe("app routes", () => {
   it("renders the bind confirmation route", async () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/bind/confirm#token=test-token"] });
 
-    expect(await screen.findByRole("heading", { name: "Connect your computer" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Connect this computer" })).toBeDisabled();
+    expect(await screen.findByRole("heading", { name: "Connect your node" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect this node" })).toBeDisabled();
   });
 
   it("renders the settings agents entry", async () => {

@@ -20,16 +20,16 @@ export function ModelsPage() {
   const hasData = state.data !== undefined;
   const node = state.data?.nodes.find(n => n.node_id === nodeId) ?? state.data?.nodes[0];
   const title = t('settings.models.title');
-  const staleNotice = hasData && state.isError ? <div className="model-notice" role="status"><p>{text('刷新电脑状态失败，当前显示上次读取的结果；正在编辑的内容已保留。', 'Could not refresh computer status. Showing the last known state; your edits are preserved.')}</p><button type="button" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : null;
+  const staleNotice = hasData && state.isError ? <div className="model-notice" role="status"><p>{text('刷新节点状态失败，当前显示上次读取的结果；正在编辑的内容已保留。', 'Could not refresh node status. Showing the last known state; your edits are preserved.')}</p><button type="button" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : null;
   return <section className="model-settings-page"><div className="model-settings-inner">
     {isMobile && <Link className="model-page-back" data-testid="models-page-back" to="/me">‹ {t('me.title')}</Link>}
     {(state.isPending || (!hasData && state.isError) || !node) && <header className="model-settings-heading"><h1>{title}</h1></header>}
-    {state.isPending ? <p>{text('正在读取电脑…', 'Loading computers…')}</p> : !hasData && state.isError ? <div className="model-notice model-error" role="alert"><p>{text('暂时无法读取电脑列表。', 'Could not load your computers.')}</p><button onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : !node ? <>{staleNotice}<div className="model-card model-empty"><h2>{text('先连接运行助手的电脑', 'Connect a computer first')}</h2><p>{text('模型连接和凭据保存在你选择的电脑上。', 'Model connections and credentials stay on the computer you choose.')}</p><Link to="/onboarding">{text('连接电脑 →', 'Connect computer →')}</Link></div></> :
+    {state.isPending ? <p>{text('正在读取节点…', 'Loading nodes…')}</p> : !hasData && state.isError ? <div className="model-notice model-error" role="alert"><p>{text('暂时无法读取节点列表。', 'Could not load your nodes.')}</p><button onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : !node ? <>{staleNotice}<div className="model-card model-empty"><h2>{text('先连接运行助手的节点', 'Connect a node first')}</h2><p>{text('模型连接和凭据保存在你选择的节点上。', 'Model connections and credentials stay on the node you choose.')}</p><Link to="/onboarding">{text('连接节点 →', 'Connect node →')}</Link></div></> :
       <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={setEditing}>
         <div className="model-device">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
           <ModelSelect
-            ariaLabel={text('选择电脑', 'Choose computer')}
+            ariaLabel={text('选择节点', 'Choose node')}
             disabled={editing}
             value={node.node_id}
             triggerClassName="model-device-select"

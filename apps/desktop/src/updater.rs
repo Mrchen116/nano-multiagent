@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
-// Changing the Windows downloader requires an installer update on older shells.
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 3 } else { 2 };
+// Changing the Windows downloader or adding Solo local IM supervision requires an installer update on older shells.
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 4 } else { 3 };
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -515,9 +515,10 @@ pub fn on_server_switched(state: &Arc<HostSharedState>, previous_origin: &str, n
 
 pub fn build_updater_snapshot(state: &HostSharedState) -> DesktopUpdaterSnapshot {
     let cfg = state.host_config.read().unwrap().clone();
+    let storage_key = cfg.storage_key();
     let prefs = read_updater_prefs(&state.paths);
     let ui_active = read_ui_active_file(&state.paths);
-    let bundle = resolve_active_ui_bundle(&state.paths, &cfg.im_origin, state.dev_repo_root.as_deref()).ok();
+    let bundle = resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()).ok();
     let current_version = bundle
         .as_ref()
         .map(|b| b.version.clone())
@@ -526,7 +527,7 @@ pub fn build_updater_snapshot(state: &HostSharedState) -> DesktopUpdaterSnapshot
     let is_source = current_version == "source" && state.seed_archives_dir.is_none();
 
     let map = state.updater.by_origin.lock().unwrap();
-    let rt = map.get(&cfg.im_origin);
+    let rt = map.get(&storage_key);
 
     let mut phase = rt
         .map(|r| r.phase.as_str())
@@ -559,7 +560,7 @@ pub fn build_updater_snapshot(state: &HostSharedState) -> DesktopUpdaterSnapshot
         }
     }
 
-    if ui_active.previous_ui.contains_key(&cfg.im_origin) { phase = "switching".into(); }
+    if ui_active.previous_ui.contains_key(&storage_key) { phase = "switching".into(); }
 
     let capsule_dismissed = match (rt.and_then(|r| r.dismissed_version.as_deref()), target_info.as_ref()) {
         (Some(d), Some(t)) => d == t.version,
@@ -575,7 +576,7 @@ pub fn build_updater_snapshot(state: &HostSharedState) -> DesktopUpdaterSnapshot
         target: target_info,
         progress: rt.and_then(|r| r.progress.clone()),
         active_tasks: rt.map(|r| r.active_tasks).unwrap_or(0),
-        just_updated_version: ui_active.just_updated.get(&cfg.im_origin).cloned(),
+        just_updated_version: ui_active.just_updated.get(&storage_key).cloned(),
         capsule_dismissed,
         active_ui_sha256,
         reload_generation: state.updater.reload_generation.load(Ordering::SeqCst),
@@ -637,7 +638,9 @@ async fn download_verified_file(
                 chunk_opt = stream.next() => {
                     let Some(chunk_res) = chunk_opt else { break; };
                     let cfg = state.host_config.read().unwrap().clone();
-                    if cfg.im_origin != expected_origin || cfg.context_epoch != expected_epoch {
+                    if (cfg.storage_key() != expected_origin && cfg.im_origin != expected_origin)
+                        || cfg.context_epoch != expected_epoch
+                    {
                         return Err(("Server switched".to_string(), "cancelled"));
                     }
                     let chunk = chunk_res.map_err(|e| (e.to_string(), "network_unreachable"))?;
@@ -1021,13 +1024,17 @@ pub fn maybe_auto_apply_when_hidden(state: &Arc<HostSharedState>) {
         return;
     }
     let cfg = state.host_config.read().unwrap().clone();
+    if !state.is_workspace_ready(&cfg) {
+        return;
+    }
+    let storage_key = cfg.storage_key();
     let ui_active = read_ui_active_file(&state.paths);
     let should_apply = {
         let map = state.updater.by_origin.lock().unwrap();
-        map.get(&cfg.im_origin)
+        map.get(&storage_key)
             .filter(|rt| rt.phase == "ready_to_switch" && rt.mode == Some(UpdaterMode::HotBundle))
             .and_then(|rt| rt.target.as_ref())
-            .map(|t| ui_active.rollback_blocked.get(&cfg.im_origin) != Some(&t.sha256) && ui_active.deferred_auto.get(&cfg.im_origin) != Some(&t.sha256))
+            .map(|t| ui_active.rollback_blocked.get(&storage_key) != Some(&t.sha256) && ui_active.deferred_auto.get(&storage_key) != Some(&t.sha256))
             .unwrap_or(false)
     };
     if should_apply {
@@ -1156,33 +1163,77 @@ pub fn remember_served_ui(paths: &DesktopPaths, origin: &str, bundle: &crate::lo
 }
 
 /// Finish a provisional WebView switch only if this document still belongs to that switch.
-pub fn finish_ui_boot(state: &HostSharedState, origin: &str, sha: &str, loaded: bool) {
+pub fn finish_ui_boot(state: &Arc<HostSharedState>, storage_key: &str, sha: &str, loaded: bool) {
     let cfg = state.host_config.read().unwrap();
-    if cfg.im_origin != origin { return; }
+    if cfg.storage_key() != storage_key { return; }
     let mut ui = read_ui_active_file(&state.paths);
-    let Some(active) = ui.origins.get(origin) else { return; };
+    let Some(active) = ui.origins.get(storage_key) else { return; };
     if active.sha256 != sha { return; }
     let version = active.version.clone();
-    let Some(previous) = ui.previous_ui.remove(origin) else { return; };
+    let Some(previous) = ui.previous_ui.remove(storage_key) else { return; };
     if loaded {
-        ui.just_updated.insert(origin.to_string(), version);
+        ui.just_updated.insert(storage_key.to_string(), version);
     } else {
-        ui.origins.insert(origin.to_string(), previous);
-        ui.just_updated.remove(origin);
-        ui.rollback_blocked.insert(origin.to_string(), sha.to_string());
+        ui.origins.insert(storage_key.to_string(), previous.clone());
+        ui.just_updated.remove(storage_key);
+        ui.rollback_blocked.insert(storage_key.to_string(), sha.to_string());
     }
     if write_ui_active_file(&state.paths, &ui).is_err() { return; }
     drop(cfg);
     if !loaded {
         let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(origin.to_string()).or_default();
+        let rt = map.entry(storage_key.to_string()).or_default();
         rt.phase = "failed".into();
         rt.error_code = Some("switch_rolled_back".into());
         drop(map);
+        if storage_key == crate::config::SOLO_STORAGE_KEY {
+            if let Ok(active_path) = state.paths.desktop_active_path(storage_key) {
+                if let Ok(raw) = fs::read_to_string(&active_path) {
+                    if let Ok(mut val) = serde_json::from_str::<Value>(&raw) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("sha256".to_string(), json!(previous.sha256));
+                            obj.insert("version".to_string(), json!(previous.version));
+                            obj.insert("version_root".to_string(), json!(previous.version_root));
+                            obj.insert(
+                                "ui_root".to_string(),
+                                json!(Path::new(&previous.version_root).join("ui").to_string_lossy()),
+                            );
+                            obj.insert("updated_at_epoch".to_string(), json!(now_secs()));
+                            let _ = write_private_json(&active_path, &val);
+                        }
+                    }
+                }
+            }
+            let state_rb = state.clone();
+            tokio::spawn(async move {
+                let _solo_guard = state_rb.solo_transition_lock.lock().await;
+                if !state_rb.host_config.read().unwrap().is_solo() {
+                    return;
+                }
+                let _pause = SoloUpdatePauseGuard::new(&state_rb);
+                crate::host_server::stop_solo_node_only(&state_rb).await;
+                crate::local_im::stop_active_solo_im(&state_rb).await;
+                if let Ok(prev_bundle) = resolve_active_ui_bundle(
+                    &state_rb.paths,
+                    crate::config::SOLO_STORAGE_KEY,
+                    state_rb.dev_repo_root.as_deref(),
+                ) {
+                    match crate::local_im::start_and_bootstrap_solo_for_bundle(&state_rb, &prev_bundle, None).await {
+                        Ok(()) => {
+                            state_rb.set_solo_ready();
+                            refresh_solo_notification_daemon(&state_rb);
+                        }
+                        Err(err) => {
+                            state_rb.set_solo_failed(err.into_message());
+                        }
+                    }
+                }
+            });
+        }
         state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
         state.ui_bridge.reload_webview(None);
     }
-    notify_ui_updater_changed(state, origin);
+    notify_ui_updater_changed(state, storage_key);
 }
 
 /// Safely promote an already-staged `.ready` hot update on startup ONLY when the local node is NOT already online,
@@ -1330,17 +1381,17 @@ pub fn rollback_startup_promotion_if_needed(state: &HostSharedState, im_origin: 
 /// Synchronize `desktop-ui-active.json` when `update-worker.ts` completes or rolls back and hits `/desktop/internal/reload-assets`.
 pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str) {
     let context = state.host_config.read().unwrap();
-    let im_origin = context.im_origin.clone();
-    if expected_origin != im_origin { return; }
+    let storage_key = context.storage_key();
+    if expected_origin != context.im_origin && expected_origin != storage_key { return; }
     let stored_owner = state
         .sessions
         .read()
         .unwrap()
         .by_origin
-        .get(&im_origin)
+        .get(&storage_key)
         .map(|s| s.owner_id.clone());
 
-    if let (Some(owner_id), Ok(conn_dir)) = (stored_owner, state.paths.connection_dir(&im_origin)) {
+    if let (Some(owner_id), Ok(conn_dir)) = (stored_owner, state.paths.connection_dir(&storage_key)) {
         let cfg_path = conn_dir.join("config.yaml");
         let active_path = conn_dir.join(".desktop-active.json");
         let same_owner = fs::read_to_string(&cfg_path)
@@ -1359,7 +1410,7 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
                     ) {
                         if verify_ready_ui_version_root(Path::new(vroot)) {
                             let mut ui_active = read_ui_active_file(&state.paths);
-                            let prev_ptr = ui_active.origins.get(&im_origin).cloned();
+                            let prev_ptr = ui_active.origins.get(&storage_key).cloned();
                             let prev_sha = prev_ptr.as_ref().map(|p| p.sha256.clone());
                             let is_forward_upgrade = match prev_ptr.as_ref() {
                                 Some(prev) => match (parse_strict_semver(ver), parse_strict_semver(&prev.version)) {
@@ -1369,7 +1420,7 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
                                 None => true,
                             };
                             ui_active.origins.insert(
-                                im_origin.clone(),
+                                storage_key.clone(),
                                 DesktopUiOriginPointer {
                                     version: ver.to_string(),
                                     sha256: sha.to_string(),
@@ -1378,11 +1429,11 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
                                 },
                             );
                             if prev_sha.as_deref() != Some(sha) {
-                                ui_active.just_updated.remove(&im_origin);
+                                ui_active.just_updated.remove(&storage_key);
                                 if let Some(previous) = prev_ptr.filter(|_| is_forward_upgrade) {
-                                    ui_active.previous_ui.insert(im_origin.clone(), previous);
+                                    ui_active.previous_ui.insert(storage_key.clone(), previous);
                                 } else {
-                                    ui_active.previous_ui.remove(&im_origin);
+                                    ui_active.previous_ui.remove(&storage_key);
                                 }
                             }
                             let _ = write_ui_active_file(&state.paths, &ui_active);
@@ -1396,13 +1447,13 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
 
     let _ = crate::local_node::reconcile_webview_ui_cache(
         &state.paths,
-        &im_origin,
+        &storage_key,
         state.dev_repo_root.as_deref(),
         state.seed_archives_dir.as_deref(),
     );
     state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
     state.ui_bridge.reload_webview(None);
-    notify_ui_updater_changed(state, &im_origin);
+    notify_ui_updater_changed(state, &storage_key);
 }
 
 fn finish_update_check(
@@ -1448,24 +1499,25 @@ fn finish_hot_bundle_stage(
 }
 
 pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> DesktopUpdaterSnapshot {
-    if !state.is_seed_ready() || !manual && !read_updater_prefs(&state.paths).auto_update {
+    let cfg = state.host_config.read().unwrap().clone();
+    if !state.is_workspace_ready(&cfg) || (!manual && !read_updater_prefs(&state.paths).auto_update) {
         return build_updater_snapshot(&state);
     }
-    let cfg = state.host_config.read().unwrap().clone();
-    let im_origin = cfg.im_origin.clone();
+    let storage_key = cfg.storage_key();
+    let runtime_origin = cfg.runtime_im_origin();
     let context_epoch = cfg.context_epoch;
 
-    let Ok(current_bundle) = resolve_active_ui_bundle(&state.paths, &im_origin, state.dev_repo_root.as_deref()) else {
+    let Ok(current_bundle) = resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()) else {
         return build_updater_snapshot(&state);
     };
     if current_bundle.version == "source" && state.seed_archives_dir.is_none() {
-        return finish_update_check(&state, &im_origin, |rt| rt.phase = "source_mode".to_owned());
+        return finish_update_check(&state, &storage_key, |rt| rt.phase = "source_mode".to_owned());
     }
 
     // Avoid clobbering an active download/switch unless user explicitly clicked Retry on a failed state.
     {
         let mut map = state.updater.by_origin.lock().unwrap();
-        let rt = map.entry(im_origin.clone()).or_default();
+        let rt = map.entry(storage_key.clone()).or_default();
         if matches!(
             rt.phase.as_str(),
             "checking" | "preparing" | "downloading_installer" | "waiting_for_tasks" | "switching"
@@ -1477,26 +1529,26 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         rt.error_code = None;
     }
     if manual {
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
     let res = if cfg!(target_os = "windows") {
-        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &im_origin)
+        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &runtime_origin)
     } else {
-        desktop_http::MAC_MANIFEST.request(&state.http_client, &im_origin)
+        desktop_http::MAC_MANIFEST.request(&state.http_client, &runtime_origin)
     }.send().await;
 
     // Ensure server did not switch while fetching manifest.
     {
         let latest_cfg = state.host_config.read().unwrap().clone();
-        if latest_cfg.im_origin != im_origin || latest_cfg.context_epoch != context_epoch {
+        if latest_cfg.storage_key() != storage_key || latest_cfg.context_epoch != context_epoch {
             return build_updater_snapshot(&state);
         }
     }
 
     let network_failure = |include_empty_phase: bool| {
-        finish_update_check(&state, &im_origin, |rt| {
+        finish_update_check(&state, &storage_key, |rt| {
             if manual || rt.phase == "checking" || (include_empty_phase && rt.phase.is_empty()) {
                 rt.phase = "failed".to_owned();
                 rt.error_code = Some("network_unreachable".to_owned());
@@ -1504,7 +1556,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         })
     };
     let no_target = |phase: &str| {
-        finish_update_check(&state, &im_origin, |rt| {
+        finish_update_check(&state, &storage_key, |rt| {
             rt.phase = phase.to_owned();
             rt.mode = None;
             rt.target = None;
@@ -1515,7 +1567,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     let response = match res {
         Ok(r) => r,
         Err(err) => {
-            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({} {}): {}", im_origin, expected_platform, err));
+            append_host_log(Some(&state.paths), "WARN", &format!("Update check failed ({} {}): {}", runtime_origin, expected_platform, err));
             return network_failure(true);
         }
     };
@@ -1527,14 +1579,14 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             _ => false,
         };
         if unpublished {
-            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &im_origin));
+            let _ = fs::remove_file(advertised_manifest_path(&state.paths, &storage_key));
             return no_target("unpublished");
         }
         return network_failure(status == 503);
     }
 
     let invalid_manifest = || {
-        finish_update_check(&state, &im_origin, |rt| {
+        finish_update_check(&state, &storage_key, |rt| {
             rt.phase = "failed".to_owned();
             rt.error_code = Some("manifest_verification_failed".to_owned());
         })
@@ -1547,7 +1599,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return invalid_manifest();
     };
 
-    let _ = write_private_json(&advertised_manifest_path(&state.paths, &im_origin), &raw_json);
+    let _ = write_private_json(&advertised_manifest_path(&state.paths, &storage_key), &raw_json);
     let Some(mode) = classify_target_release(&current_bundle.version, current_bundle.sha256.as_deref(), &manifest) else {
         return no_target("up_to_date");
     };
@@ -1560,7 +1612,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         let mut cancel_rx_opt = None;
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
+            let rt = map.entry(storage_key.clone()).or_default();
             rt.mode = Some(UpdaterMode::HotBundle);
             rt.target = Some(manifest.clone());
             rt.error_code = None;
@@ -1568,7 +1620,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             if manual {
                 rt.dismissed_version = None;
             }
-            if !manual && read_ui_active_file(&state.paths).rollback_blocked.get(&im_origin) == Some(&manifest.sha256) {
+            if !manual && read_ui_active_file(&state.paths).rollback_blocked.get(&storage_key) == Some(&manifest.sha256) {
                 rt.phase = "failed".to_string();
                 rt.error_code = Some("switch_rolled_back".to_string());
             } else if already_staged {
@@ -1590,19 +1642,19 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
                 rt.progress = None;
             }
         }
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
 
         if already_staged {
             maybe_auto_apply_when_hidden(&state);
         } else if spawn_bg_stage {
             if let Some(cancel_rx) = cancel_rx_opt {
                 let state_bg = state.clone();
-                let origin_bg = im_origin.clone();
+                let key_bg = storage_key.clone();
                 let manifest_bg = manifest.clone();
                 tokio::spawn(async move {
                     let _guard = state_bg.updater.task_lock.lock().await;
-                    let result = stage_hot_bundle(state_bg.clone(), origin_bg.clone(), context_epoch, manifest_bg, cancel_rx).await;
-                    if finish_hot_bundle_stage(&state_bg, &origin_bg, result, "Background") {
+                    let result = stage_hot_bundle(state_bg.clone(), key_bg.clone(), context_epoch, manifest_bg, cancel_rx).await;
+                    if finish_hot_bundle_stage(&state_bg, &key_bg, result, "Background") {
                         maybe_auto_apply_when_hidden(&state_bg);
                     }
                 });
@@ -1619,7 +1671,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             && file_sha256(&installer_file).ok().as_deref() == Some(manifest.installer.sha256.as_str());
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
+            let rt = map.entry(storage_key.clone()).or_default();
             rt.mode = Some(UpdaterMode::Installer);
             rt.target = Some(manifest.clone());
             rt.error_code = None;
@@ -1636,7 +1688,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
                 rt.installer_path = None;
             }
         }
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
     }
 
     build_updater_snapshot(&state)
@@ -1644,20 +1696,20 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
 
 pub async fn set_auto_update_preference(state: Arc<HostSharedState>, auto_update: bool) -> Result<DesktopUpdaterSnapshot, String> {
     write_updater_prefs(&state.paths, &UpdaterPrefsFile { auto_update })?;
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let storage_key = state.host_config.read().unwrap().storage_key();
     if !auto_update {
         let should_cancel = {
             let map = state.updater.by_origin.lock().unwrap();
-            map.get(&im_origin).map(|rt| rt.phase == "preparing").unwrap_or(false)
+            map.get(&storage_key).map(|rt| rt.phase == "preparing").unwrap_or(false)
         };
         if should_cancel {
-            cancel_origin_tasks(&state, &im_origin);
+            cancel_origin_tasks(&state, &storage_key);
         }
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
         return Ok(build_updater_snapshot(&state));
     }
 
-    notify_ui_updater_changed(&state, &im_origin);
+    notify_ui_updater_changed(&state, &storage_key);
     // When re-enabling auto_update, kick off background check/preparation immediately.
     let state_clone = state.clone();
     tokio::spawn(async move {
@@ -1667,29 +1719,34 @@ pub async fn set_auto_update_preference(state: Arc<HostSharedState>, auto_update
 }
 
 pub fn dismiss_updater_notice(state: &HostSharedState, kind: &str) -> DesktopUpdaterSnapshot {
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let storage_key = state.host_config.read().unwrap().storage_key();
     if kind == "just_updated" {
         let mut ui_active = read_ui_active_file(&state.paths);
-        ui_active.just_updated.remove(&im_origin);
+        ui_active.just_updated.remove(&storage_key);
         let _ = write_ui_active_file(&state.paths, &ui_active);
     } else if kind == "capsule" {
         let mut map = state.updater.by_origin.lock().unwrap();
-        if let Some(rt) = map.get_mut(&im_origin) {
+        if let Some(rt) = map.get_mut(&storage_key) {
             rt.dismissed_version = rt.target.as_ref().map(|t| t.version.clone());
         }
     } else if kind == "reopen_capsule" {
         let mut map = state.updater.by_origin.lock().unwrap();
-        if let Some(rt) = map.get_mut(&im_origin) {
+        if let Some(rt) = map.get_mut(&storage_key) {
             rt.dismissed_version = None;
         }
     }
-    notify_ui_updater_changed(state, &im_origin);
+    notify_ui_updater_changed(state, &storage_key);
     build_updater_snapshot(state)
 }
 
-async fn obtain_im_access_token(state: &Arc<HostSharedState>, im_origin: &str, bearer_override: Option<String>) -> Option<(String, String)> {
+async fn obtain_im_access_token(
+    state: &Arc<HostSharedState>,
+    storage_key: &str,
+    runtime_origin: &str,
+    bearer_override: Option<String>,
+) -> Option<(String, String)> {
     if let Some(token) = bearer_override {
-        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, im_origin).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, runtime_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -1701,7 +1758,7 @@ async fn obtain_im_access_token(state: &Arc<HostSharedState>, im_origin: &str, b
             }
         }
     }
-    if let Ok(refreshed) = refresh_stored_session_serialized(state, im_origin).await {
+    if let Ok(refreshed) = refresh_stored_session_serialized(state, storage_key).await {
         let token = refreshed["access_token"].as_str().unwrap_or("").to_string();
         let uid = refreshed["user"]["id"].as_str().unwrap_or("");
         let owner = refreshed["user"]["owner_id"].as_str().unwrap_or(uid).to_string();
@@ -1710,6 +1767,285 @@ async fn obtain_im_access_token(state: &Arc<HostSharedState>, im_origin: &str, b
         }
     }
     None
+}
+
+struct SoloUpdatePauseGuard<'a>(&'a HostSharedState);
+
+impl<'a> SoloUpdatePauseGuard<'a> {
+    fn new(state: &'a HostSharedState) -> Self {
+        state.solo_update_paused.store(true, Ordering::SeqCst);
+        Self(state)
+    }
+}
+
+impl Drop for SoloUpdatePauseGuard<'_> {
+    fn drop(&mut self) {
+        self.0.solo_update_paused.store(false, Ordering::SeqCst);
+    }
+}
+
+fn refresh_solo_notification_daemon(state: &HostSharedState) {
+    let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
+    let daemon_session = state
+        .sessions
+        .read()
+        .unwrap()
+        .by_origin
+        .get(crate::config::SOLO_STORAGE_KEY)
+        .cloned()
+        .map(|session| crate::notifications::ActiveDaemonSession {
+            storage_key: crate::config::SOLO_STORAGE_KEY.to_string(),
+            im_origin: runtime_origin,
+            session,
+        });
+    state.set_notification_session(daemon_session);
+}
+
+/// Atomically switch Solo workspace (`Solo Node + Solo IM + WebView UI`) to a staged `.ready` bundle,
+/// automatically rolling back all pointers and restarting the previous Solo stack if startup fails.
+pub(crate) async fn execute_solo_hot_bundle_switch(
+    state: &Arc<HostSharedState>,
+    expected_epoch: u64,
+    target: &VerifiedDesktopManifest,
+) -> Result<DesktopUpdaterSnapshot, String> {
+    let storage_key = crate::config::SOLO_STORAGE_KEY.to_string();
+    let _solo_guard = state.solo_transition_lock.lock().await;
+    {
+        let cfg = state.host_config.read().unwrap();
+        if !cfg.is_solo() || cfg.context_epoch != expected_epoch {
+            return Ok(build_updater_snapshot(state));
+        }
+    }
+
+    let ready_root = state.paths.desktop_home.join("versions").join(&target.sha256);
+    if !verify_ready_ui_version_root(&ready_root) {
+        return Err("Staged update bundle is not ready".to_string());
+    }
+
+    let previous_bundle =
+        resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
+    let prev_ui_active = read_ui_active_file(&state.paths);
+    let solo_active_path = state.paths.desktop_active_path(&storage_key)?;
+    let prev_active_raw = fs::read_to_string(&solo_active_path).ok();
+
+    {
+        let mut map = state.updater.by_origin.lock().unwrap();
+        if let Some(rt) = map.get_mut(&storage_key) {
+            rt.phase = "switching".to_string();
+            rt.active_tasks = 0;
+            rt.cancel_tx = None;
+        }
+    }
+    notify_ui_updater_changed(state, &storage_key);
+
+    let _pause = SoloUpdatePauseGuard::new(state);
+    crate::host_server::stop_solo_node_only(state).await;
+    crate::local_im::stop_active_solo_im(state).await;
+
+    let root_str = ready_root.to_string_lossy().to_string();
+    let mut next_ui = prev_ui_active.clone();
+    if let Some(pointer) = previous_ui_pointer(&previous_bundle) {
+        next_ui.previous_ui.insert(storage_key.clone(), pointer);
+    }
+    next_ui.origins.insert(
+        storage_key.clone(),
+        DesktopUiOriginPointer {
+            version: target.version.clone(),
+            sha256: target.sha256.clone(),
+            version_root: root_str.clone(),
+            updated_at_epoch: now_secs(),
+        },
+    );
+    next_ui.just_updated.remove(&storage_key);
+    next_ui.rollback_blocked.remove(&storage_key);
+    write_ui_active_file(&state.paths, &next_ui)?;
+
+    if let Some(ref raw) = prev_active_raw {
+        if let Ok(mut val) = serde_json::from_str::<Value>(raw) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("sha256".to_string(), json!(target.sha256));
+                obj.insert("version".to_string(), json!(target.version));
+                obj.insert("version_root".to_string(), json!(root_str));
+                obj.insert("ui_root".to_string(), json!(ready_root.join("ui").to_string_lossy()));
+                obj.insert("updated_at_epoch".to_string(), json!(now_secs()));
+                let _ = write_private_json(&solo_active_path, &val);
+            }
+        }
+    }
+
+    let target_bundle =
+        resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
+    match crate::local_im::start_and_bootstrap_solo_for_bundle(state, &target_bundle, None).await {
+        Ok(()) => {
+            state.set_solo_ready();
+            refresh_solo_notification_daemon(state);
+            {
+                let mut map = state.updater.by_origin.lock().unwrap();
+                if let Some(rt) = map.get_mut(&storage_key) {
+                    rt.phase = "up_to_date".to_string();
+                    rt.mode = None;
+                    rt.target = None;
+                    rt.progress = None;
+                    rt.error_code = None;
+                    rt.node_operation_id = None;
+                }
+            }
+            prune_stale_update_cache(&state.paths, &[target.sha256.clone()]);
+            let _ = crate::local_node::reconcile_webview_ui_cache(
+                &state.paths,
+                &storage_key,
+                state.dev_repo_root.as_deref(),
+                state.seed_archives_dir.as_deref(),
+            );
+            state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
+            state.ui_bridge.reload_webview(None);
+            notify_ui_updater_changed(state, &storage_key);
+            Ok(build_updater_snapshot(state))
+        }
+        Err(fail) => {
+            let reason = fail.into_message();
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!(
+                    "Solo hot-bundle switch to {} ({}) failed ({}); rolling back to {}",
+                    target.version, target.sha256, reason, previous_bundle.version
+                ),
+            );
+            let mut restored_ui = prev_ui_active;
+            restored_ui.previous_ui.remove(&storage_key);
+            restored_ui.just_updated.remove(&storage_key);
+            restored_ui
+                .rollback_blocked
+                .insert(storage_key.clone(), target.sha256.clone());
+            let _ = write_ui_active_file(&state.paths, &restored_ui);
+            if let Some(raw) = prev_active_raw {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    let _ = write_private_json(&solo_active_path, &val);
+                }
+            } else {
+                let _ = fs::remove_file(&solo_active_path);
+            }
+
+            match crate::local_im::start_and_bootstrap_solo_for_bundle(state, &previous_bundle, None).await {
+                Ok(()) => {
+                    state.set_solo_ready();
+                    refresh_solo_notification_daemon(state);
+                }
+                Err(rb_err) => {
+                    state.set_solo_failed(rb_err.into_message());
+                }
+            }
+
+            {
+                let mut map = state.updater.by_origin.lock().unwrap();
+                let rt = map.entry(storage_key.clone()).or_default();
+                rt.phase = "failed".to_string();
+                rt.error_code = Some("switch_rolled_back".to_string());
+                rt.progress = None;
+                rt.node_operation_id = None;
+                rt.cancel_tx = None;
+            }
+            let _ = crate::local_node::reconcile_webview_ui_cache(
+                &state.paths,
+                &storage_key,
+                state.dev_repo_root.as_deref(),
+                state.seed_archives_dir.as_deref(),
+            );
+            state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
+            state.ui_bridge.reload_webview(None);
+            notify_ui_updater_changed(state, &storage_key);
+            Ok(build_updater_snapshot(state))
+        }
+    }
+}
+
+fn spawn_solo_task_drain_poller(
+    state: Arc<HostSharedState>,
+    expected_epoch: u64,
+    target: VerifiedDesktopManifest,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        let storage_key = crate::config::SOLO_STORAGE_KEY.to_string();
+        loop {
+            tokio::select! {
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        let mut ui = read_ui_active_file(&state.paths);
+                        ui.deferred_auto.insert(storage_key.clone(), target.sha256.clone());
+                        let _ = write_ui_active_file(&state.paths, &ui);
+                        {
+                            let mut map = state.updater.by_origin.lock().unwrap();
+                            if let Some(rt) = map.get_mut(&storage_key) {
+                                rt.phase = "ready_to_switch".to_string();
+                                rt.active_tasks = 0;
+                                rt.cancel_tx = None;
+                            }
+                        }
+                        notify_ui_updater_changed(&state, &storage_key);
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+
+            if *cancel_rx.borrow() {
+                return;
+            }
+            let cfg = state.host_config.read().unwrap().clone();
+            if !cfg.is_solo() || cfg.context_epoch != expected_epoch || state.shutdown_tx.lock().unwrap().is_none() {
+                return;
+            }
+            let owner_opt = state
+                .sessions
+                .read()
+                .unwrap()
+                .by_origin
+                .get(&storage_key)
+                .map(|s| s.owner_id.clone());
+            let mut active_tasks: u64 = 0;
+            if let (Some(owner_id), Ok(bundle)) = (
+                owner_opt,
+                resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()),
+            ) {
+                let paths_cl = state.paths.clone();
+                let runtime_cl = cfg.runtime_im_origin();
+                if let Ok(Ok(inspected)) = tokio::task::spawn_blocking(move || {
+                    crate::local_node::run_local_admin_sync(
+                        &paths_cl,
+                        &bundle,
+                        &runtime_cl,
+                        LocalAdminCommand::Inspect,
+                        Some(&owner_id),
+                        None,
+                        None,
+                        Some(crate::config::SOLO_STORAGE_KEY),
+                    )
+                })
+                .await
+                {
+                    if inspected.ok {
+                        active_tasks = inspected.body["active_tasks"].as_u64().unwrap_or(0);
+                    }
+                }
+            }
+            if active_tasks > 0 {
+                {
+                    let mut map = state.updater.by_origin.lock().unwrap();
+                    if let Some(rt) = map.get_mut(&storage_key) {
+                        rt.phase = "waiting_for_tasks".to_string();
+                        rt.active_tasks = active_tasks;
+                    }
+                }
+                notify_ui_updater_changed(&state, &storage_key);
+                continue;
+            }
+
+            let _ = execute_solo_hot_bundle_switch(&state, expected_epoch, &target).await;
+            return;
+        }
+    });
 }
 
 pub async fn apply_desktop_update(
@@ -1725,12 +2061,13 @@ async fn apply_desktop_update_internal(
     silent_auto: bool,
 ) -> Result<DesktopUpdaterSnapshot, String> {
     let cfg = state.host_config.read().unwrap().clone();
-    let im_origin = cfg.im_origin.clone();
+    let storage_key = cfg.storage_key();
+    let runtime_origin = cfg.runtime_im_origin();
     let context_epoch = cfg.context_epoch;
 
     let (mode, target_opt, current_phase) = {
         let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&im_origin);
+        let rt = map.get(&storage_key);
         (
             rt.and_then(|r| r.mode),
             rt.and_then(|r| r.target.clone()),
@@ -1751,7 +2088,7 @@ async fn apply_desktop_update_internal(
         let (tx, rx) = watch::channel(false);
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let Some(rt) = map.get_mut(&im_origin) else {
+            let Some(rt) = map.get_mut(&storage_key) else {
                 drop(map);
                 return Ok(build_updater_snapshot(&state));
             };
@@ -1772,16 +2109,17 @@ async fn apply_desktop_update_internal(
             });
             rt.cancel_tx = Some(tx.clone());
         }
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
 
         let state_bg = state.clone();
+        let key_bg = storage_key.clone();
         tokio::spawn(async move {
             // Shares the writer lock with cache staging. A cancelled task cannot publish over its successor.
             let _guard = state_bg.updater.task_lock.lock().await;
             let result = installer_download::download(
-                &target.installer, &dest, rx, &state_bg, &im_origin, context_epoch, |downloaded| {
+                &target.installer, &dest, rx, &state_bg, &key_bg, context_epoch, |downloaded| {
                     let mut map = state_bg.updater.by_origin.lock().unwrap();
-                    if let Some(rt) = map.get_mut(&im_origin) {
+                    if let Some(rt) = map.get_mut(&key_bg) {
                         if rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
                             rt.progress = Some(UpdaterProgress {
                                 downloaded_bytes: downloaded,
@@ -1794,7 +2132,7 @@ async fn apply_desktop_update_internal(
             ).await;
             let ready = {
                 let mut map = state_bg.updater.by_origin.lock().unwrap();
-                let Some(rt) = map.get_mut(&im_origin) else { return; };
+                let Some(rt) = map.get_mut(&key_bg) else { return; };
                 if !rt.cancel_tx.as_ref().is_some_and(|active| active.same_channel(&tx)) {
                     return;
                 }
@@ -1818,7 +2156,7 @@ async fn apply_desktop_update_internal(
             if ready {
                 prune_stale_update_cache(&state_bg.paths, &[target.installer.sha256]);
             }
-            notify_ui_updater_changed(&state_bg, &im_origin);
+            notify_ui_updater_changed(&state_bg, &key_bg);
         });
         return Ok(build_updater_snapshot(&state));
     }
@@ -1832,7 +2170,7 @@ async fn apply_desktop_update_internal(
         let (tx, rx) = watch::channel(false);
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            let rt = map.entry(im_origin.clone()).or_default();
+            let rt = map.entry(storage_key.clone()).or_default();
             rt.phase = "preparing".to_string();
             rt.error_code = None;
             rt.progress = Some(UpdaterProgress {
@@ -1842,10 +2180,10 @@ async fn apply_desktop_update_internal(
             });
             rt.cancel_tx = Some(tx);
         }
-        notify_ui_updater_changed(&state, &im_origin);
+        notify_ui_updater_changed(&state, &storage_key);
         let _guard = state.updater.task_lock.lock().await;
-        let result = stage_hot_bundle(state.clone(), im_origin.clone(), context_epoch, target.clone(), rx).await;
-        if !finish_hot_bundle_stage(&state, &im_origin, result, "On-demand") {
+        let result = stage_hot_bundle(state.clone(), storage_key.clone(), context_epoch, target.clone(), rx).await;
+        if !finish_hot_bundle_stage(&state, &storage_key, result, "On-demand") {
             return Ok(build_updater_snapshot(&state));
         }
     }
@@ -1853,13 +2191,13 @@ async fn apply_desktop_update_internal(
     // Re-verify server did not switch during staging.
     {
         let latest_cfg = state.host_config.read().unwrap().clone();
-        if latest_cfg.im_origin != im_origin || latest_cfg.context_epoch != context_epoch {
+        if latest_cfg.storage_key() != storage_key || latest_cfg.context_epoch != context_epoch {
             return Ok(build_updater_snapshot(&state));
         }
     }
 
-    // Determine local node ownership for `im_origin`.
-    let auth_pair = obtain_im_access_token(&state, &im_origin, bearer_override).await;
+    // Determine local node ownership for `storage_key`.
+    let auth_pair = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await;
     let session_owner = auth_pair
         .as_ref()
         .map(|(_, o)| o.clone())
@@ -1869,7 +2207,7 @@ async fn apply_desktop_update_internal(
                 .read()
                 .unwrap()
                 .by_origin
-                .get(&im_origin)
+                .get(&storage_key)
                 .map(|s| s.owner_id.clone())
         });
 
@@ -1880,20 +2218,22 @@ async fn apply_desktop_update_internal(
 
     if let (Some(owner_id), Ok(bundle)) = (
         session_owner.clone(),
-        resolve_active_bundle(&state.paths, &im_origin, state.dev_repo_root.as_deref()),
+        resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()),
     ) {
         node_at_target = bundle.sha256.as_ref() == Some(&target.sha256);
         let paths_cl = state.paths.clone();
-        let origin_cl = im_origin.clone();
+        let runtime_cl = runtime_origin.clone();
+        let key_cl = storage_key.clone();
         if let Ok(Ok(inspected)) = tokio::task::spawn_blocking(move || {
             crate::local_node::run_local_admin_sync(
                 &paths_cl,
                 &bundle,
-                &origin_cl,
+                &runtime_cl,
                 LocalAdminCommand::Inspect,
                 Some(&owner_id),
                 None,
                 None,
+                Some(&key_cl),
             )
         })
         .await
@@ -1908,10 +2248,33 @@ async fn apply_desktop_update_internal(
 
     let current = state.host_config.read().unwrap().clone();
     let attention = state.ui_bridge.window_attention();
-    if current.im_origin != im_origin || current.context_epoch != context_epoch
+    if current.storage_key() != storage_key || current.context_epoch != context_epoch
         || silent_auto && (attention.window_visible || attention.has_unsaved_form || !read_updater_prefs(&state.paths).auto_update)
     {
         return Ok(build_updater_snapshot(&state));
+    }
+
+    // D7.2: Solo mode coordinates `Solo Node + Solo IM + WebView UI` atomically inside Desktop host.
+    if current.is_solo() {
+        if silent_auto && local_active_tasks > 0 {
+            return Ok(build_updater_snapshot(&state));
+        }
+        if local_active_tasks > 0 {
+            let (tx, rx) = watch::channel(false);
+            {
+                let mut map = state.updater.by_origin.lock().unwrap();
+                if let Some(rt) = map.get_mut(&storage_key) {
+                    rt.phase = "waiting_for_tasks".to_string();
+                    rt.active_tasks = local_active_tasks;
+                    rt.node_operation_id = None;
+                    rt.cancel_tx = Some(tx);
+                }
+            }
+            notify_ui_updater_changed(&state, &storage_key);
+            spawn_solo_task_drain_poller(state.clone(), context_epoch, target, rx);
+            return Ok(build_updater_snapshot(&state));
+        }
+        return execute_solo_hot_bundle_switch(&state, context_epoch, &target).await;
     }
 
     if ownership == "managed_online" && !node_at_target {
@@ -1929,13 +2292,13 @@ async fn apply_desktop_update_internal(
         let update = desktop_http::BeginNodeUpdate {
             request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
         };
-        let op = begin_node_update(&state.http_client, &im_origin, &node_id, &access_token, &update).await?;
+        let op = begin_node_update(&state.http_client, &runtime_origin, &node_id, &access_token, &update).await?;
         let op_id = op.id;
         let op_state = op.state.as_str();
 
         {
             let mut map = state.updater.by_origin.lock().unwrap();
-            if let Some(rt) = map.get_mut(&im_origin) {
+            if let Some(rt) = map.get_mut(&storage_key) {
                 rt.node_id = Some(node_id.clone());
                 rt.node_operation_id = Some(op_id.clone());
                 rt.active_tasks = local_active_tasks;
@@ -1946,18 +2309,18 @@ async fn apply_desktop_update_internal(
                 };
             }
         }
-        notify_ui_updater_changed(&state, &im_origin);
-        spawn_online_node_update_poller(state.clone(), im_origin, context_epoch, node_id, op_id, target, access_token);
+        notify_ui_updater_changed(&state, &storage_key);
+        spawn_online_node_update_poller(state.clone(), storage_key, runtime_origin, context_epoch, node_id, op_id, target, access_token);
         return Ok(build_updater_snapshot(&state));
     }
 
     // Instant local pointer switch (`unbound`, `managed_stopped`, `takeover_available`, or `foreign_owner`).
     let root_str = ready_root.to_string_lossy().to_string();
     let mut ui_active = read_ui_active_file(&state.paths);
-    let previous = resolve_active_ui_bundle(&state.paths, &im_origin, state.dev_repo_root.as_deref())?;
-    if let Some(pointer) = previous_ui_pointer(&previous) { ui_active.previous_ui.insert(im_origin.clone(), pointer); }
+    let previous = resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
+    if let Some(pointer) = previous_ui_pointer(&previous) { ui_active.previous_ui.insert(storage_key.clone(), pointer); }
     ui_active.origins.insert(
-        im_origin.clone(),
+        storage_key.clone(),
         DesktopUiOriginPointer {
             version: target.version.clone(),
             sha256: target.sha256.clone(),
@@ -1965,13 +2328,13 @@ async fn apply_desktop_update_internal(
             updated_at_epoch: now_secs(),
         },
     );
-    ui_active.just_updated.remove(&im_origin);
-    ui_active.rollback_blocked.remove(&im_origin);
+    ui_active.just_updated.remove(&storage_key);
+    ui_active.rollback_blocked.remove(&storage_key);
     write_ui_active_file(&state.paths, &ui_active)?;
 
     // ONLY update `.desktop-active.json` when `managed_stopped` for the SAME owner (never touch `foreign_owner`).
     if ownership == "managed_stopped" {
-        if let Ok(active_path) = state.paths.desktop_active_path(&im_origin) {
+        if let Ok(active_path) = state.paths.desktop_active_path(&storage_key) {
             if let Ok(raw) = fs::read_to_string(&active_path) {
                 if let Ok(mut val) = serde_json::from_str::<Value>(&raw) {
                     if let Some(obj) = val.as_object_mut() {
@@ -1989,7 +2352,7 @@ async fn apply_desktop_update_internal(
 
     {
         let mut map = state.updater.by_origin.lock().unwrap();
-        if let Some(rt) = map.get_mut(&im_origin) {
+        if let Some(rt) = map.get_mut(&storage_key) {
             rt.phase = "up_to_date".to_string();
             rt.mode = None;
             rt.target = None;
@@ -2000,13 +2363,13 @@ async fn apply_desktop_update_internal(
     prune_stale_update_cache(&state.paths, &[target.sha256]);
     let _ = crate::local_node::reconcile_webview_ui_cache(
         &state.paths,
-        &im_origin,
+        &storage_key,
         state.dev_repo_root.as_deref(),
         state.seed_archives_dir.as_deref(),
     );
     state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
     state.ui_bridge.reload_webview(None);
-    notify_ui_updater_changed(&state, &im_origin);
+    notify_ui_updater_changed(&state, &storage_key);
     Ok(build_updater_snapshot(&state))
 }
 
@@ -2048,7 +2411,8 @@ struct NodeUpdateActivity {
 
 fn spawn_online_node_update_poller(
     state: Arc<HostSharedState>,
-    im_origin: String,
+    storage_key: String,
+    runtime_origin: String,
     context_epoch: u64,
     node_id: String,
     op_id: String,
@@ -2059,7 +2423,7 @@ fn spawn_online_node_update_poller(
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let cfg = state.host_config.read().unwrap().clone();
-            if cfg.im_origin != im_origin || cfg.context_epoch != context_epoch || state.shutdown_tx.lock().unwrap().is_none() {
+            if cfg.storage_key() != storage_key || cfg.context_epoch != context_epoch || state.shutdown_tx.lock().unwrap().is_none() {
                 return;
             }
             if !op_id.is_empty() {
@@ -2068,23 +2432,23 @@ fn spawn_online_node_update_poller(
                     .by_origin
                     .lock()
                     .unwrap()
-                    .get(&im_origin)
+                    .get(&storage_key)
                     .and_then(|rt| rt.node_operation_id.as_deref())
                     == Some(op_id.as_str());
                 if !still_active_op {
                     return;
                 }
             }
-            let Ok(res) = desktop_http::NODES.request(&state.http_client, &im_origin).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES.request(&state.http_client, &runtime_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-                if let Some((renewed, _)) = obtain_im_access_token(&state, &im_origin, None).await { token = renewed; }
+                if let Some((renewed, _)) = obtain_im_access_token(&state, &storage_key, &runtime_origin, None).await { token = renewed; }
                 continue;
             }
             let Ok(rows) = res.json::<Vec<NodeUpdateRow>>().await else { continue; };
             let latest = state.host_config.read().unwrap().clone();
-            if latest.im_origin != im_origin || latest.context_epoch != context_epoch { return; }
+            if latest.storage_key() != storage_key || latest.context_epoch != context_epoch { return; }
             let Some(op) = rows.into_iter().find(|row| row.node_id == node_id)
                 .and_then(|row| row.update).and_then(|update| update.operation) else { continue; };
             if op.id != op_id { continue; }
@@ -2095,32 +2459,32 @@ fn spawn_online_node_update_poller(
                         continue;
                     }
                     let mut map = state.updater.by_origin.lock().unwrap();
-                    if let Some(rt) = map.get_mut(&im_origin) {
+                    if let Some(rt) = map.get_mut(&storage_key) {
                         if op_id.is_empty() || rt.node_operation_id.as_deref() == Some(op_id.as_str()) {
                             rt.phase = "waiting_for_tasks".to_string();
                         }
                     }
                     drop(map);
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                 }
                 "switching" | "verifying" | "rolling_back" => {
                     let mut map = state.updater.by_origin.lock().unwrap();
-                    if let Some(rt) = map.get_mut(&im_origin) {
+                    if let Some(rt) = map.get_mut(&storage_key) {
                         rt.phase = "switching".to_string();
                     }
                     drop(map);
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                 }
                 "succeeded" => {
                     let ui = read_ui_active_file(&state.paths);
-                    if ui.origins.get(&im_origin).map(|p| &p.sha256) != Some(&target.sha256)
-                        && ui.rollback_blocked.get(&im_origin) != Some(&target.sha256) {
-                        on_internal_reload_assets(&state, &im_origin);
+                    if ui.origins.get(&storage_key).map(|p| &p.sha256) != Some(&target.sha256)
+                        && ui.rollback_blocked.get(&storage_key) != Some(&target.sha256) {
+                        on_internal_reload_assets(&state, &storage_key);
                     }
                     {
                         let mut map = state.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&im_origin) {
-                            if read_ui_active_file(&state.paths).rollback_blocked.get(&im_origin) == Some(&target.sha256) {
+                        if let Some(rt) = map.get_mut(&storage_key) {
+                            if read_ui_active_file(&state.paths).rollback_blocked.get(&storage_key) == Some(&target.sha256) {
                                 rt.phase = "failed".to_string();
                                 rt.error_code = Some("switch_rolled_back".to_string());
                             } else {
@@ -2132,48 +2496,48 @@ fn spawn_online_node_update_poller(
                         }
                     }
                     prune_stale_update_cache(&state.paths, &[target.sha256]);
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                     return;
                 }
                 "cancelled" => {
                     let mut ui = read_ui_active_file(&state.paths);
-                    ui.deferred_auto.insert(im_origin.clone(), target.sha256.clone());
+                    ui.deferred_auto.insert(storage_key.clone(), target.sha256.clone());
                     let _ = write_ui_active_file(&state.paths, &ui);
                     {
                         let mut map = state.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&im_origin) {
+                        if let Some(rt) = map.get_mut(&storage_key) {
                             rt.phase = "ready_to_switch".to_string();
                             rt.node_operation_id = None;
                         }
                     }
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                     return;
                 }
                 "rolled_back" => {
                     let mut ui = read_ui_active_file(&state.paths);
-                    ui.rollback_blocked.insert(im_origin.clone(), target.sha256.clone());
+                    ui.rollback_blocked.insert(storage_key.clone(), target.sha256.clone());
                     let _ = write_ui_active_file(&state.paths, &ui);
                     {
                         let mut map = state.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&im_origin) {
+                        if let Some(rt) = map.get_mut(&storage_key) {
                             rt.phase = "failed".to_string();
                             rt.error_code = Some("switch_rolled_back".to_string());
                             rt.node_operation_id = None;
                         }
                     }
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                     return;
                 }
                 "failed" | "interrupted" | "recovery_required" => {
                     {
                         let mut map = state.updater.by_origin.lock().unwrap();
-                        if let Some(rt) = map.get_mut(&im_origin) {
+                        if let Some(rt) = map.get_mut(&storage_key) {
                             rt.phase = "failed".to_string();
                             rt.error_code = Some("disk_or_unpack_failed".to_string());
                             rt.node_operation_id = None;
                         }
                     }
-                    notify_ui_updater_changed(&state, &im_origin);
+                    notify_ui_updater_changed(&state, &storage_key);
                     return;
                 }
                 _ => {}
@@ -2186,12 +2550,15 @@ pub async fn cancel_desktop_update(
     state: Arc<HostSharedState>,
     bearer_override: Option<String>,
 ) -> Result<DesktopUpdaterSnapshot, String> {
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
-    cancel_origin_tasks(&state, &im_origin);
+    let (storage_key, runtime_origin) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin())
+    };
+    cancel_origin_tasks(&state, &storage_key);
 
     let (node_id_opt, op_id_opt) = {
         let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&im_origin);
+        let rt = map.get(&storage_key);
         (
             rt.and_then(|r| r.node_id.clone()),
             rt.and_then(|r| r.node_operation_id.clone()),
@@ -2199,22 +2566,22 @@ pub async fn cancel_desktop_update(
     };
 
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
-        let (token, _) = obtain_im_access_token(&state, &im_origin, bearer_override).await
+        let (token, _) = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        request_node_cancellation(&state.http_client, &im_origin, &node_id, &token, &op_id).await?;
+        request_node_cancellation(&state.http_client, &runtime_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }
 
-    notify_ui_updater_changed(&state, &im_origin);
+    notify_ui_updater_changed(&state, &storage_key);
     Ok(build_updater_snapshot(&state))
 }
 
 pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdaterSnapshot, String> {
-    let im_origin = state.host_config.read().unwrap().im_origin.clone();
+    let storage_key = state.host_config.read().unwrap().storage_key();
     let (installer_path, expected_sha) = {
         let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&im_origin).ok_or_else(|| "No installer ready".to_string())?;
+        let rt = map.get(&storage_key).ok_or_else(|| "No installer ready".to_string())?;
         let target = rt.target.as_ref().ok_or_else(|| "No target manifest".to_string())?;
         let path = rt.installer_path.clone().unwrap_or_else(|| {
             state
@@ -2228,7 +2595,7 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
     if let Err(detail) = launch_verified_installer(&state.paths, &installer_path, &expected_sha) {
         append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
         let mut map = state.updater.by_origin.lock().unwrap();
-        if let Some(rt) = map.get_mut(&im_origin) {
+        if let Some(rt) = map.get_mut(&storage_key) {
             if rt.mode == Some(UpdaterMode::Installer) && rt.phase == "installer_ready"
                 && rt.target.as_ref().is_some_and(|target| target.installer.sha256 == expected_sha)
             {
@@ -2238,7 +2605,7 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
             }
         }
         drop(map);
-        notify_ui_updater_changed(state, &im_origin);
+        notify_ui_updater_changed(state, &storage_key);
         return Err(detail);
     }
     Ok(build_updater_snapshot(state))
@@ -2246,17 +2613,21 @@ pub fn open_downloaded_installer(state: &HostSharedState) -> Result<DesktopUpdat
 
 pub fn spawn_updater_daemon(state: Arc<HostSharedState>) {
     tokio::spawn(async move {
-        // Initial startup check shortly after boot / seed unpack.
+        // Initial startup check shortly after boot / seed unpack / Solo ready.
         tokio::time::sleep(Duration::from_millis(1200)).await;
         loop {
             if state.shutdown_tx.lock().unwrap().is_none() {
                 return;
             }
-            if state.is_seed_ready() {
+            let ready = {
+                let cfg = state.host_config.read().unwrap();
+                state.is_workspace_ready(&cfg)
+            };
+            if ready {
                 let _ = check_for_updates(state.clone(), false).await;
                 tokio::time::sleep(Duration::from_secs(30 * 60)).await;
             } else {
-                // Initial seed extraction can outlast the startup delay.
+                // Initial seed extraction or Solo IM startup can outlast the startup delay.
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
@@ -2898,6 +3269,210 @@ mod tests {
         assert!(dismissed.capsule_dismissed);
         let reopened = dismiss_updater_notice(&server.state, "reopen_capsule");
         assert!(!reopened.capsule_dismissed);
+
+        let _ = server.take_shutdown_receiver();
+    }
+
+    #[tokio::test]
+    async fn solo_hot_bundle_switch_rolls_back_dual_pointers_and_blocks_broken_bundle() {
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let make_ui_version = |sha: &str, version: &str| -> PathBuf {
+            let root = paths.desktop_home.join("versions").join(sha);
+            let node_path = root.join(crate::local_node::node_rel_path());
+            fs::create_dir_all(node_path.parent().unwrap()).unwrap();
+            fs::create_dir_all(root.join("ui/frontend")).unwrap();
+            fs::write(&node_path, b"stub-node").unwrap();
+            fs::write(
+                root.join("ui/frontend/index.html"),
+                format!("<!doctype html><html><head><title>{version}</title></head><body>{version}</body></html>"),
+            )
+            .unwrap();
+            fs::write(root.join(".ready"), format!("{sha}\n")).unwrap();
+            root
+        };
+
+        let sha_v1 = "11".repeat(32);
+        let sha_v2_broken = "22".repeat(32);
+        let root_v1 = make_ui_version(&sha_v1, "1.0.0");
+        // Both v1 and v2_broken omit `apps/im-server/lib/main.js` here so `execute_solo_hot_bundle_switch`
+        // deterministically triggers the rollback branch without spawning external Node processes,
+        // and records `switch_rolled_back` + restores both `desktop-ui-active.json` and `solo-local/.desktop-active.json`!
+        let _root_v2 = make_ui_version(&sha_v2_broken, "1.1.0");
+
+        let mut server = crate::host_server::start_host_server_full(
+            paths.clone(),
+            Some("https://placeholder.example.com"),
+            None,
+            None,
+            None,
+            Arc::new(crate::NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let epoch = {
+            let mut cfg = server.state.host_config.write().unwrap();
+            cfg.workspace_mode = crate::config::WorkspaceMode::Solo;
+            cfg.solo_im_port = crate::config::DEFAULT_SOLO_IM_PORT;
+            cfg.im_origin = format!("http://127.0.0.1:{}", crate::config::DEFAULT_SOLO_IM_PORT);
+            cfg.context_epoch = 5;
+            cfg.context_epoch
+        };
+
+        // Seed active pointers for `solo://local` at `v1`
+        let mut ui_active = read_ui_active_file(&paths);
+        ui_active.origins.insert(
+            crate::config::SOLO_STORAGE_KEY.to_string(),
+            DesktopUiOriginPointer {
+                version: "1.0.0".to_string(),
+                sha256: sha_v1.clone(),
+                version_root: root_v1.to_string_lossy().to_string(),
+                updated_at_epoch: 100,
+            },
+        );
+        write_ui_active_file(&paths, &ui_active).unwrap();
+
+        let solo_active_path = paths.desktop_active_path(crate::config::SOLO_STORAGE_KEY).unwrap();
+        write_private_json(
+            &solo_active_path,
+            &json!({
+                "managed_by": "crewden-desktop",
+                "version": "1.0.0",
+                "sha256": sha_v1,
+                "version_root": root_v1.to_string_lossy(),
+                "ui_root": root_v1.join("ui").to_string_lossy(),
+                "user_stopped": true
+            }),
+        )
+        .unwrap();
+
+        let target = VerifiedDesktopManifest {
+            version: "1.1.0".to_string(),
+            source_commit: "aa".repeat(20),
+            sha256: sha_v2_broken.clone(),
+            download_url: "https://github.com/Mrchen116/nano-multiagent/releases/download/v1.1.0/pkg.json".to_string(),
+            package: "pkg.json".to_string(),
+            platform: format!("desktop-{}", current_desktop_platform_id()),
+            size: 512,
+            updater_protocol: CURRENT_UPDATER_PROTOCOL,
+            data_epoch: CURRENT_DATA_EPOCH,
+            shell_protocol: CURRENT_DESKTOP_SHELL_PROTOCOL,
+            installer: VerifiedPlatformInstaller {
+                download_url: "https://github.com/Mrchen116/nano-multiagent/releases/download/v1.1.0/Crewden.dmg".to_string(),
+                filename: "Crewden.dmg".to_string(),
+                sha256: "33".repeat(32),
+                size: 1024,
+            },
+            release_notes: None,
+            macos_distribution: None,
+            release_base_url: None,
+        };
+
+        let snap = execute_solo_hot_bundle_switch(&server.state, epoch, &target)
+            .await
+            .unwrap();
+        assert_eq!(snap.phase, "failed");
+        assert_eq!(snap.error_code.as_deref(), Some("switch_rolled_back"));
+        assert!(!server.state.is_solo_update_paused());
+
+        // Verify both UI pointer and `connections/solo-local/.desktop-active.json` rolled back to v1 (1.0.0)!
+        let after_ui = read_ui_active_file(&paths);
+        assert_eq!(
+            after_ui.origins[crate::config::SOLO_STORAGE_KEY].version,
+            "1.0.0"
+        );
+        assert_eq!(
+            after_ui.origins[crate::config::SOLO_STORAGE_KEY].sha256,
+            sha_v1
+        );
+        assert_eq!(
+            after_ui
+                .rollback_blocked
+                .get(crate::config::SOLO_STORAGE_KEY)
+                .map(String::as_str),
+            Some(sha_v2_broken.as_str())
+        );
+
+        let after_node: Value =
+            serde_json::from_str(&fs::read_to_string(&solo_active_path).unwrap()).unwrap();
+        assert_eq!(after_node["version"], json!("1.0.0"));
+        assert_eq!(after_node["sha256"], json!(sha_v1));
+        assert_eq!(after_node["user_stopped"], json!(true));
+
+        // G1-F2 regression: if 30s WebView boot watchdog triggers rollback while a concurrent
+        // Solo -> Remote switch holds `solo_transition_lock`, the queued rollback task must
+        // re-check `is_solo()` after acquiring the lock and never touch Solo state or Remote notification session.
+        let mut ui_watchdog = read_ui_active_file(&paths);
+        ui_watchdog.previous_ui.insert(
+            crate::config::SOLO_STORAGE_KEY.to_string(),
+            DesktopUiOriginPointer {
+                version: "1.0.0".to_string(),
+                sha256: sha_v1.clone(),
+                version_root: root_v1.to_string_lossy().to_string(),
+                updated_at_epoch: 100,
+            },
+        );
+        ui_watchdog.origins.insert(
+            crate::config::SOLO_STORAGE_KEY.to_string(),
+            DesktopUiOriginPointer {
+                version: "1.1.0".to_string(),
+                sha256: sha_v2_broken.clone(),
+                version_root: _root_v2.to_string_lossy().to_string(),
+                updated_at_epoch: 110,
+            },
+        );
+        write_ui_active_file(&paths, &ui_watchdog).unwrap();
+
+        let solo_lock_guard = server.state.solo_transition_lock.lock().await;
+        finish_ui_boot(
+            &server.state,
+            crate::config::SOLO_STORAGE_KEY,
+            &sha_v2_broken,
+            false,
+        );
+        {
+            let mut cfg = server.state.host_config.write().unwrap();
+            cfg.workspace_mode = crate::config::WorkspaceMode::Remote;
+            cfg.im_origin = "https://team.example.com".to_string();
+            cfg.context_epoch += 1;
+        }
+        server.state.set_solo_ready();
+        let remote_session = crate::notifications::ActiveDaemonSession {
+            storage_key: "https://team.example.com".to_string(),
+            im_origin: "https://team.example.com".to_string(),
+            session: crate::config::StoredSessionEntry {
+                user_id: "u_remote".to_string(),
+                owner_id: "u_remote".to_string(),
+                username: "team_admin".to_string(),
+                refresh_token: "rt_remote".to_string(),
+                updated_at: 200,
+                cached_user: None,
+            },
+        };
+        server.state.set_notification_session(Some(remote_session));
+        drop(solo_lock_guard);
+        // Acquire and drop `solo_transition_lock` once more to guarantee the spawned rollback task ran to completion.
+        let _drain = server.state.solo_transition_lock.lock().await;
+        drop(_drain);
+        assert_eq!(
+            server
+                .state
+                .session_tx
+                .borrow()
+                .as_ref()
+                .map(|s| s.storage_key.as_str()),
+            Some("https://team.example.com"),
+        );
+        assert!(matches!(
+            *server.state.solo_status.read().unwrap(),
+            crate::local_im::SoloStartupState::Ready
+        ));
 
         let _ = server.take_shutdown_receiver();
     }

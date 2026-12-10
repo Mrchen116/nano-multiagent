@@ -47,8 +47,8 @@ struct AgentLifecycleSnapshot: Decodable, Sendable {
     }
     func disablingFeedback(online: Bool) -> String? {
         guard desiredContract == .disabled, !canEnable else { return nil }
-        if !online { return L("电脑离线，联网后会继续停用。", "The computer is offline. Disabling will continue when it reconnects.") }
-        if error_code == "node_upgrade_required" { return L("请更新电脑上的 Crewden 后再停用。", "Update Crewden on the computer to finish disabling.") }
+        if !online { return L("节点离线，联网后会继续停用。", "The node is offline. Disabling will continue when it reconnects.") }
+        if error_code == "node_upgrade_required" { return L("请更新节点上的 Crewden 后再停用。", "Update Crewden on the node to finish disabling.") }
         guard let o = observedContract else { return nil }
         switch o {
         case .stopUnconfirmed: return L("停用还没完成。", "Disabling did not finish.")

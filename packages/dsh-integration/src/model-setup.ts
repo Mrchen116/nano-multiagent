@@ -312,8 +312,11 @@ export class NativeModelSetup {
         }
       }
       transaction.abort.signal.throwIfAborted();
+      const reasoningTargets = candidate.login
+        ? (await this.discoverModels(candidate.provider)).map(m => m.id)
+        : models;
       const resolvedModels: ResolvedModelReasoning[] = [];
-      for (const model of models) {
+      for (const model of reasoningTargets) {
         const reasoning = await resolveModelReasoningInfo(this.ctx, candidate.provider, model);
         if (reasoning) resolvedModels.push({ id: model, reasoning });
       }

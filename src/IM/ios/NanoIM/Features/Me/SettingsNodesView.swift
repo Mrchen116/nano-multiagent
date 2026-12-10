@@ -16,18 +16,18 @@ struct SettingsNodesView: View {
                 Task { await load() }
             }
             if !loaded && error == nil {
-                CrewdenLoadingCard(title: L("正在加载设备…", "Loading devices…"))
+                CrewdenLoadingCard(title: L("正在加载节点…", "Loading nodes…"))
             }
             if loaded && nodes.isEmpty {
                 CrewdenHeroCard(tint: NanoTheme.softAccent.opacity(0.65)) {
                     CrewdenIconBadge(symbol: "desktopcomputer", tone: .brand, size: 40)
-                    Text(L("连接第一台电脑", "Connect your first computer")).font(.title3.bold())
-                    Text(L("助手会在你连接的电脑上工作。", "Your assistants work on the computers you connect."))
+                    Text(L("连接第一个节点", "Connect your first node")).font(.title3.bold())
+                    Text(L("助手会在你连接的节点上工作。", "Your assistants work on the nodes you connect."))
                         .font(.subheadline).foregroundStyle(NanoTheme.muted)
                 }
             }
             if !nodes.isEmpty {
-                CrewdenSection(L("已连接的电脑", "Connected computers"), trailing: "\(nodes.count)") {
+                CrewdenSection(L("已连接的节点", "Connected nodes"), trailing: "\(nodes.count)") {
                     ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
                         if index > 0 { CrewdenDivider(inset: 68) }
                         NavigationLink {
@@ -61,7 +61,7 @@ struct SettingsNodesView: View {
             }
             VStack(spacing: 10) {
                 NavigationLink { ComputerInstallView(client: client) } label: {
-                    Label(L("连接新电脑", "Connect a computer"), systemImage: "plus")
+                    Label(L("连接新节点", "Connect a node"), systemImage: "plus")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(NanoTheme.surface)
@@ -85,7 +85,7 @@ struct SettingsNodesView: View {
                 .buttonStyle(.plain)
             }
         }
-        .navigationTitle(L("我的电脑", "My computers"))
+        .navigationTitle(L("我的节点", "My nodes"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .refreshable { await load() }
         .onAppear { visible = true }
@@ -162,7 +162,7 @@ struct SettingsNodeView: View {
                     } label: {
                         CrewdenNavRow(
                             title: L("模型服务", "Model services"),
-                            subtitle: L("管理此电脑上可用的模型与 API 密钥", "Manage models & keys on this computer"),
+                            subtitle: L("管理此节点上可用的模型与 API 密钥", "Manage models & keys on this node"),
                             symbol: "square.stack.3d.up.fill",
                             tone: .brand
                         )
@@ -185,8 +185,8 @@ struct SettingsNodeView: View {
                         AgentCreateView(client: client, nodeID: node.node_id)
                     } label: {
                         CrewdenNavRow(
-                            title: L("在此设备创建 Agent", "Create agent on this device"),
-                            subtitle: node.status == "online" ? nil : L("设备恢复在线后可创建 Agent。", "Available when the device is online."),
+                            title: L("在此节点创建 Agent", "Create agent on this node"),
+                            subtitle: node.status == "online" ? nil : L("节点恢复在线后可创建 Agent。", "Available when the node is online."),
                             symbol: "plus.circle.fill",
                             tone: node.status == "online" ? .brand : .neutral
                         )
@@ -199,8 +199,8 @@ struct SettingsNodeView: View {
                     ComputerUpdateSection(client: client, nodeID: node.id, update: update, canManage: canManage, refresh: refresh)
                 }
 
-                CrewdenSection(L("设备配置", "Device settings")) {
-                    CrewdenFieldRow(label: L("别名", "Alias"), prompt: L("给这台电脑起个好记的名字", "Friendly alias"), text: $draft.alias)
+                CrewdenSection(L("节点配置", "Node settings")) {
+                    CrewdenFieldRow(label: L("别名", "Alias"), prompt: L("给此节点起个好记的名字", "Friendly alias"), text: $draft.alias)
                     CrewdenDivider()
                     CrewdenToggleRow(title: L("启用中继", "Enable relay"), isOn: $draft.relay_enabled)
                     CrewdenDivider()

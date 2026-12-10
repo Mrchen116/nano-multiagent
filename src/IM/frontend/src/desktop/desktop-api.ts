@@ -65,14 +65,56 @@ async function authedDesktopJson<Result>({path, init, response}: HostRequest<Res
   return response.parse(await res.json());
 }
 
-/** Read current loopback host context (`im_origin`, `context_epoch`, `platform`). */
+import { updateDesktopBootContext } from "./desktop-context";
+
+/** Read current loopback host context (`im_origin`, `context_epoch`, `workspace_mode`, `storage_key`, `platform`). */
 export function getDesktopContext(): Promise<DesktopHostContextResponse> {
   return hostFetchJson(desktopRequest('context'));
 }
 
-/** Switch active IM server origin on the Desktop host and increment `context_epoch`. */
-export function switchDesktopServer(imOrigin: string): Promise<DesktopHostContextResponse> {
-  return hostFetchJson(desktopRequest('switchServer', { im_origin: imOrigin.trim() }));
+export type SwitchDesktopWorkspaceInput =
+  | string
+  | { mode: "solo" }
+  | { mode?: "remote"; im_origin: string };
+
+/** Switch active workspace mode or IM server origin on the Desktop host and increment `context_epoch`. */
+export function switchDesktopServer(target: SwitchDesktopWorkspaceInput): Promise<DesktopHostContextResponse> {
+  const payload =
+    typeof target === "string"
+      ? { mode: "remote" as const, im_origin: target.trim() }
+      : target.mode === "solo"
+        ? { mode: "solo" as const }
+        : { mode: "remote" as const, im_origin: target.im_origin.trim() };
+  return hostFetchJson(desktopRequest('switchServer', payload));
+}
+
+/** Switch Crewden Desktop back to the local zero-login Solo workspace (`storage_key = "solo://local"`). */
+export function switchDesktopToSolo(): Promise<DesktopHostContextResponse> {
+  return switchDesktopServer({ mode: "solo" });
+}
+
+/** Retry local Solo IM + Node startup after a diagnostic failure without leaving Solo mode. */
+export function retryDesktopSoloStartup(): Promise<DesktopHostContextResponse> {
+  return hostFetchJson(desktopRequest('soloRetry'));
+}
+
+/** Synchronize in-memory auth state and `window.__CREWDEN_DESKTOP__` after a workspace switch without revoking preserved sessions. */
+export function applyDesktopWorkspaceSwitchContext(updated: DesktopHostContextResponse): void {
+  useAuthStore.getState().clear({ preservePersistence: true });
+  updateDesktopBootContext({
+    imOrigin: updated.im_origin,
+    contextEpoch: updated.context_epoch,
+    pendingServerSwitch: updated.pending_server_switch ?? null,
+    deepLinkError: updated.deep_link_error ?? null,
+    hasStoredSession: undefined,
+    cachedUser: null,
+    workspaceMode: updated.workspace_mode,
+    storageKey: updated.storage_key,
+    soloAvailable: updated.solo_available,
+    soloStartupState: updated.solo_startup_state,
+    soloStartupError: updated.solo_startup_error ?? null,
+    lastRemoteImOrigin: updated.last_remote_im_origin ?? null,
+  });
 }
 
 /** Dismiss a pending deep-link server switch or blocked deep-link error notice without switching servers. */

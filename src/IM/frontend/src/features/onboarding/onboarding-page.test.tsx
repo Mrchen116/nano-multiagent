@@ -89,9 +89,9 @@ it('shows saved models without developer proxy discovery or a duplicate setup te
 it('returns to computer recovery when an already-created assistant is offline', async () => {
  vi.mocked(getOnboarding).mockResolvedValue({nodes: [{...computer, status: 'offline'}], agents: [{agent_id: 'a', display_name: 'Assistant', node_id: 'device', default_model: 'm', workspace_root: '/a', work_mode: 'global'}], install});
  mount();
- await screen.findByRole('heading', {name: 'Connect your computer'});
+ await screen.findByRole('heading', {name: 'Connect your node'});
  expect(screen.queryByRole('heading', {name: 'Assistant is ready'})).not.toBeInTheDocument();
- expect(screen.getByText(/Run the command on that computer again/)).toBeInTheDocument();
+ expect(screen.getByText(/Run the command on that node again/)).toBeInTheDocument();
 });
 
 it('creates an empty personal chat without sending an old setup goal', async () => {
@@ -152,8 +152,9 @@ it('keeps an API draft when switching to subscription authorization and back', a
  mount();
  await screen.findByLabelText('API Key');
  await userEvent.type(screen.getByLabelText('API Key'),'draft-key');
- await userEvent.click(screen.getByRole('button',{name:'Use a ChatGPT / Codex subscription'}));
- expect(screen.getByRole('button',{name:'Connect Codex account'})).toBeEnabled();
+ await userEvent.click(screen.getByRole('button',{name:'Use ChatGPT subscription'}));
+ expect(screen.getByRole('button',{name:'Sign in with ChatGPT'})).toBeEnabled();
+ expect(screen.queryByLabelText('Subscription model')).not.toBeInTheDocument();
  expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument();
  await userEvent.click(screen.getByRole('button',{name:'Use an API service'}));
  expect(screen.getByLabelText('API Key')).toHaveValue('draft-key');
@@ -168,7 +169,7 @@ it('restores a pending subscription authorization after returning to setup', asy
  mount();
  expect(await screen.findByRole('link',{name:'Open authorization page ↗'})).toHaveAttribute('href','https://example.test/authorize');
  expect(screen.getByRole('button',{name:'Cancel verification'})).toBeEnabled();
- expect(screen.getByRole('button',{name:'Use a ChatGPT / Codex subscription'})).toHaveAttribute('aria-pressed','true');
+ expect(screen.getByRole('button',{name:'Use ChatGPT subscription'})).toHaveAttribute('aria-pressed','true');
  expect(createPersonalAgent).not.toHaveBeenCalled();
 });
 
@@ -178,9 +179,9 @@ it('explains the PA and prerequisites before first-time installation, then remem
  await screen.findByRole('button',{name:'Set up my assistant'});
  expect(screen.getByRole('heading',{name:'Two things to have ready'})).toBeInTheDocument();
  expect(screen.getByRole('link',{name:'Explore my space first'})).toHaveAttribute('href','/chat');
- expect(screen.queryByRole('heading',{name:'Connect your computer'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('heading',{name:'Connect your node'})).not.toBeInTheDocument();
  await userEvent.click(screen.getByRole('button',{name:'Set up my assistant'}));
- await screen.findByRole('heading',{name:'Connect your computer'});
+ await screen.findByRole('heading',{name:'Connect your node'});
  expect(JSON.parse(localStorage.getItem(`nano-onboarding:${TEST_AUTH_USER.id}`)!)).toMatchObject({started:true});
  expect(createPersonalAgent).not.toHaveBeenCalled();
  expect(setupNode).not.toHaveBeenCalled();
@@ -191,7 +192,7 @@ it('resumes installation on a phone with handoff first and opt-in computer instr
  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`,JSON.stringify({started:true}));
  vi.mocked(getOnboarding).mockResolvedValue({nodes:[],agents:[],install});
  mount();
- await screen.findByRole('heading',{name:'Connect your computer'});
+ await screen.findByRole('heading',{name:'Connect your node'});
  expect(screen.getByRole('button',{name:'Copy link'})).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'Copy install command'})).not.toBeInTheDocument();
  await userEvent.click(screen.getByRole('button',{name:/View computer installation steps/}));
@@ -246,7 +247,7 @@ it('lets the original browser choose its confirmed computer when the default bro
  localStorage.setItem(`nano-onboarding:${TEST_AUTH_USER.id}`, JSON.stringify({started:true}));
  vi.mocked(getOnboarding).mockResolvedValue({nodes:[computer],agents:[],install});
  mount();
- const choose = await screen.findByRole('combobox', {name:'Choose the computer you just confirmed'});
+ const choose = await screen.findByRole('combobox', {name:'Choose the node you just confirmed'});
  expect(choose).toHaveValue('');
  expect(screen.queryByText('My computer · Connected')).toBeNull();
  await userEvent.selectOptions(choose, computer.node_id);
@@ -273,7 +274,7 @@ it.each([true,false])('resumes a pending assistant after refresh without mixing 
  vi.mocked(createPersonalAgent).mockRejectedValueOnce(new Error('not ready')).mockImplementationOnce(activeReceipt);
  const router=mount();
  await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
- expect(await screen.findByRole('alert')).toHaveTextContent('Your computer has not confirmed creation');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Your node has not confirmed creation');
  expect(router.state.location.pathname).toBe('/onboarding');
  expect(screen.queryByRole('button',{name:'Open personal assistant →'})).not.toBeInTheDocument();
  await userEvent.click(screen.getByRole('button',{name:'Retry setup'}));
@@ -293,14 +294,14 @@ it('retries a stranded assistant on the selected online computer and preserves i
    throw Object.assign(new Error('timeout'),{code:'node_capabilities_timeout'});
  }).mockImplementationOnce(activeReceipt);
  const router=mount();
- await userEvent.selectOptions(await screen.findByRole('combobox',{name:'Choose computer'}), 'new');
+ await userEvent.selectOptions(await screen.findByRole('combobox',{name:'Choose node'}), 'new');
  await userEvent.click(await screen.findByRole('button',{name:'Retry setup'}));
  const first=vi.mocked(createPersonalAgent).mock.calls[0][0];
  expect(first).toMatchObject({node_id:'new',display_name:'Kugou',collaboration_scope:'owner_only'});
  expect(first.request_key).not.toBe('old');
  expect(await screen.findByLabelText('Name your assistant')).toHaveValue('Kugou');
  expect(screen.getByRole('button',{name:'Private (you & your assistants)'})).toHaveAttribute('aria-pressed','true');
- expect(screen.getByRole('alert')).toHaveTextContent('Reading your computer runtime capabilities timed out');
+ expect(screen.getByRole('alert')).toHaveTextContent('Reading your node runtime capabilities timed out');
  await userEvent.click(screen.getByRole('button',{name:'Check and retry'}));
  await screen.findByText('Chat opened');
  expect(vi.mocked(createPersonalAgent).mock.calls[1][0]).toMatchObject({node_id:'new',request_key:first.request_key,display_name:'Kugou'});
@@ -335,12 +336,12 @@ it('maps pre-persistence node_offline and node_capabilities_timeout errors to di
  await userEvent.type(screen.getByLabelText('Name your assistant'), 'Atlas');
 
  await userEvent.click(screen.getByRole('button', { name: 'Create personal assistant' }));
- expect(await screen.findByRole('alert')).toHaveTextContent('Your selected computer is offline, so creation has not started yet');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Your selected node is offline, so creation has not started yet');
  expect(screen.getByLabelText('Name your assistant')).toHaveValue('Atlas');
 
  await userEvent.click(screen.getByRole('button', { name: 'Check and retry' }));
  await waitFor(() => expect(createPersonalAgent).toHaveBeenCalledTimes(2));
- expect(await screen.findByRole('alert')).toHaveTextContent('Reading your computer runtime capabilities timed out');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Reading your node runtime capabilities timed out');
  expect(vi.mocked(createPersonalAgent).mock.calls[1]![0].request_key).toBe(
    vi.mocked(createPersonalAgent).mock.calls[0]![0].request_key,
  );
@@ -395,7 +396,7 @@ it.each(['leaves', 'disconnects'])('stops confirming a saved receipt when the us
   } else {
     const key = ['onboarding', TEST_AUTH_USER.id];
     await act(async () => { cache.setQueryData(key, {nodes:[{...computer,status:'offline'}], agents:[], install}); });
-    await screen.findByRole('heading', {name:'Connect your computer'});
+    await screen.findByRole('heading', {name:'Connect your node'});
     await act(async () => { cache.setQueryData(key, {nodes:[computer], agents:[], install}); });
   }
   expect(await screen.findByRole('button', {name:'Retry setup'})).toBeEnabled();
@@ -435,7 +436,7 @@ it('stays on computer recovery when the success refresh also reports the target 
   const router = mount(cache);
   await userEvent.click(await screen.findByRole('button',{name:'Create personal assistant'}));
   await waitFor(() => expect(cache.isMutating()).toBe(0));
-  expect(await screen.findByRole('heading',{name:'Connect your computer'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Connect your node'})).toBeInTheDocument();
   expect(router.state.location.pathname).toBe('/onboarding');
 });
 

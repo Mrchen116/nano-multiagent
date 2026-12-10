@@ -224,14 +224,21 @@ export class ModelSetup {
       provider = previous!;
     } else if (input.action === 'login') {
       if (input.provider !== 'openai-codex' || previous) invalid('Choose an unconfigured subscription service');
-      const selected = catalog.find(item => item.provider === 'openai-codex')?.models.find(model => model.id === input.model);
-      if (!selected) throw new ModelSetupError('invalid', 'Choose an available Codex model');
+      const codexCatalog = catalog.find(item => item.provider === 'openai-codex');
+      const selected = codexCatalog?.models.find(model => model.id === input.model);
+      if (!codexCatalog || !selected) throw new ModelSetupError('invalid', 'Choose an available ChatGPT model');
+      const orderedModels = [selected, ...codexCatalog.models.filter(model => model.id !== selected.id)];
       provider = {
-        name: 'openai-codex', native: true, models: [{
-          name: `openai-codex/${selected.id}`, id: selected.id,
+        name: 'openai-codex',
+        display_name: 'ChatGPT',
+        native: true,
+        models: orderedModels.map(entry => ({
+          name: `openai-codex/${entry.id}`,
+          id: entry.id,
+          ...(entry.name ? { display_name: entry.name } : {}),
           // Installed models inherit their native descriptors. Supplementary entries carry their own.
-          ...(selected.reasoning ? { context_window: selected.contextWindow, input: ['text', 'image'], reasoning: selected.reasoning } : {}),
-        }],
+          ...(entry.reasoning ? { context_window: entry.contextWindow, input: ['text', 'image'], reasoning: entry.reasoning } : {}),
+        })),
       };
     } else {
       if (previous?.name === 'openai-codex') invalid('Subscription services use the login flow');

@@ -300,6 +300,6 @@ describe("Global-mode proactive_planning toggle and task_graph dependency", () =
     const proactiveCheckbox = await screen.findByRole("checkbox", { name: "主动筹划" });
     expect(proactiveCheckbox).toBeDisabled();
     expect(screen.getByRole("button", { name: "保存 Agent" })).toBeDisabled();
-    expect(screen.getByTestId("settings-availability")).toHaveTextContent("电脑离线 · 只读");
+    expect(screen.getByTestId("settings-availability")).toHaveTextContent("节点离线 · 只读");
   });
 });

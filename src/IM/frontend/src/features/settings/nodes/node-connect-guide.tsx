@@ -66,7 +66,7 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
         desktopRecoveryMaterials ? (
           <div className="desktop-action-box">
             <h3>{text('重新安装或打开 Crewden Desktop', 'Reinstall or open Crewden Desktop')}</h3>
-            <p>{text('下载最新安装包覆盖安装，或直接打开桌面客户端恢复这台电脑。', 'Download the latest installer or open Crewden Desktop directly to recover this computer.')}</p>
+            <p>{text('下载最新安装包覆盖安装，或直接打开桌面客户端恢复此节点。', 'Download the latest installer or open Crewden Desktop directly to recover this node.')}</p>
             <div className="desktop-action-row">
               <a className="desktop-btn primary" href={desktopRecoveryMaterials.download_url} target="_blank" rel="noreferrer">{text('下载最新 Crewden Desktop', 'Download latest Crewden Desktop')}</a>
               <a className="desktop-btn" href={desktopRecoveryMaterials.connect_url}>{text('打开 Crewden Desktop', 'Open Crewden Desktop')}</a>

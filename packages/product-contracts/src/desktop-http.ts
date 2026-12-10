@@ -2,7 +2,7 @@ import {validateHttpQuery, type HttpQueryFields} from './im-http-query.js';
 import { nodeUpdateHttp } from './im-node-update-http.js';
 import {z} from 'zod';
 import {desktopUpdaterSnapshot} from './desktop-local.js';
-import {desktopBootPayload, localAdminCommands} from './desktop-local-wire.js';
+import {desktopBootPayload, desktopSoloStartupStates, desktopWorkspaceModes, localAdminCommands} from './desktop-local-wire.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
@@ -26,6 +26,9 @@ const context = z.object({
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
   host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
   deep_link_error: z.string().nullable(),
+  workspace_mode: desktopWorkspaceModes, storage_key: z.string(), solo_available: z.boolean(),
+  solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
+  last_remote_im_origin: z.string().nullable(),
 });
 const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
 const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
@@ -89,6 +92,7 @@ export const desktopHttp = {
   switchServer: jsonRoute('PUT', '/desktop/v1/server', 'json', context),
   dismissPendingServer: jsonRoute('POST', '/desktop/v1/server/pending/dismiss', 'none', ok),
   seedRetry: jsonRoute('POST', '/desktop/v1/seed/retry', 'none', context),
+  soloRetry: jsonRoute('POST', '/desktop/v1/solo/retry', 'none', context),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
@@ -135,6 +139,8 @@ function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)
 
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
+  health: upstream('/health', 'GET'),
+  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
   workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
@@ -164,7 +170,7 @@ interface Bodies {
   updaterCancel: EmptyAction;
   updaterOpenInstaller: EmptyAction;
   updaterDismiss: DesktopUpdaterDismissInput;
-  switchServer: {im_origin: string};
+  switchServer: {mode: 'solo'} | {mode?: 'remote'; im_origin: string};
   openExternal: {url: string};
   localRefreshWorkers: EmptyAction;
   localProbeWorkers: {extra_path?: string; path?: string};

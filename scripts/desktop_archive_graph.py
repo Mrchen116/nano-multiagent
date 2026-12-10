@@ -155,7 +155,7 @@ def build_graph(root: Path, store: Path, foreign_parts: set[str]):
     visited = set()
     store_candidates: dict[str, list[tuple[str, str]]] = {}
     dsh_web_prefixes: list[str] = []
-    pending = [root / "apps/node"]
+    pending = [root / "apps/node", root / "apps/im-server"]
     while pending:
         package = pending.pop().resolve()
         if package in visited:
