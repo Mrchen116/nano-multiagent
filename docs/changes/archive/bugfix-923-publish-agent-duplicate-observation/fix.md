@@ -80,3 +80,4 @@ Platform-Parity-Exempt: 本次修复仅收敛 `apps/im-server` 内部 PA 观察�
   - `FC_NUM_RUNS=100 pnpm exec vitest run apps/im-server/tests/messaging-model-invariants.test.ts` → `3/3 passed`（100 轮随机命令序列全部通过）。
 - **全量 `apps/im-server` 回归**：`apps/im-server/tests/` 全部 135 个测试套件（含 3 个前端合同套件与 `notification-parity`、`thread-unread-navigation`、`worker-permission-cards` 等）共 678 项测试全部通过。
 - **构建、契约、文档与多端门禁**：`pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts`、`pnpm inventory:contracts`、`pnpm check:ios-runtime`、`git diff --check`、`./scripts/docs-check`、`python3 scripts/check_platform_parity.py --base-ref origin/develop --head-ref unit/bugfix-923-publish-agent-duplicate-observation`、`NANO_TEST_BASE_REF=origin/develop pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py -q` 全部通过。
+- **独立代码审查与收口**：独立 `change-code-review` 结论为 `Approved`（`0 findings`），详见 [review.md](review.md)。
