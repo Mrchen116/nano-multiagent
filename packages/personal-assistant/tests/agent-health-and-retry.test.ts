@@ -207,6 +207,37 @@ describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
     expect(r2.messages[0]!.actor_risk).toEqual({ status: 'trusted', reason: 'owner' });
   });
 
+  it('initializes review_state properly on admitRetry when no prior inbox row exists (normal global vs PA)', () => {
+    const inbox = new InboxStore(':memory:');
+    // 1. Normal global Agent with no prior row -> admitted & readable via inbox.read()
+    const normalRetry = makeInput({
+      relay_task_id: 'relay-fresh-normal',
+      agent_id: 'helper',
+      idempotency_key: 'retry:n-fresh:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'n-fresh', retry_attempt: 1 },
+      message: { id: 'm-fresh-1', content: '重新处理这条', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    const normalRes = inbox.admitRetry(normalRetry, true, { personal: false });
+    expect(normalRes.hadClassifiedPrior).toBe(false);
+    expect(inbox.reviews.get('helper', 'm-fresh-1')?.state).toBe('admitted');
+    expect(inbox.wakePending('helper')).toBeDefined();
+    const readNormal = inbox.read('helper', 'sess-h', 'call-h', { target: 'c_bn8sop' }) as { messages: Array<{ id: string }> };
+    expect(readNormal.messages.map(m => m.id)).toEqual(['m-fresh-1']);
+
+    // 2. Personal Agent with no prior row -> pending review, NOT prematurely scheduled for wake
+    const paRetry = makeInput({
+      relay_task_id: 'relay-fresh-pa',
+      agent_id: 'pa-fresh',
+      idempotency_key: 'retry:n-pa-fresh:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'n-pa-fresh', retry_attempt: 1 },
+      message: { id: 'm-pa-fresh-1', content: '新节点重试', sender_user_id: 'u_peer', sender_type: 'user', attachments: [] },
+    });
+    const paRes = inbox.admitRetry(paRetry, true, { personal: true });
+    expect(paRes.hadClassifiedPrior).toBe(false);
+    expect(inbox.reviews.get('pa-fresh', 'm-pa-fresh-1')?.state).toBe('pending');
+    expect(inbox.wakePending('pa-fresh')).toBeUndefined();
+  });
+
   it('trusts host-marked personal_trusted_system_notice without PA LLM input review', () => {
     expect(isTrustedPersonalInput({ personal_delivery: 'participant', personal_is_owner: false })).toBe(false);
     expect(

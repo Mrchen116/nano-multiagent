@@ -6323,6 +6323,7 @@ a.im-md-link--in-app:hover {
   align-items: center;
   gap: 7px;
   font-weight: 600;
+  min-width: 0;
 }
 .chat-failure-notice__dot {
   width: 8px;
@@ -6392,21 +6393,28 @@ a.im-md-link--in-app:hover {
   align-items: center;
   padding: 5px 11px;
   border-radius: 6px;
-  border: 1px solid #f59e0b;
-  background: #f59e0b;
+  border: 1px solid #b45309;
+  background: #b45309;
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .chat-failure-notice__btn:hover:not(:disabled) {
-  background: #d97706;
-  border-color: #d97706;
+  background: #92400e;
+  border-color: #92400e;
 }
 .chat-failure-notice__btn:disabled {
   opacity: 0.65;
   cursor: default;
+}
+.chat-agent-health-banner__link:focus-visible,
+.chat-failure-notice__btn:focus-visible,
+.chat-failure-notice__link:focus-visible,
+.chat-failure-notice__details summary:focus-visible {
+  outline: 2px solid var(--im-accent, #2563eb);
+  outline-offset: 2px;
 }
 .chat-failure-notice__btn--done {
   border-color: #86efac;

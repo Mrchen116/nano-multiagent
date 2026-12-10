@@ -195,28 +195,28 @@ export function AgentProcessingFailedNotice({
 
       {isOwnerView && (
         <div className="chat-failure-notice__actions">
-          {notice.can_retry && onRetryProcessing && (
+          {!isRecovered && notice.can_retry && onRetryProcessing && (
             <button
               type="button"
-              className={`chat-failure-notice__btn${isRecovered ? " chat-failure-notice__btn--done" : ""}`}
-              disabled={isRetrying || isRecovered}
+              className="chat-failure-notice__btn"
+              disabled={isRetrying}
               onClick={() => void handleRetry()}
             >
-              {isRecovered
-                ? t("chat.messagePane.failureNotice.retryDone")
-                : isRetrying
-                  ? t("chat.messagePane.failureNotice.retrying")
-                  : t("chat.messagePane.failureNotice.retry")}
+              {isRetrying
+                ? t("chat.messagePane.failureNotice.retrying")
+                : t("chat.messagePane.failureNotice.retry")}
             </button>
           )}
           {agentId && (
             <>
-              <Link
-                className="chat-failure-notice__link"
-                to={`/settings/agents/${encodeURIComponent(agentId)}`}
-              >
-                {t("chat.messagePane.agentHealth.switchModel")}
-              </Link>
+              {!isRecovered && (
+                <Link
+                  className="chat-failure-notice__link"
+                  to={`/settings/agents/${encodeURIComponent(agentId)}`}
+                >
+                  {t("chat.messagePane.agentHealth.switchModel")}
+                </Link>
+              )}
               <Link
                 className="chat-failure-notice__link"
                 to={`/settings/agents/${encodeURIComponent(agentId)}?view=work`}

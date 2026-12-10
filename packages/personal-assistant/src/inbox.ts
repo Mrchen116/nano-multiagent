@@ -401,7 +401,11 @@ export class InboxStore {
    * Returns whether a previously classified Inbox row existed (so Personal Agents can preserve
    * their `personal_*` boundary/owner metadata without re-waking unclassified rows).
    */
-  admitRetry(input: RelayInput, attention = true): { hadClassifiedPrior: boolean } {
+  admitRetry(
+    input: RelayInput,
+    attention = true,
+    options?: { personal?: boolean },
+  ): { hadClassifiedPrior: boolean } {
     if (this.deletedAgent(input.agent_id) || this.skipped(input)) return { hadClassifiedPrior: false };
     const coreIdentity = (value: RelayInput) => sortedJsonAscii({
       agent: value.agent_id, target: value.conversation_id, id: value.message.id,
@@ -410,11 +414,11 @@ export class InboxStore {
     let hadClassifiedPrior = false;
     writeTransaction(this.db, () => {
       const previous = this.db.prepare('SELECT seq, payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as { seq: number; payload: string } | undefined;
+      const preservedPersonal: Record<string, unknown> = {};
       if (previous) {
         const prevInput = JSON.parse(previous.payload) as RelayInput;
         if (coreIdentity(prevInput) !== coreIdentity(input)) throw new Error('Relay retry identity conflict');
         const prevMeta = (prevInput.metadata ?? {}) as Record<string, unknown>;
-        const preservedPersonal: Record<string, unknown> = {};
         if (prevMeta.personal_unclassified !== true) {
           for (const [k, v] of Object.entries(prevMeta)) {
             if (k.startsWith('personal_') && v !== undefined) {
@@ -423,17 +427,23 @@ export class InboxStore {
           }
           if (Object.keys(preservedPersonal).length > 0) hadClassifiedPrior = true;
         }
-        const mergedInput: RelayInput = {
-          ...input,
-          metadata: {
-            ...preservedPersonal,
-            ...input.metadata,
-          },
-        };
-        const seq = previous.seq;
+      }
+      const needsPersonalClassification = Boolean(options?.personal && !hadClassifiedPrior);
+      const mergedInput: RelayInput = {
+        ...input,
+        metadata: {
+          ...preservedPersonal,
+          ...input.metadata,
+          ...(needsPersonalClassification ? { personal_unclassified: true } : {}),
+        },
+      };
+      const effectiveAttention = needsPersonalClassification ? 0 : Number(attention);
+      let seq: number;
+      if (previous) {
+        seq = previous.seq;
         // Clear prior consumption, read fragments, ingestions, receipts, and cached read snapshots for this seq.
         this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=?,consumed=0 WHERE seq=?')
-          .run(inputTarget(mergedInput), JSON.stringify(mergedInput), Number(attention), seq);
+          .run(inputTarget(mergedInput), JSON.stringify(mergedInput), effectiveAttention, seq);
         this.db.prepare('DELETE FROM fragments WHERE seq=?').run(seq);
         this.db.prepare('DELETE FROM ingestions WHERE seq=?').run(seq);
         this.db.prepare('DELETE FROM receipts WHERE seq=?').run(seq);
@@ -442,30 +452,32 @@ export class InboxStore {
         this.db.prepare("DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(seq);
         this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=? AND EXISTS(SELECT 1 FROM json_each(json_extract(data,'$.fragments')) f WHERE json_extract(f.value,'$.seq')=?)")
           .run(input.agent_id, seq);
-        const nextOrd = (this.db.prepare(`SELECT max(
-          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
-          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
-          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_ord`).get() as { next_ord: number }).next_ord;
         this.db.prepare('DELETE FROM inbox_schedule WHERE seq=?').run(seq);
-        this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
-          .run(seq, input.agent_id, nextOrd, 0);
-        // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
-        this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
-          .run(mergedInput.relay_task_id, mergedInput.agent_id, mergedInput.message.id, JSON.stringify(mergedInput), 'accepted');
-        this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(mergedInput.relay_task_id);
       } else {
-        const nextSeq = (this.db.prepare(`SELECT max(
+        seq = (this.db.prepare(`SELECT max(
           coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
           coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
           coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_seq`).get() as { next_seq: number }).next_seq;
         this.db.prepare('INSERT INTO inbox(seq,agent_id,target,message_id,payload,attention,consumed) VALUES(?,?,?,?,?,?,0)')
-          .run(nextSeq, input.agent_id, inputTarget(input), input.message.id, JSON.stringify(input), Number(attention));
-        this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
-          .run(nextSeq, input.agent_id, nextSeq, 0);
-        this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
-          .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), 'accepted');
-        this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
+          .run(seq, input.agent_id, inputTarget(mergedInput), input.message.id, JSON.stringify(mergedInput), effectiveAttention);
       }
+      // Always initialize/restore review_state so InboxStore.entries() and PA review admission see a valid state.
+      this.reviews.initialize(mergedInput);
+      if (needsPersonalClassification) {
+        this.db.prepare("UPDATE inbox SET review_state='pending' WHERE seq=?").run(seq);
+      } else {
+        this.db.prepare("UPDATE inbox SET review_state='admitted' WHERE seq=? AND review_state IS NULL").run(seq);
+        const nextOrd = (this.db.prepare(`SELECT max(
+          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
+          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
+          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_ord`).get() as { next_ord: number }).next_ord;
+        this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
+          .run(seq, input.agent_id, nextOrd, 0);
+      }
+      // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
+      this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
+        .run(mergedInput.relay_task_id, mergedInput.agent_id, mergedInput.message.id, JSON.stringify(mergedInput), 'accepted');
+      this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(mergedInput.relay_task_id);
     });
     return { hadClassifiedPrior };
   }

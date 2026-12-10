@@ -322,15 +322,13 @@ export class GlobalAgent {
     const saved = structuredClone(input);
     const isRetryRelay = typeof saved.metadata.retry_notice_message_id === 'string' && saved.metadata.retry_notice_message_id.length > 0;
     if (isRetryRelay && !control) {
-      const { hadClassifiedPrior } = this.options.inbox.admitRetry(saved, !config.personal || true);
+      const { hadClassifiedPrior } = this.options.inbox.admitRetry(saved, true, { personal: Boolean(config.personal) });
+      this.scheduleReceipts();
       if (config.personal && !hadClassifiedPrior) {
         saved.metadata.personal_unclassified = true;
-        this.options.inbox.admitRetry(saved, false);
-        this.scheduleReceipts();
         await this.ingest(saved);
         return;
       }
-      this.scheduleReceipts();
       const binding = await this.main(config);
       await this.wake(config, binding);
       return;

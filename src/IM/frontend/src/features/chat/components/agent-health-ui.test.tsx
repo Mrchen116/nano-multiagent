@@ -167,7 +167,7 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledWith("m_notice_1");
 
-    // Recovered state disables retry and switches style
+    // Recovered state omits retry button and Switch model while keeping View work link
     rerender(
       <MemoryRouter>
         <AgentProcessingFailedNotice
@@ -179,8 +179,14 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId("agent-failure-notice-m_notice_1")).toHaveAttribute("data-retry-state", "recovered");
-    expect(screen.getByRole("button", { name: i18n.t("chat.messagePane.failureNotice.retryDone") })).toBeDisabled();
+    const recoveredCard = screen.getByTestId("agent-failure-notice-m_notice_1");
+    expect(recoveredCard).toHaveAttribute("data-retry-state", "recovered");
+    expect(within(recoveredCard).queryByRole("button")).toBeNull();
+    expect(within(recoveredCard).queryByRole("link", { name: i18n.t("chat.messagePane.agentHealth.switchModel") })).toBeNull();
+    expect(within(recoveredCard).getByRole("link", { name: i18n.t("chat.messagePane.agentHealth.openWork") })).toHaveAttribute(
+      "href",
+      "/settings/agents/pa?view=work",
+    );
 
     // Non-owner view (server-stripped) shows no tech details, no retry button, no links
     rerender(
