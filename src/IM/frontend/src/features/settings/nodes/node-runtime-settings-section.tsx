@@ -34,18 +34,18 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   const detail = err instanceof AgentConfigRequestError ? getAgentConfigRequestDetail(err) : "";
   if (code === "node_updating" || status === 409) {
     return zh
-      ? "电脑正在升级切换中，请等待恢复在线后再试。"
-      : "This computer is currently updating; please try again once it is ready.";
+      ? "节点正在升级切换中，请等待恢复在线后再试。"
+      : "This node is currently updating; please try again once it is ready.";
   }
   if (code === "node_offline" || status === 503) {
     return zh
-      ? "电脑当前离线或未连接，恢复在线后可重试。"
-      : "This computer is currently offline; reconnect and try again.";
+      ? "节点当前离线或未连接，恢复在线后可重试。"
+      : "This node is currently offline; reconnect and try again.";
   }
   if (code === "unregistered_approval_model" || detail.includes("tool_approval_model is not registered")) {
     return zh
-      ? "所选工具审批模型尚未在该电脑注册，请切换为已注册模型或默认跟随。"
-      : "The selected tool approval model is not registered on this computer.";
+      ? "所选工具审批模型尚未在该节点注册，请切换为已注册模型或默认跟随。"
+      : "The selected tool approval model is not registered on this node.";
   }
   if (code === "invalid_worker_runtimes") {
     return zh
@@ -54,8 +54,8 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   }
   if (code === "runtime_settings_timeout" || status === 504) {
     return zh
-      ? "电脑响应超时，请稍后重试。"
-      : "Request timed out while contacting this computer. Please try again.";
+      ? "节点响应超时，请稍后重试。"
+      : "Request timed out while contacting this node. Please try again.";
   }
   return detail || (zh ? fallbackZh : fallbackEn);
 }
@@ -219,16 +219,16 @@ export function NodeRuntimeSettingsSection({
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
         {text(
-          "决定这台电脑向全局助手开放哪些执行引擎，以及工具自动审批使用的模型；修改后免重启即时生效。",
-          "Control which execution engines this computer exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
+          "决定此节点向全局助手开放哪些执行引擎，以及工具自动审批使用的模型；修改后免重启即时生效。",
+          "Control which execution engines this node exposes to Global assistants and which model reviews tool approvals. Changes apply live without restarting.",
         )}
       </p>
 
       {!canManage ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>
           {offline
-            ? text("电脑当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Computer is offline. Reconnect to view or edit execution engines and approval model.")
-            : text("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")}
+            ? text("节点当前离线，恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Node is offline. Reconnect to view or edit execution engines and approval model.")
+            : text("节点正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Node is updating or recovering. Wait until ready to edit these settings.")}
         </p>
       ) : capabilitiesQuery.isPending ? (
         <p className="node-runtime-sub" style={{ margin: 0 }}>

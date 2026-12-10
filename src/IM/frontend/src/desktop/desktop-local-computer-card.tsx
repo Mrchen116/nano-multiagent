@@ -70,7 +70,7 @@ const WORKER_LABELS: Record<WorkerRuntime, { zh: string; en: string }> = {
   antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
 };
 
-/** Top-pinned "这台电脑" progressive-disclosure card on `/settings/nodes` inside Crewden Desktop. */
+/** Top-pinned "本机节点" progressive-disclosure card on `/settings/nodes` inside Crewden Desktop. */
 export function DesktopLocalComputerCard({
   nodes,
   onSaveAlias,
@@ -301,7 +301,7 @@ export function DesktopLocalComputerCard({
     approvalSelect === "__custom__" ? customApprovalModel.trim() || null : approvalSelect || null;
 
   return (
-    <section className="local-computer-card" aria-label={text("这台电脑", "This computer")} data-testid="desktop-local-computer-card">
+    <section className="local-computer-card" aria-label={text("本机节点", "Local node")} data-testid="desktop-local-computer-card">
       <div className="local-computer-summary">
         <div style={{ flex: "1 1 260px", minWidth: 0 }}>
           {renaming && matchedNode ? (
@@ -354,7 +354,7 @@ export function DesktopLocalComputerCard({
           ) : (
             <div className="local-computer-title-row">
               <h2>{displayName}</h2>
-              <span className="desktop-chip">{text("这台电脑", "This computer")}</span>
+              <span className="desktop-chip">{text("本机节点", "Local node")}</span>
               <span className={`desktop-chip ${online ? "online" : "muted"}`}>
                 <span className={`desktop-status-dot${online ? " online" : ""}`} />
                 {localStatusLabel}
@@ -784,7 +784,7 @@ export function DesktopLocalComputerCard({
                 <span style={{ color: "#286744", fontWeight: 600 }}>{saveNotice}</span>
               ) : (
                 <span style={{ color: "var(--im-text-muted)" }}>
-                  {text("当前显示的是这台电脑正在生效的设置。", "Showing the active settings on this computer.")}
+                  {text("当前显示的是本机节点正在生效的设置。", "Showing the active settings on this node.")}
                 </span>
               )}
             </div>

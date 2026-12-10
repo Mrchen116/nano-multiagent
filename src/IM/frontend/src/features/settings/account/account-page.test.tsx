@@ -128,7 +128,7 @@ describe("account settings", () => {
     expect(displayName).toHaveValue("Alex Chen");
     expect(screen.queryByLabelText(/default entry node/i)).toBeNull();
     expect(
-      screen.getByRole("link", { name: /manage computers/i }),
+      screen.getByRole("link", { name: /manage nodes/i }),
     ).toHaveAttribute("href", "/settings/nodes");
     expect(
       screen.queryByTestId("account-owned-node-node-app-01"),
@@ -243,7 +243,7 @@ describe("account settings", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/account"] });
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /manage computers/i }),
+      screen.getByRole("link", { name: /manage nodes/i }),
     ).toBeInTheDocument();
     available = true;
     await userEvent.click(screen.getByRole("button", { name: /retry/i }));

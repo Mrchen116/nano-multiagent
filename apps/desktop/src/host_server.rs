@@ -1577,7 +1577,7 @@ pub(crate) fn set_managed_login(
             let (status, code, detail) = if ownership == Some("foreign_owner") {
                 (403, "foreign_owner", "请使用本机节点所属账号更新登录自启")
             } else {
-                (409, "not_managed", "请先连接这台电脑")
+                (409, "not_managed", "请先连接本机节点")
             };
             return Ok(LocalAdminResult {
                 status,
@@ -3228,14 +3228,14 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     <pre class="log-detail" id="log-detail"></pre>
     <div class="team-divider">
       <div class="team-row">
-        <span class="team-hint" id="team-status-hint">已有团队或自建服务器账号？无需等待本机模式：</span>
-        <button type="button" class="btn-secondary" id="team-toggle-btn" data-testid="prep-connect-team-btn">连接团队 / 自建服务器</button>
+        <span class="team-hint" id="team-status-hint">已有团队账号？</span>
+        <button type="button" class="btn-secondary" id="team-toggle-btn" data-testid="prep-connect-team-btn">加入团队</button>
       </div>
       <form class="team-form" id="team-form" data-testid="prep-connect-team-form">
-        <label for="team-origin-input">服务器地址（HTTPS 或局域网地址）</label>
+        <label for="team-origin-input">团队地址</label>
         <div class="team-input-row">
           <input id="team-origin-input" type="url" placeholder="https://im.crewden.work" autocomplete="url" />
-          <button type="submit" id="team-submit-btn">连接并登录</button>
+          <button type="submit" id="team-submit-btn">前往登录</button>
         </div>
         <div class="team-err" id="team-err"></div>
       </form>
@@ -3252,9 +3252,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       return "本机磁盘可用空间不足，释放空间后点击「重试启动」即可继续。";
     }
     if (err.includes("权限") || err.includes("只读") || /permission|access is denied|eacces|eperm|readonly/i.test(err)) {
-      return "本机数据目录无写入权限或文件被占用，请检查目录权限后点击「重试启动」，或直接连接团队服务器。";
+      return "本机数据目录无写入权限或文件被占用，请检查目录权限后点击「重试启动」，或直接加入团队。";
     }
-    return "本机工作区启动遇到异常，请根据下方原因与日志排查后点击「重试启动」，或直接连接团队服务器。";
+    return "本机工作区启动遇到异常，请根据下方原因与日志排查后点击「重试启动」，或直接加入团队。";
   }
 
   function applyState(state) {
@@ -3270,9 +3270,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     const hint = document.getElementById("team-status-hint");
 
     if (currentMode === "remote") {
-      hint.textContent = "目标团队服务器：" + (state.imOrigin || "");
+      hint.textContent = "目标团队地址：" + (state.imOrigin || "");
     } else {
-      hint.textContent = "已有团队或自建服务器账号？无需等待本机模式：";
+      hint.textContent = "已有团队账号？";
     }
 
     if (!state.seedReady) {
@@ -3310,8 +3310,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       const logs = [state.soloLogPath, state.hostLogPath].filter(Boolean).join(" / ");
       document.getElementById("log-path").textContent = "本机日志：" + logs;
     } else {
-      heading.textContent = "正在启动本机工作区…";
-      desc.textContent = "正在本机启动免登录个人工作区与电脑助手连接，完成后将自动进入引导。";
+      heading.textContent = "正在启动个人空间…";
+      desc.textContent = "正在准备这台电脑上的个人空间，完成后将自动进入引导。";
       progress.style.display = "block";
       errBox.style.display = "none";
       actions.style.display = "none";
@@ -3335,7 +3335,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     const submitBtn = document.getElementById("team-submit-btn");
     const url = (teamInput.value || "").trim();
     if (!url) {
-      errEl.textContent = "请输入团队或自建服务器的地址";
+      errEl.textContent = "请输入团队地址";
       errEl.style.display = "block";
       return;
     }
@@ -4800,7 +4800,7 @@ mod tests {
             assert_eq!(cfg.workspace_mode, WorkspaceMode::Solo);
             assert_eq!(cfg.storage_key(), SOLO_STORAGE_KEY);
             assert_eq!(cfg.im_origin, format!("http://127.0.0.1:{}", DEFAULT_SOLO_IM_PORT));
-            // Wait briefly for deterministic missing-bundle failure -> diagnostic page renders "连接团队 / 自建服务器"
+            // Wait briefly for deterministic missing-bundle failure -> diagnostic page renders "加入团队"
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             while !matches!(*host.state.solo_status.read().unwrap(), SoloStartupState::Failed(_))
                 && std::time::Instant::now() < deadline
@@ -4813,7 +4813,7 @@ mod tests {
                 .text()
                 .await
                 .unwrap();
-            assert!(page.contains("连接团队 / 自建服务器"));
+            assert!(page.contains("加入团队"));
             assert!(page.contains("本机工作区未能启动"));
         }
 

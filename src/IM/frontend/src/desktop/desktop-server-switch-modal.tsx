@@ -74,7 +74,7 @@ export function DesktopServerSwitchModal() {
   if (!isDesktopClient()) return null;
 
   const currentOrigin = isDesktopSoloMode()
-    ? text("本机个人工作区（免登录）", "Local personal workspace")
+    ? text("个人空间", "Personal space")
     : (getDesktopImOrigin() ?? "");
 
   async function dismiss() {

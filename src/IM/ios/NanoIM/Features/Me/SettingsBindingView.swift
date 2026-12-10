@@ -29,7 +29,7 @@ struct SettingsBindingView: View {
             if binding == nil && !cancelled {
                 CrewdenSection(
                     L("绑定链接", "Binding link"),
-                    footer: L("粘贴电脑上生成的绑定链接。请勿把链接发到聊天中。", "Paste the link from your computer. Keep it out of chats.")
+                    footer: L("粘贴节点上生成的绑定链接。请勿把链接发到聊天中。", "Paste the link from your node. Keep it out of chats.")
                 ) {
                     CrewdenFieldRow(
                         label: L("完整绑定链接", "Full binding link"),

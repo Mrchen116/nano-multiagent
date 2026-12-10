@@ -83,7 +83,14 @@ export function MePage() {
           <p className="m-0 text-[20px] font-extrabold tracking-tight text-[oklch(0.14_0.01_240)] truncate">
             {user?.display_name || user?.username || ""}
           </p>
-          {user?.username ? (
+          {soloMode ? (
+            <p
+              className="mt-[4px] text-[13px] text-[oklch(0.55_0.01_240)] truncate"
+              data-testid="me-identity-username"
+            >
+              {lang === "zh" ? "个人空间" : "Personal space"}
+            </p>
+          ) : user?.username ? (
             <p
               className="mt-[4px] text-[13px] text-[oklch(0.55_0.01_240)] truncate"
               data-testid="me-identity-username"
@@ -266,10 +273,10 @@ export function MePage() {
             </span>
             <p className={LABEL}>
               {soloMode
-                ? (lang === "zh" ? "连接团队 / 自建服务器" : "Connect team / self-hosted server")
+                ? (lang === "zh" ? "加入团队" : "Join a team")
                 : soloAvailable
-                  ? (lang === "zh" ? "切换工作区 / 本机模式" : "Switch workspace / Local mode")
-                  : (lang === "zh" ? "切换服务器" : "Switch server")}
+                  ? (lang === "zh" ? "切换空间" : "Switch workspace")
+                  : (lang === "zh" ? "切换团队" : "Switch team")}
             </p>
             <span className={CHEVRON} aria-hidden="true">›</span>
           </button>

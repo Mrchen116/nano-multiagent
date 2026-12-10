@@ -23,7 +23,7 @@ describe("local device acceptance", () => {
   });
   it("does not consume legacy query tokens", () => {
     page("/bind/confirm?token=legacy");
-    expect(screen.getByRole("button",{name:"Connect this computer"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"Connect this node"})).toBeDisabled();
   });
   it("returns the confirmed computer to the signed-in account's setup", async () => {
     useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, personal_space_enabled:true}});

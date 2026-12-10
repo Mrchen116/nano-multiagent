@@ -21,6 +21,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
 import { isDesktopSoloMode } from "../../desktop/desktop-context";
+import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -429,6 +430,7 @@ export function ChatWorkspacePage() {
   const [showPublicGroups, setShowPublicGroups] = useState(false);
   const closePublicGroups = useCallback(() => setShowPublicGroups(false), []);
   const [showNewGroup, setShowNewGroup] = useState(false);
+  const [showWorkspaceSwitch, setShowWorkspaceSwitch] = useState(false);
   const [showGroupSettings, setShowGroupSettings] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<ChatWorkspaceError | null>(null);
   const [distillMode, setDistillMode] = useState(false);
@@ -2164,6 +2166,8 @@ export function ChatWorkspacePage() {
           onNewChat={() => setShowNewChat(true)}
           onDiscover={isDesktopSoloMode() ? undefined : () => setShowPublicGroups(true)}
           onNewGroup={() => setShowNewGroup(true)}
+          soloMode={isDesktopSoloMode()}
+          onJoinTeam={isDesktopSoloMode() ? () => setShowWorkspaceSwitch(true) : undefined}
           contacts={contactsQuery.data}
           onStartDirectChat={openDirectChatWithContact}
           onOpenPeopleDirectory={isDesktopSoloMode() ? undefined : () => navigate("/people")}
@@ -2573,6 +2577,10 @@ export function ChatWorkspacePage() {
           }}
         />
       )}
+      <DesktopWorkspaceSwitchDialog
+        open={showWorkspaceSwitch}
+        onClose={() => setShowWorkspaceSwitch(false)}
+      />
     </div>
     </AvatarIdentities>
   );

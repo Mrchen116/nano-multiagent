@@ -274,7 +274,7 @@ it("discards a late response from the previous connection and waits for stream r
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeDisabled());
   await act(async () => {late(json(oldResponse));});
   expect(screen.getByLabelText("Display Name")).toBeDisabled();
-  expect(screen.getByTestId("settings-availability")).toHaveTextContent(/Computer offline/i);
+  expect(screen.getByTestId("settings-availability")).toHaveTextContent(/Node offline/i);
   await presence("online");
   await waitFor(() => expect(screen.getByLabelText("Display Name")).toBeEnabled());
   await act(async () => {for (const s of stream.subscribers) s.onConnectionStatus?.({kind: "reconnecting", retryAt: Date.now() + 1000});});

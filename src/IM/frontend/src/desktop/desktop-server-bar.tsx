@@ -106,7 +106,7 @@ export function DesktopServerBar() {
                 disabled={saving}
                 onClick={() => void switchToSolo()}
               >
-                {text("本机免登录", "Local mode")}
+                {text("回到个人空间", "Personal space")}
               </button>
             )}
             <button

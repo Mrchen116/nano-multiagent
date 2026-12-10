@@ -149,10 +149,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     const inspect = new Promise<Response>(resolve => { finish = resolve; });
     globalThis.fetch = vi.fn(() => inspect) as typeof fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    expect(screen.getByRole("status")).toHaveTextContent("正在检查这台电脑");
+    expect(screen.getByRole("status")).toHaveTextContent("正在检查本机节点");
     finish(Response.json({ ownership: "managed_stopped", node_id: "my-node", node_name: "Windows", running: false }));
-    expect(await screen.findByText("这台电脑已绑定，当前已停止。")).toBeInTheDocument();
-    expect(screen.getByRole("link", {name: "管理这台电脑"})).toHaveAttribute("href", "/settings/nodes");
+    expect(await screen.findByText("本机节点已绑定，当前已停止。")).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "管理本机节点"})).toHaveAttribute("href", "/settings/nodes");
   });
 
   it("shows startup logs and retry when a newly bound Gateway exits before it is ready", async () => {
@@ -169,7 +169,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
         : {ownership: "unbound", node_name: "Windows"});
     }) as typeof fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "绑定并启动本机节点"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("启动");
     expect(screen.getByText("Error: could not open local database")).toBeInTheDocument();
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
@@ -193,10 +193,10 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     });
     globalThis.fetch = fetch as typeof globalThis.fetch;
     renderRouter({ routes: [{ path: "/onboarding", element: <DesktopNodeOnboardingBanner inline /> }], initialEntries: ["/onboarding"] });
-    await user.click(await screen.findByRole("button", {name: "绑定并启动这台电脑"}));
+    await user.click(await screen.findByRole("button", {name: "绑定并启动本机节点"}));
     await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).includes("/inspect"))).toHaveLength(2));
-    expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已绑定");
-    expect(screen.queryByRole("button", {name: "绑定并启动这台电脑"})).toBeNull();
+    expect(await screen.findByRole("alert")).toHaveTextContent("本机节点已绑定");
+    expect(screen.queryByRole("button", {name: "绑定并启动本机节点"})).toBeNull();
     await user.click(screen.getByRole("button", {name: "重新检查"}));
     expect(await screen.findByText("正在连接 IM…")).toBeInTheDocument();
     expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/connect"))).toHaveLength(1);
@@ -212,7 +212,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 500");
     expect(screen.queryByText(/SYNTHETIC_INSPECT_SECRET/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByRole("button", { name: "绑定并启动这台电脑" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "绑定并启动本机节点" })).toBeInTheDocument();
   });
 
   it("protects foreign-owner local nodes until explicit two-step transfer confirmation", async () => {
@@ -245,7 +245,7 @@ describe("Crewden Desktop session isolation, onboarding picker, and foreign-owne
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     const foreignCard = await screen.findByTestId("desktop-bind-foreign");
-    expect(within(foreignCard).getByText(/这台电脑已绑定其他账号/)).toBeInTheDocument();
+    expect(within(foreignCard).getByText(/本机节点已绑定其他账号/)).toBeInTheDocument();
     expect(connectBodies).toHaveLength(0);
 
     // Step 1 opens explicit second-step confirmation without calling connect yet

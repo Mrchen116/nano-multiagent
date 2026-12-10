@@ -180,11 +180,14 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       expect(firstBody.refresh_token).toEqual(expect.any(String));
       expect(firstBody.user).toMatchObject({
         username: 'local',
-        display_name: '本机用户',
         personal_space_enabled: true,
         membership_status: 'none',
         is_company_admin: false,
       });
+      expect(firstBody.user.display_name).toEqual(expect.any(String));
+      expect(firstBody.user.display_name.length).toBeGreaterThan(0);
+      expect(firstBody.user.display_name).not.toBe('本机用户');
+      expect(firstBody.user.display_name).not.toBe('Local User');
 
       // Authenticated read works with the issued access token
       const me = await app.inject({
@@ -195,7 +198,7 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       expect(me.statusCode).toBe(200);
       expect(me.json().id).toBe(firstBody.user.id);
 
-      // Second bootstrap is idempotent and returns the exact same user
+      // Second bootstrap with an explicit OS display_name preserves custom names, while healing legacy "本机用户" placeholders
       const second = await app.inject({
         method: 'POST',
         url: '/im/v1/auth/solo-bootstrap',
@@ -209,6 +212,45 @@ describe('IM Solo mode and POST /im/v1/auth/solo-bootstrap', () => {
       expect(second.statusCode).toBe(200);
       expect(second.json().user.id).toBe(firstBody.user.id);
       expect(second.json().user.owner_id).toBe(firstBody.user.owner_id);
+
+      // Force legacy placeholder via PATCH /im/v1/me, then verify solo-bootstrap heals it to OS display_name
+      const legacyPatch = await app.inject({
+        method: 'PATCH',
+        url: '/im/v1/me',
+        headers: {
+          authorization: `Bearer ${firstBody.access_token}`,
+          'content-type': 'application/json',
+        },
+        payload: { display_name: '本机用户', default_entry_node_id: null, locale: 'zh-CN' },
+      });
+      expect(legacyPatch.statusCode).toBe(200);
+
+      const healed = await app.inject({
+        method: 'POST',
+        url: '/im/v1/auth/solo-bootstrap',
+        remoteAddress: '127.0.0.1',
+        headers: {
+          'content-type': 'application/json',
+          'x-crewden-solo-bootstrap': VALID_SECRET,
+        },
+        payload: { locale: 'zh-CN', display_name: 'J' },
+      });
+      expect(healed.statusCode).toBe(200);
+      expect(healed.json().user.display_name).toBe('J');
+
+      // Once user has a real name ("J"), another OS bootstrap with a different name does NOT overwrite their chosen name
+      const preserved = await app.inject({
+        method: 'POST',
+        url: '/im/v1/auth/solo-bootstrap',
+        remoteAddress: '127.0.0.1',
+        headers: {
+          'content-type': 'application/json',
+          'x-crewden-solo-bootstrap': VALID_SECRET,
+        },
+        payload: { locale: 'zh-CN', display_name: 'OtherUser' },
+      });
+      expect(preserved.statusCode).toBe(200);
+      expect(preserved.json().user.display_name).toBe('J');
     } finally {
       await app.close();
     }

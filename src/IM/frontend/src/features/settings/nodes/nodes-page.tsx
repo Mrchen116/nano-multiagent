@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { inspectDesktopLocalNode } from '../../../desktop/desktop-api';
-import { isDesktopClient } from '../../../desktop/desktop-context';
+import { isDesktopClient, isDesktopSoloMode } from '../../../desktop/desktop-context';
 import { DesktopClientUpdateCard } from '../../../desktop/desktop-client-update-card';
 import { DesktopNodeOnboardingBanner } from '../../../desktop/desktop-node-onboarding-banner';
 import { DesktopLocalComputerCard } from '../../../desktop/desktop-local-computer-card';
@@ -24,6 +24,7 @@ export function NodesPage() {
   const isMobile = useIsMobile();
   const userId = useAuthStore(s => s.user?.id);
   const desktopMode = isDesktopClient();
+  const soloMode = isDesktopSoloMode();
   const client = useQueryClient();
   const { hash, search } = useLocation();
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -93,7 +94,7 @@ export function NodesPage() {
   return <div className="computers-page"><main className="computers-frame">
     {isMobile && <Link className="computers-back" to="/me" data-testid="nodes-page-back"><NodeIcon name="back"/>{t('me.title')}</Link>}
     <header className="computers-heading"><div><h1>{t('computers.title')}</h1><p>{hasData ? t('computers.summary', { count: nodes.length, total: nodes.length, online }) : t('computers.subtitle')}</p></div>
-      <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>
+      {!soloMode && <button className="node-button" onClick={() => open('connect')}><NodeIcon name="plus"/>{t('computers.connect')}</button>}
     </header>
     {desktopMode && <DesktopClientUpdateCard />}
     {desktopMode && <DesktopNodeOnboardingBanner inline />}

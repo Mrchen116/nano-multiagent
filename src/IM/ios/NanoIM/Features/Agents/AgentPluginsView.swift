@@ -46,7 +46,7 @@ struct AgentPluginsView: View {
                     CrewdenSection {
                         CrewdenRow(
                             pending.target,
-                            subtitle: pending.phase == "waiting" ? L("等待电脑空闲", "Waiting for computer") : L("应用中", "Applying"),
+                            subtitle: pending.phase == "waiting" ? L("等待节点空闲", "Waiting for node") : L("应用中", "Applying"),
                             symbol: "clock",
                             tone: .warm
                         ) {

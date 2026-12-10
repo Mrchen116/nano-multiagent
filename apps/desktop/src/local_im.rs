@@ -658,8 +658,53 @@ fn format_solo_fs_error(action: &str, path: &Path, err: &std::io::Error) -> Stri
     }
 }
 
+fn is_generic_os_account_name(candidate: &str) -> bool {
+    matches!(
+        candidate.trim().to_ascii_lowercase().as_str(),
+        ""
+            | "root"
+            | "daemon"
+            | "nobody"
+            | "guest"
+            | "system"
+            | "administrator"
+            | "system administrator"
+            | "defaultaccount"
+            | "wdagutilityaccount"
+            | "本机用户"
+            | "local user"
+    )
+}
+
+/// Best-effort read of the signed-in OS user's human-friendly display name (macOS Full Name or OS username)
+/// so the local personal workspace greets the user by their real name rather than a synthetic placeholder.
+pub(crate) fn detect_os_user_display_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = Command::new("/usr/bin/id").arg("-F").output() {
+            if output.status.success() {
+                if let Ok(full_name) = String::from_utf8(output.stdout) {
+                    let trimmed = full_name.trim();
+                    if !is_generic_os_account_name(trimmed) {
+                        return Some(trimmed.chars().take(80).collect());
+                    }
+                }
+            }
+        }
+    }
+    for key in ["USER", "USERNAME", "LOGNAME"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !is_generic_os_account_name(trimmed) {
+                return Some(trimmed.chars().take(80).collect());
+            }
+        }
+    }
+    None
+}
+
 /// Re-run `POST /im/v1/auth/solo-bootstrap` against the currently running Solo IM instance
-/// using its in-memory `bootstrap_secret` (used for 30-day refresh token auto-heal).
+/// using its in-memory `bootstrap_secret` (used for initial bootstrap and 30-day refresh token auto-heal).
 pub async fn rebootstrap_active_solo_session(
     state: &HostSharedState,
 ) -> Result<(Value, String), (StatusCode, String)> {
@@ -673,8 +718,12 @@ pub async fn rebootstrap_active_solo_session(
         };
         (proc.runtime_origin.clone(), proc.bootstrap_secret.clone())
     };
+    let bootstrap_body = match detect_os_user_display_name() {
+        Some(display_name) => json!({ "locale": "zh-CN", "display_name": display_name }),
+        None => json!({ "locale": "zh-CN" }),
+    };
     let res = desktop_http::SOLO_BOOTSTRAP
-        .request(&state.http_client, &runtime_origin, &json!({ "locale": "zh-CN" }))
+        .request(&state.http_client, &runtime_origin, &bootstrap_body)
         .header("x-crewden-solo-bootstrap", &secret)
         .timeout(Duration::from_secs(10))
         .send()
@@ -960,7 +1009,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         Err((_, detail)) => {
             stop_active_solo_im(state).await;
             return Err(SoloStartFailure::Error(format!(
-                "本机免登录账号初始化失败：{}",
+                "个人空间账号初始化失败：{}",
                 detail
             )));
         }
@@ -1016,8 +1065,8 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             if !out.ok {
                 let detail = out.body["detail"]
                     .as_str()
-                    .unwrap_or("本机电脑助手节点自动连接失败");
-                return Err(format!("本机电脑节点启动失败：{}", detail));
+                    .unwrap_or("本机助手节点自动连接失败");
+                return Err(format!("本机节点启动失败：{}", detail));
             }
             let desired_autostart = out.body["autostart"].as_bool().unwrap_or(true);
             if !cfg!(test) || state_for_node.paths.is_isolated_autostart() {
@@ -1096,7 +1145,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
                 crate::host_server::stop_solo_node_only(state).await;
                 stop_active_solo_im(state).await;
                 return Err(SoloStartFailure::Error(
-                    "本机电脑节点未能在预期时间内就绪。".to_string(),
+                    "本机节点未能在预期时间内就绪。".to_string(),
                 ));
             }
         }

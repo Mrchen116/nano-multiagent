@@ -85,8 +85,8 @@ describe("nodes page — status pill + last_error + empty state", () => {
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
 
     expect(await screen.findByTestId("nodes-empty")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Connect your first computer" })).toBeInTheDocument();
-    await userEvent.click(screen.getAllByRole("button", { name: "Connect computer" })[1]);
+    expect(screen.getByRole("heading", { name: "Connect your first node" })).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole("button", { name: "Connect node" })[1]);
     expect(screen.queryByTestId("nodes-kpi-grid")).not.toBeInTheDocument();
 
     mockNodes([{
@@ -94,7 +94,7 @@ describe("nodes page — status pill + last_error + empty state", () => {
       last_heartbeat_at: "", agent_count: 0, version: "1.8.2", alias: null,
       relay_enabled: true, reporting_enabled: true, last_error: null
     }]);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Finished on the computer? Refresh list" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Finished on the node? Refresh list" }));
 
     expect(await screen.findByRole("heading", { name: "My laptop" })).toBeInTheDocument();
     expect(screen.queryByTestId("nodes-empty")).not.toBeInTheDocument();

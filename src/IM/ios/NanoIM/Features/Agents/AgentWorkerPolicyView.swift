@@ -161,7 +161,7 @@ struct AgentWorkerPolicyDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(
                         draft.worker_policy == nil
-                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this computer; edit any item below to customize.")
+                        ? L("当前自动跟随节点开放的全部引擎与默认模型；调整下方任意项后将切换为自定义子集。", "Automatically inherits all engines enabled on this node; edit any item below to customize.")
                         : L("当前已锁定为下方勾选的引擎子集；可随时恢复跟随节点默认。", "Locked to the selected engines below; you can reset to node defaults anytime.")
                     )
                     .font(.caption)
@@ -341,7 +341,7 @@ struct AgentWorkerPolicyDetailView: View {
     private func statusLine(runtime: String, entry: WorkerRuntimeCatalogItem?, isRevoked: Bool) -> String {
         if isRevoked { return L("节点已停用", "Disabled on node") }
         let available = runtime == "dsh" ? true : (entry?.available ?? false)
-        if !available { return L("本机尚未检测到该引擎 CLI", "CLI not installed on this computer") }
+        if !available { return L("该节点尚未检测到此引擎 CLI", "CLI not installed on this node") }
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
         let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
             L(" · 推理强度 \(reasoningLevelLabel($0))", " · effort \(reasoningLevelLabel($0))")

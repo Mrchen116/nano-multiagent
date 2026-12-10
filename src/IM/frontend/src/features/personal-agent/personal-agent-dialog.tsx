@@ -36,7 +36,7 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     {!state.binding ? <form onSubmit={e=>{e.preventDefault();recover.reset();create.mutate();}}>
       <label>{text('名字','Name')}<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required/></label>{!name.trim()&&<p className="pa-error" role="status">{text('请填写助手名字。','Enter a name for your assistant.')}</p>}
       <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
-      {nodes.length > 1 && <label>{text('工作电脑','Computer')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
+      {nodes.length > 1 && <label>{text('工作节点','Node')}<select value={nodeId} onChange={e=>setNodeId(e.target.value)}>{nodes.map(n=><option key={n.node_id} value={n.node_id}>{n.node_name}{n.status!=='online'?text(' · 离线',' · Offline'):''}</option>)}</select></label>}
       {!soloMode && <div className="pa-scope-field">
         <span className="pa-scope-label">{text('协作范围','Collaboration scope')}</span>
         <div className="pa-scope-segment" role="group" aria-label={text('协作范围','Collaboration scope')}>
@@ -49,8 +49,8 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
           : text('团队同事可发现并发起协作；创建后随时可在设置中改为私有。','Visible to teammates for collaboration; you can switch to Private anytime in settings.')}</p>
       </div>}
       <p id="pa-create-access-notice">{text('助手可按需查询你有权查看的已参与聊天。相关资料会由你配置的模型处理。你随时可以排除某个聊天；PA 看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. You can exclude a chat anytime. Assistant activity does not mark messages read for you.')}</p>
-      {!nodes.length && <p><Link to="/onboarding">{text('先连接工作电脑和模型','Connect a computer and model first')}</Link></p>}
-      {recover.isError && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作电脑在线，再重新创建。','Setup failed. Check that your computer is online, then create your assistant again.')}</p>}
+      {!nodes.length && <p><Link to="/onboarding">{text('先连接工作节点和模型','Connect a node and model first')}</Link></p>}
+      {recover.isError && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作节点在线，再重新创建。','Setup failed. Check that your node is online, then create your assistant again.')}</p>}
       {create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
       <footer><Dialog.Close className="pa-secondary" type="button">{text('稍后','Later')}</Dialog.Close><button className="im-btn im-btn-primary" disabled={!name.trim()||!nodeId||create.isPending}>{create.isPending?text('正在创建…','Creating…'):text('创建个人助手','Create personal assistant')}</button></footer>
     </form> : <>

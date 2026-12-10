@@ -98,7 +98,7 @@ struct MeView: View {
         let count = computers?.count ?? user.owned_node_ids.count
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(L("我的电脑", "My computers")).font(.headline)
+                Text(L("我的节点", "My nodes")).font(.headline)
                 Spacer()
                 Text(count, format: .number).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -115,7 +115,7 @@ struct MeView: View {
                     }
                 }
             } else if count == 0 {
-                Label(L("连接电脑", "Connect a computer"), systemImage: "desktopcomputer.badge.plus")
+                Label(L("连接节点", "Connect a node"), systemImage: "desktopcomputer.badge.plus")
                     .font(.subheadline).foregroundStyle(NanoTheme.accent)
             }
         }.foregroundStyle(NanoTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -207,7 +207,7 @@ struct MeView: View {
                     } label: {
                         CrewdenNavRow(
                             title: L("模型服务", "Model services"),
-                            subtitle: L("管理各台电脑上可用的模型与密钥", "Manage models & keys per computer"),
+                            subtitle: L("管理各节点上可用的模型与密钥", "Manage models & keys per node"),
                             symbol: "square.stack.3d.up.fill",
                             tone: .warm,
                             exactAccessibilityLabel: L("模型服务", "Model services")
@@ -395,7 +395,7 @@ struct SettingsAccountView: View {
                             }
                         }
                     } label: {
-                        CrewdenRow(L("默认入口设备", "Default entry device"), subtitle: selectedNodeLabel, symbol: "desktopcomputer", tone: .brand) {
+                        CrewdenRow(L("默认入口节点", "Default entry node"), subtitle: selectedNodeLabel, symbol: "desktopcomputer", tone: .brand) {
                             Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
                         }
                     }

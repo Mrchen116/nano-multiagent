@@ -66,15 +66,15 @@ export function DesktopWorkspaceSwitchDialog({
   async function handleConnectRemote() {
     const trimmed = draft.trim().replace(/\/+$/, "");
     if (!trimmed) {
-      setError(text("请输入有效的 IM 服务地址", "Enter a valid IM server URL"));
+      setError(text("请输入团队地址", "Enter a team address"));
       return;
     }
     const check = classifyDesktopImOrigin(trimmed);
     if (check.kind === "rejected_public_http") {
       setError(
         text(
-          "官方与公网 IM 服务必须使用 https:// 加密连接（仅本机回环或局域网私有地址允许 http://）",
-          "Official and public IM servers require https:// (http:// is allowed only for loopback or private LAN)",
+          "团队地址需使用 https:// 加密连接（仅局域网内网地址支持 http://）",
+          "Team addresses require https:// (http:// is allowed only on a private local network)",
         ),
       );
       return;
@@ -82,8 +82,8 @@ export function DesktopWorkspaceSwitchDialog({
     if (check.kind === "invalid" || !check.normalizedOrigin) {
       setError(
         text(
-          "请输入不含子路径或查询参数的完整 http(s):// 服务根地址（例如 https://im.example.com）",
-          "Enter a valid scheme://host[:port] server origin without path or query",
+          "请输入完整的团队地址，例如 https://im.crewden.work",
+          "Enter a complete team address, such as https://im.crewden.work",
         ),
       );
       return;
@@ -99,7 +99,7 @@ export function DesktopWorkspaceSwitchDialog({
       setError(
         err instanceof Error
           ? err.message
-          : text("无法切换服务地址", "Could not switch server address"),
+          : text("无法连接该团队地址", "Could not connect to team address"),
       );
       setBusy(false);
     }
@@ -140,32 +140,27 @@ export function DesktopWorkspaceSwitchDialog({
         aria-modal="true"
         aria-labelledby="desktop-workspace-switch-title"
       >
-        <span className="desktop-chip">
+        <h2 id="desktop-workspace-switch-title" style={{ marginTop: 0 }}>
           {soloMode
-            ? text("当前：本机个人工作区", "Current: Local workspace")
-            : text("工作区与服务连接", "Workspace & server")}
-        </span>
-        <h2 id="desktop-workspace-switch-title">
-          {soloMode
-            ? text("连接团队 / 自建服务器", "Connect team / self-hosted server")
-            : text("切换工作区或团队服务器", "Switch workspace or team server")}
+            ? text("加入团队", "Join a team")
+            : text("切换空间", "Switch workspace")}
         </h2>
         <p
           style={{
             fontSize: 13.5,
-            lineHeight: 1.6,
+            lineHeight: 1.65,
             color: "var(--im-text-muted)",
-            margin: "6px 0 14px",
+            margin: "6px 0 16px",
           }}
         >
           {soloMode
             ? text(
-                "连接团队或自建 IM 服务器后，本机个人工作区的聊天记录、模型配置与助手仍会独立保存在这台电脑上，随时可一键切回。",
-                "Your local personal workspace conversations, models, and assistants stay saved on this computer and you can switch back anytime.",
+                "输入团队地址即可前往登录。你在这台电脑上的个人对话和助手会独立保留，随时可以切回。",
+                "Enter your team address to sign in. Your personal conversations and assistants on this computer stay saved separately, and you can switch back anytime.",
               )
             : text(
-                "当前团队服务器的登录状态与离线缓存会独立保留，切换工作区不会注销已有会话。",
-                "Your current team server sign-in and offline caches stay saved separately without signing you out.",
+                "当前团队的登录状态会独立保留，切换空间不会退出已有账号。",
+                "Your current team sign-in stays saved separately without signing you out.",
               )}
         </p>
 
@@ -176,7 +171,7 @@ export function DesktopWorkspaceSwitchDialog({
             data-testid="desktop-switch-solo-card"
           >
             <strong>
-              {text("本机个人工作区（免登录）", "Local personal workspace (no sign-in)")}
+              {text("个人空间", "Personal space")}
             </strong>
             <p
               style={{
@@ -187,8 +182,8 @@ export function DesktopWorkspaceSwitchDialog({
               }}
             >
               {text(
-                "无需注册账号或连接外部服务器，直接在这台电脑上与你的个人助手工作。",
-                "Work with your personal assistant directly on this computer without external accounts.",
+                "无需团队账号，直接在这台电脑上和你的个人助手协作。",
+                "Work with your personal assistant directly on this computer.",
               )}
             </p>
             <button
@@ -200,7 +195,7 @@ export function DesktopWorkspaceSwitchDialog({
             >
               {busy
                 ? text("正在切换…", "Switching…")
-                : text("切换到本机工作区（免登录）", "Switch to local workspace")}
+                : text("回到个人空间", "Back to personal space")}
             </button>
           </div>
         )}
@@ -208,8 +203,8 @@ export function DesktopWorkspaceSwitchDialog({
         <div className="local-field" style={{ marginBottom: 8 }}>
           <label htmlFor="desktop-workspace-remote-url">
             {soloMode
-              ? text("团队 / 自建 IM 服务地址", "Team / self-hosted IM server URL")
-              : text("连接到其他团队 / 自建服务器", "Connect to another team / self-hosted server")}
+              ? text("团队地址", "Team address")
+              : text("切换到其他团队", "Switch to another team")}
           </label>
           <input
             id="desktop-workspace-remote-url"
@@ -245,7 +240,7 @@ export function DesktopWorkspaceSwitchDialog({
           </p>
         )}
 
-        <div className="desktop-action-row" style={{ justifyContent: "flex-end", marginTop: 18 }}>
+        <div className="desktop-action-row" style={{ justifyContent: "flex-end", marginTop: 20 }}>
           <button type="button" className="desktop-btn" disabled={busy} onClick={onClose}>
             {text("取消", "Cancel")}
           </button>
@@ -257,10 +252,10 @@ export function DesktopWorkspaceSwitchDialog({
             onClick={() => void handleConnectRemote()}
           >
             {busy
-              ? text("正在切换…", "Switching…")
+              ? text("正在前往…", "Opening…")
               : soloMode
-                ? text("连接服务器", "Connect server")
-                : text("保存并切换服务", "Save & switch")}
+                ? text("前往登录", "Continue to sign in")
+                : text("切换团队", "Switch team")}
           </button>
         </div>
       </div>

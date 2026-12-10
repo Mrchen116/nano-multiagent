@@ -218,13 +218,24 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
           models: modelConfigured
             ? [{ model: "deepseek/deepseek-chat", service: "deepseek", provider: "deepseek", display_name: "DeepSeek Chat" }]
             : [],
-          catalog: [],
+          catalog: [
+            {
+              provider: "openai",
+              display_name: "openai",
+              models: [{ id: "gpt-5", name: "Chat Latest" }],
+            },
+          ],
           default_model: modelConfigured ? "deepseek/deepseek-chat" : "",
           workspace_base: "/tmp/ws",
         });
       }
       return Response.json({ items: [] });
     }) as typeof fetch;
+
+    localStorage.setItem(
+      desktopScopedKey(`nano-onboarding:${SOLO_USER.id}`),
+      JSON.stringify({ name: "My assistant" }),
+    );
 
     const firstRender = renderRouter({
       routes: appRoutes,
@@ -235,11 +246,23 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
     expect(
       await screen.findByRole("heading", { name: "给助手接通一个模型" }, { timeout: 5000 }),
     ).toBeInTheDocument();
+    expect(screen.getByText("小助理")).toBeInTheDocument();
+    expect(screen.queryByText("My assistant")).toBeNull();
+    expect(await screen.findByRole("combobox", { name: "服务商" })).toHaveTextContent("OpenAI");
+    expect(screen.queryByText("openai")).toBeNull();
+    expect(screen.queryByText(/对话记录、模型凭据与工作文件均保存在这台电脑上/)).toBeNull();
+    expect(screen.queryByText(/先接通一个模型即可/)).toBeNull();
+    expect(screen.queryByText(/选择你已有的模型接入方式/)).toBeNull();
     expect(screen.queryByRole("button", { name: /← 返回/ })).toBeNull();
+    expect(screen.queryByText("连接电脑")).toBeNull();
+    expect(screen.queryByText("这台电脑")).toBeNull();
+    expect(screen.queryByText("MacBook-Air")).toBeNull();
     const connectTeamBtn = screen.getByTestId("onboarding-connect-team-btn");
-    expect(connectTeamBtn).toHaveTextContent("连接团队 / 自建服务器");
+    expect(connectTeamBtn).toHaveTextContent("加入团队");
     await user.click(connectTeamBtn);
     const switchModal = await screen.findByTestId("desktop-workspace-switch-dialog");
+    expect(within(switchModal).getByRole("heading", { name: "加入团队" })).toBeInTheDocument();
+    expect(within(switchModal).queryByText(/自建/)).toBeNull();
     expect(within(switchModal).getByDisplayValue("https://team.example.com")).toBeInTheDocument();
     await user.click(within(switchModal).getByRole("button", { name: "取消" }));
     firstRender.unmount();
@@ -253,6 +276,7 @@ describe("Crewden Desktop Solo persistence & zero-login onboarding", () => {
     expect(
       await screen.findByRole("heading", { name: "给你的个人助手起个名字" }, { timeout: 5000 }),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText("怎么称呼你")).toBeInTheDocument();
     expect(screen.queryByText("协作范围")).toBeNull();
     expect(screen.queryByRole("button", { name: "团队公开" })).toBeNull();
 

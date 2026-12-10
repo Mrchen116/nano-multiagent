@@ -1,11 +1,12 @@
 import { useConversationMenu } from "./use-conversation-menu";
-import { useTranslation } from "../../../i18n";
+import { getCurrentLanguage, useTranslation } from "../../../i18n";
 
 /** A single creation entry keeps both chat actions reachable on narrow screens. */
-export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover }: {
+export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover, onJoinTeam }: {
   onNewChat?(): void;
   onNewGroup(): void;
   onDiscover?(): void;
+  onJoinTeam?(): void;
 }) {
   const { t } = useTranslation();
   const { open, setOpen, root, trigger, menuProps } = useConversationMenu();
@@ -18,6 +19,7 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover }: {
 
   return <div ref={root} className="chat-sidebar-create">
     <button ref={trigger} type="button" className="chat-sidebar-create-trigger"
+      data-testid="new-conversation-trigger"
       aria-label={t("chat.list.createConversation")} title={t("chat.list.createConversation")}
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -42,6 +44,15 @@ export function NewConversationMenu({ onNewChat, onNewGroup, onDiscover }: {
       {onDiscover && <button type="button" role="menuitem" onClick={() => select(onDiscover)}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5M7 10h6M10 7v6" /></svg>
         {t("tasks.discover")}
+      </button>}
+      {onJoinTeam && <button type="button" role="menuitem" data-testid="new-conv-join-team" onClick={() => select(onJoinTeam)}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M19 8v6M22 11h-6" />
+        </svg>
+        {getCurrentLanguage() === "zh" ? "加入团队" : "Join a team"}
       </button>}
     </div>}
   </div>;

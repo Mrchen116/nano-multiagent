@@ -82,7 +82,7 @@ export function UserMenu() {
     {open && <div role="menu" aria-label={name} className="im-user-menu-popover">
       <div className="im-user-menu-identity" role="none">
         {avatar}
-        <div><strong>{name}</strong><span>@{user.username}</span></div>
+        <div><strong>{name}</strong><span>{soloMode ? (lang === 'zh' ? '个人空间' : 'Personal space') : `@${user.username}`}</span></div>
       </div>
       {desktopMode && <DesktopCompactUpdateBox updater={desktopUpdater} testId="user-menu-update-box" />}
       <Link role="menuitem" to="/settings/account" onClick={close} className="im-user-menu-item">
@@ -132,10 +132,10 @@ export function UserMenu() {
           <UserMenuIcon kind="switch" />
           <span>
             {soloMode
-              ? (lang === 'zh' ? '连接团队 / 自建服务器' : 'Connect team / self-hosted server')
+              ? (lang === 'zh' ? '加入团队' : 'Join a team')
               : soloAvailable
-                ? (lang === 'zh' ? '切换工作区 / 本机模式' : 'Switch workspace / Local mode')
-                : (lang === 'zh' ? '切换服务器' : 'Switch server')}
+                ? (lang === 'zh' ? '切换空间' : 'Switch workspace')
+                : (lang === 'zh' ? '切换团队' : 'Switch team')}
           </span>
           <span aria-hidden>›</span>
         </button>

@@ -209,7 +209,7 @@ final class InAppIMLinkTests: XCTestCase {
         XCTAssertEqual(InAppIMRoute.agentDetail(id: "a1", requestedTab: .channels).friendlyLabel(directory: empty, locale: "zh"), "外部通道")
         XCTAssertEqual(InAppIMRoute.agentDetail(id: "a1", requestedTab: .channels).friendlyLabel(directory: empty, locale: "en"), "Channels")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "zh"), "节点管理")
-        XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "en"), "Computers")
+        XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: false).friendlyLabel(directory: empty, locale: "en"), "Nodes")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: true).friendlyLabel(directory: empty, locale: "zh"), "连接日常 Chrome")
         XCTAssertEqual(InAppIMRoute.settingsNodes(pairBrowser: true).friendlyLabel(directory: empty, locale: "en"), "Connect Daily Chrome")
         XCTAssertEqual(InAppIMRoute.settingsModels.friendlyLabel(directory: empty, locale: "zh"), "模型服务")

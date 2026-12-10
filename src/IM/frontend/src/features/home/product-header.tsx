@@ -90,7 +90,7 @@ export function ProductHeader({ page = 'home', accountName, headerAction }: {
           {headerAction}
           <LanguageSelect />
           {page === 'setup' ? (
-            <Link className="product-account" to="/settings/account">{accountName}</Link>
+            accountName ? <Link className="product-account" to="/settings/account">{accountName}</Link> : null
           ) : isSitePage ? (
             <>
               {user ? (

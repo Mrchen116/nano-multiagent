@@ -588,7 +588,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
             }
             if let Some(m) = items {
                 let _ = m.open_main.set_text(if zh { "打开主窗口" } else { "Open Crewden" });
-                let _ = m.open_nodes.set_text(if zh { "电脑与运行设置…" } else { "Computers & local settings…" });
+                let _ = m.open_nodes.set_text(if zh { "节点与运行设置…" } else { "Nodes & local settings…" });
                 let _ = m.check_update.set_text(format_update_menu_label(zh, &upd_phase, upd_target.as_deref()));
                 let _ = m.auto_update.set_text(if zh { "自动保持最新" } else { "Keep Crewden up to date" });
                 let _ = m.start_node.set_text(if zh { "启动本机后台节点" } else { "Start local node" });
@@ -696,7 +696,7 @@ pub fn install_system_tray(
         .map_err(|e| e.to_string())?;
     let open_main = MenuItem::with_id(app, "open_main", "打开主窗口", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let open_nodes = MenuItem::with_id(app, "open_nodes", "电脑与运行设置…", true, None::<&str>)
+    let open_nodes = MenuItem::with_id(app, "open_nodes", "节点与运行设置…", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let sep_upd = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let check_update = MenuItem::with_id(app, "check_update", "检查更新…", true, None::<&str>)

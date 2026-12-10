@@ -75,8 +75,8 @@ export function NodeUpdatePanel({ nodeId, update, onInstructions }: {
       <p>{state === 'available' && update.target?.release_notes ? update.target.release_notes
         : state === 'incompatible' && isDesktopTarget
           ? (zh
-            ? '请在这台电脑打开 Crewden 桌面端一键下载安装新版客户端，聊天记录与本地工作区均会保留。'
-            : 'Open Crewden Desktop on that computer to download and install the upgraded app in one click. Chats and workspaces are kept.')
+            ? '请在该节点所在设备打开 Crewden 桌面端一键下载安装新版客户端，聊天记录与本地工作区均会保留。'
+            : 'Open Crewden Desktop on that device to download and install the upgraded app in one click. Chats and workspaces are kept.')
         : state === 'recovery_required' && ['win32-x64', 'desktop-darwin-arm64', 'desktop-win32-x64'].includes(update.current?.platform ?? '') ? t('computers.recoveryBody') : t(`nodeUpdate.${state}.body`)}</p>
       {active && <div className="node-update-steps" aria-label={t('computers.updateStages')}>{['prepare', 'idle', 'switch'].map((stage, index) => <span key={stage} className={index === step ? 'current' : index < step ? 'done' : ''}>{t(`computers.stage.${stage}`)}</span>)}</div>}
     </div>

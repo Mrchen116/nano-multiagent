@@ -59,7 +59,7 @@ it('takes built-in API choices from the catalog and keeps subscription login sep
   await userEvent.click(screen.getByText('Model capabilities'));
   expect(screen.getByLabelText('Context window')).toHaveValue(128000);
   expect(screen.getByLabelText('Maximum output tokens')).toHaveValue(8192);
-  expect(screen.getByText('Connect a ChatGPT / Codex subscription')).toBeInTheDocument();
+  expect(screen.getByText('Sign in with ChatGPT subscription')).toBeInTheDocument();
 });
 it('compares conflicts explicitly before reapplying the untouched draft at the newer revision', async () => {
   mount();
@@ -86,14 +86,14 @@ it('keeps offline drafts and asks for a review after recovery instead of silentl
   await userEvent.type(screen.getByLabelText('API Key'), 'write-only-secret');
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [{...computer, status: 'offline'}], agents: [], install });
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
-  await screen.findByText('Computer unavailable');
+  await screen.findByText('Node unavailable');
   expect(screen.getByLabelText('API Key')).toHaveValue('write-only-secret');
   expect(screen.getByRole('button', {name: 'Test and save'})).toBeDisabled();
   expect(Array.from({length: localStorage.length}, (_, i) => localStorage.getItem(localStorage.key(i)!)).join(' ')).not.toContain('write-only-secret');
   vi.mocked(getOnboarding).mockResolvedValue({nodes: [computer], agents: [], install});
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
   await userEvent.click(await screen.findByRole('button', {name: 'Compare latest configuration'}));
-  await userEvent.click(await screen.findByRole('button', {name: 'Use computer configuration'}));
+  await userEvent.click(await screen.findByRole('button', {name: 'Use node configuration'}));
   expect(screen.getByLabelText('API Key')).toHaveValue('');
   expect(screen.getByLabelText('Service name')).toHaveValue('Team service');
 });
@@ -121,7 +121,7 @@ it('does not claim cancellation before the running operation reaches a terminal 
 it('offers a connection guide for missing or offline computers without reporting an empty model configuration', async () => {
   vi.mocked(getOnboarding).mockResolvedValue({nodes: [], agents: [], install});
   mount();
-  expect(await screen.findByRole('link', {name: 'Connect computer →'})).toHaveAttribute('href', '/onboarding');
+  expect(await screen.findByRole('link', {name: 'Connect node →'})).toHaveAttribute('href', '/onboarding');
   expect(screen.queryByText('No model services yet')).not.toBeInTheDocument();
 });
 
@@ -149,15 +149,15 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   vi.mocked(getOnboarding).mockRejectedValue(new Error('network offline'));
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
 
-  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh computer status/);
-  expect(screen.queryByText('Could not load your computers.')).not.toBeInTheDocument();
+  expect(await screen.findByRole('status')).toHaveTextContent(/Could not refresh node status/);
+  expect(screen.queryByText('Could not load your nodes.')).not.toBeInTheDocument();
   expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 
   vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
   await act(() => cache.invalidateQueries({queryKey: ['onboarding']}));
 
-  await waitFor(() => expect(screen.queryByText(/Could not refresh computer status/)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText(/Could not refresh node status/)).not.toBeInTheDocument());
   expect(screen.getByLabelText('Service name')).toHaveValue('Unsaved Draft');
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 });

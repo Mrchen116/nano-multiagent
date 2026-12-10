@@ -61,12 +61,12 @@ it('keeps protected chat behind sign-in', async () => {
 
 it('gives a returning empty personal account a setup route, not a disabled creation dialog', async () => {
   renderRouter({routes:appRoutes,initialEntries:['/'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'none',owned_node_ids:[]}});
-  const next=await screen.findByRole('link',{name:/Connect your first computer/},{timeout:5000});
+  const next=await screen.findByRole('link',{name:/Connect your first node/},{timeout:5000});
   expect(screen.queryByText('Select a conversation')).not.toBeInTheDocument();
   expect(screen.queryByText('Generate skill')).not.toBeInTheDocument();
   await userEvent.click(next);
   await userEvent.click(await screen.findByRole('button', {name:'Set up my assistant'}));
-  expect(await screen.findByRole('heading',{name:'Connect your computer'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{name:'Connect your node'})).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('link',{name:/Continue later, open your space/}));
   await waitFor(()=>expect(screen.getByRole('heading',{name:'Your personal assistant starts here.'})).toBeInTheDocument());

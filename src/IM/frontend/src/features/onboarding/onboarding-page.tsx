@@ -16,6 +16,7 @@ import { ProductHeader } from '../home/product-header';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
+import { updateAccount } from '../settings/im-settings-api';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
@@ -59,7 +60,21 @@ export function OnboardingPage() {
   const [installExpanded, setInstallExpanded] = useState(false);
   const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? randomUuid());
   const [nodeId, setNodeId] = useState<string>(draft.nodeId ?? '');
-  const [name, setName] = useState<string>(draft.name ?? text('小助理', 'My assistant'));
+  const [nameTouched, setNameTouched] = useState<boolean>(
+    () => Boolean(draft.nameTouched) || (typeof draft.name === 'string' && draft.name !== '小助理' && draft.name !== 'My assistant'),
+  );
+  const [name, setName] = useState<string>(() =>
+    Boolean(draft.nameTouched) || (typeof draft.name === 'string' && draft.name !== '小助理' && draft.name !== 'My assistant')
+      ? draft.name
+      : text('小助理', 'My assistant'),
+  );
+  useEffect(() => {
+    if (!nameTouched) {
+      setName(zh ? '小助理' : 'My assistant');
+    }
+  }, [zh, nameTouched]);
+  const defaultOwnerName = (!user.display_name || user.display_name === '本机用户' || user.display_name === 'Local User') ? '' : user.display_name;
+  const [ownerName, setOwnerName] = useState<string>(draft.ownerName ?? defaultOwnerName);
   const [avatar, setAvatar] = useState<number>(draft.avatar ?? avatarVariantFor(user.id));
   const [scope, setScope] = useState<'team' | 'owner_only'>(soloMode || draft.collaborationScope === 'owner_only' ? 'owner_only' : 'team');
   const [viewStep, setViewStep] = useState<number | null>(null);
@@ -121,7 +136,26 @@ export function OnboardingPage() {
     create.mutate({userId: user.id, bindingId, input});
   }
   const create = useMutation({
-    mutationFn: ({input}: CreationSubmission) => createPersonalAgent(input),
+    mutationFn: async ({input}: CreationSubmission) => {
+      const trimmedOwner = ownerName.trim();
+      if (soloMode && trimmedOwner && trimmedOwner !== user.display_name) {
+        try {
+          const updated = await updateAccount({
+            display_name: trimmedOwner,
+            default_entry_node_id: user.default_entry_node_id ?? currentNodeId ?? null,
+            locale: language,
+          });
+          const current = useAuthStore.getState().user;
+          if (current) {
+            useAuthStore.getState().replaceUser({ ...current, display_name: updated.display_name });
+          }
+          void cache.invalidateQueries({ queryKey: ['settings', 'account'] });
+        } catch {
+          // Non-fatal: proceed with personal assistant creation even if profile patch is unavailable.
+        }
+      }
+      return createPersonalAgent(input);
+    },
     onError: (error, {userId, input}) => {
       if (!input.confirm_binding_id || !isPendingConfirmation(error)) {
         return cache.invalidateQueries({queryKey:['personal-agent', userId]});
@@ -162,7 +196,7 @@ export function OnboardingPage() {
     }
   }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
   useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
-  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,started,avatar,collaborationScope:scope})); }, [draftKey,requestKey,currentNodeId,name,started,avatar,scope]);
+  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,nameTouched,ownerName,started,avatar,collaborationScope:scope})); }, [draftKey,requestKey,currentNodeId,name,nameTouched,ownerName,started,avatar,scope]);
   const install = state.data?.install;
   const dualDesktopAware = hasDesktopInstallAwareness(install);
   const windows = !dualDesktopAware && platform === 'windows' && install?.windows_x64 !== undefined;
@@ -176,8 +210,8 @@ export function OnboardingPage() {
     setBindingTarget('');
   }
   const installPrompt = install ? text(
-      `请帮我安装 Crewden 电脑端并连接 ${install.origin}。运行这个服务的安装器：\n${install.command}\n保留已有配置、凭据和工作文件；不要部署 IM 服务。安装后打开浏览器让我确认电脑绑定，再回到网页完成模型和助手设置。不要向我索取账号密码、模型密钥或登录文件；不要改全局设置。`,
-      `Install the Crewden computer client and connect it to ${install.origin}. Run the service installer:\n${install.command}\nPreserve existing configuration, credentials, and work files. Do not deploy an IM server. Open the browser for me to confirm this computer, then return to the webpage for model and assistant setup. Do not request passwords, model keys, or login files, or change global settings.`,
+      `请帮我安装 Crewden 节点并连接 ${install.origin}。运行这个服务的安装器：\n${install.command}\n保留已有配置、凭据和工作文件；不要部署 IM 服务。安装后打开浏览器让我确认节点绑定，再回到网页完成模型和助手设置。不要向我索取账号密码、模型密钥或登录文件；不要改全局设置。`,
+      `Install the Crewden node and connect it to ${install.origin}. Run the service installer:\n${install.command}\nPreserve existing configuration, credentials, and work files. Do not deploy an IM server. Open the browser for me to confirm this node, then return to the webpage for model and assistant setup. Do not request passwords, model keys, or login files, or change global settings.`,
     ) : '';
   async function copy() {
     if (!install?.available) return;
@@ -186,30 +220,62 @@ export function OnboardingPage() {
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
-  const completed = [soloMode || node?.status === 'online', node?.status === 'online' && setup.data !== undefined && configured, existingAgent?.status === 'active'];
-  const stepHints = [text('助手工作的地方', 'A place for your assistant to work'), text('接入你已有的模型服务', 'Use a model service you have'), text('起个名字，开始合作', 'Give it a name and begin')];
-  const title = [text('连接电脑', 'Connect computer'), text('连接模型', 'Connect model'), text('创建个人助手', 'Create personal assistant')];
+  const navSteps = soloMode
+    ? [
+        {
+          label: text('连接模型', 'Connect model'),
+          hint: text('选择 API 或订阅账号', 'Use an API key or subscription'),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+        },
+        {
+          label: text('创建个人助手', 'Create personal assistant'),
+          hint: text('定下称呼，开始对话', 'Set names and begin'),
+          done: existingAgent?.status === 'active',
+        },
+      ]
+    : [
+        {
+          label: text('连接节点', 'Connect node'),
+          hint: text('助手工作的地方', 'A place for your assistant to work'),
+          done: node?.status === 'online',
+        },
+        {
+          label: text('连接模型', 'Connect model'),
+          hint: text('接入你已有的模型服务', 'Use a model service you have'),
+          done: Boolean(node?.status === 'online' && setup.data !== undefined && configured),
+        },
+        {
+          label: text('创建个人助手', 'Create personal assistant'),
+          hint: text('起个名字，开始合作', 'Give it a name and begin'),
+          done: existingAgent?.status === 'active',
+        },
+      ];
+  const activeNavIndex = soloMode ? Math.max(0, Math.min(step - 1, 1)) : Math.min(step, 2);
   const error = (message: string) => <p className="onboarding-error" role="alert">{message}</p>;
   const createErrorCode = (create.error as { code?: string } | null)?.code;
   const createErrorMessage = createErrorCode === 'node_offline'
     ? text(
-        '所选电脑当前离线，尚未发起创建。请确认电脑端在线后重试，已填名称与设置已保留。',
-        'Your selected computer is offline, so creation has not started yet. Reconnect your computer and retry; your name and settings are preserved.',
+        '所选节点当前离线，尚未发起创建。请确认节点在线后重试，已填名称与设置已保留。',
+        'Your selected node is offline, so creation has not started yet. Reconnect your node and retry; your name and settings are preserved.',
       )
     : createErrorCode === 'node_capabilities_timeout' || createErrorCode === 'node_capabilities_unavailable'
       ? text(
-          '读取电脑运行环境与模型能力超时或暂不可用，尚未写入助手记录。请稍候重试，已填信息已保留。',
-          'Reading your computer runtime capabilities timed out or is temporarily unavailable. Wait a moment and retry; your draft is preserved.',
+          '读取节点运行环境与模型能力超时或暂不可用，尚未写入助手记录。请稍候重试，已填信息已保留。',
+          'Reading your node runtime capabilities timed out or is temporarily unavailable. Wait a moment and retry; your draft is preserved.',
         )
       : text(
-          '电脑尚未确认创建结果。名称已保留，重试会核对同一助手。',
-          'Your computer has not confirmed creation. Your name is preserved; retry checks the same assistant.',
+          '节点尚未确认创建结果。名称已保留，重试会核对同一助手。',
+          'Your node has not confirmed creation. Your name is preserved; retry checks the same assistant.',
         );
   const next = (index: number, disabled = false) => <button type="button" className="onboarding-primary" disabled={disabled} onClick={() => setViewStep(index)}>{text('继续', 'Continue')}</button>;
-  return <div className="onboarding-screen product-entry">
+  const step1RightAction = editingModel
+    ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null)
+    : (!soloMode || configured ? next(2, !configured || working || node?.status !== 'online') : null);
+  const showStep1Footer = !soloMode || Boolean(step1RightAction);
+  return <div className={`onboarding-screen product-entry${soloMode ? ' onboarding-screen--solo' : ''}`}>
     <ProductHeader
       page="setup"
-      accountName={user.display_name}
+      accountName={soloMode ? undefined : user.display_name}
       headerAction={soloMode ? (
         <button
           type="button"
@@ -217,19 +283,31 @@ export function OnboardingPage() {
           data-testid="onboarding-connect-team-btn"
           onClick={() => setSwitchDialogOpen(true)}
         >
-          {text('连接团队 / 自建服务器', 'Connect team / self-hosted server')}
+          {text('加入团队', 'Join a team')}
         </button>
       ) : undefined}
     />
     <DesktopWorkspaceSwitchDialog open={switchDialogOpen} onClose={() => setSwitchDialogOpen(false)} />
-    {showWelcome ? <OnboardingWelcome name={user.display_name} onStart={() => setStarted(true)} /> : <main className="onboarding-main"><div className="onboarding-layout"><aside><div className="onboarding-intro"><span>{text('首次设置', 'Getting started')}<span className="onboarding-mobile-step">{text(`步骤 ${Math.min(step + 1, 3)} / 3`, `Step ${Math.min(step + 1, 3)} of 3`)}</span></span><h1>{text('一起把助手\n准备好。', 'Get your\nassistant ready.')}</h1><p>{text('完成这三步，开始和你的长期个人助手对话。', 'Three steps to your first conversation with a long-term personal assistant.')}</p></div>
-      <ol className="onboarding-steps">{title.map((label, i) => <li key={label} aria-current={i === Math.min(step,2) ? 'step' : undefined} className={i === Math.min(step,2) ? 'active' : completed[i] ? 'done' : ''}><span>{completed[i] ? '✓' : i + 1}</span><div><strong>{label}</strong><small>{stepHints[i]}</small></div></li>)}</ol><p className="onboarding-note">{text('助手在连接的电脑上执行任务、保存工作文件。执行时需要保持电脑在线。', 'Your assistant runs tasks and saves work files on the connected computer. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{text('稍后继续，返回个人空间', 'Continue later, open your space')} <span aria-hidden="true">↗</span></Link></aside>
+    {showWelcome ? <OnboardingWelcome name={user.display_name} onStart={() => setStarted(true)} /> : <main className="onboarding-main"><div className="onboarding-layout"><aside><div className="onboarding-intro"><span>{soloMode ? text('✦ 2 步开箱', '✦ 2-step setup') : text('首次设置', 'Getting started')}<span className="onboarding-mobile-step">{text(`步骤 ${activeNavIndex + 1} / ${navSteps.length}`, `Step ${activeNavIndex + 1} of ${navSteps.length}`)}</span></span><h1>{text('一起把助手\n准备好。', 'Get your\nassistant ready.')}</h1><p>{soloMode ? text('连上模型、定好称呼，马上在这台电脑开聊。', 'Connect a model, pick a name, and start chatting right on this computer.') : text('完成这三步，开始和你的长期个人助手对话。', 'Three steps to your first conversation with a long-term personal assistant.')}</p></div>
+      <ol className="onboarding-steps">{navSteps.map((item, i) => <li key={item.label} aria-current={i === activeNavIndex ? 'step' : undefined} className={i === activeNavIndex ? 'active' : item.done ? 'done' : ''}><span>{item.done ? '✓' : soloMode ? `0${i + 1}` : i + 1}</span><div><strong>{item.label}</strong><small>{item.hint}</small></div></li>)}</ol>
+      {soloMode && (
+        <div className="onboarding-companion-sticker" aria-hidden="true">
+          <div className="onboarding-companion-avatar">
+            <AvatarPreview value={avatar} size={42} />
+          </div>
+          <div className="onboarding-companion-meta">
+            <strong>{name.trim() || text('小助理', 'My assistant')}</strong>
+            <span>{configured ? text('● 模型已就绪', '● Model ready') : text('○ 等待接通模型', '○ Waiting for model')}</span>
+          </div>
+        </div>
+      )}
+      {!soloMode && <p className="onboarding-note">{text('助手在连接的节点上执行任务、保存工作文件。执行时需要保持节点在线。', 'Your assistant runs tasks and saves work files on the connected node. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>}{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{soloMode ? text('先跳过，进入工作台', 'Skip for now, open workspace') : <>{text('稍后继续，返回个人空间', 'Continue later, open your space')} <span aria-hidden="true">↗</span></>}</Link></aside>
         <section className="onboarding-card" aria-live="polite">
           {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的空间…', 'Loading your space…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
           <div className="onboarding-card-body">
           {state.isError && state.data && <div className="onboarding-error" role="status"><p>{text('暂时无法刷新设置进度，已填写的内容会保留。', 'Could not refresh setup progress. Your input is preserved.')}</p><button type="button" className="onboarding-link" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div>}
           {personal.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认个人助手状态，已填写的内容会保留。', 'We couldn’t check your personal assistant. Your input is preserved.')}</p><button className="onboarding-link" onClick={() => void personal.refetch()}>{text('重新检查助手状态', 'Retry assistant status')}</button></div>}
-          {step === 0 && <><span className="onboarding-card-eyebrow">{text('第一步 · 工作环境', 'Your computer')}</span><h2>{text('连接你的工作电脑', 'Connect your computer')}</h2><p className="onboarding-sub">{text('在这台电脑上安装 Crewden 电脑端，让助手可以执行任务、处理文件。', 'Install the Crewden computer client on the computer where your assistant will run tasks and work with files.')}</p>
+          {step === 0 && <><span className="onboarding-card-eyebrow">{text('第一步 · 工作环境', 'Your node')}</span><h2>{text('连接你的工作节点', 'Connect your node')}</h2><p className="onboarding-sub">{text('安装并启动 Crewden 节点，让助手可以执行任务、处理文件。', 'Install and start a Crewden node where your assistant will run tasks and work with files.')}</p>
 
             {phoneHandoff && <div className="onboarding-handoff"><strong>{text('正在用手机？到电脑上继续', 'On your phone? Continue on a computer')}</strong><p>{text('在工作电脑上打开此链接，登录同一账号即可接着设置。', 'Open this link on your work computer and sign in to the same account to continue.')}</p><div><input aria-label={text('电脑端设置链接', 'Computer setup link')} value={setupLink} readOnly /><button className="onboarding-secondary" onClick={async () => { try { await navigator.clipboard.writeText(setupLink); setLinkCopied(true); setLinkCopyError(false); } catch { setLinkCopyError(true); } }}>{linkCopied ? text('已复制', 'Copied') : text('复制链接', 'Copy link')}</button></div>{linkCopyError && <p role="alert">{text('请选中上方链接手动复制。', 'Select and copy the link above.')}</p>}</div>}
             {phoneHandoff && <button className="onboarding-install-toggle" aria-expanded={installExpanded} onClick={() => setInstallExpanded(!installExpanded)}>{text('查看电脑上的安装步骤', 'View computer installation steps')} <span aria-hidden="true">{installExpanded ? '−' : '+'}</span></button>}
@@ -253,11 +331,11 @@ export function OnboardingPage() {
                   <>
                     {install.available && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
                     {install.available ? <>
-                      <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在工作电脑的终端粘贴运行。', 'Copy the command and run it in your computer’s terminal.') : text('复制说明，发给电脑上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定这台电脑。', 'After installation, confirm the computer in the browser that opens.')}</li><li><span>3</span>{text('回到这里，电脑连接成功后即可继续。', 'Return here to continue once your computer connects.')}</li></ol>
+                      <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>
                       <div className="onboarding-instructions"><div className="onboarding-command-header"><span aria-hidden="true"><i /><i /><i /></span>{installMethod === 'manual' ? text('终端命令', 'Terminal command') : text('给本地 Agent 的说明', 'Instructions for your local agent')}</div>{installMethod === 'manual' ? <code>{install.command}</code> : <details open={copyError || undefined}><summary>{text('查看完整安装说明', 'View installation instructions')}</summary><code>{installPrompt}</code></details>}</div>
-                      <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到电脑上继续', 'Copied. Continue on your computer.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
+                      <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到节点上继续', 'Copied. Continue on your node.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
                       {copyError && error(text('无法自动复制，请选中上方内容手动复制。', 'Clipboard is unavailable. Select and copy the text above.'))}
-                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供电脑端安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a computer installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
+                    </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供节点安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a node installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
                   </>
                 )}
               />
@@ -273,41 +351,52 @@ export function OnboardingPage() {
               : <>
             {install?.available && <div className="onboarding-install-tabs" role="group" aria-label={text('安装方式', 'Installation method')}>{(['manual', 'agent'] as const).map(method => <button key={method} onClick={() => { setInstallMethod(method); setCopied(false); setCopyError(false); }} aria-pressed={installMethod === method}>{method === 'manual' ? text('在终端安装', 'Use a terminal') : text('交给本地 Agent', 'Use a local agent')}</button>)}</div>}
             {install?.available ? <>
-              <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在工作电脑的终端粘贴运行。', 'Copy the command and run it in your computer’s terminal.') : text('复制说明，发给电脑上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定这台电脑。', 'After installation, confirm the computer in the browser that opens.')}</li><li><span>3</span>{text('回到这里，电脑连接成功后即可继续。', 'Return here to continue once your computer connects.')}</li></ol>
+              <ol className="onboarding-install-steps"><li><span>1</span>{installMethod === 'manual' ? text('复制命令，在节点的终端粘贴运行。', 'Copy the command and run it in your node’s terminal.') : text('复制说明，发给节点上的 Codex、Claude Code 等。', 'Copy the instructions into Codex, Claude Code, or another local agent.')}</li><li><span>2</span>{text('安装后，在打开的网页中确认绑定此节点。', 'After installation, confirm the node in the browser that opens.')}</li><li><span>3</span>{text('回到这里，节点连接成功后即可继续。', 'Return here to continue once your node connects.')}</li></ol>
               <div className="onboarding-instructions"><div className="onboarding-command-header"><span aria-hidden="true"><i /><i /><i /></span>{installMethod === 'manual' ? text('终端命令', 'Terminal command') : text('给本地 Agent 的说明', 'Instructions for your local agent')}</div>{installMethod === 'manual' ? <code>{install.command}</code> : <details open={copyError || undefined}><summary>{text('查看完整安装说明', 'View installation instructions')}</summary><code>{installPrompt}</code></details>}</div>
-              <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到电脑上继续', 'Copied. Continue on your computer.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
+              <button className="onboarding-primary onboarding-copy" onClick={() => void copy()}>{copied ? text('已复制，请到节点上继续', 'Copied. Continue on your node.') : installMethod === 'agent' ? text('复制安装说明', 'Copy agent instructions') : text('复制安装命令', 'Copy install command')}{copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</button>
               {copyError && error(text('无法自动复制，请选中上方内容手动复制。', 'Clipboard is unavailable. Select and copy the text above.'))}
-            </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供电脑端安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a computer installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
+            </> : <div className="onboarding-unavailable" role="status"><strong>{text('安装包暂不可用', 'The installer is not available yet')}</strong><p>{text('当前服务尚未提供节点安装包。你的账号已就绪，可以稍后回来继续。', 'This service has not published a node installer. Your account is ready; you can return and continue later.')}</p><button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重新检查', 'Check again')}</button></div>}
             </>}
               </>
             )}
             </div>}
             {state.data && state.data.nodes.length > (bindingTarget === '' ? 0 : 1) && <label>
-              {bindingTarget === '' ? text('选择你刚刚确认的电脑', 'Choose the computer you just confirmed') : text('选择电脑', 'Choose computer')}
+              {bindingTarget === '' ? text('选择你刚刚确认的节点', 'Choose the node you just confirmed') : text('选择节点', 'Choose node')}
               <select value={currentNodeId ?? ''} onChange={e => {
                 const selected = e.target.value;
                 localStorage.setItem(targetKey, selected);
                 setNodeId(selected);
                 setBindingTarget(selected);
               }}>
-                {!currentNodeId && <option value="" disabled>{text('选择电脑', 'Choose computer')}</option>}
+                {!currentNodeId && <option value="" disabled>{text('选择节点', 'Choose node')}</option>}
                 {state.data.nodes.map(n => <option key={n.node_id} value={n.node_id}>{n.alias || n.node_name}</option>)}
               </select>
             </label>}
-            {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待电脑连接，连接后会自动更新', 'Waiting for your computer. This updates when it connects.')}</p> : null}
-            {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该电脑重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that computer again to reconnect. Your identity, settings, and files are preserved.')}</p>}
+            {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
+            {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('模型提供理解和推理能力。选择你已有的接入方式，验证成功后就可以继续。', 'A model gives your assistant language and reasoning capabilities. Choose an access method you already have, then verify it to continue.')}</p>{node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode ? <p className="onboarding-detail" role="status">{text('正在连接这台电脑的本机运行环境…', 'Connecting this computer’s local workspace…')}</p> : null}
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2>{!soloMode && <p className="onboarding-sub">{text('选择你已有的模型接入方式，验证成功后就可以继续。', 'Choose an access method you already have, then verify it to continue.')}</p>}{!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
             {node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />}
           </>}
-          {step === 2 && <><span className="onboarding-card-eyebrow">{text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>
+          {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>
             <div className="onboarding-identity-preview"><AvatarPreview value={avatar} size={44} /><div><strong>{name.trim() || text('你的个人助手', 'Your personal assistant')}</strong><small>{text('为你服务的长期助手', 'Your long-term personal assistant')}</small></div></div>
             <div className="onboarding-step3-grid">
               <div className="onboarding-name-field">
                 <label htmlFor="onboarding-name">{text('给助手起个名字', 'Name your assistant')}</label>
-                <input id="onboarding-name" value={name} onChange={e => setName(e.target.value)} maxLength={80} />
+                <input id="onboarding-name" value={name} onChange={e => { setNameTouched(true); setName(e.target.value); }} maxLength={80} />
               </div>
-              {!soloMode && (
+              {soloMode ? (
+                <div className="onboarding-name-field">
+                  <label htmlFor="onboarding-owner-name">{text('怎么称呼你', 'How should it call you?')}</label>
+                  <input
+                    id="onboarding-owner-name"
+                    value={ownerName}
+                    placeholder={text('你的名字或昵称', 'Your name or nickname')}
+                    onChange={e => setOwnerName(e.target.value)}
+                    maxLength={80}
+                  />
+                </div>
+              ) : (
                 <div className="onboarding-scope-field">
                   <span className="onboarding-scope-label">{text('协作范围', 'Collaboration scope')}</span>
                   <div className="onboarding-scope-segment" role="group" aria-label={text('协作范围', 'Collaboration scope')}>
@@ -322,18 +411,18 @@ export function OnboardingPage() {
               )}
             </div>
             <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
-            <div className="onboarding-ready-summary"><span>✓ {node?.alias || node?.node_name}</span><span>{configured && !setup.isError ? '✓ ' : ''}{setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}</span></div>
-            <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>
+            <div className="onboarding-ready-summary">{!soloMode && <span>✓ {node?.alias || node?.node_name}</span>}<span>{configured && !setup.isError ? '✓ ' : ''}{setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}</span></div>
+            {!soloMode && <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>}
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {create.error && error(createErrorMessage)}
-            {node?.status !== 'online' && error(text('电脑暂时离线，重新上线后即可继续。', 'Your computer is offline. Continue when it reconnects.'))}
+            {node?.status !== 'online' && error(text('节点暂时离线，重新上线后即可继续。', 'Your node is offline. Continue when it reconnects.'))}
             {personal.isPending && <p role="status" className="onboarding-detail">{text('正在确认个人助手状态…', 'Checking your personal assistant…')}</p>}
             {setup.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认模型连接，请重新检查。', 'We couldn’t confirm the model connection. Please check again.')}</p><button className="onboarding-link" onClick={() => void setup.refetch()}>{text('重新检查模型', 'Check model again')}</button></div>}
           </>}
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           </div>
           {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
-          {step === 1 && <div className="onboarding-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{editingModel ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null) : next(2, !configured || working || node?.status !== 'online')}</div>}
+          {step === 1 && showStep1Footer && <div className="onboarding-footer">{soloMode ? <span /> : <button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>}{step1RightAction}</div>}
           {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
           {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 

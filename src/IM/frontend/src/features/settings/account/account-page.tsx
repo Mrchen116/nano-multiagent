@@ -305,7 +305,13 @@ export function AccountPage() {
                     </button>
                     <div className="account-identity-meta">
                       <strong>{displayName}</strong>
-                      <span>@{profile.username}</span>
+                      <span>
+                        {soloMode
+                          ? getCurrentLanguage() === "zh"
+                            ? "个人空间"
+                            : "Personal space"
+                          : `@${profile.username}`}
+                      </span>
                     </div>
                     <div className="account-avatar-actions">
                       <input
@@ -512,13 +518,13 @@ export function AccountPage() {
                 <div>
                   <h3>
                     {getCurrentLanguage() === "zh"
-                      ? "团队与自建服务器"
-                      : "Team & self-hosted server"}
+                      ? "团队协作"
+                      : "Team collaboration"}
                   </h3>
                   <p>
                     {getCurrentLanguage() === "zh"
-                      ? "需要加入团队协作时可随时连接到团队服务器，本机工作区数据会独立保留。"
-                      : "Connect to a team or self-hosted server anytime while keeping this local workspace intact."}
+                      ? "需要与团队协作时可随时加入团队，你在这台电脑上的个人对话和助手会独立保留。"
+                      : "Join a team anytime to collaborate with teammates. Your personal conversations and assistants on this computer stay saved separately."}
                   </p>
                 </div>
                 <button
@@ -528,8 +534,8 @@ export function AccountPage() {
                   onClick={() => setSwitchDialogOpen(true)}
                 >
                   {getCurrentLanguage() === "zh"
-                    ? "连接团队 / 自建服务器"
-                    : "Connect team / self-hosted server"}
+                    ? "加入团队"
+                    : "Join a team"}
                 </button>
               </div>
             ) : (

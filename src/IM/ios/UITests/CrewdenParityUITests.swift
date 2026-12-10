@@ -45,7 +45,7 @@ final class CrewdenParityUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["我的"].tap()
-        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "我的电脑")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "我的节点")).firstMatch.waitForExistence(timeout: 10))
         capture("crewden-personal-space")
         app.buttons["设置"].tap()
         XCTAssertTrue(app.buttons["个人资料与语言"].exists)

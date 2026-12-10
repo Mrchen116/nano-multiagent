@@ -28,12 +28,12 @@ struct NodeRuntimeSettingsView: View {
             if !editable {
                 CrewdenSection {
                     CrewdenRow(
-                        node.status != "online" ? L("电脑当前离线", "Computer offline") : L("暂不可编辑", "Editing unavailable"),
+                        node.status != "online" ? L("节点当前离线", "Node offline") : L("暂不可编辑", "Editing unavailable"),
                         subtitle: node.status != "online"
                             ? L("恢复在线后可查看或修改后台执行引擎与工具审批模型。", "Reconnect to view or edit execution engines and approval model.")
                             : updateBlocked
-                                ? L("电脑正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Computer is updating or recovering. Wait until ready to edit these settings.")
-                                : L("暂时无法编辑此电脑的运行设置，请刷新状态后重试。", "Unable to edit this computer's runtime settings right now. Refresh status and try again."),
+                                ? L("节点正在升级切换或恢复中，完成后可修改后台执行引擎与工具审批模型。", "Node is updating or recovering. Wait until ready to edit these settings.")
+                                : L("暂时无法编辑此节点的运行设置，请刷新状态后重试。", "Unable to edit this node's runtime settings right now. Refresh status and try again."),
                         symbol: node.status != "online" ? "wifi.slash" : "clock",
                         tone: .warm
                     )
@@ -53,7 +53,7 @@ struct NodeRuntimeSettingsView: View {
 
                 CrewdenSection(contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L("修改后免重启即时生效，不会中断正在运行的助手与任务。", "Changes apply live without restarting the computer or interrupting running tasks."))
+                        Text(L("修改后免重启即时生效，不会中断正在运行的助手与任务。", "Changes apply live without restarting the node or interrupting running tasks."))
                             .font(.caption)
                             .foregroundStyle(NanoTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -80,7 +80,7 @@ struct NodeRuntimeSettingsView: View {
                         let defModel = rt == "dsh" ? (capabilities.platform_default_model ?? entry?.default_model) : entry?.default_model
                         let shownDefault = defModel.flatMap { $0 == "default" ? nil : $0 }
                         let detailLine = !available
-                            ? L("本机尚未检测到该引擎 CLI", "CLI not detected on this computer yet")
+                            ? L("该节点尚未检测到此引擎 CLI", "CLI not detected on this node yet")
                             : (status == "ready" || status == "cached")
                                 ? L("已发现 \(count) 个模型", "\(count) models discovered") + (shownDefault.map { L(" · 默认 \($0)", " · default \($0)") } ?? "")
                                 : status == "unavailable"

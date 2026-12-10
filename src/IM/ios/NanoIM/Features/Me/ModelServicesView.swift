@@ -10,7 +10,7 @@ struct ModelServicesNodesView: View {
 
     var body: some View {
         CrewdenFormPage {
-            Text(L("选择电脑，管理这台电脑上助手可用的模型服务。", "Choose a computer to manage model services available to its assistants."))
+            Text(L("选择节点，管理此节点上助手可用的模型服务。", "Choose a node to manage model services available to its assistants."))
                 .font(.caption)
                 .foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 4)
@@ -24,21 +24,21 @@ struct ModelServicesNodesView: View {
                 }
             }
             if !loaded && error == nil {
-                CrewdenLoadingCard(title: L("正在读取本人设备…", "Loading your computers…"))
+                CrewdenLoadingCard(title: L("正在读取本人节点…", "Loading your nodes…"))
             }
             if loaded && nodes.isEmpty {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                     VStack(spacing: 8) {
                         CrewdenIconBadge(symbol: "desktopcomputer", tone: .brand, size: 42)
-                        Text(L("尚未绑定设备", "No computers yet")).font(.headline)
-                        Text(L("返回“我的”，使用电脑提供的链接绑定。", "Return to Me and bind using the link from your computer."))
+                        Text(L("尚未绑定节点", "No nodes yet")).font(.headline)
+                        Text(L("返回“我的”，使用节点提供的链接绑定。", "Return to Me and bind using the link from your node."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
                 }
             }
             if !nodes.isEmpty {
-                CrewdenSection(L("选择电脑", "Choose a computer"), trailing: "\(nodes.count)") {
+                CrewdenSection(L("选择节点", "Choose a node"), trailing: "\(nodes.count)") {
                     ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
@@ -46,7 +46,7 @@ struct ModelServicesNodesView: View {
                         } label: {
                             CrewdenNavRow(
                                 title: node.name,
-                                subtitle: node.status != "online" ? L("电脑恢复连接后可读取和修改。", "Reconnect the computer to read and edit services.") : nil,
+                                subtitle: node.status != "online" ? L("节点恢复连接后可读取和修改。", "Reconnect the node to read and edit services.") : nil,
                                 detail: settingsStatus(node.status),
                                 detailColor: node.status == "online" ? .green : NanoTheme.muted,
                                 symbol: "desktopcomputer",
@@ -143,7 +143,7 @@ struct ModelServicesView: View {
             Button(L("继续编辑", "Keep editing"), role: .cancel) {}
         } message: {
             if state.pending || state.busy {
-                Text(L("电脑上的验证可能继续。返回列表后仍需重读结果，不能立即再次保存。", "Verification may continue on the computer. Reload its result before saving again."))
+                Text(L("节点上的验证可能继续。返回列表后仍需重读结果，不能立即再次保存。", "Verification may continue on the node. Reload its result before saving again."))
             }
         }
         .confirmationDialog(L("移除模型服务？", "Remove model service?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -157,8 +157,8 @@ struct ModelServicesView: View {
             Button(L("保留服务", "Keep service"), role: .cancel) { removing = nil }
         } message: {
             Text(removing?.provider == "openai-codex"
-                ? L("只移除这台电脑上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this computer while keeping subscription authorization. Assistants using its models must switch first.")
-                : L("移除这台电脑上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this computer. Assistants using its models must switch first."))
+                ? L("只移除此节点上的模型路由，保留订阅授权。在用模型需先为对应助手更换。", "Remove model routes from this node while keeping subscription authorization. Assistants using its models must switch first.")
+                : L("移除此节点上的服务和密钥。在用模型需先为对应助手更换。", "Remove the service and key from this node. Assistants using its models must switch first."))
         }
         .task(id: scenePhase) { if scenePhase == .active { await state.load() } }
         .task(id: state.shouldPoll && scenePhase == .active) {
@@ -173,7 +173,7 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var serviceList: some View {
         if let status = state.status {
-            Text(L("服务只作用于所选电脑；在助手配置中选择具体模型。", "Services apply to this computer. Choose individual models in assistant settings."))
+            Text(L("服务只作用于所选节点；在助手配置中选择具体模型。", "Services apply to this node. Choose individual models in assistant settings."))
                 .font(.caption).foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 4)
 
@@ -182,7 +182,7 @@ struct ModelServicesView: View {
                     VStack(spacing: 10) {
                         CrewdenIconBadge(symbol: "cpu", tone: .brand, size: 42)
                         Text(L("还没有模型服务", "No model services yet")).font(.headline)
-                        Text(L("添加 API 服务，供这台电脑上的助手使用。", "Add an API service for assistants on this computer."))
+                        Text(L("添加 API 服务，供此节点上的助手使用。", "Add an API service for assistants on this node."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                         Button(L("添加服务", "Add service")) { state.open() }
                             .buttonStyle(.crewdenPrimary)
@@ -273,7 +273,7 @@ struct ModelServicesView: View {
     @ViewBuilder private var feedback: some View {
         if let readError = state.readError {
             CrewdenFeedbackBanner(
-                error: readError + "\n" + L("请在这台电脑启动 Nano 并检查连接。已读取配置和当前草稿保留；无法连接不表示没有服务。", "Start Nano on this computer and check the connection. Saved snapshots and drafts are preserved; an unavailable computer is not an empty service list."),
+                error: readError + "\n" + L("请在此节点启动 Nano 并检查连接。已读取配置和当前草稿保留；无法连接不表示没有服务。", "Start Nano on this node and check the connection. Saved snapshots and drafts are preserved; an unavailable node is not an empty service list."),
                 retryTitle: L("重新检查连接与结果", "Check connection and result again")
             ) {
                 guard !(state.reading || state.busy) else { return }
@@ -324,7 +324,7 @@ struct ModelServicesView: View {
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small).tint(NanoTheme.accent)
-                            Text(state.trackedID == nil ? L("电脑正在处理模型修改", "The computer is processing a model change") : L("正在验证模型连接", "Verifying model connections"))
+                            Text(state.trackedID == nil ? L("节点正在处理模型修改", "The node is processing a model change") : L("正在验证模型连接", "Verifying model connections"))
                                 .font(.subheadline.weight(.medium))
                         }
                         Text(L("验证成功后才保存，原有服务继续可用。", "Changes save after verification succeeds. Existing services remain available."))
@@ -370,16 +370,16 @@ struct ModelServicesView: View {
                     if let latest = state.comparison {
                         if let provider = draft.provider {
                             if let service = latest.services.first(where: { $0.provider == provider }) {
-                                ModelServiceComparison(title: L("电脑上的最新配置", "Latest configuration on the computer"), draft: .init(service: service, revision: latest.revision))
+                                ModelServiceComparison(title: L("节点上的最新配置", "Latest configuration on the node"), draft: .init(service: service, revision: latest.revision))
                             } else {
-                                Text(L("此服务已从电脑移除，不能直接重新应用。请保留所需内容后新增服务。", "This service was removed from the computer. Preserve the content you need and add a new service."))
+                                Text(L("此服务已从节点移除，不能直接重新应用。请保留所需内容后新增服务。", "This service was removed from the node. Preserve the content you need and add a new service."))
                                     .font(.caption).foregroundStyle(.orange)
                             }
                         } else if latest.services.isEmpty {
-                            Text(L("电脑上的最新配置：尚无服务。", "Latest configuration on the computer: no services.")).font(.caption)
+                            Text(L("节点上的最新配置：尚无服务。", "Latest configuration on the node: no services.")).font(.caption)
                         } else {
                             ForEach(latest.services) { service in
-                                ModelServiceComparison(title: L("电脑上的最新配置", "Latest configuration on the computer"), draft: .init(service: service, revision: latest.revision))
+                                ModelServiceComparison(title: L("节点上的最新配置", "Latest configuration on the node"), draft: .init(service: service, revision: latest.revision))
                             }
                         }
                         Button(L("保留草稿，基于最新版本继续", "Keep draft against the latest version")) { state.keepDraft() }
@@ -412,7 +412,7 @@ private struct ModelServiceEditorFields: View {
     var body: some View {
         CrewdenSection(
             L("服务连接", "Service connection"),
-            footer: L("先测试连接，验证成功后才保存。密钥只保存在所选电脑，不会回显。", "Connections are tested before saving. Keys stay on the selected computer and are never shown again.")
+            footer: L("先测试连接，验证成功后才保存。密钥只保存在所选节点，不会回显。", "Connections are tested before saving. Keys stay on the selected node and are never shown again.")
         ) {
             if draft.provider == nil {
                 Menu {
