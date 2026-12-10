@@ -35,7 +35,7 @@ export interface TrackedMessage {
   senderType: "user" | "agent" | "system";
   senderAgentId?: AgentKey;
   initialPending: boolean;
-  expectObservation: "none" | "exact_one" | "at_least_one";
+  expectObservation: "none" | "exact_one";
   expectedRelayAgents: Set<string>;
 }
 
@@ -164,12 +164,10 @@ export function assertMessagingInvariants(model: OracleModel, sut: RealMessaging
     const allRelayAgents = [...new Set(allRelays.map(r => String(JSON.parse(r.payload_json).agent_id)))].sort();
     expect(allRelayAgents, `I1 relay recipient set mismatch for ${messageId}`).toEqual([...tracked.expectedRelayAgents].sort());
 
-    // I2: PA observation count matches non-running eligibility (never duplicated in non-owner PA DM)
+    // I2: PA observation count matches non-running eligibility (exact single observation per eligible message)
     const obsRows = all(db, "SELECT kind FROM pa_source_events WHERE message_id=?", messageId);
     if (tracked.expectObservation === "exact_one") {
       expect(obsRows.length, `I2 expected single observation for ${messageId}`).toBe(1);
-    } else if (tracked.expectObservation === "at_least_one") {
-      expect(obsRows.length, `I2 expected observation for ${messageId}`).toBeGreaterThanOrEqual(1);
     } else {
       expect(obsRows.length, `I2 unexpected observation for ${messageId}`).toBe(0);
     }
@@ -308,7 +306,7 @@ class PublishAgentCmd implements fc.AsyncCommand<OracleModel, RealMessagingSUT> 
       senderType: "agent",
       senderAgentId: this.agentId,
       initialPending: false,
-      expectObservation: this.conversationId !== "c_dm_pa_priv" && this.conversationId !== "c_pa" ? "at_least_one" : "none",
+      expectObservation: this.conversationId !== "c_dm_pa_priv" && this.conversationId !== "c_pa" ? "exact_one" : "none",
       expectedRelayAgents: expected,
     });
     assertMessagingInvariants(model, sut);

@@ -49,6 +49,10 @@
 
 Platform-Parity-Exempt: 本次修复仅收敛 `apps/im-server` 内部 PA 观察入队去重与后端测试不变量，对外 HTTP/WebSocket 事件帧（含 `message.created`、`message.completed` 及 `notification_hint`）与共享契约零变更，Web、Desktop、iOS 与 Node 客户端无需同步改动。
 
+## 契约增量说明
+
+`no spec delta`：本次修复恢复现有规范（`docs/specs/im/personal-agent.md`）对非 `running` 终态消息单次进入 PA 观察与提交后唤醒的既有保证，不改变任何对外 HTTP/WebSocket 事件结构、`notification_hint` 或共享契约字段，无需修改 `docs/specs/`。
+
 ## 本次审查安排
 
 | 审查编组 | 必须回答的问题 | 能力 | 验证方法与已有证据 |
@@ -57,4 +61,22 @@ Platform-Parity-Exempt: 本次修复仅收敛 `apps/im-server` 内部 PA 观察�
 
 ## 修复
 
+1. **`pa_source_events` 触发器与唯一部分索引按 `(binding_id, message_id)` 消息级去重**：
+   - 在 `apps/im-server/src/schema.sql` 的 `pa_source_events` 表定义补齐 `dedupe_key TEXT`，同步声明部分唯一索引 `pa_source_events_dedupe(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL` 与消息查询索引 `pa_source_events_binding_message(binding_id, message_id) WHERE message_id IS NOT NULL`。
+   - 更新 `personal_observation_event` 触发器：在 `INSERT OR IGNORE INTO pa_source_events` 时写入 `dedupe_key = CASE WHEN NEW.message_id IS NOT NULL THEN 'message:' || NEW.message_id END`，并增加 `AND (NEW.message_id IS NULL OR NOT EXISTS (SELECT 1 FROM pa_source_events existing WHERE existing.binding_id=b.binding_id AND existing.message_id=NEW.message_id AND existing.kind IN ('message.created','message.completed')))`。新消息由唯一索引硬约束去重；升级前 `dedupe_key IS NULL` 的在途存量消息在升级后收到后续 `message.completed` 时亦由 `NOT EXISTS` 拦截，且历史重复行不会因无条件唯一索引阻塞启动。
+   - 在 `apps/im-server/src/db.ts` 执行 `schema.sql` 前对已存在的 `pa_source_events` 表幂等补齐 `dedupe_key` 列，兼容未携带该列的早期存量库与直接执行 `schema.sql` 的新库。
+2. **`Messaging.publishAgent` 同事务落库 `message.completed` 并保持提交后有序广播与单次唤醒**：
+   - 在 `apps/im-server/src/messaging.ts` 的 `publishAgent()` 事务内以 `publish = false` 落库 `message.completed` 事件（与 `message.created`、`agent_message_dispatch_log`、`relay_tasks` 同事务原子提交）；事务提交后依次调用 `this.publishMessages([m], { deferDelivery: true })`（广播 `message.created` 并按 `source_event_id` 唤醒 PA 1 次）、`this.publishCommitted(completedFrame)`（广播 `message.completed`，不重复触发唤醒查询）与 `this.deliverRelays(...)`。
+   - 对其他写路径（如 `WorkerPermissionCards`、`CredentialRequestsService`、`EventSourceProposals` 或手工 `records.chatEvent(..., 'message.completed')`），第 2 条事件因未向 `pa_source_events` 插入新行，`wakePersonalEvent(eventId)` 按 `WHERE e.source_event_id=?` 查询亦自动跳过第 2 次唤醒。
+3. **收紧 `fast-check` 状态机不变量并补充回归测试**：
+   - 在 `apps/im-server/tests/messaging-model-oracle.ts` 移除 `"at_least_one"` 放宽枚举，将 `PublishAgentCmd` 的 `expectObservation` 收紧回 `"exact_one"`。
+   - 在 `apps/im-server/tests/messaging-model-invariants.test.ts` 新增定向回归测试，验证：(a) `publishAgent` 同时向 WebSocket 广播 `message.created` 与 `message.completed`，但仅写入 1 条带 `dedupe_key = 'message:<id>'` 的 `pa_source_events` 并仅唤醒 PA 1 次；(b) `WorkerPermissionCards.create()` → PA 读取并写入 `InboxStore` → `finish()` 修改正文并发射 `message.completed` 全链路保持单条观察、无 `Relay input identity conflict`；(c) 无 `dedupe_key` 列且含历史重复 `(binding_id, message_id)` 行的存量 SQLite 库经 `openDatabase()` 无错升级，且升级前消息在升级后收到 `message.completed` 仍保持单条观察。
+
 ## 验证
+
+- **修复前失败复现（Red）**：先将 `messaging-model-oracle.ts` 中 `PublishAgentCmd` 收紧为 `"exact_one"`，运行 `FC_SEED=42 pnpm exec vitest run apps/im-server/tests/messaging-model-invariants.test.ts` 稳定失败并收缩出最小反例 `[PublishAgent(c_grp,ga,text)]`（`I2 expected single observation: expected 2 to be 1`）。
+- **修复后模型化不变量与定向验证（Green）**：
+  - `FC_SEED=42 pnpm exec vitest run apps/im-server/tests/messaging-model-invariants.test.ts` → `3/3 passed`；
+  - `FC_NUM_RUNS=100 pnpm exec vitest run apps/im-server/tests/messaging-model-invariants.test.ts` → `3/3 passed`（100 轮随机命令序列全部通过）。
+- **全量 `apps/im-server` 回归**：`apps/im-server/tests/` 全部 135 个测试套件（含 3 个前端合同套件与 `notification-parity`、`thread-unread-navigation`、`worker-permission-cards` 等）共 678 项测试全部通过。
+- **构建、契约、文档与多端门禁**：`pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts`、`pnpm inventory:contracts`、`pnpm check:ios-runtime`、`git diff --check`、`./scripts/docs-check`、`python3 scripts/check_platform_parity.py --base-ref origin/develop --head-ref unit/bugfix-923-publish-agent-duplicate-observation`、`NANO_TEST_BASE_REF=origin/develop pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py -q` 全部通过。

@@ -548,8 +548,11 @@ CREATE TABLE IF NOT EXISTS pa_source_events (
  event_id INTEGER PRIMARY KEY AUTOINCREMENT, binding_id TEXT NOT NULL, source_event_id INTEGER,
  kind TEXT NOT NULL, conversation_id TEXT, message_id TEXT, payload_json TEXT NOT NULL DEFAULT '{}',
  policy_revision INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+ dedupe_key TEXT,
  UNIQUE(binding_id,source_event_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pa_source_events_binding_message ON pa_source_events(binding_id, message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pa_observations_scope_skipped ON pa_source_events(binding_id,message_id) WHERE state='scope_skipped';
 CREATE INDEX IF NOT EXISTS pa_observations_pending_revision ON pa_source_events(
  binding_id,COALESCE(json_extract(payload_json,'$.lifecycle_revision'),1),event_id,conversation_id,message_id
@@ -592,11 +595,21 @@ CREATE VIEW IF NOT EXISTS owner_direct_agent_messages AS
 CREATE TRIGGER IF NOT EXISTS personal_observation_event AFTER INSERT ON conversation_events
 WHEN NEW.event_type IN ('message.created','message.completed') AND NEW.delivery_status != 'running'
 BEGIN
- INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at)
- SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at
+ INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at,dedupe_key)
+ SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at,
+   CASE WHEN NEW.message_id IS NOT NULL THEN 'message:'||NEW.message_id END
  FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id
  JOIN agent_profiles a ON a.agent_id=b.agent_id
  WHERE b.status='active' AND NEW.conversation_id!=b.conversation_id
+ AND (
+   NEW.message_id IS NULL
+   OR NOT EXISTS (
+     SELECT 1 FROM pa_source_events existing
+     WHERE existing.binding_id=b.binding_id
+       AND existing.message_id=NEW.message_id
+       AND existing.kind IN ('message.created','message.completed')
+   )
+ )
  AND NOT EXISTS (SELECT 1 FROM provider_message_facts f WHERE f.message_id=NEW.message_id AND json_extract(f.facts_json,'$.scope_skipped')=1)
  -- System-generated teardown completions (disabling an Agent or tightening collaboration scope)
  -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
