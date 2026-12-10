@@ -80,6 +80,8 @@ PR 触及共享契约（`packages/product-contracts`）、共享向量（`src/IM
 
 按 [通用审查阶段](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#阶段-4selected-validation-gates) 和本次风险选择证据。涉及真实产品时遵循 [运行隔离和回收](worktree-runtime.md)。需要真实团队旅程时，复用 [固定日常验收模板](worktree-runtime.md#固定日常验收模板) 的 P/E/Q + PA 阵容，通过 `--profile daily` 按需求独立起栈。给审查者交接版本、活着的运行入口、`.e2e-daily.json`、`.dsh-runtime` 原始产物路径和本次场景增量；**在所有依赖该现场或运行产物的独立审查者完成观察并收口前，禁止提前执行 `e2e-down.sh` 或删除隔离目录**。个人外部账号、收费凭据或真实交易限制仅豁免对应上游实调，不得把官方文档核对、安装步骤、CLI `--help`/参数核验或本地隔离端到端路径打包豁免。
 
+适用 [关键旅程录屏](https://github.com/Mrchen116/dev-workflow-skills/blob/main/docs/development/change-workflow.md#关键旅程录屏) 时，在同一隔离现场按 [Nano 录屏入口](journey-recording.md) 录制，录完再执行 `e2e-down.sh`。
+
 ## 收尾
 
 本地 CI 以 [当前 CI 工作流](../../.github/workflows/ci.yml) 为准，按实际 job 命令执行。涉及受影响产品面时确认已按 [随包内置 Skill 同步](#随包内置-skill-同步) 完成更新。创建 PR（含 GitHub 网页与 CLI/Agent 提交）统一按 [PR 中文描述模板](../../.github/pull_request_template.md) 填写，包含 Change Unit 编号与名称（或豁免说明），并用中文与用户侧语言分点简述变化。PR 的独立 job `Change unit is archived` 与后端测试并行，对所有修改代码的 PR 校验归档闭环产物或极窄豁免边界。CI 和 [文档检查](../../scripts/docs-check) 都在 Nano checkout 内运行。远端 CI 结束后交棒给人审查和合并。
