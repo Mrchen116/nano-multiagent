@@ -1523,6 +1523,7 @@
       "create": "Create group",
       "cancel": "Cancel",
       "online": "online",
+      "degraded": "degraded",
       "offline": "offline"
     },
     "distill": {
@@ -1576,6 +1577,37 @@
       "observerDescription": "You can view this exchange, but cannot send messages.",
       "agentPrivateNotice": "This assistant is currently private and unavailable for external messages.",
       "agentProjectRestrictedNotice": "This assistant is open only to members sharing an active private project group and is currently read-only.",
+      "agentHealth": {
+        "degradedLabel": "Degraded",
+        "ownerSummary": "{{agent}} is currently experiencing an issue: {{reason}}",
+        "ownerMetaModel": "Model: {{model}}",
+        "ownerMetaFailures": "{{count}} consecutive failures",
+        "peerSummary": "{{agent}} is currently unable to respond ({{reason}}). Please contact its owner.",
+        "switchModel": "Switch model",
+        "openWork": "View work",
+        "category": {
+          "model_unavailable": "Model service temporarily unavailable",
+          "auth_failed": "Model authentication failed",
+          "rate_limited": "Model rate limit reached",
+          "context_overflow": "Context length exceeded",
+          "network_error": "Model network connection failed",
+          "execution_failed": "Internal runtime error"
+        }
+      },
+      "failureNotice": {
+        "preview": "{{agent}} couldn't process the message: {{reason}}",
+        "title": "{{agent}} couldn't process this message",
+        "reason": "Reason: {{reason}}",
+        "recovered": "{{agent}} reprocessed this message",
+        "retry": "Retry processing",
+        "retrying": "Retrying…",
+        "retryDone": "Reprocessed",
+        "retryFailed": "Retry request failed. Please try again.",
+        "detailsToggle": "Technical details",
+        "modelLabel": "Model",
+        "turnLabel": "Turn",
+        "detailLabel": "Error"
+      },
       "systemNotice": {
         "direct": {
           "skills": "· Background self-evolution: skills updated",
@@ -1812,6 +1844,7 @@
       "self": "You",
       "agentRole": "Agent",
       "online": "online",
+      "degraded": "degraded",
       "offline": "offline",
       "stale": "Offline — agent no longer advertised by its Gateway",
       "createdByYou": "Created by you · {{count}} members",

@@ -1,15 +1,16 @@
 import { Pin } from 'lucide-react';
 import { useTranslation } from '../../../i18n';
 import type { Conversation } from '../chat-types';
-import { AssistantIllustration, Avatar, agentAvatarId } from './avatar';
+import { AssistantIllustration, Avatar, agentAvatarId, type AvatarStatus } from './avatar';
 import { ConversationMutedIcon, ConversationUnreadBadge } from './conversation-unread-badge';
 import { conversationPreview, formatConversationDate } from './conversation-preview';
 import { FailedSendRowIndicator } from './optimistic-send-bubble';
 
 /** Keep the owner's assistant pinned while showing the same live summary as other chats. */
-export function PersonalAgentEntry({ name, agentId, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
+export function PersonalAgentEntry({ name, agentId, status, pending = false, conversation, active, hasFailedSend = false, onSelect }: {
   name?: string;
   agentId?: string;
+  status?: AvatarStatus | null;
   pending?: boolean;
   conversation?: Conversation;
   active: boolean;
@@ -22,7 +23,7 @@ export function PersonalAgentEntry({ name, agentId, pending = false, conversatio
   const time = !pending ? formatConversationDate(conversation?.last_message_at ?? null) : null;
   return <div className="pa-entry">
     <button type="button" className={`chat-sidebar-row${active ? ' chat-sidebar-row--active' : ''}`} aria-current={active ? 'true' : undefined} onClick={onSelect}>
-      {agentId && !pending ? <Avatar id={agentAvatarId(agentId)} size={36} /> : <AssistantIllustration size={36} />}
+      {agentId && !pending ? <Avatar id={agentAvatarId(agentId)} size={36} status={status} /> : <AssistantIllustration size={36} />}
       <span className="chat-sidebar-row-body">
         <span className="chat-sidebar-row-title-line">
           <span className="chat-sidebar-row-title">{title}</span>

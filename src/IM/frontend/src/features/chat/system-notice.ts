@@ -2,12 +2,35 @@ import type { TFunction } from "i18next";
 
 import type { SystemNotice } from "./chat-types";
 
+const KNOWN_FAILURE_CATEGORIES = new Set([
+  "model_unavailable",
+  "auth_failed",
+  "rate_limited",
+  "context_overflow",
+  "network_error",
+  "execution_failed",
+]);
+
+/** Return the localized user-facing reason label for an agent failure category. */
+export function failureCategoryLabel(t: TFunction, category: string | null | undefined): string {
+  const key = category && KNOWN_FAILURE_CATEGORIES.has(category) ? category : "execution_failed";
+  return t(`chat.messagePane.agentHealth.category.${key}`);
+}
+
 /** Format a recognized notice using browser locale; null keeps stored-text fallback. */
 export function formatSystemNotice(
   t: TFunction,
   notice: SystemNotice | null | undefined,
   isDirectChat: boolean,
 ): string | null {
+  if (notice?.kind === "agent_processing_failed") {
+    const agent = (typeof notice.agent_display_name === "string" && notice.agent_display_name.trim())
+      || (typeof notice.agent_id === "string" && notice.agent_id.trim())
+      || "";
+    if (!agent) return null;
+    const reason = failureCategoryLabel(t, notice.failure_category);
+    return t("chat.messagePane.failureNotice.preview", { agent, reason });
+  }
   if (
     notice?.kind !== "self_evolution_review" ||
     typeof notice.source_agent_id !== "string" ||

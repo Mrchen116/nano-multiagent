@@ -10,6 +10,136 @@ struct OptimisticPhotoPresentation {
     let onRetry: () -> Void
 }
 
+struct AgentProcessingFailedNoticeView: View {
+    let client: IMClient
+    let chat: ChatStore
+    let message: ChatMessage
+    @State private var showDetails = false
+    @State private var retrying = false
+    @State private var retryError: String? = nil
+
+    var body: some View {
+        let notice = message.system_notice ?? .null
+        let agentID = notice["agent_id"].stringValue ?? ""
+        let agentName = (notice["agent_display_name"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (agentID.isEmpty ? "Agent" : agentID)
+        let reason = localizedAgentFailureReason(notice["failure_category"].stringValue)
+        let retryState = notice["retry_state"].stringValue ?? "failed"
+        let isRecovered = retryState == "recovered"
+        let isRetrying = retrying || retryState == "retrying"
+        let failedModel = notice["failed_model"].stringValue
+        let turnID = notice["turn_id"].stringValue
+        let detail = notice["detail"].stringValue
+        let hasDetails = failedModel != nil || turnID != nil || detail != nil
+        let canRetry = notice["can_retry"].boolValue == true
+        let isOwnerView = canRetry || hasDetails
+        let isPersonal = chat.agentContacts[agentID]?.role == "personal"
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(isRecovered ? Color.green : Color.orange).frame(width: 8, height: 8)
+                Text(
+                    isRecovered
+                        ? L("\(agentName) 已重新处理完成", "\(agentName) reprocessed this message")
+                        : L("\(agentName) 未能完成处理", "\(agentName) couldn't process this message")
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isRecovered ? Color.green.opacity(0.9) : Color(red: 0.47, green: 0.21, blue: 0.06))
+                Spacer(minLength: 4)
+                NanoTimestamp(value: notice["failed_at"].stringValue ?? message.created_at)
+            }
+
+            if !isRecovered {
+                Text(L("原因：\(reason)", "Reason: \(reason)"))
+                    .font(.caption)
+                    .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
+            }
+
+            if hasDetails {
+                DisclosureGroup(L("查看技术详情", "Technical details"), isExpanded: $showDetails) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let failedModel {
+                            Text("\(L("模型", "Model")): \(failedModel)").font(.caption2.monospaced())
+                        }
+                        if let turnID {
+                            Text("\(L("回合", "Turn")): \(turnID)").font(.caption2.monospaced())
+                        }
+                        if let detail {
+                            Text("\(L("错误摘要", "Error")): \(detail)").font(.caption2.monospaced())
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .font(.caption)
+                .tint(Color.orange)
+            }
+
+            if isOwnerView {
+                HStack(spacing: 8) {
+                    if canRetry {
+                        Button {
+                            guard !isRetrying, !isRecovered else { return }
+                            retrying = true
+                            retryError = nil
+                            Task {
+                                defer { retrying = false }
+                                do {
+                                    try await chat.retryProcessing(message.conversation_id, noticeMessageID: message.id)
+                                } catch {
+                                    retryError = L("重试请求失败，请稍后再试", "Retry request failed. Please try again.")
+                                }
+                            }
+                        } label: {
+                            Text(
+                                isRecovered
+                                    ? L("已重新处理", "Reprocessed")
+                                    : isRetrying
+                                        ? L("正在重试…", "Retrying…")
+                                        : L("重试处理", "Retry processing")
+                            )
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(isRecovered ? Color.green.opacity(0.18) : Color.orange, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(isRecovered ? Color.green : Color.white)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRetrying || isRecovered)
+                    }
+                    if !agentID.isEmpty {
+                        NavigationLink {
+                            AgentConfigView(client: client, agentID: agentID, personal: isPersonal)
+                        } label: {
+                            Text(L("切换模型", "Switch model"))
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.45), lineWidth: 1))
+                                .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let retryError {
+                Text(retryError).font(.caption2).foregroundStyle(.red)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 460, alignment: .leading)
+        .background(
+            isRecovered ? Color.green.opacity(0.08) : Color(red: 1.0, green: 0.984, blue: 0.922),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(isRecovered ? Color.green.opacity(0.35) : Color.orange.opacity(0.35), lineWidth: 1)
+        )
+    }
+}
+
 struct ChatMessageView: View {
     let client: IMClient
     let chat: ChatStore
@@ -44,6 +174,10 @@ struct ChatMessageView: View {
             Text(ChatText.display(message.content, participants: participants))
                 .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
+        } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
+            AgentProcessingFailedNoticeView(client: client, chat: chat, message: message)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {

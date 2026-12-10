@@ -76,6 +76,8 @@ final class ChatStore {
     var interactionSending: Set<String> = []
     var sending: Set<String> = []
     var errors: [String: String] = [:]
+    /// Cached agent contacts keyed by agent_id so chat list rows and conversation health banners stay live.
+    private(set) var agentContacts: [String: Contact] = [:]
     struct ComposeRequest: Identifiable {
         let id = UUID()
         let target: String
@@ -1358,6 +1360,60 @@ final class ChatStore {
         reconcileConfirmedMessages(page.items.compactMap(\.message))
     }
 
+    func loadAgentHealthContacts() async {
+        do {
+            var next: [String: Contact] = [:]
+            var cursor: String? = nil
+            repeat {
+                let page = try await client.contactPage(kind: "agent", search: "", cursor: cursor)
+                for contact in page.items {
+                    if let aid = contact.agent_id, !aid.isEmpty { next[aid] = contact }
+                }
+                cursor = page.next_cursor
+            } while cursor != nil
+            agentContacts = next
+        } catch {
+            // Keep previously cached health map on transient network error.
+        }
+    }
+
+    func applyAgentStatusEvent(_ data: JSONValue) {
+        guard let agentID = data["agent_id"].stringValue, !agentID.isEmpty else { return }
+        guard var contact = agentContacts[agentID] else { return }
+        if let status = data["status"].stringValue { contact.status = status }
+        if case let .object(map) = data, let rawHealth = map["health"] {
+            contact.health = AgentHealthSummary.decode(from: rawHealth)
+        }
+        agentContacts[agentID] = contact
+    }
+
+    func agentPresence(for agentID: String?) -> AgentPresenceStatus? {
+        guard let agentID, let contact = agentContacts[agentID] else { return nil }
+        return contact.presenceStatus
+    }
+
+    func degradedAgents(in conversation: Conversation) -> [Contact] {
+        guard conversation.category == "agent" || conversation.category == "network" else { return [] }
+        return conversation.participants.compactMap { actor -> Contact? in
+            guard actor.type == "agent", actor.is_deleted != true else { return nil }
+            guard let contact = agentContacts[actor.id] else { return nil }
+            guard contact.status == "online", contact.health?.state == "degraded" else { return nil }
+            return contact
+        }
+    }
+
+    func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
+        let updated = try await client.retryProcessing(conversationID, noticeMessageID: noticeMessageID)
+        if var items = timelines[conversationID],
+           let idx = items.firstIndex(where: { $0.message?.id == updated.id }) {
+            items[idx].message = updated
+            timelines[conversationID] = items
+        } else {
+            dirtyChats.insert(conversationID)
+            scheduleRefresh()
+        }
+    }
+
     func consume(_ event: UserEvent,
                  writeCleanup: @Sendable (ChatRepository, UserEvent, ChatWriteContext) async throws -> ChatEventResult = {
                      try await $0.applyEvent($1, write: $2)
@@ -1367,6 +1423,7 @@ final class ChatStore {
             NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
         }
         if ["agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type) {
+            applyAgentStatusEvent(data)
             NotificationCenter.default.post(name: .crewdenContactStatus, object: client, userInfo: ["data": data])
         }
         if event.event_type == "node.status_changed", let id = data["node_id"].stringValue, let status = data["status"].stringValue {

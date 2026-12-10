@@ -493,6 +493,7 @@ extension IMNativeOperation {
     static let chatGetMessageDetail = Self("chat.getMessageDetail", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id")
     static let chatCreateMessage = Self("chat.createMessage", "POST", "/im/v1/conversations/:conversation_id/messages")
     static let chatLookupMessageAttempt = Self("chat.lookupMessageAttempt", "GET", "/im/v1/conversations/:conversation_id/message-attempts/:key")
+    static let chatRetryProcessing = Self("chat.retryProcessing", "POST", "/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing")
     static let chatReadInteractionDraft = Self("chat.readInteractionDraft", "GET", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
     static let chatSaveInteractionDraft = Self("chat.saveInteractionDraft", "PUT", "/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state")
     static let chatDiscardInteractionBackground = Self("chat.discardInteractionBackground", "POST", "/im/v1/conversations/:conversation_id/interaction-background/discard")

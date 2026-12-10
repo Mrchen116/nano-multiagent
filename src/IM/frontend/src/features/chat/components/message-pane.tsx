@@ -59,7 +59,8 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, ConversationAvatar, directAvatarId, pairAvatarIds } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
+import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -163,6 +164,8 @@ export interface MessagePaneProps {
   slashCommands?: SlashCommandCandidate[];
   nodeName?: string | null;
   nodeStatus?: "online" | "offline";
+  headerAgentHealth?: import("../chat-types").AgentHealthSummary | null;
+  onRetryProcessing?(noticeMessageId: string): Promise<void>;
   nodeId?: string | null;
   nodeUpdate?: NodeUpdateView;
   /** Mobile navigation and touch-sized conversation actions. */
@@ -274,6 +277,8 @@ export function MessagePane({
   slashCommands = [],
   nodeName,
   nodeStatus = "offline",
+  headerAgentHealth,
+  onRetryProcessing,
   nodeId,
   nodeUpdate,
   isMobile = false,
@@ -1167,12 +1172,44 @@ export function MessagePane({
   const hasHeaderAvatar = conversation.type === "group"
     || Boolean(pairAvatarIds(conversation, selfUserId))
     || Boolean(directAvatarId(conversation, selfUserId));
+  const headerHealth = useMemo(() => {
+    if (headerAgentHealth !== undefined) return headerAgentHealth;
+    if (kind !== "direct-agent") return null;
+    const peer = conversation.participants.find(p => p.type === "agent");
+    if (!peer) return null;
+    return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id)?.health ?? null;
+  }, [headerAgentHealth, kind, conversation.participants, contacts]);
+
+  const bannerAgents = useMemo<BannerAgentHealth[]>(() => {
+    if (kind !== "direct-agent" && kind !== "agent-network") return [];
+    const result: BannerAgentHealth[] = [];
+    for (const participant of conversation.participants) {
+      if (participant.type !== "agent" || participant.is_deleted) continue;
+      const contact = contacts?.find(c => c.kind === "agent" && c.agent_id === participant.id);
+      const status: "online" | "offline" = contact
+        ? (contact.status === "online" ? "online" : "offline")
+        : (kind === "direct-agent" ? nodeStatus : "offline");
+      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth : null);
+      const isOwner = Boolean(
+        selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
+      );
+      result.push({
+        agent_id: participant.id,
+        display_name: participant.display_name ?? contact?.display_name ?? participant.id,
+        status,
+        health,
+        isOwner,
+      });
+    }
+    return result;
+  }, [kind, conversation.participants, contacts, nodeStatus, headerAgentHealth, selfUserId]);
+
   const headerAvatar = hasHeaderAvatar ? (
     <ConversationAvatar
       chat={conversation}
       selfUserId={selfUserId}
       size={34}
-      status={kind === "direct-agent" ? nodeStatus : null}
+      status={kind === "direct-agent" ? agentPresenceStatus(nodeStatus, headerHealth) : null}
       groupLabel={t("chat.list.filters.group")}
     />
   ) : null;
@@ -1308,6 +1345,7 @@ export function MessagePane({
           </button>
         )}
       </header>
+      <AgentHealthBanner agents={bannerAgents} />
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
       {writeBlockedNotice}
@@ -1409,6 +1447,7 @@ export function MessagePane({
                     interactiveSubmissionId={submittedMessages.get(m.id)}
                     onComposeMessage={onComposeMessage}
                     onCredentialConverged={onCredentialConverged}
+                    onRetryProcessing={onRetryProcessing}
                     onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
                   />
                   </React.Fragment>
@@ -1630,6 +1669,7 @@ export function MessagePane({
               isDirectChat={!isGroup}
               participants={conversation.participants}
               onActorClick={openActorCard}
+              onRetryProcessing={onRetryProcessing}
             />
           )}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
@@ -1982,7 +2022,7 @@ function MessageBubble({
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, isGroup = false, showSender = true,
+  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, onRetryProcessing, isGroup = false, showSender = true,
 }: {
   message: Message;
   threadSelected?: boolean;
@@ -1990,6 +2030,7 @@ function MessageBubble({
   historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
+  onRetryProcessing?(noticeMessageId: string): Promise<void>;
   interactiveReadOnly?: boolean;
   isGroup?: boolean;
   showSender?: boolean;
@@ -2076,6 +2117,7 @@ function MessageBubble({
           isDirectChat={isDirectChat}
           participants={participants}
           onActorClick={onActorClick}
+          onRetryProcessing={onRetryProcessing}
         />
       </div>
     );
@@ -2211,13 +2253,23 @@ function SystemNoticeBody({
   isDirectChat,
   participants,
   onActorClick,
+  onRetryProcessing,
 }: {
   message: Message;
   isDirectChat?: boolean;
   participants?: Actor[];
   onActorClick?: (actor: Actor, anchor: HTMLElement) => void;
+  onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  if (message.system_notice?.kind === "agent_processing_failed") {
+    return (
+      <AgentProcessingFailedNotice
+        message={message}
+        onRetryProcessing={onRetryProcessing}
+      />
+    );
+  }
   const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
   const parsedOperator =
     !noticeText && message.system_notice?.kind === "task_graph"

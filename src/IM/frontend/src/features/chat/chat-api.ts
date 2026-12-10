@@ -80,6 +80,14 @@ export function getMessageDetail(conversationId: string, messageId: string, sign
   return readChat(chatRequest('getMessageDetail',{params:{conversation_id:conversationId,message_id:messageId}},{signal}), 'getMessageDetail');
 }
 
+/** Retry processing for an attributed agent_processing_failed system notice (owner-only). */
+export function retryProcessing(conversationId: string, noticeMessageId: string): Promise<Message> {
+  return readChat(
+    chatRequest('retryProcessing', { params: { conversation_id: conversationId, message_id: noticeMessageId }, body: {} }),
+    'retryProcessing',
+  );
+}
+
 import type { InteractionDraft, InteractionReplyInput } from "./interactive/types";
 
 export const CREATE_MESSAGE_TIMEOUT_MS = 15_000;

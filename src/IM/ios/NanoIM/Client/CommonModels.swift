@@ -1,14 +1,48 @@
 import Foundation
 
+enum AgentPresenceStatus: String, Sendable, Hashable {
+    case online
+    case degraded
+    case offline
+}
+
+struct AgentHealthSummary: Codable, Sendable, Hashable {
+    var state: String
+    var failure_category: String? = nil
+    var failed_model: String? = nil
+    var turn_id: String? = nil
+    var detail: String? = nil
+    var failed_at: String? = nil
+    var consecutive_failures: Int? = nil
+
+    static func decode(from value: JSONValue) -> AgentHealthSummary? {
+        guard case .object = value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(AgentHealthSummary.self, from: data)
+    }
+}
+
+func localizedAgentFailureReason(_ category: String?) -> String {
+    switch category {
+    case "model_unavailable": return L("模型服务暂时不可用", "Model service temporarily unavailable")
+    case "auth_failed": return L("模型鉴权失败", "Model authentication failed")
+    case "rate_limited": return L("模型请求频率受限", "Model rate limit reached")
+    case "context_overflow": return L("对话上下文超出上限", "Context length exceeded")
+    case "network_error": return L("模型网络连接异常", "Model network connection failed")
+    default: return L("处理时发生内部异常", "Internal runtime error")
+    }
+}
+
 struct Contact: Codable, Identifiable, Sendable, Hashable {
     var user_id: String
     var kind: String
     var display_name: String
     var agent_id: String?
     var owner_id: String?
+    var owner_user_id: String? = nil
     var owner_display_name: String?
     var node_name: String?
     var status: String?
+    var health: AgentHealthSummary? = nil
     var work_mode: String?
     var collaboration_scope: String?
     var lifecycle_disabled: Bool?
@@ -16,6 +50,12 @@ struct Contact: Codable, Identifiable, Sendable, Hashable {
     var avatar_variant: Int?
     var avatar_version: String? = nil
     var id: String { user_id }
+    /// Three-state presence precedence: offline > degraded > online.
+    var presenceStatus: AgentPresenceStatus {
+        guard status == "online" else { return .offline }
+        if health?.state == "degraded" { return .degraded }
+        return .online
+    }
     var actor: ActorRef {
         ActorRef(type: kind == "agent" ? "agent" : "user", id: agent_id ?? user_id,
                  display_name: display_name, user_id: user_id, role: role,
