@@ -3,8 +3,9 @@ import type { AgentConfiguration, ChatStreamFact, RuntimePort, WorkerPermissionR
 import type { NodeStore } from './store.js';
 
 interface Approval {
-  requestId: string; sessionId: string; callId: string; toolName: string; reason: string;
-  worker: WorkerPermissionRequest['worker']; expiresAt: number; toolInput: {arguments: Record<string, unknown>}; lifecycle_revision?: number;
+  requestId: string; sessionId: string; callId?: string; toolName: string; reason?: string; summary?: string;
+  worker?: WorkerPermissionRequest['worker']; isMainAgent?: boolean; expiresAt?: number;
+  toolInput?: {arguments: Record<string, unknown>}; input?: Record<string, unknown>; lifecycle_revision?: number;
 }
 interface Pending {
   agentId: string; revision: number; request: Approval; messageId: Promise<string | undefined>;
@@ -25,11 +26,11 @@ export class WorkerApprovals {
     this.unsubscribe = options.runtime.onNotification((method, value) => {
       if (method === 'approval.request') {
         const request = value as Approval;
-        if (request.worker) this.open(request).catch(options.onError);
+        if (request.worker || request.isMainAgent) this.open(request).catch(options.onError);
       } else if (method === 'approval.resolved') {
-        const {requestId, sessionId, outcome} = value as {requestId: string; sessionId: string; outcome: string};
-        const pending = this.pending.get(requestId);
-        if (pending?.request.sessionId === sessionId) this.finish(pending, outcome).catch(options.onError);
+        const raw = value as {requestId: string; sessionId: string; outcome?: string; decision?: string};
+        const pending = this.pending.get(raw.requestId);
+        if (pending?.request.sessionId === raw.sessionId) this.finish(pending, raw.outcome ?? raw.decision ?? 'rejected').catch(options.onError);
       }
     });
   }
@@ -59,13 +60,22 @@ export class WorkerApprovals {
   }
 
   private async publish(request: Approval, agentId: string, revision: number): Promise<string> {
+    const agentCfg = this.options.agents.find(a => a.agentId === agentId);
+    const workerMeta: WorkerPermissionRequest['worker'] = request.worker ?? {
+      workerId: request.sessionId,
+      label: agentCfg?.displayName ?? agentId,
+      runtime: (agentCfg?.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? agentCfg.mainRuntime : 'codex'),
+    };
+    const reasonText = request.reason ?? request.summary ?? `Allow ${request.toolName}?`;
+    const expiresAt = request.expiresAt ?? Date.now() + 10 * 60 * 1000;
+    request.expiresAt = expiresAt;
     const payload: WorkerPermissionRequest = {
       kind: 'worker_permission_request', node_id: this.options.nodeId, agent_id: agentId, lifecycle_revision: revision,
-      session_id: request.sessionId, run_id: request.sessionId, worker: request.worker, expires_at: request.expiresAt,
+      session_id: request.sessionId, run_id: request.sessionId, worker: workerMeta, expires_at: expiresAt,
       permission_request: {
-        request_id: request.requestId, call_id: request.callId, tool_name: request.toolName,
-        question: request.reason, reason: request.reason, status: 'pending',
-        tool_input: request.toolInput.arguments,
+        request_id: request.requestId, call_id: request.callId ?? request.requestId, tool_name: request.toolName,
+        question: reasonText, reason: reasonText, status: 'pending',
+        tool_input: request.toolInput?.arguments ?? request.input ?? {},
         options: [{id: 'allow_once', label: 'Allow once', description: ''}, {id: 'deny', label: 'Deny', description: ''}],
       },
     };
@@ -81,7 +91,7 @@ export class WorkerApprovals {
     if (!pending) return false;
     const messageId = await pending.messageId;
     if (!messageId || payload.message_id !== messageId || payload.lifecycle_revision !== pending.revision ||
-        pending.terminal || Date.now() >= pending.request.expiresAt) throw new Error('Worker permission is no longer pending for this card');
+        pending.terminal || (pending.request.expiresAt !== undefined && Date.now() >= pending.request.expiresAt)) throw new Error('Worker permission is no longer pending for this card');
     this.options.store.lifecycle.assert(pending.agentId, pending.revision);
     if (payload.decision !== 'allow_once' && payload.decision !== 'deny') throw new Error('Invalid Worker permission decision');
     await this.options.runtime.request('approval.answer', {

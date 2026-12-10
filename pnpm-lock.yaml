@@ -15,6 +15,9 @@ importers:
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(de4dd52d0b5660396769f4e3e6718af0)
     devDependencies:
+      '@nano/cli-runtime':
+        specifier: workspace:*
+        version: link:packages/cli-runtime
       '@nano/dsh-integration':
         specifier: workspace:*
         version: link:packages/dsh-integration
@@ -115,6 +118,9 @@ importers:
       '@nano/channels':
         specifier: workspace:*
         version: link:../../packages/channels
+      '@nano/cli-runtime':
+        specifier: workspace:*
+        version: link:../../packages/cli-runtime
       '@nano/dsh-integration':
         specifier: workspace:*
         version: link:../../packages/dsh-integration
@@ -171,6 +177,37 @@ importers:
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
+
+  packages/cli-runtime:
+    dependencies:
+      '@modelcontextprotocol/client':
+        specifier: 2.2.0
+        version: 2.2.0
+      '@nano/product-contracts':
+        specifier: workspace:*
+        version: link:../product-contracts
+      '@playwright/mcp':
+        specifier: 0.0.86
+        version: 0.0.86
+      js-yaml:
+        specifier: 4.1.0
+        version: 4.1.0
+      mdast-util-from-markdown:
+        specifier: 2.1.0
+        version: 2.1.0
+      proper-lockfile:
+        specifier: 4.1.2
+        version: 4.1.2
+      zod:
+        specifier: 4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@types/js-yaml':
+        specifier: 4.0.9
+        version: 4.0.9
+      '@types/proper-lockfile':
+        specifier: 4.1.4
+        version: 4.1.4
 
   packages/dsh-integration:
     dependencies:
@@ -396,6 +433,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.2.0
         version: 2.2.0
+      '@nano/cli-runtime':
+        specifier: workspace:*
+        version: link:../cli-runtime
       '@nano/product-contracts':
         specifier: workspace:*
         version: link:../product-contracts

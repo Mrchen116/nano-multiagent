@@ -36,13 +36,14 @@ const writtenReceipt = receipt.extend({operation_id:id,status:z.enum(['pending',
 const capabilities = z.object({models:list.optional(),skills:list.optional(),tools:list.optional(),commands:list.optional(),
   features:list.optional(),fixed_tools:strings.optional(),platform_default_model:text.nullish(),
   default_workspace_template:text.nullish(),inherited_approval_rules:z.unknown().optional(),
-  worker_runtimes:list.optional(),tool_approval_model:text.nullish()});
+  worker_runtimes:list.optional(),main_runtimes:list.optional(),tool_approval_model:text.nullish()});
 export type NodeCapabilities = z.infer<typeof capabilities>;
 const catalogRead = capabilities.extend({capabilities:capabilities.optional(),...failure}).refine(value =>
   value.capabilities !== undefined || value.error_code !== undefined || Object.keys(capabilities.shape).some(key=>Object.hasOwn(value,key)));
 const catalog = z.union([z.object({capabilities}),z.object({error_code:id,message:text})]);
 const previewInput = z.object({features:z.record(text,z.boolean()),tool_ids:strings,skill_ids:strings,
   skills_selection_mode:z.literal('explicit_denylist'),scenario:text,work_mode:z.enum(['single_thread','global']).optional(),
+  main_runtime:z.enum(workerRuntimes).optional(),
   workspace_root:text.nullish(),workspace_mode:text.optional(),agent_id_hint:text.nullish(),heartbeat_enabled:z.boolean().optional(),cron_enabled:z.boolean().optional()});
 const preview = z.object({preview:z.object({prompt:text,section_count:z.number()}).optional(),
   error:z.object({code:text,detail:text.optional()}).optional(),...failure}).refine((p): p is WithField<typeof p, 'preview' | 'error' | 'error_code'> => !!(p.preview || p.error || p.error_code));
@@ -91,7 +92,7 @@ const setupFields = z.object({revision:text.optional(),
   provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
   base_url:text.optional(),model:text.optional(),api_key:text.optional(),models:z.array(model).optional()});
 const setupInput = z.discriminatedUnion('action',[
-  setupFields.extend({action:z.enum(['status','cancel'])}),
+  setupFields.extend({action:z.enum(['status','cancel','refresh_cli'])}),
   setupFields.extend({action:z.literal('save'),revision:text,models:z.array(model)}),
   setupFields.extend({action:z.literal('remove'),revision:text,provider:text}),
   setupFields.extend({action:z.literal('login'),revision:text,provider:text,model:text}),
@@ -104,6 +105,7 @@ const setup = z.object({revision:text.optional(),catalog_error:text.optional(),d
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
   discovered_models:z.array(discoveredModel).optional(),
+  main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
   operation:z.object({id:text,state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);
@@ -167,8 +169,8 @@ export const nodeCommands = {
   'agent.config.apply':{...command('agent.config.apply.result',intent,writtenReceipt),read:receipt},
   'agent.config.operation.status':{...command('agent.config.operation.status.result',z.object({operation_id:id}),writtenReceipt),read:receipt},
   'agent.config.get':command('agent.config',agent,configuration.and(z.object({agent:configuration.nullish()}))),
-  'agent.capabilities.resolve':{...inspection('agent.capabilities',target,catalog),read:catalogRead},
-  'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional()}),catalog),read:catalogRead},
+  'agent.capabilities.resolve':{...inspection('agent.capabilities',target.extend({main_runtime:z.enum(workerRuntimes).optional()}),catalog),read:catalogRead},
+  'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional(),main_runtime:z.enum(workerRuntimes).optional()}),catalog),read:catalogRead},
   'node.workers.refresh':command(
     'node.workers.refresh.result',
     z.object({}),

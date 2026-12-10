@@ -71,7 +71,7 @@ it('applies another Agent configuration while one Agent waits for its running tu
 
 it('recovers a pre-strategy pending receipt without changing its fingerprint or inherited mode', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nano-config-legacy-'));
-  const {approval_mode: _mode, worker_policy: _workerPolicy, ...legacy} = canonicalAgentConfiguration({agent_id: 'a', workspace_root: directory, display_name: 'old'});
+  const {approval_mode: _mode, worker_policy: _workerPolicy, main_runtime: _mainRuntime, ...legacy} = canonicalAgentConfiguration({agent_id: 'a', workspace_root: directory, display_name: 'old'});
   const candidate = {...legacy, display_name: 'new'};
   const hash = (value: unknown) => createHash('sha256').update(sortedJsonAscii(value)).digest('hex');
   const intent = {operation_id: 'legacy', candidate_fingerprint: hash(candidate), expected_previous_fingerprint: hash(legacy), agent: candidate};

@@ -1,4 +1,6 @@
+/// <reference lib="es2024.promise" />
 import {ComputerHost} from './computer/host.js';
+import type {} from '@deepseek-ai/dsh-fs';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
 import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
@@ -257,7 +259,33 @@ export default class NanoRuntime {
     workers.reviewThreadReply = async (actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary) => {
       return (await approval).reviewThreadReply(actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary);
     };
-    new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
+    new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent),{
+      acquire: async (surface, signal) => {
+        signal.throwIfAborted();
+        let leaseId: string;
+        try {
+          const res = await this.peer.request('host.computer.lock.acquire', { surface }) as { leaseId: string };
+          leaseId = res.leaseId;
+        } catch (error) {
+          // Standalone DSH harnesses without a Nano Node host fall back to ComputerHost's local per-surface queue.
+          if (error instanceof Error && /Unknown method/i.test(error.message)) {
+            return () => {};
+          }
+          throw error;
+        }
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          void this.peer.request('host.computer.lock.release', { leaseId }).catch(() => {});
+        };
+        if (signal.aborted) {
+          release();
+          throw signal.reason ?? new Error('Computer operation aborted');
+        }
+        return release;
+      },
+    });
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));
     const history = new NativeHistory(ctx, process.env.DSH_HOME!);
     this.cron = new CronOwners(ctx, process.env.DSH_HOME!, (agentId, action) => !['catalog', 'history', 'list', 'view', 'delete'].includes(action) && (this.capabilities.held(agentId, {kind: 'feature', name: 'cron_scheduling'}) || this.capabilities.held(agentId, {kind: 'tool', name: `schedule_${action}`})));
@@ -623,7 +651,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; channelKeyPath?: string };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels);
       }
@@ -673,6 +701,7 @@ export default class NanoRuntime {
       credentialGuardDisposer = installCredentialFileGuard(ctx, {
         nodeDshHome: config.nodeDshHome,
         partitionHome: process.env.DSH_HOME,
+        nodeCredentialsDir: config.nodeCredentialsDir,
         channelKeyPath: config.channelKeyPath,
         getActiveTempCredentialDirs: () => [...credsService.activeTempDirs],
       });

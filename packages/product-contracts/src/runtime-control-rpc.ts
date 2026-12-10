@@ -26,7 +26,7 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
 const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
-const agentConfig = modelRoute.extend({...agent, revision:id,displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
+const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:z.enum(workerRuntimes).optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:z.enum(workerRuntimes).optional(),workerRuntimes:z.array(z.enum(workerRuntimes)).optional(),
   workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),
@@ -77,7 +77,7 @@ export const hostControl = {
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),
     lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional()})])).optional(),
-    nodeDshHome:id.optional(),channelKeyPath:id.optional(),
+    nodeDshHome:id.optional(),nodeCredentialsDir:id.optional(),channelKeyPath:id.optional(),
     inspectionCheckout:z.object({cwd:id,deadlineAt:z.number(),requestId:id.optional()}).optional()}),
     z.object({protocol:z.literal(1),runtime:id,version:id,agentDeletion:bool})),
   shutdown:rpc(none,z.object({stopped:z.literal(true)})),
@@ -193,6 +193,8 @@ export const nodeControl = {
   'product.task_execution.snapshot':rpc(input(identity),z.object({kind:z.enum(['continue','quiescent','unavailable']),tasks:z.array(task),reason:text.optional()})),
   'product.task_execution.ack':rpc(input({...identity,items:z.array(z.object({graph_id:id,node_id:id,revision:count}))}),ok),
   'product.proactive.sync_observations':rpc(input(identity),z.object({synced_count:count,unread_conversations:z.array(z.object({conversation_id:id,title:text,count}))})),
+  'host.computer.lock.acquire':rpc(input({surface:z.enum(['browser','desktop'])}),z.object({leaseId:id})),
+  'host.computer.lock.release':rpc(input({leaseId:id}),z.object({released:bool})),
   // Each product tool owns its arguments and result within this addressed request.
   'product.call':rpc(input({...identity,rootSessionId:id,method:id,args:dataObject,...operation,callId:id}),z.unknown()),
 };

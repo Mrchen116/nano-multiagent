@@ -15,12 +15,15 @@ export interface WorkWorkerFields extends WorkCommonFields {
 export type DreamingWorkStage = 'extract' | 'consolidate';
 export interface WorkSessionFields extends WorkCommonFields {
   scope: WorkScope;
+  runtime?: import('./index.js').MainAgentRuntime;
   parent_session_id?: string | null;
   child_agent_id?: string;
   workflow_run_id?: string;
   title?: string;
   description?: string;
   retired?: boolean;
+  retired_reason?: 'runtime_switch' | 'pa_restore';
+  supersedes_session_id?: string;
   historical_only?: boolean;
 }
 export interface WorkLinkFields extends WorkCommonFields {

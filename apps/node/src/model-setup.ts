@@ -1,5 +1,7 @@
 import type { NotificationListener } from '@nano/product-contracts/runtime-rpc';
 import type { NodeParams } from '@nano/product-contracts/node-rpc';
+import type { WorkerRuntimeCatalogItem } from '@nano/product-contracts';
+import { BUILTIN_MODEL_CATALOG } from '@nano/product-contracts/builtin-model-catalog';
 import { RpcError } from '@nano/dsh-integration/client';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
@@ -123,6 +125,10 @@ export class ModelSetup {
       candidate: { provider: string; providers: Record<string, unknown>; models: string[]; api_key?: string },
       signal: AbortSignal,
     ) => Promise<ProbeResult | void> = probeModels,
+    private readonly mainRuntimes?: {
+      snapshot(): Promise<WorkerRuntimeCatalogItem[]>;
+      refresh(): Promise<WorkerRuntimeCatalogItem[]>;
+    },
   ) {
     this.unsubscribe = runtime.onNotification((method, value) => {
       if (method !== 'model.setup.notice') return;
@@ -133,12 +139,21 @@ export class ModelSetup {
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
   async handle(input: SetupRequest) {
-    this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return []; });
-    const catalog = await this.catalog;
+    // Serve static zero-DSH catalog for status / refresh_cli without ever waking a dormant DSH subprocess.
+    const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
+    const needsLiveDshCatalog = input.action !== 'status' && input.action !== 'refresh_cli';
+    let catalog: CatalogEntry[] = staticCatalog;
+    if (needsLiveDshCatalog) {
+      this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return staticCatalog; });
+      catalog = await this.catalog;
+    }
     let error: PublicError | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
+    let mainRuntimesSnapshot: WorkerRuntimeCatalogItem[] | undefined;
     try {
-      if (input.action === 'cancel') {
+      if (input.action === 'refresh_cli') {
+        mainRuntimesSnapshot = await this.mainRuntimes?.refresh();
+      } else if (input.action === 'cancel') {
         if (!this.committing) this.abort?.abort();
         if (this.pending && !this.committing) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
       } else if (input.action === 'discover') {
@@ -149,6 +164,9 @@ export class ModelSetup {
         this.start(input, catalog);
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
+    if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
+      mainRuntimesSnapshot = await this.mainRuntimes.snapshot().catch(() => undefined);
+    }
     const llm = this.configuration.value.llm;
     return {
       revision: this.configuration.modelRevision,
@@ -171,6 +189,7 @@ export class ModelSetup {
       })),
       models: llm.providers.flatMap(provider => provider.models.map(model => ({ provider: provider.name, model: model.name, display_name: model.display_name ?? model.id ?? model.name }))),
       catalog,
+      ...(mainRuntimesSnapshot ? { main_runtimes: mainRuntimesSnapshot } : {}),
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
       ...(this.catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,

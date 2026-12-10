@@ -34,7 +34,7 @@ export const runtimeNotifications = {
     defaultModel:text.nullable(),resolvedPath:text.nullish()}),
   'heartbeat.subscription': z.object({...agent, enabled:bool}),
   'approval.request': z.object({...session,requestId:id,toolName:id,callId:id.optional(),reason:text.optional(),toolInput:z.unknown().optional(),
-    worker:z.object({workerId:id,label:text,runtime:id}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
+    worker:z.object({workerId:id,label:text,runtime:id,isMainAgent:bool.optional()}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
   'approval.resolved': z.object({...session,requestId:id,outcome:z.enum(['allowed-once','rejected','cancelled','unavailable','timed_out'])}),
   'worker.thread.terminated': z.object({
     ...agent, ...session, workerId: id, threadTarget: id,

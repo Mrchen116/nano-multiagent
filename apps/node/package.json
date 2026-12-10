@@ -12,6 +12,7 @@
     "@nano/product-contracts": "workspace:*",
     "@nano/personal-assistant": "workspace:*",
     "@nano/channels": "workspace:*",
+    "@nano/cli-runtime": "workspace:*",
     "@nano/dsh-integration": "workspace:*",
     "js-yaml": "4.2.0",
     "proper-lockfile": "4.1.2",

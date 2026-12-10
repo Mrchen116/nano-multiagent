@@ -1,7 +1,7 @@
 import type {CapabilityBlock} from './capabilities.js';
 import { isCollaborationScope, type CollaborationScope } from './collaboration.js';
 import type { PersonalAgentIdentity } from './personal-agent.js';
-import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-runtimes.js';
+import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type AgentWorkerPolicy, type MainAgentRuntime } from './worker-runtimes.js';
 
 /** Public configuration fields carried by the existing node configuration protocol.
  *
@@ -10,6 +10,7 @@ import { normalizeAgentWorkerPolicy, type AgentWorkerPolicy } from './worker-run
  */
 export type AgentConfigurationFields = {
   agent_id?: string;
+  main_runtime?: MainAgentRuntime;
   display_name?: string | null;
   skills?: string[] | null;
   skills_selection_mode?: 'explicit_denylist' | null;
@@ -28,6 +29,7 @@ export type AgentConfigurationFields = {
   workspace_is_default?: boolean | null;
   confirm_existing_workspace?: boolean;
   confirm_scope_widen?: boolean;
+  confirm_runtime_switch?: boolean;
   create_operation_id?: string;
 };
 
@@ -77,6 +79,7 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   if (Array.isArray(p.skills) && p.skills.length > 0 && p.skills_selection_mode !== 'explicit_denylist') {
     throw new Error('Invalid configuration field: skills_selection_mode');
   }
+  field(p, 'main_runtime', value => value === null || isMainAgentRuntime(value));
   field(p, 'approval_mode', value => value === null || value === 'cc' || value === 'codex');
   field(p, 'worker_policy', value => {
     try { normalizeAgentWorkerPolicy(value); return true; } catch { return false; }
@@ -85,6 +88,7 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   field(p, 'workspace_is_default', value => value === null || boolean(value));
   field(p, 'confirm_existing_workspace', boolean);
   field(p, 'confirm_scope_widen', boolean);
+  field(p, 'confirm_runtime_switch', boolean);
   field(p, 'personal_agent', value => isRecord(value) && text(value.bindingId) && text(value.ownerId)
     && text(value.conversationId) && Number.isSafeInteger(value.epoch) && Number(value.epoch) > 0);
   // The assertion follows checks for every field in the public projection. Extra

@@ -20,6 +20,7 @@
     "eval-ui": "tsx evals/ui/server.ts"
   },
   "devDependencies": {
+    "@nano/cli-runtime": "workspace:*",
     "@nano/dsh-integration": "workspace:*",
     "@nano/im-server": "workspace:*",
     "@nano/node": "workspace:*",

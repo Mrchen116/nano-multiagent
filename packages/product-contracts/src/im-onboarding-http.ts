@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { publicInstall } from './im-bootstrap.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { nodeCommands } from './node-rpc.js';
+import { workerRuntimes } from './worker-runtimes.js';
 
 const text = z.string();
 const modelProtocol = z.enum(['openai-completions', 'anthropic-messages', 'openai-responses', 'google-generative-ai']);
@@ -20,13 +21,14 @@ const catalog = statusFields.catalog.unwrap().element.extend({
 const status = z.object({
   revision: text, services: z.array(service), models: statusFields.models.unwrap(), catalog: z.array(catalog),
   discovered_models: z.array(discoveredModel).optional(),
+  main_runtimes: statusFields.main_runtimes,
   default_model: text, workspace_base: text, catalog_error: statusFields.catalog_error,
   operation: statusFields.operation, error: statusFields.error,
 });
 const node = z.object({node_id: text, node_name: text, alias: text.nullable(), status: text});
 const agent = z.object({
   agent_id: text, display_name: text, node_id: text.nullable(), default_model: text.nullable(),
-  workspace_root: text.nullable(), work_mode: text,
+  workspace_root: text.nullable(), work_mode: text, main_runtime: z.enum(workerRuntimes).optional(),
 });
 const browser = nodeCommands['node.browser.request'];
 const fields = browser.result.shape;

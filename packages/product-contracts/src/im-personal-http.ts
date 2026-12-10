@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PERSONAL_COLLABORATION_SCOPES } from './collaboration.js';
 import { imJsonOperation } from './im-json-operation.js';
+import { workerRuntimes } from './worker-runtimes.js';
 
 const scope = z.enum(PERSONAL_COLLABORATION_SCOPES);
 export const personalBinding = z.looseObject({
@@ -8,15 +9,19 @@ export const personalBinding = z.looseObject({
   node_id: z.string(), node_epoch: z.number().int(), conversation_id: z.string(), display_name: z.string(),
   status: z.enum(['pending', 'active', 'unavailable']), request_key: z.string().optional(),
   collaboration_scope: scope.optional(), avatar_variant: z.number().nullable().optional(),
+  main_runtime: z.enum(workerRuntimes).optional(),
 });
 export const personalPolicy = z.object({ revision: z.number().int(), excluded_conversation_ids: z.array(z.string()) });
 export const personalState = z.object({
   binding: personalBinding.nullable(), policy: personalPolicy.nullable(),
-  creation: z.object({ request_key: z.string(), collaboration_scope: scope.optional() }).nullish(),
+  creation: z.object({ request_key: z.string(), collaboration_scope: scope.optional(), main_runtime: z.enum(workerRuntimes).optional() }).nullish(),
 });
 const createBody = z.object({
   request_key: z.string(), node_id: z.string(), display_name: z.string(), confirm_binding_id: z.string().optional(),
   avatar_variant: z.number().optional(), collaboration_scope: scope.optional(),
+  main_runtime: z.enum(workerRuntimes).optional(),
+  default_model: z.string().nullish(),
+  reasoning_effort: z.string().nullish(),
 });
 const incident = z.looseObject({
   id: z.string(), actor_id: z.string(), avatar_id: z.string().optional(), avatar_version: z.string().nullish(),

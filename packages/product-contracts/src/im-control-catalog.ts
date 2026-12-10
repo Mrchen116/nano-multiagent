@@ -17,6 +17,7 @@ const features = z.record(text,flag);
 const heartbeat = z.object({every:text.optional(),active_hours:z.object({start:text.optional(),end:text.optional(),timezone:text.optional()}).optional()});
 const summary = z.looseObject({
   agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
+  main_runtime:z.enum(workerRuntimes).optional(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
   health:agentHealthSummarySchema.nullish(),
@@ -33,12 +34,13 @@ export const nodeInfo = z.looseObject({
   relay_enabled:flag,reporting_enabled:flag,alias:text.nullable(),last_error:text.nullable(),update:nodeUpdateView.optional(),
 });
 const write = z.object({
+  main_runtime:z.enum(workerRuntimes).optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),
   skills_selection_mode:selection.nullish(),tool_allowlist:strings.optional(),collaboration_scope:scope.optional(),
   default_model:text.nullish(),model_fallbacks:strings.optional(),reasoning_effort:text.nullish(),approval_mode:approval.nullish(),
   features:features.nullish(),work_mode:workMode.nullish(),heartbeat_json:text.nullish(),
-  confirm_existing_workspace:flag.optional(),confirm_scope_widen:flag.optional(),
+  confirm_existing_workspace:flag.optional(),confirm_scope_widen:flag.optional(),confirm_runtime_switch:flag.optional(),
 });
 export const createProfile = write.extend({agent_id:text,owner_id:text.optional(),avatar_variant:z.int().nullish(),initial_role:text.optional()});
 export const updateProfile = write.extend({profile_version:z.int(),heartbeat:heartbeat.nullish()});
@@ -48,9 +50,12 @@ const option = z.object({name:text,description:text,default_on:flag.optional(),e
 const reasoning = z.discriminatedUnion('kind',[z.object({kind:z.literal('fixed')}),z.object({kind:z.literal('selectable'),default:text,levels:strings})]);
 const model = z.object({name:text,provider:text,display_name:text.optional(),provider_display_name:text.optional(),reasoning:reasoning.nullish()});
 const feature = z.object({key:text,roles:z.array(z.enum(['root','personal'])).optional(),modes:z.array(workMode).optional(),
+  dsh_only:flag.optional(),
   label_i18n:text,help_i18n:text,default_on:flag,available:flag,requires:z.object({features:strings,tools:strings,skills:strings})});
 export const catalog = z.looseObject({
-  worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),tool_approval_model:text.nullish(),
+  worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+  main_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+  tool_approval_model:text.nullish(),
   node_id:text, agent_id:text.optional(), workspace_root:text.nullish(),models:z.array(model),skills:z.array(option),tools:z.array(option),
   commands:z.array(z.looseObject({name:text,description:text.optional()})).optional(), features:z.array(feature),
   fixed_tools:strings,inherited_approval_rules:inherited.nullable(),platform_default_model:text.nullable(),default_workspace_template:text.nullish(),
@@ -58,6 +63,7 @@ export const catalog = z.looseObject({
 export const approvalView = z.object({inherited_approval_rules:inherited.nullable()});
 const savedModel = model.pick({name:true,display_name:true,provider_display_name:true}).extend({provider:text.optional(),source:z.enum(['explicit','inherited'])});
 const display = z.looseObject({
+  main_runtime:z.enum(workerRuntimes).optional(),
   worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(z.enum(workerRuntimes)).optional(),
   profile_version:z.int(),derived_current:flag,models:z.array(savedModel),
   reasoning:z.object({value:text,source:z.enum(['explicit','inherited'])}).nullable(),

@@ -35,6 +35,13 @@ import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoor
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
+import {
+  CliMainRuntime,
+  HostCredentialVault,
+  HostDynamicMcpProxy,
+  NodeSurfaceLockCoordinator,
+  SecretRedactionCore,
+} from '@nano/cli-runtime';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
 import { migrateAgentHomes } from './agent-home-migration.js';
@@ -182,21 +189,57 @@ async function applyNodeRuntimeSettings(patch: {
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
-// Failed inspection recovery must not prevent durable conversation runtimes from starting.
-await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+const hasAnyDshWorkAtStartup = config.llm.providers.length > 0 || config.agents.some(a => (a.main_runtime ?? 'dsh') === 'dsh');
+if (hasAnyDshWorkAtStartup) {
+  // Failed inspection recovery must not prevent durable conversation runtimes from starting.
+  await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+}
 const machineBoot = await readMachineBootToken();
 await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
 await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {
   // Persisted explicit tool restrictions may leave new Dreaming or legacy proactive_planning unavailable after upgrade.
   const workMode = agent.work_mode === 'global' ? 'global' : 'single_thread';
-  const roleFeatures = definitionsForRole(Boolean(agent.personal_agent), undefined, workMode).filter(
+  const mainRt = agent.main_runtime ?? 'dsh';
+  const roleFeatures = definitionsForRole(Boolean(agent.personal_agent), undefined, workMode, mainRt).filter(
     feature => feature.key !== 'dreaming' && (feature.key !== 'proactive_planning' || agent.features?.proactive_planning !== undefined),
   );
-  const invalid = validateCapabilities({...agent, work_mode: workMode}, {features: roleFeatures});
+  const invalid = validateCapabilities({...agent, work_mode: workMode, main_runtime: mainRt}, {features: roleFeatures});
   if (invalid.length) throw new Error(`Invalid capability dependencies for ${agent.agent_id}: ${JSON.stringify(invalid)}`);
 }
 const agents: AgentConfiguration[] = config.agents.map(agent => configuration.runtime(agent));
+const nodeRedaction = new SecretRedactionCore();
+const nodeSurfaceLock = new NodeSurfaceLockCoordinator();
+let hostDynamicMcp: HostDynamicMcpProxy;
+const hostCredentialVault = new HostCredentialVault({
+  nodeStateDir: home,
+  redaction: nodeRedaction,
+  legacyDshHomes: () => [home],
+  onVerifyMcpMount: async params =>
+    hostDynamicMcp.probeWithValues(
+      params.mountSpec,
+      params.targetBinding,
+      params.values,
+      agents.find(a => a.agentId === params.agentId)?.workspace ?? process.cwd(),
+    ),
+  onMountMcpAfterCommit: async params => {
+    const res = await hostDynamicMcp.mount(params);
+    return res.tools;
+  },
+  onUnmountMcpForSlot: async (agentId, consumerId, slotId) => {
+    await hostDynamicMcp.unmountForSlot(agentId, consumerId, slotId);
+  },
+});
+hostDynamicMcp = new HostDynamicMcpProxy({
+  vault: hostCredentialVault,
+  redaction: nodeRedaction,
+  resolveAgentHome: agentId => configuration.agentHome(agentId),
+  resolveDefaultCwd: agentId => agents.find(a => a.agentId === agentId)?.workspace ?? process.cwd(),
+  legacyDshHomes: () => [home],
+});
+hostCredentialVault.importLegacyDshCredentials();
+const cliMainInstanceId = randomUUID();
+let cliMainRuntime: CliMainRuntime | undefined;
 const store = new NodeStore(join(home, 'node.sqlite3'), config.node.user_id);
 const inbox = new InboxStore(join(home, 'global.sqlite3'));
 inbox.attachToolReferences(store.toolReferences);
@@ -305,7 +348,46 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
   allowed: agentId => agentLifecycle?.allowed(agentId) === true,
   retired: agentId => !!deletionLedger.read(agentId),
   execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
+  lazyOrdinaryDsh: () => config.llm.providers.length === 0,
   create: partition => {
+    if (partition.key === 'cli-main') {
+      const cliRt = new CliMainRuntime({
+        agents: partition.agents,
+        credentials: hostCredentialVault,
+        dynamicMcp: hostDynamicMcp,
+        surfaceLock: nodeSurfaceLock,
+        redaction: nodeRedaction,
+        confirmCliAuth: rt => workerModelCatalog.probeRuntimeAuth(rt),
+      });
+      cliMainRuntime = cliRt;
+      const partitionRunning = new Set<string>();
+      runningSessionsByPartition.set(partition.key, partitionRunning);
+      return {
+        get available() { return cliRt.available; },
+        request: (method, params) => cliRt.request(method, params),
+        onNotification: listener => cliRt.onNotification(listener),
+        handle: (method, handler) => cliRt.handle(method, handler),
+        start: async () => {
+          await cliRt.start();
+          installPartitionConsumers(partition);
+          for (const agent of partition.agents) {
+            if (agentLifecycle.allowed(agent.agentId)) {
+              await agentLifecycle.launching(agent.agentId, cliMainInstanceId);
+              await agentLifecycle.ready(agent.agentId, cliMainInstanceId);
+            }
+          }
+          await reportPersonalAvailability(partition, true);
+          if (runtime.isDormant('ordinary')) {
+            await lifecycle.ready(process.pid);
+          }
+          const generation = partition.generation, registration = registrationGeneration;
+          const current = () => !stopping && partition.generation === generation && registrationGeneration === registration && partition.runtime.available;
+          schedulePartitionRecovery(partition, `${generation}:${registration}`, current);
+        },
+        resumeAfterDependency: needed => cliRt.resumeAfterDependency(needed),
+        shutdown: () => cliRt.shutdown(),
+      };
+    }
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
       // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
@@ -339,6 +421,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           registeredDshModels: registeredDshModelDescriptors(config),
           providers: providerProfiles(config.llm).providers,
           nodeDshHome: home,
+          nodeCredentialsDir: hostCredentialVault.credentialsDir,
           channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
           bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
@@ -410,7 +493,10 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
 });
 const wechatStateRoot = join(home, 'wechat-state');
 let wechatLogin: WeChatLoginCoordinator;
-const modelSetup = new ModelSetup(configuration, runtime);
+const modelSetup = new ModelSetup(configuration, runtime, undefined, {
+  snapshot: () => workerModelCatalog.snapshot(),
+  refresh: () => refreshWorkerCatalogAndBroadcast('always'),
+});
 const relay = new WebRelayConnection({
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
@@ -1082,17 +1168,29 @@ product = new SingleThread({
   },
   recoveryGeneration: binding => {
     const channelAvailable = binding.conversationId.startsWith('external:') ? external.canRecoverConversation(binding.agentId,binding.conversationId) : relay.ready;
-    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId))
-      return supervisors.get(runtime.forAgent(binding.agentId).key)?.processInstanceId;
+    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId)) {
+      const partKey = runtime.forAgent(binding.agentId).key;
+      return partKey === 'cli-main' ? cliMainInstanceId : supervisors.get(partKey)?.processInstanceId;
+    }
   },
 });
 runtime.handle('session.recovery.mark', value => {
   const {sessionId, agentId} = value as {sessionId: string; agentId: string};
   const binding = store.bindingForSession(sessionId);
-  const generation = supervisors.get(runtime.forAgent(agentId).key)?.processInstanceId;
+  const partKey = runtime.forAgent(agentId).key;
+  const generation = partKey === 'cli-main' ? cliMainInstanceId : supervisors.get(partKey)?.processInstanceId;
   if (!generation || binding?.agentId !== agentId) throw new Error('Invalid writable Session recovery identity');
   store.markSessionWritable(sessionId, generation);
   return {marked: true};
+});
+runtime.handle('host.computer.lock.acquire', async value => {
+  const { surface } = value as { surface: 'browser' | 'desktop' };
+  const lease = await nodeSurfaceLock.acquire(surface);
+  return { leaseId: lease.leaseId };
+});
+runtime.handle('host.computer.lock.release', value => {
+  const { leaseId } = value as { leaseId: string };
+  return { released: nodeSurfaceLock.releaseById(leaseId) };
 });
 async function syncRuntimeTimeZone(): Promise<void> {
   const timezone = proactiveCoordinator.effectiveTimeZone();
@@ -1322,7 +1420,24 @@ agentLifecycle = new NodeAgentLifecycle({
   proof: agentId => store.lifecycle.proof(agentId),
   saveProof: (agentId, proof) => store.lifecycle.saveProof(agentId, proof),
   host: agentId => {
-    const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
+    const partition = runtime.forAgent(agentId);
+    if (partition.key === 'cli-main') {
+      return {
+        get available() { return partition.runtime.available; },
+        get processInstanceId() { return cliMainInstanceId; },
+        disable: async () => {
+          await runtime.startAgent(agentId);
+          const revision = store.lifecycle.snapshot(agentId)!.revision;
+          const res = await partition.runtime.request('agent.disable', { agentId, revision }) as { confirmed: boolean };
+          if (res.confirmed) {
+            agentLifecycle.recordCleanup(agentId, revision, cliMainInstanceId);
+            await globalProduct.recordStopped(agentId, revision, typedRuntimeRequest(partition.runtime.request.bind(partition.runtime)));
+          }
+          return { confirmed: res.confirmed, processInstanceId: cliMainInstanceId };
+        },
+      };
+    }
+    const supervisor = supervisors.get(partition.key)!;
     return {get available() {return supervisor.available;}, get processInstanceId() {return supervisor.processInstanceId;}, disable: async () => {
       await runtime.startAgent(agentId);
       const revision=store.lifecycle.snapshot(agentId)!.revision;
@@ -1338,14 +1453,15 @@ agentLifecycle = new NodeAgentLifecycle({
     await runtime.startAgent(agentId);
     const state = store.lifecycle.snapshot(agentId)!;
     const frozen = await relay.request('task.execution.frozen_schedules', {node_id:config.node.node_id,agent_id:agentId}, {priority:'control'});
-    const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
-    await supervisor.request('agent.enable', {agentId, revision:state.revision, disabledThroughRevision:state.disabled_through_revision, blockedScheduleIds:frozen.payload.schedule_ids ?? []});
-    await agentLifecycle.launching(agentId, supervisor.processInstanceId!);
+    const partition = runtime.forAgent(agentId);
+    const instanceId = partition.key === 'cli-main' ? cliMainInstanceId : supervisors.get(partition.key)!.processInstanceId!;
+    await partition.runtime.request('agent.enable', {agentId, revision:state.revision, disabledThroughRevision:state.disabled_through_revision, blockedScheduleIds:frozen.payload.schedule_ids ?? []});
+    await agentLifecycle.launching(agentId, instanceId);
     if (!updateHolding) await admitted(async () => {
       if (relay.ready) await tasks.recoverStops([agentId]);
       await product.recover(!relay.ready, [agentId]);
     });
-    await agentLifecycle.ready(agentId, supervisor.processInstanceId!);
+    await agentLifecycle.ready(agentId, instanceId);
     void managedEventSources.resumeAgent(agentId).catch(reportError);
   },
   cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); eventInbox.clearOnDisable(agentId); void managedEventSources.pauseAgent(agentId).catch(reportError); external.cancelAgent(agentId); workerApprovals.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
@@ -1386,7 +1502,12 @@ await managedEventSources.start();
 workSync.start();
 // Empty nodes have no execution intent to reconcile, but still expose the
 // management host while the center is unreachable.
-if (!agents.length) await runtime.start();
+if (!agents.length) {
+  await runtime.start();
+  if (runtime.isDormant('ordinary')) {
+    await lifecycle.ready(process.pid);
+  }
+}
 if (logicalClock) await logicalClock.start();
 void workerModelCatalog.snapshot().then(items => {
   const needsWarm = items.some(
@@ -1419,7 +1540,7 @@ async function stop() {
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
     ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
-    ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
+    ()=>runtime.shutdown(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {
     const child=supervisors.get(RuntimePartitions.key(agent))?.process;

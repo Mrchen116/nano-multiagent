@@ -22,6 +22,8 @@ export interface CredentialGuardOptions {
   nodeDshHome?: string;
   /** Current partition's own DSH home. */
   partitionHome?: string;
+  /** Node-owned HostCredentialVault directory (`<nodeStateDir>/credentials/`). */
+  nodeCredentialsDir?: string;
   /** Exact node channel private key file path (`join(dirname(configPath), 'channel-credentials-v1.pem')`). */
   channelKeyPath?: string;
   /** Dynamic list of temporary CLI credential directories currently active in this process. */
@@ -179,7 +181,18 @@ export function isProtectedCredentialTarget(
     }
   }
 
-  // 2. Protect the node X25519 channel private key.
+  // 2. Protect the node-authoritative HostCredentialVault directory (`vault.key`, `*.enc.json`, `grants.sqlite3`).
+  if (options.nodeCredentialsDir) {
+    const vaultCanonical = canonicalizeGuardPath(options.nodeCredentialsDir, baseDir, { platform, homeDir });
+    if (
+      isSameOrChild(canonical, vaultCanonical, platform) ||
+      (isSearchTool && isSameOrChild(vaultCanonical, canonical, platform))
+    ) {
+      return 'Access to node host credential vault directory is blocked. Use external_credential instead.';
+    }
+  }
+
+  // 3. Protect the node X25519 channel private key.
   if (options.channelKeyPath) {
     const keyCanonical = canonicalizeGuardPath(options.channelKeyPath, baseDir, { platform, homeDir });
     if (canonical === keyCanonical || (isSearchTool && isSameOrChild(keyCanonical, canonical, platform))) {

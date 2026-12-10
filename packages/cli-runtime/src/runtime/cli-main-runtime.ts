@@ -1,0 +1,1694 @@
+/// <reference lib="es2024.promise" />
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type {
+  AgentConfiguration,
+  ExternalCliMainRuntime,
+  WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts';
+import type {
+  NotificationListener,
+  ProductCallMethod,
+} from '@nano/product-contracts/runtime-rpc';
+import { createNodeDocumentFileSystem } from '../knowledge/atomic-write.js';
+import { MemoryDocuments } from '../knowledge/memory-documents.js';
+import { initializeRoleDocument, roleDocument } from '../knowledge/role-document.js';
+import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
+import { classifyCliError, isCliSessionLostError } from '../drivers/error-classification.js';
+import { isNativeSubagentToolName } from '../drivers/auth-probe.js';
+import { SecretRedactionCore } from '../credentials/redaction-core.js';
+import type { HostCredentialVault } from '../credentials/host-credential-vault.js';
+import type { HostDynamicMcpProxy } from '../credentials/host-dynamic-mcp.js';
+import type { NodeSurfaceLockCoordinator } from '../computer/surface-lock.js';
+import { HostEventLedger } from '../ledger/event-ledger.js';
+import { buildRuntimeContextXml, InboxMediaStaging, type StagedInboxMedia } from '../ledger/pending-context.js';
+import {
+  HostMcpGateway,
+  type HostComputerExecutor,
+  type HostScheduleBridge,
+} from '../mcp/host-gateway.js';
+import type { ActiveTurnContext, HostApprovalDecision, HostApprovalRequest, TurnInputSource } from '../mcp/security-gate.js';
+import { CliCatalogInspector, cliMainToolsForConfig } from './catalog-inspector.js';
+import { buildCliMainSystemPrompt } from './prompt-builder.js';
+import { LocalCliWorkers } from './cli-workers.js';
+
+export const DEFAULT_CLI_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+export type CliSessionLifecycleState = 'dormant' | 'running' | 'idle_warm' | 'hibernated' | 'degraded_paused';
+
+export interface HandoffSnapshotProvider {
+  consume(agentId: string, conversationId: string): { fromRuntime: string; toRuntime: string; content: string } | null;
+  save(params: { agentId: string; conversationId: string; fromRuntime: string; toRuntime: string; content: string }): void;
+}
+
+export interface CliMainRuntimeOptions {
+  /** Initial external CLI agents managed by this runtime partition. */
+  agents?: AgentConfiguration[];
+  /** Node-owned shared services. */
+  credentials?: HostCredentialVault;
+  dynamicMcp?: HostDynamicMcpProxy;
+  surfaceLock?: NodeSurfaceLockCoordinator;
+  scheduler?: HostScheduleBridge;
+  computer?: HostComputerExecutor;
+  handoffs?: HandoffSnapshotProvider;
+  redaction?: SecretRedactionCore;
+  /** Idle hibernation timeout (defaults to 15 minutes = 900_000ms). */
+  idleTimeoutMs?: number;
+  /** Optional CLI binary path overrides for tests. */
+  executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
+  /** Optional clock provider for deterministic tests. */
+  now?: () => number;
+  /** Optional callback when an external CLI main agent hits auth/rate-limit failure or recovers. */
+  onHealthSignal?: (event: {
+    agentId: string;
+    sessionId: string;
+    runtime: ExternalCliMainRuntime;
+    status: 'healthy' | 'degraded';
+    category?: 'cli_auth_required' | 'cli_rate_limited';
+    detail?: string;
+  }) => void;
+  /** Optional callback invoked to check/probe CLI auth when an auth failure signal is observed. */
+  confirmCliAuth?: (runtime: ExternalCliMainRuntime) => Promise<'authenticated' | 'unauthenticated' | 'unknown'>;
+}
+
+interface PendingApprovalEntry {
+  requestId: string;
+  agentId: string;
+  sessionId: string;
+  resolve: (decision: HostApprovalDecision) => void;
+}
+
+interface LiveSessionSlot {
+  sessionId: string;
+  agentId: string;
+  conversationId: string;
+  state: CliSessionLifecycleState;
+  activeTurn?: ActiveTurnContext;
+  activeTurnNumber: number;
+  activeTurnDone?: PromiseWithResolvers<{ state: CliEndState; text: string }>;
+  activeTurnPromise?: Promise<void>;
+  activeMediaPaths: Set<string>;
+  driver?: Awaited<ReturnType<typeof openCliWorker>>;
+  gateway?: HostMcpGateway;
+  workers?: LocalCliWorkers;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  queuedInputs: Array<{
+    inputId: string;
+    text: string;
+    inputSource: TurnInputSource;
+    interactive: boolean;
+    isExternalEvent: boolean;
+    ownerRequestId?: string;
+    stagedMedia: StagedInboxMedia[];
+  }>;
+  memoryNotice?: string;
+  rehydrated?: boolean;
+  retryingRehydrate?: boolean;
+}
+
+function unsupportedForCliError(feature: string, runtime: string): Error {
+  return Object.assign(new Error(`${feature} is not supported on external CLI main runtime "${runtime}".`), {
+    code: 'unsupported_for_main_runtime',
+    runtime,
+  });
+}
+
+function classifyInputSource(source: Record<string, unknown> | undefined): {
+  inputSource: TurnInputSource;
+  interactive: boolean;
+  isExternalEvent: boolean;
+  ownerRequestId?: string;
+} {
+  const kind = String(source?.kind ?? 'human');
+  const channel = String(source?.channel ?? '');
+  const messageId = typeof source?.messageId === 'string' ? source.messageId : undefined;
+
+  if (source?.credentialResume) {
+    return { inputSource: 'credential_resume', interactive: true, isExternalEvent: false, ownerRequestId: messageId };
+  }
+  if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
+    return { inputSource: 'external_event', interactive: false, isExternalEvent: true };
+  }
+  if (channel === 'schedule' || channel === 'cron') {
+    return { inputSource: 'schedule', interactive: false, isExternalEvent: false };
+  }
+  if (channel === 'heartbeat') {
+    return { inputSource: 'heartbeat', interactive: false, isExternalEvent: false };
+  }
+  if (channel.startsWith('proactive')) {
+    return { inputSource: 'proactive', interactive: false, isExternalEvent: false };
+  }
+  if (channel === 'worker' || source?.background_returns) {
+    return { inputSource: 'worker_callback', interactive: false, isExternalEvent: false };
+  }
+  if (kind === 'human') {
+    return { inputSource: 'user', interactive: true, isExternalEvent: false, ownerRequestId: messageId };
+  }
+  return { inputSource: 'schedule', interactive: false, isExternalEvent: false };
+}
+
+/**
+ * In-process zero-DSH main runtime partition (`PartitionRuntime`) that orchestrates user-installed
+ * external CLIs (`codex`, `claude`, `antigravity`) as independent OS subprocesses per Agent session.
+ *
+ * Implements the complete `RuntimePort` and host-control RPC contract without importing any
+ * `@deepseek-ai/*` package or reimplementing an Agent Loop.
+ */
+export class CliMainRuntime {
+  private readonly agents = new Map<string, AgentConfiguration>();
+  private readonly ledgers = new Map<string, HostEventLedger>();
+  private readonly sessions = new Map<string, LiveSessionSlot>();
+  private readonly memoryDocs = new Map<string, MemoryDocuments>();
+  private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private readonly preparedConfigs = new Map<string, { operationId: string; fingerprint: string; config: AgentConfiguration }>();
+  private readonly disabledAgents = new Set<string>();
+  private readonly knowledgeFactsQueue: Array<Record<string, unknown>> = [];
+  private readonly knowledgeReviewsQueue: Array<Record<string, unknown>> = [];
+  private readonly listeners = new Set<NotificationListener>();
+  private readonly reverseHandlers = new Map<string, (params: unknown) => unknown | Promise<unknown>>();
+  private readonly inspector = new CliCatalogInspector();
+  private readonly docFs = createNodeDocumentFileSystem();
+  private readonly redaction: SecretRedactionCore;
+  private readonly idleTimeoutMs: number;
+  private workerCatalog: WorkerRuntimeCatalogItem[] = [];
+  private ownerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  private logicalNowOffsetMs = 0;
+  private started = false;
+  private updateHolding = false;
+
+  constructor(private readonly options: CliMainRuntimeOptions = {}) {
+    this.redaction = options.redaction ?? options.credentials?.redaction ?? new SecretRedactionCore();
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_CLI_IDLE_TIMEOUT_MS;
+    for (const cfg of options.agents ?? []) {
+      this.agents.set(cfg.agentId, cfg);
+    }
+  }
+
+  get available(): boolean {
+    return this.started;
+  }
+
+  private nowMs(): number {
+    return (this.options.now?.() ?? Date.now()) + this.logicalNowOffsetMs;
+  }
+
+  /** Register a reverse RPC handler (`product.call`, `knowledge.role.workspace`, etc.) from `apps/node`. */
+  handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void {
+    this.reverseHandlers.set(method, handler);
+  }
+
+  /** Subscribe to runtime notifications (`session.work.changed`, `approval.request`, `session.stream.delta`, etc.). */
+  onNotification(listener: NotificationListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(method: string, params: Record<string, unknown>): void {
+    for (const listener of this.listeners) {
+      try {
+        (listener as (method: string, params: Record<string, unknown>) => void)(method, params);
+      } catch {
+        // Isolate notification listeners.
+      }
+    }
+  }
+
+  async start(): Promise<void> {
+    this.started = true;
+  }
+
+  async resumeAfterDependency(_needed: () => boolean): Promise<void> {
+    this.started = true;
+  }
+
+  /** Add or update a managed agent configuration inside this partition. */
+  registerAgent(config: AgentConfiguration): void {
+    const prev = this.agents.get(config.agentId);
+    this.agents.set(config.agentId, config);
+    if (prev) {
+      const modelChanged = prev.model !== config.model || prev.reasoningEffort !== config.reasoningEffort || prev.revision !== config.revision;
+      if (modelChanged) {
+        for (const slot of this.sessions.values()) {
+          if (slot.agentId !== config.agentId) continue;
+          const ledger = this.ledgerFor(config.agentId);
+          ledger.setConfigDirty(slot.sessionId, true);
+          if (slot.state === 'idle_warm') {
+            void this.hibernateSession(slot).catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  /** Remove an agent from this partition (closing active CLI processes & ledgers). */
+  async unregisterAgent(agentId: string): Promise<void> {
+    for (const [sid, slot] of [...this.sessions.entries()]) {
+      if (slot.agentId === agentId) {
+        await this.closeSessionSlot(slot);
+        this.sessions.delete(sid);
+      }
+    }
+    const ledger = this.ledgers.get(agentId);
+    if (ledger) {
+      ledger.close();
+      this.ledgers.delete(agentId);
+    }
+    const docs = this.memoryDocs.get(agentId);
+    if (docs) {
+      await docs.close().catch(() => {});
+      this.memoryDocs.delete(agentId);
+    }
+    this.agents.delete(agentId);
+  }
+
+  /** Queue a memory update notice for an agent's active sessions (called by CliDreamingRunner). */
+  notifyMemoryUpdated(agentId: string, facts: Record<string, unknown>[], review?: Record<string, unknown>): void {
+    for (const f of facts) this.knowledgeFactsQueue.push(f);
+    if (review) this.knowledgeReviewsQueue.push(review);
+    for (const slot of this.sessions.values()) {
+      if (slot.agentId === agentId) {
+        slot.memoryNotice = 'MEMORY.md was updated by background Dreaming; re-read before relying on stale facts.';
+      }
+    }
+  }
+
+  /** Inspect current lifecycle state of one session (useful for hibernation/health tests). */
+  getSessionState(sessionId: string): CliSessionLifecycleState | undefined {
+    return this.sessions.get(sessionId)?.state;
+  }
+
+  /** Export a bounded <= 8 KiB handoff summary for one session during hot runtime switching. */
+  exportHandoffSummary(agentId: string, sessionId: string): string {
+    const ledger = this.ledgerFor(agentId);
+    return ledger.recentConversationSummary(sessionId, 7_500);
+  }
+
+  /** Wait for all active turns of `agentId` to drain before hot switching or shutdown. */
+  async drainAgent(agentId: string): Promise<void> {
+    for (;;) {
+      const waiters: Promise<unknown>[] = [];
+      for (const slot of this.sessions.values()) {
+        if (slot.agentId !== agentId) continue;
+        if (slot.activeTurnPromise) waiters.push(slot.activeTurnPromise.catch(() => {}));
+      }
+      if (waiters.length === 0) break;
+      await Promise.all(waiters);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.started = false;
+    for (const slot of [...this.sessions.values()]) {
+      await this.closeSessionSlot(slot);
+    }
+    this.sessions.clear();
+    for (const ledger of this.ledgers.values()) ledger.close();
+    this.ledgers.clear();
+    for (const docs of this.memoryDocs.values()) await docs.close().catch(() => {});
+    this.memoryDocs.clear();
+  }
+
+  private agentHomeFor(agentId: string): string {
+    const cfg = this.agents.get(agentId);
+    if (cfg?.agentHome) return cfg.agentHome;
+    if (cfg?.workspace) return join(cfg.workspace, '.nanoassistant');
+    throw new Error(`Cannot resolve agentHome for unknown agent ${agentId}`);
+  }
+
+  private ledgerFor(agentId: string): HostEventLedger {
+    let ledger = this.ledgers.get(agentId);
+    if (!ledger) {
+      ledger = new HostEventLedger(this.agentHomeFor(agentId));
+      this.ledgers.set(agentId, ledger);
+    }
+    return ledger;
+  }
+
+  private async memoryDocsFor(agentId: string): Promise<MemoryDocuments> {
+    let docs = this.memoryDocs.get(agentId);
+    if (!docs) {
+      const cfg = this.agents.get(agentId);
+      const role = cfg?.personal
+        ? 'personal'
+        : cfg?.mode === 'global'
+          ? 'global_expert'
+          : 'single_thread_expert';
+      docs = await MemoryDocuments.open(this.agentHomeFor(agentId), role, this.docFs);
+      this.memoryDocs.set(agentId, docs);
+    }
+    return docs;
+  }
+
+  private sessionSlotFor(sessionId: string): LiveSessionSlot {
+    const slot = this.sessions.get(sessionId);
+    if (!slot) throw new Error(`Unknown CLI session: ${sessionId}`);
+    return slot;
+  }
+
+  private runtimeOf(agentId: string): ExternalCliMainRuntime {
+    const rt = this.agents.get(agentId)?.mainRuntime;
+    if (rt && rt !== 'dsh') return rt;
+    return 'codex';
+  }
+
+  /** Complete `PartitionRuntime.request(method, params)` dispatcher covering the full RPC matrix. */
+  async request(method: string, rawParams: unknown): Promise<unknown> {
+    const params = (rawParams && typeof rawParams === 'object' ? rawParams : {}) as Record<string, unknown>;
+
+    switch (method) {
+      case 'runtime.health':
+        return { healthy: true, modules: 1 };
+
+      case 'runtime.timezone':
+        if (typeof params.timezone === 'string') this.ownerTimezone = params.timezone;
+        return { ok: true };
+
+      case 'runtime.clock.advance': {
+        const target = Number(params.nowMs);
+        if (Number.isFinite(target)) {
+          const base = this.options.now?.() ?? Date.now();
+          this.logicalNowOffsetMs = target - base;
+        }
+        return { nowMs: Math.max(0, Math.trunc(this.nowMs())) };
+      }
+
+      case 'runtime.workers.catalog.updated':
+        if (Array.isArray(params.workerCatalog)) {
+          this.workerCatalog = params.workerCatalog as WorkerRuntimeCatalogItem[];
+        }
+        return { ok: true };
+
+      case 'runtime.approval.reviewer.updated':
+        return { ok: true };
+
+      case 'update.prepare': {
+        const busy = [...this.sessions.values()].some(s => s.state === 'running' || s.workers?.hasActiveWorkers());
+        if (busy) return { ready: false };
+        this.updateHolding = true;
+        return { ready: true };
+      }
+
+      case 'update.release':
+        this.updateHolding = false;
+        return { released: true };
+
+      case 'session.ensure':
+        return this.handleSessionEnsure(params);
+
+      case 'session.lookup': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (!slot) return { accepted: false };
+        return this.ledgerFor(slot.agentId).lookupInput(slot.sessionId, String(params.inputId));
+      }
+
+      case 'session.submit':
+        return this.handleSessionSubmit(params);
+
+      case 'session.cancel':
+        return this.handleSessionCancel(params);
+
+      case 'session.command':
+        return this.handleSessionCommand(params);
+
+      case 'session.observe':
+        return this.handleSessionObserve(params);
+
+      case 'session.recovery.probe': {
+        const sid = String(params.sessionId);
+        const afterSeq = Number(params.afterSeq ?? 0);
+        const slot = this.sessions.get(sid);
+        if (!slot) return { live: false, unseen: false };
+        const head = this.ledgerFor(slot.agentId).headSeq(sid);
+        return { live: slot.state === 'running', unseen: head > afterSeq };
+      }
+
+      case 'session.status': {
+        const slot = this.sessions.get(String(params.sessionId));
+        return { status: slot?.state === 'running' ? 'running' : 'idle' };
+      }
+
+      case 'session.capabilities': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        const cfg = this.agents.get(slot.agentId)!;
+        const sel = await this.inspector.selection(cfg);
+        return { tools: sel.tools, skills: sel.skills, prompt: {} };
+      }
+
+      case 'session.export': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        return { path: this.ledgerFor(slot.agentId).exportTranscript(slot.sessionId) };
+      }
+
+      case 'session.fork': {
+        const slot = this.sessions.get(String(params.sessionId));
+        throw unsupportedForCliError('session.fork', slot ? this.runtimeOf(slot.agentId) : 'cli');
+      }
+
+      case 'session.work.check': {
+        const sid = String(params.sessionId);
+        const slot = this.sessions.get(sid);
+        const afterSeq = Number(params.afterSeq ?? -1);
+        if (!slot) return { rootSettled: true };
+        const head = this.ledgerFor(slot.agentId).headSeq(sid);
+        return { rootSettled: slot.state !== 'running' && head <= afterSeq };
+      }
+
+      case 'session.work.root': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
+        const stoppedRevision = typeof params.stoppedRevision === 'number' ? params.stoppedRevision : undefined;
+        return this.ledgerFor(slot.agentId).workRootPage(slot.sessionId, afterSeq, stoppedRevision);
+      }
+
+      case 'session.work.children':
+      case 'session.work.targets': {
+        const slot = this.sessions.get(String(params.sessionId));
+        return slot?.workers?.listWorkChildren() ?? { children: [] };
+      }
+
+      case 'session.work.child': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
+        return slot.workers?.workChildPage(String(params.childId), afterSeq) ?? {
+          durable: true,
+          events: [],
+          modelRuns: [],
+          modelVersion: '0:0',
+          throughSeq: afterSeq,
+          more: false,
+        };
+      }
+
+      case 'session.work.workers.confirm': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (slot && Array.isArray(params.changes)) {
+          this.ledgerFor(slot.agentId).confirmWorkerChanges(
+            slot.sessionId,
+            params.changes as Array<{ workerId: string; id: string }>,
+          );
+        }
+        return {};
+      }
+
+      case 'session.inbox-delivered.confirm': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (slot && Array.isArray(params.inputIds)) {
+          this.ledgerFor(slot.agentId).confirmInboxDelivered(slot.sessionId, params.inputIds as string[]);
+        }
+        return {};
+      }
+
+      case 'session.publication': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        return this.ledgerFor(slot.agentId).publicationEvidence(
+          slot.sessionId,
+          Number(params.afterSeq ?? 0),
+          typeof params.callId === 'string' ? params.callId : undefined,
+          Array.isArray(params.readIds) ? (params.readIds as string[]) : [],
+        );
+      }
+
+      case 'task.context.passive': {
+        const slot = this.sessionSlotFor(String(params.sessionId));
+        const ledger = this.ledgerFor(slot.agentId);
+        if (Array.isArray(params.revoked)) {
+          ledger.removePendingContext(params.revoked as string[]);
+        }
+        if (Array.isArray(params.messages)) {
+          for (const msg of params.messages as Array<{ inputId: string; conversationId: string; content: unknown }>) {
+            ledger.enqueuePendingContext({
+              inputId: msg.inputId,
+              sessionId: slot.sessionId,
+              kind: 'passive_task_context',
+              conversationId: msg.conversationId,
+              payload: { content: msg.content },
+              createdAt: this.nowMs(),
+            });
+          }
+        }
+        return { durable: true };
+      }
+
+      case 'task.execution.block':
+      case 'task.execution.changed':
+        return { ok: true };
+
+      case 'task.execution.state':
+        return { state: 'idle' };
+
+      case 'worker.thread.deliver': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (!slot?.workers) return { delivered: false, state: 'missing' };
+        return slot.workers.deliverThread({ workerId: String(params.workerId), text: String(params.text ?? '') });
+      }
+
+      case 'worker.thread.stop': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (!slot?.workers) return { stopped: false, state: 'missing' };
+        return slot.workers.stopThread(String(params.workerId));
+      }
+
+      case 'worker.thread.release': {
+        const slot = this.sessions.get(String(params.sessionId));
+        if (!slot?.workers) return { released: true };
+        return slot.workers.releaseThread(String(params.workerId));
+      }
+
+      case 'approval.answer': {
+        const requestId = String(params.requestId);
+        const pending = this.pendingApprovals.get(requestId);
+        if (!pending) throw new Error(`Unknown approval request: ${requestId}`);
+        this.pendingApprovals.delete(requestId);
+        const decision = params.decision === 'allowed-once' ? 'allowed-once' : 'rejected';
+        pending.resolve(decision);
+        this.emit('approval.resolved', {
+          requestId,
+          agentId: pending.agentId,
+          sessionId: pending.sessionId,
+          decision,
+        });
+        return { answered: true };
+      }
+
+      case 'pa.review':
+        // External CLI PA operates in self-governed mode (deterministic guards stay enforced in PA/IM/Host).
+        return {
+          decision: 'allow',
+          reason: 'external_cli_self_governed',
+        };
+
+      case 'pa.evidence': {
+        const sid = String(params.sessionId);
+        const slot = this.sessions.get(sid);
+        return {
+          sessionId: sid,
+          rootSessionId: sid,
+          messages: slot ? this.ledgerFor(slot.agentId).readEvents(sid, 0, 50).events : [],
+          system: '',
+          contexts: '',
+          ancestors: [],
+        };
+      }
+
+      case 'configuration.catalog': {
+        const cfg = (params.config as AgentConfiguration | undefined) ??
+          (typeof params.agentId === 'string' ? this.agents.get(params.agentId) : undefined);
+        if (!cfg) return { tools: [], skills: [], workflows: [] };
+        return this.inspector.catalog(cfg);
+      }
+
+      case 'configuration.preview': {
+        const cfg = params.config as AgentConfiguration;
+        return this.inspector.preview(cfg);
+      }
+
+      case 'configuration.selection': {
+        const cfg = this.agents.get(String(params.agentId));
+        if (!cfg) return { tools: [], skills: [] };
+        return this.inspector.selection(cfg);
+      }
+
+      case 'configuration.role': {
+        const agentId = String(params.agentId);
+        const agentHome = typeof params.agentHome === 'string' && params.agentHome
+          ? params.agentHome
+          : this.agentHomeFor(agentId);
+        mkdirSync(agentHome, { recursive: true });
+        const update = params.update as { content: string; version: string | null } | undefined;
+        return roleDocument(this.docFs, agentHome, update);
+      }
+
+      case 'configuration.usage': {
+        const agentId = String(params.agentId);
+        const busy: Array<{ kind: string; name: string }> = [];
+        for (const slot of this.sessions.values()) {
+          if (slot.agentId === agentId && slot.state === 'running') {
+            busy.push({ kind: 'session', name: slot.sessionId });
+          }
+        }
+        return {
+          checked_at: new Date(this.nowMs()).toISOString(),
+          active_schedules: 0,
+          busy,
+        };
+      }
+
+      case 'configuration.prepare': {
+        const operationId = String(params.operationId);
+        const fingerprint = String(params.fingerprint);
+        const cfg = params.config as AgentConfiguration;
+        if (typeof params.initialRole === 'string' && cfg.agentHome) {
+          mkdirSync(cfg.agentHome, { recursive: true });
+          const res = await initializeRoleDocument(this.docFs, cfg.agentHome, params.initialRole);
+          if ('error' in res) {
+            return { ready: false, error_code: res.error, message: `Initial ROLE failed: ${res.error}` };
+          }
+        }
+        this.preparedConfigs.set(cfg.agentId, { operationId, fingerprint, config: cfg });
+        return { ready: true };
+      }
+
+      case 'configuration.release': {
+        this.preparedConfigs.delete(String(params.agentId));
+        return { released: true };
+      }
+
+      case 'configuration.apply': {
+        const { operationId: _op, fingerprint: _fp, initialRole: _ir, ...rest } = params;
+        const cfg = rest as unknown as AgentConfiguration;
+        this.preparedConfigs.delete(cfg.agentId);
+        this.registerAgent(cfg);
+        return { effective: true, revision: cfg.revision };
+      }
+
+      case 'configuration.restrictChat': {
+        const agentId = String(params.agentId);
+        const ledger = this.ledgerFor(agentId);
+        const withdrawn: Array<{ sessionId: string; inputId?: string }> = [];
+        for (const change of (Array.isArray(params.changes) ? params.changes : []) as Array<{ sessionId: string; inputId?: string }>) {
+          if (change.inputId) {
+            ledger.removePendingContext([change.inputId]);
+            withdrawn.push({ sessionId: change.sessionId, inputId: change.inputId });
+          }
+        }
+        return { withdrawn };
+      }
+
+      case 'knowledge.facts': {
+        return {
+          facts: [...this.knowledgeFactsQueue],
+          reviews: [...this.knowledgeReviewsQueue],
+        };
+      }
+
+      case 'knowledge.acknowledge': {
+        const ackId = String(params.id);
+        const fIdx = this.knowledgeFactsQueue.findIndex(item => item.id === ackId);
+        if (fIdx >= 0) this.knowledgeFactsQueue.splice(fIdx, 1);
+        const rIdx = this.knowledgeReviewsQueue.findIndex(item => item.id === ackId);
+        if (rIdx >= 0) this.knowledgeReviewsQueue.splice(rIdx, 1);
+        return { acknowledged: true };
+      }
+
+      case 'knowledge.sources.pending': {
+        const docs = await this.memoryDocsFor(String(params.agentId));
+        docs.markSourcesPending();
+        return { pending: true };
+      }
+
+      case 'knowledge.sources.sync': {
+        const docs = await this.memoryDocsFor(String(params.agentId));
+        return docs.syncSources(params.snapshot as { revision: string; allowed: string[]; excluded: string[] });
+      }
+
+      case 'knowledge.usage':
+        return { skills: [], health: {} };
+
+      case 'credential.handoff.submit_and_verify': {
+        if (!this.options.credentials) throw new Error('Host credential vault is unavailable.');
+        return this.options.credentials.submitAndVerify({
+          agent_id: String(params.agentId),
+          consumer_id: String(params.consumer_id),
+          credential_slot: String(params.credential_slot),
+          delivery_mode: params.delivery_mode as never,
+          target_display: String(params.target_display ?? ''),
+          target_binding: params.target_binding as never,
+          mount_spec: params.mount_spec as never,
+          request_id: String(params.request_id),
+          submit_attempt_id: String(params.submit_attempt_id),
+          card_seq: Number(params.card_seq),
+          attempt_seq: Number(params.attempt_seq),
+          values: (params.values ?? {}) as Record<string, string>,
+        });
+      }
+
+      case 'credential.handoff.status': {
+        if (!this.options.credentials) throw new Error('Host credential vault is unavailable.');
+        return this.options.credentials.attemptStatus({
+          agent_id: String(params.agentId),
+          consumer_id: String(params.consumer_id),
+          credential_slot: String(params.credential_slot),
+          submit_attempt_id: String(params.submit_attempt_id),
+          card_seq: Number(params.card_seq),
+          attempt_seq: Number(params.attempt_seq),
+        });
+      }
+
+      case 'credential.handoff.clear': {
+        if (!this.options.credentials) throw new Error('Host credential vault is unavailable.');
+        await this.options.credentials.clearSlot(
+          String(params.agentId),
+          String(params.consumer_id),
+          String(params.credential_slot),
+        );
+        return { status: 'cleared', unmounted_servers: [] };
+      }
+
+      case 'agent.disable': {
+        const agentId = String(params.agentId);
+        this.disabledAgents.add(agentId);
+        for (const slot of this.sessions.values()) {
+          if (slot.agentId === agentId) await this.closeSessionSlot(slot);
+        }
+        return { confirmed: true };
+      }
+
+      case 'agent.enable':
+        this.disabledAgents.delete(String(params.agentId));
+        return { enabled: true };
+
+      case 'agent.deletion.plan': {
+        const agentId = String(params.agentId);
+        const revision = Number(params.revision ?? 1);
+        const known = new Set<string>(Array.isArray(params.knownSessionIds) ? (params.knownSessionIds as string[]) : []);
+        if (this.agents.has(agentId)) {
+          for (const rec of this.ledgerFor(agentId).listSessionsForAgent(agentId)) known.add(rec.sessionId);
+        }
+        return {
+          version: 1,
+          agentId,
+          revision,
+          sessionIds: [...known],
+          entries: [],
+        };
+      }
+
+      case 'agent.deletion.purge': {
+        const agentId = String(params.agentId);
+        const known = new Set<string>(Array.isArray(params.knownSessionIds) ? (params.knownSessionIds as string[]) : []);
+        if (this.agents.has(agentId)) {
+          for (const rec of this.ledgerFor(agentId).listSessionsForAgent(agentId)) known.add(rec.sessionId);
+        }
+        await this.options.dynamicMcp?.closeAgent(agentId).catch(() => {});
+        this.options.credentials?.purgeAgent(agentId);
+        await this.unregisterAgent(agentId);
+        return { purged: true, sessionIds: [...known] };
+      }
+
+      case 'schedule.evidence':
+        return [];
+
+      case 'schedule.wait.inspect':
+        return { valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'missing' };
+
+      case 'schedule.deleted.notify':
+        return { durable: true };
+
+      case 'schedule.command':
+        return this.handleScheduleCommand(params);
+
+      // Explicitly unsupported DSH-exclusive RPCs
+      case 'plugins.manage':
+        throw unsupportedForCliError('plugins.manage', this.runtimeOf(String(params.agentId ?? '')));
+
+      case 'workflow.pending':
+        return [];
+
+      case 'workflow.acknowledge':
+        return { acknowledged: true };
+
+      case 'workflow.read':
+      case 'workflow.catalog':
+        return [];
+
+      case 'workflow.control':
+        throw unsupportedForCliError('workflow.control', 'cli');
+
+      case 'trajectory.prepare': {
+        const agentId = String(params.rootAgentId ?? '');
+        const runtime = agentId ? this.runtimeOf(agentId) : 'cli';
+        throw Object.assign(
+          new Error(`Native trajectory is not supported for external CLI runtime "${runtime}".`),
+          { code: 'trajectory_unsupported_for_runtime', runtime },
+        );
+      }
+
+      default:
+        throw new Error(`Unsupported CliMainRuntime method: ${method}`);
+    }
+  }
+
+  private async handleScheduleCommand(params: Record<string, unknown>): Promise<unknown> {
+    if (!this.options.scheduler) {
+      throw new Error('HostScheduler is not configured for CliMainRuntime.');
+    }
+    const action = String(params.action ?? '');
+    const agentId = String(params.agentId ?? '');
+    const sessionId = String(params.sessionId ?? '');
+    if (action === 'list') return this.options.scheduler.list(agentId, sessionId, params);
+    if (action === 'create') return this.options.scheduler.create(agentId, sessionId, params);
+    if (action === 'view' || action === 'get') return this.options.scheduler.view(agentId, sessionId, params);
+    return this.options.scheduler.edit(agentId, sessionId, params);
+  }
+
+  private handleSessionEnsure(params: Record<string, unknown>): { sessionId: string; revision: string } {
+    const sessionId = String(params.sessionId);
+    const agentId = String(params.agentId);
+    const cwd = String(params.cwd);
+    const ownerId = String(params.ownerId);
+    const revision = String(params.revision);
+    const cfg = this.agents.get(agentId);
+    if (!cfg) throw new Error(`Unknown CLI Agent: ${agentId}`);
+    const runtime = this.runtimeOf(agentId);
+    const conversationId = typeof params.conversationId === 'string' && params.conversationId
+      ? params.conversationId
+      : (cfg.mode === 'global' ? `global:${agentId}` : sessionId);
+
+    const ledger = this.ledgerFor(agentId);
+    ledger.ensureSession({
+      sessionId,
+      agentId,
+      conversationId,
+      mainRuntime: runtime,
+      model: cfg.model || null,
+      reasoningEffort: cfg.reasoningEffort || null,
+      revision,
+      cwd,
+      ownerId,
+    });
+
+    if (!this.sessions.has(sessionId)) {
+      this.sessions.set(sessionId, {
+        sessionId,
+        agentId,
+        conversationId,
+        state: 'dormant',
+        activeTurnNumber: ledger.latestTurn(sessionId),
+        activeMediaPaths: new Set(),
+        queuedInputs: [],
+      });
+    }
+    return { sessionId, revision };
+  }
+
+  private async handleSessionSubmit(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const sessionId = String(params.sessionId);
+    const inputId = String(params.inputId);
+    const mode = String(params.mode ?? 'followup');
+    const onlyIfIdle = params.onlyIfIdle === true;
+    const content = Array.isArray(params.content) ? (params.content as Array<Record<string, unknown>>) : [];
+    const source = (params.source && typeof params.source === 'object' ? params.source : {}) as Record<string, unknown>;
+
+    const slot = this.sessionSlotFor(sessionId);
+    if (this.disabledAgents.has(slot.agentId)) throw new Error('agent_disabled');
+
+    const ledger = this.ledgerFor(slot.agentId);
+    const existing = ledger.lookupInput(sessionId, inputId);
+    if (existing.accepted) {
+      return { accepted: true, seq: existing.seq, turn: existing.turn, durable: true };
+    }
+
+    if (onlyIfIdle && slot.state === 'running') {
+      return { accepted: false, busy: true };
+    }
+
+    // Stage inbound images locally under `<agentHome>/downloads/inbox/` with bounded LRU GC.
+    const mediaStaging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));
+    const stagedMedia: StagedInboxMedia[] = [];
+    const textParts: string[] = [];
+    for (const block of content) {
+      if (block.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      } else if (block.type === 'image' && typeof block.data === 'string' && typeof block.mediaType === 'string') {
+        const staged = mediaStaging.stageBase64(
+          block.data,
+          block.mediaType,
+          typeof block.name === 'string' ? block.name : undefined,
+        );
+        stagedMedia.push(staged);
+        slot.activeMediaPaths.add(staged.localPath);
+      }
+    }
+
+    const protectedPaths = new Set<string>([
+      ...slot.activeMediaPaths,
+      ...ledger.referencedPendingPaths(),
+    ]);
+    mediaStaging.cleanup(protectedPaths, this.nowMs());
+
+    const srcInfo = classifyInputSource(source);
+    const turnNumber = slot.state === 'running' ? slot.activeTurnNumber : slot.activeTurnNumber + 1;
+    const ev = ledger.appendEvent(
+      sessionId,
+      turnNumber,
+      'user/message',
+      {
+        id: inputId,
+        source,
+        content: content.map(c => (c.type === 'text' ? { type: 'text', text: c.text } : { type: c.type })),
+      },
+      this.nowMs(),
+    );
+    ledger.recordInput({ inputId, sessionId, seq: ev.seq, turn: turnNumber, content });
+    this.emit('session.work.changed', { sessionId, agentId: slot.agentId });
+
+    const textBody = textParts.join('\n').trim() || (stagedMedia.length ? '[Image attachment]' : '');
+
+    // If session is already running:
+    // - Codex supports native `turn/steer` when mode === 'steer'
+    // - Claude / Antigravity merge queued messages for the next boundary turn
+    const runtime = this.runtimeOf(slot.agentId);
+    if (slot.state === 'running') {
+      if (srcInfo.isExternalEvent && slot.activeTurn) {
+        slot.activeTurn.isExternalEvent = true;
+      }
+      if (srcInfo.ownerRequestId && slot.activeTurn) {
+        (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
+      }
+      if (runtime === 'codex' && mode === 'steer' && slot.driver) {
+        void slot.driver.send(textBody).catch(() => {});
+      } else {
+        slot.queuedInputs.push({
+          inputId,
+          text: textBody,
+          inputSource: srcInfo.inputSource,
+          interactive: srcInfo.interactive,
+          isExternalEvent: srcInfo.isExternalEvent,
+          ownerRequestId: srcInfo.ownerRequestId,
+          stagedMedia,
+        });
+      }
+      return { accepted: true, seq: ev.seq, turn: turnNumber, durable: true };
+    }
+
+    // Start new turn asynchronously so `session.submit` returns durable receipt immediately (matching DSH semantics).
+    slot.activeTurnNumber = turnNumber;
+    this.startTurnExecution(slot, {
+      inputId,
+      turnNumber,
+      text: textBody,
+      inputSource: srcInfo.inputSource,
+      interactive: srcInfo.interactive,
+      isExternalEvent: srcInfo.isExternalEvent,
+      ownerRequestId: srcInfo.ownerRequestId,
+      stagedMedia,
+    });
+
+    return { accepted: true, seq: ev.seq, turn: turnNumber, durable: true };
+  }
+
+  private startTurnExecution(
+    slot: LiveSessionSlot,
+    turnInput: {
+      inputId: string;
+      turnNumber: number;
+      text: string;
+      inputSource: TurnInputSource;
+      interactive: boolean;
+      isExternalEvent: boolean;
+      ownerRequestId?: string;
+      stagedMedia: StagedInboxMedia[];
+    },
+  ): void {
+    this.clearIdleTimer(slot);
+    const cfg = this.agents.get(slot.agentId)!;
+    const ledger = this.ledgerFor(slot.agentId);
+    const runtime = this.runtimeOf(slot.agentId);
+
+    const ownerRefs = new Set<string>();
+    if (turnInput.ownerRequestId) ownerRefs.add(turnInput.ownerRequestId);
+
+    const turnId = `turn_${turnInput.turnNumber}_${randomUUID().slice(0, 8)}`;
+    slot.state = 'running';
+    slot.activeTurn = {
+      turnId,
+      sessionId: slot.sessionId,
+      conversationId: slot.conversationId,
+      inputSource: turnInput.inputSource,
+      interactive: turnInput.interactive,
+      isExternalEvent: turnInput.isExternalEvent,
+      hasDirectOwnerRequest: turnInput.interactive && Boolean(turnInput.ownerRequestId),
+      unattendedFallback: cfg.approval?.unattendedFallback ?? 'deny',
+      ownerRequestRefs: ownerRefs,
+    };
+    slot.activeTurnDone = Promise.withResolvers<{ state: CliEndState; text: string }>();
+
+    ledger.appendEvent(slot.sessionId, turnInput.turnNumber, 'turn/start', { turn: turnInput.turnNumber }, this.nowMs());
+    ledger.upsertModelRun(slot.sessionId, {
+      id: turnId,
+      sessionId: slot.sessionId,
+      turn: turnInput.turnNumber,
+      state: 'running',
+      attempts: [{ turn: turnInput.turnNumber, route: { provider: runtime, model: cfg.model || runtime } }],
+    });
+    this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+
+    const runPromise = this.runTurnAsync(slot, turnId, turnInput).finally(() => {
+      if (slot.activeTurnPromise === runPromise) {
+        slot.activeTurnPromise = undefined;
+      }
+    });
+    slot.activeTurnPromise = runPromise;
+  }
+
+  private async runTurnAsync(
+    slot: LiveSessionSlot,
+    turnId: string,
+    turnInput: {
+      inputId: string;
+      turnNumber: number;
+      text: string;
+      inputSource: TurnInputSource;
+      interactive: boolean;
+      isExternalEvent: boolean;
+      ownerRequestId?: string;
+      stagedMedia: StagedInboxMedia[];
+    },
+  ): Promise<void> {
+    const cfg = this.agents.get(slot.agentId)!;
+    const ledger = this.ledgerFor(slot.agentId);
+    const runtime = this.runtimeOf(slot.agentId);
+    const sessionHeader = ledger.getSession(slot.sessionId);
+
+    try {
+      // Drain pending context & optional one-time handoff snapshot for this exact (agentId, conversationId).
+      const pendingItems = ledger.listPendingContext(slot.sessionId);
+      const handoff = this.options.handoffs?.consume(slot.agentId, slot.conversationId) ?? null;
+
+      await this.ensureLiveDriver(slot, sessionHeader?.cliSessionId ?? undefined);
+
+      const extraNotes: string[] = [];
+      if (slot.rehydrated) {
+        const recent = ledger.recentConversationSummary(slot.sessionId, 4_000);
+        extraNotes.push(
+          `Your underlying ${runtime} CLI session was reconstructed after an unexpected loss. Recent verified history:\n${recent}`,
+        );
+        slot.rehydrated = false;
+      }
+
+      const contextXml = buildRuntimeContextXml({
+        generatedAtIso: new Date(this.nowMs()).toISOString(),
+        inputSource: turnInput.inputSource,
+        interactive: turnInput.interactive,
+        isExternalEvent: turnInput.isExternalEvent,
+        pendingItems,
+        stagedMedia: turnInput.stagedMedia,
+        handoffSnapshot: handoff
+          ? {
+              fromRuntime: handoff.fromRuntime,
+              toRuntime: handoff.toRuntime,
+              scope: slot.conversationId,
+              content: handoff.content,
+            }
+          : null,
+        memoryNotice: slot.memoryNotice ?? null,
+        extraNotes,
+      });
+      slot.memoryNotice = undefined;
+
+      const composedPrompt = `${contextXml}\n\n${turnInput.text}`;
+      if (pendingItems.length > 0) {
+        ledger.removePendingContext(pendingItems.map(i => i.inputId));
+      }
+
+      await slot.driver!.send(composedPrompt);
+      const outcome = await slot.activeTurnDone!.promise;
+
+      if (outcome.state === 'completed') {
+        ledger.appendEvent(
+          slot.sessionId,
+          turnInput.turnNumber,
+          'assistant/message',
+          {
+            turn: turnInput.turnNumber,
+            message: {
+              id: randomUUID(),
+              content: [{ type: 'text', text: outcome.text }],
+            },
+          },
+          this.nowMs(),
+        );
+        ledger.appendEvent(
+          slot.sessionId,
+          turnInput.turnNumber,
+          'turn/end',
+          { turn: turnInput.turnNumber, reason: { kind: 'completed' } },
+          this.nowMs(),
+        );
+        ledger.upsertModelRun(slot.sessionId, {
+          id: turnId,
+          sessionId: slot.sessionId,
+          turn: turnInput.turnNumber,
+          state: 'completed',
+          terminal: { kind: 'completed' },
+          attempts: [{ turn: turnInput.turnNumber, route: { provider: runtime, model: cfg.model || runtime } }],
+        });
+        this.options.onHealthSignal?.({
+          agentId: slot.agentId,
+          sessionId: slot.sessionId,
+          runtime,
+          status: 'healthy',
+        });
+        this.finishTurnToIdleOrNext(slot);
+      } else {
+        await this.handleTurnFailure(slot, turnId, turnInput.turnNumber, outcome.state, outcome.text);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      await this.handleTurnFailure(slot, turnId, turnInput.turnNumber, 'failed', msg);
+    }
+  }
+
+  private async handleTurnFailure(
+    slot: LiveSessionSlot,
+    turnId: string,
+    turnNumber: number,
+    state: CliEndState,
+    rawErrorText: string,
+  ): Promise<void> {
+    const cfg = this.agents.get(slot.agentId)!;
+    const ledger = this.ledgerFor(slot.agentId);
+    const runtime = this.runtimeOf(slot.agentId);
+    const cleanText = this.redaction.redactText(rawErrorText);
+
+    let healthCategory: 'cli_auth_required' | 'cli_rate_limited' | undefined;
+    if (state === 'failed') {
+      const classified = classifyCliError(runtime, cleanText);
+      if (classified.category === 'cli_auth_required') {
+        if (classified.confirmAuthWithProbe && this.options.confirmCliAuth) {
+          const probe = await this.options.confirmCliAuth(runtime).catch(() => 'unknown' as const);
+          if (probe === 'unauthenticated') healthCategory = 'cli_auth_required';
+        } else {
+          healthCategory = 'cli_auth_required';
+        }
+      } else if (classified.category === 'cli_rate_limited') {
+        healthCategory = 'cli_rate_limited';
+      }
+    }
+
+    ledger.appendEvent(
+      slot.sessionId,
+      turnNumber,
+      'turn/end',
+      {
+        turn: turnNumber,
+        reason: { kind: state === 'interrupted' ? 'cancelled' : 'error', message: cleanText },
+      },
+      this.nowMs(),
+    );
+    ledger.upsertModelRun(slot.sessionId, {
+      id: turnId,
+      sessionId: slot.sessionId,
+      turn: turnNumber,
+      state: 'completed',
+      terminal: { kind: state === 'interrupted' ? 'cancelled' : 'error' },
+      attempts: [
+        {
+          turn: turnNumber,
+          route: { provider: runtime, model: cfg.model || runtime },
+          error: { message: cleanText, code: healthCategory ?? state },
+        },
+      ],
+    });
+
+    if (healthCategory) {
+      slot.state = 'degraded_paused';
+      slot.activeTurn = undefined;
+      slot.activeMediaPaths.clear();
+      this.options.onHealthSignal?.({
+        agentId: slot.agentId,
+        sessionId: slot.sessionId,
+        runtime,
+        status: 'degraded',
+        category: healthCategory,
+        detail: cleanText,
+      });
+      this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+      return;
+    }
+
+    this.finishTurnToIdleOrNext(slot);
+  }
+
+  private finishTurnToIdleOrNext(slot: LiveSessionSlot): void {
+    const ledger = this.ledgerFor(slot.agentId);
+    slot.activeTurn = undefined;
+    slot.activeMediaPaths.clear();
+    this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+
+    // Drain any queued messages merged during this turn (Claude/Agy path).
+    if (slot.queuedInputs.length > 0) {
+      const batch = slot.queuedInputs.splice(0, slot.queuedInputs.length);
+      const mergedText = batch.map(item => item.text).filter(Boolean).join('\n\n');
+      const anyInteractive = batch.some(item => item.interactive);
+      const anyExternalEvent = batch.some(item => item.isExternalEvent);
+      const firstOwnerReq = batch.find(item => item.ownerRequestId)?.ownerRequestId;
+      const allMedia = batch.flatMap(item => item.stagedMedia);
+      slot.activeTurnNumber += 1;
+      this.startTurnExecution(slot, {
+        inputId: batch[0]!.inputId,
+        turnNumber: slot.activeTurnNumber,
+        text: mergedText,
+        inputSource: batch[0]!.inputSource,
+        interactive: anyInteractive,
+        isExternalEvent: anyExternalEvent,
+        ownerRequestId: firstOwnerReq,
+        stagedMedia: allMedia,
+      });
+      return;
+    }
+
+    // If configuration changed while busy, cleanly recycle subprocess at the idle boundary.
+    const sessionRow = ledger.getSession(slot.sessionId);
+    if (sessionRow?.configDirty) {
+      ledger.setConfigDirty(slot.sessionId, false);
+      void this.hibernateSession(slot).catch(() => {});
+      return;
+    }
+
+    slot.state = 'idle_warm';
+    this.scheduleIdleHibernation(slot);
+  }
+
+  private async ensureLiveDriver(slot: LiveSessionSlot, resumeCliSessionId?: string): Promise<void> {
+    if (slot.driver) return;
+    const cfg = this.agents.get(slot.agentId)!;
+    const runtime = this.runtimeOf(slot.agentId);
+    const agentHome = this.agentHomeFor(slot.agentId);
+    const ledger = this.ledgerFor(slot.agentId);
+    const enabledTools = cliMainToolsForConfig(cfg);
+    const allowedSet = new Set(enabledTools);
+
+    if (!slot.workers && cfg.mode === 'global') {
+      slot.workers = new LocalCliWorkers({
+        agentId: slot.agentId,
+        rootSessionId: slot.sessionId,
+        getConfig: () => this.agents.get(slot.agentId) ?? cfg,
+        ledger,
+        onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, agentId: slot.agentId }),
+        onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
+        onWorkerCallback: (workerId, label, state, text) => {
+          ledger.enqueuePendingContext({
+            inputId: `worker:${workerId}:${Date.now()}`,
+            sessionId: slot.sessionId,
+            kind: 'worker_return',
+            conversationId: slot.conversationId,
+            payload: { worker_id: workerId, label, state, text },
+            createdAt: this.nowMs(),
+          });
+          this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+        },
+        onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),
+        computer: this.options.computer,
+        surfaceLock: this.options.surfaceLock,
+        executableOverrides: this.options.executableOverrides,
+      });
+    }
+
+    if (!slot.gateway) {
+      slot.gateway = new HostMcpGateway({
+        agentId: slot.agentId,
+        sessionId: slot.sessionId,
+        mode: cfg.mode === 'global' ? 'global' : 'single_thread',
+        personal: Boolean(cfg.personal),
+        agentHome,
+        workspace: cfg.workspace ?? process.cwd(),
+        getActiveTurn: () => slot.activeTurn,
+        isToolAllowed: name => allowedSet.has(name),
+        requestHumanApproval: (req, signal) => this.requestOwnerApproval(slot, req, signal),
+        onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
+        onToolTrace: trace => {
+          const turnNum = slot.activeTurnNumber || 1;
+          if (trace.phase === 'start') {
+            ledger.appendEvent(
+              slot.sessionId,
+              turnNum,
+              'tool/call',
+              { turn: turnNum, callId: trace.callId, name: trace.tool, args: trace.args ?? {} },
+              this.nowMs(),
+            );
+          } else {
+            ledger.appendEvent(
+              slot.sessionId,
+              turnNum,
+              'tool/result',
+              {
+                turn: turnNum,
+                message: {
+                  toolCallId: trace.callId,
+                  isError: Boolean(trace.isError),
+                  content: Array.isArray(trace.content)
+                    ? trace.content
+                    : [{ type: 'text', text: String(trace.content ?? '') }],
+                },
+              },
+              this.nowMs(),
+            );
+          }
+          this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+        },
+        computer: this.options.computer,
+        surfaceLock: this.options.surfaceLock,
+        workers: slot.workers,
+        scheduler: this.options.scheduler,
+        credentials: this.options.credentials,
+        dynamicMcp: this.options.dynamicMcp,
+        redaction: this.redaction,
+      });
+    }
+
+    const cwd = cfg.workspace ?? process.cwd();
+    mkdirSync(cwd, { recursive: true });
+    const mcpEndpoints = await slot.gateway.start();
+    const promptData = await buildCliMainSystemPrompt({
+      config: cfg,
+      runtime,
+      agentHome,
+      enabledTools,
+    });
+
+    const launchDriver = async (cliSessionId?: string) =>
+      openCliWorker({
+        runtime,
+        cwd,
+        sessionId: cliSessionId,
+        model: cfg.model && cfg.model !== runtime ? cfg.model : undefined,
+        reasoningEffort: cfg.reasoningEffort,
+        instructions: promptData.prompt,
+        hostMcp: {
+          server: 'nano-host',
+          launch: mcpEndpoints.hostLaunch,
+          tools: mcpEndpoints.hostTools,
+          approveAll: true,
+        },
+        computer: mcpEndpoints.computerLaunch,
+        addDirs: promptData.addDirs,
+        disallowedTools: cfg.mode === 'global' ? ['Agent', 'Task'] : undefined,
+        prohibitNativeSubagents: cfg.mode === 'global',
+        streamPartial: cfg.mode !== 'global',
+        executableOverride: this.options.executableOverrides?.[runtime],
+        onStreamDelta: (turnId, delta) => {
+          this.emit('session.stream.delta', {
+            sessionId: slot.sessionId,
+            agentId: slot.agentId,
+            turnId,
+            delta: this.redaction.redactText(delta),
+          });
+        },
+        onPermission: (action, signal) => this.handleCliNativePermission(slot, action.name, action.summary, signal),
+        onReport: async (_id, text) => {
+          ledger.appendEvent(
+            slot.sessionId,
+            slot.activeTurnNumber || 1,
+            'system/notice',
+            { text: this.redaction.redactText(text) },
+            this.nowMs(),
+          );
+        },
+        onDetail: async () => {},
+        onEnd: async (_id, state, text) => {
+          slot.activeTurnDone?.resolve({ state, text });
+        },
+      });
+
+    try {
+      slot.driver = await launchDriver(resumeCliSessionId);
+      ledger.updateCliSessionId(slot.sessionId, slot.driver.sessionId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      // SessionRehydration: if CLI underlying session was lost/corrupted, create a fresh session and record transparent notice.
+      if (resumeCliSessionId && isCliSessionLostError(msg) && !slot.retryingRehydrate) {
+        slot.retryingRehydrate = true;
+        try {
+          ledger.updateCliSessionId(slot.sessionId, null);
+          slot.driver = await launchDriver(undefined);
+          ledger.updateCliSessionId(slot.sessionId, slot.driver.sessionId);
+          slot.rehydrated = true;
+          ledger.appendEvent(
+            slot.sessionId,
+            slot.activeTurnNumber || 1,
+            'system/notice',
+            {
+              kind: 'session_rehydrated',
+              message: `Underlying ${runtime} CLI session was not found on disk; started a fresh CLI session and reconstructed context from ROLE.md, MEMORY.md, and recent ledger history.`,
+            },
+            this.nowMs(),
+          );
+          this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+        } finally {
+          slot.retryingRehydrate = false;
+        }
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  private async handleCliNativePermission(
+    slot: LiveSessionSlot,
+    toolName: string,
+    summary: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<{ allow: boolean; reason: string; report?: boolean }> {
+    const cfg = this.agents.get(slot.agentId);
+    if (cfg?.mode === 'global' && isNativeSubagentToolName(toolName)) {
+      return {
+        allow: false,
+        reason: 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.',
+        report: true,
+      };
+    }
+    const turn = slot.activeTurn;
+    if (turn?.isExternalEvent) {
+      return {
+        allow: false,
+        reason: 'Escalated CLI permission requests are fail-closed during external_event turns.',
+        report: true,
+      };
+    }
+    if (!turn?.interactive) {
+      const allow = turn?.unattendedFallback === 'allow';
+      return {
+        allow,
+        reason: allow ? 'Allowed by unattendedFallback policy.' : 'Denied during unattended turn.',
+        report: !allow,
+      };
+    }
+    const decision = await this.requestOwnerApproval(
+      slot,
+      {
+        toolName,
+        summary: `${toolName} ${JSON.stringify(summary)}`,
+        input: summary,
+      },
+      signal,
+    );
+    return {
+      allow: decision === 'allowed-once',
+      reason: decision === 'allowed-once' ? 'Approved by owner.' : 'Rejected by owner.',
+      report: decision !== 'allowed-once',
+    };
+  }
+
+  private async requestOwnerApproval(
+    slot: LiveSessionSlot,
+    req: HostApprovalRequest,
+    signal: AbortSignal,
+  ): Promise<HostApprovalDecision> {
+    if (signal.aborted) return 'rejected';
+    const requestId = `cli_appr_${randomUUID()}`;
+    return new Promise<HostApprovalDecision>(resolveDecision => {
+      const onAbort = () => {
+        if (this.pendingApprovals.delete(requestId)) {
+          resolveDecision('rejected');
+        }
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.pendingApprovals.set(requestId, {
+        requestId,
+        agentId: slot.agentId,
+        sessionId: slot.sessionId,
+        resolve: decision => {
+          signal.removeEventListener('abort', onAbort);
+          resolveDecision(decision);
+        },
+      });
+      this.emit('approval.request', {
+        requestId,
+        agentId: slot.agentId,
+        sessionId: slot.sessionId,
+        toolName: req.toolName,
+        summary: req.summary,
+        input: req.input,
+        isMainAgent: true,
+      });
+    });
+  }
+
+  private async invokeProductCall(
+    slot: LiveSessionSlot,
+    method: ProductCallMethod,
+    args: Record<string, unknown>,
+    callId: string,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    signal.throwIfAborted();
+    const handler = this.reverseHandlers.get('product.call');
+    if (!handler) {
+      throw new Error(`Reverse product.call handler is not registered for method ${method}`);
+    }
+    const cfg = this.agents.get(slot.agentId)!;
+    const sessionHeader = this.ledgerFor(slot.agentId).getSession(slot.sessionId);
+    const operationId = `${slot.sessionId}:${callId}`;
+    return handler({
+      method,
+      args,
+      operationId,
+      callId,
+      sessionId: slot.sessionId,
+      rootSessionId: slot.sessionId,
+      agentId: slot.agentId,
+      ownerId: cfg.personal?.ownerId ?? sessionHeader?.ownerId ?? '',
+    });
+  }
+
+  private async handleSessionCancel(params: Record<string, unknown>): Promise<{ stopped: true; wasRunning: boolean }> {
+    const slot = this.sessions.get(String(params.sessionId));
+    if (!slot) return { stopped: true, wasRunning: false };
+    const wasRunning = slot.state === 'running';
+    slot.queuedInputs.length = 0;
+    if (wasRunning && slot.driver) {
+      await slot.driver.stop().catch(() => {});
+      slot.activeTurnDone?.resolve({ state: 'interrupted', text: 'Stopped by user' });
+    }
+    return { stopped: true, wasRunning };
+  }
+
+  private async handleSessionCommand(params: Record<string, unknown>): Promise<{ text: string; success: boolean }> {
+    const slot = this.sessionSlotFor(String(params.sessionId));
+    const runtime = this.runtimeOf(slot.agentId);
+    const action = String(params.action ?? '');
+    const argument = typeof params.argument === 'string' ? params.argument.trim() : '';
+
+    if (action === 'compact') {
+      return {
+        success: false,
+        text: `当前主运行引擎为外部 CLI (${runtime})，上下文由该 CLI 原生管理，暂不支持 Nano 内置 /compact。`,
+      };
+    }
+    if (action === 'workflows') {
+      return {
+        success: false,
+        text: `当前主运行引擎为外部 CLI (${runtime})，不支持 DSH Workflow 能力。`,
+      };
+    }
+    if (action === 'effort') {
+      const cfg = this.agents.get(slot.agentId)!;
+      if (argument) {
+        cfg.reasoningEffort = argument === 'default' || argument === 'clear' ? undefined : argument;
+        const ledger = this.ledgerFor(slot.agentId);
+        ledger.updateModelAndEffort(slot.sessionId, undefined, cfg.reasoningEffort ?? null);
+        ledger.setConfigDirty(slot.sessionId, true);
+        if (slot.state === 'idle_warm') await this.hibernateSession(slot);
+        return { success: true, text: `推理强度已更新为：${cfg.reasoningEffort ?? '跟随引擎默认'}（下次对话生效）。` };
+      }
+      return { success: true, text: `当前推理强度：${cfg.reasoningEffort ?? '跟随引擎默认'}` };
+    }
+    if (action === 'config') {
+      const cfg = this.agents.get(slot.agentId)!;
+      return {
+        success: true,
+        text: [
+          `主运行引擎: ${runtime}`,
+          `模型: ${cfg.model || '跟随引擎默认'}`,
+          `推理强度: ${cfg.reasoningEffort ?? '跟随引擎默认'}`,
+          `工作模式: ${cfg.mode ?? 'single_thread'}`,
+          `会话状态: ${slot.state}`,
+        ].join('\n'),
+      };
+    }
+    return { success: false, text: `Unsupported command action: ${action}` };
+  }
+
+  private handleSessionObserve(params: Record<string, unknown>): Record<string, unknown> {
+    const sid = String(params.sessionId);
+    const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : 0;
+    const slot = this.sessions.get(sid);
+    if (!slot) {
+      return {
+        status: 'idle',
+        events: [],
+        durable: true,
+        throughSeq: afterSeq,
+        modelRuns: [],
+        modelVersion: '0:0',
+        approvals: [],
+      };
+    }
+    const ledger = this.ledgerFor(slot.agentId);
+    const { events, throughSeq } = ledger.readEvents(sid, afterSeq);
+    return {
+      status: slot.state === 'running' ? 'running' : 'idle',
+      events,
+      durable: true,
+      throughSeq,
+      modelRuns: ledger.listModelRuns(sid),
+      modelVersion: ledger.modelVersion(sid),
+      approvals: [],
+    };
+  }
+
+  private clearIdleTimer(slot: LiveSessionSlot): void {
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer);
+      slot.idleTimer = undefined;
+    }
+  }
+
+  private scheduleIdleHibernation(slot: LiveSessionSlot): void {
+    this.clearIdleTimer(slot);
+    if (this.idleTimeoutMs <= 0) return;
+    slot.idleTimer = setTimeout(() => {
+      void this.hibernateSession(slot).catch(() => {});
+    }, this.idleTimeoutMs);
+    slot.idleTimer.unref();
+  }
+
+  /** Hibernate an idle warm CLI process while preserving `cliSessionId` on disk for seamless resume. */
+  async hibernateSession(slot: LiveSessionSlot): Promise<void> {
+    this.clearIdleTimer(slot);
+    if (slot.state === 'running') return;
+    if (slot.driver) {
+      const driver = slot.driver;
+      slot.driver = undefined;
+      await driver.close().catch(() => {});
+    }
+    if (slot.gateway) {
+      const gw = slot.gateway;
+      slot.gateway = undefined;
+      await gw.close().catch(() => {});
+    }
+    const ledger = this.ledgers.get(slot.agentId);
+    if (ledger) {
+      const staging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));
+      staging.cleanup(ledger.referencedPendingPaths(), this.nowMs());
+    }
+    if (slot.state !== 'degraded_paused') {
+      slot.state = 'hibernated';
+    }
+  }
+
+  private async closeSessionSlot(slot: LiveSessionSlot): Promise<void> {
+    this.clearIdleTimer(slot);
+    slot.queuedInputs.length = 0;
+    if (slot.driver) {
+      const d = slot.driver;
+      slot.driver = undefined;
+      await d.close().catch(() => {});
+    }
+    if (slot.gateway) {
+      const gw = slot.gateway;
+      slot.gateway = undefined;
+      await gw.close().catch(() => {});
+    }
+    if (slot.workers) {
+      const w = slot.workers;
+      slot.workers = undefined;
+      await w.closeAll().catch(() => {});
+    }
+    slot.state = 'hibernated';
+  }
+}
