@@ -168,3 +168,88 @@
 - **`R1-W5`**: `accepted` — 将 `packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md` 一并纳入同步范围与 Gate 4 G1 `agent-context-review` 双参考页一致性核对（见 `design.md` `涉及范围`、`既有约束`、`本次审查安排`）。
 - **`R1-R1`**: `accepted` — 在 `specs/im/desktop-client.md` 保留账号页「加入团队」入口，并统一聊天 `+` 菜单、个人菜单、账号页与节点页的入口表述（见 `design.md` D3.3、`specs/im/desktop-client.md`）。
 - **`R1-R2`**: `accepted` — 在切离本机模式（`Solo → Remote`）、退出应用或端口避让变更 `active_solo_port` 时自动清理或重绑本机 `tailscale serve` 映射（见 `design.md` D1.1、`specs/im/desktop-client.md`）。
+
+
+---
+
+## Round 2
+
+### Metadata
+
+- **reviewer**: `change-design-reviewer` (independent Gate 2 subagent `8525bd42-a6a5-466b-b775-47b166f980e0`)
+- **target**: `docs/changes/feat-929-desktop-solo-multidevice-and-team-hosting/{design.md,specs/im/{auth-tenancy,desktop-client,ios-client}.md}` @ frozen HEAD `1e8d8c0d5933ba77eb6dfbe4bfad2c6719bd6480` (diff from Round 1 `2772e84351f8b931d9ca6f2473d3eb723a73bcca`)
+- **review_mode**: `delta`
+- **mode_reason**: `spec.md`、`specs/im/spec.md`、架构依赖红线与单 Milestone 结构未变；作者围绕 `R1-C1..C3`、`R1-W1..W5`、`R1-R1..R2` 引入了有界的共享契约与数据流变更（`PUT /im/v1/auth/solo-access-policy`、Desktop `pair-redeem` 会话建立拦截与 `pair-node` 流程、`apps/node` `pair` 子命令、`nodes.revoked_at`、服务端 `owner_only` 兜底及前端 `isSoloWorkspace`/`isSoloPersonalOnly` 门控），按 `delta` 模式聚焦全部改动及跨组件波及范围。
+- **started_at**: `2026-12-11T02:13:30+09:00`
+- **completed_at**: `2026-12-11T02:19:42+09:00`
+- **duration**: `6m12s`
+
+### Verdict
+
+**Issues Found** — `0 CRITICAL / 2 WARNING`（另有 `1` 条非阻断 Recommendation）
+
+---
+
+### Coverage & Evidence
+
+- **`retained_from: Round 1`**：
+  - `spec.md` 与 `specs/im/spec.md` 在 `2772e84..1e8d8c0` 零改动，原始需求、术语红线（全端统一「节点 / Node」、Docker 迁移包推迟至第三期）、一次性迁移判断（无 `deployment-prompt.md`，仅 `db.ts` 幂等迁移）、canonical spec 锚点与 Requirement 计数（`24→25`、`33→34`、`10→11`）及跨包依赖方向均沿用 Round 1 核验结论。
+- **本轮增量与波及范围核验**：
+  1. **宿主访问策略同步契约与跨源边界（`D1.2`、`im-http-routes.ts`、`host_server.rs`、`identity-routes.ts`）**：核对 `scripts/contract-inventory/im-routes.ts:13,88`、`packages/product-contracts/src/im-http-routes.ts:98`、`apps/desktop/src/host_server.rs:2777-2805` 与 `apps/im-server/src/identity-routes.ts:84-90`，新增 `PUT /im/v1/auth/solo-access-policy`（`requires: 'solo'`）与既有 `solo-bootstrap` 共享 `solo` profile 契约盘点与 WebView `/im/*` 代理 `403` 硬拦截，精确同步 `https://<Self.DNSName>` 并彻底移除 `https://*.ts.net` 通配，动态附加 HTTPS `Secure` Cookie，无新冲突。
+  2. **第二台 Desktop 与命令行节点接入波及核验（`D2.2–D2.3`、`host_server.rs`、`cli.ts`、`install.ts`、`assets/install.sh`）**：核对 `apps/desktop/src/host_server.rs:2380-2530` 与 `apps/node/src/cli.ts:10-175`，Desktop 拦截 `POST /im/v1/auth/pair-redeem` 持久化 `sessions.json` 并串联 `pair-node` 确认 → `/pair?kind=node` → `connectDesktopLocalNode()` 已在 macOS/Windows 双端闭合；`apps/node` 新增 `pair` 子命令自动 `bootstrapNode` + `manageGateway('start')` 也闭合了进程级能力。**但核对 `apps/im-server/assets/install.sh:1-112` 与 `apps/node/package.json` 发现**，`D2.2` 返回给用户的 `cli_command = "nanoassistant pair ..."` 引用了仓库和安装脚本均未创建的 `nanoassistant` 可执行命令，且 `assets/install.sh:107` 末尾仍硬编码 `setup` 而非带配对码的 `pair`（见 `R2-W1`）。
+  3. **服务端默认 `owner_only` 与前端状态辅助函数对受邀同事的波及核验（`D3.1–D3.3`、`identity.ts`、`user-menu.tsx`、`account-page.tsx`）**：服务端在未开启团队托管时强制全入口新建助手 `owner_only` 彻底堵住了隐私泄漏；**但核对 `apps/im-server/src/identity.ts:637,655` 与 `src/IM/frontend/src/features/settings/account/account-page.tsx:484`**，开启团队托管后服务端 `authConfig.solo_mode` 对所有登录用户（含受邀同事）均为 `true`，且 `soloBootstrapAccount()` 为房主写入了随机密码哈希导致房主与受邀同事的 `user.has_password` 均为 `true`——前端 `isSoloWorkspace()` 未区分“本机唯一房主”与“受邀注册同事”，会导致受邀同事看到房主专属 `/settings/remote-access` 入口（点入全报 `403`）并被误隐藏修改密码安全卡与节点绑定指引（见 `R2-W2`）。
+  4. **快捷范围切换、iOS 安全切服、节点吊销、`SPA /pair` 白名单与双手册同步核验**：均与 `control-routes.ts:445-503`、`NanoIMApp.swift:210-227`、`Transport.swift:107`、`server.ts:581` 及 `nanoassistant-docs` 目录核对吻合，完整闭合。
+
+---
+
+### Historical Issue Closure
+
+- **`R1-C1`**: **closed** — Author Resolution `accepted`。核对 `design.md` D1.2（第 72–78 行）、第 152–154 行与 `specs/im/auth-tenancy.md` 第 12–15 行：由宿主内存密钥 + 回环无反代头保护的 `PUT /im/v1/auth/solo-access-policy` 精确同步 `https://<Self.DNSName>`（支持仅开 Tailscale HTTPS 不开局域网），移除 `https://*.ts.net` 通配，并在验证通过的 `https://` Origin 下设置 `Secure` Cookie，Desktop `/im/*` 代理同步硬拦截 `403`。
+- **`R1-C2`**: **still-open（主架构已闭合，剩余用户侧 CLI 命令与 `install.sh` 衔接缺口收窄为 `R2-W1`）** — Author Resolution `accepted`。Desktop `pair-redeem` 会话持久化、macOS/Windows 双端 `crewden-desktop://pair-node` 确认切服绑节点及 `apps/node` `cli.js pair` 自举常驻均已闭合；唯独下发给终端用户的 `cli_command`（`nanoassistant pair ...`）在仓库/安装包中不存在 `nanoassistant` 命令，且 `assets/install.sh:107` 未接 `--pairing-code` 调用 `pair`，转入 `R2-W1` 跟踪。
+- **`R1-C3`**: **still-open（服务端默认私有防泄密已闭合，前端 `isSoloWorkspace()` 对受邀同事的越界波及收窄为 `R2-W2`）** — Author Resolution `accepted`。服务端 `isSoloPersonalOnly(ctx)` 强制全入口（含 PA `agent_creation` 工具与手机端）默认 `owner_only` 及开团前二次校验已彻底消除助手意外公开风险；但前端 `isSoloWorkspace()` 直接看全局 `authConfig.solo_mode` 会误伤同一服务器上的受邀同事界面，转入 `R2-W2` 跟踪。
+- **`R1-W1`**: **closed** — Author Resolution `accepted`。核对 `design.md` D3.2–D3.3（第 116、125 行）与第 170–171 行：PA 限制两档、普通助手三档，切换前先读 `config?source=mirror` 全量合并保留全部既有字段，放宽范围时弹确认并带 `confirm_scope_widen: true` 调 `PATCH`（离线节点 `503` 原位提示），且 `team-hosting` 响应 schema 已统一。
+- **`R1-W2`**: **closed** — Author Resolution `accepted`。核对 `design.md` D2.3（第 99–101 行）、第 180 行与 `specs/im/ios-client.md` 第 10–16 行：保留 `#if DEBUG` 回环，补齐 `NSAllowsLocalNetworking` + `NSLocalNetworkUsageDescription`，`crewden://pair` 已登录异服先弹确认且先调 `pair-redeem` 验码成功后再切服清旧缓存。
+- **`R1-W3`**: **closed** — Author Resolution `accepted`。核对 `design.md` D1.2（第 77 行）、D2.1（第 86 行）、D2.4（第 102–106 行）：宿主上报权威 `primary_host_node_id`，`nodes` 新增 `created_at` 与 `revoked_at`，吊销原子清理令牌/密钥/默认入口并过滤 `revoked_at IS NULL`，重绑时清除 `revoked_at`（挂载助手文案小修见 `R2-R1`）。
+- **`R1-W4`**: **closed** — Author Resolution `accepted`。核对 `design.md` D1.2（第 76 行）、D2.1（第 87 行）、D3.3（第 122–125 行）：`/pair` 加入 `server.ts:581` SPA 白名单，`/settings/remote-access` 固定单页顶部前置网络开关并在未开启时内联引导，`/im/v1/company/*` 邀请与重置密码链接改用同步的非空 `share_origin`。
+- **`R1-W5`**: **closed** — Author Resolution `accepted`。核对 `design.md` 第 30、37、187、226 行：`references/web-im-and-agents.md` 已与 `getting-started.md` 一并纳入同步与 Gate 4 G1 `agent-context-review` 核验范围。
+- **`R1-R1` & `R1-R2`**: **closed** — Author Resolution `accepted`。核对 `design.md` D1.1（第 71 行）、D3.3（第 126 行）与 `specs/im/desktop-client.md` 第 22、30、35 行，均已完整落实。
+
+---
+
+### Issues
+
+#### `R2-W1` [WARNING] 节点配对下发的 `cli_command` 使用不存在的 `nanoassistant` 可执行命令，且 `assets/install.sh` 末尾硬编码调用浏览器 `setup` 而非带配对码的 `pair`
+
+- **位置**：
+  - `design.md` `## 关键决策 > D2.2 / D2.3`（第 93、98 行）
+- **证据**：
+  1. `design.md` 第 93 行设计 `POST /im/v1/solo/pairings`（`kind = 'node'`）返回 `cli_command = "nanoassistant pair --im-service-url ${share_origin} --pairing-code ${code}"`，并在 `install.ts` 放行 `/install.sh`。
+  2. 核对工作区代码（`apps/node/package.json`、`apps/im-server/assets/install.sh:1-112`、`apps/desktop`）：代码库与安装脚本**从未创建或注册过名为 `nanoassistant` 的 CLI 命令或 PATH 软链**（`assets/install.sh:107, 111` 自身也是直接调用 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js"`，`design.md` 第 216 行 Runbook 亦写为 `node apps/node/lib/cli.js pair ...`）。终端用户在第二台机器（无论是否跑过 `install.sh`）复制执行 `nanoassistant pair ...` 均会报 `command not found: nanoassistant`。
+  3. 同时，`apps/im-server/assets/install.sh:107` 末尾硬编码 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" setup --im-service-url "$NANO_ORIGIN"`，既不接收 `--pairing-code <code>` 参数，也不会分发至新增的 `pair` 子命令；在无头/第二台机器执行 `/install.sh` 会进入等待浏览器登录确认的 `setup` 流（而 Solo 房主无已知密码无法在远端浏览器登录）。（注：`assets/install.sh:66` 已有 `if [ ! -f "$NANO_RELEASE/.installed" ]` 幂等跳过下载逻辑，若扩展 `install.sh` 支持 `--pairing-code <code>` 转调 `cli.js pair`——或同时在 `~/.nanoassistant/bin/nanoassistant` 生成包装脚本——即可直接把 `curl -fsSL '${share_origin}/install.sh' -o /tmp/nano-install.sh && bash /tmp/nano-install.sh --pairing-code ${code}` 作为干净机器与已装机器通用的真实可执行单行 `cli_command`。）
+- **未修后果**：命令行/无头第二节点用户复制 `/settings/remote-access` 展示的 `cli_command` 或执行 `/install.sh` 时，因 `nanoassistant` 命令不存在或落入无密码浏览器 `setup` 而配对失败。
+
+#### `R2-W2` [WARNING] 前端 `isSoloWorkspace()` 将服务端全局 `authConfig.solo_mode` 等同于房主身份，导致受邀同事登录后误显房主专属入口（点击报 `403`）且无法区分免密房主与有密同事的安全设置
+
+- **位置**：
+  - `design.md` `## 关键决策 > D3.3`（第 119–126 行）
+- **证据**：
+  1. 按 `design.md` 第 115 行，受管本机 IM 的 `GET /im/v1/auth/config` 对所有客户端（含受邀注册的同事）均返回 `solo_mode: true, team_hosting_enabled: true`。第 120 行定义 `isSoloWorkspace() = Boolean(authConfig?.solo_mode || isDesktopSoloMode())` 用于控制个人空间专属入口与账号视图。
+  2. 当受邀同事按场景 3 通过邀请链接在浏览器或自己的 Crewden Desktop（`remote` 模式「加入团队」）注册含真实密码的独立账号登录后，同事端 `isSoloWorkspace()` 同样为 `true`：
+     - **房主专属入口越权展示**：聊天 `+` 菜单、个人菜单、账号页的「多设备与团队邀请」与 `/settings/nodes` 顶栏的「连接手机或其他节点」若挂在 `isSoloWorkspace()` 下，受邀同事均会看到并可点进 `/settings/remote-access`，而所有 `/im/v1/solo/*` 接口均限唯一本地 Owner（同事调用全报 `403`），同时同事在 `/settings/nodes` 无法使用标准的 `NodeConnectGuide` 连接自己名下的节点；
+     - **免密本地 Owner 与有密受邀同事无法凭现有 `user` 字段区分 `AccountSecurityCard`**：核对 `apps/im-server/src/identity.ts:637, 655`，`soloBootstrapAccount()` 为本地房主生成了 32 字节随机密码写入 `password_hash`，因此房主与受邀同事在 `/im/v1/auth/me` 中的 `user.has_password` **均为 `true`**。若按 `isSoloWorkspace()` 隐藏修改密码安全卡（`account-page.tsx:484`），受邀同事无法修改自己的登录密码；若按 `user.has_password` 展示，房主在已配对手机浏览器上又会看到索要“当前密码”的无效修改密码表单；此外受邀同事使用自己的 Desktop 远端连接房主 IM 时也必须保留「退出登录」（仅 `isDesktopSoloMode()` 本机宿主窗口才隐藏退出登录）。
+- **未修后果**：受邀同事登录后界面出现点开即 `403` 的房主管理入口、丢失同事自身的密码修改卡与标准节点绑定指引。方案需明确在用户会话视图中区分 `is_solo_owner`（例如 `/im/v1/auth/me` / `userView` 投影 `is_solo_owner: boolean` 或 `soloBootstrapAccount` 置 `password_hash = NULL` 配合 `is_solo_owner`）：仅 `isSoloOwner` 展示 `/settings/remote-access` 系列入口与免密房主账号页；仅 `isDesktopSoloMode()` 隐藏桌面宿主退出登录与开放本机网络开关；受邀同事保持标准团队成员账号安全卡、退出登录与节点接入体验。
+
+---
+
+### Recommendations
+
+- **`R2-R1`（收窄 D2.4 外部节点吊销后挂载助手的“改绑回本机主节点”表述）**：`design.md` 第 106 行写外部节点吊销后历史挂载的 `agent_profiles`「支持房主随时改绑回本机主节点或停用删除」。核对 `apps/im-server/src/control-routes.ts` 与 `packages/personal-assistant/assets/skills/nanoassistant-docs/references/web-im-and-agents.md:60`，现有系统不支持跨节点迁移/改绑已有 `agent_profile` 的 `node_id`（且本 unit 范围不含跨节点搬迁本地 `workspace_root`）。建议改为「保留展示并标注所属节点已吊销/离线（支持停用/删除，或在该节点重新配对绑定后自动恢复在线）」，避免实现或验收阶段误判漏做跨节点迁移接口。
+
+
+---
+
+### Author Resolutions
+
+- **`R2-W1`**: `accepted` — 扩展 `apps/im-server/assets/install.sh` 支持可选 `--pairing-code <code>` 参数（传入时调用 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"` 并复用 `install.sh:66` 已装跳过下载逻辑），配合 `install.ts` 在非回环 `share_origin` 下放行并注入真实 `share_origin`；`POST /im/v1/solo/pairings`（`kind = 'node'`）的 `cli_command` 更新为干净机器与已装机器通用的 `"curl -fsSL '${share_origin}/install.sh' -o /tmp/crewden-node-install.sh && bash /tmp/crewden-node-install.sh --pairing-code ${code}"`，移除不存在的 `nanoassistant` 命令名（见 `design.md` D2.2）。
+- **`R2-W2`**: `accepted` — 在 `packages/product-contracts/src/im-identity-http.ts`（`authUserSchema`）与 `apps/im-server/src/identity.ts` 投影可选 `is_solo_owner?: boolean`（仅唯一本机自举房主为 `true`，受邀同事为 `false`）；前端拆分为 `isSoloHostDesktop()`、`isSoloOwnerSession()` 与 `isSoloPersonalOnly()` 三层正交判断，仅房主展示 `/settings/remote-access` 系列入口与免密房主账号视图，受邀同事完整保留密码修改安全卡、退出登录与标准节点绑定指引（见 `design.md` D3.3、`接口与数据流`）。
+- **`R2-R1`**: `accepted` — 收窄 `design.md` D2.4 外部节点吊销后历史挂载 `agent_profiles` 的说明为“保留展示并标注所属节点已吊销/离线（支持查看配置、停用/删除，或在该节点重新配对绑定后自动恢复在线，不引入跨节点 `node_id` 迁移）”。

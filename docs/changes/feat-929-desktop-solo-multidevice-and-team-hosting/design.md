@@ -5,6 +5,7 @@
 ## Changelog
 
 - Round 1 修订：收口 `R1-C1..C3`、`R1-W1..W5` 及 `R1-R1..R2`（新增宿主密钥保护的 `/im/v1/auth/solo-access-policy` 精确同步 `https://<Self.DNSName>`、局域网地址、`primary_host_node_id` 与 `share_origin`，移除 `https://*.ts.net` 通配并补齐 HTTPS `Secure` Cookie；闭合第二台 Desktop `pair-node`/`pair-redeem` 会话建立与自动绑节点及 CLI `pair` 单命令自举启动；服务端兜底未开团队托管时全入口新建助手默认 `owner_only`，前端改为基于 `authConfig.solo_mode` + `team_hosting_enabled` 门控；快捷范围切换走全量合并 + 公开风险确认；iOS 深链先验码/确认再切服并补 `NSLocalNetworkUsageDescription`；补 `nodes.revoked_at`、`/pair` SPA 白名单、单页前置网络卡片与 `web-im-and-agents.md` 同步）。
+- Round 2 修订：收口 `R2-W1`、`R2-W2` 与 `R2-R1`（扩展 `apps/im-server/assets/install.sh` 支持 `--pairing-code <code>` 转调 `cli.js pair` 并以 `curl ... /install.sh ... --pairing-code <code>` 作为干净机器与已装机器通用的真实可执行 `cli_command`；在 `authUserSchema` / `userView` 投影 `is_solo_owner?: boolean` 使前端精确区分免密本机房主与有密受邀同事；收窄外部节点吊销后历史挂载助手为离线保留展示/可停用删除或重配恢复）。
 
 ## 现状分析
 
@@ -90,7 +91,7 @@ flowchart LR
        - `kind = 'client'`（添加我的手机）：返回 `pair_url = "${share_origin}/pair#code=${code}"`、`ios_deep_link = "crewden://pair?im=${encodeURIComponent(share_origin)}&code=${code}"`、`qr_svg`；
        - `kind = 'node'`（添加其他节点，修复 `R1-C2`）：同时返回两条真实闭合路径的接入凭据：
          1) **桌面客户端一键配对深链**：`desktop_deep_link = "crewden-desktop://pair-node?im=${encodeURIComponent(share_origin)}&code=${code}"` 及网页入口 `pair_url = "${share_origin}/pair?kind=node#code=${code}"`；
-         2) **命令行单行自举启动命令**：`cli_command`（针对已安装 `nanoassistant` 或节点运行环境提供单行 `nanoassistant pair --im-service-url ${share_origin} --pairing-code ${code}`，并在 `apps/im-server/src/install.ts` 允许 `soloMode` 且存在非回环 `share_origin` 时下发替换了真实 `share_origin` 的 `/install.sh` 引导）。
+         2) **命令行单行自举启动命令（干净机器与已装机器通用，修复 `R2-W1`）**：扩展 `apps/im-server/assets/install.sh` 解析可选 `--pairing-code <code>` 参数（传入时在末尾调用 `"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"` 替代交互式 `setup`，并复用 `install.sh:66` 已装版本跳过重复下载的幂等逻辑），并在 `apps/im-server/src/install.ts` 允许 `soloMode` 且存在非回环 `share_origin`（含 `https` 与 `private_http`）时下发替换了真实 `share_origin` 的 `/install.sh`；`cli_command` 返回真实可直接执行的 `"curl -fsSL '${share_origin}/install.sh' -o /tmp/crewden-node-install.sh && bash /tmp/crewden-node-install.sh --pairing-code ${code}"`（仓库开发与离线隔离 E2E 亦可直接调用 `node apps/node/lib/cli.js pair --im-service-url ${share_origin} --pairing-code ${code}`）。
   3. **客户端会话兑现（`POST /im/v1/auth/pair-redeem`）与 Desktop 宿主会话拦截（修复 `R1-C2` / `R1-W2`）**：
      - `packages/product-contracts/src/desktop-http.ts` 与 `apps/desktop/src/host_server.rs` 将 `POST /im/v1/auth/pair-redeem` 纳入 `forward_im_auth_establish` 拦截列表：当第二台 Crewden Desktop WebView 调用 `pair-redeem` 时，Rust 宿主自动提取并持久化 `refresh_token` 至 `sessions.json[storage_key]`，随后剥离 `refresh_token` 返回给 WebView，与 `login`/`register` 完全一致。
      - `POST /im/v1/auth/pair-redeem` 支持兑现未过期未消费的 `client` 配对码，或由第二台 Crewden Desktop（传 `bind_desktop_node: true`）兑现 `node` 配对码建立该第二台电脑的 Owner 宿主会话（原子标记消费并签发独立 `auth_sessions`）。
@@ -103,7 +104,7 @@ flowchart LR
      - `GET /im/v1/solo/devices` 查询当前 Owner 名下 `nodes WHERE owner_id = ? AND revoked_at IS NULL`（以 `solo_team_hosting.primary_host_node_id` 精确匹配标记本机主节点 `kind: 'host_node', revocable: false`；若宿主尚未上报且仅存在唯一在线回环节点则兜底保护首个节点，其余节点为 `kind: 'paired_node', revocable: true`）及 `auth_sessions WHERE user_id = ? AND paired_via_code_id IS NOT NULL AND revoked = 0 AND expires_at > now`（`kind: 'client_session', revocable: true`）。
      - `POST /im/v1/solo/devices/:device_id/revoke`：
        - `client:<session_id>`：置 `auth_sessions.revoked = 1` 并删除关联 `auth_ws_tickets`，该手机会话立即 401 失效并从活跃配对列表移除；
-       - `node:<node_id>`：若命中 `primary_host_node_id` 返回 `409 cannot_revoke_primary_host_node`；否则在单事务内置 `nodes.revoked_at = now(), status = 'offline', relay_enabled = 0`、清空 `node_binding_state.runtime_token_hash = NULL` 并递增 `node_epoch`、清理 `node_credential_keys`、若 `users.default_entry_node_id === node_id` 则回退至 `primary_host_node_id`，随后通知 `ctx.gateway` 立即关闭该 `node_id` 的活跃 Gateway WebSocket。`/im/v1/nodes` 与 `/im/v1/solo/devices` 默认过滤 `revoked_at IS NULL`（不再残留死节点），而曾挂载在该节点上的 `agent_profiles` 在 `/im/v1/agents` 中保留展示并标注“所属节点已解绑/离线”，支持房主随时改绑回本机主节点或停用删除；该机器日后重新配对绑定时 `deviceCommit` 自动清除 `revoked_at = NULL`。
+       - `node:<node_id>`：若命中 `primary_host_node_id` 返回 `409 cannot_revoke_primary_host_node`；否则在单事务内置 `nodes.revoked_at = now(), status = 'offline', relay_enabled = 0`、清空 `node_binding_state.runtime_token_hash = NULL` 并递增 `node_epoch`、清理 `node_credential_keys`、若 `users.default_entry_node_id === node_id` 则回退至 `primary_host_node_id`，随后通知 `ctx.gateway` 立即关闭该 `node_id` 的活跃 Gateway WebSocket。`/im/v1/nodes` 与 `/im/v1/solo/devices` 默认过滤 `revoked_at IS NULL`（不再残留死节点），而曾挂载在该节点上的 `agent_profiles` 在 `/im/v1/agents` 中保留展示并标注所属节点已吊销/离线（支持房主查看配置、停用/删除，或在该节点重新配对绑定后自动恢复在线，不引入跨节点 `node_id` 迁移）；该机器日后重新配对绑定时 `deviceCommit` 自动清除 `revoked_at = NULL`。
 
 ### D3：服务端兜底默认私有、就地开启邀请制小团队与无损助手范围切换
 - **理由**：确保无论助手由桌面、已配对手机还是 PA 聊天工具创建，在开启团队邀请前一律严守 `owner_only` 私有边界，且多端界面状态一致：
@@ -115,10 +116,12 @@ flowchart LR
      - `GET /im/v1/auth/config` 在 `soloMode` 下动态返回 `solo_mode: true`、`team_hosting_enabled: boolean`（`invite_enabled === 1` 或已存在其他有效团队成员）与 `registration_mode: invite_enabled ? 'invite' : 'closed'`；
      - `GET /im/v1/solo/team-hosting` 与 `PUT /im/v1/solo/team-hosting`（请求 `{ invite_enabled?: boolean, rotate_invite?: boolean }`）统一返回：`{ invite_enabled: boolean, team_hosting_enabled: boolean, invite_id: string | null, invite_code: string | null, invite_url: string | null, created_at: number | null }`（其中 `invite_url` 仅在 `share_origin` 非空时拼装 `${share_origin}/register?invite=${invite_code}`，未开启任何对外网络时返回 `null`）；
      - 受邀同事在 `soloMode && invite_enabled` 下凭有效邀请码调用 `POST /im/v1/auth/register` 注册时，同事务自动置 `membership_status = 'active'` 直入聊天工作台；关闭 `invite_enabled` 立即将 `registration_mode` 切回 `'closed'` 并吊销 `active_invite_id`。
-  3. **前端基于 `authConfig.solo_mode` + `team_hosting_enabled` 的精确门控与单页前置布局（修复 `R1-C3` / `R1-W1` / `R1-W4` / `R1-R1`）**：
-     - 拆分两层状态辅助函数：
-       - `isSoloWorkspace()`（`Boolean(authConfig?.solo_mode || isDesktopSoloMode())`）：控制个人空间专属特征（桌面宿主隐藏退出登录、已配对手机浏览器保留「退出此手机配对会话」；免密本地 Owner 隐藏修改密码/绑定邮箱/OAuth 安全卡；未开团队托管时隐藏「申请加入公司」）；
-       - `isSoloPersonalOnly()`（`isSoloWorkspace() && !authConfig?.team_hosting_enabled && user?.membership_status !== 'active'`）：仅在纯单人未开团阶段隐藏聊天栏「同事」标签、`/people`、`/settings/company` 与 `CollaborationScopeField` 并将新建助手默认设为 `'owner_only'`；一旦开启团队托管，`isSoloPersonalOnly()` 在桌面 WebView 与手机 Web 同步变为 `false`，立即解锁「同事」标签、`/people`、`/settings/company` 及新建/编辑助手的多档范围选择（不再被 `isDesktopSoloMode()` 强制重置回 `'owner_only'`）。
+  3. **前端基于 `user.is_solo_owner` + `authConfig.team_hosting_enabled` 的精确角色门控与单页前置布局（修复 `R1-C3` / `R1-W1` / `R1-W4` / `R1-R1` / `R2-W2`）**：
+     - `packages/product-contracts/src/im-identity-http.ts`（`authUserSchema`）与 `apps/im-server/src/identity.ts`（用户序列化视图）新增可选布尔字段 `is_solo_owner?: boolean`（仅当 `soloMode === true` 且该账号为唯一本地自举房主时返回 `true`，受邀注册的同事及非 Solo 实例返回 `false` 或省略）。
+     - 拆分为三层职责正交的状态辅助函数，彻底避免误伤受邀同事：
+       - `isSoloHostDesktop()`（`isDesktopSoloMode()`）：仅在房主本机 Tauri 桌面宿主窗口为 `true`，控制隐藏桌面宿主「退出登录」及开放 `/settings/remote-access` 顶部的本机网络硬件开关（已配对手机浏览器与受邀同事自己的客户端均正常保留「退出登录」）；
+       - `isSoloOwnerSession()`（`Boolean(user?.is_solo_owner || isDesktopSoloMode())`）：仅对本机唯一房主（桌面窗口及房主已配对手机端）为 `true`，控制展示 `/settings/remote-access` 系列入口（「邀请同事 / 多设备」「多设备与团队邀请」「连接手机或其他节点」）、隐藏免密房主不适用的密码/邮箱/OAuth `<AccountSecurityCard />` 及「申请加入公司」；**受邀注册的同事（`user?.is_solo_owner !== true`）绝不展示 `/settings/remote-access` 房主管理入口（避免点入 `403`），完整保留同事自身的密码修改安全卡、退出登录与 `/settings/nodes` 标准节点连接指引**；
+       - `isSoloPersonalOnly()`（`isSoloOwnerSession() && !authConfig?.team_hosting_enabled && user?.membership_status !== 'active'`）：仅在房主尚未开启团队托管阶段隐藏聊天栏「同事」标签、`/people`、`/settings/company` 与 `CollaborationScopeField` 并将新建助手默认设为 `'owner_only'`；一旦开启团队托管，`isSoloPersonalOnly()` 在桌面 WebView 与房主手机端同步变为 `false`，立即解锁「同事」标签、`/people`、`/settings/company` 及新建/编辑助手的多档范围选择。
      - **`/settings/remote-access`（「多设备与团队邀请」）采用无隐藏标签的单页自上而下布局**：
        1) **顶部首卡「对外访问开关」**：固定展示「Tailscale HTTPS（推荐）」与「局域网访问（同 Wi-Fi）」两个开关及当前生效的对外地址胶囊（在已配对手机浏览器上以只读状态展示当前连接地址，开关仅在桌面宿主可操作）；
        2) **中左卡「连接我的手机与其他节点」** + **「已配对设备与节点」列表**：当 `active_share_origin === null` 时按钮禁用并在卡片内高亮引导「请先在上方开启 Tailscale HTTPS 或局域网访问」；开启后支持一键生成手机二维码或节点配对码（展示桌面一键深链与命令行单行命令）及实时吊销；
@@ -152,7 +155,7 @@ flowchart LR
 - `PUT /im/v1/auth/solo-access-policy`（`requires: 'solo'`，仅限宿主内存密钥 + 回环无反代头调用，`identity` 域）：
   - Request: `{ allowed_origins: string[], share_origin?: string | null, primary_host_node_id?: string | null }`
   - Response: `{ ok: true }`
-- `GET /im/v1/auth/config`：响应新增可选 `team_hosting_enabled?: boolean`。
+- `GET /im/v1/auth/config`：响应新增可选 `team_hosting_enabled?: boolean`；`authUserSchema`（`/im/v1/auth/me`、登录/配对返回 `user`）新增可选 `is_solo_owner?: boolean`。
 - `POST /im/v1/solo/pairings`（Owner Bearer 鉴权，`identity` 域）：
   - Request: `{ kind: 'client' | 'node', share_origin: string, label?: string }`
   - Response: `{ pairing_id: string, kind: 'client' | 'node', code: string, share_origin: string, pair_url: string, ios_deep_link: string | null, desktop_deep_link: string | null, cli_command: string | null, qr_svg: string, expires_at: number }`
