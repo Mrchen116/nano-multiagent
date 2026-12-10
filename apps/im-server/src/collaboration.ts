@@ -189,12 +189,20 @@ export function chatAllowed(db:DatabaseSync,agentId:string,messageId:string):boo
 }
 
 /** Check shared agent, lifecycle, revocation, and conversation access gates for relay delivery. */
-export function canDeliverRelayToNode(db:DatabaseSync,nodeId:string,payload:Row):boolean {
-  const profile=one(db,'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0',payload.agent_id,nodeId);
-  const conversation=one(db,'SELECT * FROM conversations WHERE id=?',payload.conversation_id);
+export function canDeliverRelayToNode(
+  db:DatabaseSync,
+  nodeId:string,
+  payload:Row,
+  fallback?:{conversationId?:string;messageId?:string},
+):boolean {
+  const agentId=payload.agent_id;
+  const conversationId=typeof payload.conversation_id==='string'?payload.conversation_id:fallback?.conversationId;
+  if(typeof agentId!=='string'||typeof conversationId!=='string')return false;
+  const profile=one(db,'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0',agentId,nodeId);
+  const conversation=one(db,'SELECT * FROM conversations WHERE id=?',conversationId);
   if(!profile || !conversation || !lifecycleAllows(db,profile.agent_id,payload.lifecycle_revision))return false;
-  const messageId=payload.message?.id;
-  const isRevocationRelay=!!messageId && !!one(db,"SELECT 1 FROM task_context_index WHERE agent_id=? AND message_id=? AND projection_kind='revoked'",profile.agent_id,messageId);
+  const messageId=typeof payload.message?.id==='string'?payload.message.id:fallback?.messageId;
+  const isRevocationRelay=typeof messageId==='string' && !!one(db,"SELECT 1 FROM task_context_index WHERE agent_id=? AND message_id=? AND projection_kind='revoked'",profile.agent_id,messageId);
   return isRevocationRelay ? agentAvailable(db,profile) : canAgentAccessConversation(db,profile,conversation);
 }
 

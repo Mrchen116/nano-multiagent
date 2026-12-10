@@ -1099,7 +1099,7 @@ export class Messaging {
   }
   /** Recheck membership, scope and lifecycle before either immediate or reconnect delivery. */
   relayEligible(task: Row, payload: Row = JSON.parse(task.payload_json)): boolean {
-    if (!canDeliverRelayToNode(this.db, task.target_node_id, payload)) return false;
+    if (!canDeliverRelayToNode(this.db, task.target_node_id, payload, { conversationId: task.conversation_id, messageId: task.message_id })) return false;
     const epoch = one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', task.target_node_id)?.node_epoch ?? 0;
     if (payload.metadata?.node_epoch !== undefined && payload.metadata.node_epoch !== epoch) return false;
     const agent = one(this.db,"SELECT a.*,u.id AS user_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE a.agent_id=? AND a.is_stale=0",payload.agent_id);
