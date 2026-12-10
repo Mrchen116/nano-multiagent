@@ -1,6 +1,6 @@
 # im - Task Graphs Specification
 
-> 对齐: feat-885
+> 对齐: refactor-919
 > 上级: [im Specification](spec.md)
 
 ## Purpose
@@ -371,3 +371,8 @@ Agent 与 PA 发出的聊天消息 MAY 在顶层 `task_cards` 字段附带同一
 #### Scenario: 无权读取或已删除任务的降级呈现
 - **WHEN** 消息引用的任务节点已被删除，或当前查看者无该任务所属会话读取资格
 - **THEN** 服务端不返回该任务正文或结构信息，界面仅显示简洁不可用占位，不泄漏受保护任务内容
+
+#### Scenario: Agent 查询历史消息保留纯任务卡片消息
+- **GIVEN** 会话中存在正文为空、无附件和交互卡片、仅含顶层 `task_cards` 引用的消息
+- **WHEN** 有权读取该会话的 Agent 调用 `read_messages` 查询该会话历史
+- **THEN** 该消息不被空消息过滤丢弃，并在返回结果中保留其 `task_cards` 引用列表

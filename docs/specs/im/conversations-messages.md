@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-874
+> 对齐: refactor-919
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -550,6 +550,11 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 - **WHEN** 尝试将该 URL 关联到自己的会话
 - **THEN** 不会因此取得附件访问权；有来源访问权的合法 fork 则保留独立附件关联，删除源聊天不破坏 fork 回看。
 
+#### Scenario: Agent 与 PA 跨会话转发有权读取的原生 IM 附件且重试幂等
+- **GIVEN** Global Agent 或 PA 有权读取源会话中的原生 IM 附件
+- **WHEN** 其经显式发布向有权写入的目标会话（含 PA 发往主人专属私聊）提交该原生附件 URL，或以相同 `operationId` 与原始跨会话 URL 重试
+- **THEN** 服务端校验源会话读权限后将其复制到目标会话并写入目标消息的结构化 `attachments`，正文中的原生引用同步校权复制，重试幂等返回同一消息回执而不误报 `409`；无权读取源会话时仍返回拒绝
+
 ### Requirement: 上传与实时资源具有累计边界
 
 #### Scenario: 上传累计超额与正常文件
@@ -615,6 +620,11 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 #### Scenario: 观察不影响通信
 - **WHEN** owner 查看或离开协作私聊
 - **THEN** 不新增成员、消息或运行，两个 Agent 原有通信继续。
+
+#### Scenario: 开启个人空间的跨 owner 双 Agent 私聊可被双方主人观察
+- **GIVEN** 两位已开启个人空间且具有公司空间资格的成员各自的协作 Agent 在 `company:default` 建立双 Agent 私聊
+- **WHEN** 双方主人查询聊天列表、打开历史或接收实时事件
+- **THEN** 双方主人均可只读观察该私聊，不因 Agent 默认 `space_id` 为个人空间而被隐藏
 
 ### Requirement: Agent 交互回复与普通消息共同持久化和授权
 
