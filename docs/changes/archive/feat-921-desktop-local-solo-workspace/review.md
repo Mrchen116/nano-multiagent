@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)、[specs/im/desktop-client.md](specs/im/desktop-client.md)、[specs/im/auth-tenancy.md](specs/im/auth-tenancy.md)、[specs/im/spec.md](specs/im/spec.md)
 - 实际 `executed_base` / `validated_at`：`efd081b81af97ca5fac48bc6e20e1b9149c54cad` / `3c59363119742f5e20c73781def9d5ed79962af7`（首轮 Gate 4 冻结受审提交 `0ff3172bc6015a6b9541a5102029cf4e7374ed40`，修复后复审 `cf0627c12c11984e840981ea139e2deebacb6636`；真机快修冻结并同步 `origin/develop` 复审 `3c59363119742f5e20c73781def9d5ed79962af7`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`ca838e4be5894d36a556cd9fb79efb2f6491a9dd` / `3c59363119742f5e20c73781def9d5ed79962af7`（用户在隔离实装 `Crewden.app` 真机试玩后确认快修验收完成，归并最新 `origin/develop` `ca838e4be` 并由独立审查者 `79665ba0` 在 `3c59363119742f5e20c73781def9d5ed79962af7` 完成 `change-code-review` + 内置手册 `agent-context-review` 复审通过，随后仅顺带采纳 `INFO-1` 单测 `findByRole` 5s 超时防抖并写入本收口记录，无产品逻辑或契约变化）
+- 最终 `effective_base` / `effective_through` 与保留依据：`3884ba4533cc7b34ddcb81a01eaacf046a1a7234` / `3dc08516f8e566be0a1be4ca2b034e3d010ed2d7`（用户在隔离实装 `Crewden.app` 真机试玩后确认快修验收完成，由独立审查者 `79665ba0` 在 `3c59363119742f5e20c73781def9d5ed79962af7` 完成 `change-code-review` + 内置手册 `agent-context-review` 复审通过并采纳 `INFO-1` 单测 5s 超时防抖；随后仅跟进 `origin/develop` 新合入的 `feat-917` `3884ba453`，冲突仅限于 `product-header.tsx` 首行 React import 合并与重生成 `NativeHTTPValidation.js`，`pnpm build`、`pnpm typecheck`、`pnpm check:client-contracts` 及双方前端/后端单测全绿，原审查结论按机械性基线同步完整保留）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -33,6 +33,6 @@
 - 重要目标和关键设计覆盖：`design.md` D1–D7、真机体验快修补充（As-built）、五端对齐矩阵（含 `shell_protocol` 递增 macOS `3` / Windows `4`、iOS 生成契约与「节点」术语原生同步、Node ChatGPT 全目录挂载、根目录 `SPEC.md` 同步）、Gate 2 `R2-R1`/`R2-R2` 顺带建议及 `M1` 全部退出标准均已落实并通过独立验证与用户真机验收。
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对（适用时）：`aligned`；`specs/im/{desktop-client,auth-tenancy,spec}.md` 已完整归并至 `docs/specs/im/{desktop-client,auth-tenancy,spec}.md`（`Auth and Tenancy` `23 → 24`，`Desktop Client` `9 → 10`，并与最新 `origin/develop` 的 `Web Chat UX: 43` / `iOS Client: 33` 无冲突合入）。
-- 版本变化后保留 / 补验的判断与依据：`0ff3172bc..cf0627c12` 仅含 CI 冒烟脚本与两处 Rust 并发锁保护，由 G1 复审关闭并保留 G2 通过结论；`983ad9055..3c5936311` 为用户真机试玩快修与归并最新 `origin/develop`（`ca838e4be`），体验与旅程经用户实装 `Crewden.app` 亲自验收复用，代码、契约与内置手册经独立审查者 `79665ba0` 在 `3c5936311` 完整复审通过，随后仅采纳 `INFO-1` 单测超时防抖与文档收口。
+- 版本变化后保留 / 补验的判断与依据：`0ff3172bc..cf0627c12` 仅含 CI 冒烟脚本与两处 Rust 并发锁保护，由 G1 复审关闭并保留 G2 通过结论；`983ad9055..3c5936311` 为用户真机试玩快修与归并 `origin/develop`（`ca838e4be`），体验与旅程经用户实装 `Crewden.app` 亲自验收复用，代码、契约与内置手册经独立审查者 `79665ba0` 在 `3c5936311` 完整复审通过；`3c5936311..3dc08516f` 仅采纳 `INFO-1` 单测超时防抖并同步 `origin/develop`（`3884ba453`，`feat-917`）的 `product-header.tsx` import 合并与生成契约刷新，经本地构建、类型检查、契约校验与合并回归测试验证无逻辑变化，保留 `Approved`。
 - 测试资源回收结果 / 例外保留项、owner 与回收触发（适用时）：全部 `--isolated-root` 实例（`selfcheck-*`、`gate4-solo`、`gate4-fail`、`gate4-g2-*`、`dist/tryout-solo-root`）、打包试玩 `dist/desktop/Crewden.app`、`src/IM/frontend/dist` 及对照测试 IM 均已优雅停止并清理，`ps` 核实零残留进程，宿主机生产目录（`/Applications/Crewden.app`、`~/Library/Application Support/CrewdenDesktop`、`~/.nanoassistant`）与主仓工作树全程零触碰；开发 worktree `.worktrees/feat-921-desktop-local-solo-workspace` 按仓库规则在 PR #704 合入前保留。
 - 交付范围与剩余事项：归档闭环产物已更新至 `docs/changes/archive/feat-921-desktop-local-solo-workspace/`，推送 `unit/feat-921-desktop-local-solo-workspace` 更新面向 `develop` 的 PR #704，盯完远端 CI 全绿后交棒合入。
