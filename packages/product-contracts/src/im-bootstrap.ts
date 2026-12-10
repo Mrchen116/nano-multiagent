@@ -19,7 +19,9 @@ export const publicMedia = {
   id: 'nano-public-media',
   schema: z.object({
     hero: publicMediaItem.nullish(),
+    hero_zh: publicMediaItem.nullish(),
     walkthrough: publicMediaItem.nullish(),
+    walkthrough_en: publicMediaItem.nullish(),
   }),
 } as const;
 export const agentPage = {

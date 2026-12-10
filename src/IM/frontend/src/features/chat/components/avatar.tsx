@@ -140,9 +140,17 @@ export function AvatarIdentities({ actors, source = "history", children }: {
   return <AvatarDirectory.Provider value={directory}>{children}</AvatarDirectory.Provider>;
 }
 
-/** Illustration for onboarding and the create-assistant action before an identity exists. */
-export function AssistantIllustration({ size }: { size: number }) {
-  return <AssistantPortrait size={size} />;
+/** Illustration for onboarding, public product storytelling, and the create-assistant action before an identity exists. */
+export function AssistantIllustration({
+  size,
+  personal = true,
+  variant,
+}: {
+  size?: number;
+  personal?: boolean;
+  variant?: number | null;
+}) {
+  return <AssistantPortrait size={size} personal={personal} variant={variant} />;
 }
 
 function AvatarFaceSlot({ id, size, compact = false, cutout = false }: {

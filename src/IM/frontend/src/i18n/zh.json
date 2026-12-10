@@ -2802,9 +2802,9 @@
     }
   },
   "crewdenHome": {
-    "titleFirst": "从一问一答，",
-    "titleSecond": "到长期共事。",
-    "intro": "不再关掉窗口就失忆。你的个人助手与专职 AI 同事记住前因后果、主动跟进，在同一个房间持续把事往前推。",
+    "titleFirst": "多人，多机，",
+    "titleSecond": "让所有电脑上的 AI 像团队一样干活。",
+    "intro": "各自电脑本地跑 Claude Code 与 Codex，在同一个群并行出活，代码留在本机。",
     "watch": "看一次协作",
     "scenario": "一次发布改期，如何一起推进",
     "navigation": "协作演示阶段",
@@ -2905,169 +2905,341 @@
         "detail": "客户说明草稿已完成；导出问题回归和权限检查已通过。材料准备完成，尚未发布，等待负责人确认。"
       }
     },
-    "definition": "人和 AI 一起工作的聊天空间。",
+    "definition": "",
     "watchWalkthrough": "观看产品实录",
     "exploreCapabilities": "了解核心特性",
     "video": {
-      "posterAlt": "阳光工作室橡木桌面与树影墙面 — Crewden 品牌影片封面",
-      "triggerAria": "播放 Crewden 品牌影片（1 分钟）",
-      "plaqueLabel": "观看影片",
-      "duration": "01:00",
-      "modalTitle": "Crewden 品牌影片",
+      "posterAlt": "Crewden 多人多机 AI 团队协作短片封面",
+      "triggerAria": "播放 Crewden 品牌短片（38 秒）",
+      "heroPill": "38s 品牌短片",
+      "plaqueLabel": "38 秒品牌短片",
+      "duration": "00:38",
+      "modalTitle": "Crewden 品牌短片",
       "closeLabel": "关闭",
-      "closeAria": "关闭品牌影片播放器",
-      "fallbackCaption": "人和 AI 长期共事的聊天空间",
-      "fallbackAction": "了解核心协作特性 ↓"
+      "closeAria": "关闭品牌短片播放器",
+      "fallbackCaption": "多人，多机，让所有电脑上的 AI 像团队一样干活",
+      "fallbackAction": "回看核心特性 ↑"
     },
     "walkthrough": {
+      "sticker": "🎬 真实多机实录",
       "title": "看真实团队怎样在 Crewden 协作。",
-      "subtitle": "2 分钟完整研发实录：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付，零概念剪辑。",
-      "subtitleFallback": "四阶段真实研发协作脉络：从群聊对齐需求、唤起长期记忆，到连通本机协同开发、主动 QA 回归与次晨交付。",
-      "badge": "真实界面实录 · 02:08",
-      "posterAlt": "Crewden 真实群聊协作界面 — 2 分钟研发实录封面",
+      "subtitle": "88 秒多机研发实录：从群聊对齐、唤起长期记忆，到跨电脑并行跑 Claude Code 与 Codex、主动 QA 抓虫与次晨交付。",
+      "subtitleFallback": "四阶段真实研发协作脉络：从群聊唤起长期记忆，到跨电脑并行跑 Claude Code 与 Codex、主动 QA 回归与次晨交付。",
+      "badge": "真实多机实录 · 01:28",
+      "posterAlt": "Crewden 多人多机群聊协作界面 — 01:28 真实研发实录封面",
       "playAt": "播放实录 · {{timecode}}",
       "chaptersAria": "实录章节导航",
       "chaptersFallbackAria": "研发协作四阶段摘要",
       "chapters": {
         "gap": {
           "title": "单窗口工具的断层",
-          "desc": "编码终端很强，但脱离群聊背景、换窗失忆，任务一结束就停住。"
+          "desc": "单人终端很强，但脱离群聊背景、换窗就失忆，任务一跑完就停住。"
         },
         "memory": {
           "title": "群聊共创与长期记忆",
-          "desc": "产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用队列。"
+          "desc": "产品助手阿舟主动补竞品，个人助手小满唤起上月架构约束提醒复用 pg-boss 队列。"
         },
         "parallel": {
-          "title": "连通本机并行开发与 QA 抓虫",
-          "desc": "在独立分支协同 Claude Code / Codex 开发，小衡主动回归拦截弱网 Bug。"
+          "title": "跨电脑并行开发与 QA 抓虫",
+          "desc": "阿辰的 Linux 跑 Claude Code 写队列、你的 Mac 跑 Codex 改界面，小衡主动回归揪出弱网 Bug。"
         },
         "proactive": {
-          "title": "次日晨间主动巡检与私聊草稿",
-          "desc": "无人发新消息，小衡发来过夜灰度报告，小满把老客户回访草稿放进私聊。"
+          "title": "次晨主动巡检与私聊草稿",
+          "desc": "无需人催，常驻机上的小衡发来过夜灰度报告，小满把客户回访草稿放进私聊。"
         }
       }
     },
     "capabilities": {
-      "title": "为长期协作而设计。",
-      "subtitle": "不是把聊天框做得更花哨，而是从共享房间、角色分工、长期记忆到本机执行，重新设计人与 AI 的共事方式。",
-      "room": {
-        "eyebrow": "01 · 共享房间",
-        "title": "一句话，真人与多位 AI 并肩推进。",
-        "body": "告别把同一段需求反复复制给不同窗口。真人同事、你的个人助手和专职 AI 同事都在同一个群里看清上下文，各自接手推进，最后带着成果等你拍板。",
-        "takeaway": "关键决策与对外发送，始终由你亲自确认",
-        "windowTitle": "# 产品研发群",
-        "windowMeta": "2 位同事 · 3 位 AI 在线",
-        "statusPending": "待你拍板",
-        "statusApproved": "已由你确认",
-        "humanInitial": "林",
-        "humanName": "林岚",
-        "humanRole": "产品",
-        "humanMessage": "客户周五要看大表导出方案，我们按异步后台导出 + 进度提醒来改。",
-        "lanes": {
-          "pa": {
-            "initial": "满",
-            "name": "小满",
-            "tag": "你的个人助手",
-            "action": "已调取上月队列约定，按你的习惯改好客户说明草稿并放进你的私聊"
+      "titlePrefix": "少花注意力，",
+      "titleHighlight": "多出生产力",
+      "titleSuffix": "",
+      "tablistAria": "Crewden 核心优势",
+      "prevTabAria": "上一项优势",
+      "nextTabAria": "下一项优势",
+      "tabs": {
+        "calm": {
+          "label": "少盯窗口",
+          "expandedTab": "不再给 6 个终端当保姆，AI 小队自己通气",
+          "subline": "点左边任一催命弹窗，看右边 AI 小队怎么内部消化",
+          "beforeTag": "以前：6 窗围攻你",
+          "beforeMetric": "19 次打断",
+          "stressedYou": "你累成传话筒",
+          "panes": {
+            "p1": {
+              "alert": "[Y/n] 改表吗?"
+            },
+            "p2": {
+              "alert": "手贴新字段!"
+            },
+            "p3": {
+              "alert": "端口冲突了!"
+            },
+            "p4": {
+              "alert": "[Y/n] 跑单测?"
+            },
+            "p5": {
+              "alert": "换窗失忆了!"
+            },
+            "p6": {
+              "alert": "卡住 22 分钟"
+            }
           },
-          "dev": {
-            "initial": "辰",
-            "name": "阿辰",
-            "tag": "专职研发",
-            "action": "在独立分支协同本机 Claude Code 完成流式分片导出（+420 / ‑68）"
+          "afterTag": "Crewden 小队",
+          "afterMetric": "0 打扰 · 拍 1 次板",
+          "resolutions": {
+            "r1": "前后端自动对好新 schema",
+            "r2": "隔离分支自动跑绿 24/24",
+            "r3": "共享上下文写好发版说明"
           },
-          "qa": {
-            "initial": "衡",
-            "name": "小衡",
-            "tag": "专职 QA",
-            "action": "自动补跑 18 项弱网回归（18/18 全绿），提前拦截 1 处超时重试 Bug"
+          "statusReady": "待你拍板",
+          "statusDone": "已合并上线",
+          "mergeAction": "拍板上线",
+          "mergedState": "🎉 已上线！",
+          "resetAction": "复位"
+        },
+        "memory": {
+          "label": "长期记忆",
+          "expandedTab": "不是每次失忆的新窗口，越共事越懂你们",
+          "subline": "点上方一句短话，对比「群长期记忆积木」与「每次清零失忆」",
+          "pickerAria": "选择测试短话",
+          "pickerLabel": "试一句：",
+          "afterTag": "Crewden 长期同事",
+          "autoRecall": "记忆常驻",
+          "beforeTag": "普通新开窗口",
+          "zeroContext": "记忆清零",
+          "missingLabel": "空白 · 不记得",
+          "prompts": {
+            "q1": {
+              "input": "💬 “大表导出改异步”",
+              "brick1Title": "架构记忆",
+              "pin1": "统一复用 pg-boss 队列",
+              "brick2Title": "QA 红线",
+              "pin2": "必跑 18 项弱网回归",
+              "winResult": "直接用 pg-boss 一次写对，0 返工",
+              "failTitle": "瞎建了 Redis 队列撞坏线上表"
+            },
+            "q2": {
+              "input": "💬 “账单接口加权限”",
+              "brick1Title": "安全规矩",
+              "pin1": "必查 tenantId + owner",
+              "brick2Title": "测试惯例",
+              "pin2": "自动补跨租户拦截单测",
+              "winResult": "多租户鉴权与单测一次到位",
+              "failTitle": "只查了登录，漏掉多租户隔离"
+            },
+            "q3": {
+              "input": "💬 “按老规矩发灰度”",
+              "brick1Title": "发版老规矩",
+              "pin1": "先开 5% 流量盯 30 分钟",
+              "brick2Title": "通知分工",
+              "pin2": "预案发群，客户稿放私聊",
+              "winResult": "5% 灰度与私聊草稿自动备齐",
+              "failTitle": "一脸懵反问你 5 个问题"
+            }
           }
         },
-        "decisionPending": "合并异步导出分支，并按草稿同步客户",
-        "decisionDone": "已锁定发布方案，小满与小衡已按你的确认收口",
-        "approveAction": "确认拍板",
-        "approvedState": "已确认",
-        "resetAction": "重置"
-      },
-      "pa": {
-        "eyebrow": "02 · 你的个人助手",
-        "title": "跨聊天记住你，私聊绝不越界。",
-        "body": "同一位个人助手陪你跨过工作群与私人日常，记住你的偏好与承诺；所有草稿和生活安排只送回你的私聊，加入团队绝不暴露。",
-        "switchAria": "切换个人助手示例场景",
-        "contexts": {
-          "work": {
-            "tab": "# 新版本发布",
-            "event": "群里同步发布从周三移到周五，客户端和客户说明需要联动调整。",
-            "memoryLabel": "记住你的偏好",
-            "memoryBody": "「客户说明先写结论，再列时间节点。」",
-            "vault": "仅送回「你与小满的私聊」待确认 · 绝不越权自动外发"
-          },
-          "life": {
-            "tab": "周末活动群",
-            "event": "朋友临时改到周六上午 9:30 在滨江入口集合。",
-            "memoryLabel": "记住你的习惯",
-            "memoryBody": "「行程改期时顺手更新出发时间与随身清单。」",
-            "vault": "仅存你的私人日程清单 · 团队群与同事完全不可见"
+        "relay": {
+          "label": "离桌接力",
+          "expandedTab": "合上笔记本去睡觉，常驻机还在抓虫推进",
+          "subline": "切换时刻：你离线休息，常驻电脑上的 AI 小队通宵接力",
+          "trackAria": "夜间持续接力时间轴",
+          "nextAction": "下一幕",
+          "humanSideTag": "你的状态 · 离线",
+          "machineSideTag": "常驻电脑 · 自动接力",
+          "stops": {
+            "t1": {
+              "time": "19:30",
+              "label": "🌇 合盖下班",
+              "humanState": "合上 MacBook 下班啦",
+              "humanBadge": "留下一句目标就安心走",
+              "badge": "🚀 自动开干",
+              "machineTitle": "公司 Linux 自动开分支重构",
+              "outcome": "git switch -c fix/export -> coding..."
+            },
+            "t2": {
+              "time": "23:15",
+              "label": "🌙 呼呼大睡",
+              "humanState": "熟睡中 · 0 弹窗打扰",
+              "humanBadge": "不用半夜爬起来盯屏幕",
+              "badge": "🐛 抓虫并修好",
+              "machineTitle": "QA 抓到超时 → 开发自动修绿",
+              "outcome": "timeout caught -> +34/-8 -> 18/18 green ✓"
+            },
+            "t3": {
+              "time": "08:30",
+              "label": "☀️ 喝咖啡发版",
+              "humanState": "早起喝咖啡看手机",
+              "humanBadge": "点一下确认就上线",
+              "badge": "📱 推送早报",
+              "machineTitle": "PR #142 验收卡已送到手机",
+              "outcome": "PR #142 (+182/-32) · 18/18 green ✓"
+            }
           }
         },
-        "identityPill": "小满 · 你的个人助手",
-        "scopeNote": "默认仅你可见"
-      },
-      "specialist": {
-        "eyebrow": "03 · 专职同事与主动推进",
-        "title": "不用每次催促，离开时工作仍在往前走。",
-        "body": "专职 AI 同事常驻固定岗位、跨天保留项目背景；发现变化或等到条件就绪时自动推进，醒来就能直接看成果。",
-        "roster": {
-          "dev": "阿辰 · 专职研发",
-          "qa": "小衡 · 专职 QA"
-        },
-        "timeline": {
-          "memory": {
-            "time": "上周二",
-            "label": "沉淀长期记忆",
-            "detail": "记住群里定下的架构约束：「大表导出必须复用现有异步队列」。"
-          },
-          "overnight": {
-            "time": "昨晚 23:40",
-            "label": "无人发消息，主动巡检",
-            "detail": "小衡自动跑完过夜灰度压测，定位 1 处弱网断连重复入队缺陷。"
-          },
-          "morning": {
-            "time": "今早 09:00",
-            "label": "带着成果回来",
-            "detail": "灰度报告已在研发群就绪，客户回访草稿静静躺在你的私聊里。"
+        "native": {
+          "label": "熟悉的 Agent",
+          "expandedTab": "直接用你认可的 Claude Code 与 Codex，复用现有 Coding Plan",
+          "subline": "不换陌生套壳 Agent，你手头的会员计划、本机 Skills 与开发习惯原样跑满",
+          "ownTag": "已有装备 · 原样复用",
+          "item1Label": "已订 Coding Plan",
+          "item2Label": "本机 Skills · MCP",
+          "item2Value": "原样继承 ✓",
+          "item3Label": "本地代码与密钥",
+          "item3Value": "留在磁盘 ✓",
+          "hubTitle": "原版满血能力",
+          "localTag": "本机原生直调",
+          "pickerAria": "点按键切换你熟悉的本机 Agent",
+          "engines": {
+            "claude": {
+              "name": "Claude Code",
+              "plan": "Claude Pro / Max ✓",
+              "cmd": "~/Repos/api $ claude  ✓ 复用已有 Claude 计划 · 本机 Skills 就绪"
+            },
+            "codex": {
+              "name": "Codex",
+              "plan": "ChatGPT Plus / Pro ✓",
+              "cmd": "~/Repos/web $ codex   ✓ 复用已有 Coding Plan · 直连本地 Git"
+            },
+            "antigravity": {
+              "name": "Antigravity",
+              "plan": "已有账号与 API ✓",
+              "cmd": "~/Repos/e2e $ agy     ✓ 原生执行循环 · 直调本机浏览器"
+            }
           }
         }
       },
-      "node": {
-        "eyebrow": "04 · 本机执行与边界",
-        "title": "连上你的电脑真实干活，边界清清楚楚。",
-        "body": "安装桌面端即自带常驻本机节点，AI 同事可在你授权的工作目录里改文件、跑测试，或协同本机 Claude Code / Codex 并行开发。",
-        "boundaries": {
-          "byok": "模型由你自备（API 或已支持的订阅授权）",
-          "confirm": "敏感命令与对外发送始终需要你确认",
-          "privacy": "个人上下文与团队频道天然隔离"
-        },
-        "consoleName": "MacBook Pro · 本机节点",
-        "toggleAria": "切换电脑在线状态",
-        "onlineButton": "在线运行",
-        "offlineButton": "关机 / 离线",
-        "workspaceLabel": "授权目录",
-        "workspacePath": "~/Repos/your-project",
-        "tools": {
-          "claude": "Claude Code",
-          "codex": "Codex",
-          "branch": "独立分支隔离"
-        },
-        "onlineLabel": "在线运行中",
-        "onlineDesc": "即使你离开工位，只要连接的电脑在线，AI 同事就会在授权目录里继续执行并实时同步进展到手机与网页端；高风险操作仍会弹出确认。",
-        "offlineLabel": "离线自动暂停",
-        "offlineDesc": "电脑关机或断网时，依赖该电脑的本地代码与文件任务会自动暂停，重新上线后无缝续跑；历史记录与消息仍可随时从手机或网页查看。"
+      "trustStrip": {
+        "aria": "核心保障",
+        "native": "直调熟悉的 Claude Code · Codex · Antigravity",
+        "local": "代码与密钥留在各自本机",
+        "byok": "复用已有 Coding Plan 与 API",
+        "control": "关键动作你拍板"
       }
     },
     "seo": {
-      "title": "Crewden — 从一问一答，到长期共事",
-      "description": "人和 AI 一起工作的聊天空间。你的个人助手与专职 AI 同事记住前因后果、主动跟进，在同一个房间持续把事往前推。"
+      "title": "Crewden — 多人，多机，让所有电脑上的 AI 像团队一样干活",
+      "description": "把你的笔记本、常驻服务器和同事的电脑连进同一个群，原生调度本机 Claude Code、Codex 与长期 AI 同事，少花注意力，多出生产力。"
+    },
+    "heroStage": {
+      "modeAria": "切换团队多机或个人多机",
+      "machinesAria": "并行工作的工位与设备",
+      "deliverablesAria": "并行产出的交付物",
+      "replayAction": "重播",
+      "localDiskBadge": "代码留在本机磁盘",
+      "bridgeBadge": "4 台电脑本地狂奔 · 代码 0 上传",
+      "youBadge": "你",
+      "mergeAction": "一键拍板合并",
+      "mergedState": "已合并",
+      "resetAction": "复位",
+      "equationAria": "投入与产出对比",
+      "modes": {
+        "team": {
+          "tab": "团队多机",
+          "windowTitle": "产品研发群",
+          "onlineMeta": "4 台电脑在线",
+          "prompt": "“把新版结算页做完上线！”",
+          "equationOutput": "发 1 句话 → 4 台电脑并行交付",
+          "machines": {
+            "m1": {
+              "name": "你的 MacBook",
+              "done": "你的 MacBook · Codex 改完前端 UI ✓"
+            },
+            "m2": {
+              "name": "阿辰 · Linux",
+              "done": "阿辰 Linux · Claude Code 修完接口 ✓"
+            },
+            "m3": {
+              "name": "小衡 · 测试机",
+              "done": "小衡测试机 · 18 项弱网全绿 ✓"
+            },
+            "m4": {
+              "name": "常驻 Mini",
+              "done": "常驻 Mac Mini · 发版说明已就绪 ✓"
+            }
+          },
+          "deliverables": {
+            "d1": {
+              "title": "后端接口",
+              "tag": "+148 / -24 ✓"
+            },
+            "d2": {
+              "title": "前端结算页",
+              "tag": "UI 已联调 ✓"
+            },
+            "d3": {
+              "title": "弱网压测",
+              "tag": "18/18 全绿 ✓"
+            }
+          },
+          "bridgeBadge": "4 台电脑本地狂奔 · 代码 0 上传"
+        },
+        "solo": {
+          "tab": "个人多机",
+          "windowTitle": "我的跨机工作台",
+          "onlineMeta": "4 台设备联动",
+          "prompt": "“重构搜索并跑完压测发我手机！”",
+          "equationOutput": "路上发 1 句话 → 家里与公司电脑干完",
+          "machines": {
+            "m1": {
+              "name": "手机随手派活",
+              "done": "飞书 / 微信随手发一句话派活 ✓"
+            },
+            "m2": {
+              "name": "公司 Linux",
+              "done": "公司 Linux · Claude Code 延迟 -72% ✓"
+            },
+            "m3": {
+              "name": "随身笔记本",
+              "done": "随身 MacBook · Codex 生成对比报告 ✓"
+            },
+            "m4": {
+              "name": "家里 Mini",
+              "done": "家里 Mac Mini · 42 项回归全绿 ✓"
+            }
+          },
+          "deliverables": {
+            "d1": {
+              "title": "索引重构",
+              "tag": "P99 -72% ✓"
+            },
+            "d2": {
+              "title": "压测简报",
+              "tag": "已推手机 ✓"
+            },
+            "d3": {
+              "title": "过夜回归",
+              "tag": "42/42 全绿 ✓"
+            }
+          },
+          "bridgeBadge": "手机一句话 · 3 台本机并行狂奔"
+        }
+      }
+    },
+    "finale": {
+      "title": "✨ 准备组队出活了吗？",
+      "subtitle": "38 秒品牌短片 · 多人，多机，让所有电脑上的 AI 像真团队一样并肩干活。",
+      "ctaTitle": "把你的电脑和团队，\n连进同一个 AI 工作空间。",
+      "ctaSubtitle": "先从一台电脑跑起来，直接用你熟悉的 CLI 与现有 Coding Plan，随时加挂常驻机或拉队友进群。",
+      "ctaPrimary": "下载客户端",
+      "ctaSecondary": "打开网页版"
+    },
+    "interactiveTitle": {
+      "prefix1": "连起",
+      "who": {
+        "0": "每个人的电脑",
+        "1": "你的 3 台电脑",
+        "2": "异地搭档的电脑"
+      },
+      "suffix1": "，",
+      "prefix2": "让 AI 像",
+      "team": {
+        "0": "一支真团队",
+        "1": "24h 老搭档",
+        "2": "默契研发组"
+      },
+      "suffix2": "干活。",
+      "sticker": "⚡ 少盯 80% 窗口",
+      "clickHint": "点击切换"
     }
   },
   "crewdenDownload": {
@@ -3180,48 +3352,49 @@
     },
     "example": "产品使用示例",
     "setup": {
-      "title": "先拥有自己的空间。",
-      "intro": "先和自己的个人助手开始合作，需要时再邀请同事和专职 AI 同事。",
+      "sticker": "🚀 快速开始",
+      "title": "三步连好第一台电脑，\n随时拉队友进群。",
+      "intro": "先用一台电脑跑起本地 AI 搭档，随时加挂常驻机器或拉真人同事进群。",
       "account": {
-        "title": "创建账号",
-        "body": "拥有个人空间。可以先进去看看，稍后继续设置。"
+        "title": "装客户端，连上本机",
+        "body": "桌面端自带常驻节点，打开即连好你的第一台电脑，代码与密钥留在本机磁盘。"
       },
       "computer": {
-        "title": "连接一台电脑",
-        "body": "为助手提供执行任务、处理文件的工作环境。"
+        "title": "接入熟悉的 Claude Code / Codex",
+        "body": "直接调用你本机配好的满血 CLI 与 Skills，复用已有的 Coding Plan 或 API Key。"
       },
       "assistant": {
-        "title": "接入模型，认识助手",
-        "body": "连接模型服务，为助手命名，在聊天里约定它如何帮你。"
+        "title": "拉多台电脑或队友进群",
+        "body": "连上常驻 Mac Mini / Linux，或邀同事带着各自电脑进群，人机长期并肩出活。"
       },
-      "requirements": "开始运行助手，需要一台可以保持在线的电脑，以及模型 API 或支持的订阅授权。模型费用由对应服务商收取。"
+      "requirements": "使用 Intel Mac、Linux / WSL，或想在常驻服务器上挂接 24/7 无界面节点？"
     },
     "questions": {
-      "title": "开始之前，你可能想知道",
-      "intro": "把使用条件和边界说清楚，再决定如何开始。",
+      "sticker": "💬 常见问题",
+      "title": "你可能关心的几个问题",
       "solo": {
         "question": "只有我一个人，也能用吗？",
-        "answer": "可以。你可以先使用私人空间和个人助手，让它协助自己的工作。以后参加团队时，继续使用同一个个人助手；专职 AI 同事则按需要配置和协作。"
+        "answer": "完全可以，个人多机就是最爽的起步方式。把你的随身笔记本、家里常驻 Mac Mini 或办公室 Linux 连进同一个空间，出门用手机发一句话就能调度多台电脑并行改码、跑测试；以后随时再拉真人队友进群。"
       },
       "ready": {
-        "question": "注册后就能直接让助手工作吗？",
-        "answer": "注册会创建账号和个人空间。要运行自己的助手，还需要连接电脑、接入模型服务，再完成助手设置。设置过程有引导，也可以中途离开，之后继续。"
+        "question": "注册后多久能让 AI 开始干真活？",
+        "answer": "注册即进入网页工作台；装好桌面客户端（或一行命令装好后台节点），连上你本机已有的 Claude Code、Codex 或模型 API Key，约 2 分钟就能在本地真实仓库里派活。"
       },
       "models": {
-        "question": "模型需要自己准备吗？",
-        "answer": "需要。你可以连接模型 API，或使用当前产品支持的订阅授权。具体可用方式会在设置中列出，费用由对应模型服务商收取。"
+        "question": "可以直接用我现有的 Coding Plan 订阅或 API Key 吗？",
+        "answer": "可以直接用。无论是你已经在用的 Claude Code（Pro / Max）、Codex（Plus / Pro）等 Coding Plan，还是自有模型 API Key，都能在各自电脑上原样接入运行，无需重复购买订阅。"
       },
       "privacy": {
-        "question": "我的私人聊天会被团队看到吗？",
-        "answer": "参加团队不会自动公开你的个人助手私聊和私人工作。团队协作遵循聊天成员与资源权限；助手代表你向其他人发送内容时，还需要符合你的授权和信息披露范围。"
+        "question": "我的私人聊天和本地代码会被团队看到吗？",
+        "answer": "不会。你与个人助手的私聊严格归你私有；源代码和 SSH 密钥始终留在各自电脑的本机磁盘执行，无需上传到共享云端沙箱。群内协作完全遵循房间成员与你的显式授权。"
       },
       "offline": {
-        "question": "关掉电脑后，助手还会工作吗？",
-        "answer": "助手在连接的电脑上执行。电脑离线时，依赖它的执行会暂停或不可用；恢复连接后才能继续处理。你可以从手机或其他浏览器查看与沟通，但执行电脑仍需要在线。"
+        "question": "关掉笔记本后，助手还能继续干活吗？",
+        "answer": "任务运行在承载该 Agent 的电脑上。若你只连了一台笔记本，合盖时它上面的任务会安全暂停、开盖即续；只要再挂一台常驻家里的 Mac Mini、办公室 Linux 或云服务器做 24/7 节点，合上笔记本睡觉时 AI 小队照样通宵改码、跑回归并把早报推到你手机！"
       },
       "roles": {
-        "question": "专职 AI 同事是已经配置好的岗位吗？",
-        "answer": "你可以根据工作需要创建和配置专职 AI 同事，设定职责、模型、工作环境与工具能力。官网中的研发、QA 等角色用于解释协作方式，不表示注册后已自动配置或验证了这些岗位。"
+        "question": "怎么配置后端、QA、文档这些专职 AI 同事？",
+        "answer": "点几下即可创建专职 AI 同事：设定职责提示词、指定宿主电脑与工具权限，拉进项目群就能开工。它们会长期驻留房间，随团队协作不断沉淀共享项目记忆。"
       }
     },
     "companions": {
