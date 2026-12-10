@@ -1,6 +1,6 @@
 # Personal Agent (Delta)
 
-> 目标契约: [personal-agent.md](../../../../specs/gateway/personal-agent.md)
+> 目标契约: [personal-agent.md](../../../../../specs/gateway/personal-agent.md)
 
 ## MODIFIED Requirements
 
