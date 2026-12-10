@@ -10,9 +10,11 @@ description: "读取长期主体的 Markdown 记忆，响应记住/纠正和停�
 ## 读取与自主核实
 
 先判断当前常驻的 `MEMORY.md` 是否已足以回答或执行用户当轮请求：
-- 记忆已清楚回答问题或给出明确偏好/立场/联系人时，直接应用，不做无谓的历史翻查；
+- 记忆已清楚回答问题或给出明确偏好/立场/联系人，且不存在更新的实时工具/外部系统状态冲突时，直接应用，不做无谓的历史翻查；
+- **行动前实时状态优先于历史记忆快照**：记忆反映的是写入当时的历史认知。面对通讯录、日历、CRM、PR、代码文件或在线服务等易变外部状态，只要当轮实时工具查询结果与记忆冲突，必须无条件采信当轮实时观察并据此行动，严禁以过时记忆覆盖实时结果；
 - 需要查找不在首页的二级页面时，先按需读取记忆库根目录的 `_index.md`（宿主自动维护的全库目录，不进日常常驻上下文）定位路径与别名，再用 `read`/`glob`/`grep` 读取完整相关章节；
-- 当原文精确措辞、具体数字、时间线顺序、冲突说法可能改变结论，或记忆中缺少线索时，按记忆中的 `message_id` 用 `read_messages` 直读，或用 `search_messages`（支持中英词法排序与可选 `alternates`）检索聊天原文。
+- 当原文精确措辞、具体数字、时间线顺序、冲突说法可能改变结论，或记忆中缺少线索时，按记忆中的 `message_id` 用 `read_messages` 直读，或用 `search_messages`（支持中英词法排序与可选 `alternates`）检索聊天原文；
+- **Crewden 站内消息/会话链接边界**：`source.url`、`conversation_url` 等 `/chat/...` 链接仅限在 Crewden IM 站内且接收方有权访问原会话/原消息的对话中引用；不得跨权限贴入他人无权打开的对话，严禁写入外部文档、邮件、PR 评论、CRM 备注或第三方外部聊天等任何外部系统工具（面向外部系统用自然语言说明时间、人物与事实即可）。
 
 常规文件工具没有语义召回保证；整句匹配失败时换主题词或查 `_index.md`，不声称历史不存在。不可自动读其他主体库或 Git 旧版来当当前事实。全局模式主体（PA 与全局独立专家）的 `knowledge/proactivity-signals.md` 是离线 Dreaming 专用的单次隐式信号观察池，前台对话与主动唤醒切勿读取或检索，只依据 `MEMORY.md` 中已确认的主动性偏好行事。
 
@@ -27,7 +29,7 @@ description: "读取长期主体的 Markdown 记忆，响应记住/纠正和停�
   - `entities/`、`knowledge/`：同上，原地维护；`knowledge/*.md` 同样保持去案例化，单次任务经过与工具回执留在 `work-history/` 或 `projects/completed/` 并通过相对链接引用（全局独立专家含 `knowledge/proactivity-signals.md`，单会话专家不使用该文件）；
   - `projects/`：在途项目（过大就地按子主题拆页；彻底结项移入 `projects/completed/`，上限 `32,000` 码元）；
   - `work-history/`：某工作或里程碑的复盘（上限 `32,000` 码元，不承接主题页溢出）。
-- **`_index.md`**：宿主在每次 Dreaming 校验通过后 0-LLM 自动生成并提交的全库目录（排除 `MEMORY.md`、`_index.md`、`timeline/**`、`work-history/**` 与 `knowledge/proactivity-signals.md`），模型绝不手动写入或编辑。
+- **`_index.md`**：宿主在每次 Dreaming 校验通过后 0-LLM 自动生成并提交的全库目录（排除 `MEMORY.md`、`_index.md`、`timeline/**`、`work-history/**` 与 `knowledge/proactivity-signals.md`），模型绝不手动写入或编辑。二级页面 frontmatter 的 `aliases` 应保持 3–6 个高区分度短词/品类词（宿主生成 `_index.md` 时单页硬限最多 6 条去重短词、单条 ≤ 32 码元且拼接总长 ≤ 80 码元，自动清洗 `|`）；Dreaming 首轮 `<memory_index>` 维持 `4,000` 码元预算，采用不含别名的紧凑清单视图高密度覆盖活跃主题与工作流。
 
 项目限定内容优先项目/事项页；人物限定内容优先人物页；跨事项理解放知识；日期/工作记录放历史。已有页优先局部增量更新（`edit`），不按聊天或阶段整页重写。相同名字不等于相同主体。无内容不预建空目录；一级目录严格按角色规范（PA：`entities`、`knowledge`、`workstreams`、`timeline`；专家：`entities`、`knowledge`、`projects`、`work-history`），不新增顶级 `archive/`。
 
