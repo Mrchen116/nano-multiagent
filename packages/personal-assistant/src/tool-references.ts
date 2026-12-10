@@ -546,6 +546,11 @@ export class ToolReferences {
       }
       out.thread = thread;
     }
+    if (out.system_notice && typeof out.system_notice === 'object' && !Array.isArray(out.system_notice)) {
+      const notice = { ...out.system_notice as ObjectValue };
+      if (typeof notice.source_message_id === 'string') notice.source_message_id = this.messageRef(agent, notice.source_message_id);
+      out.system_notice = notice;
+    }
     return out;
   }
 

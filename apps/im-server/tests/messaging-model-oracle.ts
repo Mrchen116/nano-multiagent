@@ -172,13 +172,20 @@ export function assertMessagingInvariants(model: OracleModel, sut: RealMessaging
       expect(obsRows.length, `I2 unexpected observation for ${messageId}`).toBe(0);
     }
 
-    // I4: Multi-agent delivery_status aggregation monotonicity
+    // I4: Multi-agent delivery_status aggregation monotonicity (global processing failures emit attributed notices instead of regressing sender status)
     if (activeRelays.length === 0) {
       if (tracked.initialPending) {
         expect(msgRow!.delivery_status, `I4 empty-relays status for ${messageId}`).toBe("completed");
       }
     } else if (activeRelays.every(r => r.receipt_status !== null)) {
-      const expectedStatus = activeRelays.some(r => r.status === "failed") ? "failed" : "completed";
+      const failedGlobalNotices = new Set(
+        all(db, "SELECT relay_task_id FROM agent_failure_notices WHERE source_message_id=?", messageId)
+          .map(row => String(row.relay_task_id)),
+      );
+      const regressingFailure = activeRelays.some(
+        r => r.status === "failed" && !failedGlobalNotices.has(String(r.relay_task_id)),
+      );
+      const expectedStatus = regressingFailure ? "failed" : "completed";
       expect(msgRow!.delivery_status, `I4 settled status for ${messageId}`).toBe(expectedStatus);
     } else if (tracked.initialPending) {
       expect(msgRow!.delivery_status, `I4 unsettled status for ${messageId}`).toBe("pending");

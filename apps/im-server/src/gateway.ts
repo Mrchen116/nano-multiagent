@@ -1,6 +1,17 @@
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
+import {
+  authorizedAgentStatusRecipients,
+  desensitizedFailureNoticeContent,
+  isViewerAgentOwner,
+  projectAgentHealthForViewer,
+  projectFailureNoticeForViewer,
+  readAgentHealth,
+  recordBounceIfAllowed,
+  upsertAgentHealth,
+} from './agent-health.js';
+import { classifyAgentFailure, sanitizeFailureDetail, type AgentFailureCategory } from '@nano/product-contracts';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { NodeRpc } from './node-rpc.js';
@@ -202,11 +213,34 @@ export class Gateway {
     for (const agent of all(this.ctx.db,
       "SELECT agent_id FROM agent_profiles WHERE node_id=? AND owner_id=? AND is_stale=0",
       connection.node_id, connection.owner_id)) {
-      this.broadcast([connection.owner_id], {
+      const recipients = authorizedAgentStatusRecipients(this.ctx.db, String(agent.agent_id));
+      const health = readAgentHealth(this.ctx.db, String(agent.agent_id));
+      this.broadcast(recipients.length ? recipients : [connection.owner_id], {
         op: "event", event_type: "agent.status_changed",
-        data: { agent_id: agent.agent_id, node_id: connection.node_id, status },
+        data: {
+          agent_id: agent.agent_id,
+          node_id: connection.node_id,
+          status,
+          ...(health ? { health } : {}),
+        },
       });
     }
+  }
+  publishAgentHealth(agentId: string, nodeId: string, health: Row) {
+    const node = one(this.ctx.db, 'SELECT status FROM nodes WHERE node_id=?', nodeId);
+    const status = String(node?.status ?? (this.isOnline(nodeId) ? 'online' : 'offline'));
+    const recipients = authorizedAgentStatusRecipients(this.ctx.db, agentId);
+    if (!recipients.length) return;
+    this.broadcast(recipients, {
+      op: 'event',
+      event_type: 'agent.status_changed',
+      data: {
+        agent_id: agentId,
+        node_id: nodeId,
+        status,
+        health,
+      },
+    });
   }
   revokeNode(id: string) {
     const connection = this.nodes.get(id);
@@ -342,16 +376,42 @@ export class Gateway {
     }
   }
   private scopeFrameForRecipient(frame: Row, recipientUserId: string): Row {
+    let next = frame;
     if (
-      frame.event_type === "message.created"
-      && frame.data
-      && typeof frame.data.client_idempotency_key === "string"
-      && frame.data.sender_user_id !== recipientUserId
+      next.event_type === "message.created"
+      && next.data
+      && typeof next.data.client_idempotency_key === "string"
+      && next.data.sender_user_id !== recipientUserId
     ) {
-      const { client_idempotency_key: _, ...rest } = frame.data;
-      return { ...frame, data: rest };
+      const { client_idempotency_key: _, ...rest } = next.data;
+      next = { ...next, data: rest };
     }
-    return frame;
+    if (
+      (next.event_type === "message.created" || next.event_type === "message.reconciled")
+      && next.data?.system_notice
+      && typeof next.data.system_notice === "object"
+      && (next.data.system_notice as { kind?: unknown }).kind === "agent_processing_failed"
+    ) {
+      const projectedNotice = projectFailureNoticeForViewer(this.ctx.db, next.data.system_notice, recipientUserId);
+      next = { ...next, data: { ...next.data, system_notice: projectedNotice } };
+    }
+    if (
+      next.event_type === "agent.status_changed"
+      && next.data
+      && typeof next.data.agent_id === "string"
+      && next.data.health
+      && typeof next.data.health === "object"
+    ) {
+      const isOwner = isViewerAgentOwner(this.ctx.db, recipientUserId, next.data.agent_id);
+      const rawHealth = next.data.health as { state?: string };
+      const projectedHealth = projectAgentHealthForViewer(
+        next.data.health,
+        isOwner,
+        { includeHealthy: rawHealth.state === 'healthy' },
+      );
+      next = { ...next, data: { ...next.data, health: projectedHealth } };
+    }
+    return next;
   }
   validBrowserSessionIds(sessionIds: string[]): Set<string> {
     if (!sessionIds.length) return new Set();
@@ -415,13 +475,36 @@ export class Gateway {
     b.ready = true;
     // Presence is transient: close the gap between the browser's HTTP snapshot
     // and this subscription without adding status rows to the chat event cursor.
+    const viewerRow = one(db, 'SELECT id,owner_id,membership_status,personal_space_enabled FROM users WHERE id=?', b.userId);
+    const viewerOwnerId = viewerRow?.owner_id ?? b.userId;
     for (const node of all(db,
-      "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=?", b.userId)) {
+      "SELECT node_id,status,last_heartbeat_at,last_error FROM nodes WHERE owner_id=?", viewerOwnerId)) {
       this.write(b.socket, { op: "event", event_type: "node.status_changed", data: node });
     }
-    for (const agent of all(db,
-      "SELECT a.agent_id,a.node_id,n.status FROM agent_profiles a JOIN nodes n ON n.node_id=a.node_id AND n.owner_id=a.owner_id WHERE a.owner_id=? AND a.is_stale=0", b.userId)) {
-      this.write(b.socket, { op: "event", event_type: "agent.status_changed", data: agent });
+    const visibleAgents = all(
+      db,
+      `SELECT a.agent_id,a.owner_id,a.space_id,a.collaboration_scope,a.node_id,COALESCE(n.status,'offline') AS status
+       FROM agent_profiles a
+       LEFT JOIN nodes n ON n.node_id=a.node_id
+       WHERE a.is_stale=0 AND a.node_id IS NOT NULL`,
+    );
+    for (const agent of visibleAgents) {
+      const isOwner = agent.owner_id === viewerOwnerId;
+      if (!isOwner && (!viewerRow || !authorizedAgentStatusRecipients(db, String(agent.agent_id)).includes(b.userId))) {
+        continue;
+      }
+      const health = projectAgentHealthForViewer(readAgentHealth(db, String(agent.agent_id)), isOwner);
+      if (!isOwner && !health) continue;
+      this.write(b.socket, {
+        op: "event",
+        event_type: "agent.status_changed",
+        data: {
+          agent_id: agent.agent_id,
+          node_id: agent.node_id,
+          status: agent.status,
+          ...(health ? { health } : {}),
+        },
+      });
     }
   }
   register(c: Connection, p: Row): Row {
@@ -876,6 +959,229 @@ export class Gateway {
       if (p.delivery_status === 'read') return ack({relay_task_id:p.relay_task_id});
       if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
+      const retryNoticeRow = one(
+        db,
+        'SELECT * FROM agent_failure_notices WHERE active_retry_relay_id=?',
+        p.relay_task_id,
+      );
+      if (retryNoticeRow && (p.delivery_status === 'completed' || p.delivery_status === 'failed')) {
+        const ts = now();
+        let healthBroadcast: Row | null = null;
+        let reconciledEventId: number | null = null;
+        let updatedNoticeMsg: ChatMessage | null = null;
+        transaction(db, () => {
+          db.prepare(
+            "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
+          ).run(p.delivery_status, p.delivery_status, p.detail ?? null, ts, p.relay_task_id);
+          const existingNoticeMsg = s.records.conversationMessage(String(retryNoticeRow.conversation_id), String(retryNoticeRow.notice_message_id));
+          const existingNotice = (existingNoticeMsg.system_notice ?? {}) as Record<string, unknown>;
+          if (p.delivery_status === 'completed') {
+            const nextNotice = { ...existingNotice, retry_state: 'recovered' };
+            db.prepare('UPDATE messages SET system_notice_json=? WHERE id=?')
+              .run(JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
+            db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
+              .run(ts, retryNoticeRow.notice_message_id);
+            const hr = upsertAgentHealth(db, { agent_id: String(targetAgent.agent_id), state: 'healthy', occurred_at: ts });
+            if (hr.changed) healthBroadcast = hr.record;
+          } else {
+            const classified = classifyAgentFailure({
+              code: typeof p.error_code === 'string' ? p.error_code : undefined,
+              message: typeof p.detail === 'string' ? p.detail : undefined,
+              model: typeof p.failed_model === 'string' ? p.failed_model : undefined,
+            });
+            const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
+            const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
+            const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
+            const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
+            const hr = upsertAgentHealth(db, {
+              agent_id: String(targetAgent.agent_id),
+              state: 'degraded',
+              failure_category: category,
+              failed_model: failedModel,
+              turn_id: turnId,
+              detail,
+              occurred_at: ts,
+            });
+            healthBroadcast = hr.record;
+            const nextNotice = {
+              ...existingNotice,
+              failure_category: category,
+              failed_model: failedModel,
+              turn_id: turnId,
+              detail,
+              failed_at: ts,
+              retry_state: 'failed',
+            };
+            const safeContent = desensitizedFailureNoticeContent(String(targetAgent.display_name ?? targetAgent.agent_id), category);
+            db.prepare('UPDATE messages SET content=?,system_notice_json=? WHERE id=?')
+              .run(safeContent, JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
+            db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
+              .run(ts, retryNoticeRow.notice_message_id);
+          }
+          updatedNoticeMsg = s.message(String(retryNoticeRow.notice_message_id));
+          const ev = s.records.event(
+            String(retryNoticeRow.conversation_id),
+            String(retryNoticeRow.notice_message_id),
+            'message.reconciled',
+            { ...updatedNoticeMsg, message_id: retryNoticeRow.notice_message_id },
+            'completed',
+            false,
+          );
+          reconciledEventId = ev.event_id;
+          reconcileMessageDeliveryStatus(db, relay.message_id);
+        });
+        if (healthBroadcast) {
+          this.publishAgentHealth(String(targetAgent.agent_id), String(targetAgent.node_id), healthBroadcast);
+        }
+        if (reconciledEventId !== null && updatedNoticeMsg) {
+          const msg = updatedNoticeMsg as ChatMessage;
+          this.broadcast('conversation-readers', {
+            op: 'event',
+            event_id: reconciledEventId,
+            conversation_id: msg.conversation_id,
+            message_id: msg.id,
+            event_type: 'message.reconciled',
+            delivery_status: msg.delivery_status,
+            created_at: msg.created_at,
+            data: { ...msg, message_id: msg.id, event_id: reconciledEventId },
+          });
+        }
+        s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', p, p.delivery_status);
+        s.delivery.receipt(c.node_id, p.relay_task_id);
+        return ack({ relay_task_id: p.relay_task_id });
+      }
+      const isInterruptedReceipt =
+        p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted';
+      if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
+        const ts = now();
+        const classified = classifyAgentFailure({
+          code: typeof p.error_code === 'string' ? p.error_code : undefined,
+          message: typeof p.detail === 'string' ? p.detail : undefined,
+          model: typeof p.failed_model === 'string' ? p.failed_model : undefined,
+        });
+        const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
+        const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
+        const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
+        const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
+
+        let healthRecord: Row | null = null;
+        let createdNotice: ChatMessage | null = null;
+        let bounceAgentProfile: Row | null = null;
+
+        transaction(db, () => {
+          db.prepare(
+            "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
+          ).run(p.delivery_status, p.delivery_status, detail ?? category, ts, p.relay_task_id);
+          const hr = upsertAgentHealth(db, {
+            agent_id: String(targetAgent.agent_id),
+            state: 'degraded',
+            failure_category: category,
+            failed_model: failedModel,
+            turn_id: turnId,
+            detail,
+            occurred_at: ts,
+          });
+          healthRecord = hr.record;
+          const existing = one(db, 'SELECT * FROM agent_failure_notices WHERE relay_task_id=?', p.relay_task_id);
+          if (!existing) {
+            const sourceMsg = one(
+              db,
+              'SELECT id, conversation_id, sender_user_id, sender_type, thread_root_id FROM messages WHERE id=?',
+              relay.message_id,
+            );
+            const senderUsername = sourceMsg
+              ? one(db, 'SELECT username FROM users WHERE id=?', sourceMsg.sender_user_id)?.username
+              : undefined;
+            const senderAgentId = typeof senderUsername === 'string' && senderUsername.startsWith('agent:')
+              ? senderUsername.slice(6)
+              : null;
+            const notifyAgentId = senderAgentId && senderAgentId !== targetAgent.agent_id ? senderAgentId : null;
+            const displayName = String(targetAgent.display_name ?? targetAgent.agent_id);
+            const noticePayload = {
+              kind: 'agent_processing_failed' as const,
+              agent_id: String(targetAgent.agent_id),
+              agent_display_name: displayName,
+              source_message_id: String(relay.message_id),
+              relay_task_id: String(p.relay_task_id),
+              failure_category: category,
+              failed_model: failedModel,
+              turn_id: turnId,
+              failed_at: ts,
+              retry_state: 'failed' as const,
+              retry_count: 0,
+              detail,
+              notify_agent_id: notifyAgentId,
+            };
+            const safeContent = desensitizedFailureNoticeContent(displayName, category);
+            const systemUserId = s.agentUser(String(targetAgent.agent_id)).id;
+            createdNotice = s.insertMessage(
+              relay.conversation_id,
+              systemUserId,
+              'system',
+              safeContent,
+              [],
+              `agent-failure-notice:${p.relay_task_id}`,
+              'completed',
+              {
+                system_notice: noticePayload,
+                thread_root_id: sourceMsg?.thread_root_id ?? undefined,
+                publish: false,
+              },
+            );
+            db.prepare(
+              `INSERT INTO agent_failure_notices(relay_task_id,notice_message_id,conversation_id,source_message_id,failed_agent_id,retry_count,active_retry_relay_id,created_at,updated_at)
+               VALUES(?,?,?,?,?,0,NULL,?,?)`,
+            ).run(
+              p.relay_task_id,
+              createdNotice.id,
+              relay.conversation_id,
+              relay.message_id,
+              targetAgent.agent_id,
+              ts,
+              ts,
+            );
+            if (
+              notifyAgentId
+              && recordBounceIfAllowed(db, {
+                conversationId: String(relay.conversation_id),
+                failedAgentId: String(targetAgent.agent_id),
+                notifyAgentId,
+                healthEpoch: hr.record.health_epoch,
+                noticeMessageId: createdNotice.id,
+              })
+            ) {
+              bounceAgentProfile = one(
+                db,
+                'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0',
+                notifyAgentId,
+              ) ?? null;
+            }
+          }
+          reconcileMessageDeliveryStatus(db, relay.message_id);
+        });
+
+        if (healthRecord) {
+          this.publishAgentHealth(String(targetAgent.agent_id), String(targetAgent.node_id), healthRecord);
+        }
+        if (createdNotice) {
+          s.publishMessages([createdNotice], { deferDelivery: true });
+          if (bounceAgentProfile) {
+            s.dispatchMessageRelays(createdNotice, {
+              agents: [bounceAgentProfile],
+              keyPrefix: 'failure-bounce',
+            });
+          }
+        }
+        s.event(
+          relay.conversation_id,
+          relay.message_id,
+          "relay.delivery_receipt",
+          p,
+          p.delivery_status,
+        );
+        s.delivery.receipt(c.node_id, p.relay_task_id);
+        return ack({ relay_task_id: p.relay_task_id });
+      }
       db.prepare(
         "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
       ).run(p.delivery_status, p.delivery_status, p.detail ?? null, now(), p.relay_task_id);
@@ -889,6 +1195,23 @@ export class Gateway {
       );
       s.delivery.receipt(c.node_id,p.relay_task_id);
       return ack({ relay_task_id: p.relay_task_id });
+    }
+    if (type === 'agent.health.report') {
+      const agent = this.requireAgent(c, String(p.agent_id));
+      const state = p.state === 'degraded' ? 'degraded' : 'healthy';
+      const result = upsertAgentHealth(db, {
+        agent_id: String(agent.agent_id),
+        state,
+        failure_category: typeof p.failure_category === 'string' ? (p.failure_category as AgentFailureCategory) : null,
+        failed_model: typeof p.failed_model === 'string' ? p.failed_model : null,
+        turn_id: typeof p.turn_id === 'string' ? p.turn_id : null,
+        detail: typeof p.detail === 'string' ? p.detail : null,
+        occurred_at: typeof p.occurred_at === 'string' ? p.occurred_at : null,
+      });
+      if (result.changed) {
+        this.publishAgentHealth(String(agent.agent_id), String(agent.node_id), result.record);
+      }
+      return ack({ agent_id: String(agent.agent_id), state: result.record.state });
     }
     if (type === "node.streaming_delta") return ack(this.streaming(c, p));
     if (type === 'agent.session.ensure') {

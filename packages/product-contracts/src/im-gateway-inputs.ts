@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
+import {agentFailureCategorySchema, agentHealthStateSchema} from './agent-health.js';
 import {eventRequests} from './event-sources.js';
 import {taskHttp} from './im-task-http.js';
 import {
@@ -74,6 +75,14 @@ export const gatewayInputs = {
     kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),
   'agent.lifecycle.report':agent.extend({revision:number,observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),process_instance_id:id.nullable(),
     confirmed_at:text.nullish(),error_code:text.nullish(),error_detail:text.nullish()}),
+  'agent.health.report':agent.extend({
+    state:agentHealthStateSchema,
+    failure_category:agentFailureCategorySchema.nullish(),
+    failed_model:text.nullish(),
+    turn_id:text.nullish(),
+    detail:text.nullish(),
+    occurred_at:text.nullish(),
+  }),
   'agent.deletion.work':deletion.extend({manifest:z.object({journal_id:id,entries:z.array(z.object({seq:number.positive(),event_id:id}))})}),
   'agent.deletion.report':deletion.extend({state:z.enum(['deleting','failed','deleted']),error_detail:text.optional()}),
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),

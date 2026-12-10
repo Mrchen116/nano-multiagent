@@ -1179,3 +1179,40 @@ AFTER DELETE ON messages
 BEGIN
   DELETE FROM messages_fts WHERE message_id = OLD.id;
 END;
+
+CREATE TABLE IF NOT EXISTS agent_health (
+  agent_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'healthy',
+  health_epoch INTEGER NOT NULL DEFAULT 0,
+  failure_category TEXT,
+  failed_model TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_failure_at TEXT,
+  last_failure_turn_id TEXT,
+  detail TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_bounces (
+  conversation_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  notify_agent_id TEXT NOT NULL,
+  health_epoch INTEGER NOT NULL,
+  notice_message_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, failed_agent_id, notify_agent_id, health_epoch)
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_notices (
+  relay_task_id TEXT PRIMARY KEY,
+  notice_message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  active_retry_relay_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_message ON agent_failure_notices(notice_message_id);
+CREATE INDEX IF NOT EXISTS agent_failure_notices_retry ON agent_failure_notices(active_retry_relay_id);

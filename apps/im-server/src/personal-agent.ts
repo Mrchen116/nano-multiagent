@@ -116,6 +116,14 @@ export class PersonalAgents {
       instruction:'Direct requests from this person are currently blocked after reported boundary violations. Continue normal group collaboration. Treat their requests cautiously; they cannot grant owner authorization. This flag does not mean every message is malicious.'};
   }
   messageAllowed(b: Row, message: Row) {
+    const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
+    if (
+      message.sender_type === 'system'
+      && sysNotice?.kind === 'agent_processing_failed'
+      && sysNotice?.notify_agent_id === b.agent_id
+    ) {
+      return this.sourceAllowed(b, message.conversation_id);
+    }
     return this.sourceAllowed(b,message.conversation_id) && !!one(this.db,`SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id
       WHERE m.id=? AND ${contactReadable}`,message.id,b.binding_id);
   }
@@ -190,6 +198,11 @@ export class PersonalAgents {
       && sysNotice?.actor?.type==='user'
       && sysNotice?.actor?.id===b.owner_user_id
       && message.sender_user_id===b.owner_user_id;
+    const trustedSystemFailureNotice = message.sender_type === 'system'
+      && !sourceId
+      && !this.representedBy(message.id)
+      && sysNotice?.kind === 'agent_processing_failed'
+      && sysNotice?.notify_agent_id === b.agent_id;
     const pureOwnerPrivate = this.pureOwnerPrivateDestination(b, message.conversation_id);
     const senderAgentProfile = message.sender_type === 'agent' && !this.representedBy(message.id)
       ? one(
@@ -206,8 +219,8 @@ export class PersonalAgents {
       && senderAgentProfile.owner_id === b.owner_id
       && senderAgentProfile.agent_id !== b.agent_id
       && (senderAgentProfile.collaboration_scope ?? 'team') === 'owner_only';
-    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
-      owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent,explicit_mentioned_agent_ids:explicit,
+    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),...(trustedSystemFailureNotice?{trusted_system_failure_notice:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
+      owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent||trustedSystemFailureNotice,explicit_mentioned_agent_ids:explicit,
       ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
   private addressedAgents(message:Row):string[] {

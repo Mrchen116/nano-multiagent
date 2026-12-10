@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {agentFailureCategorySchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
 import { chatHttp, decodeRelayInput } from './im-chat-http.js';
 import { personalHttp, personalPolicy } from './im-personal-http.js';
 import { controlHttp } from './im-control-http.js';
@@ -27,7 +28,12 @@ const paResult=z.object({state:text,conversation_id:id});
 const proposal=z.object({proposal_ref:id,payload_digest:id,evidence_digest:id,policy_revision:integer,state:text,
   evidence:z.object({owner_guard:text,policy:personalPolicy,owner_user_id:id,recipient:z.object({conversation_id:id,name:text,channel:text,members:z.array(record)}),
     payload:z.object({attachment_snapshots:z.array(record)}),recipient_ids:strings,sources:z.array(z.object({conversation_id:id,allowed:flag}))})});
-const confirmed=paResult.extend({state:z.literal('confirmed'),message_id:text.nullish(),result:record.optional()});
+const confirmed=paResult.extend({
+  state:z.literal('confirmed'),message_id:text.nullish(),result:record.optional(),
+  recipient_status:recipientStatusSchema.optional(),
+  recipient_health_category:agentFailureCategorySchema.nullish(),
+  unavailable_recipients:z.array(unavailableRecipientSchema).optional(),
+});
 const observation=z.object({event_id:integer,kind:id,policy_revision:integer,payload:record,created_at:text,
   conversation_id:text.nullish(),message_id:text.nullish(),lifecycle_revision:integer,channel:text,message:z.lazy(()=>chatHttp.createMessage.response).nullable()});
 const createStatus=z.discriminatedUnion('status',[

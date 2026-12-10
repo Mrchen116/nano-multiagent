@@ -1,6 +1,7 @@
 import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimes} from './worker-runtimes.js';
 import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
+import {agentHealthSummarySchema} from './agent-health.js';
 import {nodeUpdateView} from './im-node-update-http.js';
 import {nodeCommands} from './node-rpc.js';
 
@@ -18,6 +19,7 @@ const summary = z.looseObject({
   agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
+  health:agentHealthSummarySchema.nullish(),
 });
 export const profile = summary.extend({
   worker_policy:agentWorkerPolicySchema.nullish(),

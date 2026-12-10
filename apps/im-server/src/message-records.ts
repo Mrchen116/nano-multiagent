@@ -4,6 +4,7 @@ import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, Cha
 import { externalAvatarId } from './identity.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
+import { projectFailureNoticeForViewer } from './agent-health.js';
 import { fail, now, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
@@ -206,6 +207,10 @@ export class MessageRecords {
   /** Attach viewer-scoped thread unread count, sender-only idempotency echo, and receipt details. */
   senderView<T extends ChatMessage>(message: T, viewerId: string): T {
     let next: T = message;
+    if (next.system_notice) {
+      const projected = projectFailureNoticeForViewer(this.db, next.system_notice, viewerId);
+      if (projected !== next.system_notice) next = { ...next, system_notice: projected };
+    }
     if (viewerId && message.sender_user_id === viewerId) {
       const clientKey = ordinaryClientIdempotencyKey(message);
       if (clientKey) next = { ...next, client_idempotency_key: clientKey };

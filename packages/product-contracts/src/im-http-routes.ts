@@ -123,6 +123,7 @@ const routes = {
   '/im/v1/conversations/:conversation_id/messages/:message_id': read,
   '/im/v1/conversations/:conversation_id/messages/:message_id/context': read,
   '/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state': route({ ...get, PUT: 'json' }),
+  '/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing': route({ POST: 'json' }),
   '/im/v1/conversations/:conversation_id/participants': route({ POST: 'json' }),
   '/im/v1/conversations/:conversation_id/participants/:user_id': route({ DELETE: 'none' }),
   '/im/v1/conversations/:conversation_id/permissions/:request_id': route({ POST: 'json' }),
