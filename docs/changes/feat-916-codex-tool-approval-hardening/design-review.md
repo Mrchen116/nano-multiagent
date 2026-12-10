@@ -203,3 +203,47 @@ N/A（Round 1 首审）。
 
 - **`R2-W1`** — `accepted`：将 `design.md` 全部 `<pending_action>` 统一更正为实际 wire tag `<planned_action>`（与 `codex-context.ts:357,458` 及 `codexPolicy()` 提示词指引一致）。
 - **`R2-R1`** — `accepted`：在 `design.md` §D2 既有单测同步清单补入 `approval-sources.test.ts:223`（`"pa_agent_id":"pa"` → `pa_agent_id=pa`）。
+
+## Round 3
+
+### Metadata
+
+- **Reviewer**: independent-design-reviewer (subagent `e116a0f0-efa7-418d-b792-330a91c69443`, incorporating `agent-context-review` design-mode analysis)
+- **Target**: `docs/changes/feat-916-codex-tool-approval-hardening/design.md` @ commit `e4b813985` (`cd9e071bd..e4b813985`)
+- **review_mode**: `closure`
+- **mode_reason**: 本轮仅针对 Round 2 的唯一 WARNING（`R2-W1`）与可选建议（`R2-R1`）做了局部文字与测试同步清单闭环，未触及其他设计决策、`spec.md` 或 `specs/gateway/tool-approval.md`；其余全部项 `retained_from: Round 1` / `Round 2`。
+- **started_at**: `2026-12-10T01:50:12Z`
+- **completed_at**: `2026-12-10T01:50:45Z`
+- **duration**: `33s`
+
+### Verdict
+
+**Approved** — 0 CRITICAL, 0 WARNING, 0 Recommendations
+
+### Coverage 与证据
+
+- **闭环核验（`cd9e071bd..e4b813985`）**：
+  - 实查 `git diff cd9e071bd..e4b813985 -- docs/changes/feat-916-codex-tool-approval-hardening/design.md` 并全目录 grep `pending_action`：确认 `design.md` 中全部 5 处 `<pending_action>`（L113、L118、L168、L191、L209）已统一修正为与真实运行时 `codex-context.ts:357,458` 一致的 `<planned_action>`，`spec.md`、`design.md`、`specs/gateway/tool-approval.md` 均无残留 `<pending_action>`；
+  - 确认 `design.md` §D2 L119 已同步补充 `approval-sources.test.ts:223`（`"pa_agent_id":"pa"` → `pa_agent_id=pa`）；
+  - 未受影响项（架构红线、D1–D6 核心机制、Agent Context 规则、delta-spec、五端对齐矩阵、Milestone M1 与评测契约）`retained_from: Round 1` 与 `Round 2`。
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R2-W1` | 将 `design.md` 全部 `<pending_action>` 更正为 `<planned_action>` | `git diff cd9e071bd..e4b813985` 确认 5 处全部替换完毕且 `rg pending_action` 在 `spec.md`/`design.md`/`specs/` 中零命中。 | `closed` |
+| `R2-R1` | 在 D2 既有单测同步清单补充 `approval-sources.test.ts:223` | `design.md` L119 已补充该项说明。 | `closed` |
+
+### Issues
+
+#### CRITICAL
+
+无。
+
+#### WARNING
+
+无。
+
+### Recommendations
+
+无。
