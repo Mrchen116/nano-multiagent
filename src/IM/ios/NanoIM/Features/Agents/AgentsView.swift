@@ -524,16 +524,44 @@ struct AgentCreateView: View {
     @State private var confirmWorkspace = false
     @State private var confirmLeave = false
     @State private var preview: AgentPrompt?
-    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && capabilities?.models.isEmpty == false && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
+    private var isExternalCli: Bool { draft.main_runtime != "dsh" }
+    private var mainRuntimes: [WorkerRuntimeCatalogItem] {
+        (capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? []).filter { $0.runtime != "dsh" }
+    }
+    private var readyCliRuntimes: [WorkerRuntimeCatalogItem] { mainRuntimes.filter { $0.ready_for_main == true } }
+    private var activeCliEntry: WorkerRuntimeCatalogItem? {
+        isExternalCli ? mainRuntimes.first(where: { $0.runtime == draft.main_runtime }) : nil
+    }
+    private var hasReadyMainRuntime: Bool {
+        if isExternalCli { return activeCliEntry?.ready_for_main == true }
+        return capabilities?.models.isEmpty == false || !readyCliRuntimes.isEmpty
+    }
+    private var canCreate: Bool { !busy && !pending && nodesError == nil && capabilities?.node_id == selectedNode && draft.initialRoleIsValid && draft.workerPolicyValidationError(capabilities: capabilities) == nil && !selectedNode.isEmpty && hasReadyMainRuntime && !draft.agent_id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!customWorkspace || !draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && nodes.first(where: { $0.id == selectedNode })?.status == "online" }
 
     @State private var addingFallback = ""
     @State private var showFallbacks = false
-    private var models: [AgentModelOption] { capabilities?.models ?? [] }
+    private var models: [AgentModelOption] {
+        if isExternalCli {
+            return (activeCliEntry?.models ?? []).map { opt in
+                let reasoning: AgentModelOption.Reasoning? = (opt.reasoning_efforts?.isEmpty == false)
+                    ? AgentModelOption.Reasoning(kind: "selectable", default: opt.default_reasoning_effort ?? opt.reasoning_efforts?.first, levels: opt.reasoning_efforts)
+                    : nil
+                return AgentModelOption(name: opt.id, provider: nil, reasoning: reasoning, display_name: opt.display_name, provider_display_name: nil)
+            }
+        }
+        return capabilities?.models ?? []
+    }
+    private var activeDefaultModel: String? {
+        isExternalCli ? activeCliEntry?.default_model : capabilities?.platform_default_model
+    }
     private var reasoning: AgentModelOption.Reasoning? {
-        models.first { $0.name == (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model) }?.reasoning
+        models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
     private var defaultModelLabel: String {
-        L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+        if isExternalCli {
+            return L("跟随引擎默认", "Engine default") + (activeDefaultModel.map { " · " + modelLabel($0) } ?? "")
+        }
+        return L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
     }
     private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
 
@@ -687,8 +715,8 @@ struct AgentCreateView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            if capabilities?.models.isEmpty == true {
-                                Text(L("还没有可用模型，请先添加模型服务。", "No models are available. Add a model service first."))
+                            if capabilities?.models.isEmpty == true && readyCliRuntimes.isEmpty {
+                                Text(L("还没有可用模型，请先添加模型服务或使用电脑端登录外部 CLI。", "No models are available. Add a model service or sign in to a local CLI on your computer."))
                                     .font(.caption)
                                     .foregroundStyle(.orange)
                                     .padding(.horizontal, 14)
@@ -921,6 +949,44 @@ struct AgentCreateView: View {
         }()
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
+            if !readyCliRuntimes.isEmpty || isExternalCli {
+                let dshAvailable = !(capabilities?.models.isEmpty ?? true)
+                Menu {
+                    Picker(L("主运行引擎", "Main runtime"), selection: Binding(
+                        get: { draft.main_runtime },
+                        set: { next in draft.switchMainRuntime(to: next) }
+                    )) {
+                        if dshAvailable || draft.main_runtime == "dsh" {
+                            Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
+                        }
+                        ForEach(readyCliRuntimes) { item in
+                            Text(WorkerRuntimeOrder.displayName(item.runtime)).tag(item.runtime)
+                        }
+                    }
+                } label: {
+                    CrewdenRow(
+                        L("主运行引擎", "Main runtime"),
+                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime),
+                        symbol: "terminal",
+                        tone: .brand
+                    ) {
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(capabilities == nil)
+
+                if isExternalCli {
+                    Text(L("该助手由电脑端外部 CLI 驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
+
+                CrewdenDivider()
+            }
+
             Menu {
                 Picker(L("主模型", "Primary model"), selection: Binding(
                     get: { draft.default_model },
@@ -967,81 +1033,83 @@ struct AgentCreateView: View {
                 CrewdenKeyValueRow(label: L("推理强度", "Reasoning effort"), value: reasoningDisplay)
             }
 
-            CrewdenDivider()
+            if !isExternalCli {
+                CrewdenDivider()
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
-            } label: {
-                CrewdenRow(
-                    L("备用模型", "Fallback models"),
-                    subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
-                    symbol: "arrow.triangle.branch",
-                    tone: .neutral
-                ) {
-                    HStack(spacing: 4) {
-                        Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
-                        Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
+                } label: {
+                    CrewdenRow(
+                        L("备用模型", "Fallback models"),
+                        subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
+                        symbol: "arrow.triangle.branch",
+                        tone: .neutral
+                    ) {
+                        HStack(spacing: 4) {
+                            Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
+                            Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                        }
                     }
                 }
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            if showFallbacks {
+                if showFallbacks {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
+                            HStack(spacing: 8) {
+                                Text("\(index + 1). " + modelLabel(model)).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button { draft.model_fallbacks.swapAt(index, index - 1) } label: { Image(systemName: "arrow.up") }
+                                    .buttonStyle(.crewdenChip).disabled(index == 0).accessibilityLabel(L("上移备用模型", "Move fallback up"))
+                                Button { draft.model_fallbacks.remove(at: index) } label: { Image(systemName: "minus") }
+                                    .buttonStyle(.crewdenChip).accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                            }
+                        }
+                        let candidates = models.filter {
+                            $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
+                                && !draft.model_fallbacks.contains($0.name)
+                        }
+                        Menu {
+                            ForEach(candidates) { model in
+                                Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
+                            }
+                        } label: {
+                            Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(NanoTheme.softAccent, in: Capsule())
+                        }
+                        .disabled(capabilities == nil || candidates.isEmpty)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+
+                CrewdenDivider()
+
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
-                        HStack(spacing: 8) {
-                            Text("\(index + 1). " + modelLabel(model)).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button { draft.model_fallbacks.swapAt(index, index - 1) } label: { Image(systemName: "arrow.up") }
-                                .buttonStyle(.crewdenChip).disabled(index == 0).accessibilityLabel(L("上移备用模型", "Move fallback up"))
-                            Button { draft.model_fallbacks.remove(at: index) } label: { Image(systemName: "minus") }
-                                .buttonStyle(.crewdenChip).accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                    HStack(spacing: 10) {
+                        CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("操作审批", "Operation approval")).font(.subheadline.weight(.medium))
+                            Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
+                                .font(.caption).foregroundStyle(NanoTheme.muted)
                         }
                     }
-                    let candidates = models.filter {
-                        $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
-                            && !draft.model_fallbacks.contains($0.name)
-                    }
-                    Menu {
-                        ForEach(candidates) { model in
-                            Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
-                        }
-                    } label: {
-                        Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NanoTheme.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(NanoTheme.softAccent, in: Capsule())
-                    }
-                    .disabled(capabilities == nil || candidates.isEmpty)
+                    CrewdenSegmentControl(
+                        options: [
+                            CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
+                            CrewdenSegmentOption(value: "cc", title: "CC"),
+                            CrewdenSegmentOption(value: "codex", title: "Codex"),
+                        ],
+                        selection: $draft.approval_mode
+                    )
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.vertical, 10)
             }
-
-            CrewdenDivider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("操作审批", "Operation approval")).font(.subheadline.weight(.medium))
-                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
-                            .font(.caption).foregroundStyle(NanoTheme.muted)
-                    }
-                }
-                CrewdenSegmentControl(
-                    options: [
-                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
-                        CrewdenSegmentOption(value: "cc", title: "CC"),
-                        CrewdenSegmentOption(value: "codex", title: "Codex"),
-                    ],
-                    selection: $draft.approval_mode
-                )
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
 
             if draft.work_mode != "single_thread" {
                 CrewdenDivider()

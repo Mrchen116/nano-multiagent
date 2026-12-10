@@ -11,6 +11,7 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
 
 enum AgentConfigSaveOutcome: Equatable {
     case saved
+    case needsRuntimeSwitch
     case needsScopeWiden
     case conflicted
     case pending
@@ -40,6 +41,7 @@ struct AgentConfigView: View {
     @State private var currentConfig: AgentConfig?
     @State private var confirmLeave = false
     @State private var confirmScopeWiden = false
+    @State private var confirmRuntimeSwitch = false
     @State private var preview: AgentPrompt?
     @State private var saved = false
     @State private var lifecycleUserID: String?
@@ -72,12 +74,35 @@ struct AgentConfigView: View {
         return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var models: [AgentModelOption] { capabilities?.models ?? [] }
+    private var isExternalCli: Bool { draft.main_runtime != "dsh" }
+    private var mainRuntimes: [WorkerRuntimeCatalogItem] {
+        (capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? []).filter { $0.runtime != "dsh" }
+    }
+    private var activeCliEntry: WorkerRuntimeCatalogItem? {
+        isExternalCli ? mainRuntimes.first(where: { $0.runtime == draft.main_runtime }) : nil
+    }
+    private var models: [AgentModelOption] {
+        if isExternalCli {
+            return (activeCliEntry?.models ?? []).map { opt in
+                let reasoning: AgentModelOption.Reasoning? = (opt.reasoning_efforts?.isEmpty == false)
+                    ? AgentModelOption.Reasoning(kind: "selectable", default: opt.default_reasoning_effort ?? opt.reasoning_efforts?.first, levels: opt.reasoning_efforts)
+                    : nil
+                return AgentModelOption(name: opt.id, provider: nil, reasoning: reasoning, display_name: opt.display_name, provider_display_name: nil)
+            }
+        }
+        return capabilities?.models ?? []
+    }
+    private var activeDefaultModel: String? {
+        isExternalCli ? activeCliEntry?.default_model : capabilities?.platform_default_model
+    }
     private var reasoning: AgentModelOption.Reasoning? {
-        models.first { $0.name == (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model) }?.reasoning
+        models.first { $0.name == (draft.default_model.isEmpty ? activeDefaultModel : draft.default_model) }?.reasoning
     }
     private var defaultModelLabel: String {
-        L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
+        if isExternalCli {
+            return L("跟随引擎默认", "Engine default") + (activeDefaultModel.map { " · " + modelLabel($0) } ?? "")
+        }
+        return L("平台默认", "Platform default") + (capabilities?.platform_default_model.map { " · " + modelLabel($0) } ?? "")
     }
     private func modelLabel(_ name: String) -> String { models.first { $0.name == name }?.displayLabel ?? name }
 
@@ -191,9 +216,15 @@ struct AgentConfigView: View {
             Button(L("离开", "Leave"), role: .destructive) { dismiss() }
         }
         .confirmationDialog(L("确认放宽协作范围？", "Confirm widening collaboration scope?"), isPresented: $confirmScopeWiden, titleVisibility: .visible) {
-            Button(L("确认放宽并保存", "Confirm and save")) { Task { await save(confirmedScopeWiden: true) } }
+            Button(L("确认放宽并保存", "Confirm and save")) { Task { await save(confirmedScopeWiden: true, confirmedRuntimeSwitch: true) } }
         } message: {
             Text(scopeWidenMessage)
+        }
+        .alert(L("确认切换主运行引擎？", "Confirm switching main runtime?"), isPresented: $confirmRuntimeSwitch) {
+            Button(L("取消", "Cancel"), role: .cancel) {}
+            Button(L("确认切换并保存", "Confirm switch and save")) { Task { await save(confirmedRuntimeSwitch: true) } }
+        } message: {
+            Text(L("切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。", "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved."))
         }
         .sheet(item: $preview) { value in AgentTextSheet(title: L("提示词预览", "Prompt preview"), text: value.prompt, preview: true) }
         .task { lifecycleUserID = await client.session.currentUser()?.owner_id; await load() }
@@ -377,7 +408,17 @@ struct AgentConfigView: View {
             footer: explanation,
             contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         ) {
-            CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+            VStack(alignment: .leading, spacing: 10) {
+                CrewdenSegmentControl(options: options, selection: $draft.collaboration_scope, disabled: configurationDisabled)
+                if personal && isExternalCli {
+                    Text(L("使用本机外部 CLI 作为个人助手时，团队协作（team）及私有档向同主人团队/项目助手转发均不经过 Nano 独立披露审核器，请谨慎评估对外共享内容；宿主机与聊天权限边界仍全程强制生效。", "When running your personal assistant on a local external CLI, neither Team public chats nor forwarding from Private mode to your own project/team assistants passes through Nano’s independent disclosure reviewer. Host and chat permission boundaries remain strictly enforced."))
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
         }
     }
 
@@ -396,6 +437,46 @@ struct AgentConfigView: View {
         }()
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
+            // Main runtime selector (owned node ready external CLIs + built-in DSH; no local CLI install/login UI on iOS)
+            if !mainRuntimes.isEmpty || isExternalCli {
+                let dshAvailable = !(capabilities?.models.isEmpty ?? true) || capabilities?.platform_default_model != nil
+                let selectableCliRuntimes = mainRuntimes.filter { $0.ready_for_main == true || $0.runtime == draft.main_runtime }
+                Menu {
+                    Picker(L("主运行引擎", "Main runtime"), selection: Binding(
+                        get: { draft.main_runtime },
+                        set: { next in draft.switchMainRuntime(to: next) }
+                    )) {
+                        if dshAvailable || draft.main_runtime == "dsh" {
+                            Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
+                        }
+                        ForEach(selectableCliRuntimes) { item in
+                            Text(WorkerRuntimeOrder.displayName(item.runtime)).tag(item.runtime)
+                        }
+                    }
+                } label: {
+                    CrewdenRow(
+                        L("主运行引擎", "Main runtime"),
+                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime),
+                        symbol: "terminal",
+                        tone: .brand
+                    ) {
+                        Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(NanoTheme.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(capabilities == nil || configurationDisabled)
+
+                if isExternalCli && !personal {
+                    Text(L("该助手由电脑端外部 CLI 驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                        .font(.caption)
+                        .foregroundStyle(NanoTheme.muted)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
+                }
+
+                CrewdenDivider()
+            }
+
             // Primary model
             Menu {
                 Picker(L("主模型", "Primary model"), selection: Binding(
@@ -445,100 +526,102 @@ struct AgentConfigView: View {
                 CrewdenKeyValueRow(label: L("推理强度", "Reasoning effort"), value: reasoningDisplay)
             }
 
-            CrewdenDivider()
+            if !isExternalCli {
+                CrewdenDivider()
 
-            // Fallback models (compact expandable)
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
-            } label: {
-                CrewdenRow(
-                    L("备用模型", "Fallback models"),
-                    subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
-                    symbol: "arrow.triangle.branch",
-                    tone: .neutral
-                ) {
-                    HStack(spacing: 4) {
-                        Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
-                        Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                // Fallback models (compact expandable)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showFallbacks.toggle() }
+                } label: {
+                    CrewdenRow(
+                        L("备用模型", "Fallback models"),
+                        subtitle: draft.model_fallbacks.isEmpty ? L("未设置", "None") : draft.model_fallbacks.map(modelLabel).joined(separator: " → "),
+                        symbol: "arrow.triangle.branch",
+                        tone: .neutral
+                    ) {
+                        HStack(spacing: 4) {
+                            Text("\(draft.model_fallbacks.count)").font(.caption.monospacedDigit()).foregroundStyle(NanoTheme.muted)
+                            Image(systemName: showFallbacks ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                        }
                     }
                 }
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            if showFallbacks {
+                if showFallbacks {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
+                            HStack(spacing: 8) {
+                                Text("\(index + 1). " + modelLabel(model))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(NanoTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Button { draft.model_fallbacks.swapAt(index, index - 1) } label: {
+                                    Image(systemName: "arrow.up")
+                                }
+                                .buttonStyle(.crewdenChip)
+                                .disabled(index == 0 || configurationDisabled)
+                                .accessibilityLabel(L("上移备用模型", "Move fallback up"))
+
+                                Button { draft.model_fallbacks.remove(at: index) } label: {
+                                    Image(systemName: "minus")
+                                }
+                                .buttonStyle(.crewdenChip)
+                                .disabled(configurationDisabled)
+                                .accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                            }
+                        }
+
+                        let candidates = models.filter {
+                            $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
+                                && !draft.model_fallbacks.contains($0.name)
+                        }
+                        Menu {
+                            ForEach(candidates) { model in
+                                Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
+                            }
+                        } label: {
+                            Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(NanoTheme.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(NanoTheme.softAccent, in: Capsule())
+                        }
+                        .disabled(capabilities == nil || candidates.isEmpty || configurationDisabled)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+
+                CrewdenDivider()
+
+                // Approval mode
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(draft.model_fallbacks.enumerated()), id: \.offset) { index, model in
-                        HStack(spacing: 8) {
-                            Text("\(index + 1). " + modelLabel(model))
-                                .font(.caption.weight(.medium))
+                    HStack(spacing: 10) {
+                        CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("操作审批", "Operation approval"))
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(NanoTheme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button { draft.model_fallbacks.swapAt(index, index - 1) } label: {
-                                Image(systemName: "arrow.up")
-                            }
-                            .buttonStyle(.crewdenChip)
-                            .disabled(index == 0 || configurationDisabled)
-                            .accessibilityLabel(L("上移备用模型", "Move fallback up"))
-
-                            Button { draft.model_fallbacks.remove(at: index) } label: {
-                                Image(systemName: "minus")
-                            }
-                            .buttonStyle(.crewdenChip)
-                            .disabled(configurationDisabled)
-                            .accessibilityLabel(L("移除备用模型", "Remove fallback"))
+                            Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
                         }
                     }
-
-                    let candidates = models.filter {
-                        $0.name != (draft.default_model.isEmpty ? capabilities?.platform_default_model : draft.default_model)
-                            && !draft.model_fallbacks.contains($0.name)
-                    }
-                    Menu {
-                        ForEach(candidates) { model in
-                            Button(model.displayLabel) { draft.model_fallbacks.append(model.name) }
-                        }
-                    } label: {
-                        Label(L("添加备用模型", "Add fallback model"), systemImage: "plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(NanoTheme.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(NanoTheme.softAccent, in: Capsule())
-                    }
-                    .disabled(capabilities == nil || candidates.isEmpty || configurationDisabled)
+                    CrewdenSegmentControl(
+                        options: [
+                            CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
+                            CrewdenSegmentOption(value: "cc", title: "CC"),
+                            CrewdenSegmentOption(value: "codex", title: "Codex"),
+                        ],
+                        selection: $draft.approval_mode,
+                        disabled: configurationDisabled
+                    )
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.vertical, 10)
             }
-
-            CrewdenDivider()
-
-            // Approval mode
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("操作审批", "Operation approval"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(NanoTheme.ink)
-                        Text(L("下轮生效 · 电脑默认：\(inherited)", "Next task · Computer default: \(inherited)"))
-                            .font(.caption)
-                            .foregroundStyle(NanoTheme.muted)
-                    }
-                }
-                CrewdenSegmentControl(
-                    options: [
-                        CrewdenSegmentOption(value: "", title: L("沿用电脑", "Follow PC")),
-                        CrewdenSegmentOption(value: "cc", title: "CC"),
-                        CrewdenSegmentOption(value: "codex", title: "Codex"),
-                    ],
-                    selection: $draft.approval_mode,
-                    disabled: configurationDisabled
-                )
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
 
             // Background execution engines (Global / PA only)
             if draft.work_mode != "single_thread" || personal {
@@ -644,17 +727,19 @@ struct AgentConfigView: View {
                 }
                 .buttonStyle(.plain)
 
-                NavigationLink {
-                    AgentPluginsView(client: client, agentID: agentID, onChanged: { await load() })
-                } label: {
-                    capabilityTile(
-                        title: L("插件", "Plugins"),
-                        subtitle: L("管理已装插件", "Manage plugins"),
-                        symbol: "puzzlepiece.extension.fill",
-                        tone: .neutral
-                    )
+                if !isExternalCli {
+                    NavigationLink {
+                        AgentPluginsView(client: client, agentID: agentID, onChanged: { await load() })
+                    } label: {
+                        capabilityTile(
+                            title: L("插件", "Plugins"),
+                            subtitle: L("管理已装插件", "Manage plugins"),
+                            symbol: "puzzlepiece.extension.fill",
+                            tone: .neutral
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 NavigationLink {
                     AgentHeartbeatAndScheduleView(
@@ -921,8 +1006,12 @@ struct AgentConfigView: View {
     }
 
     @discardableResult
-    private func save(confirmedScopeWiden: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
+    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
         guard let config, ready, !deleting else { return .failed }
+        if !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
+            confirmRuntimeSwitch = true
+            return .needsRuntimeSwitch
+        }
         if !confirmedScopeWiden && config.collaboration_scope == "owner_only" && draft.collaboration_scope != "owner_only" {
             if !fromSubpage { confirmScopeWiden = true }
             return .needsScopeWiden
@@ -1014,7 +1103,7 @@ struct AgentToolsAndFeaturesView: View {
 
     var body: some View {
         let resolvedFeatures = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
-        let features = (capabilities?.featuresForMode(mode: draft.work_mode, personal: personal) ?? [])
+        let features = (capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? [])
             .filter { !["memory_curation", "skill_creation"].contains($0.key) }
 
         let fixed = capabilities?.fixedTools(mode: draft.work_mode, personal: personal) ?? AgentCapabilities.modeFixedTools(mode: draft.work_mode, personal: personal)
@@ -1154,7 +1243,7 @@ struct AgentToolsAndFeaturesView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -1304,7 +1393,7 @@ struct AgentSkillsPickerView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -1383,7 +1472,7 @@ struct AgentHeartbeatAndScheduleView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break

@@ -21,8 +21,9 @@ struct AgentWorkerPolicySection: View {
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        return draft.main_runtime == "dsh" ? base : base.filter { $0 != "dsh" }
     }
 
     private var effectiveAllowed: [String] {
@@ -128,14 +129,15 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = catalog.filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = catalog.filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        return draft.main_runtime == "dsh" ? base : base.filter { $0 != "dsh" }
     }
 
     private var visibleRuntimes: [String] {
         let allowed = Set(draft.worker_policy?.allowed_runtimes ?? [])
         let enabled = Set(nodeEnabledRuntimes)
-        return WorkerRuntimeOrder.all.filter { enabled.contains($0) || allowed.contains($0) }
+        return WorkerRuntimeOrder.all.filter { (draft.main_runtime == "dsh" || $0 != "dsh") && (enabled.contains($0) || allowed.contains($0)) }
     }
 
     private var revokedRuntimes: [String] {
@@ -331,7 +333,7 @@ struct AgentWorkerPolicyDetailView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -780,7 +782,7 @@ struct AgentWorkerRuntimeModelsView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break

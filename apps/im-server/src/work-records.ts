@@ -181,17 +181,31 @@ export class WorkRecords {
       if (previous.worker_records_revision) p.worker_records_revision = previous.worker_records_revision;
     }
     if (p.scope === "global_main") {
-      if(old && JSON.parse(old.payload).retired && !JSON.parse(old.payload).historical_only)fail(409,"retired_main_session");
+      const oldPayload = old ? (JSON.parse(old.payload) as SessionMetadata) : undefined;
+      if (oldPayload?.retired && !oldPayload.historical_only) {
+        if (!(p.retired === true && p.retired_reason === 'runtime_switch')) {
+          fail(409, "retired_main_session");
+        }
+      }
       const other = one(
         this.db,
         currentMainSql,
         root,
       );
-      if (other && other.session_id !== session) {
-        // Restoring a PA on its current device can replace execution context,
-        // while keeping the owner's old Work records available as history.
-        if(!one(this.db,"SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'",root,node))fail(409,"main_session_conflict");
-        this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.retired',json('true')) WHERE session_id=?").run(other.session_id);
+      if (other && other.session_id !== session && p.retired !== true) {
+        const isPaRestore = Boolean(
+          one(this.db, "SELECT 1 FROM personal_agent_bindings WHERE agent_id=? AND node_id=? AND status='active'", root, node),
+        );
+        const isAuthorizedRuntimeSwitch =
+          (p.supersedes_session_id === other.session_id || p.retired_reason === 'runtime_switch') &&
+          Boolean(one(this.db, "SELECT 1 FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0", root, node));
+        if (!isPaRestore && !isAuthorizedRuntimeSwitch) {
+          fail(409, "main_session_conflict");
+        }
+        const reason = isAuthorizedRuntimeSwitch ? 'runtime_switch' : 'pa_restore';
+        this.db
+          .prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.retired',json('true'),'$.retired_reason',?) WHERE session_id=?")
+          .run(reason, other.session_id);
       }
     }
     this.db
@@ -866,7 +880,10 @@ export class WorkRecords {
         break;
       }
     }
-    const agent = one(this.db, "SELECT node_id FROM agent_profiles WHERE agent_id=?", root) as {node_id: string};
+    const agent = one(this.db, "SELECT node_id, main_runtime FROM agent_profiles WHERE agent_id=?", root) as {node_id: string; main_runtime?: string};
+    const mainRow = main ? (one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", main) as { payload: string } | undefined) : undefined;
+    const mainSessionRuntime = mainRow ? ((JSON.parse(mainRow.payload) as SessionMetadata).runtime ?? undefined) : undefined;
+    const resolvedMainRuntime = (mainSessionRuntime ?? agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
 
     const currentTurn = main ? one(this.db, "SELECT payload FROM agent_work_turns WHERE session_id=? ORDER BY seq DESC LIMIT 1", main) : undefined;
     let state = currentTurn ? (JSON.parse(currentTurn.payload) as WorkTurnData).status : "idle";
@@ -876,6 +893,8 @@ export class WorkRecords {
       ...(combinedBefore !== undefined ? {timeline: 'combined' as const} : {}),
       root_agent_id: root,
       main_session_id: main,
+      main_runtime: resolvedMainRuntime,
+      native_trajectory_supported: resolvedMainRuntime === 'dsh',
       ...this.linkRevisions(root),
       ...(messageId ? {focus: reply ? {session_id: reply.session_id, turn_id: reply.turn_id} : null} : {}),
       revision: this.revision(root),

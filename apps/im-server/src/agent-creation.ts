@@ -1,7 +1,7 @@
 import {inspectionTimeouts} from '@nano/product-contracts';
 import {changeCapability, definitionsForRole, effectiveFeatures, featureDependencies} from '@nano/product-contracts/capabilities';
 import {one, fail, type ImContext, type Row} from './context.js';
-import {candidateFingerprint, profileResponse, optionalText, stringList} from './control.js';
+import {candidateFingerprint, normalizeMainRuntimeTransition, profileResponse, optionalText, stringList} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, readConfigOperation} from './configuration-records.js';
 import {storedConfigurationCandidate, type ConfigurationCandidate, type CreateConfigurationInput} from './configuration-input.js';
@@ -246,8 +246,10 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       fail(409, "agent_id already exists");
     const stored = pending && storedConfigurationCandidate(pending.candidate_json);
     const skills = b.skills ?? [];
-    const c: ConfigurationCandidate = {
+    const mainRuntime = b.main_runtime ?? 'dsh';
+    let c: ConfigurationCandidate = {
       agent_id: b.agent_id,
+      main_runtime: mainRuntime,
       owner_id: owner,
       display_name: b.display_name,
       ...(b.avatar_variant === undefined ? {} : {avatar_variant:b.avatar_variant}),
@@ -268,9 +270,15 @@ export async function createAgent(ctx: ImContext, owner: string, id: string, b: 
       heartbeat_json: null,
       confirm_existing_workspace: b.confirm_existing_workspace === true,
     };
+    c = normalizeMainRuntimeTransition(c, {
+      previousRuntime: mainRuntime,
+      explicitFallbacks: Array.isArray(b.model_fallbacks) && b.model_fallbacks.length > 0,
+      explicitApprovalMode: b.approval_mode != null,
+      explicitPluginManagement: b.features?.plugin_management === true,
+    });
     if (b.features === undefined) {
       const mode = c.work_mode === 'single_thread' ? 'single_thread' : 'global';
-      const roleFeatures = definitionsForRole(false, featureDependencies, mode);
+      const roleFeatures = definitionsForRole(false, featureDependencies, mode, mainRuntime);
       const desired = effectiveFeatures({}, roleFeatures);
       c.features = Object.fromEntries(roleFeatures.map(feature => [feature.key,false]));
       for (const feature of roleFeatures) if (desired[feature.key]) Object.assign(c, changeCapability(c,{kind:'feature',name:feature.key,enabled:true},{features:roleFeatures}).draft);

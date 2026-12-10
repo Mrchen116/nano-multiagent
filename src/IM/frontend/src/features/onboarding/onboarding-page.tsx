@@ -3,8 +3,9 @@ import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/component
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { RefreshCw, Check, Copy } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import type { MainAgentRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
 import { desktopScopedKey, isDesktopClient } from '../../desktop/desktop-context';
 import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
@@ -65,6 +66,13 @@ export function OnboardingPage() {
   const [linkCopied, setLinkCopied] = useState(false), [linkCopyError, setLinkCopyError] = useState(false);
   const [editingModel, setEditingModel] = useState(false);
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
+  const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
+  const [cliRuntime, setCliRuntime] = useState<Exclude<MainAgentRuntime, 'dsh'> | null>(
+    draft.mainRuntime && ['codex', 'claude', 'antigravity'].includes(draft.mainRuntime) ? draft.mainRuntime : null,
+  );
+  const [cliModel, setCliModel] = useState<string>(draft.cliModel ?? '');
+  const [cliEffort, setCliEffort] = useState<string>(draft.cliEffort ?? '');
+  const [cliRefreshError, setCliRefreshError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
   const selectedId = reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
@@ -78,11 +86,44 @@ export function OnboardingPage() {
     setSearchParams(params => { params.delete('node'); return params; }, { replace: true });
   }, [reconnectId, currentNodeId, targetKey, setSearchParams]);
   const setup = useQuery({ queryKey: ['node-setup', user.id, currentNodeId], queryFn: () => setupNode(currentNodeId!, { action: 'status' }), enabled: !!currentNodeId && node?.status === 'online', refetchInterval: 2000, retry: false });
-  const configured = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
+  const refreshCli = useMutation({
+    mutationFn: () => setupNode(currentNodeId!, { action: 'refresh_cli' }),
+    onSuccess: (nextStatus) => {
+      setCliRefreshError(null);
+      cache.setQueryData(['node-setup', user.id, currentNodeId], nextStatus);
+    },
+    onError: () => {
+      setCliRefreshError(text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.'));
+    },
+  });
+  const mainRuntimes: WorkerRuntimeCatalogItem[] = (setup.data?.main_runtimes ?? []).filter(item => item.runtime !== 'dsh');
+  const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
+  const hasApiModel = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
+  const hasReadyCli = readyCliRuntimes.length > 0;
+  const activeStep2Tab: 'cli' | 'api' = step2Tab ?? (hasApiModel ? 'api' : hasReadyCli ? 'cli' : mainRuntimes.length > 0 ? 'cli' : 'api');
+  const selectedCliEntry = readyCliRuntimes.find(item => item.runtime === cliRuntime) ?? readyCliRuntimes[0] ?? null;
+  const effectiveMainRuntime: MainAgentRuntime =
+    activeStep2Tab === 'cli' && selectedCliEntry
+      ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>)
+      : (!hasApiModel && selectedCliEntry ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>) : 'dsh');
+  const configured = hasApiModel || hasReadyCli;
+  const step2CanContinue = activeStep2Tab === 'cli' ? Boolean(selectedCliEntry) : hasApiModel;
+  useEffect(() => {
+    if (!selectedCliEntry) return;
+    if (cliRuntime !== selectedCliEntry.runtime) {
+      setCliRuntime(selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>);
+      setCliModel('');
+      setCliEffort('');
+    }
+  }, [selectedCliEntry, cliRuntime]);
+  const cliRuntimeName = (runtime: string) =>
+    runtime === 'codex' ? 'Codex CLI' : runtime === 'claude' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity CLI' : runtime;
+  const selectedCliModelOption = selectedCliEntry?.models.find(m => m.id === (cliModel || selectedCliEntry.default_model));
+  const selectedCliEfforts = selectedCliModelOption?.reasoning_efforts ?? [];
   const existingAgent = personal.data?.binding;
-  const suggestedStep = node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1;
+  const suggestedStep = node?.status !== 'online' ? 0 : existingAgent ? 3 : hasApiModel ? 2 : 1;
   useEffect(() => { if (currentNodeId && !nodeId) setNodeId(currentNodeId); }, [currentNodeId, nodeId]);
-  useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
+  useEffect(() => { if (viewStep === null && setup.data && !hasApiModel && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, hasApiModel, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';
   function submit() {
@@ -105,10 +146,16 @@ export function OnboardingPage() {
       }
     }
     const variant = existingAgent?.avatar_variant ?? (!existingAgent || samePendingDraft ? avatar : undefined);
+    const useExternalCli = effectiveMainRuntime !== 'dsh';
     const input = {
       request_key: key, node_id: node.node_id, display_name: displayName,
       ...(effectiveScope ? { collaboration_scope: effectiveScope } : {}),
       ...(variant === undefined ? {} : {avatar_variant:variant}),
+      ...(useExternalCli ? {
+        main_runtime: effectiveMainRuntime,
+        ...(cliModel.trim() ? { default_model: cliModel.trim() } : {}),
+        ...(cliEffort.trim() ? { reasoning_effort: cliEffort.trim() } : {}),
+      } : {}),
     };
     const bindingId = existingAgent?.node_id === node.node_id && pending?.request_key === key ? existingAgent.binding_id : undefined;
     create.mutate({userId: user.id, bindingId, input});
@@ -154,7 +201,7 @@ export function OnboardingPage() {
     }
   }, [submitted, following, confirming, existingAgent, personal.dataUpdatedAt, chat, mutate, reset, navigate]);
   useDesktopUnsavedForm(editingModel || working || (step === 2 && !existingAgent));
-  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,started,avatar,collaborationScope:scope})); }, [draftKey,requestKey,currentNodeId,name,started,avatar,scope]);
+  useEffect(() => { localStorage.setItem(draftKey, JSON.stringify({requestKey,nodeId:currentNodeId??'',name,started,avatar,collaborationScope:scope,mainRuntime:cliRuntime,cliModel,cliEffort})); }, [draftKey,requestKey,currentNodeId,name,started,avatar,scope,cliRuntime,cliModel,cliEffort]);
   const install = state.data?.install;
   const dualDesktopAware = hasDesktopInstallAwareness(install);
   const windows = !dualDesktopAware && platform === 'windows' && install?.windows_x64 !== undefined;
@@ -275,8 +322,152 @@ export function OnboardingPage() {
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待电脑连接，连接后会自动更新', 'Waiting for your computer. This updates when it connects.')}</p> : null}
             {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该电脑重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that computer again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('模型提供理解和推理能力。选择你已有的接入方式，验证成功后就可以继续。', 'A model gives your assistant language and reasoning capabilities. Choose an access method you already have, then verify it to continue.')}</p><p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node?.alias || node?.node_name}</p>
-            {node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />}
+          {step === 1 && <><span className="onboarding-card-eyebrow">{text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('可使用电脑上已登录的本地 CLI（免配 API），或配置你自己的 LLM API 服务商。', 'Run directly on a signed-in local CLI without an API key, or connect your own LLM API provider.')}</p><p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node?.alias || node?.node_name}</p>
+            <div className="onboarding-runtime-tabs" role="tablist" aria-label={text('模型接入方式', 'Model connection mode')} data-testid="onboarding-step2-tabs">
+              <button
+                type="button"
+                role="tab"
+                data-testid="onboarding-tab-cli"
+                aria-selected={activeStep2Tab === 'cli'}
+                onClick={() => { setStep2Tab('cli'); setEditingModel(false); }}
+              >
+                {text('使用本机 CLI (免 API)', 'Local CLI (No API)')}
+                {hasReadyCli && <span className="onboarding-tab-badge">{readyCliRuntimes.length}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="onboarding-tab-api"
+                aria-selected={activeStep2Tab === 'api'}
+                onClick={() => setStep2Tab('api')}
+              >
+                {text('配置 LLM API 服务商', 'Configure LLM API')}
+              </button>
+            </div>
+            {activeStep2Tab === 'cli' ? (
+              <div className="onboarding-cli-panel" data-testid="onboarding-cli-panel">
+                <div className="onboarding-cli-header">
+                  <span>{text('已检测到的本机 CLI 引擎', 'Detected local CLI engines')}</span>
+                  <button
+                    type="button"
+                    className="onboarding-cli-refresh"
+                    data-testid="onboarding-cli-refresh"
+                    disabled={refreshCli.isPending || node?.status !== 'online'}
+                    onClick={() => refreshCli.mutate()}
+                  >
+                    <RefreshCw size={13} className={refreshCli.isPending ? 'animate-spin' : ''} aria-hidden="true" />
+                    {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
+                  </button>
+                </div>
+                {cliRefreshError && error(cliRefreshError)}
+                {hasReadyCli ? (
+                  <>
+                    <div className="onboarding-cli-list" role="radiogroup" aria-label={text('选择本机 CLI 引擎', 'Choose local CLI engine')}>
+                      {(['codex', 'claude', 'antigravity'] as const).map(rt => {
+                        const entry = mainRuntimes.find(item => item.runtime === rt);
+                        const ready = entry?.ready_for_main === true;
+                        const selected = selectedCliEntry?.runtime === rt;
+                        const statusText = ready
+                          ? text('已登录 · 就绪', 'Signed in · Ready')
+                          : entry && entry.available === false
+                            ? text('未安装', 'Not installed')
+                            : entry?.auth_status === 'unauthenticated'
+                              ? text('已安装 · 未登录', 'Installed · Sign in required')
+                              : text('未就绪', 'Not ready');
+                        return (
+                          <button
+                            key={rt}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            disabled={!ready}
+                            data-testid={`onboarding-cli-option-${rt}`}
+                            className={`onboarding-cli-item${selected ? ' selected' : ''}${ready ? ' ready' : ''}`}
+                            onClick={() => {
+                              setCliRuntime(rt);
+                              setCliModel('');
+                              setCliEffort('');
+                            }}
+                          >
+                            <span className={`onboarding-cli-dot ${ready ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
+                            <span className="onboarding-cli-item-main">
+                              <strong>{cliRuntimeName(rt)}</strong>
+                              <small>{statusText}</small>
+                            </span>
+                            {selected && <Check size={15} aria-hidden="true" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedCliEntry && (
+                      <div className="onboarding-cli-model-row">
+                        <div>
+                          <label htmlFor="onboarding-cli-model">{text('模型', 'Model')}</label>
+                          <select
+                            id="onboarding-cli-model"
+                            value={cliModel}
+                            onChange={(e) => { setCliModel(e.target.value); setCliEffort(''); }}
+                          >
+                            <option value="">
+                              {selectedCliEntry.default_model
+                                ? text(`跟随引擎默认（${selectedCliEntry.default_model}）`, `Engine default (${selectedCliEntry.default_model})`)
+                                : text('跟随引擎默认', 'Engine default')}
+                            </option>
+                            {selectedCliEntry.models.map(m => (
+                              <option key={m.id} value={m.id}>{m.display_name || m.id}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {selectedCliEfforts.length > 0 && (
+                          <div>
+                            <label htmlFor="onboarding-cli-effort">{text('推理强度', 'Reasoning effort')}</label>
+                            <select
+                              id="onboarding-cli-effort"
+                              value={cliEffort}
+                              onChange={(e) => setCliEffort(e.target.value)}
+                            >
+                              <option value="">{text('跟随默认', 'Default')}</option>
+                              {selectedCliEfforts.map(level => (
+                                <option key={level} value={level}>{level}</option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <p className="onboarding-detail">{text('免配置任何 LLM API Key，助手将直接使用本机 CLI 订阅完成对话与执行；随时可在设置中切换引擎。', 'No LLM API key needed. Your assistant runs directly on your local CLI subscription and can switch runtimes anytime in settings.')}</p>
+                  </>
+                ) : (
+                  <div className="onboarding-dual-empty" data-testid="onboarding-dual-empty">
+                    <div className="onboarding-dual-empty-col">
+                      <strong>{text('方式一：登录本机 CLI', 'Option 1: Sign in to a local CLI')}</strong>
+                      <p>{text('在电脑终端安装并登录 Codex、Claude Code 或 Antigravity 后点击「刷新检测」即可免 API 继续。', 'Install and sign in to Codex, Claude Code, or Antigravity in your terminal, then click Refresh.')}</p>
+                      <button
+                        type="button"
+                        className="onboarding-secondary"
+                        disabled={refreshCli.isPending || node?.status !== 'online'}
+                        onClick={() => refreshCli.mutate()}
+                      >
+                        {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
+                      </button>
+                    </div>
+                    <div className="onboarding-dual-empty-col">
+                      <strong>{text('方式二：配置 LLM API', 'Option 2: Configure LLM API')}</strong>
+                      <p>{text('如果你已有 OpenAI、Anthropic、DeepSeek 等 API Key，可直接切换到 API 服务商页签配置。', 'If you have an OpenAI, Anthropic, DeepSeek, or compatible API key, switch to the LLM API tab.')}</p>
+                      <button
+                        type="button"
+                        className="onboarding-secondary"
+                        onClick={() => setStep2Tab('api')}
+                      >
+                        {text('前往配置 LLM API →', 'Configure LLM API →')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />
+            )}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>
             <div className="onboarding-identity-preview"><AvatarPreview value={avatar} size={44} /><div><strong>{name.trim() || text('你的个人助手', 'Your personal assistant')}</strong><small>{text('为你服务的长期助手', 'Your long-term personal assistant')}</small></div></div>
@@ -295,10 +486,23 @@ export function OnboardingPage() {
                 <p className="onboarding-scope-help">{scope === 'owner_only'
                   ? text('对团队同事隐藏且不对外发言；仍静默观察你允许查看的聊天。', 'Hidden from teammates and never messages externally; still silently observes allowed chats.')
                   : text('团队同事可见并可发起协作；创建后随时可在设置中调整。', 'Visible to teammates for collaboration; change anytime in settings.')}</p>
+                {effectiveMainRuntime !== 'dsh' && (
+                  <p className="onboarding-cli-risk-notice" role="note" data-testid="onboarding-pa-cli-risk-notice">
+                    {t('agents.form.behavior.paExternalCliRiskNotice')}
+                  </p>
+                )}
               </div>
             </div>
             <AvatarPicker personal value={avatar} onChange={setAvatar} disabled={create.isPending} />
-            <div className="onboarding-ready-summary"><span>✓ {node?.alias || node?.node_name}</span><span>{configured && !setup.isError ? '✓ ' : ''}{setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}</span></div>
+            <div className="onboarding-ready-summary">
+              <span>✓ {node?.alias || node?.node_name}</span>
+              <span>
+                {configured && !setup.isError ? '✓ ' : ''}
+                {effectiveMainRuntime !== 'dsh'
+                  ? `${cliRuntimeName(effectiveMainRuntime)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
+                  : setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}
+              </span>
+            </div>
             <details className="onboarding-privacy"><summary>{text('它可以看到什么？', 'What can your assistant see?')}</summary><p>{text('助手可按需查询你有权查看的已参与聊天，相关资料由你配置的模型处理。你随时可以排除聊天；助手看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. Exclude chats anytime; your assistant does not mark messages read for you.')}</p></details>
             <p className="onboarding-detail">{text('创建后进入你与助手的私人对话，由你发送第一条消息。', 'Creation opens your private assistant conversation. You choose the first message to send.')}</p>
             {create.error && error(createErrorMessage)}
@@ -308,8 +512,8 @@ export function OnboardingPage() {
           </>}
           {step === 3 && <>{create.isError && !confirming && error(createErrorMessage)}<span className="onboarding-chip">{text('我的个人助手','My personal assistant')}</span><h2>{existingAgent?.display_name || name}</h2><p className="onboarding-sub">{existingAgent && !personal.data?.creation ?text('继续交代目标、查看进展，或直接问一件过去的事。','Continue your goals, check progress, or ask about a past conversation.'):text('助手正在准备，创建信息已保存。','Your assistant is getting ready. Its setup is saved.')}</p></>}
           </div>
-          {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(configured ? 2 : 1)}</div>}
-          {step === 1 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>{editingModel ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null) : next(2, !configured || working || node?.status !== 'online')}</div>}
+          {step === 0 && node?.status === 'online' && <div className="onboarding-footer"><span />{next(hasApiModel ? 2 : 1)}</div>}
+          {step === 1 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(0)}>{text('← 返回', '← Back')}</button>{activeStep2Tab === 'api' && editingModel ? (step2PrimaryAction ? <button type="submit" form={step2PrimaryAction.formId} className="onboarding-primary" disabled={step2PrimaryAction.disabled}>{step2PrimaryAction.label}</button> : null) : next(2, !step2CanContinue || working || node?.status !== 'online')}</div>}
           {step === 2 && <div className="onboarding-footer"><button type="button" className="onboarding-link" onClick={() => setViewStep(1)}>{text('← 返回', '← Back')}</button><button type="button" className="onboarding-primary" disabled={!name.trim() || !configured || setup.isError || !personal.isSuccess || create.isPending || node?.status !== 'online'} onClick={submit}>{create.isPending ? text('正在创建…', 'Creating…') : create.error ? text('核对并重试', 'Check and retry') : text('创建个人助手', 'Create personal assistant')}</button></div>}
           {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 

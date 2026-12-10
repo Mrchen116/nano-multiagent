@@ -61,11 +61,14 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
   const tools: Row[] = capabilities.tools ?? [];
   const models: Row[] = capabilities.models ?? [];
   const workMode: 'global' | 'single_thread' = profile.work_mode === 'global' ? 'global' : 'single_thread';
+  const mainRuntime = (profile.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
   const rawFeatures = (capabilities.features ?? []).filter((item: Row) =>
-    !Array.isArray(item?.modes) || item.modes.includes(workMode));
+    (!Array.isArray(item?.modes) || item.modes.includes(workMode)) &&
+    (mainRuntime === 'dsh' || item?.key !== 'plugin_management'));
   const features: Row = Object.fromEntries(Object.entries(JSON.parse(profile.features_json)).filter(([key]) =>
     !['memory_curation', 'skill_creation'].includes(key)
     && (key !== 'dreaming' || capabilities.memory_mode !== 'legacy')
+    && (mainRuntime === 'dsh' || key !== 'plugin_management')
     && (workMode === 'global' || key !== 'proactive_planning')));
   const definitions: FeatureDependency[] = rawFeatures.map((item: Row) => ({
     key: String(item.key),
@@ -98,6 +101,7 @@ export function configurationDisplay(profile: Row, capabilities: Row, derivedCur
       : [];
   return {
     profile_version: profile.profile_version,
+    main_runtime: mainRuntime,
     derived_current: derivedCurrent,
     models: modelNames.map(name => ({name, ...pick(models.find(model => model.name === name) ?? {}, ['display_name','provider','provider_display_name']), source: name === modelNames[0] && !profile.default_model ? 'inherited' : 'explicit'})),
     reasoning: level == null ? null : {value:level,source:profile.reasoning_effort == null ? 'inherited' : 'explicit'},

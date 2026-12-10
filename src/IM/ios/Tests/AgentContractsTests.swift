@@ -332,3 +332,33 @@ struct AgentContractsTests {
     #expect(body["expected_revision"] as? Int == 4)
     #expect(body["request_id"] as? String == "request")
 }
+
+@Test func cliMainRuntimeSwitchStripsDshFieldsAndHealthLabels() {
+    var draft = AgentDraft()
+    draft.display_name = "CLI Eng"
+    draft.default_model = "gpt-4o"
+    draft.model_fallbacks = ["gpt-4.1"]
+    draft.approval_mode = "cc"
+    draft.features = ["plugin_management": true, "dreaming": true]
+    draft.tool_allowlist = ["task_graph", "notes", "workflow"]
+    draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh")
+
+    draft.switchMainRuntime(to: "codex")
+    #expect(draft.main_runtime == "codex")
+    #expect(draft.default_model.isEmpty)
+    #expect(draft.model_fallbacks.isEmpty)
+    #expect(draft.approval_mode.isEmpty)
+    #expect(draft.features["plugin_management"] == nil)
+    #expect(draft.features["dreaming"] == true)
+    #expect(draft.tool_allowlist == ["task_graph"])
+    #expect(draft.worker_policy == nil)
+
+    let payload = draft.payload(version: 2)
+    #expect(payload["main_runtime"] == .string("codex"))
+    #expect(payload["model_fallbacks"] == .array([]))
+    #expect(payload["approval_mode"] == .null)
+    #expect(payload["worker_policy"] == .null)
+
+    #expect(localizedAgentFailureReason("cli_auth_required") != localizedAgentFailureReason("execution_failed"))
+    #expect(localizedAgentFailureReason("cli_rate_limited") != localizedAgentFailureReason("execution_failed"))
+}

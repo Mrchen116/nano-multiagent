@@ -66,13 +66,13 @@ struct AgentWorkTurn: Codable, Identifiable, Sendable {
     }
 }
 struct AgentWorkSession: Codable, Identifiable, Sendable, Hashable {
-    var session_id: String; var scope: String; var job_id: String?; var trigger: String?; var parent_session_id: String?
+    var session_id: String; var scope: String; var runtime: String? = nil; var retired: Bool? = nil; var job_id: String?; var trigger: String?; var parent_session_id: String?
     var parent_tool_call_id: String?; var child_agent_id: String?; var description: String?; var title: String?; var status: String?
     var id: String { session_id }
     var label: String { description ?? title ?? child_agent_id ?? job_id ?? session_id }
 }
 struct AgentWorkPage: Codable, Sendable {
-    var root_agent_id: String?; var main_session_id: String?; var revision: Int?; var node_connection_state: String?; var main_execution: String?
+    var root_agent_id: String?; var main_session_id: String?; var main_runtime: String? = nil; var native_trajectory_supported: Bool? = nil; var revision: Int?; var node_connection_state: String?; var main_execution: String?
     var record_sync_state: String?
     var latest_main_usage: JSONValue?; var other_executions: [AgentWorkSession]?; var control_items: [AgentWorkItem]?
     var turns: [AgentWorkTurn]; var next_cursor: String?; var next_turn_id: String?; var catalog: String?

@@ -1,10 +1,12 @@
 import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
 
 import { useTranslation } from "../../../i18n";
-import type { NodeAgentCreateRequest, ModelOption } from "./im-agent-config-api";
+import type { MainAgentRuntime, ModelOption, NodeAgentCreateRequest, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
+
+const CLI_MAIN_RUNTIMES: readonly Exclude<MainAgentRuntime, "dsh">[] = ["codex", "claude", "antigravity"];
 
 function availableFallbacks(models: ModelOption[], primary: string | null, taken: string[]): ModelOption[] {
   return models.filter((model) => model.name !== primary && !taken.includes(model.name));
@@ -16,13 +18,50 @@ function modelLabel(model: ModelOption): string {
   return provider ? `${name} · ${provider}` : name;
 }
 
-type ModelDraft = Pick<NodeAgentCreateRequest, "default_model" | "model_fallbacks" | "reasoning_effort">;
+function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">): string {
+  if (runtime === "codex") return "Codex CLI";
+  if (runtime === "claude") return "Claude Code";
+  return "Antigravity CLI";
+}
+
+function cliModelsToModelOptions(entry: WorkerRuntimeCatalogItem | undefined, currentModel: string | null): ModelOption[] {
+  const seen = new Set<string>();
+  const out: ModelOption[] = [];
+  for (const item of entry?.models ?? []) {
+    const id = item.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      name: id,
+      display_name: item.display_name || id,
+      provider: "",
+      ...(item.reasoning_efforts && item.reasoning_efforts.length > 0
+        ? {
+            reasoning: {
+              kind: "selectable" as const,
+              default: item.default_reasoning_effort || item.reasoning_efforts[0]!,
+              levels: item.reasoning_efforts,
+            },
+          }
+        : {}),
+    });
+  }
+  if (currentModel && !seen.has(currentModel)) {
+    out.unshift({ name: currentModel, provider: "" });
+  }
+  return out;
+}
+
+type ModelDraft = Pick<NodeAgentCreateRequest, "main_runtime" | "default_model" | "model_fallbacks" | "reasoning_effort">;
 
 interface AgentModelFieldProps {
   draft: ModelDraft;
   models: ModelOption[];
   platformDefaultModel: string | null;
   reasoningModels?: ModelOption[];
+  mainRuntimes?: readonly WorkerRuntimeCatalogItem[];
+  personal?: boolean;
+  onMainRuntimeChange?: (runtime: MainAgentRuntime) => void;
   reasoning: Pick<ComponentProps<typeof ModelReasoningField>, "idPrefix" | "applyPending" | "capabilitiesKnown" | "lastKnownValue">;
   catalogNotice?: ReactNode;
   children?: ReactNode;
@@ -30,15 +69,47 @@ interface AgentModelFieldProps {
   onChange: (patch: Partial<ModelDraft>) => void;
 }
 
-/** Edit the primary model and keep its fallback order and reasoning effort consistent. */
+/** Edit the main runtime, primary model, fallback chain (DSH), and reasoning effort consistently. */
 export function AgentModelField({
-  draft, models, platformDefaultModel, reasoningModels = models, reasoning, catalogNotice, children, disabled = false, onChange,
+  draft,
+  models,
+  platformDefaultModel,
+  reasoningModels = models,
+  mainRuntimes,
+  personal = false,
+  onMainRuntimeChange,
+  reasoning,
+  catalogNotice,
+  children,
+  disabled = false,
+  onChange,
 }: AgentModelFieldProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const primary = effectiveReasoningModel(draft.default_model, platformDefaultModel);
-  const value = draft.model_fallbacks ?? [];
-  const remaining = availableFallbacks(models, primary, value);
+  const mainRuntime: MainAgentRuntime = draft.main_runtime ?? "dsh";
+  const isExternalCli = mainRuntime !== "dsh";
+
+  const cliEntries = useMemo(() => {
+    const byRuntime = new Map<string, WorkerRuntimeCatalogItem>();
+    for (const item of mainRuntimes ?? []) {
+      if (item.runtime !== "dsh") byRuntime.set(item.runtime, item);
+    }
+    return byRuntime;
+  }, [mainRuntimes]);
+
+  const activeCliEntry = isExternalCli ? cliEntries.get(mainRuntime) : undefined;
+  const activeModels = useMemo(
+    () => (isExternalCli ? cliModelsToModelOptions(activeCliEntry, draft.default_model) : models),
+    [isExternalCli, activeCliEntry, draft.default_model, models],
+  );
+  const activeReasoningModels = isExternalCli ? activeModels : reasoningModels;
+  const activeDefaultModel = isExternalCli ? (activeCliEntry?.default_model ?? null) : platformDefaultModel;
+  const primary = effectiveReasoningModel(draft.default_model, activeDefaultModel);
+  const value = isExternalCli ? [] : (draft.model_fallbacks ?? []);
+  const remaining = isExternalCli ? [] : availableFallbacks(models, primary, value);
+
+  const hasDshModels = models.length > 0 || Boolean(platformDefaultModel);
+  const showMainRuntimeSelector = Boolean(onMainRuntimeChange) && (cliEntries.size > 0 || isExternalCli);
 
   function updateAt(index: number, nextId: string) {
     const next = [...value];
@@ -57,33 +128,81 @@ export function AgentModelField({
     setOpen(true);
   }
 
+  const runtimeSelector = showMainRuntimeSelector ? (
+    <div className="im-agent-field">
+      <Label.Root htmlFor="main-runtime">{t("agents.form.access.mainRuntime")}</Label.Root>
+      <select
+        id="main-runtime"
+        data-testid="main-runtime-select"
+        className="im-input"
+        value={mainRuntime}
+        disabled={disabled}
+        onChange={(event) => {
+          const next = event.target.value as MainAgentRuntime;
+          if (next === mainRuntime) return;
+          setOpen(false);
+          onMainRuntimeChange?.(next);
+        }}
+      >
+        <option value="dsh" disabled={!hasDshModels && mainRuntime !== "dsh"}>
+          {t("agents.form.access.mainRuntimeDsh")}
+          {!hasDshModels && mainRuntime !== "dsh" ? ` · ${t("agents.form.access.mainRuntimeNotReady")}` : ""}
+        </option>
+        {CLI_MAIN_RUNTIMES.map((rt) => {
+          const entry = cliEntries.get(rt);
+          const ready = entry?.ready_for_main === true;
+          const statusSuffix = ready
+            ? ""
+            : entry && entry.available === false
+              ? ` · ${t("agents.form.access.mainRuntimeNotInstalled")}`
+              : entry && entry.auth_status === "unauthenticated"
+                ? ` · ${t("agents.form.access.mainRuntimeNotLoggedIn")}`
+                : ` · ${t("agents.form.access.mainRuntimeNotReady")}`;
+          return (
+            <option key={rt} value={rt} disabled={!ready && mainRuntime !== rt}>
+              {cliRuntimeLabel(rt)}
+              {statusSuffix}
+            </option>
+          );
+        })}
+      </select>
+      {isExternalCli && !personal && (
+        <p className="im-agent-field-help" data-testid="external-cli-runtime-note">
+          {t("agents.form.access.mainRuntimeNotice")}
+        </p>
+      )}
+    </div>
+  ) : null;
+
   const selectors = (
     <div className="im-agent-field">
       <div className="im-agent-label-row">
         <Label.Root htmlFor="default-model">{t("agents.form.access.model")}</Label.Root>
-        <button
-          type="button"
-          className="im-agent-fallback-toggle"
-          aria-expanded={open}
-          disabled={disabled && value.length === 0 && !open}
-          onClick={() => setOpen((current) => !current)}
-        >
-          {open ? (
-            t("agents.form.access.fallbackCollapse")
-          ) : value.length === 0 ? (
-            <>
-              {t("agents.form.access.fallbackToggle")}{" "}
-              <span className="im-agent-fallback-count">{t("agents.form.access.fallbackUnset")}</span>
-            </>
-          ) : (
-            <>
-              {t("agents.form.access.fallbackToggle")}{" "}
-              <span className="im-agent-fallback-count">
-                {t("agents.form.access.fallbackCount", { count: value.length })}
-              </span>
-            </>
-          )}
-        </button>
+        {!isExternalCli && (
+          <button
+            type="button"
+            className="im-agent-fallback-toggle"
+            aria-expanded={open}
+            disabled={disabled && value.length === 0 && !open}
+            onClick={() => setOpen((current) => !current)}
+          >
+            {open ? (
+              t("agents.form.access.fallbackCollapse")
+            ) : value.length === 0 ? (
+              <>
+                {t("agents.form.access.fallbackToggle")}{" "}
+                <span className="im-agent-fallback-count">{t("agents.form.access.fallbackUnset")}</span>
+              </>
+            ) : (
+              <>
+                {t("agents.form.access.fallbackToggle")}{" "}
+                <span className="im-agent-fallback-count">
+                  {t("agents.form.access.fallbackCount", { count: value.length })}
+                </span>
+              </>
+            )}
+          </button>
+        )}
       </div>
       <select
         id="default-model"
@@ -92,26 +211,32 @@ export function AgentModelField({
         disabled={disabled}
         onChange={event => {
           const model = event.target.value || null;
-          const effective = effectiveReasoningModel(model, platformDefaultModel);
+          const effective = effectiveReasoningModel(model, activeDefaultModel);
           onChange({
             default_model: model,
-            model_fallbacks: fallbacksAfterPrimaryChange(value, effective),
-            reasoning_effort: reasoningEffortAfterModelChange(reasoningModels, effective, draft.reasoning_effort),
+            ...(isExternalCli ? {} : { model_fallbacks: fallbacksAfterPrimaryChange(value, effective) }),
+            reasoning_effort: reasoningEffortAfterModelChange(activeReasoningModels, effective, draft.reasoning_effort),
           });
         }}
       >
         <option value="">
-          {platformDefaultModel
-            ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
-            : t("agents.form.access.modelPlatformDefaultPlain")}
+          {isExternalCli
+            ? activeDefaultModel
+              ? t("agents.form.access.mainRuntimeFollowEngineDefault", { model: activeDefaultModel })
+              : t("agents.form.access.mainRuntimeFollowEngineDefaultPlain")
+            : platformDefaultModel
+              ? t("agents.form.access.modelPlatformDefault", { model: platformDefaultModel })
+              : t("agents.form.access.modelPlatformDefaultPlain")}
         </option>
-        {models.map(model => (
+        {activeModels.map(model => (
           <option key={model.name} value={model.name}>
-            {model.name === platformDefaultModel ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}` : modelLabel(model)}
+            {model.name === activeDefaultModel
+              ? `${modelLabel(model)} ${t("agents.form.access.modelDefaultSuffix")}`
+              : modelLabel(model)}
           </option>
         ))}
       </select>
-      {open ? (
+      {!isExternalCli && open ? (
         <div className="im-agent-fallback-panel">
           <p className="im-agent-field-help">
             {value.length === 0
@@ -174,13 +299,14 @@ export function AgentModelField({
   );
   return (
     <div className="im-settings-model-fields">
+      {runtimeSelector}
       {selectors}
-      {catalogNotice}
+      {!isExternalCli ? catalogNotice : null}
       <ModelReasoningField
         {...reasoning}
         disabled={disabled}
-        modelOptions={reasoningModels}
-        selectedModel={effectiveReasoningModel(draft.default_model, platformDefaultModel)}
+        modelOptions={activeReasoningModels}
+        selectedModel={effectiveReasoningModel(draft.default_model, activeDefaultModel)}
         value={draft.reasoning_effort}
         onChange={reasoning_effort => onChange({reasoning_effort})}
       />

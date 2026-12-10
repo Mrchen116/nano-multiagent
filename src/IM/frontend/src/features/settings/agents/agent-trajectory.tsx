@@ -3,7 +3,8 @@ import {postViewerHost, viewerFrameMessage, viewerInitialCatalog} from '@nano/pr
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { desktopQueryPath, desktopRequest } from '@nano/product-contracts/desktop-http';
 import { readHttpError } from "../../auth/http-error";
-import { AgentExecutionDeletedError } from "./agent-work-api";
+import { AgentExecutionDeletedError, workerRuntimeNames } from "./agent-work-api";
+import type { WorkerRuntime } from "./im-agent-config-api";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isDesktopClient } from '../../../desktop/desktop-context';
 import { authFetch } from '../../auth/auth-fetch';
@@ -14,13 +15,39 @@ import { tr } from './agent-work-text';
 
 type Positions = Record<string, { top: number; firstSeq?: number; rowKey?: string; detailTab?: string }>;
 interface NavigationTarget { sessionId: string; runId?: string; parentSessionId?: string; label?: string }
-interface TrajectoryProps { agentId: string; sessionId: string | null; rootSessionId?: string | null; initialTitle?: string; positions: Positions; onBack(): void; onActiveSessionChange?(sessionId: string, label?: string): void }
+class TrajectoryUnsupportedError extends Error {
+  constructor(readonly runtime: string | null, message: string) {
+    super(message);
+  }
+}
+
+interface TrajectoryProps { agentId: string; sessionId: string | null; rootSessionId?: string | null; unsupportedRuntime?: string | null; initialTitle?: string; positions: Positions; onBack(): void; onActiveSessionChange?(sessionId: string, label?: string): void }
+
+function UnsupportedTrajectoryCard({ runtime, detail, onBack }: { runtime?: string | null; detail?: string | null; onBack(): void }) {
+  const runtimeLabel = runtime && runtime in workerRuntimeNames ? workerRuntimeNames[runtime as WorkerRuntime] : runtime;
+  return (
+    <div className="im-work-state" data-testid="trajectory-unsupported-state" role="status">
+      <p style={{ margin: "0 0 8px", fontWeight: 600 }}>
+        {runtimeLabel
+          ? tr(`当前执行由本机外部 CLI（${runtimeLabel}）运行，不支持 DSH 原生轨迹视图`)
+          : tr("当前执行由本机外部 CLI 运行，不支持 DSH 原生轨迹视图")}
+      </p>
+      <p style={{ margin: "0 0 12px", fontSize: 13, opacity: 0.8 }}>
+        {detail || tr("可在「工作记录」完整回看每轮唤醒、工具活动摘要与派工关系；若此前曾使用内置引擎（DSH），历史 DSH 会话仍可查看原生轨迹。")}
+      </p>
+      <button type="button" onClick={onBack}>{tr("返回工作记录")}</button>
+    </div>
+  );
+}
 
 /** Identity changes destroy every retained frame, including hidden ancestors. */
 export function AgentTrajectory(props: TrajectoryProps) {
   const revision = useAuthStore(state => state.revision);
   const userId = useAuthStore(state => state.user?.id);
   if (!userId) return null;
+  if (props.unsupportedRuntime) {
+    return <UnsupportedTrajectoryCard runtime={props.unsupportedRuntime} onBack={props.onBack} />;
+  }
   if (!props.sessionId) return <div className="im-work-state">{tr('暂无可查看的执行')} <button onClick={props.onBack}>{tr('返回工作记录')}</button></div>;
   return <TrajectoryStack key={`${userId}:${revision}:${props.agentId}:${props.rootSessionId}:${props.sessionId}`} {...props} sessionId={props.sessionId} />;
 }
@@ -56,6 +83,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
   const automaticRetries = useRef(0);
   const [state, setState] = useState('loading');
   const [message, setMessage] = useState('正在连接节点并读取原生轨迹…');
+  const [unsupported, setUnsupported] = useState<{ runtime: string | null; detail: string } | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
   useEffect(() => { if (frame.current?.contentWindow) postViewerHost(frame.current.contentWindow, {type:'viewer-visibility', active}); }, [active]);
@@ -104,6 +132,12 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
       if (isDesktopClient()) {
         const prepare = desktopRequest('trajectoryPrepare', { agent_id: agentId, session_id: sessionId });
         const localRes = await authFetch(prepare.path, prepare.init);
+        if (localRes.status === 409) {
+          const error = await readHttpError(localRes);
+          if (error.code === "trajectory_unsupported_for_runtime") {
+            throw new TrajectoryUnsupportedError(error.runtime, error.detail);
+          }
+        }
         if (localRes.status === 410) {
           const error = await readHttpError(localRes);
           if (error.code === "agent_execution_deleted" || error.detail === "agent_execution_deleted") throw new AgentExecutionDeletedError();
@@ -128,6 +162,12 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
         let prepared = cached ? op.decode(await cached.json()) : undefined;
         if (!prepared || !(prepared.expires_at > Date.now())) {
           const response = await authFetch(path, op.init);
+          if (response.status === 409) {
+            const error = await readHttpError(response);
+            if (error.code === "trajectory_unsupported_for_runtime") {
+              throw new TrajectoryUnsupportedError(error.runtime, error.detail);
+            }
+          }
           if (response.status === 410) {
             const error = await readHttpError(response);
             if (error.code === "agent_execution_deleted" || error.detail === "agent_execution_deleted") throw new AgentExecutionDeletedError();
@@ -170,11 +210,21 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
         else { setState(initialized ? 'interrupted' : 'error'); setMessage(previous => event.reason || (initialized ? '更新已中断，当前为已加载记录' : previous)); }
       };
       socket.onerror = () => { if (!disposed) { setState(initialized ? 'interrupted' : 'error'); setMessage('节点连接失败，可返回工作记录或重试'); } };
-    })().catch(error => { if (!disposed) { setState('error'); setMessage(error.message); } });
+    })().catch(error => {
+      if (disposed) return;
+      if (error instanceof TrajectoryUnsupportedError) {
+        setUnsupported({ runtime: error.runtime, detail: error.message });
+        setState('unsupported');
+        return;
+      }
+      setState('error');
+      setMessage(error.message);
+    });
     return () => { disposed = true; clearTimeout(retryTimer); window.removeEventListener('message', receive); port?.close(); socket?.close(); };
   }, [agentId, sessionId, revision, userId, attempt, positions, target, onNavigate, onRevoked]);
 
   if (!sessionId) return <div className="im-work-state">{tr('暂无可查看的执行')} <button onClick={onBack}>{tr('返回工作记录')}</button></div>;
+  if (state === 'unsupported') return <UnsupportedTrajectoryCard runtime={unsupported?.runtime} detail={unsupported?.detail} onBack={onBack} />;
   return <div className="im-native-trajectory">
     <div className="im-native-status" role="status"><span>{message}</span>{['error', 'interrupted'].includes(state) && <><button onClick={() => { automaticRetries.current = 0; setAttempt(value => value + 1); }}>{tr('重新读取')}</button><button onClick={onBack}>{tr('返回工作记录')}</button></>}</div>
     <iframe hidden={state === 'error' || state === 'retrying'} key={`${sessionId}:${revision}:${attempt}`} ref={frame} title="DSH 原生执行轨迹" src={withBase(trajectoryHttp.assets.base)} sandbox="allow-scripts" />

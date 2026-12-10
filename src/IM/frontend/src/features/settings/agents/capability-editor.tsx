@@ -35,7 +35,8 @@ export function capabilityCatalog(
 ): CapabilityCatalog & { fixed_tools: string[] } {
   const role = personal ? "personal" : "root";
   const effectiveMode = personal ? "global" : (mode === "single_thread" ? "single_thread" : "global");
-  const features = definitionsForRole(personal, caps?.features ?? [], effectiveMode);
+  const mainRuntime = (draft as { main_runtime?: "dsh" | "codex" | "claude" | "antigravity" } | null | undefined)?.main_runtime ?? "dsh";
+  const features = definitionsForRole(personal, caps?.features ?? [], effectiveMode, mainRuntime);
   const fixed = [...new Set([...(caps?.fixed_tools ?? []), ...fixedTools(mode, role, false)])];
   const baseCatalog: CapabilityCatalog = {
     features,

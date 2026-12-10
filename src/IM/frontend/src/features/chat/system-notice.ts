@@ -6,6 +6,8 @@ const KNOWN_FAILURE_CATEGORIES = new Set([
   "model_unavailable",
   "auth_failed",
   "rate_limited",
+  "cli_auth_required",
+  "cli_rate_limited",
   "context_overflow",
   "network_error",
   "execution_failed",

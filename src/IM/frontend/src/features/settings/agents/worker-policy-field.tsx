@@ -218,6 +218,7 @@ function cleanRuntimeModels(
 
 export interface WorkerPolicyFieldProps {
   workMode?: "global" | "single_thread";
+  mainRuntime?: WorkerRuntime;
   value: AgentWorkerPolicy | null | undefined;
   nodeCatalog: readonly WorkerRuntimeCatalogItem[];
   dshModelOptions: readonly ModelOption[];
@@ -235,6 +236,7 @@ export interface WorkerPolicyFieldProps {
 /** Progressive-disclosure engine & model policy control for Global/PA Agent creation and settings. */
 export function WorkerPolicyField({
   workMode = "global",
+  mainRuntime = "dsh",
   value,
   nodeCatalog,
   dshModelOptions,
@@ -267,16 +269,21 @@ export function WorkerPolicyField({
 
   if (workMode === "single_thread") return null;
 
-  const nodeEnabledItems = enabledCatalogItems(nodeCatalog);
+  const rawEnabledItems = enabledCatalogItems(nodeCatalog);
+  const nodeEnabledItems = mainRuntime !== "dsh"
+    ? rawEnabledItems.filter((item) => item.runtime !== "dsh")
+    : rawEnabledItems;
   const nodeEnabledRuntimes = nodeEnabledItems.map((item) => item.runtime);
   const effectiveAllowed: WorkerRuntime[] = policy ? policy.allowed_runtimes : nodeEnabledRuntimes;
   const effectiveDefault: WorkerRuntime = policy
     ? policy.default_runtime
-    : defaultWorkerRuntimeFor(nodeEnabledRuntimes);
+    : (mainRuntime !== "dsh" && nodeEnabledRuntimes.includes(mainRuntime)
+        ? mainRuntime
+        : defaultWorkerRuntimeFor(nodeEnabledRuntimes));
 
   // Show node-enabled runtimes plus any revoked runtimes currently referenced by the saved policy.
   const visibleRuntimes: WorkerRuntime[] = ALL_WORKER_RUNTIMES.filter(
-    (rt) => nodeEnabledRuntimes.includes(rt) || (policy?.allowed_runtimes.includes(rt) ?? false),
+    (rt) => (mainRuntime === "dsh" || rt !== "dsh") && (nodeEnabledRuntimes.includes(rt) || (policy?.allowed_runtimes.includes(rt) ?? false)),
   );
 
   const effectiveAgentDshDefault = agentDefaultModel || platformDefaultModel;
