@@ -389,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         head_ref = branch_proc.stdout.strip()
 
     base_ref = args.base_ref.strip()
-    if base_ref and not base_ref.startswith("origin/") and "/" not in base_ref:
+    if base_ref and not base_ref.startswith("origin/"):
         candidate = f"origin/{base_ref}"
         probe = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", candidate],

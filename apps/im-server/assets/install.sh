@@ -130,11 +130,11 @@ if [ "$(uname -s)" = Darwin ] &&
 fi
 if [ -n "$PAIRING_CODE" ]; then
   echo '4/4 Pairing and starting this node…'
-  "$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"
+"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" pair --im-service-url "$NANO_ORIGIN" --pairing-code "$PAIRING_CODE"
   echo 'Your node is paired and running. Return to Crewden to manage your assistants.'
 else
   echo '4/4 Confirm this computer in your browser…'
-  "$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" setup --im-service-url "$NANO_ORIGIN"
+"$NANO_NODE" "$NANO_RELEASE/apps/node/lib/cli.js" setup --im-service-url "$NANO_ORIGIN"
   echo 'Your computer is connected. Return to Nano to choose a model and create your assistant.'
 fi
 if [ "$(uname -s)" = Darwin ] && [ -f "$NANO_RELEASE/apps/node/lib/browser-pairing.js" ]; then

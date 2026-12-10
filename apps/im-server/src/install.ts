@@ -19,6 +19,7 @@ export const defaultReleaseDirectory = fileURLToPath(new URL('../../../dist/node
 
 export interface InstallReleaseOptions {
   allowPrivateHttp?: boolean;
+  allowSoloUnixPrivateHttp?: boolean;
   releaseBaseUrl?: string;
   officialReleases?: OfficialReleaseRegistry;
 }
@@ -103,7 +104,7 @@ function isUnixScriptInstallSupported(originUrl: URL, directory: string, options
   const originAllowed =
     security.kind === 'https' ||
     security.kind === 'loopback_http' ||
-    (Boolean(options?.allowPrivateHttp) && security.kind === 'private_http');
+    (Boolean(options?.allowSoloUnixPrivateHttp) && security.kind === 'private_http');
   if (!originAllowed) return false;
   const manifest = releaseManifest(directory, undefined, options);
   return manifest !== null && manifest.release_base_url === undefined;
@@ -180,7 +181,7 @@ export function registerInstallRoutes(app: FastifyInstance, ctx: ImContext, dire
         ) {
           return {
             origin: sec.normalizedOrigin,
-            options: { ...opts, allowPrivateHttp: true },
+            options: { ...opts, allowPrivateHttp: true, allowSoloUnixPrivateHttp: true },
           };
         }
       }
