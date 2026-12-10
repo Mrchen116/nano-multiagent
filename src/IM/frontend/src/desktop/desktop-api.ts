@@ -1,4 +1,23 @@
-import { desktopQueryPath, desktopRequest, type DesktopHistoryWrite, type DesktopReply, type DesktopSoloNetworkStatus, type DesktopSoloNetworkUpdateInput } from '@nano/product-contracts/desktop-http';
+import {
+  desktopQueryPath,
+  desktopRequest,
+  type DesktopCloneSoloAgentInput,
+  type DesktopCloneSoloAgentResponse,
+  type DesktopHistoryWrite,
+  type DesktopImportSoloModelsInput,
+  type DesktopImportSoloModelsResponse,
+  type DesktopManageWorkspaceInput,
+  type DesktopReply,
+  type DesktopSoloBridgeAgentSummary,
+  type DesktopSoloBridgeAssets,
+  type DesktopSoloBridgeModelService,
+  type DesktopSoloDockerExportInput,
+  type DesktopSoloDockerExportResponse,
+  type DesktopSoloNetworkStatus,
+  type DesktopSoloNetworkUpdateInput,
+  type DesktopWorkspaceItem,
+  type DesktopWorkspacesSnapshot,
+} from "@nano/product-contracts/desktop-http";
 import type {
   DesktopBrowserActionInput,
   DesktopLocalConfigInput,
@@ -12,7 +31,22 @@ import { readHttpError } from "../features/auth/http-error";
 export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
-export type { DesktopSoloNetworkStatus, DesktopSoloNetworkUpdateInput };
+export type {
+  DesktopCloneSoloAgentInput,
+  DesktopCloneSoloAgentResponse,
+  DesktopImportSoloModelsInput,
+  DesktopImportSoloModelsResponse,
+  DesktopManageWorkspaceInput,
+  DesktopSoloBridgeAgentSummary,
+  DesktopSoloBridgeAssets,
+  DesktopSoloBridgeModelService,
+  DesktopSoloDockerExportInput,
+  DesktopSoloDockerExportResponse,
+  DesktopSoloNetworkStatus,
+  DesktopSoloNetworkUpdateInput,
+  DesktopWorkspaceItem,
+  DesktopWorkspacesSnapshot,
+};
 
 export class DesktopTransferRequiredError extends Error {
   readonly nodeName?: string;
@@ -107,6 +141,55 @@ export function getDesktopSoloNetwork(): Promise<DesktopSoloNetworkStatus> {
 /** Toggle local Solo workspace LAN listening or `tailscale serve` HTTPS exposure on the Desktop host. */
 export function updateDesktopSoloNetwork(input: DesktopSoloNetworkUpdateInput): Promise<DesktopSoloNetworkStatus> {
   return hostFetchJson(desktopRequest('updateSoloNetwork', input));
+}
+
+/** List all saved workspaces (`个人空间` + saved Team workspaces) with live session and local node status. */
+export function getDesktopWorkspaces(): Promise<DesktopWorkspacesSnapshot> {
+  return hostFetchJson(desktopRequest("workspaces"), { cache: "no-store" });
+}
+
+/** Rename a saved workspace, toggle background node keep-alive, or remove a non-active remote workspace from this machine. */
+export function manageDesktopWorkspaces(
+  input: DesktopManageWorkspaceInput,
+): Promise<DesktopWorkspacesSnapshot> {
+  return hostFetchJson(desktopRequest("manageWorkspaces", input));
+}
+
+/** Export a ready-to-run 7x24 Docker migration archive (`.tar.gz`) from the local Solo workspace database and uploads. */
+export function exportDesktopSoloDockerArchive(
+  input: DesktopSoloDockerExportInput,
+): Promise<DesktopSoloDockerExportResponse> {
+  return hostFetchJson(desktopRequest("soloDockerExport", input));
+}
+
+/** Reveal an exported Solo Docker migration `.tar.gz` archive inside Finder / Explorer. */
+export function revealDesktopSoloDockerArchive(
+  fileName: string,
+): Promise<{ ok: true }> {
+  return hostFetchJson(
+    desktopRequest("soloDockerExportReveal", { file_name: fileName }),
+  );
+}
+
+/** Inspect desensitized Solo model services and ordinary digital employees available to import into the active Team workspace. */
+export function getDesktopSoloBridgeAssets(): Promise<DesktopSoloBridgeAssets> {
+  return authedDesktopJson(desktopRequest("localSoloAssets"));
+}
+
+/** Import selected (or all credential-ready) Solo model services into the active Team workspace's local node without exposing raw keys. */
+export function importDesktopSoloModels(
+  input?: DesktopImportSoloModelsInput,
+): Promise<DesktopImportSoloModelsResponse> {
+  return authedDesktopJson(
+    input ? desktopRequest("localImportSoloModels", input) : desktopRequest("localImportSoloModels"),
+  );
+}
+
+/** Clone an ordinary digital employee from Solo into the active Team workspace's local node. */
+export function cloneDesktopSoloAgent(
+  input: DesktopCloneSoloAgentInput,
+): Promise<DesktopCloneSoloAgentResponse> {
+  return authedDesktopJson(desktopRequest("localCloneSoloAgent", input));
 }
 
 /** Synchronize in-memory auth state and `window.__CREWDEN_DESKTOP__` after a workspace switch without revoking preserved sessions. */

@@ -12,6 +12,7 @@ import {
   DesktopNarrowUpdateBanner,
   DesktopRailUpdatePill,
 } from "../../desktop/desktop-update-pill";
+import { DesktopRailWorkspacePill } from "../../desktop/desktop-rail-workspace-pill";
 import { useDesktopAttentionReporter } from "../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
@@ -72,6 +73,7 @@ export function AppShell({ children }: PropsWithChildren) {
       {!isMobile && (
         <header role="banner" className="im-shell-rail">
           <Link to="/chat" className="im-shell-brand-link" aria-label={t("shell.home")}><NanoBrand className="im-shell-brand" /></Link>
+          <DesktopRailWorkspacePill />
           <nav aria-label="primary" className="im-shell-tabs">
             <NavLink to="/chat" end={false}>
               <span className="im-shell-rail-icon-wrap">

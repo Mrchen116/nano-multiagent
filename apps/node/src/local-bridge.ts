@@ -25,6 +25,16 @@ export interface LocalNodeBridgeOptions {
     worker_runtimes?: WorkerRuntime[];
     tool_approval_model?: string | null;
   }) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }>;
+  importModels?: (input: {
+    providers: unknown[];
+    credentials: unknown;
+  }) => Promise<{
+    imported_providers: string[];
+    imported_models: string[];
+    provider_name_map: Record<string, string>;
+    model_name_map: Record<string, string>;
+    default_model: string;
+  }>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -229,6 +239,43 @@ export class LocalNodeBridge {
           error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
             ? (error as { error_code: string }).error_code
             : 'runtime_settings_update_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.importModels.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_busy', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.importModels) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Hot model import is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.importModels({
+          providers: msg.providers,
+          credentials: msg.credentials,
+        });
+        await sendFrame(localBridgeReply('importModels', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        const rawCode =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+              ? (error as { code: string }).code
+              : 'model_import_failed';
+        const code = rawCode === 'busy' ? 'node_busy' : rawCode;
         await sendFrame(localBridgeReply('failure', {
           id: rpcId,
           ok: false,

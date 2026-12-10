@@ -43,8 +43,56 @@ const config = z.object({
 });
 const empty = z.object({});
 const ok = z.literal(true);
+const strMap = z.object({}).catchall(str);
 const lifecycleAction = z.enum(['start','stop','restart','autostart-on','autostart-off']);
 const activeMetadata = z.object({version:str.optional(), sha256:str.nullable().optional(), version_root:str.optional(), ui_root:str.optional()});
+const workspaceStrategy = z.enum(['reuse_source','new_isolated']);
+const memoryStrategy = z.enum(['empty','copy_snapshot']);
+const cloneCollaborationScope = z.enum(['team','project','owner_only']);
+const soloBridgeModelService = z.object({
+  provider_name:str, display_name:str, native:bool, protocol:str, base_url:str,
+  auth_kind:z.enum(['api_key','oauth','local_keyless','none']), credential_ready:bool,
+  models:z.array(z.object({name:str, id:str, display_name:str})),
+  already_on_team_node:bool, matched_team_provider_name:str.nullable(),
+});
+const soloBridgeAgentSummary = z.object({
+  agent_id:str, display_name:str, description:str, avatar_variant:int.nullable(),
+  work_mode:z.enum(['single_thread','global']), default_model:str.nullable(),
+  workspace_root:str, workspace_is_default:bool, default_workspace_strategy:workspaceStrategy,
+  has_memory_files:bool, has_heartbeat:bool, role_chars:int, role_within_limit:bool,
+  required_providers:strings, required_worker_runtimes:runtimes,
+});
+const soloBridgeTeamNodeStatus = z.object({
+  ownership, node_id:str.nullable(), node_name:str, running:bool, connected:bool,
+});
+const soloAssetsOutput = z.object({
+  solo_initialized:bool, solo_default_model:str.nullable(),
+  team_node_status:soloBridgeTeamNodeStatus,
+  model_services:z.array(soloBridgeModelService),
+  agents:z.array(soloBridgeAgentSummary),
+});
+const importSoloModelsInput = z.object({providers:strings.optional()});
+const importSoloModelsOutput = z.object({
+  ok, imported_providers:strings, imported_models:strings,
+  provider_name_map:strMap, model_name_map:strMap, hot_reloaded:bool, default_model:str,
+});
+const prepareSoloAgentCloneInput = z.object({
+  source_agent_id:str, display_name:str.optional(),
+  collaboration_scope:cloneCollaborationScope,
+  workspace_strategy:workspaceStrategy,
+  memory_strategy:memoryStrategy,
+  auto_import_required_models:bool.optional(),
+});
+const prepareSoloAgentCloneOutput = z.object({
+  ok, team_node_id:str, target_agent_id:str, display_name:str,
+  collaboration_scope:cloneCollaborationScope,
+  workspace_root:str.nullable(),
+  imported_providers:strings, imported_models:strings,
+  memory_copied:bool,
+  create_payload:z.json(),
+  update_base_payload:z.json().nullable(),
+  custom_knowledge:z.json().nullable(),
+});
 const command = <const A extends readonly string[], I extends z.ZodType, O extends z.ZodType>(argv: A, input: I, output: O) => ({argv, input, output});
 
 /** The words passed after local-admin, JSON stdin, and successful data for each command. */
@@ -61,6 +109,11 @@ export const localAdminCommands = {
   config: command(['config'], config, z.object({ok, restarted:bool, running:bool})),
   'resolve-workspace': command(['resolve-workspace'], z.object({agent_id:str, target_path:str, mode:z.enum(['open','reveal'])}),
     z.object({ok, resolved_path:str, is_directory:bool})),
+  'inspect-solo-assets': command(['inspect-solo-assets'], empty, soloAssetsOutput),
+  'import-solo-models': command(['import-solo-models'], importSoloModelsInput, importSoloModelsOutput),
+  'prepare-solo-agent-clone': command(['prepare-solo-agent-clone'], prepareSoloAgentCloneInput, prepareSoloAgentCloneOutput),
+  'finalize-solo-agent-clone': command(['finalize-solo-agent-clone'], z.object({target_agent_id:str, custom_knowledge:z.json().nullable().optional()}), z.object({ok})),
+  'cleanup-solo-agent-clone': command(['cleanup-solo-agent-clone'], z.object({target_agent_id:str}), z.object({ok})),
 } as const;
 
 export type LocalAdminCommand = keyof typeof localAdminCommands;
@@ -90,6 +143,13 @@ export type DesktopBrowserActionInput = z.output<typeof browserInput>;
 export type DesktopBrowserActionResponse = z.output<typeof browserResult>;
 export type DesktopLocalInspectResponse = z.output<typeof inspect>;
 export type DesktopLocalConfigInput = z.output<typeof config>;
+export type DesktopSoloBridgeModelService = z.output<typeof soloBridgeModelService>;
+export type DesktopSoloBridgeAgentSummary = z.output<typeof soloBridgeAgentSummary>;
+export type DesktopSoloBridgeAssets = z.output<typeof soloAssetsOutput>;
+export type DesktopImportSoloModelsInput = z.output<typeof importSoloModelsInput>;
+export type DesktopImportSoloModelsResponse = z.output<typeof importSoloModelsOutput>;
+export type DesktopCloneSoloAgentInput = z.output<typeof prepareSoloAgentCloneInput>;
+export type DesktopPrepareSoloAgentCloneResponse = z.output<typeof prepareSoloAgentCloneOutput>;
 
 export const desktopWorkspaceModes = z.enum(['solo','remote']);
 export const desktopSoloStartupStates = z.enum(['ready','starting','failed']);
@@ -126,6 +186,7 @@ export const nodeAdminBridgeRequests = {
   workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
+  importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
 };
 export const localBridgeRequests = {...desktopBridgeRequests, ...nodeAdminBridgeRequests};
 const {ping, ...otherRequests} = localBridgeRequests;
@@ -151,6 +212,9 @@ export const localBridgeReplies = {
   workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),
+  importModels:z.object({id, ok, result:z.object({
+    imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
+  })}),
 };
 
 /** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */

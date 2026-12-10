@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 
-import { useTranslation } from "../../../i18n";
+import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from "../../../desktop/solo-to-team-bridge-dialog";
+import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { AgentLifecycleRow as AgentRow, useDirectoryLifecycleRefresh } from "./agent-lifecycle";
 import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
 import { publicAgentsFromContacts } from "./public-agents";
@@ -25,6 +26,13 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
     refetchInterval: 3000, staleTime: 30_000 });
   useDirectoryLifecycleRefresh(query.refetch);
   const [search, setSearch] = useState("");
+  const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);
+  const soloAssets = useDesktopSoloBridgeAssets();
+  const canImportFromSolo = Boolean(
+    soloAssets.data?.solo_initialized &&
+      soloAssets.data.team_node_status.ownership !== "foreign_owner",
+  );
+  const zh = getCurrentLanguage() === "zh";
   const agents = query.data ?? [];
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
@@ -65,6 +73,20 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
           </Link>
         )}
       </header>
+      {canImportFromSolo && (
+        <div style={{ padding: "0 12px 6px" }}>
+          <button
+            type="button"
+            className="desktop-btn compact"
+            style={{ width: "100%" }}
+            data-testid="agents-rail-open-solo-bridge-btn"
+            onClick={() => setSoloBridgeOpen(true)}
+          >
+            {zh ? "从个人空间导入助手" : "Import from personal space"}
+          </button>
+        </div>
+      )}
+      <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
       <input type="search" className="chat-sidebar-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
       <nav className="flex-1 overflow-y-auto px-2 py-[6px]" aria-label={t("agents.title")}>
         <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={false} isActive={activeId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={selectAgent} />

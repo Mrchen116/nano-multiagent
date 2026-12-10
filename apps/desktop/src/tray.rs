@@ -841,6 +841,7 @@ pub fn install_system_tray(
                         let owner = sessions.by_origin.get(&key).map(|s| s.owner_id.clone());
                         (key, config.runtime_im_origin(), owner)
                     };
+                    let lock = state_for_menu.node_lifecycle_lock(&storage_key);
                     spawn_tray_lifecycle_action(
                         state_for_menu.paths.clone(),
                         state_for_menu.dev_repo_root.clone(),
@@ -848,7 +849,7 @@ pub fn install_system_tray(
                         runtime_origin,
                         owner,
                         action,
-                        state_for_menu.node_lifecycle.clone(),
+                        lock,
                     );
                 }
                 "toggle_autostart" => {
@@ -910,7 +911,8 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
         .map(|s| s.owner_id.clone());
     std::thread::spawn(move || {
         let result = {
-            let _guard = state.node_lifecycle.lock().unwrap();
+            let lock = state.node_lifecycle_lock(&storage_key);
+            let _guard = lock.lock().unwrap();
             let enabled = !get_desktop_login_autostart(&state.paths);
             (|| {
                 if !state.paths.desktop_active_path(&storage_key)?.is_file() {

@@ -5,7 +5,7 @@ use serde_json::Value;
 pub(crate) const DESKTOP_BOOT_GLOBAL: &str = "__CREWDEN_DESKTOP__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, RefreshWorkers, Browser, Connect, Lifecycle, Config, ResolveWorkspace }
+pub enum LocalAdminCommand { Inspect, Supervise, ProbeWorkers, RefreshWorkers, Browser, Connect, Lifecycle, Config, ResolveWorkspace, InspectSoloAssets, ImportSoloModels, PrepareSoloAgentClone, FinalizeSoloAgentClone, CleanupSoloAgentClone }
 impl LocalAdminCommand {
     pub(crate) fn argv(self) -> &'static [&'static str] {
         match self {
@@ -18,6 +18,11 @@ impl LocalAdminCommand {
             Self::Lifecycle => &["lifecycle"],
             Self::Config => &["config"],
             Self::ResolveWorkspace => &["resolve-workspace"],
+            Self::InspectSoloAssets => &["inspect-solo-assets"],
+            Self::ImportSoloModels => &["import-solo-models"],
+            Self::PrepareSoloAgentClone => &["prepare-solo-agent-clone"],
+            Self::FinalizeSoloAgentClone => &["finalize-solo-agent-clone"],
+            Self::CleanupSoloAgentClone => &["cleanup-solo-agent-clone"],
         }
     }
     pub(crate) fn valid_input(self, v: &Value) -> bool {
@@ -31,6 +36,11 @@ impl LocalAdminCommand {
             Self::Lifecycle => admin_lifecycle_input(v),
             Self::Config => admin_config_input(v),
             Self::ResolveWorkspace => admin_resolve_workspace_input(v),
+            Self::InspectSoloAssets => admin_inspect_input(v),
+            Self::ImportSoloModels => admin_import_solo_models_input(v),
+            Self::PrepareSoloAgentClone => admin_prepare_solo_agent_clone_input(v),
+            Self::FinalizeSoloAgentClone => admin_finalize_solo_agent_clone_input(v),
+            Self::CleanupSoloAgentClone => admin_cleanup_solo_agent_clone_input(v),
         }
     }
     pub(crate) fn valid_output(self, v: &Value) -> bool {
@@ -44,6 +54,11 @@ impl LocalAdminCommand {
             Self::Lifecycle => admin_lifecycle_output(v),
             Self::Config => admin_config_output(v),
             Self::ResolveWorkspace => admin_resolve_workspace_output(v),
+            Self::InspectSoloAssets => admin_inspect_solo_assets_output(v),
+            Self::ImportSoloModels => admin_import_solo_models_output(v),
+            Self::PrepareSoloAgentClone => admin_prepare_solo_agent_clone_output(v),
+            Self::FinalizeSoloAgentClone => admin_finalize_solo_agent_clone_output(v),
+            Self::CleanupSoloAgentClone => admin_cleanup_solo_agent_clone_output(v),
         }
     }
 }
@@ -230,6 +245,32 @@ fn admin_resolve_workspace_input(v: &Value) -> bool {
         && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("open" | "reveal"))))
 }
 
+fn admin_import_solo_models_input(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("providers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string()))))
+}
+
+fn admin_prepare_solo_agent_clone_input(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("source_agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("collaboration_scope").is_some_and(|v| matches!(v.as_str(), Some("team" | "project" | "owner_only")))
+        && obj.get("workspace_strategy").is_some_and(|v| matches!(v.as_str(), Some("reuse_source" | "new_isolated")))
+        && obj.get("memory_strategy").is_some_and(|v| matches!(v.as_str(), Some("empty" | "copy_snapshot")))
+        && obj.get("auto_import_required_models").is_none_or(|v| v.is_boolean()))
+}
+
+fn admin_finalize_solo_agent_clone_input(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("target_agent_id").is_some_and(|v| v.is_string())
+        && obj.get("custom_knowledge").is_none_or(|v| true || v.is_null()))
+}
+
+fn admin_cleanup_solo_agent_clone_input(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("target_agent_id").is_some_and(|v| v.is_string()))
+}
+
 fn admin_inspect_output(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
@@ -396,6 +437,85 @@ fn admin_resolve_workspace_output(v: &Value) -> bool {
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
         && obj.get("resolved_path").is_some_and(|v| v.is_string())
         && obj.get("is_directory").is_some_and(|v| v.is_boolean()))
+}
+
+fn admin_inspect_solo_assets_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("solo_initialized").is_some_and(|v| v.is_boolean())
+        && obj.get("solo_default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("team_node_status").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("ownership").is_some_and(|v| matches!(v.as_str(), Some("unbound" | "takeover_available" | "managed_online" | "managed_stopped" | "foreign_owner")))
+        && obj.get("node_id").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("node_name").is_some_and(|v| v.is_string())
+        && obj.get("running").is_some_and(|v| v.is_boolean())
+        && obj.get("connected").is_some_and(|v| v.is_boolean())))
+        && obj.get("model_services").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("provider_name").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("native").is_some_and(|v| v.is_boolean())
+        && obj.get("protocol").is_some_and(|v| v.is_string())
+        && obj.get("base_url").is_some_and(|v| v.is_string())
+        && obj.get("auth_kind").is_some_and(|v| matches!(v.as_str(), Some("api_key" | "oauth" | "local_keyless" | "none")))
+        && obj.get("credential_ready").is_some_and(|v| v.is_boolean())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("name").is_some_and(|v| v.is_string())
+        && obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())))))
+        && obj.get("already_on_team_node").is_some_and(|v| v.is_boolean())
+        && obj.get("matched_team_provider_name").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("agents").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("description").is_some_and(|v| v.is_string())
+        && obj.get("avatar_variant").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("work_mode").is_some_and(|v| matches!(v.as_str(), Some("single_thread" | "global")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("workspace_root").is_some_and(|v| v.is_string())
+        && obj.get("workspace_is_default").is_some_and(|v| v.is_boolean())
+        && obj.get("default_workspace_strategy").is_some_and(|v| matches!(v.as_str(), Some("reuse_source" | "new_isolated")))
+        && obj.get("has_memory_files").is_some_and(|v| v.is_boolean())
+        && obj.get("has_heartbeat").is_some_and(|v| v.is_boolean())
+        && obj.get("role_chars").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("role_within_limit").is_some_and(|v| v.is_boolean())
+        && obj.get("required_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("required_worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity"))))))))))
+}
+
+fn admin_import_solo_models_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("imported_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("imported_models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("provider_name_map").is_some_and(|v| v.is_object())
+        && obj.get("model_name_map").is_some_and(|v| v.is_object())
+        && obj.get("hot_reloaded").is_some_and(|v| v.is_boolean())
+        && obj.get("default_model").is_some_and(|v| v.is_string()))
+}
+
+fn admin_prepare_solo_agent_clone_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("team_node_id").is_some_and(|v| v.is_string())
+        && obj.get("target_agent_id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_some_and(|v| v.is_string())
+        && obj.get("collaboration_scope").is_some_and(|v| matches!(v.as_str(), Some("team" | "project" | "owner_only")))
+        && obj.get("workspace_root").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("imported_providers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("imported_models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("memory_copied").is_some_and(|v| v.is_boolean())
+        && obj.contains_key("create_payload")
+        && obj.get("update_base_payload").is_some_and(|v| true || v.is_null())
+        && obj.get("custom_knowledge").is_some_and(|v| true || v.is_null()))
+}
+
+fn admin_finalize_solo_agent_clone_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
+}
+
+fn admin_cleanup_solo_agent_clone_output(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
 }
 
 fn ipc_ping(v: &Value) -> bool {

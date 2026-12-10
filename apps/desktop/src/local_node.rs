@@ -579,38 +579,270 @@ pub fn reconcile_ready_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Opti
     )
 }
 
-/// Gracefully stop all managed local node processes across saved Desktop sessions without setting `user_stopped`.
+/// Extract upstream IM origin (`im_service.url` or `im.server_url`) from a `js-yaml` or JSON `config.yaml`.
+pub(crate) fn read_origin_from_node_config(raw: &str) -> Option<String> {
+    if let Some(url) = crate::local_im::read_im_service_url_from_config(raw) {
+        return Some(url);
+    }
+    let trimmed_all = raw.trim();
+    if trimmed_all.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed_all) {
+        if let Some(url) = val["im"]["server_url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(url.to_string());
+        }
+    }
+    let mut in_im_block = false;
+    let mut child_indent: Option<usize> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 {
+            if let Some(rest) = trimmed.strip_prefix("im:") {
+                let rest_trim = rest.trim();
+                if rest_trim.is_empty() || rest_trim.starts_with('#') {
+                    in_im_block = true;
+                    child_indent = None;
+                    continue;
+                }
+            }
+            in_im_block = false;
+            child_indent = None;
+            continue;
+        }
+        if !in_im_block {
+            continue;
+        }
+        let expected = *child_indent.get_or_insert(indent);
+        if indent != expected {
+            continue;
+        }
+        if let Some(raw_val) = trimmed.strip_prefix("server_url:") {
+            let cleaned = raw_val
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .trim();
+            if !cleaned.is_empty() && cleaned != "~" && cleaned != "null" {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_bundle_for_connection_dir(
+    paths: &DesktopPaths,
+    conn_dir: &Path,
+    storage_key_hint: Option<&str>,
+    dev_repo_root: Option<&Path>,
+) -> Result<ActiveBundlePaths, String> {
+    let active_path = conn_dir.join(".desktop-active.json");
+    if let Ok(raw) = fs::read_to_string(&active_path) {
+        if let Ok(ptr) = serde_json::from_str::<DesktopActivePointer>(&raw) {
+            if let Some(ref vr) = ptr.version_root {
+                let root = PathBuf::from(vr);
+                if root.join(".ready").is_file() && root.join(node_rel_path()).is_file() {
+                    let ui_base = ptr
+                        .ui_root
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| root.join("ui"));
+                    return Ok(ActiveBundlePaths {
+                        node_bin: root.join(node_rel_path()),
+                        cli_js: root.join("apps/node/lib/cli.js"),
+                        ui_frontend: ui_base.join("frontend"),
+                        ui_trajectory: ui_base.join("trajectory"),
+                        version: ptr.version.unwrap_or_else(|| "managed".to_string()),
+                        sha256: ptr.sha256,
+                        version_root: root,
+                    });
+                }
+            }
+        }
+    }
+    resolve_active_bundle(
+        paths,
+        storage_key_hint.unwrap_or(crate::config::SOLO_STORAGE_KEY),
+        dev_repo_root,
+    )
+}
+
+/// Stop a managed local node for `storage_key` under its per-workspace lifecycle lock,
+/// falling back to `connections/<slug>/config.yaml` (`node.user_id` + `im_service.url`) when logged out.
+pub fn stop_managed_node_for_storage_key(
+    paths: &DesktopPaths,
+    dev_repo_root: Option<&Path>,
+    lock: &std::sync::Mutex<()>,
+    storage_key: &str,
+    runtime_origin_hint: Option<&str>,
+    session_owner_hint: Option<&str>,
+) -> bool {
+    let _guard = lock.lock().unwrap();
+    let Ok(conn_dir) = paths.connection_dir(storage_key) else {
+        return false;
+    };
+    let active_path = conn_dir.join(".desktop-active.json");
+    if !active_path.is_file() {
+        return false;
+    }
+    let cfg_raw = fs::read_to_string(conn_dir.join("config.yaml")).unwrap_or_default();
+    let owner_id = crate::updater::parse_node_owner_id_from_config(&cfg_raw)
+        .or_else(|| session_owner_hint.filter(|s| !s.is_empty()).map(str::to_string));
+    let runtime_origin = if storage_key == crate::config::SOLO_STORAGE_KEY {
+        runtime_origin_hint
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| read_origin_from_node_config(&cfg_raw))
+            .unwrap_or_else(|| {
+                format!("http://127.0.0.1:{}", crate::config::DEFAULT_SOLO_IM_PORT)
+            })
+    } else {
+        runtime_origin_hint
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| read_origin_from_node_config(&cfg_raw))
+            .unwrap_or_else(|| storage_key.to_string())
+    };
+    let Ok(bundle) =
+        resolve_bundle_for_connection_dir(paths, &conn_dir, Some(storage_key), dev_repo_root)
+    else {
+        return false;
+    };
+    run_local_admin_sync(
+        paths,
+        &bundle,
+        &runtime_origin,
+        LocalAdminCommand::Lifecycle,
+        owner_id.as_deref(),
+        None,
+        Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
+        Some(storage_key),
+    )
+    .is_ok()
+}
+
+/// Gracefully stop all managed local node processes across all connections (including logged-out workspaces) without setting `user_stopped`.
 pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<&Path>) {
     let sessions = fs::read_to_string(paths.sessions_path())
         .ok()
         .and_then(|raw| serde_json::from_str::<StoredSessionsFile>(&raw).ok())
         .unwrap_or_default();
-    for (storage_key, session) in sessions.by_origin {
-        if let Ok(active_path) = paths.desktop_active_path(&storage_key) {
-            if !active_path.is_file() {
-                continue;
+    let host_cfg = fs::read_to_string(paths.host_config_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<crate::config::PersistedHostConfig>(&raw).ok());
+
+    let mut slug_to_origin: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for key in sessions.by_origin.keys() {
+        if key != crate::config::SOLO_STORAGE_KEY {
+            if let Ok(norm) = crate::config::normalize_im_origin(key) {
+                let slug = sha256_hex(norm.as_bytes())[..16].to_string();
+                slug_to_origin.insert(slug, norm);
             }
         }
-        let runtime_origin = if storage_key == crate::config::SOLO_STORAGE_KEY {
-            fs::read_to_string(paths.solo_connection_dir().join("config.yaml"))
-                .ok()
-                .and_then(|raw| crate::local_im::read_im_service_url_from_config(&raw))
-                .unwrap_or_else(|| format!("http://127.0.0.1:{}", crate::config::DEFAULT_SOLO_IM_PORT))
-        } else {
-            storage_key.clone()
-        };
-        if let Ok(bundle) = resolve_active_bundle(paths, &storage_key, dev_repo_root) {
-            let _ = run_local_admin_sync(
-                paths,
-                &bundle,
-                &runtime_origin,
-                LocalAdminCommand::Lifecycle,
-                Some(&session.owner_id),
-                None,
-                Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
-                Some(&storage_key),
-            );
+    }
+    if let Some(ref cfg) = host_cfg {
+        for ws in &cfg.saved_workspaces {
+            if ws.storage_key != crate::config::SOLO_STORAGE_KEY {
+                if let Ok(norm) = crate::config::normalize_im_origin(&ws.im_origin) {
+                    let slug = sha256_hex(norm.as_bytes())[..16].to_string();
+                    slug_to_origin.entry(slug).or_insert(norm);
+                }
+            }
         }
+        if !cfg.is_solo() {
+            if let Ok(norm) = crate::config::normalize_im_origin(&cfg.im_origin) {
+                let slug = sha256_hex(norm.as_bytes())[..16].to_string();
+                slug_to_origin.entry(slug).or_insert(norm);
+            }
+        }
+        if let Some(ref last_rem) = cfg.last_remote_im_origin {
+            if let Ok(norm) = crate::config::normalize_im_origin(last_rem) {
+                let slug = sha256_hex(norm.as_bytes())[..16].to_string();
+                slug_to_origin.entry(slug).or_insert(norm);
+            }
+        }
+    }
+
+    let mut visited_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let connections_root = paths.nano_install_root.join("connections");
+    if let Ok(entries) = fs::read_dir(&connections_root) {
+        for entry in entries.flatten() {
+            let conn_dir = entry.path();
+            if !conn_dir.is_dir() || !conn_dir.join(".desktop-active.json").is_file() {
+                continue;
+            }
+            visited_dirs.insert(conn_dir.clone());
+            let slug = entry.file_name().to_string_lossy().to_string();
+            let cfg_raw = fs::read_to_string(conn_dir.join("config.yaml")).unwrap_or_default();
+            let (storage_key, runtime_origin) = if slug == "solo-local" {
+                let solo_origin = read_origin_from_node_config(&cfg_raw)
+                    .or_else(|| host_cfg.as_ref().map(|c| c.solo_runtime_im_origin()))
+                    .unwrap_or_else(|| {
+                        format!("http://127.0.0.1:{}", crate::config::DEFAULT_SOLO_IM_PORT)
+                    });
+                (
+                    Some(crate::config::SOLO_STORAGE_KEY.to_string()),
+                    Some(solo_origin),
+                )
+            } else {
+                let origin = read_origin_from_node_config(&cfg_raw)
+                    .or_else(|| slug_to_origin.get(&slug).cloned());
+                (origin.clone(), origin)
+            };
+            let Some(runtime_origin) = runtime_origin else {
+                continue;
+            };
+            let owner_id = crate::updater::parse_node_owner_id_from_config(&cfg_raw).or_else(|| {
+                storage_key
+                    .as_ref()
+                    .and_then(|k| sessions.by_origin.get(k))
+                    .map(|s| s.owner_id.clone())
+            });
+            if let Ok(bundle) = resolve_bundle_for_connection_dir(
+                paths,
+                &conn_dir,
+                storage_key.as_deref(),
+                dev_repo_root,
+            ) {
+                let _ = run_local_admin_sync(
+                    paths,
+                    &bundle,
+                    &runtime_origin,
+                    LocalAdminCommand::Lifecycle,
+                    owner_id.as_deref(),
+                    None,
+                    Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
+                    storage_key.as_deref(),
+                );
+            }
+        }
+    }
+
+    for (storage_key, session) in sessions.by_origin {
+        let Ok(conn_dir) = paths.connection_dir(&storage_key) else {
+            continue;
+        };
+        if visited_dirs.contains(&conn_dir) || !conn_dir.join(".desktop-active.json").is_file() {
+            continue;
+        }
+        let lock = std::sync::Mutex::new(());
+        let _ = stop_managed_node_for_storage_key(
+            paths,
+            dev_repo_root,
+            &lock,
+            &storage_key,
+            None,
+            Some(&session.owner_id),
+        );
     }
 }
 
@@ -1608,6 +1840,77 @@ mod tests {
         let updated_ptr: Value =
             serde_json::from_str(&fs::read_to_string(&active_path).unwrap()).unwrap();
         assert_eq!(updated_ptr["user_stopped"], json!(true));
+    }
+
+    #[test]
+    fn stops_logged_out_managed_nodes_by_scanning_connection_config_yaml() {
+        use crate::config::DesktopCliOptions;
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let fake_repo = tmp.path().join("fake-repo");
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let trace_path = tmp.path().join("stop-trace.jsonl");
+        let cli_script = format!(
+            r#"const fs = require('node:fs');
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  fs.appendFileSync({trace:?}, JSON.stringify({{ argv: process.argv.slice(2), stdin: JSON.parse(raw || '{{}}') }}) + '\n');
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true, autostart: true, running: false, active_tasks: 0 }} }}) + '\n');
+}});
+"#,
+            trace = trace_path.to_string_lossy()
+        );
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), cli_script).unwrap();
+
+        let remote_origin = "https://team-logged-out.example.com";
+        let conn_dir = paths.connection_dir(remote_origin).unwrap();
+        fs::create_dir_all(&conn_dir).unwrap();
+        write_private_json(
+            &conn_dir.join(".desktop-active.json"),
+            &json!({ "managed_by": "crewden-desktop" }),
+        )
+        .unwrap();
+        fs::write(
+            conn_dir.join("config.yaml"),
+            "node:\n  node_id: node-team-1\n  user_id: user-logged-out-99\nim_service:\n  url: https://team-logged-out.example.com\n",
+        )
+        .unwrap();
+
+        // Notice `sessions.json` is empty (user logged out first)!
+        let lock = std::sync::Mutex::new(());
+        assert!(stop_managed_node_for_storage_key(
+            &paths,
+            Some(&fake_repo),
+            &lock,
+            remote_origin,
+            None,
+            None,
+        ));
+        stop_all_managed_local_nodes(&paths, Some(&fake_repo));
+
+        let lines: Vec<Value> = fs::read_to_string(&trace_path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for entry in lines {
+            let argv: Vec<String> = serde_json::from_value(entry["argv"].clone()).unwrap();
+            assert!(argv.windows(2).any(|w| w == ["--origin", remote_origin]));
+            assert!(
+                argv.windows(2)
+                    .any(|w| w == ["--owner-id", "user-logged-out-99"])
+            );
+            assert_eq!(entry["stdin"]["action"], "stop");
+            assert_eq!(entry["stdin"]["preserve_user_stopped"], true);
+        }
     }
 }
 
