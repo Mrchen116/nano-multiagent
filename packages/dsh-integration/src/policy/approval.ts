@@ -308,6 +308,14 @@ export class NanoApproval extends Service {
         return allow('owner_event_source_proposal');
       }
       if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
+      if (config.personal && exec.name === 'agent_management') {
+        const action = String((exec.arguments as { action?: unknown })?.action ?? '');
+        if (['list', 'get', 'get_role'].includes(action)) return allow('owner_agent_query');
+        if (this.isExternalEventTurn(agent)) {
+          await this.record(exec, 'external_event', 'deny', 'agent_management_mutation_forbidden_in_external_event_turn', policy);
+          return { kind: 'deny', reason: 'agent_management_mutation_forbidden_in_external_event_turn' };
+        }
+      }
       if (exec.name === 'external_credential') {
         const action = String((exec.arguments as { action?: unknown })?.action ?? '');
         if (action === 'status') return allow('safe_tool');
@@ -345,7 +353,7 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp'].includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)

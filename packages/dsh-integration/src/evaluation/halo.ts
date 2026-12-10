@@ -198,6 +198,7 @@ const CORE_PRODUCT_TOOLS = [
   'send_user_message',
   'personal_sources',
   'agent_creation',
+  'agent_management',
   'task_graph',
   'memory_maintenance',
   'schedule_create',

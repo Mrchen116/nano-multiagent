@@ -289,7 +289,7 @@ export class ToolReferences {
    *   Error: A compact reference is unknown or outside this scope.
    */
   arguments(agent: string, method: string, args: ObjectValue): ObjectValue {
-    if (method !== 'agent_creation' && !PROJECTED_RESULT_METHODS.has(method)) return args;
+    if (method !== 'agent_creation' && method !== 'agent_management' && !PROJECTED_RESULT_METHODS.has(method)) return args;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.thread_target === 'string') next.thread_target = this.resolveTarget(agent, args.thread_target);

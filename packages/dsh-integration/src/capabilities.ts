@@ -22,7 +22,7 @@ export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
   'send_message', 'send_user_message',
   ...THREAD_WORKER_TOOL_NAMES,
   'memory', 'memory_maintenance',
-  'agent_creation', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
+  'agent_creation', 'agent_management', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
   'external_credential', 'dynamic_mcp',
   ...cordisInspectTools,
   'delegate_worker', 'read_worker', 'personal_sources',
@@ -170,7 +170,7 @@ export class ToolSelection {
       disabled.push(
         ...(hasWorkerComputerSeat ? [] : ['computer_use']),
         'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker',
-        'personal_sources', 'agent_creation', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
+        'personal_sources', 'agent_creation', 'agent_management', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
         'plugin_manager', 'workflow', 'external_credential', 'dynamic_mcp',
         ...this.dynamicMcpTools(state.config),
       );

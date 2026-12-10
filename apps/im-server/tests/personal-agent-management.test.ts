@@ -1,0 +1,310 @@
+import { checkGatewayReply } from '@nano/product-contracts/im-chat-http';
+import { expect, it } from 'vitest';
+import { connectFixtureGateway } from './control-fixture.js';
+import { personalFixture } from './personal-fixture.js';
+import { writeSettingsSnapshot } from '../src/agent-settings.js';
+import { catalogReads } from '../src/catalog-reads.js';
+import { parsePartialAgentChanges } from '../src/personal-agent-management.js';
+
+function insertManagedAgent(
+  f: ReturnType<typeof personalFixture>,
+  opts: {
+    agentId: string; ownerId?: string; spaceId?: string; nodeId?: string; displayName?: string;
+    workMode?: 'global' | 'single_thread'; scope?: 'team' | 'project' | 'owner_only';
+    workspaceRoot?: string | null; defaultModel?: string | null; features?: Record<string, boolean>;
+    tools?: string[]; skills?: string[]; lifecycleDesired?: 'enabled' | 'disabled';
+  },
+) {
+  const now = new Date().toISOString();
+  const ownerId = opts.ownerId ?? 'o1', spaceId = opts.spaceId ?? 'company:default', nodeId = opts.nodeId ?? 'n';
+  f.db.prepare(`INSERT INTO agent_profiles(
+    agent_id,owner_id,space_id,node_id,display_name,description,collaboration_scope,
+    default_model,reasoning_effort,approval_mode,work_mode,worker_policy_json,
+    workspace_root,workspace_is_default,profile_version,created_at,updated_at,
+    heartbeat_json,skills_json,skills_selection_mode,tool_allowlist_json,model_fallbacks_json,features_json,is_stale
+  ) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,1,?,?, ?,?,'explicit_denylist',?,?,?,0)`).run(
+    opts.agentId, ownerId, spaceId, nodeId, opts.displayName ?? opts.agentId, 'Managed helper',
+    opts.scope ?? 'team', opts.defaultModel === undefined ? 'gpt-5' : opts.defaultModel, 'medium', 'codex',
+    opts.workMode ?? 'global', null, opts.workspaceRoot === undefined ? `/repos/${opts.agentId}` : opts.workspaceRoot,
+    0, now, now, null, JSON.stringify(opts.skills ?? ['disabled-one']),
+    JSON.stringify(opts.tools ?? ['read', 'bash']), JSON.stringify([]),
+    JSON.stringify(opts.features ?? { intelligent_ui: false, task_graph: false, dreaming: false, cron_scheduling: false, heartbeat: false, proactive_planning: false }),
+  );
+  f.db.prepare("INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)").run(
+    `u_${opts.agentId}`, `agent:${opts.agentId}`, opts.displayName ?? opts.agentId, ownerId, now,
+  );
+  if (opts.lifecycleDesired === 'disabled') {
+    f.db.prepare("UPDATE agent_lifecycle SET desired='disabled' WHERE agent_id=?").run(opts.agentId);
+  }
+}
+
+function setup() {
+  const f = personalFixture();
+  connectFixtureGateway(f);
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run(JSON.stringify(['task_graph', 'agent_creation', 'agent_management']));
+  f.db.prepare("UPDATE nodes SET alias='Mac Studio' WHERE node_id='n'").run();
+  f.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,alias,status) VALUES('node-b','o1','macbook','Work MacBook','online')").run();
+  f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-b','o1',1)").run();
+  const baseConn = f.ctx.gateway.nodes.get('n')!;
+  f.ctx.gateway.nodes.set('node-b', { ...baseConn, node_id: 'node-b' });
+
+  const roles = new Map<string, { content: string; version: string | null }>([
+    ['nano-manager', { content: 'Own Nano engineering delivery.', version: 'v1' }],
+    ['unset-role', { content: '', version: null }],
+  ]);
+  const appliedIntents: any[] = [];
+  const memoryModeByAgent: Record<string, string> = {};
+  let catalogShouldFail = false;
+
+  f.ctx.gateway.request = async (_node, method, args) => {
+    if (method === 'agent.capabilities.resolve') {
+      if (catalogShouldFail) throw Object.assign(new Error('timeout'), { statusCode: 504 });
+      return {
+        capabilities: {
+          models: [
+            { name: 'gpt-5', provider: 'openai', reasoning: { kind: 'selectable', levels: ['low', 'medium', 'high'], default: 'medium' } },
+            { name: 'gpt-5.4', provider: 'openai', reasoning: { kind: 'fixed' } },
+          ],
+          skills: [
+            { name: 'disabled-one', description: 'Heavy description omitted', default_on: true, source_group: 'global' },
+            { name: 'nano-ongoing-work', description: 'Also omitted', default_on: true, source_group: 'global' },
+          ],
+          tools: [
+            { name: 'read', description: 'Read files', default_on: true },
+            { name: 'bash', description: 'Shell', default_on: true },
+            { name: 'schedule_create', description: 'Create schedule', default_on: false },
+            { name: 'schedule_list', description: 'List schedule', default_on: false },
+            { name: 'schedule_view', description: 'View schedule', default_on: false },
+            { name: 'schedule_edit', description: 'Edit schedule', default_on: false },
+            { name: 'workspace_custom', description: 'Plugin tool', source_group: 'workspace' },
+          ],
+          features: [{
+            key: 'cron_scheduling', label_i18n: 'settings.cron', help_i18n: 'settings.cronHelp', default_on: false, available: true,
+            requires: { features: [], tools: ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'], skills: [] },
+          }],
+          platform_default_model: 'gpt-5',
+          inherited_approval_rules: 'codex',
+          ...(memoryModeByAgent[args.agent_id] ? { memory_mode: memoryModeByAgent[args.agent_id] } : {}),
+        },
+      };
+    }
+    if (method === 'node.agent.role.request') {
+      if (memoryModeByAgent[args.agent_id] === 'legacy') return { error: 'role_unavailable' };
+      const current = roles.get(args.agent_id) ?? { content: '', version: null };
+      if (!args.update) return { role: current };
+      if (args.update.version !== current.version) return { error: 'role_conflict' };
+      if (args.update.content.length > 2000) return { error: 'role_too_long' };
+      const next = { content: args.update.content, version: args.update.content ? `v${Date.now()}` : null };
+      roles.set(args.agent_id, next);
+      return { role: next };
+    }
+    if (method === 'agent.config.apply') {
+      appliedIntents.push(args);
+      return { status: 'applied', operation_id: args.operation_id, candidate_fingerprint: args.candidate_fingerprint, agent: args.agent };
+    }
+    return null;
+  };
+
+  const ownerMsg = f.ctx.messaging.insertMessage('chat', 'u1', 'user', 'Update nano-manager settings.', [], 'owner-manage', 'completed');
+  const call = async (extra: Record<string, unknown>) => {
+    const args = { ...f.args, ...extra };
+    const result = await f.service.handle(f.principal, 'pa.agent.management', args);
+    checkGatewayReply('pa.agent.management', { type: 'pa.agent.management.result', payload: { ok: true, result } }, args);
+    return result;
+  };
+  return {
+    ...f, call, ownerMsg, appliedIntents, roles,
+    setMemoryMode: (agentId: string, mode: string) => { memoryModeByAgent[agentId] = mode; },
+    setCatalogFail: (value: boolean) => { catalogShouldFail = value; },
+  };
+}
+
+it('lists cross-node owned non-PA agents without creating chats and filters PA, foreign, deleting, and inaccessible-space agents', async () => {
+  const f = setup();
+  expect(await f.call({ action: 'list' })).toEqual({ agents: [] });
+
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b', displayName: '禅', workspaceRoot: '/Users/czj/Repos/nano-multiagent', lifecycleDesired: 'enabled' });
+  insertManagedAgent(f, { agentId: 'paused-bot', nodeId: 'n', displayName: 'Paused', lifecycleDesired: 'disabled' });
+  f.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('foreign-n','o2','OtherMac','online')").run();
+  insertManagedAgent(f, { agentId: 'foreign-agent', ownerId: 'o2', nodeId: 'foreign-n' });
+  insertManagedAgent(f, { agentId: 'deleting-agent', nodeId: 'n' });
+  f.db.prepare("INSERT INTO agent_deletions(agent_id,operation_id,request_id,owner_id,node_id,node_epoch,revision,profile_version,state) VALUES('deleting-agent','op-d','req-d','o1','n',1,1,1,'deleting')").run();
+
+  const convCountBefore = (f.db.prepare('SELECT COUNT(*) AS c FROM conversations').get() as any).c;
+  const listed = await f.call({ action: 'list' });
+  expect((f.db.prepare('SELECT COUNT(*) AS c FROM conversations').get() as any).c).toBe(convCountBefore);
+  expect(listed.agents.map((a: any) => a.agent_id)).toEqual(['nano-manager', 'paused-bot']);
+  expect(listed.agents[0]).toMatchObject({
+    agent_id: 'nano-manager', display_name: '禅', node_id: 'node-b', node_name: 'Work MacBook',
+    node_online: true, lifecycle_desired: 'enabled', workspace_root: '/Users/czj/Repos/nano-multiagent',
+  });
+  expect(listed.agents[0].urls.settings).toContain('/settings/agents/nano-manager');
+  expect(listed.agents[0].urls.chat).toBeUndefined();
+  expect(listed.agents[1].lifecycle_desired).toBe('disabled');
+
+  f.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
+  f.db.prepare("UPDATE agent_profiles SET space_id='personal:o1' WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u1'").run();
+  expect((await f.call({ action: 'list' })).agents).toEqual([]);
+  await expect(f.call({ action: 'get', target_agent_id: 'nano-manager' })).rejects.toMatchObject({ statusCode: 404 });
+});
+
+it('returns compact de-duplicated online get payload and gracefully degrades on offline, legacy, timeout, or pending workspace', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b', displayName: '禅', workspaceRoot: '/Users/czj/Repos/nano-multiagent' });
+  insertManagedAgent(f, { agentId: 'unset-role', nodeId: 'node-b', workspaceRoot: null });
+
+  const online = await f.call({ action: 'get', target_agent_id: 'nano-manager' });
+  expect(online).toMatchObject({
+    config_source: 'current', pending_operation: null,
+    node: { node_id: 'node-b', node_name: 'Work MacBook', online: true, updating: false },
+    agent: { agent_id: 'nano-manager', workspace_root: '/Users/czj/Repos/nano-multiagent', skills: ['disabled-one'], skills_selection_mode: 'explicit_denylist' },
+    role: { status: 'loaded', content: 'Own Nano engineering delivery.', version: 'v1' },
+  });
+  expect(online.agent).not.toHaveProperty('owner_id');
+  expect(online.agent).not.toHaveProperty('space_id');
+  expect(online).not.toHaveProperty('last_known_summary');
+  expect(online.capabilities.features[0]).not.toHaveProperty('label_i18n');
+  expect(online.capabilities.features[0]).not.toHaveProperty('help_i18n');
+  expect(online.capabilities.skills[0]).not.toHaveProperty('enabled');
+
+  const unset = await f.call({ action: 'get', target_agent_id: 'unset-role' });
+  expect(unset.catalog_error?.code).toBe('workspace_pending');
+  expect(unset.role).toEqual({ status: 'loaded', content: '', version: null });
+
+  f.setMemoryMode('nano-manager', 'legacy');
+  catalogReads(f.ctx).invalidateNode('node-b');
+  expect((await f.call({ action: 'get', target_agent_id: 'nano-manager' })).role).toEqual({ status: 'unavailable', reason: 'legacy_memory_mode' });
+  f.setMemoryMode('nano-manager', 'document');
+  catalogReads(f.ctx).invalidateNode('node-b');
+
+  f.setCatalogFail(true);
+  const timedOut = await f.call({ action: 'get', target_agent_id: 'nano-manager' });
+  expect(timedOut.catalog_error?.code).toBe('timeout');
+  expect(timedOut.agent.workspace_root).toBe('/Users/czj/Repos/nano-multiagent');
+  expect(timedOut.role.status).toBe('loaded');
+  f.setCatalogFail(false);
+
+  const profileRow = f.db.prepare("SELECT * FROM agent_profiles WHERE agent_id='nano-manager'").get() as any;
+  writeSettingsSnapshot(f.ctx, profileRow, 'configuration', {
+    skills_selection_mode: 'explicit_denylist', models: [{ name: 'gpt-5', source: 'explicit' }], skills: [{ name: 'disabled-one', enabled: false }],
+  }, new Date().toISOString());
+  f.ctx.gateway.nodes.delete('node-b');
+  const offline = await f.call({ action: 'get', target_agent_id: 'nano-manager' });
+  expect(offline.node.online).toBe(false);
+  expect(offline.config_source).toBe('last_known');
+  expect(offline.last_known_summary).toMatchObject({ disabled_skills: ['disabled-one'] });
+  expect(offline.role).toEqual({ status: 'unavailable', reason: 'node_offline' });
+});
+
+it('applies partial patch updates with null clearing, feature dependency enforcement, optimistic locking, and strict field rejection', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b', displayName: '禅' });
+  insertManagedAgent(f, { agentId: 'single-bot', nodeId: 'node-b', workMode: 'single_thread' });
+
+  const updated = await f.call({
+    action: 'update', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id, expected_profile_version: 1,
+    changes: { display_name: '禅 · 主程', default_model: null, skills: [] },
+  });
+  expect(updated).toMatchObject({
+    status: 'updated',
+    agent: {
+      agent_id: 'nano-manager', display_name: '禅 · 主程', default_model: null, skills: [],
+      skills_selection_mode: 'explicit_denylist', workspace_root: '/repos/nano-manager', profile_version: 2,
+    },
+  });
+  expect(updated.agent.tool_allowlist).toEqual(['read', 'bash']);
+
+  await expect(f.call({
+    action: 'update', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_profile_version: 2, changes: { features: { cron_scheduling: true } },
+  })).rejects.toMatchObject({ statusCode: 422 });
+
+  const withCron = await f.call({
+    action: 'update', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id, expected_profile_version: 2,
+    changes: { features: { cron_scheduling: true }, tool_allowlist: ['read', 'bash', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'] },
+  });
+  expect(withCron.agent.features).toMatchObject({ cron_scheduling: true, dreaming: false });
+  expect(withCron.agent.profile_version).toBe(3);
+
+  await expect(f.call({
+    action: 'update', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_profile_version: 2, changes: { display_name: 'Stale' },
+  })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'profile_version_conflict' } });
+
+  await expect(f.call({
+    action: 'update', target_agent_id: 'single-bot', source_message_id: f.ownerMsg.id,
+    expected_profile_version: 1, changes: { worker_policy: { default_runtime: 'dsh' } },
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'invalid_worker_policy' } });
+
+  f.ctx.gateway.nodes.delete('node-b');
+  await expect(f.call({
+    action: 'update', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_profile_version: 3, changes: { display_name: 'Offline edit' },
+  })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'agent_node_offline' } });
+
+  expect(() => parsePartialAgentChanges({})).toThrow();
+  for (const bad of [
+    { workspace_root: '/tmp/other' }, { work_mode: 'single_thread' }, { initial_role: 'abc' },
+    { dreaming: true }, { owner_id: 'o2' }, { unknown_key: 1 }, { skills_selection_mode: 'explicit_allowlist' },
+  ]) expect(() => parsePartialAgentChanges(bad)).toThrow();
+});
+
+it('supports ROLE.md read/update/clear with length limit, version conflict, offline errors, and enforces PA self & ownerMessage guards', async () => {
+  const f = setup();
+  insertManagedAgent(f, { agentId: 'nano-manager', nodeId: 'node-b' });
+
+  await expect(f.call({ action: 'get', target_agent_id: 'a' })).rejects.toMatchObject({
+    statusCode: 403, detail: { code: 'personal_agent_self_managed_in_settings' },
+  });
+
+  const observed = f.ctx.messaging.insertMessage('peer', 'u1', 'user', 'Change model.', [], 'obs-1', 'completed');
+  const other = f.ctx.messaging.insertMessage('peer', 'u2', 'user', 'Change model.', [], 'oth-1', 'completed');
+  for (const badMsg of [observed.id, other.id, 'missing']) {
+    await expect(f.call({
+      action: 'update', target_agent_id: 'nano-manager', source_message_id: badMsg,
+      expected_profile_version: 1, changes: { display_name: 'Blocked' },
+    })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(f.call({
+      action: 'update_role', target_agent_id: 'nano-manager', source_message_id: badMsg,
+      expected_role_version: 'v1', content: 'Blocked',
+    })).rejects.toMatchObject({ statusCode: 403 });
+  }
+
+  expect(await f.call({ action: 'get_role', target_agent_id: 'nano-manager' }))
+    .toMatchObject({ agent_id: 'nano-manager', content: 'Own Nano engineering delivery.', version: 'v1' });
+
+  await expect(f.call({
+    action: 'update_role', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_role_version: 'v1', content: 'x'.repeat(2001),
+  })).rejects.toMatchObject({ statusCode: 422, detail: { code: 'role_too_long' } });
+
+  const saved = await f.call({
+    action: 'update_role', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_role_version: 'v1', content: 'Own Nano engineering and releases.',
+  });
+  expect(saved).toMatchObject({ status: 'updated', content: 'Own Nano engineering and releases.' });
+  expect(saved.version).not.toBe('v1');
+
+  await expect(f.call({
+    action: 'update_role', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_role_version: 'v1', content: 'Stale overwrite',
+  })).rejects.toMatchObject({ statusCode: 409, detail: { code: 'role_conflict' } });
+
+  const cleared = await f.call({
+    action: 'update_role', target_agent_id: 'nano-manager', source_message_id: f.ownerMsg.id,
+    expected_role_version: saved.version, content: '',
+  });
+  expect(cleared).toMatchObject({ status: 'updated', content: '', version: null });
+
+  f.ctx.gateway.nodes.delete('node-b');
+  await expect(f.call({ action: 'get_role', target_agent_id: 'nano-manager' })).rejects.toMatchObject({
+    statusCode: 503, detail: { code: 'agent_node_offline' },
+  });
+
+  // Server-side defense-in-depth: disabling agent_management in PA profile rejects direct RPCs
+  f.db.prepare("UPDATE agent_profiles SET tool_allowlist_json=? WHERE agent_id='a'").run(JSON.stringify(['task_graph', 'agent_creation']));
+  await expect(f.call({ action: 'list' })).rejects.toMatchObject({
+    statusCode: 403, detail: { code: 'agent_management_disabled' },
+  });
+});
