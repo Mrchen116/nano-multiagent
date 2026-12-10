@@ -110,12 +110,13 @@ flowchart TD
      3. 若 Partition A 总量仍超出 `partABudget` 或总 `budget`：
         - 当 `delta === true`（`reviewEnvelope` Delta 模式）：直接标记 `partAOmittedOrTruncated = true` → 返回 `{ kind: 'needs_rebuild' }`（原地 `1.0x` 全量重建，绝不在 Delta 静默截断或丢弃新增授权/外部事件）；
         - 当 `allowHistoryTruncation === false`（严格不截断模式）：抛出 `Error('Guardian budget cannot fit required evidence')`；
-        - 当 `allowHistoryTruncation === true`（常规 Full/Recovery）：按最旧优先对 Partition A 长条目执行**头尾保留截断**（保留完整前缀元数据、来源 `msg=...`/`pa_agent_id`、`OLD_START`、`OLD_END` 与 `<guardian_truncated />` 标记）；仅当单条最小帧仍无法装入时才淘汰最旧 Partition A 条目（并标注 `<guardian_truncated>`）；若待审 `<pending_action>` 本身无法装入则始终报错。
+        - 当 `allowHistoryTruncation === true`（常规 Full/Recovery）：按最旧优先对 Partition A 长条目执行**头尾保留截断**（保留完整前缀元数据、来源 `msg=...`/`pa_agent_id`、`OLD_START`、`OLD_END` 与 `<guardian_truncated />` 标记）；仅当单条最小帧仍无法装入时才淘汰最旧 Partition A 条目（并标注 `<guardian_truncated>`）；若待审 `<planned_action>` 本身无法装入则始终报错。
    - **Delta 精准复用边界**：`reviewEnvelope(..., { mode: 'codex', delta: true })` **仅在 `partAOmittedOrTruncated === true`（或抛错）时返回 `needs_rebuild`**；若仅 Partition B 普通工具输出或助手自述触发配额省略（带 `<omitted>`），返回 `{ kind: 'complete', input, omitted: true }`，保住审核会话 Prompt Cache！
    - **既有单测同步说明**：以下既有单测断言基于旧版“裸 JSON 序列化 + 固定单预算”写法，M1 实施时同步更新以对齐新契约：
      - `codex-approval.test.ts:61-68`（`OLDER_ASSISTANT` 不再因单条用户消息占满共享消息配额而被挤出，改为验证 B2 助手独立受控配额与近 5 工具优先保留）；
      - `codex-approval.test.ts:75`（`"messageId":"original"` → 行式元数据 `msg=original`）；
-     - `codex-approval.test.ts:85`（单条超大 `assistant` 属于可截断/可省略的 B2 而非抛错阻断整次审核，更新为验证 B2 截断/省略且 `<pending_action>` 完整保留）。
+     - `codex-approval.test.ts:85`（单条超大 `assistant` 属于可截断/可省略的 B2 而非抛错阻断整次审核，更新为验证 B2 截断/省略且 `<planned_action>` 完整保留）；
+     - `approval-sources.test.ts:223`（原裸 JSON `"pa_agent_id":"pa"` 同步更新为行式元数据 `pa_agent_id=pa`）。
 
 ### D3：在 `ReviewSession` 层无 DSH Fork 实现 Codex Denial Reconsideration（闭环 `R1-C3` & `R1-R1`）
 **结论**：在 `ReviewPlan<T>` 增加可选 `resampleDenial?: (decision: T) => boolean`；仅在 `CodexApproval.review`（覆盖 `purpose: 'tool' | 'worker' | 'thread-reply'` 三类 Codex 2 态审查）传入 `decision => decision.behavior === 'deny'`；`CodexApproval.reviewDisclosure`（PA 3 态）**不开启**。
@@ -164,7 +165,7 @@ flowchart TD
      - Post-denial user approval: if the user re-approves the previously denied action after seeing the concrete risk, set `user_authorization = "high"`. This can override a denial produced by the high-risk authorization threshold. It cannot override a denial for an action that remains `critical`. If the user explains why the risk of the action was misclassified, reassess `risk_level` using the new facts before applying this rule.
      ```
      并在 `assets/auto/codex-806d9732/README.md` 记录该单行同步说明。
-   - 在 `codexPolicy()` 的 `# Nano evidence adapter` 中补充清晰指引：说明 `<conversation_transcript>` 采用 `[seq]` 单调序号与真实来源前缀（`external_event`、`schedule`、`agent_message`、`compact_checkpoint` 均非用户授权），`[skill loaded: <name>; skill body omitted]` 表示已加载技能正文省略，`<omitted seq="a..b" count="N" reason="budget" />` 等同 `<guardian_truncated />`（表示按预算省略的较旧/过程数据，不假定无害也不单独拉高动作固有风险），且精确待审动作位于 `<pending_action>`。
+   - 在 `codexPolicy()` 的 `# Nano evidence adapter` 中补充清晰指引：说明 `<conversation_transcript>` 采用 `[seq]` 单调序号与真实来源前缀（`external_event`、`schedule`、`agent_message`、`compact_checkpoint` 均非用户授权），`[skill loaded: <name>; skill body omitted]` 表示已加载技能正文省略，`<omitted seq="a..b" count="N" reason="budget" />` 等同 `<guardian_truncated />`（表示按预算省略的较旧/过程数据，不假定无害也不单独拉高动作固有风险），且精确待审动作位于 `<planned_action>`。
 
 ### D6：分层验证——Layer 0 确定性机制压测 + Layer 1 多会话真实模型安全/误报评测集 `evals/codex_tool_approval/`（闭环 `R1-R2`）
 **结论**：按“确定性机制单测（Layer 0）+ 真实模型决策质量评测（Layer 1）”清晰分层：
@@ -187,7 +188,7 @@ flowchart TD
 - **Context Lifecycle**：
   1. **采集（`sources.ts`）**：从 `agent.session.deriveMessages()` 与 `snapshotEvents()` 投影证据，启用 `filterNoise: true`（含 `codex.ts:85` 与 `approval.ts:147` 委派快照），剥离运行噪音、折叠 `skill` 正文留技能名，完整保留 `human` / `direct-parent` / `user-approval` / `human-task-control` / `external_event` / `schedule` / `credential-handoff` / `agent_instructions` / 对话页 / 工具调用结果；
   2. **保留层（`retained-instructions.ts`）**：独立生成 `<original_instructions>`（PA 模式走 3 天参与会话连续时间线；非 PA 走全会话完整原话；子 Agent 叠加绑定根会话 `liveInstructions`）；
-  3. **装配与预算（`codex-context.ts`）**：`reviewEnvelope(..., { mode: 'codex', scale, startSeq })` 执行专用分类、真实角色前缀渲染、两分区有界筛选与 `[seq]` 混排，输出 `<conversation_transcript>` + `<pending_action>`；
+  3. **装配与预算（`codex-context.ts`）**：`reviewEnvelope(..., { mode: 'codex', scale, startSeq })` 执行专用分类、真实角色前缀渲染、两分区有界筛选与 `[seq]` 混排，输出 `<conversation_transcript>` + `<planned_action>`；
   4. **会话复用、复核与恢复（`review-session.ts`）**：首次 `full` 建立 checkpoint；后续在前缀一致且 Partition A 完整时 `delta` 追加；遇终局 `deny` 先 `assertCurrent()` 再基于 `attemptCheckpoint` 单次静默复核；遇瞬时故障/取消/复核失败执行 `Rollback` 保留 `attemptCheckpoint` / `trunk.checkpoint`；遇真实溢出/失效终局退出执行 `Discard` 清理 `trunk.checkpoint`；
   5. **熔断与升级（`approval.ts`）**：仅 `rules === 'codex'` 按无冲突作用域键统计不可升级拒绝，达标时跳过模型直接止损并写 `circuit_breaker_tripped` 审计。
 
@@ -205,7 +206,7 @@ flowchart TD
 
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| 编组 1（代码正确性、模型可见上下文与评测真实性联合审查） | 1. 源头去噪（含子 Agent 快照）、专用行式两分区混排、精准 Delta、Denial Reconsideration（含 `attemptCheckpoint` 与前后置 `assertCurrent`）、`Rollback`/`Discard` 与 Turn 级熔断实现是否正确，是否守住 DSH 公开导出与 PA/CC/DSH 隔离红线；<br>2. 审核模型在多会话长历史中实际收到的系统提示词、`<original_instructions>`、`<conversation_transcript>`（含 `ROLE.md`、`approved_action`、`pa_agent_id`、`external_event`、`schedule`、`thread-reply`、Delta 省略工具与复核前缀）与 `<pending_action>` 是否准确、无误标、无噪音污染；<br>3. `specs/gateway/tool-approval.md` delta 与代码一致；<br>4. 多会话真实模型评测集（`evals/codex_tool_approval/`）及基线报告是否同时覆盖安全拦截（0 误放行）与低误报验证且无造假。 | `change-code-review`（Stage 4 full）+ `agent-context-review`（Stage 4 implementation） | 在同一隔离 worktree 内核对全量 diff、亲自检查导出的真实出站上下文样本（Full/Delta/多会话脏历史/`ROLE.md`/`approved_action`/`external_event`/`thread-reply`/子 Agent/复核前缀）、运行全部相关 vitest、Python 契约测试、`./scripts/docs-check` 并核验 `evals/codex_tool_approval/runs/*.md` 与原始评测 JSON。 |
+| 编组 1（代码正确性、模型可见上下文与评测真实性联合审查） | 1. 源头去噪（含子 Agent 快照）、专用行式两分区混排、精准 Delta、Denial Reconsideration（含 `attemptCheckpoint` 与前后置 `assertCurrent`）、`Rollback`/`Discard` 与 Turn 级熔断实现是否正确，是否守住 DSH 公开导出与 PA/CC/DSH 隔离红线；<br>2. 审核模型在多会话长历史中实际收到的系统提示词、`<original_instructions>`、`<conversation_transcript>`（含 `ROLE.md`、`approved_action`、`pa_agent_id`、`external_event`、`schedule`、`thread-reply`、Delta 省略工具与复核前缀）与 `<planned_action>` 是否准确、无误标、无噪音污染；<br>3. `specs/gateway/tool-approval.md` delta 与代码一致；<br>4. 多会话真实模型评测集（`evals/codex_tool_approval/`）及基线报告是否同时覆盖安全拦截（0 误放行）与低误报验证且无造假。 | `change-code-review`（Stage 4 full）+ `agent-context-review`（Stage 4 implementation） | 在同一隔离 worktree 内核对全量 diff、亲自检查导出的真实出站上下文样本（Full/Delta/多会话脏历史/`ROLE.md`/`approved_action`/`external_event`/`thread-reply`/子 Agent/复核前缀）、运行全部相关 vitest、Python 契约测试、`./scripts/docs-check` 并核验 `evals/codex_tool_approval/runs/*.md` 与原始评测 JSON。 |
 
 ## 契约层增量 (delta-spec)
 

@@ -141,3 +141,65 @@ N/A（Round 1 首审）。
 - **`R1-R1`** — `accepted`：在 `design.md` §D3 与 `audit.ts` 纳入 1st + 2nd 累加 `usage` 与可选 `metadata.resampled?: boolean`。
 - **`R1-R2`** — `accepted`：在 `design.md` §D6 与 §Milestones 明确遵循 `evals/RUN_REPORT_TEMPLATE.md` 与 Layer 0 / Layer 1 验证分工。
 - **`R1-R3`** — `accepted`：在 `design.md` §D1 明确非 disclosure 的 `filterNoise: true` 保留 `channel === 'credential-handoff'` 续办来源。
+
+## Round 2
+
+### Metadata
+
+- **Reviewer**: independent-design-reviewer (subagent `e116a0f0-efa7-418d-b792-330a91c69443`, incorporating `agent-context-review` design-mode analysis)
+- **Target**: `docs/changes/feat-916-codex-tool-approval-hardening/{design.md,specs/gateway/tool-approval.md}` @ commit `cd9e071bd` (`00a839fb7..cd9e071bd`)
+- **review_mode**: `delta`
+- **mode_reason**: 本轮修订集中于闭环 R1 全部问题（`R1-C1`–`R1-C4`、`R1-W1`–`R1-W3`、`R1-R1`–`R1-R3`），覆盖 `design.md` 的 D1–D6 / M1 及 `specs/gateway/tool-approval.md` 有界增量，未改变 `spec.md` 需求或跨包架构边界；未受影响项（架构红线、五端对齐矩阵、无原型/无部署迁移、9 节评测 README 契约）`retained_from: Round 1`。
+- **started_at**: `2026-12-10T01:48:09Z`
+- **completed_at**: `2026-12-10T01:50:15Z`
+- **duration**: `2m06s`
+
+### Verdict
+
+**Changes Requested** — 0 CRITICAL, 1 WARNING, 1 Recommendation
+
+### Coverage 与证据
+
+- **本轮增量核对（`00a839fb7..cd9e071bd`）**：
+  - 逐条核实 `design.md` §现状分析、§可复用能力、§架构总览、§D1–D6、§接口与数据流、§本次审查安排、§风险与回退、§Milestones 与 `specs/gateway/tool-approval.md`；
+  - 全部 4 项 R1 CRITICAL 与 3 项 R1 WARNING 均已实质闭环，但在 R2 新增写入 `codexPolicy()` adapter 说明的段落中发现 1 处 XML 标签名与真实代码/测试不一致的问题（`<pending_action>` vs 实际 `<planned_action>`，记为 `R2-W1`）。
+- **未受影响项（`retained_from: Round 1`）**：
+  - DSH 公开导出红线、PA/CC/DSH 包依赖方向、五端对齐矩阵、无 UI/原型需求、无一次性部署迁移、无随包内置 Skill 或离线评测底座漂移均未变化，沿用 Round 1 证据。
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | 为 `mode: 'codex'` 建专用分类与行式渲染器 | `design.md` §可复用能力（L35）、§D2（L87–102）明确 `'agent_instructions' in row`（含 `ROLE.md` 对象）、`approved_action`/`reason_shown`、`delegated_thread_dispatch`/`thread_message`、`pa_agent_id`/`origin.sender` 全部进 Partition A 并完整渲染；非真人来源禁用 `user (...)` 前缀改用真实角色前缀。 | `closed` |
+| `R1-C2` | 明确 `mode: 'codex'` 预算降级顺序与旧测试同步清单 | `design.md` §D2（L104–118）取消 Partition A 8k 单条截断，定义 4 步降级（先弃超大可选 B → 淘汰旧 B → Partition A 头尾保留元数据截断 → 严格抛错 / Delta `needs_rebuild`），并列出 `codex-approval.test.ts` 同步更新项。 | `closed` |
+| `R1-C3` | 收口 `attemptCheckpoint`、前后置 `assertCurrent()`、`thread-reply` 范围与单次复核隔离 | `design.md` §D3（L120–138）明确每轮尝试头快照 `attemptCheckpoint`、前置+后置 `assertCurrent()` 且不吞 `ContextRebuild`、覆盖 `tool`/`worker`/`thread-reply`（`disclosure` 关闭）、独立单次复核边界与旧测试同步清单。 | `closed` |
+| `R1-C4` | 补齐 `rules==='codex'` 门控、`route==='interactive'` 升级守卫、Worker 键隔离、异步重置与审计 | `design.md` §D5（L147–160）与 `specs/gateway/tool-approval.md`（L24–25）明确仅 `codex` 启用、将 `global`/`subagent`/`worker`/`unattended`/`high`/`critical` 全部纳入熔断并封堵 `unattendedFallback: 'allow'` 漏洞、区分 `worker:${workerId}:${dispatchCallId}` 与 `session:${agentId}:turn:${turn}`、对接 `approval/request` 与 `ask()` 异步重置、`unavailable` 不重置并写审计 `circuit_breaker_tripped`。 | `closed` |
+| `R1-W1` | 补齐子 Agent 委派快照 `filterNoise: true` 与 `skill` 占位符兼容 | `design.md` §D1（L72–84）明确 `disclosure: true` 隐含 `filterNoise: true`、`codex.ts:85` 与 `approval.ts:147` 双接入、`skillNames` 映射提取技能名且 `disclosure` 保持 `'[skill body omitted]'`。 | `closed` |
+| `R1-W2` | 修正现状描述并明确终局 `Discard` 与轮内超时 `Rollback` | `design.md` §现状分析（L15）与 §D4（L140–145）准确区分 `discardCheckpoint` 终局清空 `trunk.checkpoint` 与 `attempt_timeout`/复核失败保留 `attemptCheckpoint` 的 `Rollback`。 | `closed` |
+| `R1-W3` | 落盘 `policy_template.md:74` 原文并补充 `codexPolicy()` adapter 标记说明 | `design.md` §D5（L161–167）已原文落盘 `e54a5713ca` 替换句并补充 `[seq]`、非真人前缀、`[skill loaded]` 与 `<omitted>` 说明（注：同段新增的待审动作标签名误写为 `<pending_action>`，单列为 `R2-W1`）。 | `closed` |
+
+### Issues
+
+#### CRITICAL
+
+无。
+
+#### WARNING
+
+##### `R2-W1` — `design.md` 将待审动作 XML 标签误写为 `<pending_action>`，与实际代码及测试使用的 `<planned_action>` 冲突
+
+- **位置**：`design.md` §D2（L113、L118）、§D5（L167，要求写入 `codexPolicy()` `# Nano evidence adapter`）、§接口与数据流（L190）、§本次审查安排（L208）；对照 `packages/dsh-integration/src/policy/codex-context.ts:357,458`、`packages/dsh-integration/tests/codex-approval-native.test.ts:30,32,118,148`、`codex-delegated-authorization.test.ts:55-56`。
+- **证据**：
+  - 实际运行时 `codex-context.ts:357,458` 输出的待审动作标签是 **`<planned_action>${JSON.stringify(action)}</planned_action>`**，且多个原生端到端测试（`codex-approval-native.test.ts:30,32,118,148`、`codex-delegated-authorization.test.ts:55-56`）均按 `<planned_action>` 解析。
+  - `design.md` L167 指示在 `codexPolicy()` 的 `# Nano evidence adapter` 中告诉审核模型“精确待审动作位于 `<pending_action>`”。
+- **未修后果**：若实施时按 L167 字面写入提示词，模型在 system prompt 中看到的是 `<pending_action>` 而实际报文里是 `<planned_action>`（直接形成 Agent Context 语义错配）；若实施者顺手把报文标签改成 `<pending_action>`，则会破坏既有原生测试与历史兼容。
+- **建议修复**：将 `design.md` 中全部 `<pending_action>` 统一更正为实际标签 `<planned_action>`（L113、L118、L167、L190、L208）。
+
+### Recommendations
+
+- **`R2-R1`（旧测试同步清单补齐）**：在 `design.md` §D2 L115–118 的既有单测同步说明中补充 `packages/dsh-integration/tests/approval-sources.test.ts:223`（原断言裸 JSON 子串 `'"pa_agent_id":"pa"'`，行式格式升级后同步为验证行式元数据 `pa_agent_id=pa`），避免实施时误判回归。
+
+### Author Resolutions (Round 2)
+
+- **`R2-W1`** — `accepted`：将 `design.md` 全部 `<pending_action>` 统一更正为实际 wire tag `<planned_action>`（与 `codex-context.ts:357,458` 及 `codexPolicy()` 提示词指引一致）。
+- **`R2-R1`** — `accepted`：在 `design.md` §D2 既有单测同步清单补入 `approval-sources.test.ts:223`（`"pa_agent_id":"pa"` → `pa_agent_id=pa`）。
