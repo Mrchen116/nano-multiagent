@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Routing and Delivery Specification
 
-> 对齐: feat-803
+> 对齐: feat-926
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -53,8 +53,8 @@ Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺�
 - **THEN** 图片以指定顺序随消息交付，重复引用同一来源时只准备一次，公开正文和发送过程不披露本地路径
 
 #### Scenario: PA 显式发送图片
-- **WHEN** PA 向可发言的原生 IM 群发送本地图片
-- **THEN** 现有外发审核覆盖实际图片和受众，待审核图片合计最多 20 MiB。审核能看到卡片引用的实际图片位置及公开群的非成员可读范围。审核通过且发送前的受众复核一致时才向目标群交付
+- **WHEN** PA 向非纯主人私有域原生 IM 会话发送本地图片或通过正文资源链接转发已上传静态图片
+- **THEN** 现有外发审核覆盖全部待发图片和真实受众，单条待审核静态图片支持最多 9 张、单张最多 10 MiB、合计最多 36 MiB（普通显式 `attachments`/`local_images`/`local_files` 数组槽位上限仍保持 5 个）。审核能看到卡片引用的实际图片位置、公开群的非成员可读范围与来源哈希溯源，并按需只读核查图片内容；审核通过且发送前的受众复核一致时才向目标会话交付
 - **WHEN** PA 向已绑定的主人原生私聊或主人飞书/微信外部单聊发送本地图片
 - **THEN** 按本人私聊权限直接投递至目标单聊并同步影子会话附件
 
@@ -541,7 +541,7 @@ Gateway 只把含非空真实更新对象的 self-evolution structured result �
 
 ### Requirement: agent 回复失败时即时反馈真实原因
 
-本条以下按聊天绑定、处理和自动展示的规则及 Scenario 适用于 `single_thread`。全局模式对应行为以 [global-agent](global-agent.md) 为准。 global 在对应工作轮次显示真实失败/中断状态，节点断连时显示不可确认或离线；不为此创建聊天失败气泡。
+本条以下按聊天绑定、处理和自动展示的规则及 Scenario 适用于 `single_thread`。全局模式对应行为以 [global-agent](global-agent.md) 为准：global 在对应工作轮次记录真实失败/中断状态的同时，由宿主向 IM 上报运行健康态及入站处理失败的结构化分类元数据，由 IM 持久生成带明确主语的系统提示（不把发送方消息倒退标为失败），节点断连时显示不可确认或离线。
 
 当一轮 agent 回复因故无法完成时,Gateway 即时把该条回复在消息级翻为失败态并附带可读的真实失败原因, 归属到对应 agent。该即时反馈不依赖 IM 的 idle 看门狗;看门狗仅在「整个节点失联、无法发出任何反馈」时作为最后兜底。
 

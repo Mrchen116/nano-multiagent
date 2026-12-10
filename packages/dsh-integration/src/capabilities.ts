@@ -15,12 +15,14 @@ import type { WorkspaceToolMetadata } from './workspace-tools.js';
 
 export const goalTools = ['create_goal', 'get_goal', 'update_goal'];
 export const cordisInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'] as const;
+export const THREAD_WORKER_TOOL_NAMES = ['thread_read', 'thread_reply', 'parent_report', 'thread_handback'] as const;
 /** Tools strictly reserved for the main Agent and never exposed to external CLI or DSH workers via plugin bridges. */
 export const MAIN_AGENT_EXCLUSIVE_TOOLS: ReadonlySet<string> = new Set([
   'inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment',
   'send_message', 'send_user_message',
+  ...THREAD_WORKER_TOOL_NAMES,
   'memory', 'memory_maintenance',
-  'agent_creation', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
+  'agent_creation', 'agent_management', 'events', 'propose_event_source', 'plugin_manager', 'workflow',
   'external_credential', 'dynamic_mcp',
   ...cordisInspectTools,
   'delegate_worker', 'read_worker', 'personal_sources',
@@ -168,7 +170,7 @@ export class ToolSelection {
       disabled.push(
         ...(hasWorkerComputerSeat ? [] : ['computer_use']),
         'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'read_worker',
-        'personal_sources', 'agent_creation', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
+        'personal_sources', 'agent_creation', 'agent_management', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'events', 'propose_event_source',
         'plugin_manager', 'workflow', 'external_credential', 'dynamic_mcp',
         ...this.dynamicMcpTools(state.config),
       );
@@ -177,8 +179,9 @@ export class ToolSelection {
     const known = new Set(agent.ctx.tools.schemas(agent).map(tool => tool.name));
     // Global root communication is part of the work mode, not an optional selection.
     const fixed = fixedTools(state.config.mode, isOrdinaryChild(agent) || globalWorkRole(agent, state.config) ? 'subagent' : state.config.personal ? 'personal' : 'root');
-    // Root product tools are scope-local; DSH excludes local-only names from inherited masks.
-    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'send_user_message' && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });
+    // Scope-local product & thread-worker tools must be excluded from DSH's global tools.restrict() mask;
+    // their lifecycle is owned directly by their scope registrations.
+    state.dispose = agent.ctx.tools.restrict({ allow: [...new Set([...this.selection(state.config, [...known], agent), ...fixed])].filter(name => known.has(name) && name !== 'run_code' && name !== 'send_user_message' && !(THREAD_WORKER_TOOL_NAMES as readonly string[]).includes(name) && !(state.config.mode === 'global' && ['inbox', 'conversations', 'read_messages', 'search_messages', 'threads', 'download_attachment', 'delegate_worker', 'read_worker', 'events', 'propose_event_source'].includes(name)) && !disabled.includes(name)) });
   }
 }
 

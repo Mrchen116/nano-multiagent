@@ -33,7 +33,7 @@ it('persists authoritative quotes, relays the addressed Agent, and keeps retries
 });
 
 it('publishes an Agent quote from server-owned history and rejects a changed target on retry',()=>{
-  const {ctx,db}=fixture();ctx.gateway.broadcast=()=>{};ctx.gateway.groupReply=()=>{};
+  const {ctx,db}=fixture();ctx.gateway.broadcast=()=>{};
   ctx.messaging=new Messaging(ctx);
   const original=ctx.messaging.insertMessage('chat','u1','user','请逐条回应这一条');
   const other=ctx.messaging.insertMessage('chat','u1','user','另一条');

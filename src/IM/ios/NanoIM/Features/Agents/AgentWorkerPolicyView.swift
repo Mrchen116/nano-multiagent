@@ -347,7 +347,7 @@ struct AgentWorkerPolicyDetailView: View {
         }
         let status = entry?.model_probe_status ?? (runtime == "dsh" ? "ready" : "unprobed")
         let effortSuffix = draft.worker_policy?.runtime_models?[runtime]?.reasoning_effort.map {
-            L(" · 推理强度 \($0)", " · effort \($0)")
+            L(" · 推理强度 \(reasoningLevelLabel($0))", " · effort \(reasoningLevelLabel($0))")
         } ?? ""
         if status == "ready" || status == "cached" {
             let count = runtime == "dsh" ? max(entry?.models.count ?? 0, capabilities?.models.count ?? 0) : (entry?.models.count ?? 0)
@@ -635,8 +635,8 @@ struct AgentWorkerRuntimeModelsView: View {
                 if !supportedEfforts.isEmpty || !savedEffort.isEmpty {
                     CrewdenDivider()
                     let effortTitle = savedEffort.isEmpty
-                        ? (selectedOpt?.default_reasoning_effort.map { L("跟随模型默认（\($0)）", "Follow model default (\($0))") } ?? L("跟随模型默认", "Follow model default"))
-                        : savedEffort
+                        ? (selectedOpt?.default_reasoning_effort.map { L("跟随模型默认（\(reasoningLevelLabel($0))）", "Follow model default (\(reasoningLevelLabel($0)))") } ?? L("跟随模型默认", "Follow model default"))
+                        : reasoningLevelLabel(savedEffort)
                     Menu {
                         Picker(L("默认推理强度", "Default reasoning effort"), selection: Binding(
                             get: { savedEffort },
@@ -651,14 +651,14 @@ struct AgentWorkerRuntimeModelsView: View {
                         )) {
                             Text(
                                 selectedOpt?.default_reasoning_effort.map {
-                                    L("跟随模型默认（\($0)）", "Follow model default (\($0))")
+                                    L("跟随模型默认（\(reasoningLevelLabel($0))）", "Follow model default (\(reasoningLevelLabel($0)))")
                                 } ?? L("跟随模型默认", "Follow model default")
                             ).tag("")
                             if !savedEffort.isEmpty && !supportedEfforts.contains(savedEffort) {
-                                Text(savedEffort).tag(savedEffort)
+                                Text(reasoningLevelLabel(savedEffort)).tag(savedEffort)
                             }
                             ForEach(supportedEfforts, id: \.self) { level in
-                                Text(level).tag(level)
+                                Text(reasoningLevelLabel(level)).tag(level)
                             }
                         }
                     } label: {

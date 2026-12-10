@@ -174,4 +174,206 @@ final class AvatarTests: XCTestCase {
         let decoded = try XCTUnwrap(UIImage(data: cropped))
         XCTAssertEqual(decoded.size, CGSize(width: 512, height: 512))
     }
+
+    private func makeTestConversation(
+        id: String,
+        title: String,
+        type: String,
+        directKind: String?,
+        isObserver: Bool?,
+        participants: [ActorRef]
+    ) -> Conversation {
+        Conversation(
+            id: id,
+            title: title,
+            participants: participants,
+            participant_ids: participants.map { $0.user_id ?? $0.id },
+            type: type,
+            direct_kind: directKind,
+            owner_id: "u-self",
+            creator_id: "u-self",
+            is_pinned: false,
+            is_muted: false,
+            unread_count: 0,
+            last_message_preview: nil,
+            last_message_sender_name: nil,
+            last_message_card: nil,
+            last_message_system_notice: nil,
+            last_message_at: nil,
+            created_at: "2026-12-09T00:00:00Z",
+            run_state: nil,
+            source_agent_id: nil,
+            source_node_id: nil,
+            external_source: nil,
+            external_chat_id: nil,
+            visibility: nil,
+            dissolved_at: nil,
+            is_member: nil,
+            can_write: isObserver == true ? false : true,
+            is_observer: isObserver,
+            can_change_visibility: nil,
+            execution_cleanup_revision: nil
+        )
+    }
+
+    func testConversationIdentityResolvesPairForObserverAndAgentAgentChats() {
+        let selfActor = ActorRef(type: "user", id: "u-self", display_name: "陈先生", user_id: "u-self")
+        let pa = ActorRef(type: "agent", id: "pa-main", display_name: "Personal Agent", user_id: "u-pa", role: "personal", avatar_variant: 3)
+        let health = ActorRef(type: "agent", id: "agent-health", display_name: "家庭健康助手", user_id: "u-health", avatar_variant: 1)
+        let jenny = ActorRef(type: "user", id: "u-jenny", display_name: "jennywei", user_id: "u-jenny")
+        let linxia = ActorRef(type: "user", id: "u-linxia", display_name: "林夏", user_id: "u-linxia", avatar_version: "ver-1")
+
+        let directory = AvatarDirectory()
+
+        // Agent ↔ Agent observer chat preserves participant order
+        let agentCollab = makeTestConversation(
+            id: "c-aa", title: "Personal Agent ↔ 家庭健康助手", type: "direct",
+            directKind: "agent-agent", isObserver: true, participants: [pa, health]
+        )
+        XCTAssertEqual(
+            directory.resolve(.conversation(agentCollab, selfID: "u-self")),
+            .pair(.agent(id: "pa-main", personal: true, variant: 3), .agent(id: "agent-health", personal: false, variant: 1))
+        )
+        XCTAssertNil(agentCollab.directActivityAgentID)
+
+        // Legacy agent-agent without is_observer still resolves pair and blocks directActivityAgentID
+        let legacyAgentAgent = makeTestConversation(
+            id: "c-aa-legacy", title: "Personal Agent ↔ 家庭健康助手", type: "direct",
+            directKind: "agent-agent", isObserver: nil, participants: [pa, health]
+        )
+        XCTAssertEqual(
+            directory.resolve(.conversation(legacyAgentAgent, selfID: "u-self")),
+            .pair(.agent(id: "pa-main", personal: true, variant: 3), .agent(id: "agent-health", personal: false, variant: 1))
+        )
+        XCTAssertNil(legacyAgentAgent.directActivityAgentID)
+
+        // Human ↔ PA and PA ↔ Human preserve title order
+        let humanPa = makeTestConversation(
+            id: "c-hp", title: "jennywei ↔ Personal Agent", type: "direct",
+            directKind: "user-agent", isObserver: true, participants: [jenny, pa]
+        )
+        XCTAssertEqual(
+            directory.resolve(.conversation(humanPa, selfID: "u-self")),
+            .pair(.person("jennywei", avatar: nil), .agent(id: "pa-main", personal: true, variant: 3))
+        )
+        XCTAssertNil(humanPa.directActivityAgentID)
+
+        let paHuman = makeTestConversation(
+            id: "c-ph", title: "Personal Agent ↔ 林夏", type: "direct",
+            directKind: "user-agent", isObserver: true, participants: [pa, linxia]
+        )
+        XCTAssertEqual(
+            directory.resolve(.conversation(paHuman, selfID: "u-self")),
+            .pair(.agent(id: "pa-main", personal: true, variant: 3), .person("林夏", avatar: UserAvatarRef(userID: "u-linxia", version: "ver-1")))
+        )
+
+        // Dynamic AvatarDirectory refresh updates BOTH members inside .pair
+        let refreshedDirectory = AvatarDirectory(contacts: [
+            Contact(user_id: "u-pa", kind: "agent", display_name: "Personal Agent", agent_id: "pa-main", role: "personal", avatar_variant: 9),
+            Contact(user_id: "u-linxia", kind: "human", display_name: "林夏·更新", avatar_version: "ver-2"),
+        ])
+        XCTAssertEqual(
+            refreshedDirectory.resolve(.conversation(paHuman, selfID: "u-self")),
+            .pair(.agent(id: "pa-main", personal: true, variant: 9), .person("林夏·更新", avatar: UserAvatarRef(userID: "u-linxia", version: "ver-2")))
+        )
+
+        // Pure-agent group stays .group; normal direct-agent stays single .agent with directActivityAgentID; single-participant observer falls back to single
+        let pureAgentGroup = makeTestConversation(
+            id: "c-group", title: "多 Agent 巡检群", type: "group",
+            directKind: nil, isObserver: true, participants: [pa, health]
+        )
+        XCTAssertEqual(directory.resolve(.conversation(pureAgentGroup, selfID: "u-self")), .group("c-group"))
+
+        let normalDirectAgent = makeTestConversation(
+            id: "c-direct", title: "Personal Agent", type: "direct",
+            directKind: "user-agent", isObserver: false, participants: [selfActor, pa]
+        )
+        XCTAssertEqual(directory.resolve(.conversation(normalDirectAgent, selfID: "u-self")), .agent(id: "pa-main", personal: true, variant: 3))
+        XCTAssertEqual(normalDirectAgent.directActivityAgentID, "pa-main")
+
+        let singleObserver = makeTestConversation(
+            id: "c-single", title: "Personal Agent", type: "direct",
+            directKind: "agent-agent", isObserver: true, participants: [pa]
+        )
+        XCTAssertEqual(directory.resolve(.conversation(singleObserver, selfID: "u-self")), .agent(id: "pa-main", personal: true, variant: 3))
+    }
+
+    @MainActor
+    func testPairAvatarRendersDistinctDiagonalOutputAndCutout() throws {
+        let pa = ActorRef(type: "agent", id: "pa-main", display_name: "Personal Agent", user_id: "u-pa", role: "personal", avatar_variant: 3)
+        let starAgent = ActorRef(type: "agent", id: "agent-star", display_name: "星标助手", user_id: "u-star", avatar_variant: 19) // concave 4-point star
+        let jenny = ActorRef(type: "user", id: "u-jenny", display_name: "jennywei", user_id: "u-jenny")
+        let linxia = ActorRef(type: "user", id: "u-linxia", display_name: "林夏", user_id: "u-linxia", avatar_version: "ver-photo-1")
+
+        let store = AvatarImageStore()
+        let photoRef = UserAvatarRef(userID: "u-linxia", version: "ver-photo-1")
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        let photoImage = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64), format: fmt).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        store.installForTesting(photoImage, for: photoRef)
+
+        func renderPNG(_ identity: AvatarIdentity, size: CGFloat = 42, online: Bool = false) throws -> Data {
+            let view = AvatarView(id: identity, size: size, online: online)
+                .environment(\.avatarImageStore, store)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            return try XCTUnwrap(renderer.uiImage?.pngData())
+        }
+
+        let pairAA = AvatarIdentity.pair(.actor(pa), .actor(starAgent))
+        let pairAAReversed = AvatarIdentity.pair(.actor(starAgent), .actor(pa))
+        let pairHumanPa = AvatarIdentity.pair(.actor(jenny), .actor(pa))
+        let pairPaHumanPhoto = AvatarIdentity.pair(.actor(pa), .actor(linxia))
+        let pairPaHumanInitials = AvatarIdentity.pair(.actor(pa), .actor(ActorRef(type: "user", id: "u-lx2", display_name: "林夏", user_id: "u-lx2")))
+
+        let singlePaPixels = try renderPNG(.actor(pa))
+        let aaPixels = try renderPNG(pairAA)
+        let aaOnlinePixels = try renderPNG(pairAA, online: true)
+        let aaReversedPixels = try renderPNG(pairAAReversed)
+        let humanPaPixels = try renderPNG(pairHumanPa)
+        let paHumanPhotoPixels = try renderPNG(pairPaHumanPhoto)
+        let paHumanInitialsPixels = try renderPNG(pairPaHumanInitials)
+
+        XCTAssertNotEqual(aaPixels, singlePaPixels)
+        XCTAssertEqual(aaPixels, aaOnlinePixels, "PairAvatar should not overlay a single online status dot")
+        XCTAssertNotEqual(aaPixels, aaReversedPixels, "PairAvatar must respect participant order")
+        XCTAssertNotEqual(humanPaPixels, singlePaPixels)
+        XCTAssertNotEqual(paHumanPhotoPixels, paHumanInitialsPixels)
+
+        // Optional visual sheet export for review evidence when env var is explicitly set
+        if let outPath = ProcessInfo.processInfo.environment["PAIR_AVATAR_VERIFY_OUT"], !outPath.isEmpty {
+            let dropletPa = ActorRef(type: "agent", id: "pa-drop", display_name: "Personal Agent", user_id: "u-pa-drop", role: "personal", avatar_variant: 21)
+            let sheet = VStack(alignment: .leading, spacing: 14) {
+                Text("iOS AvatarView .pair (SwiftUI ImageRenderer 2x)")
+                    .font(.headline)
+                ForEach([("White #FFFFFF", Color.white), ("Selected #F1F1F1", Color(red: 0.945, green: 0.945, blue: 0.945))], id: \.0) { label, bg in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(label).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 18) {
+                            AvatarView(id: pairAA, size: 42)
+                            AvatarView(id: .pair(.actor(dropletPa), .actor(starAgent)), size: 42)
+                            AvatarView(id: pairHumanPa, size: 42)
+                            AvatarView(id: pairPaHumanInitials, size: 42)
+                            AvatarView(id: pairPaHumanPhoto, size: 42)
+                            AvatarView(id: pairAA, size: 64)
+                        }
+                        .padding(14)
+                        .background(bg, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+            .padding(20)
+            .background(Color(red: 0.96, green: 0.96, blue: 0.97))
+            .environment(\.avatarImageStore, store)
+
+            let sheetRenderer = ImageRenderer(content: sheet)
+            sheetRenderer.scale = 2
+            if let data = sheetRenderer.uiImage?.pngData() {
+                try data.write(to: URL(fileURLWithPath: outPath))
+            }
+        }
+    }
 }

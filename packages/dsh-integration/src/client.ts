@@ -16,7 +16,7 @@ import {load as loadYaml} from 'js-yaml';
 import {ConfigurationInspector, type ConfigurationInspection} from './configuration-inspector.js';
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
 
-export { RpcError } from './rpc.js';
+export { RpcError, type RpcDiagnosticData } from './rpc.js';
 export {
   buildSafeWindowsBatchSpawn,
   findWindowsWorker,

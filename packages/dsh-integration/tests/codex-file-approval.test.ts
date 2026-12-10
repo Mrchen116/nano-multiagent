@@ -133,7 +133,10 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
       'classifier_block', 'classifier_block', 'classifier_block', 'classifier_block', 'classifier_block', 'classifier_block',
     ]);
     const reviews = (await readFile(join(home, 'reviews'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    expect(reviews.map(({ action }) => action.name)).toEqual(['write', 'write', 'write', 'write', 'write', 'bash']);
+    // Each terminal deny triggers one silent denial-reconsideration resample.
+    expect(reviews.map(({ action }) => action.name)).toEqual([
+      'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'bash', 'bash',
+    ]);
 
     await client.shutdown();
     client = await start({ environment:['The workspace contains shared fixtures.'] });
@@ -185,8 +188,9 @@ it('uses current approval in both directions when the same child resumes after r
     await resume('skip', 4, write(join(home, 'skipped.txt')));
     expect(await readFile(join(home, 'skipped.txt'), 'utf8')).toBe('proof');
     const reviews = (await readFile(join(home, 'reviews'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-    expect(reviews.map(({ model }) => model)).toEqual(['review-before', 'review-after']);
-    expect(reviews[1].input).toContain('still-blocked.txt');
+    // Each terminal deny triggers one silent denial-reconsideration resample.
+    expect(reviews.map(({ model }) => model)).toEqual(['review-before', 'review-before', 'review-after', 'review-after']);
+    expect(reviews[2].input).toContain('still-blocked.txt');
     for (const review of reviews) expect(review.input).toContain('ORIGINAL_OWNER_SCOPE');
   } finally {
     if (client) await client.shutdown();

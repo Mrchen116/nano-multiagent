@@ -1,6 +1,6 @@
 import {ComputerHost} from './computer/host.js';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
-import { buildDisclosureEvidence, personalEvidenceMessages, personalReviewAction, personalReviewImages, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
+import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
@@ -52,7 +52,7 @@ import * as SelectedSkills from './capabilities.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { KnowledgeRuntime } from './knowledge/runtime.js';
 import { initializeRoleDocument, roleDocument } from './knowledge/role-document.js';
-import { NativeModelSetup } from './model-setup.js';
+import { NativeModelSetup, resolveModelReasoningInfo } from './model-setup.js';
 import { ModelPolicy } from './model-policy.js';
 import { NativeHistory } from './history.js';
 import { NanoApproval } from './policy/approval.js';
@@ -178,6 +178,10 @@ export default class NanoRuntime {
         return;
       }
       if (message.source.kind === 'subagent-settled' && workers && this.bindings.has(agent.id)) {
+        if (workers.shouldSuppressSubagentSettled(message.source.senderSessionId)) {
+          agent.inbox.remove(message.id);
+          return;
+        }
         const alreadyAnnotated = message.content.some(block => block.type === 'text' && block.text.startsWith('[Worker usage:'));
         if (alreadyAnnotated) return;
         const usage = workers.getDshUsageSync(agent.id, message.source.senderSessionId);
@@ -235,13 +239,32 @@ export default class NanoRuntime {
         source:{kind:'system',channel:'worker-report',actorId:binding.agentId,senderSessionId:worker,messageId}});
       if(!receipt.accepted)throw new Error('Parent did not accept the worker report');
     },id=>this.bindings.has(id),root=>this.peer.notify('session.work.changed',{sessionId:root,rootSessionId:root}),
-    async (root, row, assignment, dispatchCallId) => (await approval).bindWorker(root, row, assignment, dispatchCallId, askWorkerOwner(root, row)),
-    async (root, row, assignment, dispatchCallId) => {
+    async (root, row, assignment, dispatchCallId, frozenDispatch) => (await approval).bindWorker(root, row, assignment, dispatchCallId, askWorkerOwner(root, row), frozenDispatch),
+    async (root, row, assignment, dispatchCallId, frozenDispatch) => {
       const reviewer = await approval;
-      const dispatchCtx = reviewer.createWorkerDispatchContext(root, row, assignment, dispatchCallId, askWorkerOwner(root, row));
+      const dispatchCtx = reviewer.createWorkerDispatchContext(root, row, assignment, dispatchCallId, askWorkerOwner(root, row), frozenDispatch);
       return (toolName, args, signal) => reviewer.reviewWorkerPluginCall(dispatchCtx, toolName, args, signal);
     });
     let configurationService: ConfigurationScopes;
+    workers.onThreadTerminated = ({ rootId, workerId, threadTarget, state, reason }) => {
+      const binding = this.bindings.get(rootId);
+      if (!binding) return;
+      this.peer.notify('worker.thread.terminated', {
+        agentId: binding.agentId,
+        sessionId: rootId,
+        workerId,
+        threadTarget,
+        state,
+        reason,
+      });
+    };
+    workers.onThreadBindingChanged = (rootId, workerId) => {
+      const agentId = this.bindings.get(rootId)?.agentId;
+      if (agentId) configurationService?.refreshTools(agentId, workerId);
+    };
+    workers.reviewThreadReply = async (actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary) => {
+      return (await approval).reviewThreadReply(actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary);
+    };
     new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));
     const history = new NativeHistory(ctx, process.env.DSH_HOME!);
@@ -754,8 +777,22 @@ export default class NanoRuntime {
           setup:async agentCtx => {await ctx.agentPresets.mount(agentCtx,preset);}});
         inspectionAbort.signal.throwIfAborted();
         const scopes = await configuration; await scopes.ready(previewId); const scoped = scopes.forAgent(handle.agent)!;
+        const modelReasoning: Record<string, { default?: string; levels: string[] }> = {};
+        const configuredProviders = modelSetup.inspectionProviders;
+        if (configuredProviders) {
+          for (const [providerName, profile] of Object.entries(configuredProviders)) {
+            const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
+            if (!Array.isArray(declaredModels)) continue;
+            for (const item of declaredModels) {
+              if (typeof item?.id !== 'string' || !item.id) continue;
+              const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
+              if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+            }
+          }
+        }
         const catalog = {tools:scopes.catalog(handle.agent),skills:await skillCatalog(scoped,cwd),
-          workflows:(await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description}))};
+          workflows:(await (await workflow).catalog(handle.agent).list()).map(item=>({name:item.name,description:item.meta.description})),
+          ...(Object.keys(modelReasoning).length > 0 ? { model_reasoning: modelReasoning } : {})};
         observe('catalog.built', {tool_count:catalog.tools.length,skill_count:catalog.skills.length,workflow_count:catalog.workflows.length});
         if (catalogOnly) return catalog;
         const invalid = configurationBlocks(requested, {tools:catalog.tools.map(tool=>tool.name),skills:catalog.skills.map(skill=>skill.name)});
@@ -953,7 +990,13 @@ export default class NanoRuntime {
       assertPersonalConfiguration(next);
       const host = [...this.configurations.values()][0];
       if (host && (Boolean(host.personal) !== Boolean(next.personal) || host.personal && (host.agentId !== next.agentId || JSON.stringify(host.personal) !== JSON.stringify(next.personal)))) throw new RpcError(-32002, 'Configuration cannot change runtime partition');
-      await ctx.llm.resolveModelInfo(next.provider, next.model);
+      const resolvedModelInfo = await ctx.llm.resolveModelInfo(next.provider, next.model);
+      if (next.reasoningEffort) {
+        const supported = resolvedModelInfo.reasoning?.efforts.map(effort => String(effort.id)) ?? [];
+        if (!supported.includes(next.reasoningEffort)) {
+          throw new RpcError(-32602, `Unsupported reasoning effort "${next.reasoningEffort}" for ${next.provider}/${next.model}`);
+        }
+      }
       const previous = [...this.configurations.values()].find(config => config.agentId === next.agentId);
       if (previous && previous.mode !== next.mode) throw new RpcError(-32602, 'Work mode is immutable');
       // A display-name revision does not change execution and must not wait for a long-running goal.
@@ -1317,7 +1360,7 @@ export default class NanoRuntime {
       'session.cancel': async value => {
         const { sessionId,stoppedAt,settleTaskContext } = value;
         this.interruptedWork.stop(sessionId,stoppedAt);
-        await workers.stopRoot(sessionId);
+        await workers.stopRoot(sessionId, { keepThreadDelegated: true });
         this.tasks.interrupt(sessionId,stoppedAt);
         const agent = await this.agent(sessionId);
         (await models).cancelCommands(sessionId);
@@ -1345,18 +1388,34 @@ export default class NanoRuntime {
         if(kind==='input')return reviewPersonal(ctx,config,'input',evidence);
         if(kind!=='action'||!sessionId)throw new RpcError(-32602,'Personal disclosure requires a bound session');
         const {lineage}=await personalScopes(agentId,sessionId);
+        let materialized: Awaited<ReturnType<typeof materializeReviewImages>> | undefined;
         try {
-          return await (await codex).reviewDisclosure({agent:lineage[0]!,config,action:personalReviewAction(evidence),images:await personalReviewImages(ctx,evidence),
-            evidence:async()=>{
+          materialized = await materializeReviewImages(evidence);
+          return await (await codex).reviewDisclosure({
+            agent: lineage[0]!,
+            config,
+            action: personalReviewAction(evidence, materialized.paths),
+            requireImageCapability: materialized.count > 0,
+            evidence: async () => {
               const multiScope = lineage.length > 1;
-              const scopes=await Promise.all([...lineage].reverse().map(async scope=>{
-                const assembly=await assembleAgentPrompt(ctx, scope);
-                const rows=await (await approval).sources.history(scope,scope.id===sessionId?callId:undefined,false,{toolResults:true,fullAssistant:true,privateContext:true});
-                return buildDisclosureEvidence({scopeId:scope.id,contextSnapshot:renderContextSnapshot(assembly),rows,multiScope});
+              const scopes = await Promise.all([...lineage].reverse().map(async scope => {
+                const assembly = await assembleAgentPrompt(ctx, scope);
+                const rows = await (await approval).sources.history(scope, scope.id === sessionId ? callId : undefined, false, {
+                  toolResults: true,
+                  fullAssistant: true,
+                  privateContext: true,
+                  disclosure: true,
+                });
+                return buildDisclosureEvidence({ scopeId: scope.id, contextSnapshot: renderContextSnapshot(assembly), rows, multiScope });
               }));
               return scopes.flat();
-            }});
-        } catch(error) {return {decision:'unavailable',reason:`Independent review unavailable: ${String(error)}`};}
+            },
+          });
+        } catch (error) {
+          return { decision: 'unavailable', reason: `Independent review unavailable: ${String(error)}` };
+        } finally {
+          await materialized?.cleanup();
+        }
       },
       'task.context.passive': async value=>{
         const {agentId,sessionId,messages,revoked}=value;
@@ -1365,6 +1424,25 @@ export default class NanoRuntime {
         for(const id of revoked)agent.inbox.remove(MessageId(id));
         for(const message of messages)await this.submit({sessionId,inputId:message.inputId,content:message.content,mode:'inject',source:{kind:'system',channel:'task-context',actorId:agentId,messageId:message.inputId,conversationId:message.conversationRef??message.conversationId,...(message.humanControl?{humanTaskControl:message.humanControl}:{})}});
         await this.ctx.sessions.flush(agent.session);return {durable:true};
+      },
+      'worker.thread.deliver': async value => {
+        const root = await this.agent(value.sessionId);
+        return workers.deliverThreadMessage(
+          root,
+          value.workerId,
+          value.threadTarget,
+          value.messageId,
+          value.mode,
+          value.text,
+          value.images,
+        );
+      },
+      'worker.thread.stop': async value => {
+        const root = await this.agent(value.sessionId);
+        return workers.stopThreadWorker(root, value.workerId, value.reason);
+      },
+      'worker.thread.release': async value => {
+        return workers.releaseThreadBinding(value.sessionId, value.workerId, value.reason);
       },
       'runtime.timezone': value => {
         this.ownerTimezone = value.timezone;

@@ -12,6 +12,7 @@ const web = 'packages/dsh-integration/src/web.ts';
 const feishu = 'packages/channels/src/feishu.ts';
 const install = 'apps/im-server/assets/install.sh';
 const nodeRelease = 'scripts/publish-node-release.mjs';
+const officialRelease = 'apps/im-server/src/official-release.ts';
 const desktopRelease = 'scripts/publish-desktop-release.py';
 const archives = 'scripts/build-desktop-archives.py';
 const windows = 'scripts/build-desktop-windows.ps1';
@@ -30,6 +31,7 @@ const contracts: Record<string, string[]> = {
   'apps/im-server/src/audio-transcriptions.ts': ['fetch POST https://api.openai.com/v1/audio/transcriptions'],
   'apps/im-server/src/mailer.ts': ['fetch POST https://api.resend.com/emails'],
   'apps/im-server/src/oauth.ts': ['fetch GET https://api.github.com/user', 'fetch GET https://api.github.com/user/emails'],
+  [officialRelease]: ['fetch GET url'],
   [wechat + 'ilink.ts']: [
     'fetch GET url', 'fetch POST url', 'POST ilink/bot/get_bot_qrcode?bot_type={}',
     'GET ilink/bot/get_qrcode_status?qrcode={}', 'POST ilink/bot/getupdates',
@@ -63,6 +65,7 @@ const contracts: Record<string, string[]> = {
   [nodeRelease]: [
     'gh repo view repository --json visibility --jq .visibility',
     'gh release create tag archive ...assets --repo repository --target revision --title Nano Node v{} --notes notes',
+    'gh release upload tag ...assets --repo repository',
     'curl GET asset.url',
   ],
   [archives]: ['curl GET url', 'GET {NODE_DIST_BASE}/SHASUMS256.txt', 'GET {NODE_DIST_BASE}/{archive_name}', 'GET https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz'],
@@ -136,7 +139,7 @@ function inspectAdapter(file: string, source: string, report: Report) {
       const add = (s: string) => report(tree.getLineAndCharacterOfPosition(node.getStart()).line + 1, s);
       if (/^(?:(?:globalThis|window)\.)?fetch$|^proxyFetch$/.test(op)) {
         for (const method of fetchMethods(prop(options, 'method'))) add(op + ' ' + method + ' ' + endpoint(arg));
-      } else if (file === gmailDriver && op === 'this.fetchImpl') {
+      } else if ((file === gmailDriver || file === officialRelease) && op === 'this.fetchImpl') {
         for (const method of fetchMethods(prop(options, 'method'))) add('fetch ' + method + ' ' + endpoint(arg));
       } else if (file === gmailDriver && op === 'this.gmailGet') {
         add('GET ' + endpoint(arg));

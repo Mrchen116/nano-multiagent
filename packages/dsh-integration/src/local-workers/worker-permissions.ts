@@ -87,8 +87,11 @@ export function hostedWorkerMcp(
   parent: WorkerMcpLaunch,
   computer?: WorkerMcpLaunch,
   plugins?: { launch: WorkerMcpLaunch; tools: string[] },
+  thread?: WorkerMcpLaunch,
 ) {
-  const servers = [{ server: 'nano-parent', launch: parent, tools: ['send_message'] }];
+  const servers = thread
+    ? [{ server: 'nano-thread', launch: thread, tools: ['thread_read', 'thread_reply', 'parent_report', 'thread_handback'] }]
+    : [{ server: 'nano-parent', launch: parent, tools: ['send_message'] }];
   if (computer) servers.push({ server: 'nano-computer', launch: computer, tools: ['computer_use'] });
   if (plugins && plugins.tools.length > 0) {
     servers.push({ server: 'nano-tools', launch: plugins.launch, tools: [...plugins.tools] });
@@ -127,8 +130,21 @@ export function identifyHostedAcpTool(
       const hasDirectTitle = titles.some((title) => directTitles.has(title));
       if (!hasDirectName && !hasDirectTitle && !proxyTarget) continue;
 
+      const isInvokeMcpProxy =
+        proxyTarget &&
+        names.every((name) => name === 'invoke_mcp_tool') &&
+        titles.every(
+          (title) => title === `MCP Tool ${tool}` || (names.length > 0 && title === 'Run invoke_mcp_tool'),
+        );
+      // Antigravity CLI 1.5+ proxies MCP calls through `call_mcp_tool` with kind="execute" and explicit ServerName/ToolName.
+      const isCallMcpProxy =
+        proxyTarget &&
+        names.every((name) => name === 'call_mcp_tool') &&
+        titles.every(
+          (title) => title === `MCP Tool ${tool}` || title === 'Run call_mcp_tool' || title === 'call_mcp_tool',
+        );
       const incompatible =
-        (kind && kind !== 'other') ||
+        (kind && kind !== 'other' && !(isCallMcpProxy && kind === 'execute')) ||
         ['command', 'commandLine', 'command_line', 'CommandLine'].some((key) => key in input) ||
         (input.ServerName != null && input.ServerName !== server) ||
         (input.ToolName != null && input.ToolName !== tool);
@@ -139,15 +155,7 @@ export function identifyHostedAcpTool(
       ) {
         return 'bound';
       }
-      if (
-        proxyTarget &&
-        names.every((name) => name === 'invoke_mcp_tool') &&
-        titles.every(
-          (title) => title === `MCP Tool ${tool}` || (names.length > 0 && title === 'Run invoke_mcp_tool'),
-        )
-      ) {
-        return 'bound';
-      }
+      if (isInvokeMcpProxy || isCallMcpProxy) return 'bound';
       return 'conflict';
     }
   }

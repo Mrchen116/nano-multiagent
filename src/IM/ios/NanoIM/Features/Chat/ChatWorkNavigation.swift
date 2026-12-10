@@ -56,6 +56,10 @@ struct ChatWorkDestinations: ViewModifier {
                 AgentMessageWorkView(client: store.client, agentID: target.agentID, messageID: target.messageID,
                                      canManage: target.canManage, onOpenChat: openChat)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+                guard (note.object as? IMClient) === store.client || note.object == nil else { return }
+                navigation.activity = nil
+            }
             .sheet(item: $navigation.activity, onDismiss: {
                 fittedSheetHeight = AgentActivityPresentation.compactHeight
                 expandToLarge = false

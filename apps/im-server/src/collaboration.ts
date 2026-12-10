@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { classifyChatDelivery, type ChatMessage } from '@nano/product-contracts';
 import { all, fail, now, one, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable, canCollaborateWithAgent, ownerAccount } from './identity.js';
+import { lifecycleAllows } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import { discardThreadUnread } from './threads.js';
 
@@ -187,6 +188,57 @@ export function chatAllowed(db:DatabaseSync,agentId:string,messageId:string):boo
   })!=='skip';
 }
 
+/** Check shared agent, lifecycle, revocation, and conversation access gates for relay delivery. */
+export function canDeliverRelayToNode(
+  db:DatabaseSync,
+  nodeId:string,
+  payload:Row,
+  fallback?:{conversationId?:string;messageId?:string},
+):boolean {
+  const agentId=payload.agent_id;
+  const conversationId=typeof payload.conversation_id==='string'?payload.conversation_id:fallback?.conversationId;
+  if(typeof agentId!=='string'||typeof conversationId!=='string')return false;
+  const profile=one(db,'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND is_stale=0',agentId,nodeId);
+  const conversation=one(db,'SELECT * FROM conversations WHERE id=?',conversationId);
+  if(!profile || !conversation || !lifecycleAllows(db,profile.agent_id,payload.lifecycle_revision))return false;
+  const messageId=typeof payload.message?.id==='string'?payload.message.id:fallback?.messageId;
+  const isRevocationRelay=typeof messageId==='string' && !!one(db,"SELECT 1 FROM task_context_index WHERE agent_id=? AND message_id=? AND projection_kind='revoked'",profile.agent_id,messageId);
+  return isRevocationRelay ? agentAvailable(db,profile) : canAgentAccessConversation(db,profile,conversation);
+}
+
+/** Recompute a message's aggregate delivery status from all non-cancelled relay tasks. */
+export function reconcileMessageDeliveryStatus(db:DatabaseSync,messageId:string):void {
+  const msg=one(db,'SELECT delivery_status FROM messages WHERE id=?',messageId);
+  if(!msg)return;
+  const relayStates=all(
+    db,
+    `SELECT r.relay_task_id, r.idempotency_key, r.status, r.receipt_status, r.receipt_detail,
+       EXISTS(
+         SELECT 1 FROM agent_failure_notices fn
+         WHERE fn.relay_task_id=r.relay_task_id OR fn.active_retry_relay_id=r.relay_task_id
+       ) AS has_failure_notice
+     FROM relay_tasks r
+     WHERE r.message_id=? AND r.status!='cancelled'`,
+    messageId,
+  );
+  const nonRetryStates = relayStates.filter((row: Row) => !String(row.idempotency_key ?? '').startsWith('retry:'));
+  if(!nonRetryStates.length) {
+    if(msg.delivery_status==='pending') {
+      db.prepare("UPDATE messages SET delivery_status='completed' WHERE id=?").run(messageId);
+    }
+    return;
+  }
+  if(!nonRetryStates.every((row:Row)=>row.receipt_status!==null))return;
+  // Global Agent processing failures (attributed notices) and explicit user interruptions (/stop)
+  // do not regress the sender's delivered message bubble to 'failed'.
+  const nextStatus=nonRetryStates.some((row:Row)=>
+    row.status==='failed'
+    && !row.has_failure_notice
+    && !['cancelled','aborted','interrupted'].includes(String(row.receipt_detail ?? '')),
+  )?'failed':'completed';
+  db.prepare('UPDATE messages SET delivery_status=? WHERE id=?').run(nextStatus,messageId);
+}
+
 /** A skipped recipient has no pending or fabricated delivery evidence. */
 export function cancelChatRelay(db:DatabaseSync,relay:Row,agentId:string,nodeConfirmed=false):void {
   if(['completed','failed'].includes(relay.status))return;
@@ -194,8 +246,7 @@ export function cancelChatRelay(db:DatabaseSync,relay:Row,agentId:string,nodeCon
     .run(nodeConfirmed?'skipped':relay.receipt_status,now(),relay.relay_task_id);
   db.prepare("DELETE FROM message_receipts WHERE message_id=? AND recipient_id=(SELECT id FROM users WHERE username=?) AND status=0")
     .run(relay.message_id,'agent:'+agentId);
-  db.prepare("UPDATE messages SET delivery_status='completed' WHERE id=? AND delivery_status='pending' AND NOT EXISTS (SELECT 1 FROM relay_tasks WHERE message_id=? AND status!='cancelled')")
-    .run(relay.message_id,relay.message_id);
+  reconcileMessageDeliveryStatus(db,relay.message_id);
 }
 
 /** Retire non-owner-internal chat relays atomically with the committed profile change while preserving PA owner observation. */
@@ -458,6 +509,9 @@ export function publishCollaborationScopeTransitionEffects(
         type: 'agent.scope.revoked',
         payload: { agent_id: agentId, conversation_ids: effects.revokedConversationIds, operation_id: operationId },
       });
+    }
+    for (const cid of effects.revokedConversationIds) {
+      ctx.messaging?.wakePersonalForConversation(cid);
     }
   }
   ctx.gateway?.trajectory?.check();

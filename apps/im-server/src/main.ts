@@ -23,11 +23,10 @@ const { values, positionals } = parseArgs({
 async function main() {
   const command = positionals[0] ?? "serve";
   if (["init-admin", "init_admin", "enroll-device", "enroll_device", "create-reset-link", "create_reset_link"].includes(command)) {
-    const db = openDatabase(
-      values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3",
-    );
+    const dbPath = values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3";
+    const db = openDatabase(dbPath);
     try {
-      const identity = createIdentity(db, resolveSecret());
+      const identity = createIdentity(db, resolveSecret(dbPath));
       if (command === "init-admin" || command === "init_admin") {
         if (!values.username || !values.password || !values["display-name"])
           throw Error("--username, --password and --display-name required");
@@ -62,10 +61,18 @@ async function main() {
     process.env.IM_PUBLIC_MODE = "1";
     process.env.IM_TRUSTED_PROXY = "127.0.0.1";
   } else if (command !== "serve") throw Error("unknown command");
-  const app = await createServer({ dbPath: values.db ?? values["db-path"] });
+  const port = Number(values.port ?? process.env.IM_PORT ?? 8011);
+  const defaultPublicUrl =
+    command === "serve" && process.env.IM_PUBLIC_URL === undefined
+      ? `http://localhost:${port}`
+      : undefined;
+  const app = await createServer({
+    dbPath: values.db ?? values["db-path"],
+    ...(defaultPublicUrl ? { publicUrl: defaultPublicUrl } : {}),
+  });
   await app.listen({
-    host: command.startsWith("public") ? "127.0.0.1" : (values.host ?? "127.0.0.1"),
-    port: Number(values.port ?? process.env.IM_PORT ?? 8011),
+    host: command.startsWith("public") ? "127.0.0.1" : (values.host ?? process.env.IM_HOST ?? "127.0.0.1"),
+    port,
   });
   console.log(
     `IM listening on ${app.server.address() && typeof app.server.address() === "object" ? (app.server.address() as any).port : ""}`,

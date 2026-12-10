@@ -28,6 +28,55 @@ struct InteractiveWebContent: UIViewRepresentable {
         view.configuration.userContentController.removeScriptMessageHandler(forName: WKBridgeOperation.handler, contentWorld: .page)
     }
 
+    /// Resolves a WebView link navigation URL into an actionable `http(s)` URL for `runtime.openURL`.
+    ///
+    /// Relative `<a href="/...">` links inside the bundled `file://` IntelligentUI document are
+    /// resolved by WebKit as `file:///...`. When that URL is outside the app bundle resource
+    /// directory and its `path + query + fragment` matches a known `InAppIMRoute` on `origin`,
+    /// reconstructs the corresponding `origin`-based URL without exposing `origin` to WebKit.
+    nonisolated static func resolveNavigationURL(
+        _ url: URL,
+        indexURL: URL?,
+        bundleResourceURL: URL? = Bundle.main.resourceURL,
+        origin: URL
+    ) -> URL? {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" {
+            return url
+        }
+        guard url.isFileURL else { return nil }
+        let standardized = url.standardizedFileURL
+        if let indexURL, standardized == indexURL.standardizedFileURL {
+            return nil
+        }
+        if let bundleDir = bundleResourceURL?.standardizedFileURL {
+            let bundlePath = bundleDir.path.hasSuffix("/") ? bundleDir.path : bundleDir.path + "/"
+            if standardized.path == bundleDir.path || standardized.path.hasPrefix(bundlePath) {
+                return nil
+            }
+        }
+        if let indexDir = indexURL?.deletingLastPathComponent().standardizedFileURL {
+            let indexDirPath = indexDir.path.hasSuffix("/") ? indexDir.path : indexDir.path + "/"
+            if standardized.path == indexDir.path || standardized.path.hasPrefix(indexDirPath) {
+                return nil
+            }
+        }
+        guard let fileComponents = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              var resolved = URLComponents(url: origin, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let path = fileComponents.percentEncodedPath
+        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
+        resolved.percentEncodedPath = path
+        resolved.percentEncodedQuery = fileComponents.percentEncodedQuery
+        resolved.percentEncodedFragment = fileComponents.percentEncodedFragment
+        guard let candidate = resolved.url,
+              InAppIMRoute.parse(candidate, origin: origin) != nil else {
+            return nil
+        }
+        return candidate
+    }
+
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
         let runtime: InteractiveRuntime
         let generation: UUID
@@ -112,8 +161,11 @@ struct InteractiveWebContent: UIViewRepresentable {
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if navigationAction.targetFrame?.isMainFrame == true {
                 if navigationAction.request.url == indexURL { decisionHandler(.allow); return }
-                if runtime.acceptsPresentation(generation), navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url,
-                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") { runtime.openURL?(url) }
+                if runtime.acceptsPresentation(generation), navigationAction.navigationType == .linkActivated,
+                   let url = navigationAction.request.url,
+                   let resolved = InteractiveWebContent.resolveNavigationURL(url, indexURL: indexURL, origin: runtime.client.baseURL) {
+                    runtime.openURL?(resolved)
+                }
                 decisionHandler(.cancel); return
             }
             // Sandboxed HtmlView / media frames have no native bridge authority.
@@ -121,8 +173,11 @@ struct InteractiveWebContent: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if runtime.acceptsPresentation(generation), navigationAction.sourceFrame.isMainFrame, let url = navigationAction.request.url,
-               ["http", "https"].contains(url.scheme?.lowercased() ?? "") { runtime.openURL?(url) }
+            if runtime.acceptsPresentation(generation), navigationAction.sourceFrame.isMainFrame,
+               let url = navigationAction.request.url,
+               let resolved = InteractiveWebContent.resolveNavigationURL(url, indexURL: indexURL, origin: runtime.client.baseURL) {
+                runtime.openURL?(resolved)
+            }
             return nil
         }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

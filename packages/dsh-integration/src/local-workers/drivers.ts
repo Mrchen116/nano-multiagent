@@ -34,6 +34,7 @@ export interface CliWorkerOptions {
   reasoningEffort?: string;
   instructions: string;
   mcp: WorkerMcpLaunch;
+  thread?: WorkerMcpLaunch;
   computer?: WorkerMcpLaunch;
   plugins?: { launch: WorkerMcpLaunch; tools: string[] };
   addDirs?: string[];
@@ -407,7 +408,7 @@ async function codex(options: CliWorkerOptions, executable: string) {
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
       config: Object.fromEntries(
-        hostedWorkerMcp(options.mcp, options.computer, options.plugins).map(({ server, launch, tools }) => [
+        hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread).map(({ server, launch, tools }) => [
           `mcp_servers.${server}`,
           {
             ...launch,
@@ -484,12 +485,13 @@ async function codex(options: CliWorkerOptions, executable: string) {
 }
 
 async function claude(options: CliWorkerOptions, executable: string) {
-  const hosted = hostedWorkerMcp(options.mcp, options.computer, options.plugins);
+  const hosted = hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread);
   const payload = JSON.stringify({mcpServers: Object.fromEntries(hosted.map(({server, launch}) => [server, launch]))});
   const batch = isWindowsBatch(executable);
   const longPrompt = Buffer.byteLength(options.instructions, 'utf8') > 4096;
   const usePromptFile = batch || longPrompt;
-  const directory = (options.computer || options.plugins || usePromptFile) && await mkdtemp(join(tmpdir(), 'nano-claude-mcp-'));
+  // Keep MCP credentials (including NANO_WORKER_THREAD_KEY) out of argv by writing 0o600 temp files.
+  const directory = (options.computer || options.plugins || options.thread || usePromptFile) && await mkdtemp(join(tmpdir(), 'nano-claude-mcp-'));
   const config = directory ? join(directory, 'mcp.json') : payload;
   const prompt = usePromptFile && directory ? join(directory, 'prompt.txt') : options.instructions;
   const existingAddDirs = (options.addDirs ?? []).filter(dir => Boolean(dir) && existsSync(dir));

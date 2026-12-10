@@ -31,8 +31,8 @@ struct ConversationView: View {
         store.messageLocation.flatMap { $0.conversationID == conversationID ? $0 : nil }
     }
     private var directContact: Contact? {
-        guard conversation?.type == "direct", let actor = conversation?.participants.first(where: { $0.type == "agent" }) else { return nil }
-        return workContacts[actor.id]
+        guard let agentID = conversation?.directActivityAgentID else { return nil }
+        return workContacts[agentID]
     }
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var editing = false
@@ -60,6 +60,63 @@ struct ConversationView: View {
     private var conversationUnreadThreads: [UnreadThreadSummary] {
         store.unreadThreads[conversationID] ?? []
     }
+    @ViewBuilder
+    private func agentHealthBannerRow(_ contact: Contact) -> some View {
+        let health = contact.health
+        let reason = localizedAgentFailureReason(health?.failure_category)
+        let isOwner = (contact.owner_user_id ?? contact.owner_id) == store.user.id
+            || health?.failed_model != nil
+            || health?.detail != nil
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Circle().fill(Color.orange).frame(width: 8, height: 8).padding(.top, 5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        isOwner
+                            ? L("\(contact.display_name) 当前\(reason)", "\(contact.display_name) issue: \(reason)")
+                            : L("\(contact.display_name) 当前响应异常（\(reason)），请联系管理员处理", "\(contact.display_name) is currently unable to respond (\(reason)). Please contact its owner.")
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.47, green: 0.21, blue: 0.06))
+                    if isOwner {
+                        let meta: [String] = [
+                            health?.failed_model.map { L("模型：\($0)", "Model: \($0)") },
+                            (health?.consecutive_failures ?? 0) >= 2
+                                ? L("已连续失败 \(health?.consecutive_failures ?? 0) 次", "\(health?.consecutive_failures ?? 0) consecutive failures")
+                                : nil,
+                        ].compactMap { $0 }
+                        if !meta.isEmpty {
+                            Text(meta.joined(separator: " · "))
+                                .font(.caption2)
+                                .foregroundStyle(Color(red: 0.71, green: 0.33, blue: 0.04))
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+            if isOwner, let aid = contact.agent_id {
+                HStack(spacing: 8) {
+                    NavigationLink {
+                        AgentConfigView(client: store.client, agentID: aid, personal: contact.role == "personal")
+                    } label: {
+                        Text(L("切换模型", "Switch model"))
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.45), lineWidth: 1))
+                            .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(red: 1.0, green: 0.984, blue: 0.922))
+        .overlay(alignment: .bottom) { Divider().overlay(Color.orange.opacity(0.35)) }
+    }
+
     private func activeJumpTarget(in items: [TimelineItem]) -> UnreadThreadJumpTarget? {
         guard location == nil && history == nil else { return nil }
         let unread = conversationUnreadThreads
@@ -257,6 +314,18 @@ struct ConversationView: View {
                 .onDisappear {
                     if let scrollAttachment { scrollState.detachMessageScroller(scrollAttachment) }
                     scrollAttachment = nil
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let conversation {
+                let degraded = store.degradedAgents(in: conversation)
+                if !degraded.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(degraded) { contact in
+                            agentHealthBannerRow(contact)
+                        }
+                    }
                 }
             }
         }

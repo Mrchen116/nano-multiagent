@@ -8,6 +8,18 @@ export const MEMORY_INDEX_FILENAME = '_index.md';
 /** Maximum UTF-16 length of `_index.md` pre-injected into Dreaming consolidation input. */
 export const DREAMING_INDEX_PREVIEW_LIMIT = 4000;
 
+/** Maximum number of deduplicated aliases emitted per page in `_index.md`. */
+export const MAX_CATALOG_ALIASES = 6;
+
+/** Maximum UTF-16 length of a single alias item emitted in `_index.md`. */
+export const MAX_CATALOG_ALIAS_ITEM_LENGTH = 32;
+
+/** Maximum UTF-16 length of the joined `, ` alias list emitted per page in `_index.md`. */
+export const MAX_CATALOG_ALIASES_LENGTH = 80;
+
+/** Maximum UTF-16 length of each description in the compact Dreaming `<memory_index>` preview. */
+export const MAX_COMPACT_PREVIEW_DESCRIPTION_LENGTH = 44;
+
 const MAX_DESCRIPTION_LENGTH = 120;
 const FRONTMATTER_MAX_LINES = 30;
 const SIGNALS_PATH = 'knowledge/proactivity-signals.md';
@@ -41,13 +53,36 @@ function truncateText(text: string, limit: number): string {
   return `${text.slice(0, Math.max(1, limit - 1)).trimEnd()}…`;
 }
 
+function normalizeCatalogAliases(rawAliases: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const bounded: string[] = [];
+  let totalLength = 0;
+
+  for (const raw of rawAliases) {
+    if (bounded.length >= MAX_CATALOG_ALIASES) break;
+    const cleaned = normalizeInlineText(raw).replace(/\|/g, '/').trim();
+    if (!cleaned) continue;
+    const item = truncateText(cleaned, MAX_CATALOG_ALIAS_ITEM_LENGTH);
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    const nextLength = totalLength + (bounded.length > 0 ? 2 : 0) + item.length;
+    if (nextLength > MAX_CATALOG_ALIASES_LENGTH) break;
+    seen.add(key);
+    bounded.push(item);
+    totalLength = nextLength;
+  }
+
+  return bounded;
+}
+
 /** Extract frontmatter aliases/description or H1/first-line fallback from a memory Markdown page.
  *
  * Args:
  *   content: UTF-8 Markdown content of one memory page.
  *
  * Returns:
- *   Normalized alias list and concise single-line description (<= 120 chars).
+ *   Bounded, normalized alias list (<= 6 items, <= 32 chars each, <= 80 chars joined) and concise
+ *   single-line description (<= 120 chars).
  */
 export function parsePageCatalogMeta(content: string): PageCatalogMeta {
   const lines = content.replace(/\r\n?/g, '\n').split('\n');
@@ -118,7 +153,7 @@ export function parsePageCatalogMeta(content: string): PageCatalogMeta {
   }
 
   return {
-    aliases: [...new Set(aliases)],
+    aliases: normalizeCatalogAliases(aliases),
     description: description ? truncateText(description, MAX_DESCRIPTION_LENGTH) : '',
   };
 }
@@ -238,6 +273,66 @@ export async function buildMemoryIndex(root: string, role: MemoryConsolidationRo
     lines.push('## Completed', '', ...completed, '');
   }
   return lines.join('\n');
+}
+
+/** Build a compact, budget-bounded directory preview for Dreaming's first-turn `<memory_index>`.
+ *
+ * Uses the same catalog discovery and exclusions as `buildMemoryIndex`, omitting duplicated
+ * Markdown link targets and aliases so dozens of active pages fit within `limit` (default 4,000).
+ *
+ * Args:
+ *   root: Formal memory root directory.
+ *   role: Agent consolidation role (`personal` | `global_expert` | `single_thread_expert`).
+ *   limit: Maximum UTF-16 length (default `DREAMING_INDEX_PREVIEW_LIMIT` = 4,000).
+ *
+ * Returns:
+ *   Compact Markdown catalog strictly <= `limit`, truncated at line boundaries when needed.
+ */
+export async function buildCompactDreamingIndexPreview(
+  root: string,
+  role: MemoryConsolidationRole,
+  limit = DREAMING_INDEX_PREVIEW_LIMIT,
+): Promise<string> {
+  const sections = catalogDirectoriesForRole(role);
+  const completedPrefix = role === 'personal' ? 'workstreams/completed/' : 'projects/completed/';
+  const paths = await collectCatalogMarkdown(root, sections.map(entry => entry.dir));
+
+  if (!paths.length) {
+    return '_No secondary memory pages yet._';
+  }
+
+  const byGroup = new Map<string, string[]>();
+  for (const section of sections) byGroup.set(section.dir, []);
+  const completed: string[] = [];
+
+  for (const relPath of paths) {
+    const content = await readFile(join(root, relPath), 'utf8');
+    const meta = parsePageCatalogMeta(content);
+    const shortDesc = meta.description
+      ? truncateText(meta.description, MAX_COMPACT_PREVIEW_DESCRIPTION_LENGTH)
+      : '';
+    const rendered = shortDesc ? `- ${relPath} — ${shortDesc}` : `- ${relPath}`;
+    if (relPath.startsWith(completedPrefix)) {
+      completed.push(rendered);
+    } else {
+      const top = relPath.split('/')[0]!;
+      byGroup.get(top)?.push(rendered);
+    }
+  }
+
+  const lines: string[] = [];
+  for (const section of sections) {
+    const items = byGroup.get(section.dir) ?? [];
+    if (!items.length) continue;
+    if (lines.length) lines.push('');
+    lines.push(`## ${section.title}`, ...items);
+  }
+  if (completed.length) {
+    if (lines.length) lines.push('');
+    lines.push('## Completed', ...completed);
+  }
+
+  return boundMemoryIndexPreview(lines.join('\n'), root, limit);
 }
 
 /** Bound `_index.md` text for Dreaming first-turn pre-injection without splitting lines.

@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
 import { createConversation } from "../chat/chat-api";
-import { Avatar, AvatarIdentities } from "../chat/components/avatar";
+import { Avatar, AvatarIdentities, agentPresenceStatus } from "../chat/components/avatar";
 import { contactActor, contactAvatarActor, listPeople, type Contact } from "../chat/contacts-api";
 import "../settings/agents/agent-settings.css";
 import "./people-directory.css";
@@ -163,7 +163,7 @@ export function PeopleDirectoryPage() {
                             disabled={pendingId !== null}
                             onClick={() => void openDirectChat(pa)}
                           >
-                            <Avatar id={pa.user_id} size={20} status={pa.status} />
+                            <Avatar id={pa.user_id} size={20} status={agentPresenceStatus(pa.status, pa.health)} />
                             <span>{pa.display_name}</span>
                             <small>· {t(isSelf ? "pa.label" : "people.personalAssistant")}</small>
                           </button>
@@ -174,7 +174,7 @@ export function PeopleDirectoryPage() {
                             to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}
                             className="im-people-agent-chip"
                           >
-                            <Avatar id={agent.user_id} size={20} status={agent.status} />
+                            <Avatar id={agent.user_id} size={20} status={agentPresenceStatus(agent.status, agent.health)} />
                             <span>{agent.display_name}</span>
                             <ArrowUpRight size={13} aria-hidden="true" />
                           </Link>

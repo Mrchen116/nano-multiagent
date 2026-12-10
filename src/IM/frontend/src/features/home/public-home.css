@@ -44,6 +44,7 @@
 
   height: 100%;
   overflow-y: auto;
+  overflow-x: clip;
   scroll-behavior: smooth;
   background: var(--crew-bg);
   color: var(--crew-ink);
@@ -83,13 +84,21 @@
 
 .crew-skip:focus { top: 12px; }
 
-/* Act 1 · Centered Editorial Pure-White Hero with Balanced Airy Lilac × Warm Butter Halo */
+/* Act 1 · Playful Tactile Dot-Grid Hero Canvas (extends seamlessly behind transparent top navbar) */
 .crew-hero {
-  padding: 28px 32px 64px;
-  background:
-    radial-gradient(ellipse 46% 32% at 28% -4%, rgba(154, 132, 236, 0.13), transparent 72%),
-    radial-gradient(ellipse 48% 34% at 72% -2%, rgba(255, 231, 153, 0.24), transparent 72%),
-    var(--crew-bg);
+  margin-top: calc(-1 * var(--crew-header-h, 64px));
+  padding: calc(var(--crew-header-h, 64px) + 22px) 32px 54px;
+  background-color: #fcfbf8;
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, 0) 82%, #ffffff 100%),
+    radial-gradient(ellipse 52% 38% at 20% 0%, rgba(139, 203, 176, 0.13), transparent 74%),
+    radial-gradient(ellipse 54% 40% at 80% 0%, rgba(255, 226, 130, 0.21), transparent 74%),
+    radial-gradient(#e4e1ee 1.15px, transparent 1.15px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 22px 22px;
+}
+
+.crew-hero + section {
+  border-top: 0;
 }
 
 .crew-hero-copy {
@@ -99,23 +108,28 @@
 }
 
 .crew-hero-copy h1 {
-  margin: 0 0 14px;
-  font-size: clamp(32px, 4vw, 52px);
+  margin: 0 0 10px;
+  font-size: clamp(28px, 3.6vw, 46px);
   font-weight: 600;
-  line-height: 1.12;
+  line-height: 1.14;
   letter-spacing: -0.04em;
   color: var(--crew-ink);
+  text-wrap: balance;
 }
 
 .crew-hero-br {
+  display: inline;
+}
+
+.crew-hero-space {
   display: none;
 }
 
 .crew-hero-sub {
-  max-width: 600px;
+  max-width: 720px;
   margin: 0 auto;
-  font-size: 16.5px;
-  line-height: 1.68;
+  font-size: 15.5px;
+  line-height: 1.62;
   color: var(--crew-muted);
   text-wrap: pretty;
 }
@@ -160,6 +174,7 @@
   line-height: 1.18;
   letter-spacing: -0.03em;
   color: var(--crew-ink);
+  white-space: pre-line;
   text-wrap: balance;
 }
 
@@ -171,6 +186,116 @@
   line-height: 1.72;
   color: var(--crew-muted);
   text-wrap: pretty;
+}
+
+/* Act 5 · Joyful Peeking-Buddy Finale & Compact 38s Trailer Card */
+.crew-finale {
+  padding-top: 72px;
+  padding-bottom: 84px;
+}
+
+.crew-finale-wrap {
+  position: relative;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-top: 30px;
+}
+
+.crew-finale-buddies {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.crew-finale-buddy {
+  display: inline-flex;
+  filter: drop-shadow(0 3px 4px rgba(24, 23, 28, 0.14));
+}
+
+.crew-finale-buddy--1 { transform: rotate(-7deg) translateY(3px); }
+.crew-finale-buddy--2 { transform: rotate(4deg) translateY(1px); }
+.crew-finale-buddy--3 { transform: translateY(-2px) scale(1.05); }
+.crew-finale-buddy--4 { transform: rotate(-4deg) translateY(1px); }
+.crew-finale-buddy--5 { transform: rotate(7deg) translateY(3px); }
+
+.crew-finale-card {
+  position: relative;
+  z-index: 1;
+  padding: 34px 36px;
+  border-radius: 26px;
+  border: 2px solid #18171c;
+  box-shadow: 6px 6px 0 #18171c;
+  background-color: #fcfbf8;
+  background-image:
+    radial-gradient(ellipse 46% 84% at 94% 50%, rgba(235, 226, 254, 0.72), transparent 72%),
+    radial-gradient(ellipse 44% 84% at 6% 50%, rgba(255, 240, 178, 0.56), transparent 72%),
+    radial-gradient(#dfdce9 1.2px, transparent 1.2px);
+  background-size: 100% 100%, 100% 100%, 20px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(270px, 360px);
+  align-items: center;
+  gap: 32px;
+}
+
+.crew-finale-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.crew-finale-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: #fff2b8;
+  border: 1.6px solid #18171c;
+  box-shadow: 2px 2px 0 #18171c;
+  font-size: 12px;
+  font-weight: 750;
+  color: #18171c;
+  margin-bottom: 12px;
+  transform: rotate(-1.2deg);
+}
+
+.crew-finale-main h2 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 2.65vw, 34px);
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.032em;
+  color: var(--crew-ink);
+  white-space: pre-line;
+  text-wrap: balance;
+}
+
+.crew-finale-main p {
+  margin: 0 0 22px;
+  max-width: 540px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--crew-muted);
+  text-wrap: pretty;
+}
+
+.crew-finale-cta-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.crew-finale-trailer {
+  width: 100%;
+  display: flex;
+  justify-content: center;
 }
 
 /* Minimal Footer */
@@ -212,13 +337,13 @@
 }
 
 .crew-footer .im-nano-brand svg {
-  width: 24px;
-  height: 24px;
-  padding: 3px;
-  border-radius: 7px;
-  background: linear-gradient(145deg, #fff3c2 0%, #f4edff 100%);
-  color: var(--crew-lilac-ink);
-  border: 1px solid rgba(124, 92, 231, 0.14);
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  border: 0;
+  filter: none;
 }
 
 /* Preserved shared dialog styles used by src/IM/frontend/src/desktop/mac-install-guide.tsx (R1-R1) */
@@ -318,11 +443,22 @@
     margin-top: 10px;
     max-width: 600px;
   }
+  .crew-finale-card {
+    grid-template-columns: 1fr;
+    gap: 26px;
+    text-align: center;
+  }
+  .crew-finale-main {
+    align-items: center;
+  }
+  .crew-finale-cta-actions {
+    justify-content: center;
+  }
 }
 
 @media (max-width: 560px) {
   .crew-hero {
-    padding: 20px 18px 36px;
+    padding: calc(var(--crew-header-h, 58px) + 20px) 18px 36px;
   }
   .crew-hero-br {
     display: inline;
@@ -345,6 +481,17 @@
   }
   .crew-section-head {
     margin-bottom: 22px;
+  }
+  .crew-finale-wrap {
+    padding-top: 26px;
+  }
+  .crew-finale-buddies {
+    gap: 3px;
+  }
+  .crew-finale-card {
+    padding: 24px 18px;
+    border-radius: 20px;
+    gap: 20px;
   }
   .crew-footer {
     padding: 24px 18px;

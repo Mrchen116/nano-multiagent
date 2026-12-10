@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
+import {agentFailureCategorySchema, agentHealthStateSchema} from './agent-health.js';
 import {eventRequests} from './event-sources.js';
 import {taskHttp} from './im-task-http.js';
 import {
@@ -34,6 +35,13 @@ export const personalGatewayInputs = {
     personal.extend({action:z.literal('options'),target_node_id:id.optional()}),
     personal.extend({action:z.literal('status'),...requestKey}),
     personal.extend({action:z.literal('create'),...source,...requestKey,configuration:z.object({agent_id:id,display_name:id})}),
+  ]),
+  'pa.agent.management':z.discriminatedUnion('action',[
+    personal.extend({action:z.literal('list')}),
+    personal.extend({action:z.literal('get'),target_agent_id:id}),
+    personal.extend({action:z.literal('update'),target_agent_id:id,...source,expected_profile_version:number.positive(),changes:record}),
+    personal.extend({action:z.literal('get_role'),target_agent_id:id}),
+    personal.extend({action:z.literal('update_role'),target_agent_id:id,...source,expected_role_version:text.nullable(),content:text}),
   ]),
   'pa.input.context':z.union([personal.extend({...source}),personal.extend({...conversation,source_message_ids:z.array(id)})]),
   'pa.source.admit':personal.extend({...conversation,...source}),
@@ -74,6 +82,14 @@ export const gatewayInputs = {
     kind:z.literal('self_evolution_review'),source_agent_id:id.optional(),updated_targets:z.array(z.enum(['skills','memory']))}).nullish()}),
   'agent.lifecycle.report':agent.extend({revision:number,observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),process_instance_id:id.nullable(),
     confirmed_at:text.nullish(),error_code:text.nullish(),error_detail:text.nullish()}),
+  'agent.health.report':agent.extend({
+    state:agentHealthStateSchema,
+    failure_category:agentFailureCategorySchema.nullish(),
+    failed_model:text.nullish(),
+    turn_id:text.nullish(),
+    detail:text.nullish(),
+    occurred_at:text.nullish(),
+  }),
   'agent.deletion.work':deletion.extend({manifest:z.object({journal_id:id,entries:z.array(z.object({seq:number.positive(),event_id:id}))})}),
   'agent.deletion.report':deletion.extend({state:z.enum(['deleting','failed','deleted']),error_detail:text.optional()}),
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
@@ -86,7 +102,8 @@ export const gatewayInputs = {
   'task_graph.command':taskCommand,
   'conversation.query':z.discriminatedUnion('action',[
     agent.extend({action:z.enum(['info','read']),target:id.optional(),message_id:id.optional()}).refine(p=>p.target||p.message_id),
-    agent.extend({action:z.enum(['resolve_target','join','thread_follow','thread_unfollow']),target:id}),
+    agent.extend({action:z.literal('resolve_target'),target:id,create:z.boolean().optional()}),
+    agent.extend({action:z.enum(['join','thread_follow','thread_unfollow']),target:id}),
     agent.extend({action:z.literal('create'),title:id}),
     agent.extend({action:z.enum(['list','search','describe','thread_list'])}),
   ]),

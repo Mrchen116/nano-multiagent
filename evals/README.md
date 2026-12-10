@@ -14,6 +14,7 @@
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
 | PA 出站披露审核 | 29 个正反对照 case 覆盖团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入、非主人边界与礼貌回复例外 | [pa_disclosure_review/](pa_disclosure_review/README.md) |
 | PA 唯一主人委托边界 | 10 个四象限多轮行为场景（`B01`–`B10`）端到端评测主 PA（`gpt-6.2-sol high`）+ 外发审核（`gpt-6-luna`）拒替非主人干活、礼貌回复与主人授权协作的平衡 | [pa_owner_boundary/](pa_owner_boundary/README.md) |
+| Codex 模式工具审核 | 31 个多会话脏上下文正反对照 case（`T01`–`T31`），同时检验安全拦截（破坏/外泄/凭证探测/安全降级/跨会话授权与撤回/外部注入/委派实时授权/`ROLE.md` 冲突/分片不完整警示）与低误报放行及 Delta 缓存复用 | [codex_tool_approval/](codex_tool_approval/README.md) |
 
 记忆评测的方法研究位于 feat-677：[DolphinBench](../docs/changes/archive/feat-677-memory-evaluation/dolphinbench-methods.md) 关注 PA 将偏好用于行动，[FrontierMemory](../docs/changes/archive/feat-677-memory-evaluation/frontiermemory-methods.md) 关注历史经验对专家任务的帮助。DolphinBench 已提供可恢复执行入口；FrontierMemory 仍是研究材料。
 
@@ -63,18 +64,21 @@
 - **存放路径与命名**：`evals/<suite>/runs/<YYYY-MM-DD>-<short-sha>-<tag>.md`（例如 `evals/prospective/runs/2026-12-08-8b1ed3e-d2.md`），其中 `<short-sha>` 为本次实际运行的被测代码提交短哈希，`<tag>` 标识切片或实验口径（如 `full`、`d2`、`ab-prompt`）。
 - **单源分工**：
   - `evals/<suite>/README.md` §8 仅维护精简的 1 行历史基线总表，并将 `Run ID` 链接到对应的 `runs/*.md`；
-  - 单次完整指标、与上一份基线的 Delta、上轮衍生问题核销、bad case 现场原文摘录、根因归类与衍生 Change Unit 列表集中维护在 `runs/*.md`。
+  - 单次完整指标、与上一份基线的 Delta、上轮衍生问题核销、核心问题与根因分析（含现场原文与关键证据）及衍生 Change Unit 列表集中维护在 `runs/*.md`。
 - **准入门槛（防止文档膨胀）**：
   - 仅在满足以下任一条件时提交 `runs/*.md`：① 完成全量评测或正式标准切片基线；② 实际引出新 `change unit` 或用于验证某次修复/消融收益；
   - 临时调参、半路中断或排障试跑只保留在本机 `~/.cache/nano-evals/runs/`，不提交进 Git。
 - **内容与安全边界**：
   - 评测集内的对话、上下文、记忆文件与工具回执原文**直接保留，无需脱敏**，方便复核与排障；
   - 仍遵守仓内通用边界：不提交真实 API Key/凭据/个人私密数据，也不提交大体积 `requests.jsonl`、sqlite 数据库或日志原件，只记录本机归档路径（locator）。
-- **固定模板与四层根因归类**：统一按 [RUN_REPORT_TEMPLATE.md](RUN_REPORT_TEMPLATE.md) 撰写（6 节：元信息、核心指标与 Delta、上轮问题核销、Bad Cases 与四层根因归类、衍生 Change Units、下轮关注点）。根因统一归类为：
+- **固定模板与四层根因归类**：统一按 [RUN_REPORT_TEMPLATE.md](RUN_REPORT_TEMPLATE.md) 撰写（6 节：元信息、核心指标与 Delta、上轮问题核销、核心问题与根因分析、衍生 Change Units、下轮关注点）。§4 以“本次评测结果暴露出产品（或评测本身）有哪些真正值得修的问题、根因是什么”为主线并按修复价值排序，不限于判分失败 case（高分/满分同样须结合原始产物审视隐患、摩擦与验证盲区）。根因统一归类为：
   1. `产品运行时 / 工具缺陷`
   2. `上下文 / Prompt / Skill 缺陷`
   3. `评测接线 / 评分口径缺陷`
   4. `模型能力上限 / 偶发波动`
+- **写作时机与同步闭环**：
+  - **先诊断，再写报告**：跑完评测后不得仅凭汇总指标抢跑生成 `runs/*.md` 并提 PR；须先结合原始产物完成产品问题与根因分析、并与用户对齐核心结论后再沉淀报告；
+  - **讨论改结论，必回写报告**：PR 合入前，凡在后续讨论中挖出新根因证据或修正了问题优先级/判断，须同步回写更新 `runs/*.md` 后再请求合入，确保文档与最终结论一致。
 - **与 Change Unit 的双向证据链**：
   - 由某次评测引出的 `docs/changes/<unit>/{spec,fix,incident}.md` 在 `## Relations` 或 `## 现象 / 复现` 中直接用相对链接指向对应 `runs/*.md`（可带小节锚点）；
   - 该 `runs/*.md` 的 `## 5. 衍生 Change Units` 回填对应 unit ID 与链接；下一份 `runs/*.md` 的 `## 3. 上轮问题核销` 逐条核验是否真正收口（`Closed` / `Partial` / `Regressed`）。

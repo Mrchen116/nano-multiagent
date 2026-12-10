@@ -2,11 +2,12 @@
 
 import { defineComponent } from "@openuidev/react-lang";
 import { ArrowUpRight } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useContext } from "react";
 import { z } from "zod/v4";
 import { Glyph } from "./glyph";
+import { InteractiveLinkContext } from "./link-context";
 import { inline, MarkdownBlocks } from "./markdown";
-import { children, color, cx, fg, webUrl } from "./style";
+import { children, color, cx, fg, linkUrl } from "./style";
 
 const str = (value: unknown) => (value == null ? "" : String(value));
 const HEADING_LEVEL: Record<string, number> = { "3xl": 1, "2xl": 2, xl: 2, lg: 2, md: 3, sm: 4 };
@@ -103,20 +104,35 @@ export const Badge = defineComponent({
   ),
 });
 
+function CardLinkComponent({ text, url }: { text: string; url: string }) {
+  const renderLink = useContext(InteractiveLinkContext);
+  const href = linkUrl(url);
+  if (!href) return <span>{str(text)}</span>;
+  const fallbackLabel = (() => {
+    const trimmed = str(text);
+    if (trimmed) return trimmed;
+    try {
+      return new URL(href).hostname;
+    } catch {
+      return href;
+    }
+  })();
+  if (renderLink) {
+    return <>{renderLink({ href, children: fallbackLabel, showExternalArrow: true })}</>;
+  }
+  return (
+    <a className="iui-link" href={href} target="_blank" rel="noopener noreferrer">
+      {fallbackLabel}
+      <ArrowUpRight aria-hidden className="iui-link-arrow" />
+    </a>
+  );
+}
+
 export const Link = defineComponent({
   name: "Link",
   props: z.object({ text: z.string(), url: z.string() }),
   description: "Opens an http(s) URL in a new tab.",
-  component: ({ props }) => {
-    const href = webUrl(props.url);
-    if (!href) return <span>{str(props.text)}</span>;
-    return (
-      <a className="iui-link" href={href} target="_blank" rel="noopener noreferrer">
-        {str(props.text) || new URL(href).hostname}
-        <ArrowUpRight aria-hidden className="iui-link-arrow" />
-      </a>
-    );
-  },
+  component: ({ props }) => <CardLinkComponent text={props.text} url={props.url} />,
 });
 
 type ItemElement = { type: "element"; typeName: string; props: Record<string, unknown> };

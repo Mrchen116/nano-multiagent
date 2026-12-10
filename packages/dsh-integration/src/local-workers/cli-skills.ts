@@ -45,6 +45,7 @@ function clipDescription(raw: string): string {
 function isSkillAllowed(config: AgentConfiguration | undefined, name: string, source: string): boolean {
   if (name === 'skill-creator') return false;
   if (name === 'nano-computer-use') return source === 'builtin' && allowsComputerUseSkill(config);
+  if (name === 'nano-interactive-ui' && config?.features?.intelligent_ui === false) return false;
   return !config?.skillSelection?.names.includes(name);
 }
 
@@ -151,8 +152,15 @@ export async function buildCliSkillContext(
   // Codex and Antigravity natively discover project/global `.agents/skills/`; inject shared builtin skills.
   // Claude and local custom ACP agents receive the full allowed index (project/global/workspace + builtin)
   // within the bounded 8 KiB budget because niche ACP agents typically do not scan `.agents/skills/` natively.
+  // Prioritize active Feature-gated core skills (nano-computer-use, nano-interactive-ui) ahead of bulk lark-* bundles so they are never truncated.
   const includeFullIndex = runtime === 'claude' || isCustomAcpWorkerRuntime(runtime);
-  const priority = (name: string) => (name === 'nano-computer-use' ? 0 : name.startsWith('lark-') ? 2 : 1);
+  const interactiveUiEnabled = config?.features?.intelligent_ui !== false;
+  const priority = (name: string) =>
+    name === 'nano-computer-use' || (interactiveUiEnabled && name === 'nano-interactive-ui')
+      ? 0
+      : name.startsWith('lark-')
+        ? 2
+        : 1;
   const catalogEntries = [...resolved.values()]
     .filter(entry => includeFullIndex || entry.source === 'builtin')
     .sort((a, b) => priority(a.name) - priority(b.name) || a.name.localeCompare(b.name));

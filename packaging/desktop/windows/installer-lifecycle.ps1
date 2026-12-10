@@ -8,6 +8,9 @@ $env:CREWDEN_DESKTOP_HOME = Join-Path $root 'Desktop Home'
 $env:NANO_INSTALL_ROOT = Join-Path $root 'Nano Home'
 $env:IM_PUBLIC_URL = 'http://127.0.0.1:18712'
 $env:IM_DB_PATH = Join-Path $root 'im.sqlite3'
+# Keep this local candidate installer smoke isolated from live GitHub Releases so the
+# official shell verifies the freshly built candidate instead of hot-updating to latest.
+$env:IM_OFFICIAL_RELEASE_FALLBACK = '0'
 $bin = Join-Path $env:LOCALAPPDATA 'CrewdenDesktop\bin'
 $exe = Join-Path $bin 'CrewdenDesktop.exe'
 $release = 'dist\desktop-windows-release'

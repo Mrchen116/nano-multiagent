@@ -25,10 +25,15 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 
-import { isDesktopClient } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
+import {
+  getPublicImBaseUrl,
+  remarkStripBareUrlTrailingPunctuation,
+  splitBareUrls,
+} from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { EventSourceProposalCard } from "./event-source-proposal-card";
 import { CredentialRequestCard } from "./credential-request-card";
@@ -54,7 +59,8 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, directAvatarId, GroupAvatar } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar, agentPresenceStatus, directAvatarId, pairAvatarIds } from "./avatar";
+import { AgentHealthBanner, AgentProcessingFailedNotice, type BannerAgentHealth } from "./agent-health-ui";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName } from "./mention-parser";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
@@ -158,10 +164,18 @@ export interface MessagePaneProps {
   slashCommands?: SlashCommandCandidate[];
   nodeName?: string | null;
   nodeStatus?: "online" | "offline";
+  headerAgentHealth?: import("../chat-types").AgentHealthSummary | null;
+  onRetryProcessing?(noticeMessageId: string): Promise<void>;
   nodeId?: string | null;
   nodeUpdate?: NodeUpdateView;
   /** Mobile navigation and touch-sized conversation actions. */
   isMobile?: boolean;
+  /** Gate remote child fetches (such as thread history) until auth and detail verification succeed. */
+  remoteEnabled?: boolean;
+  /** Allow Desktop read-history fallback rows inside the thread column before online replies arrive. */
+  allowSavedHistory?: boolean;
+  /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
+  isOffline?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
@@ -263,9 +277,14 @@ export function MessagePane({
   slashCommands = [],
   nodeName,
   nodeStatus = "offline",
+  headerAgentHealth,
+  onRetryProcessing,
   nodeId,
   nodeUpdate,
   isMobile = false,
+  remoteEnabled = true,
+  allowSavedHistory = true,
+  isOffline = false,
   onSend,
   useDirectOutbox = false,
   onRecovered,
@@ -888,35 +907,40 @@ export function MessagePane({
     const el = messagesContainerRef.current;
     // An empty chat is an introduction to read from the top, not a message stream.
     if (!el || (messages.length === 0 && tailOptimistic.length === 0)) return;
-    if (!hasFocusedMessage && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
+    if (!hasFocusedMessage && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
       lastMessageIdRef.current = latest?.id ?? null;
       updateNearBottom();
       returnPosition.current = undefined;
       return;
     }
     if (returnPosition.current) {
-      const saved = returnPosition.current;
-      if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
-        const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
-        if (row) {
-          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
-          lastMessageIdRef.current = saved.latestId;
-          updateNearBottom();
-          returnPosition.current = undefined;
-          return;
-        }
-        if (hasMoreHistory !== false) {
-          // The anchor can be on an older page. Fetch each cursor once during restoration.
-          nearBottomRef.current = false;
-          const oldest = messages[0].id;
-          if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
-            oldestRequestedForReturn.current = oldest;
-            onLoadOlder?.();
+      if (messages.length === 0) {
+        if (!forceScrollToBottomRef.current) return;
+        returnPosition.current = undefined;
+      } else {
+        const saved = returnPosition.current;
+        if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
+          const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
+          if (row) {
+            el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+            lastMessageIdRef.current = saved.latestId;
+            updateNearBottom();
+            returnPosition.current = undefined;
+            return;
           }
-          return;
+          if (hasMoreHistory !== false) {
+            // The anchor can be on an older page. Fetch each cursor once during restoration.
+            nearBottomRef.current = false;
+            const oldest = messages[0].id;
+            if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
+              oldestRequestedForReturn.current = oldest;
+              onLoadOlder?.();
+            }
+            return;
+          }
         }
+        returnPosition.current = undefined;
       }
-      returnPosition.current = undefined;
     }
     if (hasFocusedMessage && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
@@ -1135,15 +1159,60 @@ export function MessagePane({
     return avatar;
   }
 
-  const directAgent = conversation.type === "direct" ? conversation.participants.find(participant =>
-    participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id)) : undefined;
+  const directAgent = conversation.type === "direct"
+    && !conversation.is_observer
+    && conversation.direct_kind !== "agent-agent"
+    ? conversation.participants.find(participant =>
+        participant.type === "agent" && !participant.is_deleted && globalAgentIds.includes(participant.id))
+    : undefined;
   const chatActors = useMemo(() => [
     ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
     ...conversation.participants,
   ], [messages, conversation.participants]);
-  const headerAvatar = <Avatar id={directAvatarId(conversation, selfUserId)} size={34}
-    status={kind === "direct-agent" ? nodeStatus : null}
-  />;
+  const hasHeaderAvatar = conversation.type === "group"
+    || Boolean(pairAvatarIds(conversation, selfUserId))
+    || Boolean(directAvatarId(conversation, selfUserId));
+  const headerHealth = useMemo(() => {
+    if (headerAgentHealth !== undefined) return headerAgentHealth;
+    if (kind !== "direct-agent") return null;
+    const peer = conversation.participants.find(p => p.type === "agent");
+    if (!peer) return null;
+    return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id)?.health ?? null;
+  }, [headerAgentHealth, kind, conversation.participants, contacts]);
+
+  const bannerAgents = useMemo<BannerAgentHealth[]>(() => {
+    if (kind !== "direct-agent" && kind !== "agent-network") return [];
+    const result: BannerAgentHealth[] = [];
+    for (const participant of conversation.participants) {
+      if (participant.type !== "agent" || participant.is_deleted) continue;
+      const contact = contacts?.find(c => c.kind === "agent" && c.agent_id === participant.id);
+      const status: "online" | "offline" = contact
+        ? (contact.status === "online" ? "online" : "offline")
+        : (kind === "direct-agent" ? nodeStatus : "offline");
+      const health = contact?.health ?? (kind === "direct-agent" ? headerAgentHealth : null);
+      const isOwner = Boolean(
+        selfUserId && contact && (contact.owner_user_id ?? contact.owner_id) === selfUserId,
+      );
+      result.push({
+        agent_id: participant.id,
+        display_name: participant.display_name ?? contact?.display_name ?? participant.id,
+        status,
+        health,
+        isOwner,
+      });
+    }
+    return result;
+  }, [kind, conversation.participants, contacts, nodeStatus, headerAgentHealth, selfUserId]);
+
+  const headerAvatar = hasHeaderAvatar ? (
+    <ConversationAvatar
+      chat={conversation}
+      selfUserId={selfUserId}
+      size={34}
+      status={kind === "direct-agent" ? agentPresenceStatus(nodeStatus, headerHealth) : null}
+      groupLabel={t("chat.list.filters.group")}
+    />
+  ) : null;
 
   const agentActivityTrigger = directAgent && (
     <button type="button" className={isMobile ? "chat-pane-title-trigger" : "chat-agent-activity-trigger"}
@@ -1188,8 +1257,8 @@ export function MessagePane({
   const writeBlockedNotice = conversation.can_write === false && !conversation.is_observer ? (
     <div className="tasks-notice" role="status">
       <span>{t(conversation.dissolved_at ? "tasks.history" : conversation.write_blocked_reason === "agent_private" ? "chat.messagePane.agentPrivateNotice" : conversation.write_blocked_reason === "agent_project_restricted" ? "chat.messagePane.agentProjectRestrictedNotice" : "tasks.readOnly")}</span>
-      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && (
-        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin?.().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
+      {conversation.visibility === "public" && !conversation.is_member && !conversation.dissolved_at && onJoin && (
+        <button className="tasks-button" disabled={joining} onClick={() => { setJoining(true); setJoinError(null); void onJoin().catch(err => setJoinError(err instanceof Error ? err.message : t("tasks.writeFailed"))).finally(() => setJoining(false)); }}>{t("tasks.join")}</button>
       )}
     </div>
   ) : null;
@@ -1232,9 +1301,7 @@ export function MessagePane({
             </svg>
           </button>
         )}
-        {!isMobile && (conversation.type === "group"
-          ? <GroupAvatar groupId={conversation.id} size={34} label={t("chat.list.filters.group")} />
-          : agentActivityTrigger ?? headerAvatar)}
+        {!isMobile && (agentActivityTrigger ?? headerAvatar)}
         <div className="chat-pane-header-body">
           <h2 className="chat-pane-title">{isMobile && agentActivityTrigger ? agentActivityTrigger : conversation.title}</h2>
           {isGroup && <div className="chat-pane-header-meta">
@@ -1278,6 +1345,7 @@ export function MessagePane({
           </button>
         )}
       </header>
+      <AgentHealthBanner agents={bannerAgents} />
       {returnNavigation && <div className="pa-source-return">{returnNavigation}</div>}
 
       {writeBlockedNotice}
@@ -1305,11 +1373,16 @@ export function MessagePane({
               showSender={isGroup || Boolean(conversation.is_observer)}
             />
           )}
-          {savedTopicLinks}
+          {messages.length === 0 && initialHistoryStatus !== undefined ? (
+            <>
+              {initialHistoryStatus}
+              {savedTopicLinks}
+            </>
+          ) : savedTopicLinks}
           {messages.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
             canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
-          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus ?? (cooperationAgent ? null : (
+          {messages.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus !== undefined ? null : (cooperationAgent ? null : (
             <div className="chat-pane-empty">
               <div className="chat-pane-empty-icon" aria-hidden="true">✨</div>
               <p className="chat-pane-empty-title">{t('chat.messagePane.emptyTitle')}</p>
@@ -1374,6 +1447,7 @@ export function MessagePane({
                     interactiveSubmissionId={submittedMessages.get(m.id)}
                     onComposeMessage={onComposeMessage}
                     onCredentialConverged={onCredentialConverged}
+                    onRetryProcessing={onRetryProcessing}
                     onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
                   />
                   </React.Fragment>
@@ -1570,7 +1644,8 @@ export function MessagePane({
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
-          isMobile={isMobile} readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
+          isMobile={isMobile} remoteEnabled={remoteEnabled} allowSavedHistory={allowSavedHistory} isOffline={isOffline}
+          readOnlyNotice={threadReadOnlyNotice} threadInputRef={threadInputRef}
           activeMenuMessageId={activeMessageAction?.source === "thread" ? activeMessageAction.messageId : null}
           onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
@@ -1594,6 +1669,7 @@ export function MessagePane({
               isDirectChat={!isGroup}
               participants={conversation.participants}
               onActorClick={openActorCard}
+              onRetryProcessing={onRetryProcessing}
             />
           )}
           renderReceipt={message => message.sender_user_id === selfUserId && Boolean(message.receipts?.length) &&
@@ -1711,7 +1787,12 @@ function ConfigurationBoundaryDivider() {
 // CR-6: hast-util-to-jsx-runtime 已将 hast align → style.textAlign，直接透传 props
 // 即可保留对齐（无需在 components 中二次转换 align 属性）。
 // Chat prose keeps ordinary line breaks without changing Markdown block parsing.
-const MD_REMARK_PLUGINS = [remarkGfm, remarkMention, remarkBreaks];
+const MD_REMARK_PLUGINS = [
+  remarkGfm,
+  remarkStripBareUrlTrailingPunctuation,
+  remarkMention,
+  remarkBreaks,
+];
 const MD_TABLE_COMPONENTS: Pick<Components, "table" | "th" | "td"> = {
   table: ({ node: _node, ...props }) => (
     <table {...props} className="im-md-table" />
@@ -1941,7 +2022,7 @@ function MessageBubble({
   forkPending = false,
   onCopyRequest,
   onMenuRequest,
-  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, isGroup = false, showSender = true,
+  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, onRetryProcessing, isGroup = false, showSender = true,
 }: {
   message: Message;
   threadSelected?: boolean;
@@ -1949,6 +2030,7 @@ function MessageBubble({
   historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
+  onRetryProcessing?(noticeMessageId: string): Promise<void>;
   interactiveReadOnly?: boolean;
   isGroup?: boolean;
   showSender?: boolean;
@@ -2035,6 +2117,7 @@ function MessageBubble({
           isDirectChat={isDirectChat}
           participants={participants}
           onActorClick={onActorClick}
+          onRetryProcessing={onRetryProcessing}
         />
       </div>
     );
@@ -2170,13 +2253,23 @@ function SystemNoticeBody({
   isDirectChat,
   participants,
   onActorClick,
+  onRetryProcessing,
 }: {
   message: Message;
   isDirectChat?: boolean;
   participants?: Actor[];
   onActorClick?: (actor: Actor, anchor: HTMLElement) => void;
+  onRetryProcessing?: (noticeMessageId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
+  if (message.system_notice?.kind === "agent_processing_failed") {
+    return (
+      <AgentProcessingFailedNotice
+        message={message}
+        onRetryProcessing={onRetryProcessing}
+      />
+    );
+  }
   const noticeText = formatSystemNotice(t, message.system_notice, Boolean(isDirectChat));
   const parsedOperator =
     !noticeText && message.system_notice?.kind === "task_graph"
@@ -2403,7 +2496,8 @@ const MarkdownContent = React.memo(function MarkdownContent({
       if (isDesktopClient() && /^file:\/\//i.test(href ?? "")) {
         return <DesktopWorkspaceFileLink href={href}>{children}</DesktopWorkspaceFileLink>;
       }
-      const disposition = classifyChatLink(href ?? "", window.location.href);
+      const desktopImOrigin = getDesktopImOrigin();
+      const disposition = classifyChatLink(href ?? "", window.location.href, desktopImOrigin);
       if (disposition === "unsupported") {
         return <span className="im-md-link-unsupported">{children}</span>;
       }
@@ -2411,7 +2505,11 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <a {...rest} href={href} className="im-md-link-system">{children}</a>;
       }
       const isExternal = disposition === "external";
-      const isNamedExternal = isExternal && !isLabelJustUrl(label, href ?? "", window.location.href);
+      const publicBase = getPublicImBaseUrl(window.location.href, desktopImOrigin);
+      const isNamedExternal =
+        isExternal &&
+        !isLabelJustUrl(label, href ?? "", window.location.href) &&
+        !isLabelJustUrl(label, href ?? "", publicBase);
       return (
         <TaskGraphLink
           {...rest}
@@ -2455,17 +2553,18 @@ const MarkdownContent = React.memo(function MarkdownContent({
  */
 function renderInlineContent(
   text: string,
-  participants?: Actor[],
-  interactiveMentionIds?: ReadonlySet<string>,
-  onMentionClick?: (targetId: string, element: HTMLElement) => void,
-  onActorClick?: (actor: Actor, element: HTMLElement) => void,
+  participants: Actor[] | undefined,
+  interactiveMentionIds: ReadonlySet<string> | undefined,
+  onMentionClick: ((targetId: string, element: HTMLElement) => void) | undefined,
+  onActorClick: ((actor: Actor, element: HTMLElement) => void) | undefined,
+  linkOpensInNewTab: (url: string) => string,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
 
   const segments = parseMentions(text);
   // Fast path: no mention segments — fall back to markdown-only rendering.
   if (segments.every((s) => s.kind === "text")) {
-    return renderInlineMarkdown(text);
+    return renderInlineMarkdown(text, linkOpensInNewTab);
   }
 
   return segments.map((seg, idx) => {
@@ -2475,20 +2574,60 @@ function renderInlineContent(
         onMentionClick={interactiveMentionIds?.has(seg.target_id) ? onMentionClick : undefined} />;
     }
     // Text segment: apply inline markdown within it
-    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text)}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
-function renderInlineMarkdown(text: string) {
+function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+  if (!text.includes("://")) {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const segments = splitBareUrls(text);
+  if (segments.length === 1 && segments[0]?.kind === "text") {
+    return <span key={keyPrefix}>{text}</span>;
+  }
+  const desktopImOrigin = getDesktopImOrigin();
+  return segments.map((seg, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (seg.kind === "text") {
+      return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+    }
+    if (protectedResourceUrl(seg.url)) {
+      return <AttachmentLink key={key} href={seg.url}>{seg.url}</AttachmentLink>;
+    }
+    const disposition = classifyChatLink(seg.url, window.location.href, desktopImOrigin);
+    if (disposition === "unsupported") {
+      return <span key={key} className="im-md-link-unsupported">{seg.url}</span>;
+    }
+    const isExternal = disposition === "external";
+    return (
+      <TaskGraphLink
+        key={key}
+        href={seg.url}
+        target={isExternal ? "_blank" : undefined}
+        rel={isExternal ? "noopener noreferrer" : undefined}
+        className={`im-md-link ${isExternal ? "im-md-link--external" : ""}`}
+        aria-label={isExternal ? linkOpensInNewTab(seg.url) : undefined}
+      >
+        {seg.url}
+      </TaskGraphLink>
+    );
+  });
+}
+
+function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
   const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("`") && part.endsWith("`")) {
       return <code key={idx}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+      return <strong key={idx}>{renderInlineTextWithLinks(part.slice(2, -2), `b-${idx}`, linkOpensInNewTab)}</strong>;
     }
-    return <span key={idx}>{part}</span>;
+    if (!part.includes("://")) {
+      return <span key={idx}>{part}</span>;
+    }
+    return <React.Fragment key={idx}>{renderInlineTextWithLinks(part, `t-${idx}`, linkOpensInNewTab)}</React.Fragment>;
   });
 }
 
@@ -2542,7 +2681,14 @@ function MessageContents({message, participants, onActorClick, bodyRef, onCopyCo
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}`}
       >
         {isHuman && !message.pa_agent_id
-          ? renderInlineContent(message.content, participants, interactiveMentionIds, onMentionClick, onActorClick)
+          ? renderInlineContent(
+              message.content,
+              participants,
+              interactiveMentionIds,
+              onMentionClick,
+              onActorClick,
+              (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+            )
           : <MarkdownContent content={message.content} participants={participants} onCopyCode={onCopyCode} onActorClick={onActorClick} interactiveMentionIds={interactiveMentionIds} onMentionClick={onMentionClick} />}
       </div>
     )}

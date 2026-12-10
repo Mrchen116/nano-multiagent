@@ -1,9 +1,16 @@
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
+import {
+  isViewerAgentOwner,
+  projectFailureNoticeForPeerAgent,
+  projectFailureNoticeForViewer,
+  resolveRecipientDeliveryStatus,
+} from './agent-health.js';
 import { readHistoryItems } from './read-history.js';
 import {
   chatAllowed,
   canAgentAccessConversation,
+  canDeliverRelayToNode,
   groupHasPrivateAgent,
   groupHasProjectAgent,
   isFeishuBoundOwnerShadow,
@@ -11,6 +18,7 @@ import {
   ownerDirect,
   providerFacts,
   publishCollaborationScopeTransitionEffects,
+  reconcileMessageDeliveryStatus,
   changeGroupMembership,
   projectGroupDirects,
   storedProviderFacts,
@@ -19,7 +27,7 @@ import { matchesExternalChannel } from './channels.js';
 import { conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { chatTaskCards, interactiveResponse, modelInteractiveContent, type AgentPublication, type ChatPublicationReceipt, type TaskCardRef } from '@nano/product-contracts';
-import { messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
+import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
 import { contactDetail, contactPage, peoplePage } from './contacts.js';
@@ -165,10 +173,19 @@ export class Messaging {
       messageWait:id=>this.ctx.updates?.messageWait(id),publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
   }
   private publishEvent(frame:MessageEventFrame,publish:boolean):void {
-    if(publish)this.publishCommitted(frame);
+    if(!publish)return;
+    this.publishCommitted(frame);
     // The PA source-event trigger does not observe streaming text.
     if(frame.event_type==='message.delta')return;
-    for(const binding of all(this.db,"SELECT DISTINCT b.* FROM personal_agent_bindings b JOIN pa_source_events e ON e.binding_id=b.binding_id JOIN pa_policies p ON p.binding_id=b.binding_id WHERE e.source_event_id=?",frame.event_id))this.ctx.personal?.wake(binding);
+    this.wakePersonalEvent(frame.event_id);
+  }
+  /** Wake active PA bindings with newly persisted observation events for a committed event ID. */
+  wakePersonalEvent(eventId:number):void {
+    for(const binding of all(this.db,"SELECT DISTINCT b.* FROM personal_agent_bindings b JOIN pa_source_events e ON e.binding_id=b.binding_id JOIN pa_policies p ON p.binding_id=b.binding_id WHERE b.status='active' AND e.source_event_id=?",eventId))this.ctx.personal?.wake(binding);
+  }
+  /** Wake active PA bindings that have pending observation or revocation events for a conversation. */
+  wakePersonalForConversation(conversationId:string):void {
+    for(const binding of all(this.db,"SELECT DISTINCT b.* FROM personal_agent_bindings b JOIN pa_source_events e ON e.binding_id=b.binding_id WHERE b.status='active' AND e.state='pending' AND (e.conversation_id=? OR json_extract(e.payload_json,'$.conversation_id')=?)",conversationId,conversationId))this.ctx.personal?.wake(binding);
   }
   /** Broadcast a frame whose durable event already committed, without repeating the wake policy.
    * Notes:
@@ -347,7 +364,11 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
-      last_message_system_notice: JSON.parse(lastMessage?.system_notice_json ?? "null"),
+      last_message_system_notice: projectFailureNoticeForViewer(
+        this.db,
+        JSON.parse(lastMessage?.system_notice_json ?? "null"),
+        readerId,
+      ),
       run_state: one(
         this.db,
         "SELECT 1 FROM messages WHERE conversation_id=? AND delivery_status='running'",
@@ -609,6 +630,23 @@ export class Messaging {
       },
     );
   }
+  /** Resolve already-copied cross-conversation URLs without mutating storage, for idempotent retry comparison. */
+  normalizeExistingReferences(target: string, value: string): string {
+    return value.replace(
+      /(?:(https?:\/\/[^\s/]+))?(\/im\/v1\/conversations\/([^/\s]+)\/(images|attachments)\/([\w-]+))/g,
+      (match, origin, path, source, kind, image) => {
+        if (origin && new URL(origin).origin !== new URL(this.ctx.publicUrl).origin) return match;
+        if (source === target) return path;
+        const resource = one(
+          this.db,
+          "SELECT image_id FROM message_images WHERE conversation_id=? AND source_key=?",
+          target,
+          `fork:${source}:${image}`,
+        );
+        return resource ? `/im/v1/conversations/${target}/${kind}/${resource.image_id}` : match;
+      },
+    );
+  }
   validateReferences(p: Row, cId: string, value: string, agentId?: string): string {
     return value.replace(
       /(?:(https?:\/\/[^\s/]+))?(\/im\/v1\/conversations\/([^/\s]+)\/(?:images|attachments)\/([\w-]+))/g,
@@ -624,7 +662,7 @@ export class Messaging {
           )
         )
           fail(404, "resource not found");
-        return source === cId ? match : this.copyReferences(source, cId, path);
+        return source === cId ? path : this.copyReferences(source, cId, path);
       },
     );
   }
@@ -645,7 +683,7 @@ export class Messaging {
     if(typeof b.sender_source_id!=='string'||!b.sender_source_id||typeof b.content!=='string')fail(422,'incoming_source_required');
     if(c.type==='direct'&&!c.external_chat_id.endsWith(`:dm:${b.sender_source_id}`))fail(403,'incoming_actor_mismatch');
     const attachments=b.attachments??[];
-    if(!Array.isArray(attachments)||attachments.length>5)fail(422,'invalid_attachments');
+    if(!Array.isArray(attachments)||attachments.length>MAX_MESSAGE_ATTACHMENTS)fail(422,'invalid_attachments');
     const key=req.headers['idempotency-key'];if(typeof key!=='string'||!key.startsWith('shadow:'))fail(422,'incoming_receipt_required');
     const old=one(this.db,'SELECT id FROM messages WHERE conversation_id=? AND caller_idempotency_key=?',id,key);if(old)return this.message(old.id);
     const content=this.validateReferences(p,id,b.content,agentId);
@@ -675,15 +713,18 @@ export class Messaging {
       ...(source.interactive ? {interactive:modelInteractiveContent(source.interactive)} : {})};
   }
 
-  private publicationAttachments(id: string, attachments: AgentPublication['attachments']) {
+  private publicationAttachments(principal: Row, id: string, attachments: AgentPublication['attachments'], agentId: string) {
     const submitted = attachments ?? [];
-    if (submitted.length > 5) fail(422, 'too many attachments');
+    if (submitted.length > MAX_MESSAGE_ATTACHMENTS) fail(422, 'too many attachments');
     return submitted.map(({url}) => {
-      const match = url?.match(/^\/im\/v1\/conversations\/([^/]+)\/(?:images|attachments)\/([\w-]+)$/);
-      if (!match || match[1] !== id) fail(422, 'attachment must belong to the destination conversation');
-      const row = one(this.db, 'SELECT file_name,content_type FROM message_images WHERE conversation_id=? AND image_id=?', id, match[2]);
+      const match = typeof url === 'string' ? url.match(/^\/im\/v1\/conversations\/([^/]+)\/(?:images|attachments)\/([\w-]+)$/) : null;
+      if (!url || !match) fail(422, 'attachment must belong to the destination conversation');
+      const normalizedUrl = match[1] === id ? url : this.validateReferences(principal, id, url, agentId);
+      const normalizedMatch = normalizedUrl.match(/^\/im\/v1\/conversations\/([^/]+)\/(?:images|attachments)\/([\w-]+)$/);
+      if (!normalizedMatch || normalizedMatch[1] !== id) fail(422, 'attachment must belong to the destination conversation');
+      const row = one(this.db, 'SELECT file_name,content_type FROM message_images WHERE conversation_id=? AND image_id=?', id, normalizedMatch[2]);
       if (!row) fail(404, 'attachment not found');
-      return {url, file_name:row.file_name, content_type:row.content_type};
+      return {url: normalizedUrl, file_name:row.file_name, content_type:row.content_type};
     });
   }
 
@@ -716,7 +757,11 @@ export class Messaging {
       this.access(principal, previous.conversation_id, agentId);
       const saved = this.message(previous.message_id);
       const savedInteractive = this.interactions.publication(previous.message_id);
-      if (saved.reply_to?.message_id !== p.reply_to_message_id || saved.thread_root_message_id !== p.in_thread_of || saved.content !== p.text.trim() || sortedJsonAscii(saved.attachments.map(item => item.url)) !== sortedJsonAscii((p.attachments ?? []).map(item => item.url))
+      const normalizedText = this.normalizeExistingReferences(previous.conversation_id, p.text.trim());
+      const normalizedAttachments = (p.attachments ?? []).map(item =>
+        typeof item.url === 'string' ? this.normalizeExistingReferences(previous.conversation_id, item.url) : item.url,
+      );
+      if (saved.reply_to?.message_id !== p.reply_to_message_id || saved.thread_root_message_id !== p.in_thread_of || saved.content !== normalizedText || sortedJsonAscii(saved.attachments.map(item => item.url)) !== sortedJsonAscii(normalizedAttachments)
         || sortedJsonAscii(saved.task_cards ?? []) !== sortedJsonAscii(p.task_cards ?? [])
         || sortedJsonAscii(savedInteractive ?? null) !== sortedJsonAscii(interactive ?? null)
         || this.resolveTarget(agentId, p.to) !== previous.conversation_id) fail(409, 'Agent publication identity conflict');
@@ -732,7 +777,8 @@ export class Messaging {
     const personal=one(db,"SELECT * FROM personal_agent_bindings WHERE agent_id=?",agentId);
     if(personal && id!==personal.conversation_id) fail(403,"personal_reviewed_delivery_required");
     this.access(principal, id, agentId, "write");
-    const attachments = this.publicationAttachments(id, p.attachments);
+    const text = this.validateReferences(principal, id, p.text.trim(), agentId);
+    const attachments = this.publicationAttachments(principal, id, p.attachments, agentId);
     const taskCards = this.validateTaskCardRefs(principal, agentId, p.task_cards);
     const threadRoot=threadRootOrFail(db,id,p.in_thread_of);
     const replyTo=this.replyReference(id,p.reply_to_message_id);
@@ -751,35 +797,44 @@ export class Messaging {
         ? "agent_id"
         : "user_id";
     const targetId = targetKind === "agent_id" ? targetUser!.username.slice(6) : rawTarget;
-    const m = transaction(db, () => {
-    const created = this.insertMessage(
-      id,
-      this.agentUser(agentId).id,
-      "agent",
-      p.text.trim(),
-      attachments,
-      key,
-      'completed',
-      { interactive, ...(taskCards ? { task_cards: taskCards } : {}), reply_to:replyTo, thread_root_id:threadRoot, publish: false },
-    );
-    if (p.background_returns)
-      this.records.background(created.id,p.background_returns);
-    if(key)this.records.savePublication({dispatch_request_key:key,source_agent_id:agentId,target_kind:targetKind,target_id:targetId,conversation_id:id,message_id:created.id,created_at:now()});
-    return created;
+    const { m, completedFrame } = transaction(db, () => {
+      const created = this.insertMessage(
+        id,
+        this.agentUser(agentId).id,
+        "agent",
+        text,
+        attachments,
+        key,
+        'completed',
+        { interactive, ...(taskCards ? { task_cards: taskCards } : {}), reply_to:replyTo, thread_root_id:threadRoot, publish: false },
+      );
+      if (p.background_returns)
+        this.records.background(created.id,p.background_returns);
+      if(key)this.records.savePublication({dispatch_request_key:key,source_agent_id:agentId,target_kind:targetKind,target_id:targetId,conversation_id:id,message_id:created.id,created_at:now()});
+      this.dispatchAgentMessageRelays(created.id, { deferDelivery: true });
+      const frame = this.records.chatEvent(
+        id,
+        created.id,
+        { type: 'message.completed', data: { content: created.content, token_usage: null } },
+        'completed',
+        false,
+      );
+      return { m: created, completedFrame: frame };
     });
-    this.publishMessages([m]);
-    this.records.chatEvent(id,m.id,{type:'message.completed',data:{content:m.content,token_usage:null}},'completed');
-    if (targetKind === "agent_id") {
-      const target = one(db, "SELECT * FROM agent_profiles WHERE agent_id=?", targetId);
-      if (target) this.ctx.gateway.relayMessage(m, target, `agent-dm:${m.id}:${targetId}`);
-    }
-    this.ctx.gateway.groupReply(m.id);
+    this.publishMessages([m], { deferDelivery: true });
+    this.publishCommitted(completedFrame);
+    this.deliverRelays(this.records.queuedRelays(m.id));
+    const recipientHint = resolveRecipientDeliveryStatus(this.db, id, agentId, {
+      mentionedAgentIds: this.mentionedAgents(id, m.content),
+      replyToAgentId: replyTo?.sender.type === 'agent' ? replyTo.sender.id : null,
+    });
     return {
       conversation_id: id,
       message_id: m.id,
       target_kind: targetKind,
       target_id: targetId,
       source_agent_id: agentId,
+      ...recipientHint,
     };
   }
   /** Decode an authenticated HTTP send and run its transactional business command. */
@@ -820,7 +875,7 @@ export class Messaging {
     if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
-    if (attachments.length > 5) fail(400, "too many attachments");
+    if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
     if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
@@ -847,7 +902,9 @@ export class Messaging {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
         agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
-      return {m,relays:this.enqueueRelays(m,key,agents,contexts)};
+      const relays = this.enqueueRelays(m,key,agents,contexts);
+      if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
+      return {m,relays};
     });
     this.publishMessages([m]);
     if (!b.suppress_relay) {
@@ -937,46 +994,128 @@ export class Messaging {
     return this.members(id).filter(u=>u.username.startsWith("agent:") && conversationAccess(this.db,id,u.id)?.can_write)
       .map(u=>one(this.db,"SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0",u.username.slice(6))).filter(Boolean).filter(a=>lifecycle(this.db,a!.agent_id).desired==='enabled') as Row[];
   }
-  private enqueueRelays(m: ChatMessage, key: string | null = null, agents = this.relayAgents(m.conversation_id), contexts: InteractionContext[] = [], contextOnlyAgentId?: string): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
-    const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
+  /** Unified transactional relay enqueue facade for all message delivery paths. */
+  dispatchMessageRelays(
+    m: ChatMessage,
+    options: {
+      key?: string | null;
+      keyPrefix?: string;
+      agents?: Row[];
+      excludeAgentIds?: readonly string[];
+      contexts?: InteractionContext[];
+      contextOnlyAgentId?: string;
+      extra?: (agent: Row) => Row;
+      deferDelivery?: boolean;
+      requireAgentContent?: boolean;
+    } = {},
+  ): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
+    const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id);
+    if (!c) return [];
+    if (options.requireAgentContent) {
+      if (
+        m.sender_type !== "agent" ||
+        m.delivery_status !== "completed" ||
+        (!m.content.trim() && !m.attachments.length && !m.interactive && !m.task_cards?.length) ||
+        m.content.trim() === "NO_REPLY"
+      ) {
+        return [];
+      }
+    }
+    const agents = options.agents ?? this.relayAgents(m.conversation_id);
+    const excluded = new Set(options.excludeAgentIds ?? []);
+    const contexts = options.contexts ?? [];
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
     const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
+    const isFailureBounce = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'agent_processing_failed';
+    const failureBounceTarget = isFailureBounce && typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
+      ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+      : null;
+    const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
+      ? String((m.system_notice as { agent_id: string }).agent_id)
+      : null;
     const taskAttention = isTaskNotice && Array.isArray((m.system_notice as { attention_actor_ids?: unknown[] } | undefined)?.attention_actor_ids)
       ? new Set(((m.system_notice as { attention_actor_ids: unknown[] }).attention_actor_ids).filter((value): value is string => typeof value === 'string'))
       : null;
+    const members = this.members(c.id);
+    const participants = members.map(u => this.actor(u));
+    const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
     for (const a of agents) {
-      if ((m.sender.type==='agent' && m.sender.id===a.agent_id) || !chatAllowed(this.db,a.agent_id,m.id) || (!taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id))) continue;
+      if (excluded.has(a.agent_id)) continue;
+      if (isFailureBounce) {
+        if (!failureBounceTarget || a.agent_id !== failureBounceTarget || a.agent_id === failureBounceFailedAgent) continue;
+      }
+      if (m.sender.type==='agent' && m.sender.id===a.agent_id) continue;
+      if (lifecycle(this.db,a.agent_id).desired!=='enabled' || !agentAvailable(this.db,a)) continue;
+      if (!canActorAccess(this.db, this.agentUser(a.agent_id).id, c.space_id)) continue;
+      if (!chatAllowed(this.db,a.agent_id,m.id)) continue;
+      const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
+      if (personal && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, m)) continue;
+      if (!isFailureBounce && !taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
+      const relayKey = options.keyPrefix
+        ? `${options.keyPrefix}:${m.id}:${a.agent_id}`
+        : `${options.key ?? m.id}:${a.agent_id}`;
+      if (one(this.db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", relayKey)) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
-      const id = randomUUID().replaceAll("-",""), relayKey = `${key ?? m.id}:${a.agent_id}`;
+      const id = randomUUID().replaceAll("-","");
       const mentioned = [...new Set([...this.mentionedAgents(c.id,m.content), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
       const agentReceipt = m.receipts_requested && this.db.prepare(`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
+      const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
+        ? { ...m, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
+        : m;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
-        message:m,sender:m.sender,participants:this.members(c.id).map(u=>this.actor(u)),metadata:{
-          conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:agents.map(a=>a.agent_id),
+        message:relayMessagePayload,sender:m.sender,participants,metadata:{
+          conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,
           ...(agentReceipt ? {agent_receipt:true} : {}),
+          ...(m.sender.type==='agent' ? {source_agent_id:m.sender.id,sender_display_name:m.sender.display_name} : {}),
+          ...(m.reply_to?.sender.type==='agent' ? {reply_to_agent_id:m.reply_to.sender.id} : {}),
           ...this.deliveryFacts(a.agent_id,m),
           ...threadRelayMetadata(this.db, m.id, a.agent_id),
-          ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice ? {addressed_to_agent:true} : {}),
+          ...(isFailureBounce ? { addressed_to_agent: true, failure_bounce: true } : {}),
+          ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice && !isFailureBounce ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
           ...(background.length ? {interaction_contexts:background} : {}),
-          ...(a.agent_id===contextOnlyAgentId ? {context_only:true} : {}),
-          ...(c.external_source ? {external_source:c.external_source,external_chat_id:c.external_chat_id,trigger_source:"im"} : {})}};
+          ...(a.agent_id===options.contextOnlyAgentId ? {context_only:true} : {}),
+          ...(c.external_source ? {external_source:c.external_source,external_chat_id:c.external_chat_id,trigger_source:"im"} : {}),
+          ...(options.extra ? options.extra(a) : {})}};
       this.db.prepare("INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,m.id,c.id,a.node_id,JSON.stringify(payload),relayKey,"queued",null,null,now(),now());
       relays.push({relay_task_id:id,target_node_id:a.node_id,payload_json:JSON.stringify(payload),conversation_id:c.id});
     }
+    if (!options.deferDelivery && relays.length) this.deliverRelays(relays);
     return relays;
+  }
+  /** Dispatch relays for a completed Agent-authored direct or group message. */
+  dispatchAgentMessageRelays(messageId: string, options: { deferDelivery?: boolean } = {}): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
+    const m = this.message(messageId);
+    const c = one(this.db, "SELECT type FROM conversations WHERE id=?", m.conversation_id);
+    if (!c || (c.type !== "direct" && c.type !== "group")) return [];
+    const members = this.members(m.conversation_id);
+    const agents = members
+      .filter(u => u.username.startsWith("agent:") && u.id !== m.sender_user_id)
+      .map(u => one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", u.username.slice(6)))
+      .filter(Boolean) as Row[];
+    return this.dispatchMessageRelays(m, {
+      agents,
+      requireAgentContent: true,
+      keyPrefix: c.type === "direct" ? "agent-dm" : "agent-reply",
+      deferDelivery: options.deferDelivery,
+    });
+  }
+  private enqueueRelays(m: ChatMessage, key: string | null = null, agents = this.relayAgents(m.conversation_id), contexts: InteractionContext[] = [], contextOnlyAgentId?: string): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
+    return this.dispatchMessageRelays(m, { key, agents, contexts, contextOnlyAgentId, deferDelivery: true });
   }
   /** Queue represented user input for current participants without echoing to its PA. */
   queueRepresentedRelays(message:ChatMessage,agentId:string):void {
-    this.enqueueRelays(message,null,this.relayAgents(message.conversation_id).filter(agent=>agent.agent_id!==agentId));
+    this.dispatchMessageRelays(message, { excludeAgentIds: [agentId], deferDelivery: true });
   }
   /** Queue other direct-chat Agents in the same transaction as a reviewed PA message. */
   queueDirectAgentRelays(message:ChatMessage):void {
     if(one(this.db,'SELECT type FROM conversations WHERE id=?',message.conversation_id)?.type!=='direct')return;
-    this.enqueueRelays(message,null,this.relayAgents(message.conversation_id).filter(agent=>`agent:${agent.agent_id}`!==one(this.db,'SELECT username FROM users WHERE id=?',message.sender_user_id)?.username));
+    const senderUsername = one(this.db,'SELECT username FROM users WHERE id=?',message.sender_user_id)?.username;
+    const excludeAgentIds = senderUsername?.startsWith('agent:') ? [senderUsername.slice(6)] : [];
+    this.dispatchMessageRelays(message, { excludeAgentIds, deferDelivery: true });
   }
   /** Resolve authenticated provider targets or actual Web message recipients. */
   deliveryFacts(agentId:string, message:Row) {
@@ -995,22 +1134,144 @@ export class Messaging {
       addressed_to_owner:false,explicit_mentioned_agent_ids:explicit,
       ...(provider||message.sender_source_id?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
-  /** Recheck membership and lifecycle before either immediate or reconnect delivery. */
+  /** Recheck membership, scope and lifecycle before either immediate or reconnect delivery. */
   relayEligible(task: Row, payload: Row = JSON.parse(task.payload_json)): boolean {
-    const agent = one(this.db,"SELECT a.node_id,u.id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE a.agent_id=? AND a.is_stale=0",payload.agent_id);
-    if(!lifecycleAllows(this.db,payload.agent_id,payload.lifecycle_revision))return false;
+    if (!canDeliverRelayToNode(this.db, task.target_node_id, payload, { conversationId: task.conversation_id, messageId: task.message_id })) return false;
     const epoch = one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', task.target_node_id)?.node_epoch ?? 0;
     if (payload.metadata?.node_epoch !== undefined && payload.metadata.node_epoch !== epoch) return false;
-    if(!agent||agent.node_id!==task.target_node_id)return false;
+    const agent = one(this.db,"SELECT a.*,u.id AS user_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE a.agent_id=? AND a.is_stale=0",payload.agent_id);
+    if(!agent)return false;
     const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',payload.agent_id,task.message_id);
     if(entry?.projection_kind==='revoked')return !!taskContextRevocation(this.db,task.message_id);
     if(entry)return taskContextEntryAllowed(this.db,entry);
-    return chatAllowed(this.db,payload.agent_id,task.message_id) && !!conversationAccess(this.db,task.conversation_id,agent.id)?.can_write;
+    const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',payload.agent_id);
+    const messageRow = personal ? one(this.db,'SELECT * FROM messages WHERE id=?',task.message_id) : undefined;
+    if(personal && messageRow && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, messageRow)) return false;
+    return chatAllowed(this.db,payload.agent_id,task.message_id) && !!conversationAccess(this.db,task.conversation_id,agent.user_id)?.can_write;
   }
   deliverRelays(relays: Row[]): boolean {
     let sent=false;
     for (const node of new Set(relays.map(task=>String(task.target_node_id)))) sent=this.delivery.drain(node)||sent;
     return sent;
+  }
+  /** Owner-only idempotent retry for an agent_processing_failed system notice without duplicating source bubbles. */
+  retryFailedProcessing(viewer: Row, conversationId: string, noticeMessageId: string): ChatMessage {
+    this.access(viewer, conversationId, undefined, 'read');
+    const noticeRow = one(
+      this.db,
+      'SELECT * FROM agent_failure_notices WHERE notice_message_id=? AND conversation_id=?',
+      noticeMessageId,
+      conversationId,
+    );
+    if (!noticeRow) fail(404, 'failure_notice_not_found');
+    if (!isViewerAgentOwner(this.db, String(viewer.id), String(noticeRow.failed_agent_id))) {
+      fail(403, 'agent_owner_required');
+    }
+    const existingMsg = this.records.conversationMessage(conversationId, noticeMessageId);
+    const existingNotice = (existingMsg.system_notice ?? {}) as Record<string, unknown>;
+    if (existingNotice.kind !== 'agent_processing_failed') fail(404, 'failure_notice_not_found');
+    if (existingNotice.retry_state === 'retrying' || existingNotice.retry_state === 'recovered') {
+      return this.records.senderView(existingMsg, String(viewer.id));
+    }
+
+    const originalRelay = one(this.db, 'SELECT * FROM relay_tasks WHERE relay_task_id=?', noticeRow.relay_task_id);
+    if (!originalRelay) fail(404, 'original_relay_not_found');
+    const agent = one(
+      this.db,
+      'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0',
+      noticeRow.failed_agent_id,
+    );
+    if (!agent || !agentAvailable(this.db, agent)) fail(409, 'agent_unavailable');
+    if (lifecycle(this.db, agent.agent_id).desired !== 'enabled') fail(409, 'agent_disabled');
+
+    let retryRelay: Pick<MessageRelayRecord, 'relay_task_id' | 'target_node_id' | 'payload_json' | 'conversation_id'> | null = null;
+    let updatedMessage: ChatMessage | null = null;
+    let reconciledFrame: MessageEventFrame | null = null;
+
+    transaction(this.db, () => {
+      const freshNoticeRow = one(
+        this.db,
+        'SELECT * FROM agent_failure_notices WHERE notice_message_id=? AND conversation_id=?',
+        noticeMessageId,
+        conversationId,
+      );
+      const freshMsg = this.records.conversationMessage(conversationId, noticeMessageId);
+      const freshNotice = (freshMsg.system_notice ?? {}) as Record<string, unknown>;
+      if (!freshNoticeRow || freshNotice.retry_state === 'retrying' || freshNotice.retry_state === 'recovered') {
+        updatedMessage = freshMsg;
+        return;
+      }
+      const nextRetryCount = Number(freshNoticeRow.retry_count ?? 0) + 1;
+      const newRelayId = randomUUID().replaceAll('-', '');
+      const retryKey = `retry:${noticeMessageId}:${nextRetryCount}`;
+      const originalPayload = JSON.parse(originalRelay.payload_json) as Record<string, unknown>;
+      const originalMeta = (originalPayload.metadata ?? {}) as Record<string, unknown>;
+      const sourceMsg = this.message(String(freshNoticeRow.source_message_id));
+      const retryPayload = {
+        ...originalPayload,
+        lifecycle_revision: lifecycle(this.db, agent.agent_id).revision,
+        relay_task_id: newRelayId,
+        idempotency_key: retryKey,
+        message: sourceMsg,
+        metadata: {
+          ...originalMeta,
+          node_epoch: one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', agent.node_id)?.node_epoch ?? 0,
+          config_profile_version: agent.profile_version,
+          retry_notice_message_id: noticeMessageId,
+          retry_attempt: nextRetryCount,
+        },
+      };
+      const ts = now();
+      this.db
+        .prepare('INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .run(
+          newRelayId,
+          freshNoticeRow.source_message_id,
+          conversationId,
+          agent.node_id,
+          JSON.stringify(retryPayload),
+          retryKey,
+          'queued',
+          null,
+          null,
+          ts,
+          ts,
+        );
+      const nextNotice = {
+        ...freshNotice,
+        retry_state: 'retrying',
+        retry_count: nextRetryCount,
+      };
+      this.db
+        .prepare('UPDATE messages SET system_notice_json=? WHERE id=?')
+        .run(JSON.stringify(nextNotice), noticeMessageId);
+      this.db
+        .prepare('UPDATE agent_failure_notices SET retry_count=?,active_retry_relay_id=?,updated_at=? WHERE notice_message_id=?')
+        .run(nextRetryCount, newRelayId, ts, noticeMessageId);
+      updatedMessage = this.message(noticeMessageId);
+      reconciledFrame = this.records.event(
+        conversationId,
+        noticeMessageId,
+        'message.reconciled',
+        { ...updatedMessage, message_id: noticeMessageId },
+        'completed',
+        false,
+      );
+      retryRelay = {
+        relay_task_id: newRelayId,
+        target_node_id: String(agent.node_id),
+        payload_json: JSON.stringify(retryPayload),
+        conversation_id: conversationId,
+      };
+    });
+
+    if (reconciledFrame) {
+      this.publishCommitted(reconciledFrame);
+    }
+    if (retryRelay) {
+      this.deliverRelays([retryRelay]);
+    }
+    return this.records.senderView(updatedMessage ?? existingMsg, String(viewer.id));
   }
   /** Publish committed system messages and attempt their already durable relay rows. */
   publishMessages(messages: ChatMessage[], options: {deferDelivery?: boolean} = {}) {
@@ -1019,6 +1280,7 @@ export class Messaging {
       const e = this.records.createdEvent(m.id);
       const data = JSON.parse(e.payload_json);
       this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...this.message(m.id),message_id:m.id,event_id:e.event_id}});
+      this.wakePersonalEvent(e.event_id);
       if (!options.deferDelivery) delivered = this.deliverRelays(this.records.queuedRelays(m.id)) || delivered;
     }
     return delivered;
@@ -1048,6 +1310,7 @@ export class Messaging {
       this.db.prepare('DELETE FROM conversations WHERE id=?').run(id);
       revokeLostTaskContextAccess(this.db,before,userId);
     });
+    this.wakePersonalForConversation(id);
   }
   /** Freeze group history and close unfinished records without erasing consumed history. */
   dissolveConversation(userId: string, id: string) {
@@ -1066,6 +1329,7 @@ export class Messaging {
     for (const [agentId, effects] of projectEffects) {
       publishCollaborationScopeTransitionEffects(this.ctx, agentId, `dissolve:${id}:${agentId}`, effects);
     }
+    this.wakePersonalForConversation(id);
     this.ctx.gateway?.trajectory?.check();
     this.membership(id,this.members(id).map(u=>u.id));
   }
@@ -1083,7 +1347,9 @@ export class Messaging {
    *   Creates a direct conversation only in the default delivery mode.
    */
   resolveTarget(agentId: string, target: string): string;
+  resolveTarget(agentId: string, target: string, create: true): string;
   resolveTarget(agentId: string, target: string, create: false): string | undefined;
+  resolveTarget(agentId: string, target: string, create: boolean): string | undefined;
   resolveTarget(agentId: string, target: string, create = true): string | undefined {
     const a = this.agentUser(agentId);
     const agentProfile = one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", agentId);
@@ -1120,6 +1386,7 @@ export class Messaging {
     const uid = target.replace(/^(?:user|agent):/, "");
     const u = one(this.db, "SELECT * FROM users WHERE id=? OR username=?", uid, `agent:${uid}`);
     if (!u || u.username.startsWith("shadow:") || u.username === "system") fail(404, "target not accessible");
+    if (u.id === a.id) fail(422, "cannot create direct conversation with self");
     const targetProfile = u.username.startsWith("agent:")
       ? one(this.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0", u.username.slice(6))
       : undefined;
@@ -1145,11 +1412,23 @@ export class Messaging {
       if (old) return old.id;
       if (!create) return;
       const id = chatId("c_");
-      this.db
-        .prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,direct_key,created_at,space_id) VALUES(?,?,?,?,?,?,?,?)")
-        .run(id, u.display_name, "direct", a.owner_id, a.id, key, now(), space);
-      for (const member of [a.id, u.id])
-        this.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)").run(id, member);
+      const createDirect = () => {
+        this.db
+          .prepare("INSERT INTO conversations(id,title,type,owner_id,creator_id,direct_key,created_at,space_id) VALUES(?,?,?,?,?,?,?,?)")
+          .run(id, u.display_name, "direct", a.owner_id, a.id, key, now(), space);
+        for (const member of [a.id, u.id])
+          this.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)").run(id, member);
+        if (!targetProfile) {
+          this.db
+            .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
+            .run(agentProfile.agent_id, agentProfile.profile_version, id);
+        }
+      };
+      if (this.db.isTransaction) createDirect();
+      else {
+        transaction(this.db, createDirect);
+        this.membership(id, [a.id, u.id]);
+      }
       return id;
     }
     const owner = ownerAccount(this.db, agentProfile.owner_id);
@@ -1176,15 +1455,27 @@ export class Messaging {
     }
     const key = `${space}|${pairKey}`;
     const id = chatId("c_");
-    this.db
-      .prepare(
-        "INSERT INTO conversations(id,title,type,owner_id,creator_id,direct_key,created_at,space_id) VALUES(?,?,?,?,?,?,?,?)",
-      )
-      .run(id, u.display_name, "direct", a.owner_id, a.id, key, now(), space);
-    for (const member of [a.id, u.id])
+    const createSameOwnerDirect = () => {
       this.db
-        .prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)")
-        .run(id, member);
+        .prepare(
+          "INSERT INTO conversations(id,title,type,owner_id,creator_id,direct_key,created_at,space_id) VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .run(id, u.display_name, "direct", a.owner_id, a.id, key, now(), space);
+      for (const member of [a.id, u.id])
+        this.db
+          .prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)")
+          .run(id, member);
+      if (!targetProfile) {
+        this.db
+          .prepare("UPDATE conversations SET config_agent_id=?,config_profile_version=? WHERE id=?")
+          .run(agentProfile.agent_id, agentProfile.profile_version, id);
+      }
+    };
+    if (this.db.isTransaction) createSameOwnerDirect();
+    else {
+      transaction(this.db, createSameOwnerDirect);
+      this.membership(id, [a.id, u.id]);
+    }
     return id;
   }
 }
@@ -1305,11 +1596,14 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         id,
       );
     }
-    if (b.visibility !== undefined) transaction(db,()=>{
-      const before=captureTaskContextAccess(db,{conversationIds:[id]});
-      db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
-      revokeLostTaskContextAccess(db,before,p.id);
-    });
+    if (b.visibility !== undefined) {
+      transaction(db,()=>{
+        const before=captureTaskContextAccess(db,{conversationIds:[id]});
+        db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
+        revokeLostTaskContextAccess(db,before,p.id);
+      });
+      s.wakePersonalForConversation(id);
+    }
     const prefChanged = b.is_pinned !== undefined || b.is_muted !== undefined;
     for (const key of ["is_pinned", "is_muted"])
       if (b[key] !== undefined)
@@ -1451,6 +1745,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     for (const [agentId, effects] of projectEffects) {
       publishCollaborationScopeTransitionEffects(ctx, agentId, `participant-removed:${id}:${uid}:${agentId}`, effects);
     }
+    s.wakePersonalForConversation(id);
     ctx.gateway?.trajectory?.check();
     s.membership(id, recipients);
     reply.code(204).send();
@@ -1521,6 +1816,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const principal = s.principal(req);
     const message = await s.sendMessage(req,principal);
     return principal.kind==='gateway' ? message : attachHumanAvatars(db, s.records.senderView(message,principal.id));
+  } });
+  app.route({ ...chatRoute('retryProcessing'), handler: req => {
+    const principal = s.principal(req);
+    if (principal.kind === 'gateway' || !isHumanAccount(db, principal)) fail(403, 'Human viewer required');
+    const { conversation_id, message_id } = params(req);
+    return attachHumanAvatars(db, s.retryFailedProcessing(principal, conversation_id, message_id));
   } });
   app.route({ ...chatRoute('readInteractionDraft'), handler: req => s.interactions.readDraft(req) });
   app.route({ ...chatRoute('saveInteractionDraft'), handler: req => s.interactions.writeDraft(req) });

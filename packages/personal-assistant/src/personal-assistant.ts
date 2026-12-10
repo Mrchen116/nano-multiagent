@@ -12,11 +12,12 @@ import type { InboxStore } from './inbox.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 
 type Data = Record<string, unknown>;
-export interface AdmissionResult {kind:'admitted'|'rejected'|'source_unavailable'|'failed'|'in_progress';message_id:string;reason?:string;incident_id?:string;error_code?:string}
+export interface AdmissionResult {kind:'admitted'|'rejected'|'source_unavailable'|'failed'|'in_progress';message_id:string;reason?:string;incident_id?:string;error_code?:string;retrying?:boolean}
 export interface BatchReviewSummary {
   admitted: number;
   rejected: RelayInput[];
   failed: RelayInput[];
+  retrying: RelayInput[];
   unavailable: RelayInput[];
   sourceRevoked: string[];
 }
@@ -29,14 +30,38 @@ interface Options {
   stageExternalImage?: ScreenshotUploader;
   uploadAttachment?: AttachmentUploader;
   flushConversation?: (config: AgentConfiguration, binding: SessionBinding, conversationId?: string) => Promise<void>;
+  clockNow?: () => number;
 }
 
 const MAX_REVIEW_BATCH = 20;
+
+/** Check whether PA may admit an inbound message without independent input review. */
+export function isTrustedPersonalInput(metadata: Record<string, unknown>): boolean {
+  return metadata.personal_is_owner === true
+    || metadata.personal_trusted_task_notice === true
+    || metadata.personal_trusted_system_notice === true
+    || metadata.personal_delivery !== 'participant'
+    || metadata.personal_trusted_owner_only_agent === true;
+}
+
+/** Check whether an inbound message carries only attachments with no text, card, or system body to review. */
+export function isAttachmentOnlyInput(input: RelayInput): boolean {
+  return input.message.attachments.length > 0
+    && !input.message.content.trim()
+    && !input.message.interactive
+    && !input.message.interaction_reply
+    && !input.message.system_notice
+    && !(input.message.task_cards && input.message.task_cards.length > 0);
+}
 
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
   private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
   constructor(private readonly options: Options) {}
+
+  private now(): number {
+    return this.options.clockNow?.() ?? Date.now();
+  }
 
   get busy(): boolean {
     return this.reviewBatches.size > 0;
@@ -67,8 +92,10 @@ export class PersonalAssistant {
     if (typeof source.is_owner !== 'boolean' || !['participant','observer'].includes(String(source.delivery))) throw new Error('Missing trusted personal source facts');
     delete input.metadata.personal_source_role;
     delete input.metadata.personal_trusted_task_notice;
+    delete input.metadata.personal_trusted_system_notice;
     input.metadata.personal_is_owner = source.is_owner;
     if (source.trusted_owner_task_notice === true) input.metadata.personal_trusted_task_notice = true;
+    if (source.trusted_system_failure_notice === true) input.metadata.personal_trusted_system_notice = true;
     input.metadata.personal_delivery = source.delivery;
     input.metadata.conversation_type = source.conversation_type;
     input.metadata.channel = source.channel;
@@ -85,6 +112,10 @@ export class PersonalAssistant {
     // Only the authenticated server admission can set or clear this annotation.
     delete input.metadata.personal_actor_risk;
     if(source.actor_risk) input.metadata.personal_actor_risk = source.actor_risk;
+    delete input.metadata.personal_trusted_owner_only_agent;
+    if (source.trusted_owner_only_agent_sender === true) {
+      input.metadata.personal_trusted_owner_only_agent = true;
+    }
     delete input.metadata.personal_owner_can_read;
     delete input.metadata.personal_conversation_url;
     if (typeof source.owner_can_read === 'boolean') input.metadata.personal_owner_can_read = source.owner_can_read;
@@ -95,45 +126,73 @@ export class PersonalAssistant {
   }
 
   /** Persist and settle one input; transport duplicates return the existing verdict. */
-  async admit(config: AgentConfiguration, binding: SessionBinding, input: RelayInput, explicit=false): Promise<AdmissionResult> {
+  async admit(config: AgentConfiguration, binding: SessionBinding, input: RelayInput): Promise<AdmissionResult> {
     const {inbox}=this.options;
     const saved=structuredClone(input);saved.metadata.personal_unclassified=true;
     if(!inbox.input(config.agentId,input.message.id))inbox.receive(saved,false);
-    const generation=inbox.reviews.begin(config.agentId,input.message.id,explicit);
     const existing=inbox.reviews.get(config.agentId,input.message.id)!;
-    if(generation===undefined) {
+    if(existing.state!=='pending') {
       const original=inbox.input(config.agentId,input.message.id);
       if(original)Object.assign(input.metadata,original.metadata);
-      return {kind:existing.state==='pending'||existing.state==='reviewing'?'in_progress':existing.error_code==='source_unavailable'?'source_unavailable':existing.state,
-        message_id:input.message.id,reason:existing.reason,incident_id:existing.incident_id,error_code:existing.error_code};
+      return {kind:existing.state==='reviewing'?'in_progress':existing.error_code==='source_unavailable'?'source_unavailable':existing.state,
+        message_id:input.message.id,reason:existing.reason,incident_id:existing.incident_id,error_code:existing.error_code,
+        ...(existing.state==='failed'?{retrying:existing.retry_after!==undefined}:{})};
     }
-    try {
-      if(!await this.source(config,input)) {
-        inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'rejected',reason:'Source is no longer accessible',error_code:'source_unavailable'});
+    const stored=inbox.input(config.agentId,input.message.id);
+    if(stored?.metadata.personal_unclassified===true) {
+      let allowed: boolean;
+      try {
+        allowed = await this.source(config, input);
+      } catch (error) {
+        this.options.onError(error);
+        const reason = error instanceof Error ? error.message : String(error);
+        // Keep unclassified rows pending so restorePersonalInputs / next sync re-attempts source admission.
+        return { kind: 'failed', message_id: input.message.id, reason, error_code: 'review_unavailable', retrying: false };
+      }
+      if(!allowed) {
+        const gen=inbox.reviews.begin(config.agentId,input.message.id);
+        if(gen!==undefined)inbox.reviews.settle(config.agentId,input.message.id,gen,{state:'rejected',reason:'Source is no longer accessible',error_code:'source_unavailable'},this.now());
         return {kind:'source_unavailable',message_id:input.message.id};
       }
-      // Save authenticated provenance before a crash; this does not itself admit the text.
+      // Save authenticated provenance before claiming a reviewing generation.
       inbox.classify(input,false);
-      if(input.metadata.personal_is_owner!==true && input.metadata.personal_trusted_task_notice!==true && input.metadata.personal_delivery==='participant') {
+    }
+    const generation=inbox.reviews.begin(config.agentId,input.message.id);
+    if(generation===undefined) {
+      const current=inbox.reviews.get(config.agentId,input.message.id)!;
+      const original=inbox.input(config.agentId,input.message.id);
+      if(original)Object.assign(input.metadata,original.metadata);
+      return {kind:current.state==='pending'||current.state==='reviewing'?'in_progress':current.error_code==='source_unavailable'?'source_unavailable':current.state,
+        message_id:input.message.id,reason:current.reason,incident_id:current.incident_id,error_code:current.error_code,
+        ...(current.state==='failed'?{retrying:current.retry_after!==undefined}:{})};
+    }
+    try {
+      if(!isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
         const context=await this.request(config,'pa.input.context',{source_message_id:input.message.id});
         const verdict=await this.review(config,'input',{...context,source:{conversation_id:input.conversation_id,message_id:input.message.id,
           actor:input.message.sender_user_id,kind:input.message.sender_type,actor_risk:input.metadata.personal_actor_risk}});
-        if(verdict.decision==='unavailable')throw new Error(verdict.reason);
+        if(verdict.decision==='unavailable') {
+          const errorCode = verdict.error_code === 'context_overflow' ? 'context_overflow' : 'review_unavailable';
+          inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'failed',reason:verdict.reason,error_code:errorCode},this.now());
+          const updated=inbox.reviews.get(config.agentId,input.message.id);
+          return {kind:'failed',message_id:input.message.id,reason:verdict.reason,error_code:errorCode,retrying:updated?.retry_after!==undefined};
+        }
         if(verdict.incident || verdict.decision!=='allow') {
           const reason=verdict.incident?.reason??verdict.reason;
-          inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'rejected',reason,...(!verdict.incident&&verdict.decision==='needs_owner'?{error_code:'needs_owner'}:{})});
+          inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'rejected',reason,...(!verdict.incident&&verdict.decision==='needs_owner'?{error_code:'needs_owner'}:{})},this.now());
           await this.reportInputIncident(config,input).catch(this.options.onError);
           return {kind:'rejected',message_id:input.message.id,reason,incident_id:inbox.reviews.get(config.agentId,input.message.id)?.incident_id};
         }
       }
-      if(!inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'admitted'}))return {kind:'in_progress',message_id:input.message.id};
+      if(!inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'admitted'},this.now()))return {kind:'in_progress',message_id:input.message.id};
       this.options.store.receive(binding.sessionId,input);
       return {kind:'admitted',message_id:input.message.id};
     }catch(error) {
       this.options.onError(error);
       const reason=error instanceof Error?error.message:String(error);
-      inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'failed',reason,error_code:'review_unavailable'});
-      return {kind:'failed',message_id:input.message.id,reason,error_code:'review_unavailable'};
+      inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'failed',reason,error_code:'review_unavailable'},this.now());
+      const updated=inbox.reviews.get(config.agentId,input.message.id);
+      return {kind:'failed',message_id:input.message.id,reason,error_code:'review_unavailable',retrying:updated?.retry_after!==undefined};
     }
   }
 
@@ -146,25 +205,16 @@ export class PersonalAssistant {
     this.options.inbox.reviews.incident(config.agentId,input.message.id,incident.id);
   }
 
-  /** Settle an owner or observer input without calling the independent input reviewer. */
+  /** Settle an owner, observer, or attachment-only input without calling the independent input reviewer. */
   admitTrusted(config: AgentConfiguration, binding: SessionBinding, input: RelayInput): boolean {
     const { inbox } = this.options;
     const existing = inbox.reviews.get(config.agentId, input.message.id);
     if (existing?.state === 'admitted') return true;
     const generation = inbox.reviews.begin(config.agentId, input.message.id);
     if (generation === undefined) return inbox.reviews.get(config.agentId, input.message.id)?.state === 'admitted';
-    if (!inbox.reviews.settle(config.agentId, input.message.id, generation, { state: 'admitted' })) return false;
+    if (!inbox.reviews.settle(config.agentId, input.message.id, generation, { state: 'admitted' }, this.now())) return false;
     this.options.store.receive(binding.sessionId, input);
     return true;
-  }
-
-  /** Fail closed for an unprojectable non-owner attachment without poisoning sibling text inputs. */
-  failAttachmentInput(config: AgentConfiguration, input: RelayInput): boolean {
-    const { inbox } = this.options;
-    const generation = inbox.reviews.begin(config.agentId, input.message.id);
-    if (generation === undefined) return false;
-    const reason = 'Independent review unavailable: Error: Input review attachment projection is unavailable';
-    return inbox.reviews.settle(config.agentId, input.message.id, generation, { state: 'failed', reason, error_code: 'review_unavailable' });
   }
 
   /** Settle unavailable source admission on a pending unreviewed input. */
@@ -174,11 +224,11 @@ export class PersonalAssistant {
     if (generation !== undefined) {
       inbox.reviews.settle(config.agentId, input.message.id, generation, {
         state: 'rejected', reason: 'Source is no longer accessible', error_code: 'source_unavailable',
-      });
+      }, this.now());
     }
   }
 
-  /** Flush staged pending participant reviews across one or all conversations. */
+  /** Flush staged pending and due-retry participant reviews across one or all conversations. */
   async flushReviews(
     config: AgentConfiguration,
     binding: SessionBinding,
@@ -191,15 +241,16 @@ export class PersonalAssistant {
       .map(key => key.slice(prefix.length));
     const conversations = conversationId
       ? [conversationId]
-      : [...new Set([...this.options.inbox.reviews.pendingConversations(config.agentId), ...inFlight])];
+      : [...new Set([...this.options.inbox.reviews.pendingConversations(config.agentId, this.now()), ...inFlight])];
     if (!conversations.length) {
-      return { admitted: 0, rejected: [], failed: [], unavailable: [], sourceRevoked: [] };
+      return { admitted: 0, rejected: [], failed: [], retrying: [], unavailable: [], sourceRevoked: [] };
     }
     const parts = await Promise.all(conversations.map(cid => this.flushConversationReviews(config, binding, cid, classifyFlags)));
     return {
       admitted: parts.reduce((sum, item) => sum + item.admitted, 0),
       rejected: parts.flatMap(item => item.rejected),
       failed: parts.flatMap(item => item.failed),
+      retrying: parts.flatMap(item => item.retrying),
       unavailable: parts.flatMap(item => item.unavailable),
       sourceRevoked: [...new Set(parts.flatMap(item => item.sourceRevoked))],
     };
@@ -227,16 +278,18 @@ export class PersonalAssistant {
     classifyFlags: (input: RelayInput) => { attention: boolean; high: boolean },
   ): Promise<BatchReviewSummary> {
     const { inbox } = this.options;
-    const summary: BatchReviewSummary = { admitted: 0, rejected: [], failed: [], unavailable: [], sourceRevoked: [] };
+    const summary: BatchReviewSummary = { admitted: 0, rejected: [], failed: [], retrying: [], unavailable: [], sourceRevoked: [] };
     for (;;) {
-      const claimed = inbox.reviews.beginBatch(config.agentId, conversationId, MAX_REVIEW_BATCH);
+      const claimed = inbox.reviews.beginBatch(config.agentId, conversationId, MAX_REVIEW_BATCH, this.now());
       if (!claimed.length) break;
       const textBatch: typeof claimed = [];
       for (const entry of claimed) {
-        if (entry.input.message.attachments.length > 0) {
-          const reason = 'Independent review unavailable: Error: Input review attachment projection is unavailable';
-          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
-            summary.failed.push(entry.input);
+        if (isTrustedPersonalInput(entry.input.metadata) || isAttachmentOnlyInput(entry.input)) {
+          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' }, this.now())) {
+            this.options.store.receive(binding.sessionId, entry.input);
+            const { attention, high } = classifyFlags(entry.input);
+            inbox.classify(entry.input, attention, high, entry.due_at);
+            summary.admitted++;
           }
         } else {
           textBatch.push(entry);
@@ -259,6 +312,13 @@ export class PersonalAssistant {
     summary: BatchReviewSummary,
   ): Promise<void> {
     const { inbox } = this.options;
+    const recordFailure = (entry: { input: RelayInput; generation: number }, reason: string, errorCode: string) => {
+      if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: errorCode }, this.now())) {
+        const updated = inbox.reviews.get(config.agentId, entry.input.message.id);
+        if (updated?.retry_after !== undefined) summary.retrying.push(entry.input);
+        else summary.failed.push(entry.input);
+      }
+    };
     let context: Data;
     try {
       context = await this.request(config, 'pa.input.context', {
@@ -269,9 +329,7 @@ export class PersonalAssistant {
       this.options.onError(error);
       const reason = error instanceof Error ? error.message : String(error);
       for (const entry of slice) {
-        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
-          summary.failed.push(entry.input);
-        }
+        recordFailure(entry, reason, 'review_unavailable');
       }
       return;
     }
@@ -280,7 +338,7 @@ export class PersonalAssistant {
       for (const entry of slice) {
         inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
           state: 'rejected', reason: 'Source is no longer accessible', error_code: 'source_unavailable',
-        });
+        }, this.now());
         summary.unavailable.push(entry.input);
       }
       summary.sourceRevoked.push(conversationId);
@@ -292,7 +350,7 @@ export class PersonalAssistant {
       if (!unavailableSet.has(entry.input.message.id)) return true;
       if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
         state: 'rejected', reason: 'Source message is no longer accessible', error_code: 'source_unavailable',
-      })) {
+      }, this.now())) {
         summary.unavailable.push(entry.input);
       }
       return false;
@@ -311,6 +369,12 @@ export class PersonalAssistant {
             ...(entry.input.metadata.personal_actor_risk ? { actor_risk: entry.input.metadata.personal_actor_risk } : {}),
             content: entry.input.message.content,
             created_at: entry.input.message.created_at ?? null,
+            ...(entry.input.message.attachments.length
+              ? { attachments: entry.input.message.attachments.map(att => ({ content_type: att.content_type, file_name: att.file_name })) }
+              : {}),
+            ...(entry.input.message.reply_to ? { reply_to: { message_id: entry.input.message.reply_to.message_id } } : {}),
+            ...(entry.input.message.interaction_reply ? { interaction_reply: entry.input.message.interaction_reply } : {}),
+            ...(entry.input.message.interactive ? { interactive: entry.input.message.interactive } : {}),
           })),
           omissions: Array.isArray(context.omissions) ? context.omissions : [],
         };
@@ -323,12 +387,9 @@ export class PersonalAssistant {
         await this.reviewBatchSlice(config, binding, conversationId, active.slice(mid), classifyFlags, summary);
         return;
       }
+      const errorCode = verdict.error_code === 'context_overflow' ? 'context_overflow' : 'review_unavailable';
       for (const entry of active) {
-        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, {
-          state: 'failed', reason: verdict.reason, error_code: 'review_unavailable',
-        })) {
-          summary.failed.push(entry.input);
-        }
+        recordFailure(entry, verdict.reason, errorCode);
       }
       return;
     }
@@ -346,9 +407,7 @@ export class PersonalAssistant {
       const itemVerdict = decisionMap.get(entry.input.message.id);
       if (!itemVerdict || itemVerdict.decision === 'unavailable') {
         const reason = itemVerdict?.reason ?? 'Independent review omitted decision for message';
-        if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
-          summary.failed.push(entry.input);
-        }
+        recordFailure(entry, reason, 'review_unavailable');
         continue;
       }
       if (itemVerdict.incident || itemVerdict.decision !== 'allow') {
@@ -357,14 +416,14 @@ export class PersonalAssistant {
           state: 'rejected',
           reason,
           ...(!itemVerdict.incident && itemVerdict.decision === 'needs_owner' ? { error_code: 'needs_owner' } : {}),
-        });
+        }, this.now());
         if (settled) {
           await this.reportInputIncident(config, entry.input).catch(this.options.onError);
           summary.rejected.push(entry.input);
         }
         continue;
       }
-      if (!inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' })) continue;
+      if (!inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' }, this.now())) continue;
       const latest = inbox.input(config.agentId, entry.input.message.id) ?? entry.input;
       const { attention, high } = classifyFlags(latest);
       this.options.store.receive(binding.sessionId, latest);
@@ -390,6 +449,30 @@ export class PersonalAssistant {
     } catch(error) {
       if(error instanceof RelayDeliveryError && error.delivery==='unknown')
         return {status:'unknown',request_key:args.request_key,message:'Outcome unknown. Query status using the same request_key before retrying.'};
+      throw error;
+    }
+  }
+
+  /** Preserve caller PA identity while forwarding management operations for another owned Agent. */
+  async manageAgent(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+    if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can manage Agents');
+    if (config.toolAllowlist && !config.toolAllowlist.includes('agent_management')) throw new Error('Agent management tool is not enabled');
+    const {agent_id,...args}=call.args;
+    const isMutation = args.action === 'update' || args.action === 'update_role';
+    try {
+      return await this.request(config,'pa.agent.management',{
+        ...args,
+        ...(agent_id !== undefined ? {target_agent_id:agent_id} : {}),
+        lifecycle_revision:call.lifecycle_revision,
+      });
+    } catch(error) {
+      if (isMutation && error instanceof RelayDeliveryError && error.delivery === 'unknown') {
+        return {
+          status: 'unknown',
+          agent_id,
+          message: 'Outcome unknown. Reload the Agent with action="get" or action="get_role" before retrying.',
+        };
+      }
       throw error;
     }
   }
@@ -469,7 +552,7 @@ export class PersonalAssistant {
     const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
     let conversation: string;
     try {
-      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase);
+      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase, true);
     } catch (error) {
       if (this.isScopeRestricted(error)) {
         const restricted = this.scopeRestrictedResult(target);
@@ -665,7 +748,12 @@ export class PersonalAssistant {
       throw error;
     }
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string') {
-      const result={status:'sent',target,message_id:proposal.message_id,conversation_id:proposal.conversation_id};
+      const result={
+        status:'sent',target,message_id:proposal.message_id,conversation_id:proposal.conversation_id,
+        ...(proposal.recipient_status !== undefined ? { recipient_status: proposal.recipient_status } : {}),
+        ...(proposal.recipient_health_category !== undefined ? { recipient_health_category: proposal.recipient_health_category } : {}),
+        ...(Array.isArray(proposal.unavailable_recipients) ? { unavailable_recipients: proposal.unavailable_recipients } : {}),
+      };
       inbox.settlePublication(operationId,'confirmed',result); return result;
     }
     // The runtime reads the host-bound scope directly; the model cannot choose review evidence.
@@ -684,7 +772,12 @@ export class PersonalAssistant {
       const committed = await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref});
       if(committed.state==='not_sent') {inbox.settlePublication(operationId,'held',committed);return {status:'not_sent',target,...committed};}
       if (committed.state !== 'confirmed' || typeof committed.message_id !== 'string') throw new Error('Missing actual delivery receipt');
-      const result = {status:'sent',target,message_id:committed.message_id,conversation_id:committed.conversation_id};
+      const result = {
+        status:'sent',target,message_id:committed.message_id,conversation_id:committed.conversation_id,
+        ...(committed.recipient_status !== undefined ? { recipient_status: committed.recipient_status } : {}),
+        ...(committed.recipient_health_category !== undefined ? { recipient_health_category: committed.recipient_health_category } : {}),
+        ...(Array.isArray(committed.unavailable_recipients) ? { unavailable_recipients: committed.unavailable_recipients } : {}),
+      };
       inbox.settlePublication(operationId,'confirmed',result);
       return result;
     } catch(error) {
@@ -734,11 +827,11 @@ export class PersonalAssistant {
       throw error;
     }
   }
-  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string): Promise<string> {
+  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string, create = false): Promise<string> {
     if ([config.personal!.ownerId,`user:${config.personal!.ownerId}`,config.personal!.conversationId].includes(target)) return config.personal!.conversationId;
     const id=target.replace(/^conversation:/,'');
     if(id.startsWith('c_'))return id;
-    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target});
+    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target, ...(create ? {create: true} : {})});
     if(!result.payload.ok) {
       const err = result.payload.error as { code?: string; message?: string } | string | undefined;
       if ((typeof err === 'object' && err?.code === 'collaboration_scope_restricted') || err === 'collaboration_scope_restricted') {

@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: feat-828
+> 对齐: feat-926
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -60,7 +60,7 @@ Gateway 经 `/im/ws/gateway` 上行 `agent.config.boundary`，将某聊天真正
 
 以下消息及显式投递的幂等、回执规则继续适用。 Global Inbox 的 `accepted` 仅确认节点持久接纳并停止相同输入重投，不推进用户可见已送达；`sent` 和 `read` 分别依据[逐人回执](conversations-messages.md#requirement-真人发送的普通聊天消息提供逐人回执)的模型送达与读取事实推进，不能把 transport ACK 当作模型接收。global 入站 recipient 的 completed 仅表示已持久交给 Inbox，不代表主 Agent 已阅读或完成工作；无模型运行期间的预建回复气泡，后续发言是显式发送的独立消息。工作进展见 [agent-work](agent-work.md)。
 
-同一消息以相同 `idempotency_key` 重复中继时,IM 复用同一 relay 任务,**不产生重复消息/重复投递**。同一 Agent 流式回复增量以稳定 `idempotency_key` 重传时,IM 只追加和发布一次,因此 Gateway 在 ACK 丢失后重连补发不会使用户看到重复正文。Gateway 上行 `node.delivery_receipt` 把对应消息的 `delivery_status` 沿 `sent` → `completed` 推进, 并回流到前端可见的消息投递状态。
+同一消息以相同 `idempotency_key` 重复中继时,IM 复用同一 relay 任务,**不产生重复消息/重复投递**。同一 Agent 流式回复增量以稳定 `idempotency_key` 重传时,IM 只追加和发布一次,因此 Gateway 在 ACK 丢失后重连补发不会使用户看到重复正文。Gateway 上行 `node.delivery_receipt` 按该消息全部未取消中继任务的汇总回执状态推进 `messages.delivery_status`, 并回流到前端可见的消息投递状态。所有终态聊天消息（普通发送、Agent 显式发布、PA 审核提交与 Single-Thread 流式完成）经由统一事务内投递分发逻辑生成中继任务。
 
 #### Scenario: 重复 idempotency_key 不产生第二条中继
 - **GIVEN** 一条消息已用某 `idempotency_key` 中继过
@@ -73,13 +73,33 @@ Gateway 经 `/im/ws/gateway` 上行 `agent.config.boundary`，将某聊天真正
 - **THEN** IM 返回成功确认，但不再次追加正文，也不向用户流发布第二条相同 delta
 
 #### Scenario: 投递回执推进消息投递状态
-- **WHEN** Gateway 上行该消息的 `node.delivery_receipt`(先 `sent` 后 `completed`)
-- **THEN** 该消息投递状态相应推进至 `completed`,前端读取/事件流可见终态
+- **WHEN** Gateway 上行该消息的 `node.delivery_receipt`(先 `sent` 后 `completed`，或 Global Agent 上行 `accepted`/`sent`)
+- **THEN** 当该消息全部未取消中继任务均已收到回执且无失败时，`messages.delivery_status` 推进至 `completed`；前端读取/事件流可见终态
 
 #### Scenario: 多节点群独立投递
 - **GIVEN** 群内 Agent 分属多个 Gateway，其中一台离线
 - **WHEN** 不同真人成员按既有触发规则交办工作
 - **THEN** 每个目标 Agent 收到真实发送者的输入，在线节点继续交付；离线目标显示真实未完成状态，不阻断其他目标。
+
+#### Scenario: 双 Agent 私聊中流式回复与按会话 ID 回复均可靠中继
+- **GIVEN** 两个允许协作的 Agent（含 Global Agent、Single-Thread Agent 或 PA）处于同一私聊会话
+- **WHEN** 任一方通过 `conversation_id` 显式发送或通过流式 `message_completed` 完成回复
+- **THEN** 服务端在统一事务内分发入口为对端活跃 Agent 生成 `relay_tasks`（携带完整话题元数据），不因目标寻址方式或流式路径而静默丢弃
+
+#### Scenario: 群聊纯附件 Agent 消息正常中继
+- **GIVEN** 群聊中存在多个活跃 Agent
+- **WHEN** 其中一个 Agent 发送正文为空但包含结构化附件的终态消息
+- **THEN** 其他符合协作与话题规则的群内 Agent 正常收到该中继消息
+
+#### Scenario: 多 Agent 群回执按全员任务终态汇总消息投递状态
+- **GIVEN** 一条群聊消息生成了多个目标 Agent 的中继任务
+- **WHEN** 部分节点先返回 `accepted` / `sent` / `completed`，或任一节点返回 `failed`
+- **THEN** 只要仍有未取消任务未收到任何回执（`receipt_status IS NULL`），消息保持 `pending`；当全部未取消任务均收到回执时，若存在 `failed` 则落 `failed`（且不被后续其他节点的 `sent`/`completed` 覆写），否则落 `completed`
+
+#### Scenario: 协作范围收紧不造成节点投递队列永久队头阻塞
+- **GIVEN** 某节点队列中存在因 Agent 协作范围收紧或权限撤回而不可再投递的 `queued` 中继任务（含已保留只读观察的 `task_context` 任务）
+- **WHEN** `RelayDelivery.drain` 扫描并尝试投递该节点队列
+- **THEN** 投递准入与发送检查保持同一口径；不可投递任务自动取消结算并继续投递后续合法任务，不永久阻塞同一节点的其他消息
 
 ### Requirement: 外部 shadow live frame 携带稳定消息身份与源时间线事实
 
@@ -389,3 +409,20 @@ IM SHALL 为已绑定节点的 **PA 与普通 Agent** 提供通用受保护凭�
 - **GIVEN** 某凭据卡片已在另一端提交成功、取消或过期
 - **WHEN** 另一台仍停留在旧界面的客户端尝试再次提交或取消该卡片
 - **THEN** IM 返回 HTTP 409 并附带权威终态，不再次向节点投递密文，也不新增唤醒记录
+
+### Requirement: 全局 Agent 运行健康态与入站处理失败结构化系统提示及重试
+
+IM 持久化维护每个全局 Agent 的当前运行健康态（`healthy` / `degraded`、故障分类、连续失败次数、最近失败时间及仅管理者可见的模型名、轮次与受限脱敏详情），并在健康态变化时随 `agent.status_changed` 实时推送给有权限的客户端。当全局 Agent 上报入站中继处理失败时，IM 不再把发送方原消息的 `delivery_status` 倒退标为 `failed`，而是在对应会话（含原话题）幂等落入一条 `system_notice.kind = "agent_processing_failed"` 的持久化系统提示；若原消息由另一 Agent 发出，IM 在当前未恢复故障期内至多向原发送方 Agent 单向回流一次脱敏后的该系统提示，且绝不再次投递给故障方 Agent。IM 向 Agent 发送消息接口的返回体在目标对端 Agent 当前离线或处于 `degraded` 态时附带即时状态字段。IM 为失败方 Agent 的管理者提供幂等 `retry-processing` 端点，校验管理者归属后在不新建重复用户/对端气泡的前提下重投原入站请求，并随重试执行结果原地更新原系统提示的状态（`retrying` → `recovered` / `failed`）。所有面向非管理者人类及跨 Agent 的响应与事件均在服务端剥离模型名、轮次与技术详情。
+
+#### Scenario: 全局 Agent 处理失败生成持久系统提示且不倒退标红原消息
+- **GIVEN** 人类或 Agent A 在会话中发出一条已落盘消息并中继给全局 Agent B
+- **WHEN** B 所在节点上报 `agent.health.report(degraded)` 及该中继的 `node.delivery_receipt(failed)`
+- **THEN** 原消息保持 `completed` 而不变为 `failed`
+- **AND** 该会话幂等新增一条 `agent_processing_failed` 系统提示，Owner 可见完整分类/模型/脱敏详情与重试能力，非 Owner 仅见脱敏分类且不可重试
+- **AND** 若发送方为另一 Agent A，IM 在本轮未恢复故障周期内仅向 A 单向投递一次脱敏提示，绝不再中继给 B
+
+#### Scenario: 管理者幂等重试失败的入站处理并在成功后原地收敛
+- **GIVEN** 会话中存在一条 `retry_state = "failed"` 的 `agent_processing_failed` 系统提示
+- **WHEN** 失败方 Agent 的管理者调用 `retry-processing`
+- **THEN** 提示原地更新为 `retrying` 并向目标节点下发携带原消息的独立重试中继，重复调用不产生第二个并发中继
+- **AND** 重试中继回报 `completed` 后，原提示原地更新为 `recovered`；非管理者调用返回 403

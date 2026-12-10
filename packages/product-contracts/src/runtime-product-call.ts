@@ -22,15 +22,23 @@ const inboxPart = z.object({type:id, text:text.optional(), content_type:text.opt
   .refine(part => !isRasterImageMime(part.content_type) || Boolean(part.url), {path:['url'],message:'An image part requires its attachment URL'});
 const inboxReplies = {
   read: z.object({messages:z.array(z.object({id,content:z.array(inboxPart)}))}),
-  check: z.object({sources:z.array(z.object({target:id,unread:count,mentions:count}))}),
-  review: z.object({kind:id,other_admitted_inputs_available:z.literal(true)}),
+  check: z.object({
+    sources: z.array(z.object({target:id,unread:count,mentions:count})),
+    delegated_threads: z.array(z.object({
+      target: id,
+      worker_id: id,
+      label: text,
+      progress: text.nullable().optional(),
+      updated_at: z.number().optional(),
+    })).optional(),
+  }),
 };
 
 // Relay-owned tool results retain their product fields for the model. Native code that reads a
 // result consumes the fields declared for that call (e.g. clipboard claims and image admission).
 export const productCalls = {
   inbox:rpc(z.discriminatedUnion('action',[z.object({action:z.literal('check')}),
-    z.object({action:z.literal('read'),target:id,...page}),z.object({action:z.literal('review'),message_id:id})]),dataObject),
+    z.object({action:z.literal('read'),target:id,...page})]),dataObject),
   conversations:rpc(z.object({action:z.enum(['list','info','create','join']),scope:text.optional(),target:text.optional(),
     query:text.optional(),title:text.optional(),visibility:text.optional(),participant_ids:ids.optional(),...page}),dataObject),
   read_messages:rpc(z.object({...history,message_id:id.optional(),around_message_id:id.optional()}),dataObject),
@@ -56,6 +64,15 @@ export const productCalls = {
   task_graph:rpc(z.object({action:id,target:text.optional()}),dataObject),
   personal_sources:rpc(z.object({action:z.enum(['list','include','exclude']),conversation_id:id.optional(),source_message_id:id.optional(),expected_revision:count.optional()}),dataObject),
   agent_creation:rpc(z.object({action:z.enum(['options','create','status']),node_id:id.optional(),request_key:id.optional(),source_message_id:id.optional(),configuration:dataObject.optional()}),dataObject),
+  agent_management:rpc(z.object({
+    action:z.enum(['list','get','update','get_role','update_role']),
+    agent_id:id.optional(),
+    source_message_id:id.optional(),
+    expected_profile_version:z.int().positive().optional(),
+    changes:dataObject.optional(),
+    expected_role_version:text.nullable().optional(),
+    content:text.optional(),
+  }),dataObject),
   'credential.handoff.create':rpc(z.object({
     conversation_id:id.optional(),
     consumer_id:id,
@@ -85,6 +102,64 @@ export const productCalls = {
     expected_lifecycle_revision:count.optional(),
   }),dataObject),
   'pa.authorization':rpc(none,dataObject),
+  'thread_delegation.bind': rpc(z.object({
+    worker_id: id,
+    label: text,
+    runtime: id,
+    thread_target: id,
+  }), dataObject),
+  'thread_delegation.undelegate': rpc(z.object({
+    worker_id: id,
+    reason: text.optional(),
+  }), dataObject),
+  'worker.thread.read': rpc(z.object({
+    worker_id: id,
+    before: text.optional(),
+    after: text.optional(),
+    around_message_id: id.optional(),
+    message_id: id.optional(),
+    cursor: text.optional(),
+    limit: count.optional(),
+    download_attachment_id: id.optional(),
+    attachment_url: id.optional(),
+  }), dataObject),
+  'worker.thread.reply': rpc(z.object({
+    worker_id: id,
+    text: text.optional(),
+    reply_to_message_id: id.optional(),
+    local_images: ids.optional(),
+    local_files: ids.optional(),
+    attachments: z.array(z.object({url: text})).max(5).optional(),
+    interactive: dataObject.optional(),
+  }), dataObject),
+  'worker.thread.reply.evidence': rpc(z.object({
+    worker_id: id,
+  }), z.object({
+    thread_target: id,
+    conversation_id: id,
+    conversation_name: text.optional(),
+    conversation_type: text.optional(),
+    recent_messages: z.array(z.object({
+      id: text,
+      sender_type: z.enum(['user', 'agent', 'system']),
+      sender_name: text,
+      sender_id: text.optional(),
+      is_owner: bool.optional(),
+      time: text.optional(),
+      text: text,
+    })),
+  })),
+  'worker.thread.report': rpc(z.object({
+    worker_id: id,
+    kind: z.enum(['progress', 'needs_parent', 'out_of_scope', 'needs_decision']),
+    message: text,
+  }), dataObject),
+  'worker.thread.handback': rpc(z.object({
+    worker_id: id,
+    status: z.enum(['done', 'waiting']).optional(),
+    summary: text,
+    worth_remembering: text,
+  }), dataObject),
 };
 
 export type ProductCallMethod = keyof typeof productCalls;

@@ -548,8 +548,11 @@ CREATE TABLE IF NOT EXISTS pa_source_events (
  event_id INTEGER PRIMARY KEY AUTOINCREMENT, binding_id TEXT NOT NULL, source_event_id INTEGER,
  kind TEXT NOT NULL, conversation_id TEXT, message_id TEXT, payload_json TEXT NOT NULL DEFAULT '{}',
  policy_revision INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+ dedupe_key TEXT,
  UNIQUE(binding_id,source_event_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS pa_source_events_dedupe ON pa_source_events(binding_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pa_source_events_binding_message ON pa_source_events(binding_id, message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS pa_observations_scope_skipped ON pa_source_events(binding_id,message_id) WHERE state='scope_skipped';
 CREATE INDEX IF NOT EXISTS pa_observations_pending_revision ON pa_source_events(
  binding_id,COALESCE(json_extract(payload_json,'$.lifecycle_revision'),1),event_id,conversation_id,message_id
@@ -568,9 +571,19 @@ CREATE VIEW IF NOT EXISTS owner_direct_agent_messages AS
      WHERE cp.conversation_id=c.id AND agent.username='agent:'||a.agent_id)))
  WHERE m.sender_type='user'
  AND NOT EXISTS (SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=m.id AND d.representation_operation_id IS NOT NULL)
- AND ((m.sender_source_id IS NULL AND m.sender_user_id=COALESCE(
-       (SELECT b.owner_user_id FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id),
-       (SELECT u.id FROM users u WHERE u.owner_id=a.owner_id AND u.username NOT LIKE 'agent:%' AND u.username NOT LIKE 'shadow:%' AND u.username!='system' LIMIT 1)))
+ AND ((m.sender_source_id IS NULL
+       AND (c.external_source IS NULL
+         OR (c.config_agent_id=a.agent_id AND c.external_source='feishu' AND EXISTS (
+           SELECT 1 FROM agent_channels ch WHERE ch.agent_id=a.agent_id AND ch.provider='feishu' AND ch.enabled=1
+           AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id
+           AND c.external_chat_id='feishu:'||json_extract(ch.config_json,'$.app_id')||':dm:'||json_extract(ch.provider_runtime_json,'$.owner_open_id')))
+         OR (c.config_agent_id=a.agent_id AND c.external_source='wechat' AND EXISTS (
+           SELECT 1 FROM agent_channels ch WHERE ch.agent_id=a.agent_id AND ch.provider='wechat' AND ch.enabled=1
+           AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id
+           AND c.external_chat_id='wechat:'||json_extract(ch.config_json,'$.bot_id')||':dm:'||json_extract(ch.config_json,'$.owner_user_id'))))
+       AND m.sender_user_id=COALESCE(
+         (SELECT b.owner_user_id FROM personal_agent_bindings b WHERE b.agent_id=a.agent_id),
+         (SELECT u.id FROM users u WHERE u.owner_id=a.owner_id AND u.username NOT LIKE 'agent:%' AND u.username NOT LIKE 'shadow:%' AND u.username!='system' LIMIT 1)))
    OR (c.config_agent_id=a.agent_id AND c.external_source='feishu' AND EXISTS (
      SELECT 1 FROM agent_channels ch WHERE ch.agent_id=a.agent_id AND ch.provider='feishu' AND ch.enabled=1
      AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id AND m.sender_source_id=json_extract(ch.provider_runtime_json,'$.owner_open_id')
@@ -580,27 +593,36 @@ CREATE VIEW IF NOT EXISTS owner_direct_agent_messages AS
      AND ch.owner_id=a.owner_id AND ch.node_id=a.node_id AND m.sender_source_id=json_extract(ch.config_json,'$.owner_user_id')
      AND c.external_chat_id='wechat:'||json_extract(ch.config_json,'$.bot_id')||':dm:'||m.sender_source_id)));
 CREATE TRIGGER IF NOT EXISTS personal_observation_event AFTER INSERT ON conversation_events
-WHEN NEW.event_type IN ('message.created','message.completed','conversation.membership_changed','task_graph.changed')
+WHEN NEW.event_type IN ('message.created','message.completed') AND NEW.delivery_status != 'running'
 BEGIN
- INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at)
- SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at
+ INSERT OR IGNORE INTO pa_source_events(binding_id,source_event_id,kind,conversation_id,message_id,policy_revision,created_at,dedupe_key)
+ SELECT b.binding_id,NEW.event_id,NEW.event_type,NEW.conversation_id,NEW.message_id,p.revision,NEW.created_at,
+   CASE WHEN NEW.message_id IS NOT NULL THEN 'message:'||NEW.message_id END
  FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id
  JOIN agent_profiles a ON a.agent_id=b.agent_id
  WHERE b.status='active' AND NEW.conversation_id!=b.conversation_id
- AND (NEW.event_type NOT IN ('message.created','message.completed') OR
-   NOT EXISTS (SELECT 1 FROM provider_message_facts f WHERE f.message_id=NEW.message_id AND json_extract(f.facts_json,'$.scope_skipped')=1))
+ AND (
+   NEW.message_id IS NULL
+   OR NOT EXISTS (
+     SELECT 1 FROM pa_source_events existing
+     WHERE existing.binding_id=b.binding_id
+       AND existing.message_id=NEW.message_id
+       AND existing.kind IN ('message.created','message.completed')
+   )
+ )
+ AND NOT EXISTS (SELECT 1 FROM provider_message_facts f WHERE f.message_id=NEW.message_id AND json_extract(f.facts_json,'$.scope_skipped')=1)
  -- System-generated teardown completions (disabling an Agent or tightening collaboration scope)
  -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
  AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
  AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
  AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND u.username='agent:'||b.agent_id)
- AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind')='thread_unfollowed')
+ AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
    OR EXISTS (
      SELECT 1 FROM messages tm
      JOIN thread_follows f ON f.conversation_id=tm.conversation_id AND f.root_message_id=tm.thread_root_id AND f.following=1
-     JOIN users fu ON fu.id=f.user_id AND fu.username='agent:'||b.agent_id
+     JOIN users fu ON fu.id=f.user_id AND (fu.username='agent:'||b.agent_id OR f.user_id=b.owner_user_id)
      WHERE tm.id=NEW.message_id)
    OR EXISTS (SELECT 1 FROM conversations c WHERE c.id=NEW.conversation_id AND c.type='direct'))
  AND NOT EXISTS(SELECT 1 FROM pa_delegated_messages d WHERE d.message_id=NEW.message_id AND d.agent_id=b.agent_id AND d.representation_operation_id IS NOT NULL)
@@ -644,7 +666,7 @@ CREATE INDEX IF NOT EXISTS pa_contact_violations_counter ON pa_contact_violation
 CREATE TRIGGER IF NOT EXISTS personal_membership_revoked AFTER DELETE ON conversation_participants BEGIN
  INSERT INTO pa_source_events(binding_id,kind,payload_json,policy_revision,created_at)
  SELECT b.binding_id,'source.revoked',json_object('conversation_id',OLD.conversation_id),p.revision,strftime('%Y-%m-%dT%H:%M:%fZ','now')
- FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id WHERE (b.owner_user_id=OLD.user_id OR EXISTS(SELECT 1 FROM users WHERE id=OLD.user_id AND username='agent:'||b.agent_id))
+ FROM personal_agent_bindings b JOIN pa_policies p ON p.binding_id=b.binding_id WHERE b.status='active' AND (b.owner_user_id=OLD.user_id OR EXISTS(SELECT 1 FROM users WHERE id=OLD.user_id AND username='agent:'||b.agent_id))
  AND NOT EXISTS(SELECT 1 FROM conversation_participants cp JOIN users u ON u.id=cp.user_id WHERE cp.conversation_id=OLD.conversation_id AND (cp.user_id=b.owner_user_id OR u.username='agent:'||b.agent_id));
  UPDATE pa_operations SET state='invalidated',verdict_ref=NULL WHERE conversation_id=OLD.conversation_id AND state IN ('prepared','allowed');
 END;
@@ -1157,3 +1179,40 @@ AFTER DELETE ON messages
 BEGIN
   DELETE FROM messages_fts WHERE message_id = OLD.id;
 END;
+
+CREATE TABLE IF NOT EXISTS agent_health (
+  agent_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'healthy',
+  health_epoch INTEGER NOT NULL DEFAULT 0,
+  failure_category TEXT,
+  failed_model TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_failure_at TEXT,
+  last_failure_turn_id TEXT,
+  detail TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_bounces (
+  conversation_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  notify_agent_id TEXT NOT NULL,
+  health_epoch INTEGER NOT NULL,
+  notice_message_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, failed_agent_id, notify_agent_id, health_epoch)
+);
+
+CREATE TABLE IF NOT EXISTS agent_failure_notices (
+  relay_task_id TEXT PRIMARY KEY,
+  notice_message_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  failed_agent_id TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  active_retry_relay_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_failure_notices_message ON agent_failure_notices(notice_message_id);
+CREATE INDEX IF NOT EXISTS agent_failure_notices_retry ON agent_failure_notices(active_retry_relay_id);

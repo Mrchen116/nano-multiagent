@@ -1,6 +1,6 @@
 # gateway (personal_assistant) Specification
 
-> 对齐: feat-902
+> 对齐: feat-926
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
 
@@ -19,7 +19,7 @@
 | Area | Covers | Requirements |
 |---|---|---|
 | [Routing and Delivery](routing-delivery.md) | 入站路由、逐消息时间与实际入口、会话控制与图文/文件投递、后台 Agent / Workflow 原始返回、self-evolution 维护隔离与重放去重、按需原始历史导出、跨机文件交接与附件下载 | 26 |
-| [Global Agent](global-agent.md) | 跨聊天主上下文、Inbox 消费、聊天搜索与回查、成员查询、完整事项单一执行者、跨运行时 Worker 动态引擎与模型选择及越权拒绝边界、统一只读观测与克制读取、日常直接处理、主会话协调交付、纯对外显式发送、目标群及私聊复核与控制命令、任务过程沟通与内部收尾、岗位两阶段主动筹划与原会话低噪触达、主 Agent 专属产品聊天工具 | 26 |
+| [Global Agent](global-agent.md) | 跨聊天主上下文、Inbox 消费、聊天搜索与回查、成员查询、完整事项单一执行者、受支持话题可选直交一级 Worker 协作与确定性护栏、跨运行时 Worker 动态引擎与模型选择及越权拒绝边界、统一只读观测与克制读取、日常直接处理、主会话协调交付、纯对外显式发送、目标群及私聊复核与控制命令、任务过程沟通与内部收尾、岗位两阶段主动筹划与原会话低噪触达、主 Agent 专属产品聊天工具、全局运行健康态上报与协作对端不可用及失败反馈 | 28 |
 | [Service Lifecycle](service-lifecycle.md) | 同源安装与空节点设置、主动更新和回退、Desktop 单实例接管与环境复用、节点启停、独立 Agent 停用、永久删除与只读管理、macOS 登录自启与异常恢复、IM WS、reconnect/ack、auto-bind、默认本机 home/workspace、cache warning | 19 |
 | [Agent Capabilities](agent-capabilities.md) | 模型与运行配置、节点多引擎开放（含本地自定义 ACP v1 执行引擎、密文隔离与零 Token 动态模型发现缓存）、在线节点免重启热更新执行引擎与审批模型、Global/PA 执行引擎与单引擎模型策略、Feature 与工具选择（含全局模式主动筹划、宿主浏览器/桌面控制与全模式根固定通用凭据/动态 MCP 能力）、Skill（含 PA 根会话专属轻量国内生活生态目录 `nano-pa-ecosystem`）和插件、委派、上下文与分层主动性记忆校准、统一凌晨 Dreaming 及模型调用恢复 | 74 |
 | [Tool Approval](tool-approval.md) | 自动审批策略、审核模型、授权上下文、只读调查、原始指令完整性、共享宿主电脑操作审批及通用凭据/动态 MCP 独立 fail-closed 与续办交互审批边界 | 12 |
@@ -28,7 +28,7 @@
 | [Workflows](workflows.md) | Web/外部 IM 的 Workflow 来源、能力开关、运行时查询控制、权限路由与投递 | 9 |
 | [External Channels](external-channels.md) | Feishu 与个人微信外部 channel、扫码连接与仅本人准入、富文本/卡片/合并转发与多模态媒体消息、IM 托管配置、多 Bot 与多 provider 隔离、listener/poller lifecycle、trigger source、reply mirror、运行信息页脚、控制文本、群聊上下文、原生卡片与微信文本权限审批、shadow sync、offline autonomy、隔离、限定附件来源 | 19 |
 | [Task Graphs](task-graphs.md) | 会话内渐进式任务图协作、真实 Agent 授权、本人 doing 边沿单次唤醒、可选定时或静默等待、停止恢复、停用冻结与真人指定恢复、原子修改与未知回执、拒绝后独立推进与显式暂停 | 23 |
-| [Personal Agent](personal-agent.md) | 可信主人与参与关系、团队公开下唯一主人委托与非主人三分流边界、双身份历史、观察背景批次、平时轻量记账与夜间深度筹划及实质早报、来源限制与对外披露及零隐私礼貌回复边界、代表用户发送与原委托延续、消息级准入、主PA安全处置、冻结图片与任务卡审核、按主人明确要求聊天创建独立 Agent、收件来源原会话链接与汇报克制附链；通用能力复用 Global | 22 |
+| [Personal Agent](personal-agent.md) | 可信主人与参与关系、团队公开下唯一主人委托与非主人三分流边界、双身份历史、观察背景批次、平时轻量记账与夜间深度筹划及实质早报、来源限制与对外披露及零隐私礼貌回复边界、代表用户发送与原委托延续、消息级准入、主PA安全处置、冻结图片与任务卡审核、按主人明确要求聊天创建与查看/修改名下其他独立 Agent、收件来源原会话链接与汇报克制附链；通用能力复用 Global | 23 |
 | [Event Sources](event-sources.md) | 通用外部主动事件源多实例加密同步与离线自治、节点托管本地监听子进程协议、独立 Event Inbox 静默入箱与及时唤醒、重复投递幂等与停用隔离、不可信外部输入与审批边界、内置官方源 Gmail 增量监听与授权失效诊断 | 5 |
 
 ## Maintenance Rule

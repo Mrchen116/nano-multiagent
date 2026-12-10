@@ -1,6 +1,7 @@
 import type { PersonalAgentIdentity } from './personal-agent.js';
 export * from './personal-agent.js';
 export * from './agent-lifecycle.js';
+export * from './agent-health.js';
 export * from './collaboration.js';
 export * from './agent-deletion.js';
 export * from './credential-requests.js';
@@ -68,7 +69,7 @@ export interface RelayInput {
     sender_type: string;
     thread_root_message_id?: string | null;
     pa_agent_id?: string;
-    system_notice?: {kind:string}|null;
+    system_notice?: ({kind:string} & Record<string, unknown>)|null;
     created_at?: string;
     timezone?: string | null;
     sender?: {display_name?: string};

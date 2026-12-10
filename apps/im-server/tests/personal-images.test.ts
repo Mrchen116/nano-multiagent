@@ -5,9 +5,10 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {personalFixture} from './personal-fixture.js';
+import {decodePersonalImages} from '../src/personal-images.js';
 
 it.each(['png','jpeg','webp'] as const)('freezes and copies the exact decoded %s image after independent review',async format=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
  const root=mkdtempSync(join(tmpdir(),'pa-image-'));ctx.dbPath=join(root,'im.db');mkdirSync(join(root,'message-images'));
  try {
@@ -32,7 +33,7 @@ it.each(['png','jpeg','webp'] as const)('freezes and copies the exact decoded %s
 });
 
 it('rejects fake media and changed resources, and never sends a denied image',async()=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  const root=mkdtempSync(join(tmpdir(),'pa-image-risk-'));ctx.dbPath=join(root,'im.db');mkdirSync(join(root,'message-images'));
  try {
   const install=(bytes:Buffer,mime:string)=>{
@@ -67,7 +68,6 @@ it('requires the PA itself to be allowed to post before preparing a screenshot',
 
 it('requires a new image review when nonparticipants gain access to the destination', async () => {
   const {ctx, db, service, principal, args} = personalFixture();
-  ctx.gateway.groupReply = vi.fn();
   db.prepare("UPDATE conversations SET type='group', visibility='private' WHERE id='peer'").run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
   const root = mkdtempSync(join(tmpdir(), 'pa-image-audience-'));
@@ -91,5 +91,68 @@ it('requires a new image review when nonparticipants gain access to the destinat
     expect(db.prepare("SELECT count(*) n FROM messages WHERE conversation_id='peer'").get()!.n).toBe(0);
   } finally {
     rmSync(root, {recursive:true, force:true});
+  }
+});
+
+
+it('allows up to 9 images (<= 36 MiB total) via Markdown links, attaches matched_sources for non-private review, and rejects 10 images or > 36 MiB', async () => {
+  const { ctx, db, service, principal, args } = personalFixture();
+  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
+  const root = mkdtempSync(join(tmpdir(), 'pa-image-nine-'));
+  ctx.dbPath = join(root, 'im.db');
+  mkdirSync(join(root, 'message-images'));
+  try {
+    const urls: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const tag = String(i).padStart(2, '0');
+      const bytes = await sharp({ create: { width: 8 + i, height: 8, channels: 3, background: { r: i * 20, g: 40, b: 80 } } }).png().toBuffer();
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      writeFileSync(join(root, 'message-images', `img-${tag}`), bytes);
+      db.prepare('INSERT INTO message_images VALUES(?,?,?,?,?,?,?,?)').run(`img_${tag}`, 'chat', `uploaded-${tag}`, sha, 'image/png', `report-${tag}.png`, bytes.length, `img-${tag}`);
+      db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .run(`m_owner_${tag}`, 'chat', 'u1', 'user', `Report photo ${tag}`, JSON.stringify([{ url: `/im/v1/conversations/chat/images/img_${tag}`, file_name: `report-${tag}.png`, content_type: 'image/png' }]), 'completed', `2026-12-09T10:00:${tag}Z`);
+      urls.push(`![report-${tag}](/im/v1/conversations/chat/images/img_${tag})`);
+    }
+    // 6 images (previously blocked at 5) and 9 images both succeed.
+    const six = await service.actions.prepareChecked(principal, {
+      ...args,
+      request_key: 'six-photos',
+      conversation_id: 'peer',
+      content: urls.slice(0, 6).join('\n'),
+    });
+    expect(six.evidence.payload.attachment_snapshots).toHaveLength(6);
+    expect(six.evidence.payload.attachment_snapshots[0]).toMatchObject({
+      image: true,
+      content_review: 'on_demand_image',
+      matched_sources: [expect.objectContaining({ conversation_id: 'chat', message_id: 'm_owner_01', is_owner: true })],
+    });
+
+    const nine = await service.actions.prepareChecked(principal, {
+      ...args,
+      request_key: 'nine-photos',
+      conversation_id: 'peer',
+      content: urls.slice(0, 9).join('\n'),
+    });
+    expect(nine.evidence.payload.attachment_snapshots).toHaveLength(9);
+
+    // 10 images exceed the 9-image limit.
+    await expect(service.actions.prepareChecked(principal, {
+      ...args,
+      request_key: 'ten-photos',
+      conversation_id: 'peer',
+      content: urls.join('\n'),
+    })).rejects.toThrow('attachment_image_limit');
+
+    // Total size > 36 MiB (e.g. 5 images x 8 MiB = 40 MiB) exceeds the 36 MiB review limit.
+    const pngBytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).png().toBuffer();
+    const oversizedTotal = Array.from({ length: 5 }, (_, idx) => ({
+      content_type: 'image/png',
+      byte_size: 8 * 1024 * 1024,
+      bytes: pngBytes,
+      resource_id: `big_${idx}`,
+    }));
+    await expect(decodePersonalImages(oversizedTotal)).rejects.toThrow('attachment_image_limit');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

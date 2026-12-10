@@ -7,7 +7,7 @@ import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
 import type { CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
-import { identityHttp, type LoginInput, type RegisterInput } from './im-identity-http.js';
+import { identityHttp, type LoginInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'ANY';
 type BodyMode = 'none' | 'json' | 'optional-json' | 'proxy';
@@ -105,6 +105,7 @@ export const desktopHttp = {
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
+  authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
   authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
   authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
   imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
@@ -180,6 +181,7 @@ interface Bodies {
   trajectoryPrepare: {agent_id: string; session_id: string};
   authLogin: LoginInput;
   authRegister: RegisterInput;
+  authSetup: SetupInput;
   authRefresh: EmptyAction;
   authLogout: EmptyAction;
 }

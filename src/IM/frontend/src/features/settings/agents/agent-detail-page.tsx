@@ -25,7 +25,7 @@ import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../../i18n";
 import { createConversation } from "../../chat/chat-api";
-import { Avatar, agentAvatarId } from "../../chat/components/avatar";
+import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
 import { AgentsRailDesktop } from "./agents-rail-desktop";
 import {
   effectiveReasoningModel,
@@ -1566,7 +1566,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               ‹
             </button>
           )}
-          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={displayedNodeStatus === "online" ? "online" : "offline"} />
+          <Avatar id={agentAvatarId(draft.agent_id)} size={32} status={agentPresenceStatus(displayedNodeStatus, draft.health)} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="im-agent-panel-title-line">
               <h2 className="im-agent-panel-title">{draft.display_name || draft.agent_id}</h2>

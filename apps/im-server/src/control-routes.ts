@@ -7,6 +7,7 @@ import {all, one, fail, body, query, now, type ImContext, type Row} from './cont
 import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdmin} from './identity.js';
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {registerAgentLifecycleRoutes} from './agent-lifecycle.js';
+import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
@@ -438,6 +439,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         ].map((k) => [k, p[k] ?? null]),
       ),
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
+      health: projectAgentHealthForViewer(readAgentHealth(ctx.db, String(p.agent_id)), true),
     }));
   }});
   const settingsProfile = (req: FastifyRequest) => {

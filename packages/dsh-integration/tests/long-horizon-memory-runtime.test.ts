@@ -40,7 +40,7 @@ export function apply(ctx) {
   const steps = new Map();
   ctx.on('llm/stream', async function* (o) {
     const sid = String(o.sessionId || '');
-    appendFileSync(process.env.DSH_HOME + '/calls.jsonl', JSON.stringify({ sessionId: sid, system: o.system, messages: o.messages }) + '\\n');
+    appendFileSync(process.env.DSH_HOME + '/calls.jsonl', JSON.stringify({ sessionId: sid, system: o.systemPrompt ?? o.system ?? (o.messages || []).filter(m => m.role === 'system'), messages: o.messages }) + '\\n');
     const step = steps.get(sid) || 0;
     steps.set(sid, step + 1);
     if (sid.startsWith('dreaming-')) {
@@ -216,9 +216,11 @@ export function apply(ctx) {
       const snapshotOf = (call: { messages: Array<{ source?: { kind?: string } }> }) =>
         JSON.stringify(call.messages.find(m => m.source?.kind === 'runtime-context') ?? call.messages[1]);
 
-      // Foreground 3-role separation + 3A/3B calibration + _index.md NOT injected into always-loaded context
+      // Foreground 3-role separation + 3A/3B calibration + live-state priority + _index.md NOT injected into always-loaded context
       const paSnapshot = snapshotOf(paCalls[0]!);
-      expect(paSnapshot).toContain('when the owner gives an explicit request in the current turn');
+      expect(paSnapshot).toContain('when the owner gives an explicit request in the current turn and there is no conflicting fresher live tool or system state');
+      expect(paSnapshot).toContain('## Before acting from memory');
+      expect(paSnapshot).toContain('always trust the live observation and act on it');
       expect(paSnapshot).toContain('A non-owner requester is never your principal.');
       expect(paSnapshot).toContain('workstreams/completed/');
       expect(paSnapshot).toContain('timeline/daily/');
@@ -227,21 +229,30 @@ export function apply(ctx) {
       expect(paSnapshot).not.toContain('projects/completed/');
       expect(paSnapshot).not.toContain('<memory_index>');
 
+      const paSystem = JSON.stringify(paCalls[0]!.system);
+      expect(paSystem).toContain('Crewden IM conversations where the recipient');
+      expect(paSystem).toContain('NEVER include Crewden internal conversation or message links');
+
       const gexpSnapshot = snapshotOf(gexpCalls[0]!);
+      expect(gexpSnapshot).toContain('## Before acting from memory');
       expect(gexpSnapshot).toContain('projects/completed/');
       expect(gexpSnapshot).toContain('work-history/');
       expect(gexpSnapshot).toContain('proactivity-signals.md');
       expect(gexpSnapshot).not.toContain('workstreams/completed/');
+      expect(JSON.stringify(gexpCalls[0]!.system)).toContain('never write them into external system tools');
 
       const singleSnapshot = snapshotOf(singleCalls[0]!);
+      expect(singleSnapshot).toContain('## Before acting from memory');
       expect(singleSnapshot).toContain('projects/completed/');
       expect(singleSnapshot).toContain('work-history/');
       expect(singleSnapshot).not.toContain('proactivity-signals.md');
       expect(singleSnapshot).not.toContain('workstreams/completed/');
+      expect(JSON.stringify(singleCalls[0]!.system)).toContain('external system tools');
 
-      // Dreaming first turn had <memory_index> pre-injected (via in-memory fallback when missing on disk)
+      // Dreaming first turn had compact <memory_index> pre-injected (no aliases bloat)
       const dreamFirstUser = JSON.stringify(dreamCalls[0]!.messages);
       expect(dreamFirstUser).toContain('<memory_index>');
+      expect(dreamFirstUser).not.toContain('aliases:');
       // Dreaming attempt to write _index.md was denied by tools/pre-execute
       const dreamSecond = JSON.stringify(dreamCalls[1]!.messages);
       expect(dreamSecond).toContain('_index.md is host-managed');

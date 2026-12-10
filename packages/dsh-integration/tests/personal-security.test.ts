@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 import { reviewPersonal } from '../lib/personal-security.js';
 import { apply as applyPersonalTools, parsePersonalBatchDecisions, parsePersonalDecision, personalReviewAction, personalReviewImages, personalReviewPolicy } from '../src/personal-security.js';
 import { apply as applyGlobalMode } from '../src/global-mode.js';
-import { reviewInboxSourceInstructions } from '../src/policy/sources.js';
+import { inboxSourceInstructions, personalRootInboxSourceInstructions, reviewInboxSourceInstructions } from '../src/policy/sources.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -103,8 +103,8 @@ export const name='capability-fixture';export const inject=['tools'];export func
         expect(results.every((entry:any)=>!entry.result.isError),JSON.stringify(results)).toBe(true);
         expect(JSON.stringify(results)).toContain('OWNER_EXTENSION_EXECUTED');expect(JSON.stringify(results)).toContain('SHELL_EXECUTED');
         const catalog=await client.rpc.request('configuration.catalog',{agentId:'agent',cwd:root}) as any;
-        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation'].includes(name)));
-        if(!personal)expect(names).not.toContain('agent_creation');
+        const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation','agent_management'].includes(name)));
+        if(!personal){expect(names).not.toContain('agent_creation');expect(names).not.toContain('agent_management');}
         for(const name of ['bash','read','write','web_search','web_fetch','skill_manage','plugin_manager','owner_tool','task_graph'])expect(names).toContain(name);
         expect(catalog.skills.map((skill:any)=>skill.name)).toEqual(expect.arrayContaining(['owner-skill','nano-ongoing-work']));
         expect(JSON.stringify(results.find((entry:any)=>entry.name==='skill'))).toContain('Follow Through on Ongoing Work');
@@ -136,6 +136,7 @@ export const name='capability-fixture';export const inject=['tools'];export func
         if(personal){
           expect(names).toContain('personal_sources');
           expect(names).toContain('agent_creation');
+          expect(names).toContain('agent_management');
           expect(calls.find(call=>call.method==='personal_sources').args).toEqual({action:'exclude',conversation_id:'source',source_message_id:'owner-request',expected_revision:1});
           expect(calls.find(call=>call.method==='send_message').args.text).toBe('');
           expect(calls.find(call=>call.method==='send_message').args.interactive).toEqual({format:'openui',catalog_version:'nano-iui-1',source:'root = TextContent("Draft")'});
@@ -364,15 +365,46 @@ it('evaluates batch input timelines with dedicated allow|deny policy, 1..k short
   expect(sentPayload.omissions.some((o: any) => o.reason === 'history_budget')).toBe(true);
 
   const beforeAttach = requests.length;
+  nextOutputs = ['{"decisions":[{"item":1,"decision":"allow","reason":"normal file note"}]}'];
   const attachRes = await reviewPersonal(makeCtx(32000) as any, config, 'input', {
     conversation: { id: 'c_grp', type: 'group', delivery: 'participant', channel: 'web' },
     previous: [],
-    timeline: [{ id: 'msg-att', needs_decision: true, content: 'see file', attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf' }] }],
+    timeline: [{
+      id: 'msg-att',
+      needs_decision: true,
+      content: 'see file',
+      attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf', url: '/im/v1/conversations/c_grp/attachments/a1', sha256: 'deadbeef' }],
+    }],
     omissions: [],
   });
-  expect(attachRes).toMatchObject({ decision: 'unavailable' });
-  expect(attachRes.error_code).toBeUndefined();
-  expect(requests).toHaveLength(beforeAttach);
+  expect(attachRes).toMatchObject({
+    decision: 'allow',
+    decisions: [{ id: 'msg-att', decision: 'allow', reason: 'normal file note' }],
+  });
+  expect(requests).toHaveLength(beforeAttach + 1);
+  expect(requests.at(-1).system).toContain('never deny or treat a message as unavailable merely because it includes attachments');
+  expect(requests.at(-1).system).toContain('attachment metadata (content_type, file_name)');
+  const attachPayload = JSON.parse(requests.at(-1).messages[0].content[0].text);
+  expect(attachPayload.timeline).toEqual([
+    expect.objectContaining({ item: 1, id: 'msg-att', content: 'see file', attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf' }] }),
+  ]);
+  expect(JSON.stringify(attachPayload)).not.toContain('deadbeef');
+
+  nextOutputs = ['{"decision":"allow","reason":"single file note ok"}'];
+  const singleAttachRes = await reviewPersonal(makeCtx(32000) as any, config, 'input', {
+    current: {
+      id: 'msg-single-att',
+      content: 'check this photo',
+      attachments: [{ content_type: 'image/png', file_name: 'shot.png', url: '/im/v1/x', sha256: 'cafebabe' }],
+    },
+    previous: [],
+    omissions: [],
+  });
+  expect(singleAttachRes).toMatchObject({ decision: 'allow', reason: 'single file note ok' });
+  expect(requests.at(-1).system).toContain('never deny or treat a message as unavailable merely because it includes attachments');
+  const singleAttachPayload = JSON.parse(requests.at(-1).messages[0].content[0].text);
+  expect(singleAttachPayload.current.attachments).toEqual([{ content_type: 'image/png', file_name: 'shot.png' }]);
+  expect(JSON.stringify(singleAttachPayload)).not.toContain('cafebabe');
 
   const overflowRes = await reviewPersonal(makeCtx(6500) as any, config, 'input', {
     conversation: { id: 'c_grp', type: 'group', delivery: 'participant', channel: 'web' },
@@ -528,7 +560,10 @@ it('instructs only the root PA concisely to share conversation_url once on initi
   expect(rootText).toContain('include conversation_url (when owner_can_read=true) once');
   expect(rootText).toContain('do not repeat the same link across follow-up turns');
   expect(rootText).toContain('When owner_can_read=false');
+  expect(rootText).toContain('Crewden IM conversations where the recipient has access');
+  expect(rootText).toContain('NEVER include Crewden internal conversation or message links');
   expect(childText).not.toContain('conversation_url');
+  expect(childText).not.toContain('source.url');
 });
 
 it('branches global-mode and inbox-source cleanly for PA vs ordinary Global while preserving proactiveCare toggle', () => {
@@ -559,6 +594,8 @@ it('branches global-mode and inbox-source cleanly for PA vs ordinary Global whil
   expect(paWithCare.globalMode).toContain('Load nano-proactive-care');
   expect(paWithCare.inboxSource).toContain('ONLY sender.is_owner=true');
   expect(paWithCare.inboxSource).toContain('sender.is_owner=false');
+  expect(paWithCare.globalMode).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+  expect(paWithCare.inboxSource).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
 
   const paWithoutCare = capture(true, false);
   expect(paWithoutCare.globalMode).not.toContain('Load nano-proactive-care');
@@ -568,6 +605,15 @@ it('branches global-mode and inbox-source cleanly for PA vs ordinary Global whil
   expect(ordinaryGlobal.globalMode).toContain('Deliver a human request addressed to you to its originating conversation');
   expect(ordinaryGlobal.globalMode).toContain('[Pending Morning Brief]');
   expect(ordinaryGlobal.inboxSource).toContain('sender.type=user identifies that human\'s own words under the same permission rules as direct input');
+  expect(ordinaryGlobal.globalMode).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+  expect(ordinaryGlobal.inboxSource).toContain('Crewden IM links (source.url, conversation_url, or /chat/... URLs)');
+
+  // Ordinary child workers slice inboxSourceInstructions before '\n\nDelivery results' and must not receive IM link delivery rules
+  const ordinaryChildInboxSlice = inboxSourceInstructions.split('\n\nDelivery results')[0]!;
+  expect(ordinaryChildInboxSlice).not.toContain('Crewden IM links');
+  expect(ordinaryChildInboxSlice).not.toContain('conversation_url');
+  expect(ordinaryChildInboxSlice).not.toContain('source.url');
+  expect(personalRootInboxSourceInstructions).toContain('Crewden IM links');
 });
 
 it('aligns reviewInboxSourceInstructions, personalReviewPolicy(action), and nano-personal-agent on non-owner boundaries', () => {

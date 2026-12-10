@@ -6,7 +6,7 @@ export const approvalAuditSchema = z.object({
   consecutive: z.number(), total: z.number(), reviewer: z.object({ provider: z.string(), model: z.string() }).optional(),
   // Accept legacy persisted 'nano' rows on read and normalize them to canonical 'cc'.
   rules: z.enum(['cc', 'codex', 'dsh', 'nano']).transform((value): 'cc' | 'codex' | 'dsh' => value === 'nano' ? 'cc' : value).optional(), elapsedMs: z.number().optional(), usage: z.unknown().optional(),
-  metadata: z.object({ sessionId: z.string().optional(), contextMode: z.string().optional(), risk: z.string().optional(), authorization: z.string().optional() }).optional(),
+  metadata: z.object({ sessionId: z.string().optional(), contextMode: z.string().optional(), risk: z.string().optional(), authorization: z.string().optional(), resampled: z.boolean().optional() }).optional(),
 });
 export type ApprovalAudit = z.infer<typeof approvalAuditSchema>;
 

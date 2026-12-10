@@ -2,11 +2,27 @@
 
 本机开发运行 TypeScript IM + Node + DSH，生产拓扑另见 [fleet](prod-fleet.md)。临时验证用 [worktree 隔离脚本](../development/worktree-runtime.md)，不要占生产 `8011` 或复用生产数据。
 
+## Docker 一键自托管
+
+单容器镜像内置已构建的 IM 服务端、Web 前端与轨迹查看器，使用 Node 24 内置 `node:sqlite`，挂载 `/data` 即可持久保存数据库、上传文件与自动生成的会话密钥 `/data/.im_jwt_secret`：
+
+```bash
+docker run -d \
+  --name crewden-im \
+  -p 8011:8011 \
+  -v crewden-data:/data \
+  ghcr.io/mrchen116/crewden-im:latest
+```
+
+- **首次初始化管理员**：全新空库（尚无真人账号且未初始化组织）首次访问 `/`、`/login` 或 `/register` 时自动进入一次性 `/setup` 页面创建管理员并登录，完成后永久关闭；也可提前执行 `pnpm im init-admin` 跳过该向导。
+- **公网 / 局域网地址**：`IM_PUBLIC_URL` 须与浏览器实际访问 Origin 一致（本机默认 `http://localhost:8011`，自动兼容同端口 `127.0.0.1`）。局域网明文 HTTP（RFC1918 / `.local`）须同时设置 `IM_ALLOW_PRIVATE_HTTP=1` 才开放桌面端下载与连接入口；公网暴露须使用 HTTPS 反向代理。
+- **官方下载清单回退**：未配置 `IM_NODE_RELEASE_DIR` 与 `IM_RELEASE_BASE_URL` 时，IM 默认非阻塞同步官方 GitHub Release 清单并经 `parseReleaseManifest` 校验，离线环境优雅降级且可设 `IM_OFFICIAL_RELEASE_FALLBACK=0` 关闭；配置本地目录时本地清单始终优先。完整 Compose 模板见仓库根目录 [`docker-compose.yml`](../../docker-compose.yml)。
+
 ## 准备
 
 先按 [开发环境](../development/local-development.md) 安装并构建后端与 Web。配置 `~/.nanoassistant/config.yaml`，字段见 [Gateway](gateway.md)。
 
-为本地 IM 准备持久、私有 JWT secret，并在同一启动环境设置 `IM_JWT_SECRET`。已有数据库重启不能更换此密钥。可设置 `IM_DB_PATH`、`IM_UPLOAD_DIR`、`IM_FRONTEND_DIST_DIR` 为明确的绝对路径；默认分别为 `data/im_service.sqlite3`、`data/uploads` 与仓内 `src/IM/frontend/dist`。
+非 `IM_PUBLIC_MODE=1` 模式下未显式设置 `IM_JWT_SECRET` 时，IM 会在数据库所在目录自动生成并持久化 `.im_jwt_secret`（权限 `0600`）；公网严格模式（`public-server` / `IM_PUBLIC_MODE=1`）仍要求显式提供至少 32 字符的持久 `IM_JWT_SECRET`。已有数据库重启不能更换此密钥。可设置 `IM_DB_PATH`、`IM_UPLOAD_DIR`、`IM_FRONTEND_DIST_DIR` 为明确的绝对路径；默认分别为 `data/im_service.sqlite3`、`data/uploads` 与仓内 `src/IM/frontend/dist`。
 
 ## iOS 语音输入
 
@@ -14,7 +30,7 @@
 
 ## 内网部署与 Windows 首次连接
 
-1. 在 Linux 上检出与所选 Windows Desktop 安装包配套的发布标签，再按 [README 的构建和管理员初始化步骤](../../README.md#自行部署-im) 构建 IM 与 Web。定制候选包应配套使用同一源码。仅根据仓库默认分支部署，可能得到尚未提供 Desktop 安装接口的旧服务。
+1. 在 Linux 上检出与所选 Windows Desktop 安装包配套的发布标签，再按 [README.zh-CN 的源码构建与管理员初始化步骤](../../README.zh-CN.md#从源码构建运行) 构建 IM 与 Web。定制候选包应配套使用同一源码。仅根据仓库默认分支部署，可能得到尚未提供 Desktop 安装接口的旧服务。
 2. 从该版本成功的 `Publish Node installer` 运行取得 `node-manifest-X.Y.Z` artifact，将其中的 `manifest.desktop-win32-x64.json` 放入 IM 的发布目录。例如，设好所选运行的 `RUN_ID` 和版本号 `VERSION` 后，在 Linux 上执行：
 
    ```bash

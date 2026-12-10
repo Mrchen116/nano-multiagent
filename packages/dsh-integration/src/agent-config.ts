@@ -27,7 +27,7 @@ import { registerCredentialAndMcpTools } from './credentials/tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
 interface PresetScope { agentId: string; ctx: Context; features: Map<string, Fiber> }
-interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber }
+interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber; disposeThreadTools?: () => void }
 declare module '@deepseek-ai/cordis' { interface Context { nanoConfiguration: ConfigurationScopes } }
 
 /** Keeps inherited tool contributions filterable and history configuration Agent-local. */
@@ -112,8 +112,17 @@ export class ConfigurationScopes extends Service {
       )
       .sort();
   }
-  /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat changes). */
-  refreshTools(agentId: string): void {
+  /** Refresh tool restrictions for all live scopes belonging to an Agent (e.g. after seat or thread-binding changes). */
+  refreshTools(agentId: string, releasedWorkerId?: string): void {
+    if (releasedWorkerId) {
+      for (const scope of this.agents.values()) {
+        if (scope.agent.id === releasedWorkerId && scope.disposeThreadTools) {
+          const dispose = scope.disposeThreadTools;
+          scope.disposeThreadTools = undefined;
+          dispose();
+        }
+      }
+    }
     this.tools.update(agentId);
   }
   private async maintain(agentId: string, job: () => Promise<void>): Promise<void> {
@@ -272,7 +281,17 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     } });
     for (const preset of this.presets) if (preset.agentId === config.agentId) await this.features(preset);
     scope.skills = agent.ctx.plugin(Skills, {config, isWorkWorker, isInternalChild: internal}); await scope.skills.await();
-    if (internal && role !== 'subagent') GlobalMode.registerChildGuidance(agent.ctx, config.mode !== 'global', role === 'worker' || role === 'worker-fork', this.host.tools.get('send_message'));
+    const isThreadWorker = role === 'worker' && this.host.get('nanoWorkers')?.isThreadDelegated(agent.id) === true;
+    if (internal && role !== 'subagent') {
+      scope.disposeThreadTools = GlobalMode.registerChildGuidance(
+        agent.ctx,
+        config.mode !== 'global',
+        role === 'worker' || role === 'worker-fork',
+        this.host.tools.get('send_message'),
+        isThreadWorker,
+        config.features?.intelligent_ui !== false,
+      );
+    }
     else if (!internal && config.mode === 'global') {
       await this.mountDelegation(scope);
       await agent.ctx.plugin(GlobalMode,{mode:config.mode,personal:!!config.personal,proactiveCare:Skills.allowsProactiveCareSkill(config, false)}).await();

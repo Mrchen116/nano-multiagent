@@ -14,7 +14,20 @@ it("never caches the frontend entrypoint on direct or SPA routes", async () => {
   writeFileSync(join(dir,'assets','index-abcdefgh.js'),'hashed bundle');
   const app = await createServer({ dbPath: join(dir, "im.sqlite3"), publicUrl: "https://nano.example", frontendDistDir: dir });
   try {
-    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat"]) {
+    // Blank instance redirects `/` to `/setup` without caching before initialization.
+    const blankRoot = await app.inject("/");
+    expect(blankRoot.statusCode).toBe(302);
+    expect(blankRoot.headers.location).toBe("/setup");
+    expect(blankRoot.headers["cache-control"]).toContain("no-store");
+
+    const setup = await app.inject({
+      method: "POST",
+      url: "/im/v1/auth/setup",
+      payload: { username: "admin", password: "password-123" },
+    });
+    expect(setup.statusCode).toBe(201);
+
+    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup"]) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toContain("no-store");

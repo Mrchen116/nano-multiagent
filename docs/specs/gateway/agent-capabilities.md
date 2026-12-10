@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Agent Capabilities Specification
 
-> 对齐: feat-908
+> 对齐: feat-925
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -236,13 +236,19 @@ Gateway 对 model、PromptSlots、skills、tools 与内核 features 使用同一
 
 ### Requirement: 每模型推理能力由 Gateway 配置声明并安全上报
 
-运维者可在 Gateway config 的 `llm.providers[].models[]` 条目配置 `reasoning: fixed`，或配置含 `default` 与 `levels` 的可调能力。Gateway 只向 IM 上报可调档位、推荐 default 或 fixed 状态；不上传静态请求 body。错误的 reasoning 配置使 Gateway 在启动期拒绝运行。
+运维者可在 Gateway config 的 `llm.providers[].models[]` 条目配置 `reasoning: fixed`、含 `default` 与 `levels` 的 `reasoning` 可调能力，或在自定义 API 模型中通过 `reasoning_efforts` 字典声明各档位及其上游 API 参数值（`off` 为 `null` 表示关闭思考；`google-generative-ai` 协议仅接受 `minimal`、`low`、`medium`、`high` 四档且参数值与档位名相同）。对于未显式覆写推理配置的内置服务商模型（`native: true`），Gateway 通过 DSH 公开目录解析自动继承该模型内置支持的推理档位与默认项，不在下发给运行时适配器时覆写其原生参数映射，并在配置应用与运行时同样校验 `reasoning_effort` 合法性。Gateway 向 IM 统一上报可调档位（含规范顺序 `levels` 与合法 `default`，同时反映到 `/effort` 命令与 DSH worker 候选目录）、`fixed` 状态或未声明状态，不上传静态请求 body 或凭据。错误的 reasoning / `reasoning_efforts` 配置使 Gateway 在启动期或模型保存校验时拒绝生效。
 
 #### Scenario: 配置新增或调整模型档位后 IM 无需发布即可使用
-- **GIVEN** 运维者更新某节点模型的 reasoning 配置并重启 Gateway
-- **WHEN** Gateway 上线且 IM 查询该节点能力
-- **THEN** IM 看到该节点当前声明的可选档位、推荐项或 fixed 状态
+- **GIVEN** 运维者或节点 owner 通过配置文件或模型服务设置更新某节点模型的 `reasoning` / `reasoning_efforts` 配置
+- **WHEN** Gateway 上线或完成配置应用且 IM 查询该节点能力
+- **THEN** IM 看到该节点当前声明的可选档位（含 `off`、`minimal` 等合法档位）、推荐 default 或 fixed 状态，且 `/effort` 列表与 DSH worker 模型目录同步反映最新档位
 - **AND** 其他节点仍只上报自己的配置
+
+#### Scenario: 内置服务商模型自动继承 DSH 目录推理能力
+- **GIVEN** 节点通过内置服务商配置了一个内置目录中支持可调推理的模型（未手工编写 `reasoning`）
+- **WHEN** Gateway 完成验证保存或提供节点能力目录
+- **THEN** Gateway 自动上报该内置模型支持的可调推理档位与推荐 default，且运行时保留内置目录原生推理参数映射，在配置同步期同样校验非法 `reasoning_effort`
+- **AND** 内置目录中不支持推理的模型不伪造可选推理档位
 
 #### Scenario: fixed 模型不接受独立推理强度
 - **GIVEN** 某模型配置为 `reasoning: fixed`
@@ -320,7 +326,7 @@ PA 随当前安装版本提供可选的产品说明书 skill，覆盖 Web IM、G
 
 ### Requirement: PA 内置 skill 启动自举
 
-Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 根会话专属 `nano-pa-ecosystem`，仅 PA 根会话可见、对所有 Worker 与非 PA Agent 隐藏）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件（含旧随包 `tripai-skill`）不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `nano-pa-ecosystem`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
+Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill bundle。启动时，Gateway 以当前安装包原子同步至独立托管目录 `~/.nanoassistant/builtin-skills/`，按消费角色与门控边界分为 `root/`（7 个仅主 Agent 可见的管家/治理类：`nano-memory`、`nano-proactive-care`、`nano-role-agreement`、`nano-agent-creation`、`nano-event-source-development`、`nano-ongoing-work`、`nanoassistant-docs`）、`shared/`（其余领域/执行类，主 Agent 与所有 Worker 共享）、`personal/`（PA 根会话专属：`nano-pa-ecosystem` 与 `nano-agent-management`，仅 PA 根会话可见、对所有 Worker 与非 PA Agent 隐藏）与 `computer/`（`computer_use` Feature 门控的专属内置 Skill `nano-computer-use`）；不再将随包内置 Skills 复制写入 `~/.nanoassistant/skills/` 或 `~/.agents/skills/`。这些目录是产品托管资源，本地修改和旧版本额外文件（含旧随包 `tripai-skill`）不保留；用户自己的全局 Skill 位于 `~/.agents/skills/` 完全不受影响。新建与默认发现中，除随角色/模式及 Feature 门控声明为默认关闭的内置 Skill（如 `nano-computer-use`、非 PA 下的 `nano-pa-ecosystem` 与 `nano-agent-management`）外，其余随包内置 Skills 继续保持默认启用（`default_on`）并在设置页归入全局分组。资源刷新与飞书渠道调和均不改变 Agent 已保存的 Skill 禁用名单。绑定 Feishu channel 的 Agent 按单一禁用名单语义发现未被禁用的 Lark bundle，并默认沿用 Gateway 所在机器已登录的 Lark 用户身份；只有各 skill 的既有规则明确要求时才使用其他身份。
 
 #### Scenario: 内置 Computer Use Skill
 
@@ -389,12 +395,12 @@ Gateway 随包提供 PA 产品说明书与当前产品定义的完整 Lark skill
 #### Scenario: 升级自动收敛旧随包携程 Skill 且不残留重复入口
 - **GIVEN** 节点托管目录 `~/.nanoassistant/builtin-skills/personal/` 中遗留旧版随包 `tripai-skill`
 - **WHEN** 新版本 Gateway 启动完成内置 Skill 刷新
-- **THEN** 托管目录 `personal/` 仅保留 `nano-pa-ecosystem`，旧随包 `tripai-skill` 自动清除，用户全局 `~/.agents/skills/` 中的自建 Skill 保持不变
+- **THEN** 托管目录 `personal/` 保留当前随包 PA 专属 Skills（`nano-pa-ecosystem` 与 `nano-agent-management`），旧随包 `tripai-skill` 自动清除，用户全局 `~/.agents/skills/` 中的自建 Skill 保持不变
 
-#### Scenario: 7 个管家类内置 Skill 与 PA 专属生态入口均自动对所有 Worker 隐藏且独立目录可执行脚本
+#### Scenario: 7 个管家类内置 Skill 与 PA 专属内置 Skills 均自动对所有 Worker 隐藏且独立目录可执行脚本
 - **GIVEN** 一个 Global 主 Agent（含 PA）以及由其派出的 DSH 或外部 CLI Worker
 - **WHEN** 检查主 Agent 与 Worker 可见的内置 Skills，并在 Worker 中读取内置共享 Skill 的参考文档或执行其脚本
-- **THEN** `builtin-skills/root/` 下的 7 个管家类内置 Skill 对所有 Worker 均不可见，`builtin-skills/personal/` 下的 PA 专属 `nano-pa-ecosystem` 仅对 PA 根会话可见、对所有 Worker 与非 PA Agent 均不可见；`builtin-skills/shared/` 对主 Agent 与所有 Worker 均可见
+- **THEN** `builtin-skills/root/` 下的 7 个管家类内置 Skill 对所有 Worker 均不可见，`builtin-skills/personal/` 下的 PA 专属 `nano-pa-ecosystem` 与 `nano-agent-management` 仅对 PA 根会话可见、对所有 Worker 与非 PA Agent 均不可见；`builtin-skills/shared/` 对主 Agent 与所有 Worker 均可见
 - **AND** 不再向 `~/.nanoassistant/skills/` 或 `~/.agents/skills/` 写入任何随包内置 Skill 副本，脚本可从 `~/.nanoassistant/builtin-skills/` 直接执行
 
 ### Requirement: PA Agent 从有序的工作区与用户级兼容根发现 Skill
@@ -562,10 +568,15 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 - **WHEN** 用户给不同服务配置相同上游模型 ID
 - **THEN** 助手可以明确选择其中一个，调用使用所选服务的连接与该上游 ID，原有模型引用保持有效。
 
+#### Scenario: 自定义 API 支持四类协议、逐模型推理等级与上游模型发现
+- **WHEN** 节点收到自定义 API 的保存请求（协议为 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`，模型可携带 `reasoning_efforts`），或收到只读上游模型发现请求
+- **THEN** 保存前校验地址、协议、`google-generative-ai` 新建与编辑均须具备有效密钥（不注入本地占位密钥）及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值），验证通过后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
+- **AND** 只读模型发现请求通过节点本机调用上游列表接口，仅在编辑已有服务且本次 `base_url` 与原服务同源时才自动复用已存凭据（不同源绝不跨源发送旧密钥），返回候选模型列表或脱敏错误，不修改既有配置与凭据
+
 #### Scenario: 成功编辑与失败恢复
-- **WHEN** 用户修改连接地址、凭据或模型并保存
+- **WHEN** 用户修改连接地址、凭据、协议或模型能力并保存
 - **THEN** 候选连接实际测试成功后才替换原配置；既有助手保持引用并在后续调用使用更新连接，刷新及节点重启后保持。
-- **AND** 验证失败或提交前取消不会使原来可用的连接变成失败候选。
+- **AND** 验证失败时返回闭集脱敏诊断错误码及安全标量信息（区分鉴权失败、路径错误、Anthropic 末尾误带 `/v1`、模型不可用、限流/额度、上游 5xx、网络不可达、超时与空响应），绝不包含 API Key、认证头或原始上游响应正文；失败或提交前取消不会使原来可用的连接变成失败候选。
 
 #### Scenario: 拒绝旧版本与在用引用移除
 - **WHEN** 提交基于旧版本的模型配置，或移除当前主模型、备用模型、默认模型隐式依赖或审批模型引用
@@ -1021,9 +1032,10 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 #### Scenario: PA 与独立专家
 - **WHEN** 长期 Agent 处理跨聊天相关事项
 - **THEN** PA 使用主人相关背景，独立专家按实际人物、项目和专业职责使用知识，工作 worker 只获任务材料，Nano 不注入记忆正文、目录、记忆 Skill 或读写指引。文件访问服从普通工作区权限；其他内部角色仍属于原长期主体；不串用不同人的偏好。
-- **AND** 前台记忆提示精准区分权限边界：无本轮用户指令的后台自发场景下，历史记忆、观察与第三方材料不构成自行对外行动或绕过运行时工具审批的授权；当用户在当前对话中明确下达执行指令时，记忆中已记录的偏好、立场、决策与联系信息即直接落地的依据，仅在存在会实质改变动作结果的重大歧义或缺失必要硬信息时做最小必要澄清。前台按角色（PA、全局独立专家、单会话专家）通过极简能力地图获知自身对应目录与 `MEMORY.md`、磁盘按需 `_index.md`、`read_messages`/`search_messages` 各自承载的信息（单会话专家不含主动性专区与观察池说明），并遵循自主判断原则（记忆已清楚时直接应用、不无谓翻查；需要打开子页核实细节时读完整相关章节/页面，原文精确措辞/数字/时间线或冲突可能改变结论或缺线索时再直读或搜索原文），不强加繁琐多步查证流程。
+- **AND** 前台记忆提示精准区分权限边界：无本轮用户指令的后台自发场景下，历史记忆、观察与第三方材料不构成自行对外行动或绕过运行时工具审批的授权；当用户在当前对话中明确下达执行指令且无冲突实时状态时，记忆中已记录的偏好、立场、决策与联系信息即直接落地的依据，仅在存在会实质改变动作结果的重大歧义或缺失必要硬信息时做最小必要澄清。前台按角色（PA、全局独立专家、单会话专家）通过极简能力地图获知自身对应目录与 `MEMORY.md`、磁盘按需 `_index.md`、`read_messages`/`search_messages` 各自承载的信息（单会话专家不含主动性专区与观察池说明），并遵循自主判断原则（记忆已清楚时直接应用、不无谓翻查；需要打开子页核实细节时读完整相关章节/页面，原文精确措辞/数字/时间线或冲突可能改变结论或缺线索时再直读或搜索原文），不强加繁琐多步查证流程。
+- **AND** 前台记忆提示通过独立动作级段落明确“实时观察高于历史记忆快照”的冲突裁决规则：长期记忆仅代表写入当时的历史认知，面对通讯录、日历、CRM、代码仓、工单或在线服务等易变外部状态，当轮实时工具查询结果与历史记忆冲突时，Agent 必须无条件采信当轮实时观察并据此行动，严禁以过时记忆覆盖实时结果；无实时冲突时继续直接应用已确认的稳定偏好与决定。
 - **AND** 核心记忆首页 `MEMORY.md`（总上限 `8,000` UTF-16 码元）按清晰模块组织，避免动态工作流挤占常驻偏好与规范：PA 分为「主动性与介入偏好」「主人背景与常驻偏好」「沟通、输出与协作规范」「当前重点事项」「核心记忆导航」（独立专家对称分为「主动性与介入偏好」［仅全局独立专家］、「职责边界与环境约束」「交付、协作与沟通规范」「当前项目焦点」「核心记忆导航」；无内容模块可省略）。其中全局模式主体的「主动性与介入偏好」（或对等英文标题 `Proactive & Intervention Preferences`）维持独立硬配额 `<= 2,000` 个 UTF-16 码元与四档固定 H3 桶（复杂主动细则下沉 `knowledge/proactivity-policy.md`［上限 `6,000` 码元］），同时动态事项区（「当前重点事项」/「当前项目焦点」及对等英文标题）受独立预算上限 `<= 2,500` 个 UTF-16 码元约束，确保稳定偏好与规范区恒定保有独立空间；被动业务规范与回复格式显式保留适用范围（Scope），未经用户明确废止不得以窄场景特例覆盖通用规则，极低频偏好精简下沉时写入独立偏好短页并保留首页直链与目录别名。
-- **AND** 宿主机在记忆库根下 0-LLM 确定性维护按需读取的目录索引 `_index.md`（按类列出全部活跃主题页路径、frontmatter `aliases` 与简介并单列 `completed/` 已完结事项，严格排除 `timeline/`、`work-history/` 与后台私有 `knowledge/proactivity-signals.md`）；`_index.md` 不自动注入前台日常常驻上下文，前台保持零新增专用 `search_memory` 工具，通过既有原生文件读取与活跃目录查找发现长尾实体、消除孤岛。单次未满阈值的隐式反馈观察专档 `knowledge/proactivity-signals.md` 仍仅由后台 `Dreaming` 维护，不注入常驻上下文，且宿主文件工具守卫拒绝前台全局主会话或工作子会话读取、通过命令行访问或在检索结果中暴露该观察池文件。
+- **AND** 宿主机在记忆库根下 0-LLM 确定性维护按需读取的目录索引 `_index.md`（按类列出全部活跃主题页路径、有界 frontmatter `aliases` 与简介并单列 `completed/` 已完结事项，严格排除 `timeline/`、`work-history/` 与后台私有 `knowledge/proactivity-signals.md`）：单页 `aliases` 在索引输出中严格限制为至多 `6` 个去重短词、单条 `<= 32` 码元且拼接总长 `<= 80` UTF-16 码元，简介 `<= 120` 码元，防止单页别名堆叠导致整份索引膨胀；后台 Dreaming 首轮预注入的 `<memory_index>` 维持 `4,000` UTF-16 码元上限不变，改为紧凑目录清单视图（逐项输出路径与精简简介，不重复链接路径、不带别名列表；超限时按行边界截断并附完整 `_index.md` 路径），确保有限预算内高密度呈现全部活跃主题与工作流。`_index.md` 仍不自动注入前台日常常驻上下文，前台保持零新增专用 `search_memory` 工具，通过既有原生文件读取与活跃目录查找发现长尾实体、消除孤岛。单次未满阈值的隐式反馈观察专档 `knowledge/proactivity-signals.md` 仍仅由后台 `Dreaming` 维护，不注入常驻上下文，且宿主文件工具守卫拒绝前台全局主会话或工作子会话读取、通过命令行访问或在检索结果中暴露该观察池文件。
 
 #### Scenario: 关键记忆按上下文窗口加载
 - **WHEN** 前台主 Agent 发出初始窗口或成功换窗后新窗口的第一个模型请求
@@ -1309,7 +1321,7 @@ Gateway 为上述主会话构建可配置工具集时，以该 Agent 配置的 `
 - **GIVEN** 当前 Agent 已启用某 Nano 插件工具，存在项目/全局 `.agents/skills/` 与 `~/.nanoassistant/builtin-skills/shared/` 中的 Skill，且主 Agent 拥有 IM 聊天、正式记忆与高权管理等专属工具
 - **WHEN** 主 Agent 将任务分别派给 `dsh`、`codex`、`claude` 或 `antigravity` 一级 Worker
 - **THEN** 所有 runtime 的 Worker 在 Agent 开启 `computer_use` 且由主人授权触发时均由宿主自动激活 `computer_use`（无需主 Agent 在派工参数中手工开关）、均能调用当前 Agent 已启用的 Nano 插件工具（不含 `dsh-agent-context` 上下文工具）并走宿主审批、均能发现与读取项目/全局标准 Skill 与 `builtin-skills/shared/` 内置共享 Skill（外部 CLI 原生扫描 `.agents/skills/` 时通过指令声明配合 `explicit_denylist` 边界），并均获得对等的通用端到端闭环职责引导（自行方案、执行、核验与按需组织自身内部帮手/独立复核，不写入针对单一沙箱报错的特化补丁）
-- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*` 以及通用根工具 `external_credential`/`dynamic_mcp`）、7 个 `root_only` 内置 Skill 与 PA 根会话专属的 `builtin-skills/personal/` 对所有 Worker 统一不可见且不可通过派工参数开启
+- **AND** 主 Agent 专属三类工具（IM 聊天与发言、正式记忆与角色、`agent_creation`/`agent_management`/`events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*` 以及通用根工具 `external_credential`/`dynamic_mcp`）、7 个 `root_only` 内置 Skill 与 PA 根会话专属的 `builtin-skills/personal/`（含 `nano-pa-ecosystem` 与 `nano-agent-management`）对所有 Worker 统一不可见且不可通过派工参数开启
 
 ### Requirement: 主会话 fork 默认关闭，可按现有工具规则开启
 

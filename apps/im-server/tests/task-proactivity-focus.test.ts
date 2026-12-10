@@ -9,7 +9,6 @@ import { TaskGraphService, withdrawsTask } from '../src/task-graphs.js';
 
 it('freezes full task_card_summaries and source provenance for PA disclosure review, failing closed on card mutation or source exclusion', () => {
   const { ctx, db, service, principal, args } = personalFixture();
-  ctx.gateway.groupReply = vi.fn();
   ctx.gateway.tasks = new TaskGraphService(db, ctx.messaging);
   db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
 

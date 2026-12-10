@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
+import { ModelSetupError } from '../src/model-types.js';
+import { providerProfiles } from '../src/providers.js';
+import { registeredDshModelDescriptors } from '../src/worker-models.js';
 
 async function fixture(run: (f: Awaited<ReturnType<typeof create>>) => Promise<void>) {
   const f = await create(); try {await run(f);} finally {await f.setup.stop(); await rm(f.home, {recursive: true, force: true});}
@@ -108,4 +111,199 @@ it('opens legacy protocol defaults correctly and migrates an inline key without 
   expect(f.config.value.llm.providers[0]).not.toHaveProperty('api_key');
   expect(f.config.value.llm.providers[0]?.models[0]).toMatchObject({name: 'legacy-model', id: 'legacy-model', reasoning: {default: 'high', levels: ['high']}});
   expect(f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')?.[1].providers.anthropic).not.toHaveProperty('apiKeyEnv');
+}));
+
+it('persists custom reasoning_efforts, toggles off via null while preserving fixed reasoning, enforces Anthropic forceAdaptiveThinking isolation, and validates runtime effort', async () => fixture(async f => {
+  await f.save({
+    protocol: 'anthropic-messages',
+    base_url: 'http://localhost:1234',
+    models: [{ id: 'claude-custom', reasoning_efforts: { off: null, low: 'low', high: 'max' } }],
+  });
+  await f.done();
+
+  const provider = f.config.value.llm.providers[0]!;
+  expect(provider.models[0]?.reasoning_efforts).toEqual({ off: null, low: 'low', high: 'max' });
+
+  // Custom anthropic-messages emits forceAdaptiveThinking: true; non-anthropic never does.
+  const profiles = providerProfiles(f.config.value.llm).providers as Record<string, any>;
+  expect(profiles[provider.name]?.models?.[0]).toMatchObject({
+    id: 'claude-custom',
+    reasoningEfforts: { off: null, low: 'low', high: 'max' },
+    compat: { forceAdaptiveThinking: true },
+  });
+
+  // Worker descriptors and runtime validation consume reasoning_efforts uniformly.
+  expect(registeredDshModelDescriptors(f.config.value)[0]).toMatchObject({
+    reasoningEfforts: ['off', 'low', 'high'],
+  });
+  expect(() => f.config.runtime({
+    agent_id: 'a1',
+    title: 'A1',
+    default_model: provider.models[0]!.name,
+    reasoning_effort: 'xhigh',
+    workspace_root: f.home,
+    skills_selection_mode: 'explicit_denylist',
+  })).toThrow(/Unsupported reasoning effort/);
+  expect(f.config.runtime({
+    agent_id: 'a1',
+    title: 'A1',
+    default_model: provider.models[0]!.name,
+    reasoning_effort: 'high',
+    workspace_root: f.home,
+    skills_selection_mode: 'explicit_denylist',
+  }).reasoningEffort).toBe('high');
+
+  // Turning reasoning off explicitly via null removes reasoning_efforts on save.
+  await f.save({
+    provider: provider.name,
+    protocol: 'openai-completions',
+    base_url: 'http://localhost:1234/v1',
+    api_key: '',
+    models: [{ id: 'claude-custom', reasoning_efforts: null }],
+  });
+  await f.done();
+  expect(f.config.value.llm.providers[0]?.models[0]?.reasoning_efforts).toBeUndefined();
+  expect((providerProfiles(f.config.value.llm).providers as Record<string, any>)[provider.name]?.models?.[0]?.compat).toBeUndefined();
+
+  // Hand-written reasoning: 'fixed' rejects non-empty reasoning_effort and survives custom edit with reasoning_efforts: null.
+  f.config.value.llm.providers[0]!.models[0]!.reasoning = 'fixed';
+  expect(() => f.config.runtime({
+    agent_id: 'a1',
+    title: 'A1',
+    default_model: provider.models[0]!.name,
+    reasoning_effort: 'high',
+    workspace_root: f.home,
+    skills_selection_mode: 'explicit_denylist',
+  })).toThrow(/fixed reasoning/);
+  await f.save({
+    provider: provider.name,
+    protocol: 'openai-completions',
+    base_url: 'http://localhost:1234/v1',
+    api_key: '',
+    models: [{ id: 'claude-custom', reasoning_efforts: null }],
+  });
+  await f.done();
+  expect(f.config.value.llm.providers[0]?.models[0]?.reasoning).toBe('fixed');
+}));
+
+it('enforces Gemini mandatory API key on create and edit (never injecting nano-local-proxy) and 4-level fixed reasoning rules', async () => fixture(async f => {
+  // Gemini create without key fails even on localhost.
+  const noKey = await f.save({
+    protocol: 'google-generative-ai',
+    base_url: 'http://localhost:1234/v1beta',
+    api_key: '',
+    models: [{ id: 'gemini-2.5-pro' }],
+  });
+  expect(noKey.error?.code).toBe('invalid');
+
+  // Create keyless localhost OpenAI service, then attempt switching to Gemini without key -> must fail.
+  await f.save({
+    protocol: 'openai-completions',
+    base_url: 'http://localhost:1234/v1',
+    api_key: '',
+    models: [{ id: 'local-m' }],
+  });
+  await f.done();
+  const existing = f.config.value.llm.providers[0]!;
+  const switchNoKey = await f.save({
+    provider: existing.name,
+    protocol: 'google-generative-ai',
+    base_url: 'http://localhost:1234/v1beta',
+    api_key: '',
+    models: [{ id: 'gemini-2.5-pro' }],
+  });
+  expect(switchNoKey.error?.code).toBe('invalid');
+
+  // Gemini rejects off / xhigh / custom wire value.
+  for (const bad of [{ off: null, low: 'low' }, { xhigh: 'xhigh' }, { low: 'custom' }] as const) {
+    const res = await f.save({
+      protocol: 'google-generative-ai',
+      base_url: 'https://generativelanguage.googleapis.com/v1beta',
+      api_key: 'gm-secret',
+      models: [{ id: 'gemini-2.5-pro', reasoning_efforts: bad }],
+    });
+    expect(res.error?.code).toBe('invalid');
+  }
+
+  // Valid Gemini create with key and 4-level fixed reasoning succeeds without forceAdaptiveThinking or nano-local-proxy.
+  await f.save({
+    protocol: 'google-generative-ai',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta',
+    api_key: 'gm-secret',
+    models: [{ id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }],
+  });
+  await f.done();
+  const geminiProvider = f.config.value.llm.providers.find(p => p.protocol === 'google-generative-ai')!;
+  const geminiProfile = (providerProfiles({ default_model: '', providers: [geminiProvider] }).providers as Record<string, any>)[geminiProvider.name]!;
+  expect(geminiProfile.api).toBe('google-generative-ai');
+  expect(geminiProfile.apiKey).toBeUndefined();
+  expect(geminiProfile.models?.[0]?.compat).toBeUndefined();
+}));
+
+it('gates discover credential reuse to same-origin URLs, persists native resolved_models without overriding DSH catalog, and preserves structured diagnostics', async () => fixture(async f => {
+  await f.save({ base_url: 'https://trusted.example/v1', api_key: 'trusted-key', models: [{ id: 'm1' }] });
+  await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+
+  f.runtime.request.mockImplementation(async (method: string, value: any): Promise<any> => {
+    if (method === 'model.setup.catalog') return [{ provider: 'openai', models: [{ id: 'o3' }] }];
+    if (method === 'model.setup.credential') return { record: { kind: 'api-key', key: 'trusted-key' } };
+    if (method === 'model.setup.discover') return { models: [{ id: 'discovered-a', name: 'Model A' }] };
+    return {};
+  });
+
+  // Same-origin edit discover reuses stored key.
+  const sameOrigin = await f.setup.handle({
+    action: 'discover',
+    provider: provider.name,
+    protocol: 'openai-completions',
+    base_url: 'https://trusted.example/v1/extra',
+  });
+  expect(sameOrigin.discovered_models).toEqual([{ id: 'discovered-a', name: 'Model A' }]);
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.discover', {
+    base_url: 'https://trusted.example/v1/extra',
+    protocol: 'openai-completions',
+    api_key: 'trusted-key',
+  });
+
+  // Cross-origin edit discover with blank key MUST NOT send stored key.
+  f.runtime.request.mockClear();
+  await f.setup.handle({
+    action: 'discover',
+    provider: provider.name,
+    protocol: 'openai-completions',
+    base_url: 'https://evil.example/v1',
+  });
+  expect(f.runtime.request).toHaveBeenCalledWith('model.setup.discover', {
+    base_url: 'https://evil.example/v1',
+    protocol: 'openai-completions',
+  });
+
+  // Native save persists resolved_models reasoning, while providerProfiles leaves native reasoningEfforts/compat untouched for DSH inheritance.
+  f.probe.mockResolvedValueOnce({ resolved_models: [{ id: 'o3', reasoning: { default: 'medium', levels: ['low', 'medium', 'high'] } }] } as any);
+  await f.save({
+    source: 'openai',
+    display_name: 'OpenAI',
+    protocol: undefined,
+    base_url: undefined,
+    api_key: 'oa-key',
+    models: [{ id: 'o3' }],
+  });
+  await f.done();
+  const nativeProvider = f.config.value.llm.providers.find(p => p.native)!;
+  expect(nativeProvider.models[0]?.reasoning).toEqual({ default: 'medium', levels: ['low', 'medium', 'high'] });
+  const nativeProfileModel = (providerProfiles({ default_model: '', providers: [nativeProvider] }).providers as Record<string, any>)[nativeProvider.name]?.models?.[0];
+  expect(nativeProfileModel).not.toHaveProperty('reasoningEfforts');
+  expect(nativeProfileModel).not.toHaveProperty('compat');
+
+  // Structured probe error carries diagnostic code, http_status, and failed_model without leaking secrets.
+  f.probe.mockRejectedValueOnce(new ModelSetupError('model_not_found', 'Model not found', undefined, { http_status: 404, failed_model: 'ghost-model' }));
+  await f.save({ provider: provider.name, api_key: '', models: [{ id: 'ghost-model' }] });
+  await f.done('failed');
+  const failedStatus = await f.setup.handle({ action: 'status' });
+  expect(failedStatus.operation?.error).toMatchObject({
+    code: 'model_not_found',
+    http_status: 404,
+    failed_model: 'ghost-model',
+  });
 }));

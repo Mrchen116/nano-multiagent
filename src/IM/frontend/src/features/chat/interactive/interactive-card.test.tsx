@@ -1,4 +1,5 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveCard } from './interactive-card';
 import { InteractionSubmissionError } from './submission-error';
@@ -6,12 +7,12 @@ import { listMessages, readInteractionDraft, saveInteractionDraft } from '../cha
 import type { Message } from '../chat-types';
 import { resetInteractionBackground } from '../interaction-background';
 import { openDesktopExternal } from '../../../desktop/desktop-api';
-import { isDesktopClient } from '../../../desktop/desktop-context';
+import { getDesktopImOrigin, isDesktopClient } from '../../../desktop/desktop-context';
 vi.mock('../chat-api', () => ({listMessages:vi.fn(),readInteractionDraft: vi.fn(), saveInteractionDraft: vi.fn()}));
 vi.mock('../../../desktop/desktop-api', () => ({ openDesktopExternal: vi.fn(() => Promise.resolve()) }));
 vi.mock('../../../desktop/desktop-context', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../desktop/desktop-context')>();
-  return { ...actual, isDesktopClient: vi.fn(() => false) };
+  return { ...actual, isDesktopClient: vi.fn(() => false), getDesktopImOrigin: vi.fn(() => null) };
 });
 const message = {id:'card', conversation_id:'chat', content:'确认草稿', interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$body = "周六见"
 root = Col([form])
@@ -192,6 +193,7 @@ it('keeps a Pressable drawing unchanged inside a read-only historical card', asy
 
 it('routes @OpenUrl actions through openDesktopExternal when running inside Crewden Desktop', async () => {
   vi.mocked(isDesktopClient).mockReturnValue(true);
+  vi.mocked(getDesktopImOrigin).mockReturnValue('https://im.nanoim.win');
   vi.mocked(readInteractionDraft).mockResolvedValue({draft_revision:0,state:{},submission_message_id:null});
   const winOpen = vi.spyOn(window, 'open').mockImplementation(() => null);
   const source = 'root = Button("查看文档", @OpenUrl("https://crewden.work/docs"))';
@@ -203,5 +205,56 @@ it('routes @OpenUrl actions through openDesktopExternal when running inside Crew
   } finally {
     winOpen.mockRestore();
     vi.mocked(isDesktopClient).mockReturnValue(false);
+    vi.mocked(getDesktopImOrigin).mockReturnValue(null);
+  }
+});
+
+it('navigates current-IM @OpenUrl, Link, and Markdown links in-app inside Desktop without external arrow or openDesktopExternal', async () => {
+  vi.mocked(isDesktopClient).mockReturnValue(true);
+  vi.mocked(getDesktopImOrigin).mockReturnValue('https://im.nanoim.win');
+  vi.mocked(readInteractionDraft).mockResolvedValue({draft_revision:0,state:{},submission_message_id:null});
+  const source = [
+    'root = Col([',
+    '  Button("直达会话", @OpenUrl("https://im.nanoim.win/chat/c_a3lezz")),',
+    '  Button("相对设置", @OpenUrl("/settings/agents/a_1")),',
+    '  Link("助手页", "https://im.nanoim.win/settings/agents/a_1"),',
+    '  Markdown("去 [任务页](/tasks/tg_1)")',
+    '])',
+  ].join('\n');
+  function Loc() {
+    const loc = useLocation();
+    return <div data-testid="card-loc">{loc.pathname}{loc.search}</div>;
+  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/chat/pa',
+        element: (
+          <div>
+            <Loc />
+            <InteractiveCard message={{...message, interactive:{...message.interactive!,source}}} onSend={vi.fn()} />
+          </div>
+        ),
+      },
+      { path: '/chat/:id', element: <Loc /> },
+      { path: '/settings/agents/:id', element: <Loc /> },
+      { path: '/tasks/:id', element: <Loc /> },
+    ],
+    { initialEntries: ['/chat/pa'] },
+  );
+  try {
+    render(<RouterProvider router={router} />);
+    const agentLink = await screen.findByRole('link', { name: '助手页' });
+    expect(agentLink).toHaveAttribute('href', 'https://im.nanoim.win/settings/agents/a_1');
+    expect(agentLink.querySelector('.iui-link-arrow')).toBeNull();
+    const taskLink = screen.getByRole('link', { name: '任务页' });
+    expect(taskLink).toHaveAttribute('href', 'https://im.nanoim.win/tasks/tg_1');
+
+    fireEvent.click(screen.getByRole('button', { name: '直达会话' }));
+    await waitFor(() => expect(screen.getByTestId('card-loc')).toHaveTextContent('/chat/c_a3lezz'));
+    expect(openDesktopExternal).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(isDesktopClient).mockReturnValue(false);
+    vi.mocked(getDesktopImOrigin).mockReturnValue(null);
   }
 });

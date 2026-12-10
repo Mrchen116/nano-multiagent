@@ -326,6 +326,7 @@ def build_worker_payload(
     timezone: str,
     model_config: dict[str, Any],
     archive_dir: str | None = None,
+    progress_path: str | None = None,
 ) -> dict[str, Any]:
     """Build a strictly sanitized, variant-free `run_case` payload for `service.ts`."""
     run_id = anonymous_run_id(entry)
@@ -340,6 +341,8 @@ def build_worker_payload(
     }
     if archive_dir:
         payload["archiveDir"] = archive_dir
+    if progress_path:
+        payload["progressPath"] = progress_path
     assert_sanitized_worker_payload(payload)
     return payload
 

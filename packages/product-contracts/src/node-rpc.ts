@@ -82,17 +82,25 @@ export function isCurrentSkillUsage(value:unknown):value is z.output<typeof curr
   return currentSkillUsage.safeParse(value).success;
 }
 const capabilityUsage = z.object({checked_at:text,active_schedules:z.int(),busy:z.array(z.object({kind:text,name:text}))});
-const publicError = z.object({code:text,message:text,dependencies:z.array(z.object({agent_id:id,display_name:text})).optional()});
-const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
+const publicError = z.object({code:text,message:text,http_status:z.int().min(100).max(599).optional(),failed_model:text.optional(),
+  dependencies:z.array(z.object({agent_id:id,display_name:text})).optional()});
+const modelProtocol = z.enum(['openai-completions','anthropic-messages','openai-responses','google-generative-ai']);
+const reasoningEffortLevel = z.enum(['off','minimal','low','medium','high','xhigh','max']);
+const reasoningEfforts = z.partialRecord(reasoningEffortLevel, z.union([z.string().min(1), z.null()]));
+const discoveredModel = z.object({id,name:text.optional(),context_window:z.int().positive().optional(),
   max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional()});
+const model = z.object({id:id,display_name:text.optional(),context_window:z.int().positive().optional(),
+  max_tokens:z.int().positive().optional(),input:z.array(z.enum(['text','image'])).optional(),
+  reasoning_efforts:z.union([reasoningEfforts, z.null()]).optional()});
 const setupFields = z.object({revision:text.optional(),
-  provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:z.enum(['openai-completions','anthropic-messages','openai-responses']).optional(),
+  provider:text.optional(),source:text.optional(),display_name:text.optional(),protocol:modelProtocol.optional(),
   base_url:text.optional(),model:text.optional(),api_key:text.optional(),models:z.array(model).optional()});
 const setupInput = z.discriminatedUnion('action',[
   setupFields.extend({action:z.enum(['status','cancel'])}),
   setupFields.extend({action:z.literal('save'),revision:text,models:z.array(model)}),
   setupFields.extend({action:z.literal('remove'),revision:text,provider:text}),
   setupFields.extend({action:z.literal('login'),revision:text,provider:text,model:text}),
+  setupFields.extend({action:z.literal('discover'),protocol:modelProtocol,base_url:id}),
 ]);
 const setup = z.object({revision:text.optional(),catalog_error:text.optional(),default_model:text.optional(),workspace_base:text.optional(),
   services:z.array(z.object({provider:text,display_name:text.optional(),native:z.boolean().optional(),source:text.optional(),
@@ -100,6 +108,7 @@ const setup = z.object({revision:text.optional(),catalog_error:text.optional(),d
   models:z.array(z.object({provider:text,model:text,display_name:text.optional()})).optional(),
   catalog:z.array(z.object({provider:text,display_name:text.optional(),models:z.array(z.object({id:text,name:text.optional(),
     contextWindow:z.number().optional(),maxTokens:z.number().optional(),inputModalities:strings.optional()}))})).optional(),
+  discovered_models:z.array(discoveredModel).optional(),
   operation:z.object({id:text,state:z.enum(['waiting','testing','succeeded','failed','cancelled']),code:text.optional(),url:text.optional(),
     message:text.optional(),error:publicError.optional()}).optional(),error:publicError.optional(),...failure
 }).refine((value): value is WithField<typeof value, 'revision' | 'error_code' | 'error'> => value.revision !== undefined || !!value.error_code || !!value.error);

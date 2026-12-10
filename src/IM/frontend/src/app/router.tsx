@@ -6,6 +6,7 @@ import { isLegacyBrowserLookbehindError, lazyWithChunkRecovery } from "./lazy-ch
 import { AppRouteError } from "./route-error-fallback";
 import { BindConfirmPage } from "../features/chat/bind-confirm-page";
 import { LoginPage } from "../features/auth/login-page";
+import { InitialSetupPage } from "../features/auth/initial-setup-page";
 import { RegisterPage } from "../features/auth/register-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
@@ -65,6 +66,7 @@ export const appRoutes: RouteObject[] = [
   { path: "/onboarding", element: <RequireAuth><Suspense fallback={null}><OnboardingPage /></Suspense></RequireAuth> },
   { path: "/bind/confirm", element: <RequireAuth><BindConfirmPage /></RequireAuth> },
   { path: "/membership", element: <MembershipPage /> },
+  { path: "/setup", element: <InitialSetupPage /> },
   { path: "/login", element: <LoginPage /> },
   { path: "/register", element: <RegisterPage /> },
   { path: "/forgot-password", element: <ForgotPasswordPage /> },

@@ -37,7 +37,9 @@ export class InboxStore {
   private readonly childOnlyRecovery = new Set<string>();
   private readonly db: DatabaseSync;
   private toolReferences?: ToolReferences;
-  constructor(path: string, private readonly clockNow: () => number = () => Date.now()) {
+  private clockNow: () => number;
+  constructor(path: string, clockNow: () => number = () => Date.now()) {
+    this.clockNow = clockNow;
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
@@ -75,20 +77,30 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS relay_controls(agent_id TEXT,message_id TEXT,input TEXT,done INTEGER DEFAULT 0,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS publications(id TEXT PRIMARY KEY,target TEXT,body TEXT,state TEXT,result TEXT);
       CREATE TABLE IF NOT EXISTS inbox_seen_threads(session_id TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(session_id,target));
+      CREATE TABLE IF NOT EXISTS agent_health_outbox(agent_id TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at INTEGER NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS inbox_failure_reported(seq INTEGER NOT NULL,turn_id TEXT NOT NULL,PRIMARY KEY(seq,turn_id));
     `);
-    if (!(this.db.prepare('PRAGMA table_info(relay_receipts)').all() as {name:string}[]).some(c=>c.name==='read_pending'))
+    const relayReceiptColumns = (this.db.prepare('PRAGMA table_info(relay_receipts)').all() as {name:string}[]).map(c => c.name);
+    if (!relayReceiptColumns.includes('read_pending'))
       this.db.exec('ALTER TABLE relay_receipts ADD COLUMN read_pending INTEGER NOT NULL DEFAULT 0');
+    if (!relayReceiptColumns.includes('meta'))
+      this.db.exec('ALTER TABLE relay_receipts ADD COLUMN meta TEXT');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS relay_receipts_message ON relay_receipts(agent_id,message_id);
       CREATE INDEX IF NOT EXISTS relay_receipts_pending ON relay_receipts(confirmed)
         WHERE confirmed>=0 AND (confirmed=0 OR read_pending=1);
     `);
-    this.reviews = new InboxReviews(this.db, this.clockNow);
+    this.reviews = new InboxReviews(this.db, () => this.clockNow());
     const publicationColumns = (this.db.prepare('PRAGMA table_info(publications)').all() as {name:string}[]).map(column => column.name);
     if (!publicationColumns.includes('agent_id')) this.db.exec('ALTER TABLE publications ADD COLUMN agent_id TEXT');
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
+  }
+  /** Switch the clock used by Inbox scheduling and review backoff queries. */
+  useClock(clockNow: () => number): void {
+    this.clockNow = clockNow;
+    this.reviews.useClock(clockNow);
   }
   /** Read immutable admission data before deciding whether a transport duplicate is current. */
   input(agentId:string,messageId:string):RelayInput|undefined {
@@ -114,7 +126,7 @@ export class InboxStore {
   /** Complete a scope-filtered relay without creating an Inbox item or a delivery badge. */
   skip(input:RelayInput):void {
     this.db.prepare('INSERT OR IGNORE INTO scope_cancelled VALUES(?,?)').run(input.agent_id,input.message.id);
-    this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1 WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
+    this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL WHERE agent_id=? AND message_id=?').run(input.agent_id,input.message.id);
     this.finishControl(input);
     if(!input.metadata.pa_observation) {
       const prior=this.db.prepare('SELECT status FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1').get(input.agent_id,input.message.id);
@@ -147,7 +159,7 @@ export class InboxStore {
         const input=JSON.parse(row.payload) as RelayInput;
         if(allowed(input)){keep.set(row.seq,row);continue;}
         this.db.prepare('INSERT OR IGNORE INTO scope_cancelled VALUES(?,?)').run(agent,input.message.id);
-        this.db.prepare(`UPDATE inbox SET consumed=1,review_event_delivered=1,
+        this.db.prepare(`UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL,
           review_state=CASE WHEN review_state IN ('pending','reviewing') THEN 'rejected' ELSE review_state END,
           review_error_code=CASE WHEN review_state IN ('pending','reviewing') THEN 'collaboration_scope_restricted' ELSE review_error_code END,
           review_reason=CASE WHEN review_state IN ('pending','reviewing') THEN 'Retired by collaboration scope' ELSE review_reason END
@@ -236,7 +248,7 @@ export class InboxStore {
   /** Retire pending execution without deleting raw inbox, journal, receipts or ACK cursors. */
   cancelAgent(agentId: string, sessionIds: string[] = []): void {
     writeTransaction(this.db, () => {
-      this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1 WHERE agent_id=?').run(agentId);
+      this.db.prepare('UPDATE inbox SET consumed=1,review_event_delivered=1,review_retry_after=NULL WHERE agent_id=?').run(agentId);
       this.admitWake(agentId,this.watermark(agentId));
       this.db.prepare('DELETE FROM inbox_batch WHERE agent_id=?').run(agentId);
       this.db.prepare('UPDATE relay_controls SET done=1 WHERE agent_id=?').run(agentId);
@@ -283,11 +295,11 @@ export class InboxStore {
       this.db.prepare(`DELETE FROM read_content WHERE (session_id,call_id) IN (SELECT session_id,call_id FROM reads WHERE ${ownedRead})`).run(agentId);
       this.db.prepare(`DELETE FROM reads WHERE ${ownedRead}`).run(agentId);
       this.db.prepare(`DELETE FROM query_reads WHERE ${ownedQueryRead}`).run(agentId);
-      for (const table of ['imported_parts', 'fragments', 'ingestions', 'receipts']) {
+      for (const table of ['imported_parts', 'fragments', 'ingestions', 'receipts', 'inbox_failure_reported']) {
         this.db.prepare(`DELETE FROM ${table} WHERE seq IN (SELECT seq FROM inbox WHERE agent_id=?)`).run(agentId);
       }
       this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=?").run(agentId);
-      for (const table of ['inbox', 'targets', 'wakes', 'inbox_schedule', 'inbox_batch', 'inbox_checks', 'scope_revisions', 'scope_cancelled', 'inbox_notifications', 'relay_receipts', 'relay_controls', 'publications']) {
+      for (const table of ['inbox', 'targets', 'wakes', 'inbox_schedule', 'inbox_batch', 'inbox_checks', 'scope_revisions', 'scope_cancelled', 'inbox_notifications', 'relay_receipts', 'relay_controls', 'publications', 'agent_health_outbox']) {
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
       }
       for (const sessionId of sessionIds) {
@@ -383,16 +395,160 @@ export class InboxStore {
       if (control) this.db.prepare('INSERT OR IGNORE INTO relay_controls(agent_id,message_id,input) VALUES(?,?,?)').run(input.agent_id,input.message.id,JSON.stringify(input));
     });
   }
+  /**
+   * Atomically reset one previously failed Inbox entry for an owner-triggered retry relay.
+   *
+   * Returns whether a previously classified Inbox row existed (so Personal Agents can preserve
+   * their `personal_*` boundary/owner metadata without re-waking unclassified rows).
+   */
+  admitRetry(
+    input: RelayInput,
+    attention = true,
+    options?: { personal?: boolean },
+  ): { hadClassifiedPrior: boolean } {
+    if (this.deletedAgent(input.agent_id) || this.skipped(input)) return { hadClassifiedPrior: false };
+    const coreIdentity = (value: RelayInput) => sortedJsonAscii({
+      agent: value.agent_id, target: value.conversation_id, id: value.message.id,
+      sender_type: value.message.sender_type, content: value.message.content,
+    });
+    let hadClassifiedPrior = false;
+    writeTransaction(this.db, () => {
+      const previous = this.db.prepare('SELECT seq, payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as { seq: number; payload: string } | undefined;
+      const preservedPersonal: Record<string, unknown> = {};
+      if (previous) {
+        const prevInput = JSON.parse(previous.payload) as RelayInput;
+        if (coreIdentity(prevInput) !== coreIdentity(input)) throw new Error('Relay retry identity conflict');
+        const prevMeta = (prevInput.metadata ?? {}) as Record<string, unknown>;
+        if (prevMeta.personal_unclassified !== true) {
+          for (const [k, v] of Object.entries(prevMeta)) {
+            if (k.startsWith('personal_') && v !== undefined) {
+              preservedPersonal[k] = v;
+            }
+          }
+          if (Object.keys(preservedPersonal).length > 0) hadClassifiedPrior = true;
+        }
+      }
+      const needsPersonalClassification = Boolean(options?.personal && !hadClassifiedPrior);
+      const mergedInput: RelayInput = {
+        ...input,
+        metadata: {
+          ...preservedPersonal,
+          ...input.metadata,
+          ...(needsPersonalClassification ? { personal_unclassified: true } : {}),
+        },
+      };
+      const effectiveAttention = needsPersonalClassification ? 0 : Number(attention);
+      let seq: number;
+      if (previous) {
+        seq = previous.seq;
+        // Clear prior consumption, read fragments, ingestions, receipts, and cached read snapshots for this seq.
+        this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=?,consumed=0 WHERE seq=?')
+          .run(inputTarget(mergedInput), JSON.stringify(mergedInput), effectiveAttention, seq);
+        this.db.prepare('DELETE FROM fragments WHERE seq=?').run(seq);
+        this.db.prepare('DELETE FROM ingestions WHERE seq=?').run(seq);
+        this.db.prepare('DELETE FROM receipts WHERE seq=?').run(seq);
+        this.db.prepare('DELETE FROM inbox_failure_reported WHERE seq=?').run(seq);
+        this.db.prepare("DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(seq);
+        this.db.prepare("DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) f WHERE json_extract(f.value,'$.seq')=?)").run(seq);
+        this.db.prepare("DELETE FROM snapshots WHERE json_extract(data,'$.agent')=? AND EXISTS(SELECT 1 FROM json_each(json_extract(data,'$.fragments')) f WHERE json_extract(f.value,'$.seq')=?)")
+          .run(input.agent_id, seq);
+        this.db.prepare('DELETE FROM inbox_schedule WHERE seq=?').run(seq);
+      } else {
+        seq = (this.db.prepare(`SELECT max(
+          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
+          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
+          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_seq`).get() as { next_seq: number }).next_seq;
+        this.db.prepare('INSERT INTO inbox(seq,agent_id,target,message_id,payload,attention,consumed) VALUES(?,?,?,?,?,?,0)')
+          .run(seq, input.agent_id, inputTarget(mergedInput), input.message.id, JSON.stringify(mergedInput), effectiveAttention);
+      }
+      // Always initialize/restore review_state so InboxStore.entries() and PA review admission see a valid state.
+      this.reviews.initialize(mergedInput);
+      if (needsPersonalClassification) {
+        this.db.prepare("UPDATE inbox SET review_state='pending' WHERE seq=?").run(seq);
+      } else {
+        this.db.prepare("UPDATE inbox SET review_state='admitted' WHERE seq=? AND review_state IS NULL").run(seq);
+        const nextOrd = (this.db.prepare(`SELECT max(
+          coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
+          coalesce((SELECT max(ord) FROM inbox_schedule),0),coalesce((SELECT max(watermark) FROM inbox_batch),0),
+          coalesce((SELECT CAST(value AS INTEGER) FROM metadata WHERE key='inbox_sequence'),0))+1 AS next_ord`).get() as { next_ord: number }).next_ord;
+        this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
+          .run(seq, input.agent_id, nextOrd, 0);
+      }
+      // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
+      this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
+        .run(mergedInput.relay_task_id, mergedInput.agent_id, mergedInput.message.id, JSON.stringify(mergedInput), 'accepted');
+      this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(mergedInput.relay_task_id);
+    });
+    return { hadClassifiedPrior };
+  }
+  /** Record only the relay receipt (status='accepted') for a message routed straight to a delegated Worker without creating an unread Inbox row. */
+  acceptDelegatedRelay(input: RelayInput): void {
+    if (this.deletedAgent(input.agent_id) || this.skipped(input)) return;
+    writeTransaction(this.db, () => {
+      this.db.prepare(`INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,read_pending) VALUES(?,?,?,?,
+        coalesce((SELECT status FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),'accepted'),
+        coalesce((SELECT min(read_pending,1) FROM relay_receipts WHERE agent_id=? AND message_id=? LIMIT 1),0))`)
+        .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), input.agent_id, input.message.id, input.agent_id, input.message.id);
+      this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
+    });
+  }
+  /** Check whether an Agent currently has any unconsumed Inbox messages for one exact canonical target. */
+  hasUnreadTarget(agentId: string, target: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM inbox WHERE agent_id=? AND target=? AND consumed=0 LIMIT 1').get(agentId, target);
+  }
   /** Return bounded receipt obligations without depending on runtime availability. */
-  pendingRelays(channel?: 'im' | 'feishu', deferred: readonly string[] = []): {input:RelayInput;status:string}[] {
+  pendingRelays(channel?: 'im' | 'feishu', deferred: readonly string[] = []): {input:RelayInput;status:string;meta?:Record<string,unknown>}[] {
     return (this.db.prepare(`
-      SELECT input, CASE WHEN confirmed=0 THEN status ELSE 'read' END AS status
+      SELECT input, CASE WHEN confirmed=0 THEN status ELSE 'read' END AS status, meta
       FROM relay_receipts WHERE confirmed>=0 AND (confirmed=0 OR read_pending=1)
         AND (? IS NULL OR (id LIKE 'external:%')=?)
         AND id NOT IN (SELECT value FROM json_each(?))
       ORDER BY confirmed, rowid LIMIT 100
-    `).all(channel ?? null, Number(channel === 'feishu'), JSON.stringify(deferred)) as {input:string;status:string}[])
-      .map(row=>({input:JSON.parse(row.input) as RelayInput,status:row.status}));
+    `).all(channel ?? null, Number(channel === 'feishu'), JSON.stringify(deferred)) as {input:string;status:string;meta:string|null}[])
+      .map(row=>({
+        input: JSON.parse(row.input) as RelayInput,
+        status: row.status,
+        ...(row.meta ? { meta: JSON.parse(row.meta) as Record<string, unknown> } : {}),
+      }));
+  }
+  /** Persist latest Agent runtime health report for reliable delivery across reconnects. */
+  saveHealthReport(agentId: string, payload: Record<string, unknown>): void {
+    if (this.deletedAgent(agentId)) return;
+    this.db.prepare(`
+      INSERT INTO agent_health_outbox(agent_id,payload,updated_at,confirmed) VALUES(?,?,?,0)
+      ON CONFLICT(agent_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at,confirmed=0
+    `).run(agentId, JSON.stringify(payload), this.clockNow());
+  }
+  /** Read unconfirmed Agent health reports queued for IM delivery. */
+  pendingHealthReports(): { agent_id: string; payload: Record<string, unknown>; updated_at: number }[] {
+    return (this.db.prepare('SELECT agent_id,payload,updated_at FROM agent_health_outbox WHERE confirmed=0 ORDER BY updated_at ASC').all() as {
+      agent_id: string; payload: string; updated_at: number;
+    }[]).map(row => ({
+      agent_id: row.agent_id,
+      payload: JSON.parse(row.payload) as Record<string, unknown>,
+      updated_at: row.updated_at,
+    }));
+  }
+  /** Confirm a delivered health report only if no newer report overwrote it in flight. */
+  confirmHealthReport(agentId: string, updatedAt: number): void {
+    this.db.prepare('UPDATE agent_health_outbox SET confirmed=1 WHERE agent_id=? AND updated_at=?').run(agentId, updatedAt);
+  }
+  /** Resolve unread Inbox inputs bound to an inbox wake notification when a turn fails before inbox(read). */
+  unconsumedInputsForWake(sessionId: string, notificationInputId: string, turnId: string): { seq: number; input: RelayInput }[] {
+    return writeTransaction(this.db, () => {
+      const notice = this.db.prepare('SELECT seqs FROM inbox_notifications WHERE session_id=? AND input_id=?')
+        .get(sessionId, notificationInputId) as { seqs: string } | undefined;
+      if (!notice) return [];
+      const rows = this.db.prepare(`
+        SELECT i.seq, i.payload FROM inbox i
+        LEFT JOIN inbox_failure_reported r ON r.seq=i.seq AND r.turn_id=?
+        WHERE i.seq IN (SELECT value FROM json_each(?)) AND i.consumed=0 AND r.seq IS NULL
+      `).all(turnId, notice.seqs) as { seq: number; payload: string }[];
+      for (const row of rows) {
+        this.db.prepare('INSERT OR IGNORE INTO inbox_failure_reported(seq,turn_id) VALUES(?,?)').run(row.seq, turnId);
+      }
+      return rows.map(row => ({ seq: row.seq, input: JSON.parse(row.payload) as RelayInput }));
+    });
   }
   /** Derive read badges from durable ingestions, outside the Inbox read transaction.
    * Args:
@@ -463,12 +619,19 @@ export class InboxStore {
       .run(input.relay_task_id,input.agent_id,input.message.id,JSON.stringify(input),'sent',Number(read));
     if (read) this.db.prepare('UPDATE relay_receipts SET read_pending=1 WHERE id=? AND read_pending=0').run(input.relay_task_id);
   }
-  /** Advance all relay identities for a message without regressing a terminal receipt. */
-  settleRelay(input: RelayInput, status: string): void {
+  /** Advance relay identities for a message without regressing a terminal receipt; retry relays settle strictly by relay_task_id. */
+  settleRelay(input: RelayInput, status: string, meta?: Record<string, unknown>): void {
     if (this.deletedAgent(input.agent_id)) return;
-    this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status) VALUES(?,?,?,?,?)').run(input.relay_task_id,input.agent_id,input.message.id,JSON.stringify(input),status);
-    this.db.prepare("UPDATE relay_receipts SET status=?,confirmed=0 WHERE agent_id=? AND message_id=? AND status NOT IN ('completed','failed','skipped') AND (? != 'accepted' OR status='accepted')")
-      .run(status,input.agent_id,input.message.id,status);
+    const metaJson = meta ? JSON.stringify(meta) : null;
+    this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,meta) VALUES(?,?,?,?,?,?)')
+      .run(input.relay_task_id,input.agent_id,input.message.id,JSON.stringify(input),status,metaJson);
+    if (typeof input.metadata.retry_notice_message_id === 'string' && input.metadata.retry_notice_message_id) {
+      this.db.prepare("UPDATE relay_receipts SET status=?,confirmed=0,meta=COALESCE(?,meta) WHERE id=? AND status NOT IN ('completed','failed','skipped') AND (? != 'accepted' OR status='accepted')")
+        .run(status, metaJson, input.relay_task_id, status);
+      return;
+    }
+    this.db.prepare("UPDATE relay_receipts SET status=?,confirmed=0,meta=COALESCE(?,meta) WHERE agent_id=? AND message_id=? AND status NOT IN ('completed','failed','skipped') AND (? != 'accepted' OR status='accepted')")
+      .run(status, metaJson, input.agent_id, input.message.id, status);
   }
   /** Settle any recorded Web relay receipts for a message settled asynchronously in batch review. */
   settleMessageRelays(agentId: string, messageId: string, status: string): void {
@@ -703,7 +866,7 @@ export class InboxStore {
   revokeSystemContext(agentId:string,messageId:string):void {
     this.db.prepare(`DELETE FROM reads WHERE EXISTS(SELECT 1 FROM json_each(reads.fragments) part JOIN inbox i ON i.seq=json_extract(part.value,'$.seq') WHERE i.agent_id=? AND i.message_id=?)`).run(agentId,messageId);
     this.db.prepare(`DELETE FROM query_reads WHERE EXISTS(SELECT 1 FROM json_each(query_reads.fragments) part JOIN inbox i ON i.seq=json_extract(part.value,'$.seq') WHERE i.agent_id=? AND i.message_id=?)`).run(agentId,messageId);
-    this.db.prepare('UPDATE inbox SET consumed=1 WHERE agent_id=? AND message_id=?').run(agentId,messageId);
+    this.db.prepare('UPDATE inbox SET consumed=1,review_retry_after=NULL WHERE agent_id=? AND message_id=?').run(agentId,messageId);
   }
   /** List unread sources; personal projection omits host scheduling state. */
   check(agent: string, personal = false, timezone?:string, entries=this.entries(agent)) {
@@ -734,7 +897,7 @@ export class InboxStore {
       sources.set(row.target, source);
     }
     const sorted=[...sources.values()].sort((a,b)=>(instants.get(b.target)??-Infinity)-(instants.get(a.target)??-Infinity) || (a.target<b.target?-1:a.target>b.target?1:0));
-    return { sources: sorted, ...(personal?{review_failures:this.reviews.failures(agent).map(({event_id,event_delivered,...failure})=>failure)}:{}) };
+    return { sources: sorted, ...(personal?{review_failures:this.reviews.failures(agent).map(({event_id:_e,event_delivered:_d,retry_after:_a,retry_count:_c,generation:_g,...failure})=>failure)}:{}) };
   }
   private targetName(agent: string, target: string, input: RelayInput): string {
     const base = splitThreadTarget(target).base;
@@ -868,13 +1031,33 @@ export class InboxStore {
       const parts = this.parts(input, row.seq);
       const instant = input.message.created_at ?? input.metadata.created_at ?? input.metadata.source_time
         ?? (input.metadata.source_timestamp ? Number(input.metadata.source_timestamp) : undefined);
+      const sysNotice = input.message.system_notice as Record<string, unknown> | null | undefined;
+      const failureNotice = sysNotice?.kind === 'agent_processing_failed'
+        ? {
+            kind: 'agent_processing_failed',
+            agent_display_name: sysNotice.agent_display_name,
+            source_message_id: sysNotice.source_message_id,
+            failure_category: sysNotice.failure_category,
+            failed_at: sysNotice.failed_at,
+          }
+        : undefined;
+      const content = failureNotice
+        ? [
+            ...(parts[fragment.part] ?? []),
+            {
+              type: 'text',
+              text: '[Host delivery notice: The recipient Agent failed to process your earlier message. Do NOT automatically resend in a loop; inform the user or wait until the recipient recovers.]',
+            },
+          ]
+        : parts[fragment.part];
       return { id: input.message.id, ...(input.message.pa_agent_id?{pa_agent_id:input.message.pa_agent_id}:{}), sender: { id: input.message.sender_user_id, type: input.message.sender_type,
         name: input.message.sender?.display_name ?? input.metadata.sender_display_name ?? input.metadata.sender_name ?? input.message.sender_user_id,
         ...(personal ? {is_owner:input.metadata.personal_is_owner === true} : {}) }, time: instant === undefined ? null : formatLocalTime(instant as string | number, input.message.timezone),
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
-        content: parts[fragment.part], ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
+        ...(failureNotice ? { system_notice: failureNotice } : {}),
+        content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
     const next = selected.length ? snapshot.fragments.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
     const latestInput = selectedInputs.at(-1) ?? first;

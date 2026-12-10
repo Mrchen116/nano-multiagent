@@ -4,13 +4,22 @@ struct ChatCardPreview: Codable, Sendable, Hashable {
     var title: String?
 }
 
-/// Only task notices have the server-generated actor prefix and task link.
+/// Only structured system notices use client-localized sidebar previews.
 struct ChatPreviewNotice: Codable, Sendable, Hashable {
     let kind: String?
     let graph_id: String?
     let change_kinds: [String]?
+    let agent_id: String?
+    let agent_display_name: String?
+    let failure_category: String?
 
     func summary(content: String?) -> String? {
+        if kind == "agent_processing_failed" {
+            let name = (agent_display_name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? agent_id ?? "Agent"
+            let reason = localizedAgentFailureReason(failure_category)
+            return L("\(name) 未能完成处理：\(reason)", "\(name) couldn't process: \(reason)")
+        }
         guard kind == "task_graph" else { return nil }
         let changes = change_kinds ?? []
         let action: String
@@ -124,6 +133,10 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
         return !participants.isEmpty && participants.allSatisfy { $0.type == "agent" } ? "network" : "group"
     }
     var peerAgent: ActorRef? { type == "direct" ? participants.first { $0.type == "agent" } : nil }
+    var directActivityAgentID: String? {
+        guard type == "direct", is_observer != true, direct_kind != "agent-agent" else { return nil }
+        return participants.first(where: { $0.type == "agent" })?.id
+    }
 
     func rowUnreadBadge(localUnseen: Bool = false) -> Int {
         let base = max(0, unread_count)

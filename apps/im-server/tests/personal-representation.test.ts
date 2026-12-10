@@ -4,7 +4,6 @@ import { personalFixture } from './personal-fixture.js';
 
 it('publishes reviewed owner identity atomically without treating it as original owner authorization', () => {
   const {ctx, db, service, principal, args} = personalFixture();
-  ctx.gateway.groupReply=vi.fn();
   const owner = ctx.messaging.insertMessage('chat', 'u1', 'user', 'Ask Bob to confirm Wednesday');
   const guard = service.authorizationGuard(service.authority(principal, args));
   const topic = ctx.messaging.insertMessage('peer','u2','user','Wednesday timing');
@@ -66,7 +65,7 @@ it('keeps the PA as card executor while the owner is its public author and reche
 
 
 it.each(['prepared','allowed','confirmed'])('decodes a legacy %s operation as self and never upgrades it to owner',state=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
  const input={...args,request_key:'legacy',conversation_id:'peer',content:'Legacy self message'};
  const proposal=service.actions.prepare(principal,input);
@@ -89,7 +88,7 @@ it.each(['prepared','allowed','confirmed'])('decodes a legacy %s operation as se
 
 
 it('shows group replies as the PA itself without a sent-on-behalf label in history or events',()=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  db.prepare("UPDATE conversations SET type='group' WHERE id='peer'").run();
  db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
  const p=service.actions.prepare(principal,{...args,request_key:'self-group',representation:'self',conversation_id:'peer',content:'The reading club starts at 15:00.'});

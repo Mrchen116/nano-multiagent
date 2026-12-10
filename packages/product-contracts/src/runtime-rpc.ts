@@ -126,6 +126,28 @@ const methods = {
   'workflow.pending': rpc(input({}), z.array(workflow)),
   'workflow.acknowledge': rpc(input({runId: id}), accepted),
   'approval.answer': rpc(input({requestId: id, decision: z.enum(['allowed-once', 'rejected']), reason: text.optional()}), z.object({answered: z.literal(true)})),
+  'worker.thread.deliver': rpc(input({
+    ...agent, ...session, workerId: id, threadTarget: id, messageId: id,
+    mode: z.enum(['user_message', 'fallback_notice']), text,
+    images: z.array(z.object({
+      mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+      data: text,
+      name: text.optional(),
+    })).optional(),
+  }), z.object({
+    delivered: bool,
+    state: z.enum(['starting', 'running', 'completed', 'failed', 'interrupted', 'missing']),
+  })),
+  'worker.thread.stop': rpc(input({
+    ...agent, ...session, workerId: id,
+    reason: z.enum(['stop_word', 'stop_command', 'undelegate', 'agent_disabled', 'scope_revoked']),
+  }), z.object({
+    stopped: bool,
+    state: z.enum(['starting', 'running', 'completed', 'failed', 'interrupted', 'missing']),
+  })),
+  'worker.thread.release': rpc(input({
+    ...agent, ...session, workerId: id, reason: text,
+  }), z.object({ released: z.literal(true) })),
   'configuration.selection': rpc(input({...agent, cwd: id}), z.object({tools: ids, skills: z.array(z.object({name: id}))})),
   'pa.review': rpc(z.discriminatedUnion('kind', [
     input({...agent, kind: z.literal('input'), evidence: dataObject, sessionId: id.optional(), callId: id.optional()}),

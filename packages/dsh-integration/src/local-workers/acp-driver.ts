@@ -127,9 +127,10 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   } = params;
 
   const hosted = hostedWorkerMcp(
-    options.mcp as WorkerMcpLaunch,
-    options.computer as WorkerMcpLaunch | undefined,
-    options.plugins as { launch: WorkerMcpLaunch; tools: string[] } | undefined,
+    options.mcp,
+    options.computer,
+    options.plugins,
+    options.thread,
   );
   const runtimeTmp = await mkdtemp(join(tmpdir(), isAntigravity ? 'nano-agy-tmp-' : 'nano-acp-tmp-'));
   const procEnv: Record<string, string | undefined> = {

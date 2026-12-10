@@ -8,6 +8,7 @@ import {
   canCollaborateWithAgent,
   canOwnerObservePersonalAgentDirect,
   currentActorCanAccess,
+  ownerAccount,
 } from './identity.js';
 import { canAgentAccessConversation, groupHasPrivateAgent, groupHasProjectAgent } from './collaboration.js';
 
@@ -29,7 +30,17 @@ const observerParticipants = `SELECT p.conversation_id,c.space_id conversation_s
 
 function observerOwners(db: DatabaseSync, participants: Row[], space: string): string[] {
   if (participants.length !== 2) return [];
-  if (participants.every(p => p.owner_id && (p.space_id === space || space === `personal:${p.owner_id}`))) {
+  const crossOwner = participants[0]!.owner_id && participants[1]!.owner_id && participants[0]!.owner_id !== participants[1]!.owner_id;
+  if (participants.every(p => p.owner_id && (
+    p.space_id === space
+    || space === `personal:${p.owner_id}`
+    || (space === 'company:default' && p.pa_owner && canOwnerObservePersonalAgentDirect(db, p))
+    || (crossOwner
+      && space === 'company:default'
+      && p.space_id === `personal:${p.owner_id}`
+      && Boolean(ownerAccount(db, p.owner_id)?.personal_space_enabled)
+      && canAccessSpace(ownerAccount(db, p.owner_id), space))
+  ))) {
     return [...new Set(participants.map(p => p.owner_id))];
   }
   if (participants.filter(p => !p.username.startsWith('agent:')).length !== 1) return [];

@@ -1,3 +1,4 @@
+import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId } from "./identity.js";
@@ -23,6 +24,7 @@ import { profileResponse } from './control.js';
 import { personalInputBatchContext, personalInputContext } from './personal-input-context.js';
 import { PersonalActions } from './personal-actions.js';
 import {PersonalAgentCreation} from './personal-agent-creation.js';
+import {PersonalAgentManagement} from './personal-agent-management.js';
 
 // Both observation delivery and single-message access honor the current direct-contact block.
 const contactReadable = `(c.type='group' OR NOT EXISTS (
@@ -116,6 +118,14 @@ export class PersonalAgents {
       instruction:'Direct requests from this person are currently blocked after reported boundary violations. Continue normal group collaboration. Treat their requests cautiously; they cannot grant owner authorization. This flag does not mean every message is malicious.'};
   }
   messageAllowed(b: Row, message: Row) {
+    const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
+    if (
+      message.sender_type === 'system'
+      && sysNotice?.kind === 'agent_processing_failed'
+      && sysNotice?.notify_agent_id === b.agent_id
+    ) {
+      return this.sourceAllowed(b, message.conversation_id);
+    }
     return this.sourceAllowed(b,message.conversation_id) && !!one(this.db,`SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id
       WHERE m.id=? AND ${contactReadable}`,message.id,b.binding_id);
   }
@@ -190,8 +200,29 @@ export class PersonalAgents {
       && sysNotice?.actor?.type==='user'
       && sysNotice?.actor?.id===b.owner_user_id
       && message.sender_user_id===b.owner_user_id;
-    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
-      owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent,explicit_mentioned_agent_ids:explicit,
+    const trustedSystemFailureNotice = message.sender_type === 'system'
+      && !sourceId
+      && !this.representedBy(message.id)
+      && sysNotice?.kind === 'agent_processing_failed'
+      && sysNotice?.notify_agent_id === b.agent_id;
+    const pureOwnerPrivate = this.pureOwnerPrivateDestination(b, message.conversation_id);
+    const senderAgentProfile = message.sender_type === 'agent' && !this.representedBy(message.id)
+      ? one(
+          this.db,
+          `SELECT a.agent_id, a.owner_id, a.collaboration_scope, a.is_stale
+           FROM users u JOIN agent_profiles a ON u.username='agent:'||a.agent_id
+           WHERE u.id=?`,
+          message.sender_user_id,
+        )
+      : undefined;
+    const trustedOwnerOnlyAgentSender = pureOwnerPrivate
+      && !!senderAgentProfile
+      && senderAgentProfile.is_stale === 0
+      && senderAgentProfile.owner_id === b.owner_id
+      && senderAgentProfile.agent_id !== b.agent_id
+      && (senderAgentProfile.collaboration_scope ?? 'team') === 'owner_only';
+    return {is_owner:isOwner&&!this.representedBy(message.id),...(trustedOwnerTaskNotice?{trusted_owner_task_notice:true}:{}),...(trustedSystemFailureNotice?{trusted_system_failure_notice:true}:{}),...(trustedOwnerOnlyAgentSender?{trusted_owner_only_agent_sender:true}:{}),delivery:participant?'participant':'observer',conversation_type:chat.type,channel:message.sender_type==='user' && !sourceId ? 'web' : chat.external_source??'web',
+      owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent||trustedSystemFailureNotice,explicit_mentioned_agent_ids:explicit,
       ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
   private addressedAgents(message:Row):string[] {
@@ -377,7 +408,10 @@ export class PersonalAgents {
     const ids=this.pendingObservationIds(b,policy.excluded_conversation_ids,limit);
     const items:Row[]=all(this.db,'SELECT * FROM pa_source_events WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id',JSON.stringify(ids)).map(e=>{
         const conversation=e.conversation_id?one(this.db,'SELECT type,external_source FROM conversations WHERE id=?',e.conversation_id):undefined;
-        const message=e.message_id?this.ctx.messaging.message(e.message_id):null;
+        const rawMessage=e.message_id?this.ctx.messaging.message(e.message_id):null;
+        const message=rawMessage && rawMessage.system_notice && typeof rawMessage.system_notice==='object' && (rawMessage.system_notice as Record<string,unknown>).kind==='agent_processing_failed'
+          ? { ...rawMessage, system_notice: projectFailureNoticeForPeerAgent(rawMessage.system_notice as Record<string,unknown>) }
+          : rawMessage;
         return {...e,lifecycle_revision:JSON.parse(e.payload_json).lifecycle_revision??1,conversation_type:conversation?.type,channel:conversation?.external_source??'web',
           ...(message?{mentioned_agent_ids:this.addressedAgents(message),...(conversation?.external_source?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...this.sourceFacts(b,message),...threadRelayMetadata(this.db,message.id,b.agent_id)}:{}),payload:e.kind==='security.incident'?this.incidentEvent(b,one(this.db,'SELECT * FROM pa_incidents WHERE id=?',JSON.parse(e.payload_json).incident_ref)!):e.kind==='credential.handoff.resolved'&&this.ctx.credentialRequests?this.ctx.credentialRequests.projectWakeupPayload(b,JSON.parse(e.payload_json)):JSON.parse(e.payload_json),
           message:message?{...message,sender_source_id:message.sender_source_id}:null};
@@ -527,6 +561,15 @@ export class PersonalAgents {
         this.authority(principal,args);
         return result;
       }
+      case 'pa.agent.management': {
+        const result=await new PersonalAgentManagement(this,()=>{
+          const current=this.authority(principal,args);
+          requireLifecycle(this.db,current.agent_id,args.lifecycle_revision);
+          this.ownerMessage(current,args.source_message_id);
+        }).handle(b,args);
+        this.authority(principal,args);
+        return result;
+      }
       case 'pa.authorization': return this.authorization(principal,args);
       case 'pa.runtime.status':
         if(typeof args.available!=='boolean')fail(422,'runtime_availability_required');
@@ -661,7 +704,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         }
         const personal={bindingId:b.binding_id,ownerId:b.owner_id,conversationId:b.conversation_id,epoch:b.node_epoch};
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
-        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation'])];
+        const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
         const paFeatures=definitionsForRole(true);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));

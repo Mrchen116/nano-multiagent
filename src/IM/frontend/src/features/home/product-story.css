@@ -1,80 +1,171 @@
-/* Act 4 Steps & Act 5 FAQ */
+/* Act 4 Tactile 3-Step Setup Cards & Act 5 Playful Accordion FAQ */
+.crew-story-title-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.crew-story-sticker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: #dff7ea;
+  color: #145e37;
+  border: 1.8px solid #18171c;
+  box-shadow: 2.5px 2.5px 0 #18171c;
+  font-size: 12.5px;
+  font-weight: 750;
+  transform: rotate(-1.4deg);
+}
+
+.crew-story-sticker--lilac {
+  background: #efeafd;
+  color: #4f35a6;
+  transform: rotate(1.4deg);
+}
+
 .crew-setup-steps {
   list-style: none;
-  margin: 0 0 38px;
+  margin: 0 0 32px;
   padding: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 28px;
+  gap: 20px;
 }
 
-.crew-setup-steps li {
-  padding-top: 18px;
-  border-top: 1px solid var(--crew-line-strong);
+.crew-setup-card {
+  padding: 20px 22px 22px;
+  border-radius: 18px;
+  border: 2px solid var(--crew-ink);
+  background: #ffffff;
+  box-shadow: 3px 3px 0 #18171c;
+  display: flex;
+  flex-direction: column;
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.crew-setup-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 4px 4px 0 #6747e6;
+}
+
+.crew-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.crew-step-buddy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 3px rgba(24, 23, 28, 0.14));
 }
 
 .crew-step-num {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 3px 10px;
+  padding: 3px 11px;
   border-radius: 999px;
-  background: var(--crew-lilac-pill);
-  border: 1px solid var(--crew-lilac-border);
+  background: #fff2b8;
+  border: 1.6px solid #18171c;
+  box-shadow: 2px 2px 0 #18171c;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--crew-lilac-ink);
-  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #18171c;
+}
+
+.crew-step-num--2 {
+  background: #f0ebfe;
+  color: #4b31a1;
+}
+
+.crew-step-num--3 {
+  background: #dff7ea;
+  color: #155f38;
 }
 
 .crew-setup-steps h3 {
-  margin: 0 0 6px;
-  font-size: 16.5px;
-  font-weight: 600;
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
   color: var(--crew-ink);
 }
 
 .crew-setup-steps p {
   margin: 0;
   font-size: 14px;
-  line-height: 1.68;
+  line-height: 1.66;
   color: var(--crew-muted);
 }
 
+/* Act 5 · Tactile Accordion FAQ */
 .crew-faq-grid {
   display: grid;
-  grid-template-columns: 0.78fr 1.22fr;
-  gap: 72px;
+  grid-template-columns: 0.82fr 1.18fr;
+  gap: 56px;
   align-items: start;
 }
 
+.crew-faq-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.crew-faq-buddy {
+  display: inline-flex;
+  filter: drop-shadow(0 2px 3px rgba(24, 23, 28, 0.14));
+}
+
 .crew-faq-head h2 {
-  margin: 0 0 12px;
-  font-size: clamp(28px, 2.8vw, 36px);
-  font-weight: 600;
+  margin: 0;
+  font-size: clamp(27px, 2.8vw, 36px);
+  font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.03em;
   color: var(--crew-ink);
-}
-
-.crew-faq-head p {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.72;
-  color: var(--crew-muted);
+  text-wrap: balance;
 }
 
 .crew-questions details {
-  border-bottom: 1px solid var(--crew-line);
+  border: 1.5px solid #d6d4e2;
+  border-radius: 14px;
+  background: #ffffff;
+  margin-bottom: 10px;
+  padding: 0 18px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+
+.crew-questions details:last-child {
+  margin-bottom: 0;
+}
+
+.crew-questions details:hover {
+  border-color: #18171c;
+}
+
+.crew-questions details[open] {
+  border: 2px solid #18171c;
+  background: #fcfbf8;
+  box-shadow: 3px 3px 0 #18171c;
 }
 
 .crew-questions summary {
   list-style: none;
-  padding: 18px 0;
+  padding: 16px 0;
   font-size: 15px;
-  font-weight: 600;
-  line-height: 1.55;
+  font-weight: 700;
+  line-height: 1.48;
   color: var(--crew-ink);
   display: flex;
   justify-content: space-between;
@@ -87,21 +178,35 @@
   display: none;
 }
 
-.crew-questions summary svg {
-  color: var(--crew-muted);
-  transition: transform 150ms ease;
+.crew-faq-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1.5px solid #d6d4e2;
+  background: #f8f7fc;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--crew-ink);
+  transition: transform 150ms ease, background 150ms ease, border-color 150ms ease;
 }
 
-.crew-questions details[open] summary svg {
+.crew-questions details:hover .crew-faq-chevron {
+  border-color: #18171c;
+}
+
+.crew-questions details[open] .crew-faq-chevron {
   transform: rotate(180deg);
+  background: #fff2b8;
+  border-color: #18171c;
 }
 
 .crew-questions details p {
   margin: 0 0 18px;
-  padding-right: 24px;
+  padding-right: 18px;
   font-size: 14px;
-  line-height: 1.78;
-  color: var(--crew-muted);
+  line-height: 1.74;
+  color: var(--crew-ink-2);
 }
 
 @media (max-width: 1050px) {
@@ -116,11 +221,14 @@
 
 @media (max-width: 560px) {
   .crew-setup-steps {
-    gap: 16px;
+    gap: 14px;
     margin-bottom: 22px;
   }
-  .crew-setup-steps li {
-    padding-top: 14px;
+  .crew-setup-card {
+    padding: 16px 16px 18px;
+  }
+  .crew-questions details {
+    padding: 0 14px;
   }
   .crew-questions summary {
     padding: 14px 0;
@@ -134,7 +242,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .crew-questions summary svg {
+  .crew-setup-card,
+  .crew-questions details,
+  .crew-faq-chevron {
     transition: none;
   }
 }

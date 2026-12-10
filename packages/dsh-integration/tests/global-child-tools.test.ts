@@ -225,8 +225,9 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     }
     expect(rootSystem).toContain('Follow task-specific delivery guidance');
     const inbox=root.tools.find(tool=>tool.name==='inbox');
-    expect(inbox.parameters.properties.action.enum.includes('review')).toBe(personal);
-    expect('message_id' in inbox.parameters.properties).toBe(personal);
+    expect(inbox.parameters.properties.action.enum).toEqual(['check','read']);
+    expect('message_id' in inbox.parameters.properties).toBe(false);
+    expect(inbox.description).not.toContain('Use review with message_id');
     const first=wire.find(row=>row.depth===1)!;
     expect(JSON.stringify(first.system)).not.toContain('ComposeMessage adopts');
     expect(JSON.stringify(first.system)).toContain('nano-interactive-ui');

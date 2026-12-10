@@ -13,13 +13,14 @@ protocol PersonalAvatarBinding {
     var avatar_variant: Int? { get }
 }
 
-enum AvatarFace: Equatable {
+indirect enum AvatarFace: Equatable {
     case person(String, avatar: UserAvatarRef? = nil), group(String), agent(id: String, personal: Bool, variant: Int?)
+    case pair(AvatarFace, AvatarFace)
 
     var paletteSeed: String {
         switch self {
         case let .person(name, _), let .group(name): name
-        case .agent: ""
+        case .agent, .pair: ""
         }
     }
 }
@@ -27,14 +28,19 @@ enum AvatarFace: Equatable {
 struct AvatarIdentity {
     let key: String
     fileprivate let snapshot: AvatarFace
+    fileprivate let pairMembers: [AvatarIdentity]?
 
-    private init(_ key: String, _ snapshot: AvatarFace) {
+    private init(_ key: String, _ snapshot: AvatarFace, pairMembers: [AvatarIdentity]? = nil) {
         self.key = key
         self.snapshot = snapshot
+        self.pairMembers = pairMembers
     }
 
     static func userID(_ id: String) -> Self { Self(id, .person("?")) }
     static func group(_ id: String) -> Self { Self("group:" + id, .group(id)) }
+    static func pair(_ first: AvatarIdentity, _ second: AvatarIdentity) -> Self {
+        Self("pair:\(first.key)|\(second.key)", .pair(first.snapshot, second.snapshot), pairMembers: [first, second])
+    }
 
     static func actor(_ actor: ActorRef) -> Self {
         let agent = actor.type == "agent"
@@ -82,6 +88,12 @@ struct AvatarIdentity {
 
     static func conversation(_ chat: Conversation, selfID: String) -> Self {
         if chat.type == "group" { return .group(chat.id) }
+        if chat.type == "direct", chat.is_observer == true || chat.direct_kind == "agent-agent" {
+            let others = chat.participants.filter { ($0.user_id ?? $0.id) != selfID && $0.id != selfID }
+            if others.count >= 2 {
+                return .pair(.actor(others[0]), .actor(others[1]))
+            }
+        }
         if let peer = chat.peerAgent ?? chat.participants.first(where: { ($0.user_id ?? $0.id) != selfID }) {
             return .actor(peer)
         }
@@ -155,7 +167,10 @@ struct AvatarDirectory {
     }
 
     func resolve(_ identity: AvatarIdentity) -> AvatarFace {
-        faces[identity.key] ?? history[identity.key]?.face ?? identity.snapshot
+        if let members = identity.pairMembers, members.count == 2 {
+            return .pair(resolve(members[0]), resolve(members[1]))
+        }
+        return faces[identity.key] ?? history[identity.key]?.face ?? identity.snapshot
     }
 }
 

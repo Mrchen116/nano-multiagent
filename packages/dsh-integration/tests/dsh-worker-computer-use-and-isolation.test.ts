@@ -225,7 +225,7 @@ export function apply(ctx) {
     expect(cuResult.text).toContain('Actions and fields:');
 
     // 3. Hard isolation: DSH Worker has NO main-agent-exclusive tools and NO root_only skills
-    for (const forbidden of ['inbox', 'plugin_manager', 'workflow', 'task_graph', 'events', 'agent_creation', 'memory_maintenance']) {
+    for (const forbidden of ['inbox', 'plugin_manager', 'workflow', 'task_graph', 'events', 'agent_creation', 'agent_management', 'memory_maintenance']) {
       expect(workerTrace0.tools).not.toContain(forbidden);
     }
     expect(workerTrace0.hasNanoMemorySkill).toBe(false);

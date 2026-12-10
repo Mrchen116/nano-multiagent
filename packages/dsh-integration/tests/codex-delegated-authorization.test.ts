@@ -146,10 +146,13 @@ export async function apply(ctx) {
     await writeFile(join(home, 'release-review'), 'go');
 
     if (stall === 'model') {
-      await expect.poll(() => lines('reviews'), { timeout:8000 }).toHaveLength(3);
-      const replay = (await lines('reviews'))[2];
-      expect(replay).toMatchObject({ phase:'second', original:expect.stringContaining('ROOT_WITHDRAWAL') });
-      expect(replay.original.indexOf('ROOT_WITHDRAWAL')).toBeGreaterThan(replay.original.indexOf('ROOT_GRANT'));
+      // Withdrawal rebuild returns deny, which triggers one silent Denial Reconsideration resample (4 total reviews).
+      await expect.poll(() => lines('reviews'), { timeout:8000 }).toHaveLength(4);
+      const reviews = await lines('reviews');
+      for (const replay of reviews.slice(2)) {
+        expect(replay).toMatchObject({ phase:'second', original:expect.stringContaining('ROOT_WITHDRAWAL') });
+        expect(replay.original.indexOf('ROOT_WITHDRAWAL')).toBeGreaterThan(replay.original.indexOf('ROOT_GRANT'));
+      }
     }
     let result: { message?:{ toolCallId:string }; error?:{ code:string } } | undefined;
     await expect.poll(async () => {

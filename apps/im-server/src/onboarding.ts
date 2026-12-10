@@ -9,20 +9,43 @@ import { settingsConnection } from './agent-settings.js';
 
 const fields = (row: Row, names: string[]) => Object.fromEntries(names.filter(name => row[name] !== undefined).map(name => [name, row[name]]));
 /** Keep setup credentials confined to the request; only public status crosses back. */
+const REASONING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function sanitizeReasoningEfforts(value: unknown): Record<string, string | null> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const clean: Record<string, string | null> = {};
+  for (const [level, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!REASONING_LEVELS.has(level)) continue;
+    if (raw === null) { clean[level] = null; continue; }
+    if (typeof raw === 'string' && raw.trim()) clean[level] = raw;
+  }
+  return Object.keys(clean).length ? clean : undefined;
+}
+
 function setupStatus(value: Row) {
-  const error = (item: Row) => ({...fields(item, ['code', 'message']), ...(Array.isArray(item.dependencies) ? {dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name']))} : {})});
+  const error = (item: Row) => ({
+    ...fields(item, ['code', 'message', 'http_status', 'failed_model']),
+    ...(Array.isArray(item.dependencies) ? { dependencies: item.dependencies.map((dep: Row) => fields(dep, ['agent_id', 'display_name'])) } : {}),
+  });
   return {
-    revision: value.revision ?? '', ...(value.catalog_error ? {catalog_error: value.catalog_error} : {}),
+    revision: value.revision ?? '', ...(value.catalog_error ? { catalog_error: value.catalog_error } : {}),
     services: (value.services ?? []).map((p: Row) => ({
-      ...fields(p, ['provider','protocol','base_url']), display_name:p.display_name ?? p.provider,
-      native:p.native ?? false, source:p.source ?? (p.native ? p.provider : 'custom'), credential_stored:p.credential_stored ?? false,
-      models:(p.models ?? []).map((m: Row) => fields(m,['name','id','display_name','context_window','max_tokens','input'])),
+      ...fields(p, ['provider', 'protocol', 'base_url']), display_name: p.display_name ?? p.provider,
+      native: p.native ?? false, source: p.source ?? (p.native ? p.provider : 'custom'), credential_stored: p.credential_stored ?? false,
+      models: (p.models ?? []).map((m: Row) => {
+        const cleanEfforts = sanitizeReasoningEfforts(m.reasoning_efforts);
+        return {
+          ...fields(m, ['name', 'id', 'display_name', 'context_window', 'max_tokens', 'input']),
+          ...(cleanEfforts ? { reasoning_efforts: cleanEfforts } : {}),
+        };
+      }),
     })),
     models: (value.models ?? []).map((m: Row) => fields(m, ['provider', 'model', 'display_name'])),
-    catalog: (value.catalog ?? []).map((p: Row) => ({provider:p.provider, display_name:p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id','name','contextWindow','maxTokens','inputModalities']))})),
+    catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
+    ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
-    ...(value.operation ? {operation: {...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? {error: error(value.operation.error)} : {})}} : {}),
-    ...(value.error ? {error: error(value.error)} : {}),
+    ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
+    ...(value.error ? { error: error(value.error) } : {}),
   };
 }
 
@@ -37,6 +60,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
         allowPrivateHttp: ctx.allowPrivateHttp,
         releaseBaseUrl: ctx.releaseBaseUrl,
+        officialReleases: ctx.officialReleases,
       }),
     };
   } });
@@ -48,16 +72,27 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     };
     owned();
     const input = body(req);
-    if (!['status', 'save', 'remove', 'login', 'cancel'].includes(input.action)) fail(422, 'invalid setup action');
+    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover'].includes(input.action)) fail(422, 'invalid setup action');
     const payload = fields(input, ['action', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.some((m: unknown) => !m || typeof m !== 'object' || Array.isArray(m))) fail(422, 'models must be an array');
       payload.models = input.models.map((model: Row) => {
-        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'input']);
+        const item = fields(model, ['id', 'display_name', 'context_window', 'max_tokens', 'input', 'reasoning_efforts']);
         if (typeof item.id !== 'string' || (item.display_name !== undefined && typeof item.display_name !== 'string')) fail(422, 'model IDs and names must be text');
         for (const key of ['context_window', 'max_tokens']) if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] <= 0)) fail(422, 'token limits must be positive integers');
         if (item.input !== undefined && (!Array.isArray(item.input) || item.input.some((value: unknown) => !['text', 'image'].includes(String(value))))) fail(422, 'invalid model input');
+        if (item.reasoning_efforts !== undefined && item.reasoning_efforts !== null) {
+          if (typeof item.reasoning_efforts !== 'object' || Array.isArray(item.reasoning_efforts)) fail(422, 'invalid reasoning_efforts');
+          const clean: Record<string, string | null> = {};
+          for (const [level, value] of Object.entries(item.reasoning_efforts as Record<string, unknown>)) {
+            if (!REASONING_LEVELS.has(level)) fail(422, 'invalid reasoning level');
+            if (value === null) { clean[level] = null; continue; }
+            if (typeof value !== 'string' || !value.trim()) fail(422, 'invalid reasoning value');
+            clean[level] = value;
+          }
+          item.reasoning_efforts = clean;
+        }
         return item;
       });
     }

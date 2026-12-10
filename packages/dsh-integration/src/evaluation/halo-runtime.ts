@@ -284,6 +284,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     'send_user_message',
     'personal_sources',
     'agent_creation',
+    'agent_management',
     'task_graph',
     'memory_maintenance',
     'skill',

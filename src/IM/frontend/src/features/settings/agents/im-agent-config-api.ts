@@ -1,6 +1,7 @@
 import { channelHttp, controlHttp, settingsSections, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WireAgentConfig, type ConfigurationDisplay,
   type AgentPlugins, type CronJobSummary, type SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
 export type { CreateAgentChannelInput, UpdateAgentChannelInput, ConfigurationDisplay, AgentPlugins, CronJobSummary, SkillsUsageResponse } from "@nano/product-contracts/im-control-http";
+import type { AgentHealthSummary } from "@nano/product-contracts";
 import type { AgentProfileSummary } from "@nano/product-contracts/configuration";
 import type { CapabilityBlock } from "@nano/product-contracts/capabilities";
 import type {
@@ -34,6 +35,7 @@ interface AgentRow extends ProfileFields {
   node_id?: string | null;
   node_name?: string | null;
   node_status?: string | null;
+  health?: AgentHealthSummary | null;
   updated_at?: string | null;
 }
 

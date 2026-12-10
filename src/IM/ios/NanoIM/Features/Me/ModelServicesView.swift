@@ -242,9 +242,31 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var editor: some View {
         if let draft = state.draft {
-            ModelServiceEditorFields(draft: Binding(get: { state.draft ?? draft }, set: { state.draft = $0 }),
-                catalog: draft.provider == nil ? state.availableCatalog : state.catalog)
+            ModelServiceEditorFields(
+                draft: Binding(get: { state.draft ?? draft }, set: { state.draft = $0; state.discoverError = nil }),
+                catalog: draft.provider == nil ? state.availableCatalog : state.catalog,
+                discovering: state.discovering,
+                discoverError: state.discoverError,
+                onDiscover: { Task { await state.discover() } }
+            )
                 .disabled(state.busy || state.pending)
+                .sheet(isPresented: Binding(
+                    get: { state.discoveredModels != nil },
+                    set: { if !$0 { state.discoveredModels = nil } }
+                )) {
+                    if let candidates = state.discoveredModels {
+                        ModelDiscoverySheet(
+                            candidates: candidates,
+                            existingModels: state.draft?.models ?? [],
+                            onConfirm: { selectedIDs in
+                                state.draft?.mergeDiscoveredModels(candidates, selectedIDs: selectedIDs)
+                                state.discoveredModels = nil
+                                state.discoverError = nil
+                            },
+                            onCancel: { state.discoveredModels = nil }
+                        )
+                    }
+                }
         }
     }
 
@@ -379,7 +401,13 @@ struct ModelServicesView: View {
 private struct ModelServiceEditorFields: View {
     @Binding var draft: ModelServiceDraft
     let catalog: [ModelServiceCatalog]
+    let discovering: Bool
+    let discoverError: String?
+    let onDiscover: () -> Void
     private var provider: ModelServiceCatalog? { catalog.first { $0.provider == draft.source } }
+    private var isCustom: Bool { draft.source == "custom" }
+    private var isGemini: Bool { isCustom && draft.protocolName == "google-generative-ai" }
+    private var offeredLevels: [String] { isGemini ? geminiReasoningEffortLevels : allReasoningEffortLevels }
 
     var body: some View {
         CrewdenSection(
@@ -418,13 +446,19 @@ private struct ModelServiceEditorFields: View {
 
             if draft.source == "custom" {
                 CrewdenDivider()
-                CrewdenFieldRow(label: L("API 地址", "API URL"), prompt: "https://api.example.com/v1", text: $draft.base_url, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true, keyboardType: .URL)
+                CrewdenFieldRow(label: L("API 地址", "API URL"), prompt: draft.baseURLPrompt, text: $draft.base_url, monospaced: true, autocapitalization: .never, autocorrectionDisabled: true, keyboardType: .URL)
+                if draft.hasAnthropicTrailingV1 {
+                    Text(L("Anthropic Messages 协议会自动拼接 /v1/messages，通常不需要在地址末尾填写 /v1。", "Anthropic Messages appends /v1/messages automatically; omit the trailing /v1 from the base URL."))
+                        .font(.caption).foregroundStyle(.orange)
+                        .padding(.horizontal, 14).padding(.bottom, 8)
+                }
                 CrewdenDivider()
                 Menu {
                     Picker(L("协议", "Protocol"), selection: Binding(get: { draft.protocolName ?? "openai-completions" }, set: { draft.protocolName = $0 })) {
                         Text("OpenAI Chat Completions").tag("openai-completions")
                         Text("OpenAI Responses").tag("openai-responses")
                         Text("Anthropic Messages").tag("anthropic-messages")
+                        Text("Gemini API").tag("google-generative-ai")
                     }
                 } label: {
                     CrewdenRow(L("协议", "Protocol"), subtitle: modelServiceProtocolName(draft.protocolName ?? "openai-completions"), symbol: "chevron.left.forwardslash.chevron.right", tone: .neutral) {
@@ -437,13 +471,45 @@ private struct ModelServiceEditorFields: View {
             CrewdenDivider()
             CrewdenFieldRow(
                 label: "API Key",
-                prompt: draft.credential_stored ? L("留空保留当前密钥", "Leave blank to keep the saved key") : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
+                prompt: draft.credential_stored
+                    ? L("留空保留当前密钥", "Leave blank to keep the saved key")
+                    : isGemini
+                        ? L("粘贴 API Key（Gemini 必填）", "Paste API key (required for Gemini)")
+                        : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
                 text: $draft.api_key,
                 secure: true
             )
-            Text(draft.credential_stored ? L("已保存 · 留空保留，输入新密钥则替换。", "Key saved · leave blank to keep it, or enter a replacement.") : L("保存后不会显示密钥。", "The saved key will not be displayed."))
+            Text(
+                draft.credential_stored
+                    ? L("已保存 · 留空保留，输入新密钥则替换。", "Key saved · leave blank to keep it, or enter a replacement.")
+                    : isGemini
+                        ? L("Gemini API 协议必须提供 API Key；保存后不会显示密钥。", "Gemini API requires an API key. The saved key will not be displayed.")
+                        : L("保存后不会显示密钥。", "The saved key will not be displayed.")
+            )
                 .font(.caption).foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 14).padding(.bottom, 10)
+        }
+
+        if isCustom {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    onDiscover()
+                } label: {
+                    if discovering {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(L("正在获取可用模型…", "Fetching available models…"))
+                        }
+                    } else {
+                        Label(L("获取可用模型", "Fetch available models"), systemImage: "arrow.down.circle")
+                    }
+                }
+                .buttonStyle(.crewdenOutlineFull)
+                .disabled(discovering)
+                if let discoverError {
+                    CrewdenFeedbackBanner(error: discoverError)
+                }
+            }
         }
 
         ForEach($draft.models, id: \.editorID) { $model in
@@ -509,6 +575,102 @@ private struct ModelServiceEditorFields: View {
                         }
                         Toggle(L("支持图片输入", "Supports image input"), isOn: Binding(get: { model.input?.contains("image") == true }, set: { model.input = $0 ? ["text", "image"] : ["text"] }))
                             .tint(NanoTheme.accent)
+                        if isCustom {
+                            Divider()
+                            Toggle(L("推理等级", "Reasoning levels"), isOn: Binding(
+                                get: { model.reasoningRows != nil },
+                                set: { enabled in
+                                    model.reasoningTouched = true
+                                    model.reasoningRows = enabled ? ModelServiceModel.defaultRows(for: draft.protocolName) : nil
+                                }
+                            ))
+                                .tint(NanoTheme.accent)
+                            if let rows = model.reasoningRows {
+                                let used = Set(rows.map(\.level))
+                                Text(
+                                    isGemini
+                                        ? L("Gemini API 仅支持 minimal、low、medium、high 四个固定档位。", "Gemini API supports minimal, low, medium, and high with fixed API values.")
+                                        : L("API 参数值默认与档位名相同；off 表示关闭思考。", "API value defaults to the level name; off disables reasoning.")
+                                )
+                                    .font(.caption).foregroundStyle(NanoTheme.muted)
+                                ForEach(rows.indices, id: \.self) { rowIndex in
+                                    let row = rows[rowIndex]
+                                    let choices = (offeredLevels.contains(row.level) ? [] : [row.level]) + offeredLevels.filter { $0 == row.level || !used.contains($0) }
+                                    HStack(spacing: 8) {
+                                        Menu {
+                                            Picker(L("档位", "Level"), selection: Binding(
+                                                get: { row.level },
+                                                set: { nextLevel in
+                                                    model.reasoningTouched = true
+                                                    var updated = rows
+                                                    let carried = !isGemini && !row.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && row.value != row.level && row.level != "off" && nextLevel != "off"
+                                                    updated[rowIndex] = ReasoningEffortRow(level: nextLevel, value: nextLevel == "off" ? "" : (carried ? row.value : nextLevel))
+                                                    model.reasoningRows = updated
+                                                }
+                                            )) {
+                                                ForEach(choices, id: \.self) { Text($0).tag($0) }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Text(row.level).font(.subheadline.monospaced())
+                                                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                                            }
+                                            .padding(.horizontal, 10).padding(.vertical, 7)
+                                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        TextField(
+                                            row.level == "off" ? L("关闭思考", "Turns reasoning off") : row.level,
+                                            text: Binding(
+                                                get: { row.level == "off" ? "" : row.value },
+                                                set: { nextVal in
+                                                    model.reasoningTouched = true
+                                                    var updated = rows
+                                                    updated[rowIndex].value = nextVal
+                                                    model.reasoningRows = updated
+                                                }
+                                            )
+                                        )
+                                            .disabled(row.level == "off" || isGemini)
+                                            .textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled()
+                                            .font(.subheadline.monospaced())
+                                            .padding(.horizontal, 10).padding(.vertical, 7)
+                                            .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(NanoTheme.border, lineWidth: 1))
+
+                                        Button(role: .destructive) {
+                                            model.reasoningTouched = true
+                                            var updated = rows
+                                            updated.remove(at: rowIndex)
+                                            model.reasoningRows = updated
+                                        } label: {
+                                            Image(systemName: "trash").font(.caption)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(.red)
+                                    }
+                                }
+                                if let err = model.reasoningValidationError(protocolName: draft.protocolName) {
+                                    Text(err).font(.caption).foregroundStyle(.red)
+                                }
+                                if let nextLevel = offeredLevels.first(where: { !used.contains($0) }) {
+                                    Button {
+                                        model.reasoningTouched = true
+                                        var updated = rows
+                                        updated.append(ReasoningEffortRow(level: nextLevel, value: nextLevel == "off" ? "" : nextLevel))
+                                        model.reasoningRows = updated
+                                    } label: {
+                                        Label(L("添加档位", "Add level"), systemImage: "plus")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(NanoTheme.accent)
+                                }
+                            }
+                        }
                     }
                     .padding(.top, 8)
                 }
@@ -563,21 +725,120 @@ private struct ModelServiceComparison: View {
     }
 }
 
+private struct ModelDiscoverySheet: View {
+    let candidates: [DiscoveredModel]
+    let existingModels: [ModelServiceModel]
+    let onConfirm: (Set<String>) -> Void
+    let onCancel: () -> Void
+    @State private var query = ""
+    @State private var selected: Set<String> = []
+
+    init(
+        candidates: [DiscoveredModel],
+        existingModels: [ModelServiceModel],
+        onConfirm: @escaping (Set<String>) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.candidates = candidates
+        self.existingModels = existingModels
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        let existingIDs = Set(existingModels.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        _selected = State(initialValue: Set(candidates.map(\.id).filter { existingIDs.contains($0) }))
+    }
+
+    private var visible: [DiscoveredModel] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return candidates }
+        return candidates.filter {
+            $0.id.lowercased().contains(trimmed) || ($0.name?.lowercased().contains(trimmed) ?? false)
+        }
+    }
+
+    private var preservedManualCount: Int {
+        let candidateIDs = Set(candidates.map(\.id))
+        return existingModels.filter {
+            let trimmed = $0.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && !candidateIDs.contains(trimmed)
+        }.count
+    }
+
+    private var allVisibleSelected: Bool {
+        !visible.isEmpty && visible.allSatisfy { selected.contains($0.id) }
+    }
+
+    private var resultingCount: Int { preservedManualCount + selected.count }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if visible.isEmpty {
+                        Text(L("没有匹配的模型。", "No matching models.")).foregroundStyle(NanoTheme.muted)
+                    } else {
+                        ForEach(visible) { candidate in
+                            Button {
+                                if selected.contains(candidate.id) { selected.remove(candidate.id) }
+                                else { selected.insert(candidate.id) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(candidate.id).font(.subheadline.monospaced()).foregroundStyle(.primary)
+                                        if let name = candidate.name, name != candidate.id {
+                                            Text(name).font(.caption).foregroundStyle(NanoTheme.muted)
+                                        }
+                                    }
+                                    Spacer()
+                                    if selected.contains(candidate.id) {
+                                        Image(systemName: "checkmark").foregroundStyle(NanoTheme.accent)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text(L("勾选要加入的模型（不在列表中的手填模型会保留）", "Select models to include (unlisted hand-entered models are kept)"))
+                        Spacer()
+                        Button(allVisibleSelected ? L("取消全选", "Deselect shown") : L("全选当前", "Select shown")) {
+                            if allVisibleSelected {
+                                for item in visible { selected.remove(item.id) }
+                            } else {
+                                for item in visible { selected.insert(item.id) }
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .disabled(visible.isEmpty)
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: L("搜索模型 ID 或名称", "Search model ID or name"))
+            .navigationTitle(L("选择可用模型", "Choose available models"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("取消", "Cancel")) { onCancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("更新列表", "Update list")) { onConfirm(selected) }
+                        .disabled(resultingCount == 0)
+                }
+            }
+        }
+    }
+}
+
 private func modelServiceProtocolName(_ value: String?) -> String {
     switch value {
     case "openai-completions": return "OpenAI Chat Completions"
     case "openai-responses": return "OpenAI Responses"
     case "anthropic-messages": return "Anthropic Messages"
+    case "google-generative-ai": return "Gemini API"
     default: return value ?? L("服务商默认协议", "Provider default protocol")
     }
 }
 
 private func modelServiceError(_ error: ModelServiceSetupError) -> String {
-    switch error.code {
-    case "connection_failed": return L("连接验证失败。请检查 API 地址、模型和密钥后重试；草稿与原配置保留。", "Connection verification failed. Check the API URL, models and key; your draft and existing configuration are preserved.")
-    case "in_use": return L("此服务或模型仍被助手或工具审批使用，请先更换对应模型。", "This service or model is used by assistants or tool approval. Switch those models first.")
-    case "busy": return L("这台电脑正在处理另一项模型修改，请等待完成后重读状态。", "The computer is processing another model change. Wait for it to finish and reload status.")
-    case "conflict": return L("模型配置已更新，请读取最新配置并与草稿核对后再保存。", "Model configuration changed. Read the latest version and compare it with your draft before saving.")
-    default: return error.message
-    }
+    formatModelServiceError(error)
 }

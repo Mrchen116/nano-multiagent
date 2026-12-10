@@ -67,18 +67,30 @@
   .product-header-button { padding: 9px 12px; }
 }
 
-/* Home-only sticky frosted pure-white header (strictly scoped so auth/setup/Desktop remain untouched) */
+/* Home-only sticky header: transparent over the Hero canvas at scroll top, warm frosted glass once scrolled */
+.public-home {
+  --crew-header-h: 64px;
+}
+
 .public-home .product-header--home {
   position: sticky;
   top: 0;
   z-index: 40;
   width: 100%;
-  min-height: 64px;
+  min-height: var(--crew-header-h);
   margin-inline: 0;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-bottom: 1px solid rgba(24, 23, 21, 0.07);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid transparent;
+  transition: background-color 180ms ease, border-color 180ms ease, backdrop-filter 180ms ease;
+}
+
+.public-home .product-header--home.is-scrolled {
+  background: rgba(252, 251, 248, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-bottom-color: rgba(24, 23, 28, 0.08);
 }
 
 .public-home .product-header--home .product-header-inner {
@@ -98,20 +110,25 @@
 }
 
 .public-home .product-header--home .product-brand .im-nano-brand {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  gap: 9px;
+  font-size: 20.5px;
+  font-weight: 750;
+  letter-spacing: -0.032em;
+  gap: 8px;
 }
 
 .public-home .product-header--home .product-brand svg {
-  width: 28px;
-  height: 28px;
-  padding: 4px;
-  border-radius: 8px;
-  background: linear-gradient(145deg, #fff3c2 0%, #f4edff 100%);
-  color: var(--crew-lilac-ink);
-  border: 1px solid rgba(124, 92, 231, 0.14);
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  border: 0;
+  filter: none;
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+
+.public-home .product-header--home .product-brand:hover svg {
+  transform: rotate(-4deg) scale(1.05);
 }
 
 .public-home .product-header--home .product-nav {
@@ -232,10 +249,11 @@
 }
 
 @media (max-width: 560px) {
+  .public-home { --crew-header-h: 58px; }
   .public-home .product-header--home { min-height: 58px; }
   .public-home .product-header--home .product-header-inner { padding: 0 14px; min-height: 58px; gap: 6px; }
   .public-home .product-header--home .product-brand .im-nano-brand { font-size: 17px; gap: 6px; }
-  .public-home .product-header--home .product-brand svg { width: 24px; height: 24px; }
+  .public-home .product-header--home .product-brand svg { width: 26px; height: 26px; }
   .public-home .product-header--home .product-header-actions { gap: 5px; }
   .public-home .product-header--home .im-language-select { height: 32px; min-height: 32px; padding: 0 5px; font-size: 11px; gap: 3px; }
   .public-home .product-header--home .product-header-button { min-height: 31px; padding: 5px 10px; font-size: 11.5px; }
@@ -249,6 +267,9 @@
     width: min(1200px, calc(100% - 56px));
     min-height: 52px;
     gap: 20px;
+  }
+  html[data-crewden-desktop="true"] .public-home {
+    --crew-header-h: 52px;
   }
   html[data-crewden-desktop="true"] .public-home .product-header--home {
     width: 100%;

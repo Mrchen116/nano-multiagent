@@ -223,6 +223,14 @@ struct TasksView: View {
                 if completedExpanded { await loadCompleted(more: false) }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .nanoDismissPresentedSheets)) { note in
+            guard (note.object as? IMClient) === client || note.object == nil else { return }
+            selected = nil
+            choosingOwner = false
+            creatingRoot = false
+            creatingGoal = false
+            showingHelp = false
+        }
         .task {
             await loadMetadata()
         }

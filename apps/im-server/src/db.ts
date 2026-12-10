@@ -21,13 +21,16 @@ export function openDatabase(path: string): DatabaseSync {
   if (tables.has('pa_delegated_messages') && !db.prepare('PRAGMA table_info(pa_delegated_messages)').all().some(column => column.name === 'representation_operation_id')) {
     db.close(); throw Error('PA representation migration required; run migrate-pa-representation dry-run/apply/verify before starting IM');
   }
-  db.exec("DROP TRIGGER IF EXISTS personal_observation_event; DROP TRIGGER IF EXISTS personal_membership_revoked; DROP VIEW IF EXISTS owner_direct_agent_messages");
-  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
   function addColumn(table: string, column: string, definition: string) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
+  if (tables.has("pa_source_events")) {
+    addColumn("pa_source_events", "dedupe_key", "TEXT");
+  }
+  db.exec("DROP TRIGGER IF EXISTS personal_observation_event; DROP TRIGGER IF EXISTS personal_membership_revoked; DROP VIEW IF EXISTS owner_direct_agent_messages");
+  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
 
   addColumn("pa_operations", "result_json", "TEXT");
   addColumn("pa_source_events", "dedupe_key", "TEXT");
@@ -227,6 +230,15 @@ export function openDatabase(path: string): DatabaseSync {
     });
     migrate("agent-worker-policy-v1", () => {
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
+    });
+    migrate("messaging-pipeline-views-triggers-v1", () => {
+      db.exec(`
+        DROP VIEW IF EXISTS owner_direct_agent_messages;
+        DROP TRIGGER IF EXISTS personal_observation_event;
+        DROP TRIGGER IF EXISTS personal_membership_revoked;
+      `);
+      // Re-apply authoritative view and trigger definitions from schema.sql after older migrations.
+      db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
     });
     db.exec("COMMIT");
   } catch (error) {

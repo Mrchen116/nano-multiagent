@@ -66,6 +66,13 @@ const registerBody = z.object({
   locale: textField(0, 8).optional(),
 });
 
+const setupBody = z.object({
+  username: textField(1, 64),
+  password: textField(1, 256),
+  display_name: textField(0, 128).optional(),
+  locale: textField(0, 8).optional(),
+});
+
 const credential = z.object({refresh_token: z.string().min(1)});
 const actions = z.enum(['approve','suspend']);
 const memberParams = z.object({user_id: z.string(), action: actions});
@@ -77,6 +84,7 @@ export const authConfigResponse = z.object({
   email_verification_required: z.boolean(),
   password_reset_mode: passwordResetModes,
   oauth_providers: z.array(oauthProviders),
+  setup_required: z.boolean().default(false),
 });
 export type AuthConfig = z.output<typeof authConfigResponse>;
 
@@ -179,6 +187,7 @@ const createInviteBody = z.object({
 export const identityHttp = {
   config: {route: route('/im/v1/auth/config','GET'), response: authConfigResponse},
   sendEmailCode: {route: route('/im/v1/auth/email-code/send','POST'), body: sendEmailCodeBody, response: sendEmailCodeResponse},
+  setup: {route: route('/im/v1/auth/setup','POST'), body: setupBody, session: sessions},
   register: {route: route('/im/v1/auth/register','POST'), body: registerBody, session: sessions},
   login: {route: route('/im/v1/auth/login','POST'), body: loginBody, session: sessions},
   confirmPasswordReset: {route: route('/im/v1/auth/password-reset/confirm','POST'), body: confirmPasswordResetBody, response: z.object({ok:z.literal(true)})},
@@ -208,6 +217,7 @@ export const identityHttp = {
 export type IdentityBodySchema<T> = Pick<z.ZodType<T>, 'safeParse'>;
 export type LoginInput = z.input<typeof loginBody>;
 export type RegisterInput = z.input<typeof registerBody>;
+export type SetupInput = z.input<typeof setupBody>;
 export type MemberAction = z.output<typeof actions>;
 
 /** Keep the response type attached to its encoded request as it passes through the client transport. */
@@ -237,6 +247,10 @@ export const identityRequests = {
   config() {
     const op = identityHttp.config;
     return request(op.route, op.response);
+  },
+  setup(body: SetupInput) {
+    const op = identityHttp.setup;
+    return request(op.route, op.session.browser, { body: op.body.parse(body), browser: true });
   },
   sendEmailCode(input: z.input<typeof sendEmailCodeBody>) {
     const op = identityHttp.sendEmailCode;

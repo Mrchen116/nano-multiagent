@@ -1,4 +1,12 @@
 export { NodeStore } from './store.js';
+export {
+  ThreadDelegationStore,
+  THREAD_FALLBACK_TIMEOUT_MS,
+  matchDelegatedStopPhrase,
+  type ThreadDelegationRecord,
+  type ThreadDelegationEndReason,
+  type ClaimedThreadFallback,
+} from './thread-delegations.js';
 export { WorkerApprovals } from './worker-approvals.js';
 export { SingleThread } from './single-thread.js';
 export { GlobalAgent, type ProductCall } from './global-agent.js';

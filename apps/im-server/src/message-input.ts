@@ -3,6 +3,8 @@ import { chatAttachments, chatTaskCards, type ChatAttachment, type TaskCardRef }
 import { fail } from './context.js';
 import type { MessageMetadata } from './message-records.js';
 
+export const MAX_MESSAGE_ATTACHMENTS = 5;
+
 export type SendPrincipal = {kind?:'user';id:string;username:string} | {kind:'gateway';node_id:string;owner_id:string;node_epoch:number};
 type WebMessage = ChatBody<'createMessage'>;
 const commonMessageFields = chatHttp.createMessage.body.pick({content:true,reply_to_message_id:true,thread_root_message_id:true}).partial();

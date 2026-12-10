@@ -551,6 +551,9 @@ export class EvaluationChat {
       }
       return inserted;
     });
+    if (!options.historical) {
+      this.ctx.messaging.wakePersonalForConversation(options.conversationId);
+    }
     return { messageId: message.id };
   }
 

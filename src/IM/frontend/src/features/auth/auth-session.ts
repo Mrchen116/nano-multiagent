@@ -1,6 +1,6 @@
 import {sessionChanges, sessionChannelName, receiveSessionChanges, sendSessionChange} from '@nano/product-contracts/window-bridge';
 import { desktopScopedKey } from "../../desktop/desktop-context";
-import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, logoutApi, oauthExchange } from "./auth-api";
+import { AuthApiError, changePasswordWithToken, refreshTokens, login as loginApi, register as registerApi, setupInitialAdmin as setupInitialAdminApi, logoutApi, oauthExchange } from "./auth-api";
 import { useAuthStore, type BrowserSession } from "./auth-store";
 import { readBootCachedProfile } from "./cached-profile";
 
@@ -415,6 +415,9 @@ export function login(input: Parameters<typeof loginApi>[0]) {
 }
 export function register(input: Parameters<typeof registerApi>[0]) {
   return establishSession(() => registerApi(input));
+}
+export function setupInitialAdmin(input: Parameters<typeof setupInitialAdminApi>[0]) {
+  return establishSession(() => setupInitialAdminApi(input));
 }
 export async function completeOAuthExchange(code: string) {
   useAuthStore.getState().clear();
