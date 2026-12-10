@@ -103,7 +103,8 @@ test('real IM heartbeat guard persists offline, notifies the owner and lets the 
   const sent = await f.http('POST', `/im/v1/conversations/${created.json().id}/messages`, { sender_user_id: 'alice', content: 'new message after recovery' });
   expect(sent.statusCode).toBe(201);
   await expect.poll(() => received.some(frame => frame.type === 'relay.message' && (frame.payload.message as any).id === sent.json().id)).toBe(true);
-  expect(outsider.queue.some(frame => /^(node|agent)\.status_changed$/.test(frame.event_type))).toBe(false);
+  // Node-level presence stays strictly owner-only; active company member `admin` only sees team-scoped agent presence without owner diagnostics.
+  expect(outsider.queue.some(frame => frame.event_type === 'node.status_changed')).toBe(false);
 }, 15000);
 
 test('replacing a connection does not publish offline for the new registered connection', async () => {
