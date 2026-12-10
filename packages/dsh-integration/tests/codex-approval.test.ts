@@ -58,13 +58,17 @@ it('budgets evidence with authorization priority and never truncates the pending
   expect(reviewInput([{user:authorization,origin:{kind:'user-approval'}}],{},30000)).toContain(authorization);
 });
 
-it('charges user history to the message allowance and keeps required recent tool evidence', () => {
+it('budgets Partition A user history independently from Partition B tools/assistant while keeping recent tool evidence', () => {
   const permission={user:'authorization '.repeat(7000),origin:{kind:'human'}};
   const input=reviewInput([permission,{assistant:'OLDER_ASSISTANT'},...Array.from({length:6},(_,i)=>({tool_result:`TOOL_${i} `+'x'.repeat(5000)}))],{},40000);
   expect(input).toContain(permission.user);
-  expect(input).not.toContain('OLDER_ASSISTANT');
+  expect(input).toContain('OLDER_ASSISTANT');
   for(let i=1;i<6;i++)expect(input).toContain(`TOOL_${i}`);
-  expect(()=>reviewInput(Array.from({length:5},(_,i)=>({tool_result:`REQUIRED_${i} `+'x'.repeat(5000)})),{},2000)).toThrow(/budget/i);
+  // Under tight budget, older Partition B tools are omitted with <omitted> while Partition A and <planned_action> remain intact.
+  const tight=reviewInput([permission,...Array.from({length:5},(_,i)=>({tool_result:`REQUIRED_${i} `+'x'.repeat(5000)}))],{tool:'bash'},1500);
+  expect(tight).toContain('<omitted');
+  expect(tight).toContain('<planned_action>{"tool":"bash"}</planned_action>');
+  expect(tokenCost(tight)).toBeLessThanOrEqual(1500);
 });
 
 it('shortens older historical bodies only during recovery, retaining provenance and both ends', () => {
@@ -72,17 +76,19 @@ it('shortens older historical bodies only during recovery, retaining provenance 
   expect(()=>reviewInput(rows,{},700,false)).toThrow(/budget/i);
   const input=reviewInput(rows,{},700);
   expect(input).toContain('OLD_START');expect(input).toContain('OLD_END');expect(input).toContain('NEW_RESTRICTION');
-  expect(input).toContain('"messageId":"original"');expect(input).toContain('guardian_truncated');
+  expect(input).toContain('msg=original');expect(input).toContain('guardian_truncated');
   expect(tokenCost(input)).toBeLessThanOrEqual(700);
 });
 
-it('drops oversized optional evidence before evicting smaller older evidence', () => {
+it('drops oversized optional evidence before evicting smaller older evidence and bounds Partition B2 assistant prose', () => {
   const rows=[{tool_result:'OLDER_SMALL'}, {tool_result:'DOOMED_LARGE '+'x'.repeat(10000)},
     ...Array.from({length:5},(_,i)=>({tool_result:`RECENT_${i}`}))];
   const input=reviewInput(rows,{},500);
   expect(input).toContain('OLDER_SMALL');expect(input).not.toContain('DOOMED_LARGE');
   for(let i=0;i<5;i++)expect(input).toContain(`RECENT_${i}`);
-  expect(()=>reviewInput([{assistant:'PROTECTED '+'x'.repeat(10000)}],{},500)).toThrow(/budget/i);
+  const boundedAsst=reviewInput([{assistant:'PROTECTED '+'x'.repeat(10000)}],{tool:'bash'},500);
+  expect(boundedAsst).toContain('<planned_action>{"tool":"bash"}</planned_action>');
+  expect(tokenCost(boundedAsst)).toBeLessThanOrEqual(500);
 });
 
 it('assembles pinned policy with actual restrictions and source provenance', async () => {

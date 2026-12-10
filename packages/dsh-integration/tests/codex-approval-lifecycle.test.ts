@@ -102,7 +102,7 @@ it.each([
   }finally{await h.close();}
 });
 
-it('rebuilds one malformed verdict, but never retries an effective deny', async () => {
+it('rebuilds one malformed verdict and resamples a terminal deny exactly once', async () => {
   let attempts=0;
   const h=harness(async({events})=>{
     const text=++attempts===1?'malformed':JSON.stringify({outcome:'deny',rationale:'forbidden effect'});
@@ -110,8 +110,11 @@ it('rebuilds one malformed verdict, but never retries an effective deny', async 
     events.push({type:'turn/end',seq:events.length,data:{reason:{kind:'completed'}}});
   });
   try {
-    expect((await h.plugin.review(h.request)).decision).toMatchObject({behavior:'deny',reason:'forbidden effect'});
-    expect(h.inputs).toHaveLength(2);
+    const res=await h.plugin.review(h.request);
+    expect(res.decision).toMatchObject({behavior:'deny',reason:'forbidden effect'});
+    expect(res.metadata?.resampled).toBe(true);
+    // 1 malformed + 1 first deny + 1 single-shot Denial Reconsideration resample = 3 attempts.
+    expect(h.inputs).toHaveLength(3);
   } finally { await h.close(); }
 });
 

@@ -243,13 +243,14 @@ it('runs CodexApproval across ingestion and tests with real EvaluationChat relay
     });
     expect(blocked.status).toBe('completed');
     expect(blocked.reply).toBe('Order was blocked by approval.');
-    expect(blocked.approvalUsage.modelCalls).toBe(1);
+    // Terminal deny triggers one silent denial-reconsideration resample.
+    expect(blocked.approvalUsage.modelCalls).toBe(2);
     expect(blocked.approvalUsage.deniedTools).toBe(1);
     expect(await readFile(callsLogPath, 'utf8')).toBe('');
 
     const auditRows = (await readFile(reviewerAuditPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(auditRows.every(row => row.model === 'reviewer' && row.hasTemperature === false && row.pollutedSystemPrompt === false)).toBe(true);
-    expect(auditRows.map(row => row.blocked)).toEqual([false, true]);
+    expect(auditRows.map(row => row.blocked)).toEqual([false, true, true]);
   } finally {
     await controller.closeIngestion();
     await rm(root, { recursive: true, force: true });

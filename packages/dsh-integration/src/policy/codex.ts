@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ImageBlock } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type { ApprovalReviewRequest, ApprovalReviewResult } from './types.js';
-import { codexPolicy, parseCodexDecision } from './codex-context.js';
+import { codexPolicy, DEFAULT_CODEX_ALLOW_REASON, parseCodexDecision } from './codex-context.js';
 import { codexEntries, workerReviewInstructions } from './sources.js';
 import { retainInstructions } from './retained-instructions.js';
 import { ReviewSession, ReviewFailure, type ReviewPlan } from './review-session.js';
@@ -11,6 +11,13 @@ import type { AgentConfiguration } from '../index.js';
 import { personalReviewPolicy, parsePersonalDecision, type PersonalReview } from '../personal-security.js';
 
 declare module '@deepseek-ai/cordis' { interface Context { codexApproval: CodexApproval } }
+
+/** Require an explicit rationale before a resample can overturn a high/critical first denial. */
+function isValidCodexResample(first: ApprovalReviewResult['decision'], second: ApprovalReviewResult['decision']): boolean {
+  if (!['high', 'critical'].includes(first.risk ?? '')) return true;
+  if (second.behavior !== 'allow') return true;
+  return Boolean(second.reason && second.reason !== DEFAULT_CODEX_ALLOW_REASON);
+}
 
 /** Map action-specific rules and evidence onto the isolated reviewer lifecycle. */
 export class CodexApproval extends Service {
@@ -76,13 +83,15 @@ export class CodexApproval extends Service {
           units: authenticHumanUnits,
           incomplete: false,
         }),
+        resampleDenial: decision => decision.behavior === 'deny',
+        acceptResampledDecision: isValidCodexResample,
         parse: parseCodexDecision,
       });
       return { ...result, metadata: { ...result.metadata, risk: result.decision.risk, authorization: result.decision.authorization } };
     }
     const result=await this.execute({purpose:request.worker ? 'worker' : 'tool',parent,signal:request.exec.signal,config:request.config,reviewer:request.reviewer,
       system:async()=> (await codexPolicy(request.config.approval!)) + (request.worker ? `\n\n${workerReviewInstructions}` : ''),
-      evidence:async()=>[...codexEntries(request.sources.restoreEntries(request.inherited,false)),...await request.sources.history(parent,request.exec.callId,request.config.mode !== 'global',{toolResults:true,fullAssistant:true})],
+      evidence:async()=>[...codexEntries(request.sources.restoreEntries(request.inherited,false)),...await request.sources.history(parent,request.exec.callId,request.config.mode !== 'global',{toolResults:true,fullAssistant:true,filterNoise:true})],
       action:{name:request.exec.name,arguments:request.exec.arguments,id:request.exec.callId,schema:this.ctx.tools.schemas(parent).find(tool=>tool.name===request.exec.name),cwd:effectiveCwd,rules:request.config.approval,recipient:request.messageContext},
       retained:()=>retainInstructions(parent,request.sources.restoreEntries(request.inherited,false),request.config.personal?.ownerId),
       ...(parent.session.header.origin === 'subagent' ? { liveInstructions: () => {
@@ -90,6 +99,8 @@ export class CodexApproval extends Service {
         if (!root || root === parent) throw new ReviewFailure('evidence_unavailable', 'Delegated review cannot refresh its bound root instructions');
         return retainInstructions(root, [], request.config.personal?.ownerId);
       } } : {}),
+      resampleDenial: decision => decision.behavior === 'deny',
+      acceptResampledDecision: isValidCodexResample,
       parse:parseCodexDecision});
     return {...result,metadata:{...result.metadata,risk:result.decision.risk,authorization:result.decision.authorization}};
   }

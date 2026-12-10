@@ -147,9 +147,11 @@ export class ApprovalSources {
     });
   }
 
-  async history(agent: Agent, pendingCallId?: string, includeAssistant = false, options: { toolResults?: boolean; fullAssistant?: boolean; privateContext?: boolean; disclosure?: boolean } = {}): Promise<Record<string, unknown>[]> {
+  async history(agent: Agent, pendingCallId?: string, includeAssistant = false, options: { toolResults?: boolean; fullAssistant?: boolean; privateContext?: boolean; disclosure?: boolean; filterNoise?: boolean } = {}): Promise<Record<string, unknown>[]> {
     const lines: Record<string, unknown>[] = [];
     const calls = new Map<string, string>();
+    const skillNames = new Map<string, string>();
+    const filterNoise = Boolean(options.filterNoise || options.disclosure);
     let proposal = '';
 
     const events = scopedChatEvents(agent.session.snapshotEvents());
@@ -192,21 +194,32 @@ export class ApprovalSources {
         if (!options.fullAssistant && includeAssistant && text(message.content).trim()) proposal = text(message.content).slice(-2000);
         for (const block of message.content) if (block.type === 'tool-call') {
           calls.set(block.id, block.name);
-          if (block.id !== pendingCallId) lines.push({ [block.name]: parseJson(block.arguments), id: block.id });
-          manual(block.id, block.name, parseJson(block.arguments));
+          const parsedArgs = parseJson(block.arguments);
+          if (block.name === 'skill') {
+            const skillName = extractSkillName(parsedArgs);
+            if (skillName) skillNames.set(block.id, skillName);
+          }
+          if (block.id !== pendingCallId) lines.push({ [block.name]: parsedArgs, id: block.id });
+          manual(block.id, block.name, parsedArgs);
           // Native deriveMessages intentionally excludes PTC sub-call results. Use durable host events,
           // but only for roots retained on the effective surface, so compaction remains authoritative.
           for (const event of ptc.get(`${messageSteps.get(message.id)}:${block.id}`) ?? []) {
-            if (event.type === 'tool/ptc-dispatch-start' && event.data.subCallId !== pendingCallId) {
-              lines.push({ [event.data.name]: event.data.arguments, id: event.data.subCallId });
-              manual(event.data.subCallId, event.data.name, event.data.arguments);
+            if (event.type === 'tool/ptc-dispatch-start') {
+              if (event.data.name === 'skill') {
+                const skillName = extractSkillName(event.data.arguments);
+                if (skillName) skillNames.set(event.data.subCallId, skillName);
+              }
+              if (event.data.subCallId !== pendingCallId) {
+                lines.push({ [event.data.name]: event.data.arguments, id: event.data.subCallId });
+                manual(event.data.subCallId, event.data.name, event.data.arguments);
+              }
             } else if (event.type === 'tool/ptc-dispatch') {
-              this.appendResult(lines, agent.id, event.data.subCallId, event.data.name, event.data.content, event.data.isError, options.toolResults, options.disclosure);
+              this.appendResult(lines, agent.id, event.data.subCallId, event.data.name, event.data.content, event.data.isError, options.toolResults, options.disclosure, filterNoise, skillNames.get(event.data.subCallId));
             }
           }
         }
       } else if (message.role === 'tool') {
-        this.appendResult(lines, agent.id, message.toolCallId, calls.get(message.toolCallId), message.content, !!message.isError, options.toolResults, options.disclosure);
+        this.appendResult(lines, agent.id, message.toolCallId, calls.get(message.toolCallId), message.content, !!message.isError, options.toolResults, options.disclosure, filterNoise, skillNames.get(message.toolCallId));
       } else if (message.role === 'user') {
         const source = message.source;
         const kind: string = source.kind;
@@ -223,8 +236,12 @@ export class ApprovalSources {
         }
         const runtimeRpcId = nanoRuntimeRpcId(source);
         const isExternalEvent = source.kind === 'nano-system' && String(source.channel) === 'external_event';
-        if (options.disclosure) {
-          if (kind === 'skill-catalog' || kind === 'working-directory' || kind === 'schedule' || runtimeRpcId) {
+        const isCredentialHandoff = source.kind === 'nano-system' && String(source.channel) === 'credential-handoff';
+        if (filterNoise) {
+          if (kind === 'skill-catalog' || kind === 'working-directory' || runtimeRpcId) {
+            continue;
+          }
+          if (options.disclosure && kind === 'schedule') {
             continue;
           }
           if (source.kind === 'nano-system') {
@@ -232,12 +249,13 @@ export class ApprovalSources {
               lines.push({ user: safeJson(source.humanTaskControl), origin: { kind: 'human-task-control' } });
               continue;
             }
-            if (!isExternalEvent) {
+            if (!isExternalEvent && !(isCredentialHandoff && !options.disclosure)) {
               continue;
             }
           }
         } else if (source.kind === 'nano-system' && source.humanTaskControl) {
           lines.push({ user: safeJson(source.humanTaskControl), origin: { kind: 'human-task-control' } });
+          continue;
         }
         const parent = !runtimeRpcId && agent.session.header.origin === 'subagent' && (message.id === initialId
           || source.kind === 'agent-message' && source.senderSessionId === agent.session.header.parentSession);
@@ -266,11 +284,15 @@ export class ApprovalSources {
     return options.toolResults ? codexEntries(lines) : lines;
   }
 
-  private appendResult(lines: Record<string, unknown>[], sessionId: string, id: string, name: string | undefined, content: readonly ContentBlock[], isError: boolean, includeBody = false, disclosure = false) {
+  private appendResult(lines: Record<string, unknown>[], sessionId: string, id: string, name: string | undefined, content: readonly ContentBlock[], isError: boolean, includeBody = false, disclosure = false, filterNoise = false, skillName?: string) {
     let bodyText: string | undefined;
     if (includeBody && name !== 'computer_use') {
-      if (disclosure && name === 'skill') {
-        bodyText = '[skill body omitted]';
+      if ((disclosure || filterNoise) && name === 'skill') {
+        bodyText = disclosure
+          ? '[skill body omitted]'
+          : skillName
+            ? `[skill loaded: ${skillName}; skill body omitted]`
+            : '[skill body omitted]';
       } else if (disclosure && !isError && name === 'download_attachment') {
         const parsed = parseJson(text(content));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -293,6 +315,15 @@ export class ApprovalSources {
         ...(name === 'inbox' ? { observation: this.isLiveInbox(sessionId, id) ? 'live' : 'restored' } : ['conversations', 'read_messages', 'search_messages'].includes(name) ? {observation:'historical'} : {}) });
     }
   }
+}
+
+function extractSkillName(args: unknown): string | undefined {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
+  const rec = args as Record<string, unknown>;
+  for (const key of ['name', 'skill', 'skill_name']) {
+    if (typeof rec[key] === 'string' && rec[key].trim()) return rec[key].trim();
+  }
+  return undefined;
 }
 
 function parseJson(value: string): unknown {
