@@ -1207,6 +1207,9 @@ pub fn finish_ui_boot(state: &Arc<HostSharedState>, storage_key: &str, sha: &str
             let state_rb = state.clone();
             tokio::spawn(async move {
                 let _solo_guard = state_rb.solo_transition_lock.lock().await;
+                if !state_rb.host_config.read().unwrap().is_solo() {
+                    return;
+                }
                 let _pause = SoloUpdatePauseGuard::new(&state_rb);
                 crate::host_server::stop_solo_node_only(&state_rb).await;
                 crate::local_im::stop_active_solo_im(&state_rb).await;
@@ -3401,6 +3404,75 @@ mod tests {
         assert_eq!(after_node["version"], json!("1.0.0"));
         assert_eq!(after_node["sha256"], json!(sha_v1));
         assert_eq!(after_node["user_stopped"], json!(true));
+
+        // G1-F2 regression: if 30s WebView boot watchdog triggers rollback while a concurrent
+        // Solo -> Remote switch holds `solo_transition_lock`, the queued rollback task must
+        // re-check `is_solo()` after acquiring the lock and never touch Solo state or Remote notification session.
+        let mut ui_watchdog = read_ui_active_file(&paths);
+        ui_watchdog.previous_ui.insert(
+            crate::config::SOLO_STORAGE_KEY.to_string(),
+            DesktopUiOriginPointer {
+                version: "1.0.0".to_string(),
+                sha256: sha_v1.clone(),
+                version_root: root_v1.to_string_lossy().to_string(),
+                updated_at_epoch: 100,
+            },
+        );
+        ui_watchdog.origins.insert(
+            crate::config::SOLO_STORAGE_KEY.to_string(),
+            DesktopUiOriginPointer {
+                version: "1.1.0".to_string(),
+                sha256: sha_v2_broken.clone(),
+                version_root: _root_v2.to_string_lossy().to_string(),
+                updated_at_epoch: 110,
+            },
+        );
+        write_ui_active_file(&paths, &ui_watchdog).unwrap();
+
+        let solo_lock_guard = server.state.solo_transition_lock.lock().await;
+        finish_ui_boot(
+            &server.state,
+            crate::config::SOLO_STORAGE_KEY,
+            &sha_v2_broken,
+            false,
+        );
+        {
+            let mut cfg = server.state.host_config.write().unwrap();
+            cfg.workspace_mode = crate::config::WorkspaceMode::Remote;
+            cfg.im_origin = "https://team.example.com".to_string();
+            cfg.context_epoch += 1;
+        }
+        server.state.set_solo_ready();
+        let remote_session = crate::notifications::ActiveDaemonSession {
+            storage_key: "https://team.example.com".to_string(),
+            im_origin: "https://team.example.com".to_string(),
+            session: crate::config::StoredSessionEntry {
+                user_id: "u_remote".to_string(),
+                owner_id: "u_remote".to_string(),
+                username: "team_admin".to_string(),
+                refresh_token: "rt_remote".to_string(),
+                updated_at: 200,
+                cached_user: None,
+            },
+        };
+        server.state.set_notification_session(Some(remote_session));
+        drop(solo_lock_guard);
+        // Acquire and drop `solo_transition_lock` once more to guarantee the spawned rollback task ran to completion.
+        let _drain = server.state.solo_transition_lock.lock().await;
+        drop(_drain);
+        assert_eq!(
+            server
+                .state
+                .session_tx
+                .borrow()
+                .as_ref()
+                .map(|s| s.storage_key.as_str()),
+            Some("https://team.example.com"),
+        );
+        assert!(matches!(
+            *server.state.solo_status.read().unwrap(),
+            crate::local_im::SoloStartupState::Ready
+        ));
 
         let _ = server.take_shutdown_receiver();
     }

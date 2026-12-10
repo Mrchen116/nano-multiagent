@@ -1321,15 +1321,17 @@ pub(crate) async fn stop_solo_node_only(state: &HostSharedState) {
     let Ok(active_path) = state.paths.desktop_active_path(SOLO_STORAGE_KEY) else {
         return;
     };
-    if !active_path.is_file() {
-        return;
-    }
     let paths = state.paths.clone();
     let dev = state.dev_repo_root.clone();
     let lock = state.node_lifecycle.clone();
     let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
     let _ = tokio::task::spawn_blocking(move || {
+        // Check `active_path.is_file()` strictly inside `node_lifecycle` so an in-flight
+        // cold-start `local-admin connect` finishes writing `.desktop-active.json` before we decide whether to stop.
         let _guard = lock.lock().unwrap();
+        if !active_path.is_file() {
+            return;
+        }
         if let Ok(bundle) = resolve_active_bundle(&paths, SOLO_STORAGE_KEY, dev.as_deref()) {
             let _ = run_local_admin_sync(
                 &paths,
@@ -5240,5 +5242,27 @@ mod tests {
         holder.await.unwrap();
         // Solo session & history remain preserved on disk under "solo://local" after switching to Remote!
         assert!(host.state.sessions.read().unwrap().by_origin.contains_key(SOLO_STORAGE_KEY));
+
+        // 5. G1-F3 regression: `stop_solo_node_only` must serialize behind `node_lifecycle` BEFORE checking
+        // `.desktop-active.json`, so an in-flight first-boot `local-admin connect` never escapes teardown.
+        let solo_active_path = host.state.paths.desktop_active_path(SOLO_STORAGE_KEY).unwrap();
+        assert!(!solo_active_path.is_file());
+        let lock_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let lock_for_thread = host.state.node_lifecycle.clone();
+        let released_for_thread = lock_released.clone();
+        let lock_holder = std::thread::spawn(move || {
+            let _g = lock_for_thread.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            released_for_thread.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        locked_rx.recv().unwrap();
+        stop_solo_node_only(&host.state).await;
+        assert!(
+            lock_released.load(std::sync::atomic::Ordering::SeqCst),
+            "stop_solo_node_only returned before in-flight node_lifecycle holder finished"
+        );
+        lock_holder.join().unwrap();
     }
 }

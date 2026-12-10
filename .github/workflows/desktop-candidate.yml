@@ -126,6 +126,7 @@ jobs:
           NODE_BIN="$ISO_ROOT/desktop/versions/$SHA/runtime/bin/node"
           test "$("$NODE_BIN" -v)" = "v24.22.1"
           "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/apps/node/lib/cli.js" --help >/dev/null
+          "$NODE_BIN" "$ISO_ROOT/desktop/versions/$SHA/runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"
           dist/desktop/Crewden.app/Contents/MacOS/crewden-desktop --isolated-root "$ISO_ROOT" --stop
           wait "$HOST_PID" || true
           HOST_PID=""

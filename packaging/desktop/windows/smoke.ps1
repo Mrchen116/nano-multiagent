@@ -106,6 +106,9 @@ try {
     & $bundledNode "$versionRoot\apps\node\lib\cli.js" --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Bundled Node CLI failed --help' }
 
+    & $bundledNode "$versionRoot\runtime\layout.mjs" verify $versionRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled layout.mjs verify failed' }
+
     $probeDir = Join-Path $isoRoot 'dsh-probe'
     New-Item -ItemType Directory -Force $probeDir | Out-Null
     Copy-Item 'packaging\windows\smoke.mjs' "$probeDir\probe.mjs" -Force

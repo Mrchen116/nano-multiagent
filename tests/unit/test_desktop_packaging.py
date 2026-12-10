@@ -139,11 +139,17 @@ def test_desktop_smoke_scripts_wait_for_seed_ready_flag_in_host_state() -> None:
     win_smoke = (ROOT / "packaging/desktop/windows/smoke.ps1").read_text(
         encoding="utf-8"
     )
+    mac_smoke = (ROOT / "packaging/desktop/macos/smoke.sh").read_text(
+        encoding="utf-8"
+    )
     assert 'data.get("ready") is True' in mac_wf
     assert 'if [ -f "$ISO_ROOT/desktop/host-state.json" ]; then break; fi' not in mac_wf
+    assert 'runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"' in mac_wf
+    assert 'runtime/layout.mjs" verify "$ISO_ROOT/desktop/versions/$SHA"' in mac_smoke
     assert "if ($status.seed_error) { throw" in win_smoke
     assert "if ($status.solo_startup_error) { throw" in win_smoke
     assert "if ($status.ready) { break }" in win_smoke
+    assert r'& $bundledNode "$versionRoot\runtime\layout.mjs" verify $versionRoot' in win_smoke
 
 
 def test_private_versioned_asset_base_preserves_flat_and_official_layouts() -> None:
