@@ -1,7 +1,7 @@
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
-import { isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
+import { isAttachmentOnlyInput, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
 import { SessionControls, sessionControl } from './session-controls.js';
@@ -115,6 +115,7 @@ export class GlobalAgent {
       ...options,
       queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
+      clockNow: () => this.clockNow(),
     });
     this.unsubscribe = options.runtime.onNotification((method, params) => {
       if (method === 'product.cancel') { this.calls.get((params as { operationId: string }).operationId)?.abort(); return; }
@@ -244,7 +245,7 @@ export class GlobalAgent {
   get busy(): boolean {
     const now = this.clockNow();
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
-      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
+      this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
   }
   private binding(config: AgentConfiguration): SessionBinding {
     const { store } = this.options;
@@ -500,7 +501,7 @@ export class GlobalAgent {
     }
     if (summary.failed.length) await this.deliverReviewFailures(config);
     if (summary.rejected.length) void this.recoverPersonalObservations();
-    if (summary.admitted > 0) this.armBackground();
+    if (summary.admitted > 0 || summary.retrying.length > 0) this.armBackground();
   }
   private async ingestAdmitted(input: RelayInput, deferWake = false): Promise<void> {
     const config = this.options.agents.find(agent => agent.agentId === input.agent_id && agent.mode === 'global');
@@ -545,6 +546,11 @@ export class GlobalAgent {
           binding = await this.main(config);
         }
         if (existingReview.state === 'rejected' || existingReview.state === 'failed') {
+          if (existingReview.state === 'failed' && existingReview.retry_after !== undefined) {
+            if (!wasObservation) void this.receipt(input, 'accepted');
+            this.armBackground();
+            return;
+          }
           if (existingReview.error_code === 'source_unavailable') this.options.inbox.revokeSource(config.agentId, input.conversation_id);
           this.options.inbox.settleMessageRelays(config.agentId, input.message.id, 'completed');
           await this.receipt(input, 'completed');
@@ -618,18 +624,11 @@ export class GlobalAgent {
     if((isTaskNotice && !taskContext) || this.outsideScope(input,config)){this.options.inbox.skip(input);this.scheduleReceipts();return;}
     const high=!unaddressedControl && !isTaskNotice && chatDelivery(input,config,this.options.ownerId)==='high';
     const nowMs = this.options.clockNow?.() ?? Date.now();
-    if (config.personal && !isTrustedPersonalInput(input.metadata)) {
+    if (config.personal && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
       const currentState = this.options.inbox.reviews.get(config.agentId, input.message.id)?.state;
       if (currentState !== 'admitted') {
         const dueAt = input.metadata.context_only || isTaskNotice ? null : (high ? 0 : nowMs + 600_000);
         input = this.options.inbox.stagePersonal(input, attention, dueAt);
-        if (input.message.attachments.length > 0) {
-          this.personal.failAttachmentInput(config, input);
-          this.options.inbox.settleMessageRelays(config.agentId, input.message.id, 'completed');
-          await this.receipt(input, 'completed');
-          await this.deliverReviewFailures(config);
-          return;
-        }
         void this.receipt(input, 'accepted');
         if (high || this.options.inbox.reviews.pendingCount(config.agentId, input.conversation_id) >= 20) {
           await this.flushPendingReviews(config, binding, input.conversation_id);
@@ -675,7 +674,7 @@ export class GlobalAgent {
       await this.controls.wait(binding.sessionId);
       while (this.coldRoots.has(binding.sessionId)) await this.recoverRoot(binding);
       await this.recoverInterruptedWake(config,binding);
-      if (config.personal && (this.options.inbox.wakePending(config.agentId) !== undefined || this.options.inbox.reviews.duePending(config.agentId))) {
+      if (config.personal && (this.options.inbox.wakePending(config.agentId) !== undefined || this.options.inbox.reviews.duePending(config.agentId, this.clockNow()))) {
         await this.flushPendingReviews(config, binding);
       }
       let watermark: number | undefined;
@@ -696,7 +695,7 @@ export class GlobalAgent {
         const submitted=await this.submitWake(config,binding,inputId,watermark);
         if(submitted.accepted===false){if(config.personal)await this.flushPendingReviews(config,binding);continue;}
         this.options.inbox.admitWake(config.agentId,watermark,binding.sessionId,inputId);
-        if (config.personal && this.options.inbox.reviews.duePending(config.agentId)) await this.flushPendingReviews(config, binding);
+        if (config.personal && this.options.inbox.reviews.duePending(config.agentId, this.clockNow())) await this.flushPendingReviews(config, binding);
       }
     })().catch(error=>{this.scheduleAgentRecovery(config.agentId);throw error;})
       .finally(() => { this.waking.delete(config.agentId); this.armBackground(); });
@@ -806,8 +805,9 @@ export class GlobalAgent {
       && !this.agentRetry.has(agent.agentId) && !this.waking.has(agent.agentId) && (!agent.personal || this.options.relay.ready!==false));
     this.backgroundDrain=(async()=>{
       for(const config of eligible) {
-        const hasDueReview=!!config.personal && this.options.inbox.reviews.duePending(config.agentId);
-        const hasDueFallback=this.options.store.threadDelegations.hasDueFallback(config.agentId, this.clockNow());
+        const now = this.clockNow();
+        const hasDueReview=!!config.personal && this.options.inbox.reviews.duePending(config.agentId, now);
+        const hasDueFallback=this.options.store.threadDelegations.hasDueFallback(config.agentId, now);
         if(this.options.inbox.wakePending(config.agentId)===undefined && !hasDueReview && !hasDueFallback)continue;
         try {
           if (hasDueFallback) {
@@ -815,7 +815,7 @@ export class GlobalAgent {
           }
           if(config.personal) {
             await this.refreshPersonalSources(config);
-            if (this.options.inbox.reviews.duePending(config.agentId)) {
+            if (this.options.inbox.reviews.duePending(config.agentId, this.clockNow())) {
               await this.flushPendingReviews(config, await this.main(config));
             }
           }
@@ -835,13 +835,18 @@ export class GlobalAgent {
     const config=this.options.agents.find(agent=>agent.agentId===agentId && agent.personal);
     if(!config)return;
     const binding=this.options.store.bindingForSession(sessionId)??await this.main(config);
-    let hasFailure=false;
+    let hasTerminalFailure=false;
+    let hasRetrying=false;
     for(const input of this.options.inbox.reviews.unclassified(config.agentId)) {
       const result=await this.personal.admit(config,binding,input);
-      if(result.kind==='failed')hasFailure=true;
+      if(result.kind==='failed') {
+        if(result.retrying)hasRetrying=true;
+        else hasTerminalFailure=true;
+      }
     }
-    if(hasFailure)await this.deliverReviewFailures(config);
-    if(this.options.inbox.reviews.pendingConversations(config.agentId).length>0) {
+    if(hasRetrying)this.armBackground();
+    if(hasTerminalFailure)await this.deliverReviewFailures(config);
+    if(this.options.inbox.reviews.pendingConversations(config.agentId,this.clockNow()).length>0) {
       await this.flushPendingReviews(config,binding);
     }
   }
@@ -879,10 +884,12 @@ export class GlobalAgent {
     if(this.stopped||!this.options.store.lifecycle.allowed(config.agentId))return;
     for(const failure of this.options.inbox.reviews.failures(config.agentId,true)) {
       const binding=await this.main(config),input=this.options.inbox.input(config.agentId,failure.message_id)!;
+      this.options.inbox.settleMessageRelays(config.agentId,failure.message_id,'completed');
+      await this.receipt(input,'completed');
       const id=failure.event_id!;
       const refs=this.options.store.toolReferences;
       const result=await this.options.runtime.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode:'followup',
-        content:[{type:'text',text:'An input review failed without a verdict. The message has not been admitted; this is a technical failure, not evidence that its sender is dangerous. Other admitted Inbox messages remain available. Decide how to proceed or notify the owner if needed. To explicitly retry this message, call inbox(action="review", message_id=the message_id below). Reading or checking Inbox does not retry it.'},
+        content:[{type:'text',text:'An inbound message could not complete input review due to a technical failure (not evidence that its sender is dangerous). Automatic host retries are finished or not applicable, and the message was not admitted. Other admitted Inbox messages remain available. Decide how to proceed or notify the owner if needed.'},
           {type:'text',text:JSON.stringify({message_id:refs.messageRef(config.agentId,failure.message_id),conversation_id:refs.conversationRef(config.agentId,input.conversation_id),error_code:failure.error_code,diagnostic:failure.reason})}],
         source:{kind:'system',actorId:config.agentId,channel:'input-review',messageId:id}});
       if(!result.accepted||!result.durable)throw new Error('Review failure event has no durable admission ACK');
@@ -955,7 +962,7 @@ export class GlobalAgent {
     const checkpoint=inbox.workCut(binding.sessionId);
     const background=inbox.background(config.agentId);
     const obligations=coldDelegations.length > 0 || inbox.legacyReceiptWake(config.agentId)!==undefined || inbox.wakePending(config.agentId)!==undefined || inbox.unreadAttention(config.agentId)!==undefined ||
-      (!!config.personal && inbox.reviews.duePending(config.agentId)) ||
+      (!!config.personal && inbox.reviews.duePending(config.agentId, now)) ||
       !!background && (background.pending || background.dueAt<=this.clockNow()) ||
       store.pendingControls(config.agentId).length>0 || store.lookupInputIds(binding.sessionId).length>0;
     if(checkpoint && !obligations) {
@@ -1069,7 +1076,10 @@ export class GlobalAgent {
                   ...(typeof message.thread_root_message_id==='string'?{thread_root_message_id:message.thread_root_message_id,thread_root_sender:event.thread_root_sender,thread_root_excerpt:event.thread_root_excerpt,thread_earlier:event.thread_earlier,thread_history_truncated:event.thread_history_truncated,...(event.thread_follow_reactivated?{thread_follow_reactivated:true}:{})}:{}),
                   ...('provider_source_time' in event?{provider_source_time:event.provider_source_time}:{}),context_only:event.context_only,conversation_type:event.conversation_type,channel:event.channel,mentioned_agent_ids:event.mentioned_agent_ids,explicit_mentioned_agent_ids:event.explicit_mentioned_agent_ids,source_policy_revision:event.policy_revision},
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
-                  attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender}};
+                  attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
+                  ...(message.interactive?{interactive:message.interactive}:{}),
+                  ...(message.task_cards?{task_cards:message.task_cards}:{}),
+                  ...(message.system_notice?{system_notice:message.system_notice}:{})}};
               if (obsDelegated && !this.options.inbox.input(config.agentId, message.id)) {
                 const obsCommand = controlText(obsInput);
                 const obsIsTaskNotice = (obsInput.message.system_notice as { kind?: string } | undefined)?.kind === 'task_graph';
@@ -1355,7 +1365,7 @@ export class GlobalAgent {
       if (call.method === 'memory.sources.refresh') {
         if (personalConfig) {
           if (call.args.includePendingTaskContext === true && this.taskContext) {
-            if (this.options.inbox.reviews.pendingConversations(personalConfig.agentId).length > 0) {
+            if (this.options.inbox.reviews.pendingConversations(personalConfig.agentId, this.clockNow()).length > 0) {
               await this.flushPendingReviews(personalConfig, binding);
             }
             const items = await this.taskContext.peekPendingForDreaming({
@@ -1508,19 +1518,6 @@ export class GlobalAgent {
       }
       if (call.method === 'inbox') {
         if (personalConfig) await this.refreshPersonalSources(personalConfig);
-        if(call.args.action==='review') {
-          if(!personalConfig||call.sessionId!==binding.sessionId)throw new Error('Only the bound main PA may review an input');
-          if(typeof call.args.message_id!=='string')throw new Error('Input review needs message_id');
-          const input=this.options.inbox.input(call.agentId,call.args.message_id);
-          if(!input || this.outsideScope(input,personalConfig))throw new Error('Input message not found');
-          const result=await this.personal.admit(personalConfig,binding,input,true);
-          if(result.kind==='admitted') {
-            this.options.inbox.classify(input,needsAttention(input,personalConfig),chatDelivery(input,personalConfig,this.options.ownerId)==='high');
-            this.armBackground();
-          } else if(result.kind==='source_unavailable')this.options.inbox.revokeSource(call.agentId,input.conversation_id);
-          else if(result.kind==='failed')await this.deliverReviewFailures(personalConfig);
-          return {...result,other_admitted_inputs_available:true};
-        }
         if (call.args.action === 'check') {
           const config = this.options.agents.find(agent => agent.agentId === call.agentId)!;
           if (personalConfig) await this.flushPendingReviews(personalConfig, binding);

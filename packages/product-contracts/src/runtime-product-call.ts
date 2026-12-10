@@ -32,14 +32,13 @@ const inboxReplies = {
       updated_at: z.number().optional(),
     })).optional(),
   }),
-  review: z.object({kind:id,other_admitted_inputs_available:z.literal(true)}),
 };
 
 // Relay-owned tool results retain their product fields for the model. Native code that reads a
 // result consumes the fields declared for that call (e.g. clipboard claims and image admission).
 export const productCalls = {
   inbox:rpc(z.discriminatedUnion('action',[z.object({action:z.literal('check')}),
-    z.object({action:z.literal('read'),target:id,...page}),z.object({action:z.literal('review'),message_id:id})]),dataObject),
+    z.object({action:z.literal('read'),target:id,...page})]),dataObject),
   conversations:rpc(z.object({action:z.enum(['list','info','create','join']),scope:text.optional(),target:text.optional(),
     query:text.optional(),title:text.optional(),visibility:text.optional(),participant_ids:ids.optional(),...page}),dataObject),
   read_messages:rpc(z.object({...history,message_id:id.optional(),around_message_id:id.optional()}),dataObject),

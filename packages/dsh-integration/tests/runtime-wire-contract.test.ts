@@ -78,7 +78,7 @@ it('forwards existing IM attachments and checks the Inbox projection read by the
       await expect(runtime.request('product.call',{...caller,method,args})).resolves.toEqual(result);
     }
     for (const [method,args,field] of [
-      ['inbox',{action:'read'},'target'], ['inbox',{action:'review'},'message_id'],
+      ['inbox',{action:'read'},'target'], ['inbox',{action:'review',message_id:'m'},'action'],
       ['download_attachment',{},'attachment_id'], ['memory.conversations',{action:'read',afterTime:0,cutoff:1},'target'],
     ] as const) {
       await expect(runtime.request('product.call',{...caller,method,args})).rejects.toMatchObject({code:-32602,message:expect.stringContaining(field)});

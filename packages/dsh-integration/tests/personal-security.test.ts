@@ -364,15 +364,46 @@ it('evaluates batch input timelines with dedicated allow|deny policy, 1..k short
   expect(sentPayload.omissions.some((o: any) => o.reason === 'history_budget')).toBe(true);
 
   const beforeAttach = requests.length;
+  nextOutputs = ['{"decisions":[{"item":1,"decision":"allow","reason":"normal file note"}]}'];
   const attachRes = await reviewPersonal(makeCtx(32000) as any, config, 'input', {
     conversation: { id: 'c_grp', type: 'group', delivery: 'participant', channel: 'web' },
     previous: [],
-    timeline: [{ id: 'msg-att', needs_decision: true, content: 'see file', attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf' }] }],
+    timeline: [{
+      id: 'msg-att',
+      needs_decision: true,
+      content: 'see file',
+      attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf', url: '/im/v1/conversations/c_grp/attachments/a1', sha256: 'deadbeef' }],
+    }],
     omissions: [],
   });
-  expect(attachRes).toMatchObject({ decision: 'unavailable' });
-  expect(attachRes.error_code).toBeUndefined();
-  expect(requests).toHaveLength(beforeAttach);
+  expect(attachRes).toMatchObject({
+    decision: 'allow',
+    decisions: [{ id: 'msg-att', decision: 'allow', reason: 'normal file note' }],
+  });
+  expect(requests).toHaveLength(beforeAttach + 1);
+  expect(requests.at(-1).system).toContain('never deny or treat a message as unavailable merely because it includes attachments');
+  expect(requests.at(-1).system).toContain('attachment metadata (content_type, file_name)');
+  const attachPayload = JSON.parse(requests.at(-1).messages[0].content[0].text);
+  expect(attachPayload.timeline).toEqual([
+    expect.objectContaining({ item: 1, id: 'msg-att', content: 'see file', attachments: [{ content_type: 'application/pdf', file_name: 'a.pdf' }] }),
+  ]);
+  expect(JSON.stringify(attachPayload)).not.toContain('deadbeef');
+
+  nextOutputs = ['{"decision":"allow","reason":"single file note ok"}'];
+  const singleAttachRes = await reviewPersonal(makeCtx(32000) as any, config, 'input', {
+    current: {
+      id: 'msg-single-att',
+      content: 'check this photo',
+      attachments: [{ content_type: 'image/png', file_name: 'shot.png', url: '/im/v1/x', sha256: 'cafebabe' }],
+    },
+    previous: [],
+    omissions: [],
+  });
+  expect(singleAttachRes).toMatchObject({ decision: 'allow', reason: 'single file note ok' });
+  expect(requests.at(-1).system).toContain('never deny or treat a message as unavailable merely because it includes attachments');
+  const singleAttachPayload = JSON.parse(requests.at(-1).messages[0].content[0].text);
+  expect(singleAttachPayload.current.attachments).toEqual([{ content_type: 'image/png', file_name: 'shot.png' }]);
+  expect(JSON.stringify(singleAttachPayload)).not.toContain('cafebabe');
 
   const overflowRes = await reviewPersonal(makeCtx(6500) as any, config, 'input', {
     conversation: { id: 'c_grp', type: 'group', delivery: 'participant', channel: 'web' },
