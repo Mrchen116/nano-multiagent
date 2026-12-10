@@ -4,11 +4,10 @@
 
 ## Changelog
 
-- Round 1 修订：全面收口 `R1-C1..C4`、`R1-W1..W4` 及 `R1-R1..R2`：
-  1) **Docker 迁移包非 root 容器权限与真实容器载体校验（`R1-C1`、`R1-C4`、`R1-R1`、`R1-R2`）**：归档内改为 `seed-data/`（`ustar` `uid=1000/gid=1000`、`0o700`/`0o600` 私密权限）+ 命名卷 `crewden-data:/data` + 同镜像一次性初始化服务 `crewden-im-init`（`user: "0:0"` 幂等灌入数据并 `chown -R 1000:1000 /data && chmod 700 /data && chmod 600 /data/im_service.sqlite3 /data/.im_jwt_secret`），彻底消除 `root` 或 NAS 非 `1000` UID 解压时的 `USER node` `EACCES` 崩溃；修正副本库 SQL 为真实 `company_initialization(singleton, admin_id, active_ids)` 与 `node_binding_operations` / `bind_requests` 等表；在 `.github/workflows/docker-im.yml` 新增真实 Linux Docker 容器 `docker compose up -d` 跨 UID 迁移登录冒烟门禁（并如实记录本机 macOS 开发宿主无 `docker`/`podman` 守护进程的客观事实及本地初始化脚本 + 非 Solo `apps/im-server` 联动验证）；收口迁移后历史节点 `offline` 归因与通过「从个人空间导入」复用模型/克隆数字员工的清晰指引。
-  2) **正式记忆目录 `<agentHome>/memory/` 与内置 Git 干净度不变量（`R1-C2`）**：修正记忆路径为 `<ownerRoot>/agents/<id>/memory/` 与 `_index.md`，排除 `knowledge/proactivity-signals.md` 并保留被正式记忆引用的 `knowledge/proactivity-policy.md`，`has_memory_files` 剔除默认空白种子态；在 `prepare-solo-agent-clone` 创建团队助手前预先建立 `<target_agent_id>/memory/` 并完成干净 `git init && git commit`（失败时幂等回滚清理），杜绝 Dreaming `'Uncommitted change'` 或回滚清空快照。
-  3) **运行期模型导入串行入队、全量无前缀凭据同步、回环 `nano-local-proxy` 与自定义 `nano-<uuid>` 重映射（`R1-C3`）**：团队节点在线时改为经本地 `LocalNodeBridge` `importModels` 进入守护进程权威 `configuration.persistModels` 队列落盘（仅守护进程停止时离线写盘）；组装 `model.setup.sync` 快照时先读全量既有无前缀 `records`、为免密钥回环自定义服务剥离 `apiKeyEnv` 并补 `{ kind: 'api-key', key: 'nano-local-proxy' }`，向 `'ordinary'`、全部 `'personal:*'` 分区（`<dshRoot>/pa-*`）及 `ConfigurationInspector` 同步；同地址自定义服务复用既有 `nano-<team_uuid>` 时返回 `provider_name_map` / `model_name_map` 自动重写克隆助手的模型前缀。
-  4) **后台 Solo 地址解耦、多空间防复活/无会话回收/分连接锁、克隆配置补齐与前端/手册细节（`R1-W1..W4`）**：新增 `cfg.solo_runtime_im_origin()` 解耦后台 Solo 与前台 `cfg.workspace_mode`，防止串绑远端、强刷前台 WebView 或误关 `tailscale serve`；`workspaces_initialized` 一次性回填防移除空间复活，基于 `.desktop-active.json` + `config.yaml` `node.user_id` 停机并新增 `HistoryStore::forget_origin`，生命周期锁与退避按 `storage_key` 细粒度隔离；克隆补齐 `skills_selection_mode: 'explicit_denylist'`、`model_fallbacks`、`ROLE.md <= 2000` 校验、同机 `worker_runtimes` 对齐、`heartbeat` 调度补写与 `desktopUpstreamHttp` 注册；修正 `src/IM/frontend/src/app/shell/app-shell.tsx` 路径并覆盖 `/login`、`/register`、`/onboarding` 全屏页多空间切换入口、引导页查询刷新、Docker `public_url` 显式必填与 `nanoassistant-docs/SKILL.md` 路由表同步。
+- Round 1 修订：全面收口 `R1-C1..C4`、`R1-W1..W4` 及 `R1-R1..R2`（详见 `design-review.md` Round 1 Author Resolutions）。
+- Round 2 修订：收口 `R2-W1` 并采纳 `R2-R1`：
+  1) 将 `D2.3` 与 `desktopUpstreamHttp` 中补写 `heartbeat` 调度的上游路由修正为真实契约 **`PATCH /im/v1/agents/:agent_id/config`**（直接引用 `controlHttp.create` 与 `controlHttp.configure`，携带含 `profile_version`、刚创建的完整 `UpdateConfigurationInput` 字段与 `heartbeat` 的全量负载），并将非默认文件级 `knowledge` 配置明确划归本机 `apps/node` 本地配置队列同步（严禁放入 `/im/v1/*` HTTP 请求体）；
+  2) 在 `D3.2` 生成的 `docker-compose.yml` 中为同镜像初始化服务 `crewden-im-init` 显式声明 `entrypoint: ["/bin/sh", "-ec"]` 以覆盖镜像默认 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`。
 
 ## 现状分析
 
@@ -39,7 +38,7 @@
 ### 可复用能力
 
 - **复用守护进程内 `NodeConfiguration.persistModels` 串行写队列与 `NativeModelSetup` `snapshot`/`sync`**：保证在线热导入模型与手动模型设置严格串行无覆盖，全量同步 `'ordinary'` 与全部 `'personal:*'` 分区并自动触发 `node.capabilities.changed`。
-- **复用标准团队助手创建与更新契约（`POST /im/v1/nodes/:node_id/agents` + `PATCH /im/v1/agents/:agent_id`）**：配合创建前在独立 `<target_agent_id>/memory/` 预建干净 Git 提交的记忆快照，使团队节点 `MemoryDocuments.open()` 原生零冲突接管。
+- **复用标准团队助手创建与配置更新契约（`POST /im/v1/nodes/:node_id/agents` + `PATCH /im/v1/agents/:agent_id/config`）**：配合创建前在独立 `<target_agent_id>/memory/` 预建干净 Git 提交的记忆快照，使团队节点 `MemoryDocuments.open()` 原生零冲突接管。
 - **复用 `apps/im-server` 内置 `node:sqlite`、`bcryptjs` 与 `.github/workflows/docker-im.yml` 真实容器流水线**：由随包 Node 完成 `VACUUM INTO` 与 `ustar` `.tar.gz` 归档，并在 Linux Docker CI 中用真实构建镜像验证跨 UID `docker compose up -d` 启动与登录。
 
 ## 架构总览
@@ -61,7 +60,7 @@ flowchart TB
 
   WSReg --> MultiSup
   SoloConn -->|"local-admin import-solo-models\n(在线走 IPC 串行队列 / 离线 0o600 落盘\n含 nano-local-proxy 与 nano-<uuid> 重映射)"| TeamDaemon
-  AgentHomes -->|"desktopUpstreamHttp:\nPOST /im/v1/nodes/:id/agents\n(+ 可选 PATCH heartbeat)"| TeamIM["远端团队 IM Server"]
+  AgentHomes -->|"desktopUpstreamHttp:\nPOST /im/v1/nodes/:id/agents\n(+ 可选 PATCH .../config 补全量 heartbeat)"| TeamIM["远端团队 IM Server"]
   ExportAPI -->|"VACUUM INTO 副本库初始化管理员\nseed-data (0600) + crewden-im-init -> crewden-data:/data"| TarGz["exports/crewden-im-migration-<ts>.tar.gz"]
   SoloDB -.->|"只读在线快照 (零改动原库)"| ExportAPI
 ```
@@ -108,7 +107,7 @@ flowchart TB
           - 向 `'ordinary'` 分区及**每一个活跃 `'personal:*'` 分区**（`<dsh_home>/pa/*`）并发执行 `partition.runtime.request('model.setup.sync', { providers: nextProfiles, records: mergedRecords })`（由 `dsh-credentials-local` 内部 `withFileLock` 原子写入各分区 `0o600` `.credentials.yaml`），落盘 `config.yaml`，并触发 `onModelsChanged`（自动刷新 `ConfigurationInspector` 并向团队 IM 推送 `node.capabilities.changed`）。
      - **分支 B — 团队节点守护进程离线**：在确认无活跃守护进程后，由 `local-admin` 在本地原子写入合并后的 `<team-hash>/config.yaml` 及 `<team_dsh_home>/.credentials.yaml`（连同已存在的 `<team_dsh_home>/pa/*/.credentials.yaml`，`0o600`）。
   3. **普通数字员工完整契约克隆与 `<target_agent_id>/memory/` 干净 Git 快照（`POST /desktop/v1/local-node/clone-solo-agent`，收口 `R1-C2`、`R1-C3.4`、`R1-W2`）**：
-     - 宿主在 `desktopUpstreamHttp`（`packages/product-contracts/src/desktop-http.ts`）正式注册上游契约常量 `CREATE_NODE_AGENT`（`POST /im/v1/nodes/:node_id/agents`）与 `PATCH_AGENT`（`PATCH /im/v1/agents/:agent_id`），确保 `pnpm inventory:contracts` 零未登记调用：
+     - 宿主在 `desktopUpstreamHttp`（`packages/product-contracts/src/desktop-http.ts`）直接引用 `controlHttp.create`（`POST /im/v1/nodes/:node_id/agents`）与 `controlHttp.configure`（`PATCH /im/v1/agents/:agent_id/config`）注册上游契约常量 `CREATE_NODE_AGENT` 与 `CONFIGURE_AGENT`，确保 `pnpm inventory:contracts` 零未登记调用：
        1) **本地预检、模型/Worker 自动对齐与记忆 Git 预建（`local-admin prepare-solo-agent-clone`）**：
           - 严拒 `personal_agent != null`（`403 personal_agent_export_forbidden`）；
           - 读取 `<ownerRoot>/agents/<source_agent_id>/ROLE.md`（剔除默认未定稿占位文本；若超过 `2000` UTF-16 码元上限则返回明确 `422 role_too_long` 中文提示引导先精简职责文档，避免上游静默失败）；
@@ -119,7 +118,7 @@ flowchart TB
             - 若 `memory_strategy === 'copy_snapshot'` 且源 `<ownerRoot>/agents/<source_agent_id>/memory/` 存在有效记忆：建立 `<ownerRoot>/agents/<target_agent_id>/memory/`，深拷贝 `MEMORY.md` 及 `entities/`、`knowledge/`（**保留** `knowledge/proactivity-policy.md` 防止相对链接断裂，**严格排除** `knowledge/proactivity-signals.md` 与旧版个人 `USER.md`）、`projects/`、`work-history/` 下的 `.md` 文件，调用 `buildMemoryIndex` 生成最新 `memory/_index.md`，并在 `<ownerRoot>/agents/<target_agent_id>/memory/` 内执行 `git init && git add -A && git -c user.name=Crewden -c user.email=memory@crewden.local commit -m "Import memory snapshot"`——使团队节点随后创建助手打开 `MemoryDocuments.open()` 时直接挂载一个**100% `git status` 干净的正式记忆库**，彻底杜绝 `'Uncommitted change'` 与 Dreaming `rollbackBatch()` 清空快照！
        2) **标准团队 IM 创建与可选 `heartbeat` 调度补齐**：
           - Rust 宿主调用 `desktop_http::CREATE_NODE_AGENT`（显式携带 `skills_selection_mode: "explicit_denylist"`、`skills`、`tool_allowlist`、重映射后的 `default_model` 与 `model_fallbacks`、`reasoning_effort`、`approval_mode`、`work_mode`、`worker_policy`、`features`、`collaboration_scope`、`initial_role`、`avatar_variant`、`description`、`workspace_root: workspace_strategy === 'reuse_source' ? source_workspace_root : null`、`confirm_existing_workspace: workspace_strategy === 'reuse_source'`）；
-          - 若源助手配置有非空 `heartbeat` 调度参数（`agent.heartbeat`），紧随 `201` 创建结果（基于返回的 `profile_version`）调用一次 `desktop_http::PATCH_AGENT` 补齐 `heartbeat` JSON（若源助手使用了显式非默认 `knowledge` 本地配置亦同步对齐）；
+          - 若源助手配置有非空 `heartbeat` 调度参数（`agent.heartbeat`），紧随 `201` 创建结果调用一次 `desktop_http::CONFIGURE_AGENT`（`PATCH /im/v1/agents/:agent_id/config`，携带返回的 `profile_version`、刚创建的完整 `UpdateConfigurationInput` 全量字段 + `heartbeat` JSON，绝不只传增量片段，也绝不在任何 `/im/v1/*` HTTP 请求体中携带文件级 `knowledge`/`memoryMode`/`dreaming` 字段）；若源助手在 `solo-local/config.yaml` 中存在显式非默认文件级 `knowledge` 配置，则仅通过本机 `local-admin finalize-solo-agent-clone`（或守护进程本地 IPC）同步至本机 `<team-hash>/config.yaml` 的目标 Agent 条目；
           - **异常回滚**：若 `CREATE_NODE_AGENT` 失败，宿主立即调用 `local-admin cleanup-solo-agent-clone` 删除预建的 `<ownerRoot>/agents/<target_agent_id>/`，保证磁盘无孤儿残留。
   4. **前端团队引导联动与交互细节（收口 `R1-W4.2`）**：
      - 仅当 `solo_initialized === true`、团队节点非 `foreign_owner` 且存在可导入模型或普通数字员工时，才在远端团队 `/onboarding`（Step 1 连接模型顶部提示卡）、`/settings/models` 与 `/settings/agents`（「从个人空间导入」按钮 → `SoloToTeamBridgeDialog`）展示导入入口；
@@ -146,7 +145,7 @@ flowchart TB
      - **兼容官方镜像非 root `USER node`（UID `1000`）的归档与 `docker-compose.yml`（收口 `R1-C1`）**：
        - 在 `<staging_seed>/` 下写入全新 256-bit `.im_jwt_secret`（`0o600`）并拷贝 `uploads/`、`message-images/`、`user-avatars/`（跳过 `.*.tmp`）；POSIX `ustar` 归档器统一为归档条目写入 `uid = 1000, gid = 1000`，目录权限 `0o700`、敏感数据文件 `0o600`（绝不放宽为全局可读 `0o644`）；
        - 生成的 `docker-compose.yml` 与仓内官方命名卷 `crewden-data:/data` 对齐，并内置使用**同一官方镜像**（零额外镜像拉取）的一次性初始化服务 `crewden-im-init`：
-         - `crewden-im-init` 以 `user: "0:0"`、`restart: "no"` 挂载 `./seed-data:/seed:ro` 与 `crewden-data:/data`：当 `/data/im_service.sqlite3` 尚未存在时执行 `cp -a /seed/. /data/`（后续容器重启或升级幂等跳过，绝不覆盖新产生的线上数据），随后执行 `chown -R 1000:1000 /data && chmod 700 /data && chmod 600 /data/im_service.sqlite3 /data/.im_jwt_secret`；
+         - `crewden-im-init` 以 `user: "0:0"`、`restart: "no"`、显式 **`entrypoint: ["/bin/sh", "-ec"]`**（覆盖官方镜像默认的 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`）及单元素脚本 `command` 挂载 `./seed-data:/seed:ro` 与 `crewden-data:/data`：当 `/data/im_service.sqlite3` 尚未存在时执行 `cp -a /seed/. /data/`（后续容器重启或升级幂等跳过，绝不覆盖新产生的线上数据），随后执行 `chown -R 1000:1000 /data && chmod 700 /data && chmod 600 /data/im_service.sqlite3 /data/.im_jwt_secret`；
          - 主服务 `crewden-im` 声明 `depends_on: { crewden-im-init: { condition: service_completed_successfully } }`，保持镜像默认非 root **`USER node`（UID `1000`）** 挂载 `crewden-data:/data` 运行（支持 `CREWDEN_IM_IMAGE` 环境变量覆盖镜像标签供离线内网或 CI 验证使用）。无论运维者在云服务器以 `root`（UID `0`）还是在 NAS/Linux 以任意普通 UID（`501`/`1001`/`1026`）解压并运行 `docker compose up -d`，均 100% 零 `EACCES` 一次启动成功！
      - **诚实清晰的迁移后节点与助手说明（收口 `R1-C4.3`）**：
        - 在 `README-MIGRATE.txt` 与导出完成弹窗中如实说明：启动后全部历史聊天、图片与文件附件、自定义头像、受邀同事账号及历史助手档案归属均完整保留（原个人空间本机节点在新服务器中初始标为离线，与原电脑上的个人空间保持独立不冲突）；在 Crewden Desktop 点击「加入团队」登录新服务器并连接节点后，可通过「一键复用个人空间模型服务」与「从个人空间导入助手」秒级就绪新团队节点上的模型与数字员工，上传确认正常后可删除本地 `.tar.gz` 归档释放磁盘空间。
@@ -165,11 +164,11 @@ flowchart TB
 - `POST /desktop/v1/local-node/import-solo-models`（请求 `{ providers?: string[] }`，响应 `{ ok: true, imported_providers: string[], imported_models: string[], provider_name_map: Record<string, string>, model_name_map: Record<string, string>, hot_reloaded: boolean, default_model: string }`）。
 - `POST /desktop/v1/local-node/clone-solo-agent`（请求 `{ source_agent_id: string, display_name?: string, collaboration_scope: 'team' | 'project' | 'owner_only', workspace_strategy: 'reuse_source' | 'new_isolated', memory_strategy: 'empty' | 'copy_snapshot', auto_import_required_models?: boolean }`）。
 - `POST /desktop/v1/solo/docker-export`（请求 `{ admin_username: string, admin_password: string, public_url: string }`）与 `POST /desktop/v1/solo/docker-export/reveal`（请求 `{ file_name: string }`）。
-- `desktopUpstreamHttp` 新增登记：`createNodeAgent`（`POST /im/v1/nodes/:node_id/agents`）与 `updateAgent`（`PATCH /im/v1/agents/:agent_id`）。
+- `desktopUpstreamHttp` 新增登记：`createNodeAgent`（绑定 `controlHttp.create`，`POST /im/v1/nodes/:node_id/agents`）与 `configureAgent`（绑定 `controlHttp.configure`，`PATCH /im/v1/agents/:agent_id/config`）。
 
 ### 2. Node 本地管理、本地 IPC 与 IM 离线导出子命令（`desktop-local-wire.ts` & `apps/im-server`）
 
-- `localAdminCommands` 新增 `inspect-solo-assets`、`import-solo-models`、`prepare-solo-agent-clone`、`cleanup-solo-agent-clone`。
+- `localAdminCommands` 新增 `inspect-solo-assets`、`import-solo-models`、`prepare-solo-agent-clone`、`finalize-solo-agent-clone`（仅在源助手具有显式非默认本地文件级 `knowledge` 配置时在本地同步 `<team-hash>/config.yaml`）、`cleanup-solo-agent-clone`。
 - `localBridgeRequests` / `localBridgeReplies` 新增 `importModels`（携带 `ownerId`、选中 Solo `providers` 与对应凭据记录，进入运行中团队守护进程的 `configuration.persistModels` 串行队列执行合并、重映射与全分区 `model.setup.sync`）。
 - `apps/im-server/src/main.ts` 新增 `export-migration` 子命令（`stdin` 读取参数 JSON，产出含 `seed-data/` + `crewden-im-init` `docker-compose.yml` + `README-MIGRATE.txt` 的 `.tar.gz`）。
 

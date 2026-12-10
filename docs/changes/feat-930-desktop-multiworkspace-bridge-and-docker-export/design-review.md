@@ -203,3 +203,71 @@
 - **`R1-W4`**：`accepted`。已修正侧栏真实路径为 `src/IM/frontend/src/app/shell/app-shell.tsx`，并在 `/login`、`/register`、`/setup`、`/onboarding` 的 `DesktopServerBar` 及错误页统一唤起多空间切换弹窗提供切回逃生口；明确 `OnboardingPage` 空态/`foreign_owner` 隐藏及 Step 1 导入模型后刷新 `['node-setup']` 自动推进与 `project` 范围微提示；将 Docker 导出 `public_url` 改为显式必填（附本机试用快捷填入与加载防重入）；在 `D4` 纳入 `packages/personal-assistant/assets/skills/nanoassistant-docs/SKILL.md` `## 主题路由` 表同步。
 - **`R1-R1`**：`accepted`。已在 `D3.2`/`D3.3` 纳入启动前 `.staging-*` 残留清理、`ENOSPC` 中文空间不足诊断与上传后清理本地归档提示。
 - **`R1-R2`**：`accepted`。已同步收窄 `specs/im/desktop-client.md` 第 55、71–73 行措辞，聚焦本机私有凭据权限上限与按随附 `docker-compose.yml` 及官方镜像契约启动后的用户可观察保证。
+
+
+---
+
+## Round 2
+
+- **reviewer**: independent Gate 2 design reviewer (`subagent:79290c74-5c7a-40d7-85a2-e7c4165772f5`)
+- **target**: `docs/changes/feat-930-desktop-multiworkspace-bridge-and-docker-export/{spec.md,design.md,specs/im/desktop-client.md,specs/im/spec.md,design-review.md}` @ `a06deb38a741e21621e81100a1168c05e8fca04e`（对比 `a8a3bb5cf4342972b7db4c0e60f37a5a85e7fb0e..a06deb38a741e21621e81100a1168c05e8fca04e`）
+- **review_mode**: `delta`
+- **mode_reason**: Round 1 检出的 8 项问题引发了围绕 Docker 跨 UID 命名卷种子初始化、`<agentHome>/memory/` 预建干净 Git 提交、守护进程内 `configuration.persistModels` 串行热同步与按 `storage_key` 细粒度锁的有界方案修订；采用 `delta` 逐项核实历史问题闭环及本轮新增机制与真实代码契约的一致性
+- **retained_from**: `Round 1`（跨包依赖边界、`iOS platform-exempt` 判定、免建独立 `prototype.html` 判断、Agent Context 零常驻前缀膨胀判断及无服务端一次性部署迁移判断未发生变化，沿用 Round 1 代码核实结论）
+- **started_at**: `2026-12-11T05:13:23+09:00`
+- **completed_at**: `2026-12-11T05:18:07+09:00`
+- **duration**: `4m 44s`
+
+### Verdict
+
+**Issues Found** — `0 CRITICAL, 1 WARNING`（另有 `1 Recommendation` 可选改进建议）
+
+### Coverage & Evidence
+
+1. **增量变更与真实代码核对范围（`a8a3bb5cf..a06deb38a`）**：
+   - 审阅 `design.md`、`spec.md`、`specs/im/desktop-client.md` 与 `design-review.md`（`### Author Resolutions`）全部修订段落，并实跑 `./scripts/docs-check` 通过（252 份受维护 Markdown 文档、75 条必需路由）。
+   - 对照生产代码再次核实本轮新增机制：
+     - **容器跨 UID 初始化与 CI 真实载体（`D3.2` / `G2` / `Runbook`）**：核对 `Dockerfile:80, 96-98, 115` 与 `.github/workflows/docker-im.yml:7-21, 111-235` 并实测本机宿主环境（`docker` / `podman` / `orbctl` 确均未安装）。`seed-data/`（`ustar` `uid=1000/gid=1000`、`0o700`/`0o600`）只读挂载进同镜像一次性 `crewden-im-init`（`user: "0:0"`）幂等拷贝至命名卷 `crewden-data:/data` 并 `chown -R 1000:1000 /data && chmod 600 ...`，在云服务器 `root`、NAS 非 `1000` 普通 UID 与 Rootless Docker 下均可无 `EACCES` 启动且避免宿主机网络文件系统（SMB/NFS）上的 SQLite WAL 锁故障；同时因本单元修改 `apps/im-server/**` 与 `.github/workflows/docker-im.yml`，PR 会自动触发 `ubuntu-24.04` 真实 Docker 容器跨 UID `docker compose up -d` 门禁。
+     - **记忆 Git 预初始化（`D2.1` / `D2.3`）**：核对 `packages/dsh-integration/src/knowledge/memory-documents.ts:129-188`——在调用团队 IM 创建助手前于 `<ownerRoot>/agents/<target_agent_id>/memory/` 写入快照、生成 `_index.md` 并完成 `git init && git add -A && git commit`，团队节点随后执行 `MemoryDocuments.open()` 时检测到 `memory/.git/HEAD` 已存在（第 151 行），直接以干净 Git 工作树（`gitChanges() == []`、`repositoryIssues() == []`）挂载，且创建失败时由 `cleanup-solo-agent-clone` 回滚清理，逻辑严密闭合。
+     - **守护进程串行模型导入与全分区同步（`D2.2`）**：核对 `apps/node/src/configuration.ts:423-443`、`apps/node/src/main.ts:309-322` 与 `apps/node/src/runtime-partitions.ts:173-179, 318-329`——在线走 `LocalNodeBridge` `importModels` 进入 `configuration.persistModels` 队列，先从 `'ordinary'` 读取 `model.setup.snapshot` 保留全部既有无前缀 `records`，对免密钥回环服务写入 `{ kind: 'api-key', key: 'nano-local-proxy' }` 并移除 `apiKeyEnv`，向 `'ordinary'` 与活跃 `'personal:*'`（`<dsh_home>/pa/<base64url>`）同步并产出 `provider_name_map` / `model_name_map`，完全消除了跨进程覆盖与凭据误删风险。
+     - **上游契约路径核对（`D2.3` / `接口与数据流`）**：对照 `packages/product-contracts/src/im-control-http.ts:58`、`im-http-routes.ts:40` 与 `apps/im-server/src/configuration-input.ts:47-96` 发现一处新增路由与负载契约失配（`R2-W1`）：方案将补写 `heartbeat` 的上游路由写成了不存在的 `PATCH /im/v1/agents/:agent_id`（真实路由为全量配置更新 `PATCH /im/v1/agents/:agent_id/config`），并将 HTTP 明确 `422` 拒绝的 `knowledge` 文件级配置混入该步描述。
+
+### Historical Issues Closure
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | `accepted`：`seed-data/`（`0o600`）+ `crewden-im-init`（`user: "0:0"`）命名卷 `crewden-data:/data` 初始化 + `.github/workflows/docker-im.yml` Step 8 真实 Linux Docker 跨 UID `docker compose up -d` 门禁 | 核实 `Dockerfile:80, 96-98`、`.github/workflows/docker-im.yml:7-21` 触发路径及本机无容器守护进程事实；任意解压 UID 下 `0o600` 私密性与 `USER node`（`1000:1000`）读写权限及真实容器载体门禁全部闭合 | `closed` |
+| `R1-C2` | `accepted`：修正为 `<ownerRoot>/agents/<id>/memory/` 与 `_index.md`，保留 `knowledge/proactivity-policy.md`、排除 `knowledge/proactivity-signals.md` 与空种子态，并在 `createAgent` 前预建干净 `.git` commit | 核实 `memory-documents.ts:116, 151-179, 350-378`：预建 `.git/HEAD` 后 `MemoryDocuments.open()` 直接无脏状态接管，`cleanup-solo-agent-clone` 覆盖异常清理 | `closed` |
+| `R1-C3` | `accepted`：在线经 `LocalNodeBridge` `importModels` 入队 `configuration.persistModels`，基于 `model.setup.snapshot` 全量合并无前缀 `records`、补齐回环 `nano-local-proxy`、同步 `'ordinary'` + `'personal:*'` 并输出 `model_name_map` | 核实 `configuration.ts:423-443`、`main.ts:309-322`、`runtime-partitions.ts:318-329` 与 `apps/node/src/model-setup.ts:350-359`：并发队列、凭据保留、免密钥回环热加载与自定义 `nano-<uuid>` 重映射全部闭合 | `closed` |
+| `R1-C4` | `accepted`：对齐 `company_initialization(singleton, admin_id, active_ids)` 与真实临时表名，收口 `spec.md`/delta-spec/`README-MIGRATE.txt` 中迁移后原节点离线与跨空间导入指引 | 核实 `apps/im-server/src/schema.sql:117, 402-406, 439`、`identity.ts:1128-1150, 2675-2685` 与 `work-sync.ts:96-106`：SQL 表列完全匹配，用户指引真实可兑现 | `closed` |
+| `R1-W1` | `accepted`：新增 `solo_runtime_im_origin()` 解耦前台模式，后台启动不刷前台 WebView，后台运行保持 `tailscale serve`，热切回同步端口并补检 `solo-local/.desktop-active.json` | 核实 `design.md:74, 77-80` 与 `local_im.rs`、`host_server.rs` 对应入口，后台 Solo 串绑与断连隐患已消除 | `closed` |
+| `R1-W2` | `accepted`：补齐 `skills_selection_mode`、`model_fallbacks`、`ROLE.md <= 2000`、同机 `worker_runtimes`、`heartbeat` 补写与 `desktopUpstreamHttp` 注册 | 前 5 项均已闭合；唯独新增的 `heartbeat`/`knowledge` 补写上游路由路径（误写为 `PATCH /im/v1/agents/:agent_id`）及全量请求体/文件级字段边界存在偏差，转入 `R2-W1` 跟踪收口 | `still-open`（收敛为 `R2-W1`） |
+| `R1-W3` | `accepted`：`workspaces_initialized` 一次性回填、基于 `.desktop-active.json` + `config.yaml` `node.user_id` 停机、`HistoryStore::forget_origin`、按 `storage_key` 细粒度锁与退避槽位 | 核实 `design.md:74-75, 82-86` 与 `config.rs`、`local_node.rs`、`read_history.rs`、`lib.rs`，防复活、无会话节点回收与并发锁隔离均已闭合 | `closed` |
+| `R1-W4` | `accepted`：修正 `src/IM/frontend/src/app/shell/app-shell.tsx`、接入全屏页 `DesktopServerBar` 逃生切换、引导 Step 1 状态刷新、Docker `public_url` 必填及 `nanoassistant-docs/SKILL.md` 路由表同步 | 核实 `app-shell.tsx`、`desktop-server-bar.tsx`、`onboarding-page.tsx` 与 `nanoassistant-docs/SKILL.md:21-30`，全部闭合 | `closed` |
+
+### Issues
+
+#### `R2-W1` [WARNING] `D2.3` 与 `接口与数据流` 中补写 `heartbeat` 的上游路由误写为不存在的 `PATCH /im/v1/agents/:agent_id`（真实契约为全量配置更新 `PATCH /im/v1/agents/:agent_id/config`），且将 HTTP 禁止的 `knowledge` 文件级字段混入该步表述
+
+- **位置**：
+  - `design.md`：`可复用能力`（第 42 行）、`架构总览`（第 64 行）、`D2.3`（第 111、122 行）、`接口与数据流`（第 168 行）
+  - 生产代码依据：`packages/product-contracts/src/im-control-http.ts`（第 28、58 行 `controlHttp.configure`）、`packages/product-contracts/src/im-http-routes.ts`（第 40 行）、`packages/product-contracts/src/desktop-http.ts`（第 160–175 行 `desktopUpstreamHttp`）、`apps/im-server/src/configuration-input.ts`（第 28–33、47–96 行，尤其第 51、53 行）
+- **证据**：
+  1. **路由路径不存在**：`design.md` 第 42、111、168 行均将更新助手配置的上游路由写为 `PATCH /im/v1/agents/:agent_id`（并在 `desktopUpstreamHttp` 登记 `updateAgent: PATCH /im/v1/agents/:agent_id`）。核对 `packages/product-contracts/src/im-control-http.ts:58`（`configure: imJsonOperation('${agent}/config', 'PATCH', profile, updateProfile)`）与 `im-http-routes.ts:40` 可知，`apps/im-server` 并无 `PATCH /im/v1/agents/:agent_id` 路由，唯一合法的路由为 **`PATCH /im/v1/agents/:agent_id/config`**（在 `desktop-http.ts` 中应直接引用 `upstream(controlHttp.configure.route.url, controlHttp.configure.route.method)` 与 `upstream(controlHttp.create.route.url, controlHttp.create.route.method)`）。按当前文档路径实现会导致运行期 `404` 及 `pnpm inventory:contracts` 上游契约对账失败。
+  2. **请求体为完整候选配置而非局部单字段 patch**：`parseConfigurationInput(value, false)`（`apps/im-server/src/configuration-input.ts:53, 79-96`）与前端既有调用（`remote-access-page.tsx:193-209`）均要求 `PATCH /im/v1/agents/:agent_id/config` 携带完整 `UpdateConfigurationInput`（含 `profile_version`、`display_name`、`description`、`features`、`skills`、`skills_selection_mode: "explicit_denylist"`、`tool_allowlist`、`collaboration_scope`、`default_model`、`model_fallbacks`、`reasoning_effort`、`approval_mode`、`worker_policy` 及 `heartbeat`）；若仅传 `{ profile_version, heartbeat }`，既会因缺 `display_name` 触发 `422`，也会把省略的可选配置字段重置。
+  3. **`knowledge` 为节点本地 `config.yaml` 专属字段，HTTP 严禁传入**：`design.md:122` 在 `PATCH_AGENT` 同一句括号内写“（若源助手使用了显式非默认 `knowledge` 本地配置亦同步对齐）”；而 `configuration-input.ts:51` 明文规定 `if (['knowledge', 'memoryMode', 'memory_mode', 'legacyMemory', 'dreaming'].some(key => key in p)) fail(422, 'Memory mode and maintenance budgets are file-only settings')`。若下游实现误将 `knowledge` 放进 HTTP 请求体将直接触发 `422`（非默认 `knowledge` 只能在创建落盘后由本地 `apps/node` 侧对齐 `<team-hash>/config.yaml`，不经由团队 IM HTTP 接口）。
+- **未修后果**：下游按 `design.md` 契约章节登记并调用 `PATCH /im/v1/agents/:agent_id` 时将直接遭遇 `pnpm inventory:contracts` 失败或运行期 `404` / `422` / 配置字段被意外重置。
+- **修订方向**：将 `design.md` 第 42、111、122、168 行的上游更新路由统一修正为 `controlHttp.configure`（`PATCH /im/v1/agents/:agent_id/config`），注明补写 `heartbeat` 时连同刚创建的完整候选字段 + `profile_version` 一并提交，并将非默认 `knowledge` 的对齐明确划归本机 `apps/node` 本地配置同步（严禁放入 `/im/v1/*` HTTP 请求体）。
+
+### Recommendations
+
+- **`R2-R1` `docker-compose.yml` 中 `crewden-im-init` 显式覆盖镜像 `entrypoint`**：由于官方镜像 `Dockerfile:115` 定义了 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`，生成 `docker-compose.yml` 中的同镜像初始化服务 `crewden-im-init` 时请显式声明 `entrypoint: ["/bin/sh", "-ec"]`（而非仅写 `command:`），防止 Shell 脚本被当作 `apps/im-server/lib/main.js` 的 CLI 参数传入。
+
+
+### Author Resolutions
+
+- **`R2-W1`**：`accepted`。已修订 `design.md`（`Changelog`、`可复用能力`、`架构总览`、`D2.3`、`接口与数据流`）：
+  1) 将补写 `heartbeat` 调度的上游路由与生成常量统一修正为真实契约 **`PATCH /im/v1/agents/:agent_id/config`**（在 `desktopUpstreamHttp` 中直接引用 `controlHttp.create` 与 `controlHttp.configure`）；
+  2) 明确 `PATCH /im/v1/agents/:agent_id/config` 必须携带含 `profile_version`、刚创建的完整 `UpdateConfigurationInput` 字段与 `heartbeat` 的全量负载；
+  3) 明确文件级 `knowledge` 配置严禁放入任何 `/im/v1/*` HTTP 请求体，非默认 `knowledge` 仅由本机 `local-admin finalize-solo-agent-clone`（或守护进程本地队列）在本地 `<team-hash>/config.yaml` 同步。
+- **`R2-R1`**：`accepted`。已在 `design.md` `D3.2` 明确为同镜像初始化服务 `crewden-im-init` 显式声明 `entrypoint: ["/bin/sh", "-ec"]`，覆盖官方 `Dockerfile` 默认的 `ENTRYPOINT ["node", "/app/apps/im-server/lib/main.js"]`。
