@@ -1,4 +1,4 @@
-import { AssistantPortrait } from '../chat/components/assistant-portrait';
+import { AssistantIllustration as AssistantPortrait } from '../chat/components/avatar';
 
 export { AssistantPortrait };
 

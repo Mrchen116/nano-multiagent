@@ -91,8 +91,8 @@ export function InteractiveHeroHeadline({
         >
           {h(`who.${resolvedWhoIdx}`)}
         </button>
-        <span>{h('suffix1')}</span>
-      </span>
+        {h('suffix1') ? <span>{h('suffix1')}</span> : null}
+      </span>{' '}
       <br className="crew-hero-br" />
       <span className="crew-play-h1-line">
         <span>{h('prefix2')}</span>
@@ -106,6 +106,7 @@ export function InteractiveHeroHeadline({
           {h(`team.${teamIdx}`)}
         </button>
         {h('suffix2') ? <span className="crew-play-h1-tail">{h('suffix2')}</span> : null}
+        {' '}
         <span className="crew-h1-sticker">
           <span className="crew-h1-sticker-buddy" aria-hidden="true">
             <AssistantPortrait personal variant={5} size={32} />
