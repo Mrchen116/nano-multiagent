@@ -384,8 +384,8 @@ it('lets both real Agent owners observe existing direct history and events witho
   expect((await request(alice.access_token, 'GET', `/im/v1/conversations/${cross}`)).statusCode).toBe(404);
   db.prepare("UPDATE users SET membership_status='suspended' WHERE id=?").run(bob.user.id);
   expect((await request(bob.access_token, 'GET', `/im/v1/conversations/${cross}`)).statusCode).toBe(404);
-  // Profiles must resolve in the conversation's space; a legacy third participant is not a two-Agent direct.
-  db.prepare("UPDATE agent_profiles SET space_id=? WHERE agent_id='same'").run(`personal:${alice.user.id}`);
+  // Profiles must resolve in the conversation's space (or their own active owner's personal space for cross-owner company collaboration); an unrelated space or legacy third participant is not a valid two-Agent direct.
+  db.prepare("UPDATE agent_profiles SET space_id=? WHERE agent_id='same'").run(`personal:${outsider.user.id}`);
   expect((await request(alice.access_token, 'GET', `/im/v1/conversations/${same}`)).statusCode).toBe(404);
   db.prepare('INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(personal, 'agent-right');
   expect((await request(alice.access_token, 'GET', `/im/v1/conversations/${personal}`)).statusCode).toBe(404);

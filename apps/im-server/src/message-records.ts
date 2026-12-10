@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
 import { externalAvatarId } from './identity.js';
+import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { fail, now, transaction } from './context.js';
 
@@ -144,7 +145,7 @@ export class MessageRecords {
   complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):void {
     let attachmentsJson: string | undefined;
     if (p.attachments?.length) {
-      if (p.attachments.length > 5) fail(422, 'too many attachments');
+      if (p.attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(422, 'too many attachments');
       const verified = p.attachments.map(({ url }) => {
         const match = url?.match(/^\/im\/v1\/conversations\/([^/]+)\/(?:images|attachments)\/([\w-]+)$/);
         if (!match || match[1] !== m.conversation_id) fail(422, 'attachment must belong to the destination conversation');

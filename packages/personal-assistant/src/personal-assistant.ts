@@ -33,6 +33,17 @@ interface Options {
 
 const MAX_REVIEW_BATCH = 20;
 
+const ATTACHMENT_REVIEW_UNAVAILABLE_REASON =
+  'Independent review unavailable: Error: Input review attachment projection is unavailable';
+
+/** Check whether PA may admit an inbound message without independent input review. */
+export function isTrustedPersonalInput(metadata: Record<string, unknown>): boolean {
+  return metadata.personal_is_owner === true
+    || metadata.personal_trusted_task_notice === true
+    || metadata.personal_delivery !== 'participant'
+    || metadata.personal_trusted_owner_only_agent === true;
+}
+
 /** Coordinates personal product facts; DSH remains the sole execution loop. */
 export class PersonalAssistant {
   private readonly reviewBatches = new Map<string, Promise<BatchReviewSummary>>();
@@ -85,6 +96,10 @@ export class PersonalAssistant {
     // Only the authenticated server admission can set or clear this annotation.
     delete input.metadata.personal_actor_risk;
     if(source.actor_risk) input.metadata.personal_actor_risk = source.actor_risk;
+    delete input.metadata.personal_trusted_owner_only_agent;
+    if (source.trusted_owner_only_agent_sender === true) {
+      input.metadata.personal_trusted_owner_only_agent = true;
+    }
     delete input.metadata.personal_owner_can_read;
     delete input.metadata.personal_conversation_url;
     if (typeof source.owner_can_read === 'boolean') input.metadata.personal_owner_can_read = source.owner_can_read;
@@ -114,7 +129,11 @@ export class PersonalAssistant {
       }
       // Save authenticated provenance before a crash; this does not itself admit the text.
       inbox.classify(input,false);
-      if(input.metadata.personal_is_owner!==true && input.metadata.personal_trusted_task_notice!==true && input.metadata.personal_delivery==='participant') {
+      if(!isTrustedPersonalInput(input.metadata)) {
+        if(input.message.attachments.length > 0) {
+          inbox.reviews.settle(config.agentId,input.message.id,generation,{state:'failed',reason:ATTACHMENT_REVIEW_UNAVAILABLE_REASON,error_code:'review_unavailable'});
+          return {kind:'failed',message_id:input.message.id,reason:ATTACHMENT_REVIEW_UNAVAILABLE_REASON,error_code:'review_unavailable'};
+        }
         const context=await this.request(config,'pa.input.context',{source_message_id:input.message.id});
         const verdict=await this.review(config,'input',{...context,source:{conversation_id:input.conversation_id,message_id:input.message.id,
           actor:input.message.sender_user_id,kind:input.message.sender_type,actor_risk:input.metadata.personal_actor_risk}});
@@ -233,9 +252,15 @@ export class PersonalAssistant {
       if (!claimed.length) break;
       const textBatch: typeof claimed = [];
       for (const entry of claimed) {
-        if (entry.input.message.attachments.length > 0) {
-          const reason = 'Independent review unavailable: Error: Input review attachment projection is unavailable';
-          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason, error_code: 'review_unavailable' })) {
+        if (isTrustedPersonalInput(entry.input.metadata)) {
+          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'admitted' })) {
+            this.options.store.receive(binding.sessionId, entry.input);
+            const { attention, high } = classifyFlags(entry.input);
+            inbox.classify(entry.input, attention, high, entry.due_at);
+            summary.admitted++;
+          }
+        } else if (entry.input.message.attachments.length > 0) {
+          if (inbox.reviews.settle(config.agentId, entry.input.message.id, entry.generation, { state: 'failed', reason: ATTACHMENT_REVIEW_UNAVAILABLE_REASON, error_code: 'review_unavailable' })) {
             summary.failed.push(entry.input);
           }
         } else {
@@ -469,7 +494,7 @@ export class PersonalAssistant {
     const publicationBody = sortedJsonAscii({text, attachments:call.args.attachments ?? [], interactive:interactive ?? null, representation, ...(paths ? {local_images:paths} : {}), ...(filePaths ? {local_files:filePaths} : {}), ...(replyTo ? {reply_to_message_id:replyTo} : {}), ...(inThread ? {in_thread_of:inThread} : {}), ...(taskCards?.length ? {task_cards:taskCards} : {})});
     let conversation: string;
     try {
-      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase);
+      conversation = deliveryTarget.startsWith('external:') ? targetBase.replace(/^conversation:/, '') : await this.resolve(config, binding, targetBase, true);
     } catch (error) {
       if (this.isScopeRestricted(error)) {
         const restricted = this.scopeRestrictedResult(target);
@@ -734,11 +759,11 @@ export class PersonalAssistant {
       throw error;
     }
   }
-  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string): Promise<string> {
+  private async resolve(config: AgentConfiguration, binding: SessionBinding, target: string, create = false): Promise<string> {
     if ([config.personal!.ownerId,`user:${config.personal!.ownerId}`,config.personal!.conversationId].includes(target)) return config.personal!.conversationId;
     const id=target.replace(/^conversation:/,'');
     if(id.startsWith('c_'))return id;
-    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target});
+    const result = await this.options.queryConversation(binding, {action: 'resolve_target', target, ...(create ? {create: true} : {})});
     if(!result.payload.ok) {
       const err = result.payload.error as { code?: string; message?: string } | string | undefined;
       if ((typeof err === 'object' && err?.code === 'collaboration_scope_restricted') || err === 'collaboration_scope_restricted') {

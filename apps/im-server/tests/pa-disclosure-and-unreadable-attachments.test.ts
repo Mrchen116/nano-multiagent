@@ -111,7 +111,6 @@ it('exempts pure-owner-private PA destinations (including >4096px PNG, GIF, PDF,
 
 it('requires PA disclosure review when messaging same-owner project/team Agents, projects downstream_exposure & PDF matched_sources, and invalidates on group member change', async () => {
   const { ctx, db, service, principal, args } = personalFixture();
-  ctx.gateway.groupReply = vi.fn();
   const folder = mkdtempSync(join(tmpdir(), 'pa-cross-circle-'));
   ctx.dbPath = join(folder, 'im.db');
   mkdirSync(join(folder, 'message-images'));

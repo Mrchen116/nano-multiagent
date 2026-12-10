@@ -18,6 +18,7 @@ import { compareWindowBridgeSources } from './window-bridge.js';
 import { compareExternalBoundaries } from './external.js';
 import { compareDesktopLocalSources } from './desktop-local.js';
 import { compareDesktopHttpRoutes } from './desktop-http.js';
+import { compareImInvariants } from './im-invariants.js';
 
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const paths = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
@@ -79,6 +80,7 @@ const summary = {
   windowBridgeErrors:compareWindowBridgeSources(findings),
   publicExportErrors: unresolvedPublicImports(findings),
   desktopLocalErrors: compareDesktopLocalSources(findings),
+  imInvariantErrors: compareImInvariants(root, sources),
   fetchBypasses,
   unboundImRequests: findings.filter(row => row.boundary === 'unbound-im-request'),
   missingJsonBodies,
@@ -97,7 +99,7 @@ const failures = [
   desktopRegistration.missingFromHost, desktopRegistration.unexpectedInHost,
   summary.imDomainOperations.missing, summary.imDomainOperations.unmounted,
   summary.externalBoundaries.unmapped, summary.externalBoundaries.missing,
-  summary.unownedTransports, summary.httpErrorEnvelopes, summary.runtimeWireErrors, summary.httpQueryErrors, summary.relayWireErrors, summary.windowsHostErrors, summary.windowBridgeErrors, summary.publicExportErrors, summary.desktopLocalErrors,
+  summary.unownedTransports, summary.httpErrorEnvelopes, summary.runtimeWireErrors, summary.httpQueryErrors, summary.relayWireErrors, summary.windowsHostErrors, summary.windowBridgeErrors, summary.publicExportErrors, summary.desktopLocalErrors, summary.imInvariantErrors,
   summary.unboundImRequests, fetchBypasses, missingJsonBodies, summary.unmountedConcreteImRequests,
 ];
 if (failures.some(group => group.length > 0)) process.exitCode = 1;

@@ -321,12 +321,38 @@ class IMClient:
 
     # ── messages ──────────────────────────────────────────────────────────
 
+    def upload_file(
+        self,
+        conversation_id: str,
+        file_name: str,
+        content: bytes,
+        *,
+        content_type: str = "text/plain",
+    ) -> dict[str, Any]:
+        """上传一个受保护会话附件 (POST /im/v1/uploads),返回附件描述符。"""
+        headers = {**self._auth_headers, "Content-Type": content_type}
+        resp = self._http.post(
+            "/im/v1/uploads",
+            params={"conversation_id": conversation_id, "file_name": file_name},
+            headers=headers,
+            content=content,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def download_url_bytes(self, url_path: str) -> bytes:
+        """以当前用户身份下载受保护附件字节。"""
+        resp = self._http.get(url_path, headers=self._auth_headers)
+        resp.raise_for_status()
+        return resp.content
+
     def send_message(
         self,
         conversation_id: str,
         content: str,
         *,
         mentions: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
         idempotency_key: str | None = None,
     ) -> str:
         """以用户身份发一条消息,返回 message_id。
@@ -343,13 +369,16 @@ class IMClient:
         headers = dict(self._auth_headers)
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        payload: dict[str, Any] = {
+            "sender": {"type": "user", "id": self.user_id},
+            "content": body,
+        }
+        if attachments:
+            payload["attachments"] = attachments
         resp = self._http.post(
             f"/im/v1/conversations/{conversation_id}/messages",
             headers=headers,
-            json={
-                "sender": {"type": "user", "id": self.user_id},
-                "content": body,
-            },
+            json=payload,
         )
         resp.raise_for_status()
         return resp.json()["id"]

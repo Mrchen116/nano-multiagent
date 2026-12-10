@@ -11,7 +11,6 @@ const agent = { kind: 'agent' as const, id: 'a', node_id: 'n' };
 function setup() {
   const { db, ctx } = fixture();
   ctx.gateway.broadcast = vi.fn();
-  ctx.gateway.groupReply = vi.fn();
   ctx.messaging = new Messaging(ctx);
   const service = new TaskGraphService(db, ctx.messaging);
   return { db, ctx, service };

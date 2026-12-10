@@ -9,7 +9,7 @@ import { PersonalAgents, registerPersonalAgentRoutes } from '../src/personal-age
 import { openDatabase } from '../src/db.js';
 
 function fixture() {
- const f=personalFixture();f.ctx.gateway.groupReply=vi.fn();
+ const f=personalFixture();
  f.db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status) VALUES('u3','charlie','Charlie','o3',datetime('now'),'active')").run();
  f.db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('group','Group','group',datetime('now'))").run();
  for(const id of ['u1','u2','u3','a1'])f.db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('group',?)").run(id);

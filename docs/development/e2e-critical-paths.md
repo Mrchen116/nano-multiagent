@@ -24,7 +24,7 @@ scripts/e2e-self-evolution.sh
 
 ## v1 必保活路径
 
-> 「守护测试」列指向 `tests/e2e/critical_paths/` 下的测试函数。当前必保活为 19 条用户旅程；多个旅程可由同一连贯测试保护，路径数不等于 pytest 用例数。全部使用本地受控模型或无需模型。
+> 「守护测试」列指向 `tests/e2e/critical_paths/` 下的测试函数。当前必保活为 21 条用户旅程；多个旅程可由同一连贯测试保护，路径数不等于 pytest 用例数。全部使用本地受控模型或无需模型。
 
 | # | 用户旅程 | 守护测试 | 归属子系统 | 引入 unit |
 |---|---|---|---|---|
@@ -47,6 +47,8 @@ scripts/e2e-self-evolution.sh
 | 18 | **macOS Gateway 常驻**——默认启动安装用户 LaunchAgent；crash 后 PID 更新并重新 online；人工 stop 本登录不重拉但稳定定义可再次 bootstrap；配置关闭后只运行 detached 且定义消失。**不调用真 LLM**，使用隔离 IM/config，显式开关 `NANO_MULTIAGENT_RUN_LAUNCH_AGENT_E2E=1` | `test_gateway_autostart_critical_path.py::test_macos_gateway_autostart_crash_stop_login_and_disable`（驱动 `scripts/e2e-gateway-autostart.sh`；仅 macOS） | gateway（`docs/specs/gateway/service-lifecycle.md`） | feat-542 |
 | 19 | **Global Agent 跨聊天持续统筹（J2）**——A 的任务真实委派后台子 Agent；B 修订正文经 Inbox 摄取后跟进同一子 Agent；工作区标记释放后仅显式投递修订结果到 A，主 Session 不变且内部过程不进入聊天。**recording provider**：驱动真实 Inbox/child/send_message，核对请求正文、同一子 Agent 跟进及实际投递，不评估模型自主规划和计算能力 | `test_global_agent_inbox_critical_path.py::test_global_agent_reads_cross_chat_amendment_and_follows_same_child` | gateway + DSH integration + im | feat-546 |
 | 20 | **群聊发送前摄取新消息**——4 个 Global Agent 同时开始生成旧“1”，通过 provider 等待点制造真实时延；先发出的消息使其他旧发送被拦截，正文经 Inbox 进入实际模型请求后才重发，最终为 1、2、3、4；含读取后再次来消息、再次拦截 | `test_group_send_revalidation_critical_path.py::test_delayed_group_sends_reread_new_messages_before_counting` | gateway + DSH integration + im（`docs/specs/gateway/global-agent.md`） | refactor-668 |
+| 21 | **附件透传**——用户上传受保护文本附件并发给 Agent，Agent 真实经 `download_attachment` + `read` 读出附件字节并引用/回传结构化附件，用户下载回传附件字节完全一致。**recording provider** | `test_agent_dm_and_attachment_roundtrip_critical_path.py::test_agent_dm_and_attachment_roundtrip` | im（`docs/specs/im/conversations-messages.md`）+ gateway + DSH integration | feat-920 |
+| 22 | **双 Agent 私聊双向投递与跨会话附件回传**——Global Agent 将用户原生附件跨会话转发给 Single-Thread 对端 Agent，对端在私聊中流式完成回复后经统一中继分发回到 Global Inbox，Global Agent 读取对端回复与私聊复制附件并带附件回传用户原会话。**recording provider** | `test_agent_dm_and_attachment_roundtrip_critical_path.py::test_agent_dm_and_attachment_roundtrip` | im（`docs/specs/im/gateway-relay.md`）+ gateway + DSH integration | feat-920 |
 
 ## 已知缺口 / backlog（暂无 e2e 兜底）
 
@@ -56,7 +58,6 @@ scripts/e2e-self-evolution.sh
 |---|---|---|---|
 | **前端 UI smoke**（Playwright，稳定/桩后端、无真 LLM） | 本套件走 API 级（IM HTTP/WS），不驱动浏览器；真 LLM × 全 UI × 多路径是测试反模式（design 决策 7）。前端是被动薄客户端，但其自身回归本 unit 不覆盖 | im/frontend | **独立 unit**（稳定后端 + 桩 LLM 的 UI 冒烟） |
 | **断线重连补发** | 用户流 WS 断后 resume 补发事件的端到端时序，本 unit 未覆盖 | im（`docs/specs/im/spec.md`） | 后续 unit |
-| **附件透传** | 用户上传附件 → agent 读到 → 回复引用，端到端链路 | im + gateway + DSH integration | 后续 unit |
 | **provider 切换** | 同 agent 切换 LLM provider 后仍正常应答 | gateway + DSH integration | 后续 unit |
 | **节点上下线看板** | 节点 online/offline 状态变更在 IM 看板/事件流的端到端反映 | im（`docs/specs/im/spec.md`） | 后续 unit |
 | **群聊裸 `/stop` 绕 @ 门控中断**（feat-430） | 群里某 agent `group_reply_policy=MENTION` 且正在运行时，用户发裸 `/stop`（不 @）仍中断它；未运行群成员无副作用（不发 no-op ack、不建 session）。本 unit 经单测（`test_gateway_stop_command.py::test_bare_stop_in_group_mention_policy_interrupts_running_agent` / `::test_bare_stop_in_group_multi_agent_stops_only_running_no_noise`）+ 真栈手工 live 验收覆盖，未落经 Gateway 进程的自动化 e2e | gateway（`docs/specs/gateway/spec.md`） | 后续 unit（并入 /stop e2e #5 的群聊变体） |

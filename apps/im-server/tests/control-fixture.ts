@@ -48,6 +48,19 @@ export function fixture() {
       send: () => false,
       isOnline: () => false,
       authenticate: () => null,
+      relayMessage: (m: any, a: any, key: string, extra: Record<string, any> = {}, options: { deferDelivery?: boolean } = {}) => {
+        if (!ctx.messaging) return [];
+        const suffix = `:${a.agent_id}`;
+        const baseKey = key.endsWith(suffix) ? key.slice(0, -suffix.length) : key;
+        return ctx.messaging.dispatchMessageRelays(m, {
+          agents: [a],
+          key: baseKey,
+          extra: () => extra,
+          deferDelivery: options.deferDelivery,
+        });
+      },
+      groupReply: (messageId: string, options: { deferDelivery?: boolean } = {}) =>
+        ctx.messaging ? ctx.messaging.dispatchAgentMessageRelays(messageId, options) : [],
     },
   } as unknown as ImContext;
   return { db, ctx };

@@ -1,6 +1,6 @@
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
-import { cancelChatRelay, canAgentAccessConversation, chatAllowed } from './collaboration.js';
+import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { NodeRpc } from './node-rpc.js';
@@ -73,8 +73,11 @@ export class Gateway {
         if(binding&&!ctx.personal!.ownerConversation(binding,cid))fail(403,'personal_reviewed_delivery_required');
       },
       agentUserId:id=>ctx.messaging.agentUser(id).id,resolveTarget:(id,target)=>ctx.messaging.resolveTarget(id,target),
-      access:(connection,cid,id)=>{ctx.messaging.access({...connection,kind:'gateway'},cid,id,'write');},groupReply:id=>this.groupReply(id),
+      access:(connection,cid,id)=>{ctx.messaging.access({...connection,kind:'gateway'},cid,id,'write');},
+      groupReply:(id,options)=>this.groupReply(id,options),
       publishCommitted:frame=>ctx.messaging.publishCommitted(frame),
+      wakePersonalEvent:eventId=>ctx.messaging.wakePersonalEvent(eventId),
+      deliverRelays:relays=>ctx.messaging.deliverRelays(relays),
     });
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
@@ -156,12 +159,7 @@ export class Gateway {
     if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
     if (frame.type === "relay.message") {
       if (this.ctx.updates?.gate(nodeId)) return false;
-      const p = frame.payload;
-      const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?", p.agent_id, nodeId);
-      const conversation = one(this.ctx.db, "SELECT * FROM conversations WHERE id=?", p.conversation_id);
-      if(!profile||!lifecycleAllows(this.ctx.db,profile.agent_id,p.lifecycle_revision))return false;
-      const isRevocationRelay = !!p.message?.id && !!one(this.ctx.db, "SELECT 1 FROM task_context_index WHERE agent_id=? AND message_id=? AND projection_kind='revoked'", p.agent_id, p.message.id);
-      if (isRevocationRelay ? (!agentAvailable(this.ctx.db, profile) || !conversation) : !canAgentAccessConversation(this.ctx.db, profile, conversation)) return false;
+      if (!canDeliverRelayToNode(this.ctx.db, nodeId, frame.payload)) return false;
     }
     if (frame.type === "node.streaming_delta" && frame.payload?.kind === "permission_response") {
       const message = one(this.ctx.db, "SELECT m.conversation_id,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", frame.payload.message_id);
@@ -881,10 +879,7 @@ export class Gateway {
       db.prepare(
         "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
       ).run(p.delivery_status, p.delivery_status, p.detail ?? null, now(), p.relay_task_id);
-      db.prepare("UPDATE messages SET delivery_status=? WHERE id=?").run(
-        p.delivery_status === "failed" ? "failed" : "completed",
-        relay.message_id,
-      );
+      reconcileMessageDeliveryStatus(db, relay.message_id);
       s.event(
         relay.conversation_id,
         relay.message_id,
@@ -1020,83 +1015,18 @@ export class Gateway {
   }
   streaming(c:Connection,p:unknown):ChatStreamReceipt {return this.chat.receive(c,p);}
   relayMessage(m: Row, a: Row, key: string, extra: Row = {}, options: {deferDelivery?: boolean} = {}) {
-    const db = this.ctx.db,
-      s = this.ctx.messaging;
-    const conversation = one(db, "SELECT space_id FROM conversations WHERE id=?", m.conversation_id);
-    if (!conversation || lifecycle(db,a.agent_id).desired!=='enabled' || !agentAvailable(db, a) || !canActorAccess(db,s.agentUser(a.agent_id).id,conversation.space_id)) return;
-    const personal=one(db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
-    if(!chatAllowed(db,a.agent_id,m.id) || personal && !this.ctx.personal!.messageAllowed(personal,m)) return;
-    if (one(db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", key)) return;
-    // Delegated PA sends preserve their author even when only the recipient is a member.
-    const c = s.conversation(m.conversation_id, s.agentUser(a.agent_id).id);
-    const relay = randomUUID(),
-      payload = {
-        lifecycle_revision:lifecycle(db,a.agent_id).revision,
-        relay_task_id: relay,
-        idempotency_key: key,
-        conversation_id: c.id,
-        agent_id: a.agent_id,
-        message: m,
-        sender: m.sender,
-        participants: c.participants,
-        metadata: {
-          conversation_type: c.type,
-          ...s.deliveryFacts(a.agent_id,m),
-          config_profile_version:a.profile_version,
-          participant_agent_ids: c.participants
-            .filter((p: Row) => p.type === "agent")
-            .map((p: Row) => p.id),
-          mentioned_agent_ids: s.mentionedAgents(m.conversation_id, m.content),
-          ...(m.reply_to?.sender.type==='agent'?{reply_to_agent_id:m.reply_to.sender.id}:{}),
-          node_epoch:
-            one(db, "SELECT node_epoch FROM node_binding_state WHERE node_id=?", a.node_id)
-              ?.node_epoch ?? 0,
-          ...extra,
-        },
-      };
-    db.prepare("INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
-      relay,
-      m.id,
-      c.id,
-      a.node_id,
-      JSON.stringify(payload),
-      key,
-      "queued",
-      null,
-      null,
-      now(),
-      now(),
-    );
-    if (!options.deferDelivery) s.delivery.drain(a.node_id);
+    const suffix = `:${a.agent_id}`;
+    const baseKey = key.endsWith(suffix) ? key.slice(0, -suffix.length) : key;
+    this.ctx.messaging.dispatchMessageRelays(m as ChatMessage, {
+      agents: [a],
+      key: baseKey,
+      extra: () => extra,
+      deferDelivery: options.deferDelivery,
+    });
   }
-  /** Persist group recipients inside the caller transaction when delivery is deferred. */
+  /** Persist Agent reply recipients inside the caller transaction when delivery is deferred. */
   groupReply(messageId: string, options: {deferDelivery?: boolean} = {}) {
-    const s = this.ctx.messaging,
-      m = s.message(messageId),
-      c = one(this.ctx.db, "SELECT * FROM conversations WHERE id=?", m.conversation_id);
-    if (
-      c?.type !== "group" ||
-      m.sender_type !== "agent" ||
-      m.delivery_status !== "completed" ||
-      (!m.content.trim() && !m.interactive && !m.task_cards?.length) ||
-      m.content.trim() === "NO_REPLY"
-    )
-      return;
-    for (const u of s.members(c.id)) {
-      if (!u.username.startsWith("agent:") || u.id === m.sender_user_id) continue;
-      const a = one(
-        this.ctx.db,
-        "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0",
-        u.username.slice(6),
-      );
-      if (a && threadAddressesAgent(this.ctx.db, m.id, a.agent_id))
-        this.relayMessage(m, a, `agent-reply:${m.id}:${a.agent_id}`, {
-          source_agent_id: m.sender.id,
-          sender_display_name: m.sender.display_name,
-          ...threadRelayMetadata(this.ctx.db, m.id, a.agent_id),
-          ...(m.thread_root_message_id ? {addressed_to_agent:true} : {}),
-        }, options);
-    }
+    return this.ctx.messaging.dispatchAgentMessageRelays(messageId, options);
   }
   shutdown() {
     this.rpc.close();

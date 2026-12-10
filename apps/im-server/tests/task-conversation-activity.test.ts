@@ -9,7 +9,6 @@ const u2 = { kind: 'user' as const, id: 'u2' };
 function setup() {
   const { db, ctx } = fixture();
   ctx.gateway.broadcast = vi.fn();
-  ctx.gateway.groupReply = vi.fn();
   ctx.messaging = new Messaging(ctx);
   // Make chat a public group with both u1 and u2, and add a second group chatB plus a direct agent chat & personal chat.
   db.prepare("UPDATE conversations SET visibility='public' WHERE id='chat'").run();

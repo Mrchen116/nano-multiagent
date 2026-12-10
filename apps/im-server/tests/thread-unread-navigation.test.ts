@@ -125,7 +125,6 @@ describe('feat-849 thread unread navigation backend contract', () => {
     ctx.gateway.broadcast = (_recipients, frame) => {
       broadcasts.push(frame as Record<string, unknown>);
     };
-    ctx.gateway.groupReply = () => {};
     ctx.identity.authenticateRequest = (req: any) => ctx.identity.user(String(req.headers['x-user'] ?? 'u1'))!;
     ctx.messaging = new Messaging(ctx);
     const app = Fastify();

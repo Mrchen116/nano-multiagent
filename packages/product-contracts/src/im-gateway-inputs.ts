@@ -86,7 +86,8 @@ export const gatewayInputs = {
   'task_graph.command':taskCommand,
   'conversation.query':z.discriminatedUnion('action',[
     agent.extend({action:z.enum(['info','read']),target:id.optional(),message_id:id.optional()}).refine(p=>p.target||p.message_id),
-    agent.extend({action:z.enum(['resolve_target','join','thread_follow','thread_unfollow']),target:id}),
+    agent.extend({action:z.literal('resolve_target'),target:id,create:z.boolean().optional()}),
+    agent.extend({action:z.enum(['join','thread_follow','thread_unfollow']),target:id}),
     agent.extend({action:z.literal('create'),title:id}),
     agent.extend({action:z.enum(['list','search','describe','thread_list'])}),
   ]),
