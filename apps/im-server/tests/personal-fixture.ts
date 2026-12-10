@@ -7,6 +7,12 @@ export function personalFixture() {
  const f = fixture();
  f.ctx.gateway.broadcast=vi.fn();
  f.ctx.messaging=new Messaging(f.ctx);
+ f.ctx.gateway.groupReply=(messageId,options)=>f.ctx.messaging.dispatchAgentMessageRelays(messageId,options);
+ f.ctx.gateway.relayMessage=(m,a,key,extra={},options={})=>{
+  const suffix=`:${a.agent_id}`;
+  const baseKey=key.endsWith(suffix)?key.slice(0,-suffix.length):key;
+  return f.ctx.messaging.dispatchMessageRelays(m as any,{agents:[a],key:baseKey,extra:()=>extra,deferDelivery:options.deferDelivery});
+ };
  f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('n','o1',1)").run();
  f.db.prepare("INSERT INTO personal_agent_bindings VALUES('binding','o1','u1','a','n',1,'chat','Assistant','create','active',NULL,?)").run(new Date().toISOString());
  f.db.prepare("INSERT INTO pa_policies(binding_id) VALUES('binding')").run();

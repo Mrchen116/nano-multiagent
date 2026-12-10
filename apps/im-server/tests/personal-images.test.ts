@@ -8,7 +8,7 @@ import {personalFixture} from './personal-fixture.js';
 import {decodePersonalImages} from '../src/personal-images.js';
 
 it.each(['png','jpeg','webp'] as const)('freezes and copies the exact decoded %s image after independent review',async format=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
  const root=mkdtempSync(join(tmpdir(),'pa-image-'));ctx.dbPath=join(root,'im.db');mkdirSync(join(root,'message-images'));
  try {
@@ -33,7 +33,7 @@ it.each(['png','jpeg','webp'] as const)('freezes and copies the exact decoded %s
 });
 
 it('rejects fake media and changed resources, and never sends a denied image',async()=>{
- const {ctx,db,service,principal,args}=personalFixture();ctx.gateway.groupReply=vi.fn();
+ const {ctx,db,service,principal,args}=personalFixture();
  const root=mkdtempSync(join(tmpdir(),'pa-image-risk-'));ctx.dbPath=join(root,'im.db');mkdirSync(join(root,'message-images'));
  try {
   const install=(bytes:Buffer,mime:string)=>{
@@ -68,7 +68,6 @@ it('requires the PA itself to be allowed to post before preparing a screenshot',
 
 it('requires a new image review when nonparticipants gain access to the destination', async () => {
   const {ctx, db, service, principal, args} = personalFixture();
-  ctx.gateway.groupReply = vi.fn();
   db.prepare("UPDATE conversations SET type='group', visibility='private' WHERE id='peer'").run();
   db.prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
   const root = mkdtempSync(join(tmpdir(), 'pa-image-audience-'));
@@ -98,7 +97,6 @@ it('requires a new image review when nonparticipants gain access to the destinat
 
 it('allows up to 9 images (<= 36 MiB total) via Markdown links, attaches matched_sources for non-private review, and rejects 10 images or > 36 MiB', async () => {
   const { ctx, db, service, principal, args } = personalFixture();
-  ctx.gateway.groupReply = vi.fn();
   db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES('peer','a1')").run();
   const root = mkdtempSync(join(tmpdir(), 'pa-image-nine-'));
   ctx.dbPath = join(root, 'im.db');

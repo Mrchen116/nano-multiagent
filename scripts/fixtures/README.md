@@ -44,6 +44,10 @@ external-channel evidence is recorded in the change acceptance record.
   schedule and heartbeat delivery. Only provider responses are scripted.
 - `anthropic_sse_collaboration_recording.py`: real child execution/failure and
   cross-chat Inbox amendment forwarding to the same child, followed by delivery.
+- `anthropic_sse_agent_dm_attachments_recording.py`: real attachment upload,
+  cross-conversation forwarding from a Global Agent to a Single-Thread Agent DM,
+  real `download_attachment` + `read` byte inspection, Single-Thread streamed
+  reply back to Global Inbox, and attachment round-trip back to the user chat.
 
 Each case owns its isolated processes and captures actual HTTP requests. Fixtures
 never forward to an upstream provider, mutate product databases, or fabricate Work
