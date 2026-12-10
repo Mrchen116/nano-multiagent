@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：`docs/changes/archive/feat-917-crewden-homepage-interactive-redesign/spec.md`、`docs/changes/archive/feat-917-crewden-homepage-interactive-redesign/design.md`（As-built Design）、`docs/changes/archive/feat-917-crewden-homepage-interactive-redesign/deployment-prompt.md`、`docs/specs/im/auth-tenancy.md`
 - 实际 `executed_base` / `validated_at`：`ca838e4be5894d36a556cd9fb79efb2f6491a9dd`（`origin/develop`） / `e153893d362c31cc3c36d3d74ee4c21bec1782a0`
-- 最终 `effective_base` / `effective_through` 与保留依据：`ca838e4be5894d36a556cd9fb79efb2f6491a9dd` / `e153893d362c31cc3c36d3d74ee4c21bec1782a0`（归档提交仅新增本 `review.md` 并执行 `docs/changes/ -> docs/changes/archive/` 归档移动，代码、契约与规范文件零改动，完整沿用 `e153893d3` 结论）
+- 最终 `effective_base` / `effective_through` 与保留依据：`ca838e4be5894d36a556cd9fb79efb2f6491a9dd` / `0f3b44c7227f7cb4f015baaad211a1ca68c7a288`（在 `e153893d3` 基础上仅经 `0f3b44c72` 将 `showcase-illustrations.tsx` 的卡通形象调用统一路由至 `avatar.tsx` 的 `AssistantIllustration`、为首屏 `<br>` 补充可读空格并同步更新 `first-use-entry.test.tsx` 旧首页标题断言，不改变任何用户可见视觉与契约，完整沿用审查结论）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -45,6 +45,6 @@
 - 重要目标和关键设计覆盖：完整覆盖官网全 5 幕活泼卡通交互视觉、无外框 `-9deg` 紫色眨眼气泡标识、置顶透明无缝顶栏、正面化「熟悉的满血 CLI + 复用已有 Coding Plan」Tab 4、平实折叠 FAQ 以及中英双语 38 秒品牌短片与 88 秒多机研发体验片契约、白名单与回退机制。
 - 开放问题：无
 - 最终 delta 校对：`aligned`（`docs/specs/im/auth-tenancy.md`、`spec.md`、`design.md`、`deployment-prompt.md` 均经独立审查在 `e153893d3` 确认一致）
-- 版本变化后保留 / 补验的判断与依据：归档提交仅新增本 `review.md` 并将目录移入 `docs/changes/archive/`，业务代码与 `e153893d362c31cc3c36d3d74ee4c21bec1782a0` 完全一致，保留全部测试与审查结论。
+- 版本变化后保留 / 补验的判断与依据：`0f3b44c72` 仅修复 CI 全量前端单测中的 `assistant-portrait` 私有导出边界与 `first-use-entry.test.tsx` 预登录首页标题断言，`person-avatar-consistency.test.tsx`（10/10）与 `first-use-entry.test.tsx`（5/5）及 `tsc -b` 均已补验通过，保留全部独立审查与用户验收结论。
 - 测试资源回收结果 / 例外保留项、owner 与回收触发：本地隔离验收启动的 `im-server`（`:18179`、`:4179`）与临时预览进程均已终止，临时媒体与运行数据目录已删除，无残留后台服务。
 - 交付范围与剩余事项：主仓代码、双语封面、共享契约、单测、canonical 规范归并及归档 unit 通过 PR 提交至 `develop`；4 支双语 Web MP4 已发布至 `Mrchen116/crewden-studio` GitHub Release `homepage-media-v2`，生产环境升级后可按 `deployment-prompt.md` 同步媒体目录；开发 worktree 按仓库规范保留至 PR 合入后清理。
