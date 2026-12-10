@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-907
+> 对齐: feat-926
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -474,7 +474,7 @@ Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话
 #### Scenario: 派工与续派保留原话和可读材料
 - **WHEN** 主 Agent 委派用户事项或向原执行者转发后续补充
 - **THEN** 指引要求照引相关用户原话，补齐必要背景，并提供执行者实际可读的附件路径；缺少必要材料时说明缺口，由执行者向父级索取，不以文字描述代替看图。
-- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent；仅显式直交某条受支持话题的 Worker 在持有期间获得该单话题的最小作用域线程工具）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
+- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation`/`agent_management` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent；仅显式直交某条受支持话题的 Worker 在持有期间获得该单话题的最小作用域线程工具）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
 - **AND** 交接省略 IM 会话、用户、消息编号以及重复的默认工作区、仓库规则和工具限制；必要说话人用自然语言区分，路由编号仍由主 Agent 内部保存。
 - **AND** 对未移交话题的普通后台 Worker，本轮协作纪律由 Prompt 与随包 Skill 指导，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制（显式直交受支持话题的宿主路由与附件直通遵循本规范的话题直交条款；电脑操作的宿主自动授权遵循 `agent-capabilities.md` 与 `tool-approval.md`）。
 
@@ -596,3 +596,24 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **WHEN** 主 Agent 尝试派发到未允许/已关闭/不可用的引擎（含默认首选已被节点关闭且省略 `runtime` 的情况）、超出模型白名单或不存在的模型、或目标模型不支持的 `reasoning_effort`
 - **THEN** 工具返回固定结构化拒绝 JSON（`{ ok: false, code, message, available_workers }`），不静默改用其他引擎、模型或推理强度执行
 - **AND** 若节点或 Agent 配置随后缩减并移除了某引擎，该 Agent 此前已启动并运行中的对应引擎 Worker 不被强行中止，`delegate_worker(send / stop)` 与 `read_worker` 继续正常工作
+
+### Requirement: 全局 Agent 上报运行健康态、入站处理失败原因并消费对端不可用与失败反馈
+
+全局 Agent 宿主在每轮主会话执行结束时，不依赖故障模型本身，直接依据运行时终态向 IM 上报当前运行健康态：仅当整轮因模型不可用、鉴权失效、限流/配额耗尽、上下文超限或网络/执行故障终结时上报运行异常态与脱敏后的失败分类元数据；通过有序备用模型自动切换并成功完成该轮时不上报异常态；任意后续主轮次成功完成后立即上报恢复健康态。当某轮失败涉及已入站消息（含首调用即失败尚未读取的当次唤醒入站消息）时，宿主在失败中继回执中附带结构化失败分类与脱敏摘要。宿主支持接收管理者触发的幂等重试中继，在不新增重复聊天消息的前提下重新入队原消息并唤醒主会话。调用 `send_message` 发往离线或处于运行异常态的对端 Agent 时，工具结果保留 IM 返回的对端即时状态提示；收到异步 `agent_processing_failed` 系统通知时作为低噪收件箱输入呈现给发送方 Agent，不自动循环重发。
+
+#### Scenario: 全局主轮次因模型故障失败后上报运行异常态与结构化失败回执
+- **GIVEN** 全局 Agent 所在节点在线并接纳了一条入站消息
+- **WHEN** 该轮主执行因上游 503、鉴权失效、限流、上下文超限或网络故障最终失败
+- **THEN** 宿主向 IM 上报该 Agent 运行健康态为 `degraded` 及对应故障分类，并在对应入站中继的失败回执中携带该结构化元数据
+- **AND** 若该轮在主模型失败后经备用模型成功完成回复，则不上报异常态
+
+#### Scenario: 后续轮次成功后自动恢复健康态并完成重试闭环
+- **GIVEN** 某全局 Agent 当前处于 `degraded` 运行异常态，且管理者发起针对原失败入站消息的幂等重试
+- **WHEN** 宿主接收该重试中继、重新唤醒该 Agent 并成功完成本轮执行
+- **THEN** 宿主向 IM 上报该 Agent 恢复为 `healthy`，并对该重试中继回传 `completed` 回执
+
+#### Scenario: 协作 Agent 发送消息获知对端离线或异常状态并接收异步失败提示
+- **WHEN** 全局 Agent 通过 `send_message` 向已离线或处于 `degraded` 态的对端 Agent 发消息
+- **THEN** 工具返回体包含对端即时状态提示（如 `offline_queued` 或 `degraded` 及脱敏故障类别）
+- **WHEN** 发送方 Agent 后续收到 IM 回流的 `agent_processing_failed` 系统通知
+- **THEN** 该通知进入其收件箱并明确标示失败方、原消息引用与脱敏原因分类，不包含对端管理者的原始上游报文或内部审核信息

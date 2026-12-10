@@ -8,8 +8,13 @@ import type { ChatResult, HttpPermission } from '@nano/product-contracts/im-chat
 // catches drift if the backend renames a field we depend on.
 
 import type {
-  ChatProcessSummary as WireProcessSummary, ChatUsage,
+  AgentFailureCategory,
+  AgentHealthSummary,
+  ChatProcessSummary as WireProcessSummary,
+  ChatUsage,
 } from "@nano/product-contracts";
+
+export type { AgentFailureCategory, AgentHealthSummary };
 
 export interface TaskCardRef {
   graph_id: string;
@@ -175,6 +180,16 @@ export interface SystemNotice {
   graph_id?: string;
   node_id?: string;
   scope_id?: string;
+  source_message_id?: string;
+  failure_category?: AgentFailureCategory;
+  failed_model?: string | null;
+  turn_id?: string | null;
+  detail?: string | null;
+  failed_at?: string;
+  retry_state?: "failed" | "retrying" | "recovered";
+  retry_count?: number;
+  can_retry?: boolean;
+  notify_agent_id?: string | null;
 }
 
 import type { MessageInteractive, InteractionSnapshot } from "./interactive/types";

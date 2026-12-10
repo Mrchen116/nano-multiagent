@@ -23,7 +23,7 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(first.shared.length).toBeGreaterThan(0);
     expect(first.shared).not.toContain('cua-driver');
     expect(first.shared).not.toContain('nano-computer-use');
-    expect(first.personal).toEqual(['nano-pa-ecosystem']);
+    expect(first.personal.sort()).toEqual(['nano-agent-management', 'nano-pa-ecosystem']);
     for (const rootSkill of ROOT_ONLY_BUILTIN_SKILLS) {
       expect(first.shared).not.toContain(rootSkill);
       expect(await exists(join(dest, 'root', rootSkill, 'SKILL.md'))).toBe(true);
@@ -32,6 +32,7 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(await exists(join(dest, 'shared', 'cua-driver'))).toBe(false);
     expect(await exists(join(dest, 'computer', 'nano-computer-use', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'tripai-skill'))).toBe(false);
+    expect(await exists(join(dest, 'personal', 'nano-agent-management', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'scripts', 'ctrip-query.mjs'))).toBe(true);
 

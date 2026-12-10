@@ -101,12 +101,16 @@ struct PortraitPreview: View {
 struct AvatarView: View {
     let id: AvatarIdentity
     var size: CGFloat = 44
-    var online = false
+    var presence: AgentPresenceStatus? = nil
     @Environment(\.avatarDirectory) private var directory
     @Environment(\.avatarImageStore) private var imageStore
 
     init(id: AvatarIdentity, size: CGFloat = 44, online: Bool = false) {
-        self.id = id; self.size = size; self.online = online
+        self.id = id; self.size = size; self.presence = online ? .online : nil
+    }
+
+    init(id: AvatarIdentity, size: CGFloat = 44, presence: AgentPresenceStatus?) {
+        self.id = id; self.size = size; self.presence = presence
     }
 
     struct Swatch: Decodable {
@@ -234,8 +238,13 @@ struct AvatarView: View {
             } else {
                 singleFaceView(face, faceSize: size)
                     .overlay(alignment: .bottomTrailing) {
-                        if online {
-                            Circle().fill(Color.green).frame(width: size * 0.23, height: size * 0.23)
+                        if let presence {
+                            let dotColor: Color = switch presence {
+                            case .online: Color.green
+                            case .degraded: Color.orange
+                            case .offline: Color.secondary.opacity(0.65)
+                            }
+                            Circle().fill(dotColor).frame(width: size * 0.23, height: size * 0.23)
                                 .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 2))
                         }
                     }

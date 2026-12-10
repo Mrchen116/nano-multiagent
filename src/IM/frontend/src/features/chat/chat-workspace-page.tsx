@@ -27,7 +27,7 @@ import { InAppToast } from "./components/in-app-toast";
 
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
-import { AvatarIdentities } from "./components/avatar";
+import { AvatarIdentities, agentPresenceStatus } from "./components/avatar";
 import {
   getConversation,
   getMessageDetail,
@@ -47,6 +47,7 @@ import {
   markConversationRead,
   getConversationCommands,
   removeParticipant,
+  retryProcessing,
   updateConversation,
   type AgentRow
 } from "./chat-api";
@@ -66,6 +67,7 @@ import { useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
+  type AgentHealthSummary,
   type Attachment,
   type Actor,
   type BackgroundReturn,
@@ -764,15 +766,16 @@ export function ChatWorkspacePage() {
     agentId: string | null;
     nodeName: string | null;
     nodeStatus: "online" | "offline";
+    health?: AgentHealthSummary | null;
     nodeId?: string | null;
     nodeUpdate?: NodeUpdateView;
   }>(() => {
     if (!displayConversation) {
-      return { agentId: null, nodeName: null, nodeStatus: "offline" };
+      return { agentId: null, nodeName: null, nodeStatus: "offline", health: null };
     }
     const agentParticipant = displayConversation.participants.find((p) => p.type === "agent");
     if (!agentParticipant) {
-      return { agentId: null, nodeName: null, nodeStatus: "offline" };
+      return { agentId: null, nodeName: null, nodeStatus: "offline", health: null };
     }
     const agent = publicAgents.find(a => a.agent_id === agentParticipant.id);
     const owned=agentsQuery.data?.find(a=>a.agent_id===agentParticipant.id);
@@ -781,6 +784,7 @@ export function ChatWorkspacePage() {
       agentId: agentParticipant.id,
       nodeName: agent?.node_name ?? node?.node_name ?? null,
       nodeStatus: agent?.status ?? "offline",
+      health: agent?.health ?? null,
       nodeId: node?.node_id,
       nodeUpdate: node?.update,
     };
@@ -1594,11 +1598,21 @@ export function ChatWorkspacePage() {
             return changed ? next : prev;
           });
         } else if (event.eventType === "agent.status_changed") {
-          const payload = event.payload as { agent_id?: unknown; status?: unknown };
+          const payload = event.payload as { agent_id?: unknown; status?: unknown; health?: unknown };
           const agentId = typeof payload.agent_id === "string" ? payload.agent_id : null;
           const status = typeof payload.status === "string" ? payload.status : null;
           if (!agentId || (status !== "online" && status !== "offline")) return;
-          queryClient.setQueriesData<Contact[]>({ queryKey: ["contacts"] }, contacts => contacts?.map(c => c.agent_id === agentId ? { ...c, status } : c));
+          const hasHealth = Object.prototype.hasOwnProperty.call(payload, "health");
+          const healthValue = hasHealth
+            ? (payload.health && typeof payload.health === "object" && "state" in payload.health
+              ? (payload.health as AgentHealthSummary)
+              : null)
+            : undefined;
+          queryClient.setQueriesData<Contact[]>({ queryKey: ["contacts"] }, contacts => contacts?.map(c =>
+            c.agent_id === agentId
+              ? { ...c, status, ...(hasHealth ? { health: healthValue } : {}) }
+              : c,
+          ));
           // AgentRow carries node_id but not status directly — all status indicators
           // in Chat are derived from the nodes cache. Find the agent's owning node
           // and patch the nodes cache so sidebar dot, Node chip, and mention
@@ -2145,6 +2159,11 @@ export function ChatWorkspacePage() {
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
             {personalAgent.data !== undefined && <PersonalAgentEntry
               name={personalBinding?.display_name ?? rawPersonalBinding?.display_name} agentId={personalBinding?.agent_id}
+              status={(() => {
+                if (!personalBinding?.agent_id) return null;
+                const paContact = publicAgents.find(a => a.agent_id === personalBinding.agent_id);
+                return paContact ? agentPresenceStatus(paContact.status, paContact.health) : null;
+              })()}
               pending={personalSetupPending}
               conversation={personalBinding ? localConversations.find(c => c.id === personalBinding.conversation_id) : undefined}
               active={isPersonalConversation}
@@ -2180,7 +2199,7 @@ export function ChatWorkspacePage() {
           onEnterDistillMode={enterDistillMode}
           onCancelDistillMode={cancelDistillMode}
           onStartDistill={openDistillDialog}
-          agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: a.status ?? "offline" }))}
+          agents={publicAgents.map(a => ({ agent_id: a.agent_id!, display_name: a.display_name, status: agentPresenceStatus(a.status, a.health) }))}
         />
       )}
       {isMobile && conversationId && !threadLocator && <button className="chat-pane-back chat-workspace-back" type="button"
@@ -2289,6 +2308,13 @@ export function ChatWorkspacePage() {
             configLabel={isPersonalConversation ? undefined : headerAgentContext.agentId && !publicAgents.some(a => a.agent_id === headerAgentContext.agentId && (a.owner_user_id ?? a.owner_id) === selfUserId) ? t("agents.publicProfile") : undefined}
             nodeName={headerAgentContext.nodeName}
             nodeStatus={headerAgentContext.nodeStatus}
+            headerAgentHealth={headerAgentContext.health}
+            onRetryProcessing={activeConversation && isOnlineAuth ? async (noticeMessageId) => {
+              const updated = await retryProcessing(activeConversation.id, noticeMessageId);
+              const ev = toChatWsEvent("message.reconciled", { ...updated, message_id: updated.id });
+              if (ev) dispatch({ type: "event", event: ev });
+              void queryClient.invalidateQueries({ queryKey: ["chat", "messages", activeConversation.id] });
+            } : undefined}
             nodeId={headerAgentContext.nodeId}
             nodeUpdate={headerAgentContext.nodeUpdate}
             onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId) => sendMutation.mutateAsync({
@@ -2376,7 +2402,7 @@ export function ChatWorkspacePage() {
           isBusy={createGroupMutation.isPending}
           error={createGroupMutation.isError && !pendingProjectContextShare}
           agents={(contactsQuery.data ?? []).filter(c => c.user_id !== selfUserId && (c.kind === "human" || (c.owner_user_id ?? c.owner_id) === selfUserId)).map(c => ({
-            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.status, space_id: c.space_id, collaboration_scope: c.collaboration_scope
+            agent_id: c.agent_id ?? c.user_id, display_name: c.display_name, username: c.username, kind: c.kind, node_name: c.node_name, status: c.kind === "agent" ? agentPresenceStatus(c.status, c.health) : c.status, space_id: c.space_id, collaboration_scope: c.collaboration_scope
           }))}
           onClose={() => { setPendingProjectContextShare(null); setShowNewGroup(false); }}
           onCreate={(payload) => createGroupMutation.mutate(payload)}

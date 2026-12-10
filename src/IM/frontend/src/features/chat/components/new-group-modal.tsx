@@ -10,7 +10,7 @@ interface AgentRow {
   username?: string;
   description?: string;
   node_name?: string | null;
-  status?: "online" | "offline";
+  status?: "online" | "degraded" | "offline";
   kind?: "human" | "agent";
   space_id?: string;
   collaboration_scope?: "team" | "project" | "owner_only";
@@ -144,8 +144,8 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
                     padding: "2px 8px",
                     borderRadius: 99,
                     flexShrink: 0,
-                    background: a.status === "online" ? "var(--im-success-soft)" : "var(--im-surface-2)",
-                    color: a.status === "online" ? "var(--im-success-text)" : "var(--im-text-muted)"
+                    background: a.status === "online" ? "var(--im-success-soft)" : a.status === "degraded" ? "#fef3c7" : "var(--im-surface-2)",
+                    color: a.status === "online" ? "var(--im-success-text)" : a.status === "degraded" ? "#92400e" : "var(--im-text-muted)"
                   }}
                 >
                   {t(`chat.newGroup.${a.status}`)}

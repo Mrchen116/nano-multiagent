@@ -6,7 +6,7 @@ import type { NodeConfigurationFile } from "./configuration.js";
 function isDefaultOnBuiltinSkill(name: string, agent?: AgentConfiguration): boolean {
   if (name === 'nano-role-agreement') return agent?.knowledge?.memoryMode !== 'legacy';
   if (name === 'nano-proactive-care' || name === 'nano-event-source-development') return !agent || agent.mode === 'global';
-  if (name === 'nano-pa-ecosystem') return !!agent?.personal;
+  if (name === 'nano-pa-ecosystem' || name === 'nano-agent-management') return !!agent?.personal;
   if (name === 'nano-computer-use') return false;
   return true;
 }

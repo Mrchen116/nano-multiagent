@@ -39,6 +39,7 @@ const MAX_REVIEW_BATCH = 20;
 export function isTrustedPersonalInput(metadata: Record<string, unknown>): boolean {
   return metadata.personal_is_owner === true
     || metadata.personal_trusted_task_notice === true
+    || metadata.personal_trusted_system_notice === true
     || metadata.personal_delivery !== 'participant'
     || metadata.personal_trusted_owner_only_agent === true;
 }
@@ -91,8 +92,10 @@ export class PersonalAssistant {
     if (typeof source.is_owner !== 'boolean' || !['participant','observer'].includes(String(source.delivery))) throw new Error('Missing trusted personal source facts');
     delete input.metadata.personal_source_role;
     delete input.metadata.personal_trusted_task_notice;
+    delete input.metadata.personal_trusted_system_notice;
     input.metadata.personal_is_owner = source.is_owner;
     if (source.trusted_owner_task_notice === true) input.metadata.personal_trusted_task_notice = true;
+    if (source.trusted_system_failure_notice === true) input.metadata.personal_trusted_system_notice = true;
     input.metadata.personal_delivery = source.delivery;
     input.metadata.conversation_type = source.conversation_type;
     input.metadata.channel = source.channel;
@@ -450,6 +453,30 @@ export class PersonalAssistant {
     }
   }
 
+  /** Preserve caller PA identity while forwarding management operations for another owned Agent. */
+  async manageAgent(config: AgentConfiguration, binding: SessionBinding, call: ProductCall): Promise<unknown> {
+    if (call.sessionId !== binding.sessionId) throw new Error('Only the main PA can manage Agents');
+    if (config.toolAllowlist && !config.toolAllowlist.includes('agent_management')) throw new Error('Agent management tool is not enabled');
+    const {agent_id,...args}=call.args;
+    const isMutation = args.action === 'update' || args.action === 'update_role';
+    try {
+      return await this.request(config,'pa.agent.management',{
+        ...args,
+        ...(agent_id !== undefined ? {target_agent_id:agent_id} : {}),
+        lifecycle_revision:call.lifecycle_revision,
+      });
+    } catch(error) {
+      if (isMutation && error instanceof RelayDeliveryError && error.delivery === 'unknown') {
+        return {
+          status: 'unknown',
+          agent_id,
+          message: 'Outcome unknown. Reload the Agent with action="get" or action="get_role" before retrying.',
+        };
+      }
+      throw error;
+    }
+  }
+
   /** Private tasks continue through the ordinary command; shared writes review the complete command. */
   async task(config:AgentConfiguration,call:ProductCall,task:Data):Promise<unknown> {
     const proposal=await this.request(config,'pa.action.prepare',{request_key:call.operationId,task});
@@ -721,7 +748,12 @@ export class PersonalAssistant {
       throw error;
     }
     if(proposal.state==='confirmed' && typeof proposal.message_id==='string') {
-      const result={status:'sent',target,message_id:proposal.message_id,conversation_id:proposal.conversation_id};
+      const result={
+        status:'sent',target,message_id:proposal.message_id,conversation_id:proposal.conversation_id,
+        ...(proposal.recipient_status !== undefined ? { recipient_status: proposal.recipient_status } : {}),
+        ...(proposal.recipient_health_category !== undefined ? { recipient_health_category: proposal.recipient_health_category } : {}),
+        ...(Array.isArray(proposal.unavailable_recipients) ? { unavailable_recipients: proposal.unavailable_recipients } : {}),
+      };
       inbox.settlePublication(operationId,'confirmed',result); return result;
     }
     // The runtime reads the host-bound scope directly; the model cannot choose review evidence.
@@ -740,7 +772,12 @@ export class PersonalAssistant {
       const committed = await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref});
       if(committed.state==='not_sent') {inbox.settlePublication(operationId,'held',committed);return {status:'not_sent',target,...committed};}
       if (committed.state !== 'confirmed' || typeof committed.message_id !== 'string') throw new Error('Missing actual delivery receipt');
-      const result = {status:'sent',target,message_id:committed.message_id,conversation_id:committed.conversation_id};
+      const result = {
+        status:'sent',target,message_id:committed.message_id,conversation_id:committed.conversation_id,
+        ...(committed.recipient_status !== undefined ? { recipient_status: committed.recipient_status } : {}),
+        ...(committed.recipient_health_category !== undefined ? { recipient_health_category: committed.recipient_health_category } : {}),
+        ...(Array.isArray(committed.unavailable_recipients) ? { unavailable_recipients: committed.unavailable_recipients } : {}),
+      };
       inbox.settlePublication(operationId,'confirmed',result);
       return result;
     } catch(error) {

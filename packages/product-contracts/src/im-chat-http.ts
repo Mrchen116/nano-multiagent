@@ -3,6 +3,7 @@ import {eventProposal} from './event-sources.js';
 import {chatCredentialRequestSchema, credentialHandoffEnvelopeSchema} from './credential-requests.js';
 import { z } from 'zod';
 import {replyProcessItem} from './chat-codec.js';
+import {agentFailureCategorySchema, agentHealthSummarySchema, agentRetryStateSchema} from './agent-health.js';
 import type { RelayInput } from './index.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { MESSAGE_RECEIPT_STATUSES, type UnreadThreadSummary, type ChatProcessSummary, type ChatThinking } from './chat.js';
@@ -22,6 +23,11 @@ const notice = z.object({
   agent_id:string.optional(),agent_display_name:string.optional(),reason:string.optional(),
   source_agent_id:string.optional(),source_agent_display_name:string.optional(),updated_targets:z.array(string).optional(),
   graph_id:string.optional(),node_id:string.optional(),scope_id:string.optional(),
+  source_message_id:string.optional(),relay_task_id:string.optional(),
+  failure_category:agentFailureCategorySchema.optional(),
+  failed_model:text,turn_id:text,failed_at:string.optional(),
+  retry_state:agentRetryStateSchema.optional(),retry_count:number.int().nonnegative().optional(),
+  detail:text,can_retry:bool.optional(),notify_agent_id:text,
 });
 const visibility = z.enum(['public','private']);
 const conversation = z.object({
@@ -160,6 +166,7 @@ const contactBase = z.object({
   owner_id:string.optional(),owner_user_id:string.optional(),space_id:string.optional(),owner_display_name:text,node_name:text,
   status:z.enum(['online','offline']).optional(),work_mode:z.enum(['global','single_thread']).optional(),
   collaboration_scope:z.enum(['team','project','owner_only']).optional(),
+  health:agentHealthSummarySchema.nullish(),
 });
 const humanContact = contactBase.extend({kind:z.literal('human'),username:string});
 const agentContact = contactBase.extend({kind:z.literal('agent'),agent_id:string});
@@ -208,6 +215,7 @@ export const chatHttp = {
     thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
   }),none),
   lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),
+  retryProcessing:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing','POST',message,empty,none),
   readInteractionDraft:endpoint(state,'GET',draft,none,none),
   saveInteractionDraft:endpoint(state,'PUT',draft,z.object({expected_draft_revision:number.int().nonnegative(),state:record}),none),
   discardInteractionBackground:{...endpoint('/im/v1/conversations/:conversation_id/interaction-background/discard','POST',

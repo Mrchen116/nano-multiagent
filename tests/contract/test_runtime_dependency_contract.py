@@ -106,6 +106,7 @@ ALLOWED = {
         "@nano/product-contracts/desktop-local",
         "@nano/product-contracts/interactive-functions",
         "@nano/product-contracts/capabilities",
+        "@nano/product-contracts/agent-health",
         "@nano/product-contracts/agent-lifecycle",
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",

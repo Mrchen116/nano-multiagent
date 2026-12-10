@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { all, one, now, fail, transaction, type Row } from './context.js';
 import { agentAvailable } from './identity.js';
 import { isPureOwnerPrivateConversation } from './collaboration.js';
+import { resolveRecipientDeliveryStatus } from './agent-health.js';
 import { conversationAccess } from './conversation-access.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
@@ -533,7 +534,11 @@ export class PersonalActions {
     if(!committed)return undefined;
     const m=this.pa.ctx.messaging.message(committed.message_id);
     try {this.pa.ctx.messaging.publishMessages([m],{deferDelivery:true});} catch { /* Browser events replay on reconnect. */ }
-    return committed;
+    const recipientHint = resolveRecipientDeliveryStatus(this.db, destination, b.agent_id, {
+      mentionedAgentIds: this.pa.ctx.messaging.mentionedAgents(destination, m.content),
+      replyToAgentId: m.reply_to?.sender.type === 'agent' ? m.reply_to.sender.id : null,
+    });
+    return { ...committed, ...recipientHint };
   }
   /** Decode images once at prepare; commit uses the frozen hash and checked bytes. */
   async prepareChecked(principal:Row,args:Row) {
@@ -625,7 +630,11 @@ export class PersonalActions {
     // Message, events and relays are durable; transport failure cannot revoke this receipt.
     // The existing delivery timer/reconnect path drains the queued Agent recipients.
     try {this.pa.ctx.messaging.publishMessages([m],{deferDelivery:true});} catch { /* Browser events replay on reconnect. */ }
-    return result;
+    const recipientHint = resolveRecipientDeliveryStatus(this.db, m.conversation_id, b.agent_id, {
+      mentionedAgentIds: this.pa.ctx.messaging.mentionedAgents(m.conversation_id, m.content),
+      replyToAgentId: m.reply_to?.sender.type === 'agent' ? m.reply_to.sender.id : null,
+    });
+    return { ...result, ...recipientHint };
   }
   complete(principal:Row,args:Row) {
     const b=this.pa.authority(principal,args),op=this.operation(b,args.proposal_ref);

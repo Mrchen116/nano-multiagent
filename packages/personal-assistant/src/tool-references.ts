@@ -289,7 +289,7 @@ export class ToolReferences {
    *   Error: A compact reference is unknown or outside this scope.
    */
   arguments(agent: string, method: string, args: ObjectValue): ObjectValue {
-    if (method !== 'agent_creation' && !PROJECTED_RESULT_METHODS.has(method)) return args;
+    if (method !== 'agent_creation' && method !== 'agent_management' && !PROJECTED_RESULT_METHODS.has(method)) return args;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.thread_target === 'string') next.thread_target = this.resolveTarget(agent, args.thread_target);
@@ -545,6 +545,11 @@ export class ToolReferences {
           item && typeof item === 'object' ? { ...item as ObjectValue, ...(typeof (item as ObjectValue).id === 'string' ? { id: this.messageRef(agent, (item as ObjectValue).id as string) } : {}) } : item);
       }
       out.thread = thread;
+    }
+    if (out.system_notice && typeof out.system_notice === 'object' && !Array.isArray(out.system_notice)) {
+      const notice = { ...out.system_notice as ObjectValue };
+      if (typeof notice.source_message_id === 'string') notice.source_message_id = this.messageRef(agent, notice.source_message_id);
+      out.system_notice = notice;
     }
     return out;
   }

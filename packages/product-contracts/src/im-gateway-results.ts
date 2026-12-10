@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {agentFailureCategorySchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
 import { chatHttp, decodeRelayInput } from './im-chat-http.js';
 import { personalHttp, personalPolicy } from './im-personal-http.js';
 import { controlHttp } from './im-control-http.js';
@@ -27,7 +28,12 @@ const paResult=z.object({state:text,conversation_id:id});
 const proposal=z.object({proposal_ref:id,payload_digest:id,evidence_digest:id,policy_revision:integer,state:text,
   evidence:z.object({owner_guard:text,policy:personalPolicy,owner_user_id:id,recipient:z.object({conversation_id:id,name:text,channel:text,members:z.array(record)}),
     payload:z.object({attachment_snapshots:z.array(record)}),recipient_ids:strings,sources:z.array(z.object({conversation_id:id,allowed:flag}))})});
-const confirmed=paResult.extend({state:z.literal('confirmed'),message_id:text.nullish(),result:record.optional()});
+const confirmed=paResult.extend({
+  state:z.literal('confirmed'),message_id:text.nullish(),result:record.optional(),
+  recipient_status:recipientStatusSchema.optional(),
+  recipient_health_category:agentFailureCategorySchema.nullish(),
+  unavailable_recipients:z.array(unavailableRecipientSchema).optional(),
+});
 const observation=z.object({event_id:integer,kind:id,policy_revision:integer,payload:record,created_at:text,
   conversation_id:text.nullish(),message_id:text.nullish(),lifecycle_revision:integer,channel:text,message:z.lazy(()=>chatHttp.createMessage.response).nullable()});
 const createStatus=z.discriminatedUnion('status',[
@@ -149,6 +155,93 @@ const directResults={
 const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(z.object({node_id:id,node_name:text.nullable(),alias:text.nullable(),status:text})),
   capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),
     features:z.record(text,flag),skills:strings,tool_allowlist:strings})});
+const managementUrls=z.object({settings:text,chat:text.optional()});
+const managementAgentSummary=z.object({
+  agent_id:id,
+  display_name:text,
+  description:text,
+  node_id:text.nullable(),
+  node_name:text.nullable(),
+  node_online:flag,
+  lifecycle_desired:z.enum(['enabled','disabled']),
+  workspace_root:text.nullable(),
+  workspace_is_default:flag.nullable(),
+  work_mode:text,
+  collaboration_scope:text,
+  default_model:text.nullable(),
+  profile_version:integer,
+  updated_at:text,
+  urls:managementUrls,
+});
+const managementAgentProfile=z.object({
+  agent_id:id,
+  display_name:text,
+  description:text,
+  node_id:text.nullable(),
+  workspace_root:text.nullable(),
+  workspace_is_default:flag.nullable(),
+  work_mode:text,
+  collaboration_scope:text,
+  default_model:text.nullable(),
+  model_fallbacks:strings,
+  reasoning_effort:text.nullable(),
+  approval_mode:z.enum(['cc','codex']).nullable(),
+  worker_policy:record.nullable(),
+  skills:strings.nullable(),
+  skills_selection_mode:z.literal('explicit_denylist'),
+  tool_allowlist:strings,
+  features:z.record(text,flag),
+  heartbeat_json:text.nullable(),
+  profile_version:integer,
+  updated_at:text,
+});
+const managementCompactCapabilities=z.object({
+  models:z.array(z.object({
+    name:id,
+    display_name:text.optional(),
+    provider:text,
+    provider_display_name:text.optional(),
+    reasoning:record.nullable(),
+  })),
+  platform_default_model:text.nullable(),
+  inherited_approval_rules:text.nullable(),
+  features:z.array(z.object({
+    key:id,
+    default_on:flag,
+    available:flag,
+    requires:z.object({features:strings,tools:strings,skills:strings}),
+  })),
+  tools:z.array(z.object({
+    name:id,
+    source_group:text.nullable().optional(),
+  })),
+  skills:z.array(z.object({
+    name:id,
+    source_group:text.nullable().optional(),
+  })),
+  worker_runtimes:z.array(record).optional(),
+});
+const managementRoleState=z.discriminatedUnion('status',[
+  z.object({status:z.literal('loaded'),content:text,version:text.nullable()}),
+  z.object({status:z.literal('unavailable'),reason:z.enum(['node_offline','node_updating','legacy_memory_mode','role_unavailable'])}),
+]);
+const managementResults={
+  list:z.object({agents:z.array(managementAgentSummary)}),
+  get:z.object({
+    agent:managementAgentProfile,
+    node:z.object({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
+    config_source:z.enum(['current','last_known','saved_only']),
+    pending_operation:z.object({operation_id:id,status:text}).nullable(),
+    capabilities:managementCompactCapabilities.optional(),
+    last_known_summary:record.optional(),
+    catalog_error:z.object({code:text,message:text}).nullable().optional(),
+    role:managementRoleState,
+    urls:managementUrls,
+  }),
+  update:z.object({status:z.literal('updated'),agent:managementAgentProfile,urls:managementUrls}),
+  get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+  update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+};
 const singleContext=z.object({current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
 const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),
   z.object({source_allowed:z.literal(true),unavailable_message_ids:strings,conversation:z.object({id,type:text,channel:text,delivery:text}),previous:z.array(compactEvidence),
@@ -156,6 +249,8 @@ const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allow
 
 const selectedResults = {
   'pa.agent.creation':(args:Record<string,unknown>) => args.action==='options' ? creationOptions : createStatus,
+  'pa.agent.management':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(managementResults,args.action)
+    ? managementResults[args.action as keyof typeof managementResults] : undefined,
   'pa.input.context':(args:Record<string,unknown>) => Array.isArray(args.source_message_ids) ? batchContext : singleContext,
   'task_graph.command':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(graphResults,args.action)
     ? graphResults[args.action as keyof typeof graphResults] : undefined,

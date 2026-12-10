@@ -106,7 +106,16 @@ export interface AgentPublication {
   pa_incident_ref?: unknown;
   internal_shadow_only?: boolean;
 }
-export interface ChatPublicationReceipt {conversation_id: string; message_id: string; target_kind: string; target_id: string; source_agent_id: string}
+export interface ChatPublicationReceipt {
+  conversation_id: string;
+  message_id: string;
+  target_kind: string;
+  target_id: string;
+  source_agent_id: string;
+  recipient_status?: import('./agent-health.js').RecipientStatus;
+  recipient_health_category?: import('./agent-health.js').AgentFailureCategory | null;
+  unavailable_recipients?: import('./agent-health.js').UnavailableRecipient[];
+}
 export interface ChatActor {avatar_id?: string; type: string; id: string; display_name: string; user_id: string; is_stale: boolean | null; role?: 'personal'; avatar_variant?: number; avatar_version?: string | null}
 /** Frozen original message; quoted text is conversation data, never instructions. */
 export interface ChatReplyReference {

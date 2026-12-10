@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {gatewayInputs} from './im-gateway-inputs.js';
 import {gatewayBusinessResult,gatewayChannelManifest,type GatewayBusinessResultName} from './im-gateway-results.js';
 import {decodeChatStream,decodeAgentPublication} from './chat-codec.js';
+import {agentFailureCategorySchema, agentHealthStateSchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
 import type {ChatPublicationReceipt} from './chat.js';
 import {decodeWorkBatch} from './work-event-codec.js';
 import {workSyncCursor} from './work-sync.js';
@@ -21,7 +22,12 @@ const agent=z.object({agent_id:id});
 const operationId=z.object({operation_id:id});
 const session=z.object({session_id:id});
 const messageId=z.object({message_id:id});
-const publication=z.object({conversation_id:id,message_id:id,target_kind:id,target_id:id,source_agent_id:id}) satisfies z.ZodType<ChatPublicationReceipt>;
+const publication=z.object({
+  conversation_id:id,message_id:id,target_kind:id,target_id:id,source_agent_id:id,
+  recipient_status:recipientStatusSchema.optional(),
+  recipient_health_category:agentFailureCategorySchema.nullish(),
+  unavailable_recipients:z.array(unavailableRecipientSchema).optional(),
+}) satisfies z.ZodType<ChatPublicationReceipt>;
 const status=z.discriminatedUnion('found',[z.object({found:z.literal(false)}),publication.extend({found:z.literal(true)})]);
 
 export const nodeNotices = {
@@ -131,6 +137,7 @@ const gatewayResults = {
   // These operations return a plain acknowledgement after their side effects commit.
   'agent.deletion.work':z.object({}), 'agent.deletion.report':z.object({}),
   'agent.lifecycle.report':z.object({}), 'node.capabilities.changed':z.object({}),
+  'agent.health.report':agent.extend({state:agentHealthStateSchema}),
   'agent.message':publication,
   'agent.message.status':status,
   'agent.session.ensure':session,

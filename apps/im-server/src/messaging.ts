@@ -1,5 +1,11 @@
 import { chatHttp, chatRelayHttp } from '@nano/product-contracts/im-chat-http';
 import { chatRoute } from './chat-http.js';
+import {
+  isViewerAgentOwner,
+  projectFailureNoticeForPeerAgent,
+  projectFailureNoticeForViewer,
+  resolveRecipientDeliveryStatus,
+} from './agent-health.js';
 import { readHistoryItems } from './read-history.js';
 import {
   chatAllowed,
@@ -358,7 +364,11 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
-      last_message_system_notice: JSON.parse(lastMessage?.system_notice_json ?? "null"),
+      last_message_system_notice: projectFailureNoticeForViewer(
+        this.db,
+        JSON.parse(lastMessage?.system_notice_json ?? "null"),
+        readerId,
+      ),
       run_state: one(
         this.db,
         "SELECT 1 FROM messages WHERE conversation_id=? AND delivery_status='running'",
@@ -814,12 +824,17 @@ export class Messaging {
     this.publishMessages([m], { deferDelivery: true });
     this.publishCommitted(completedFrame);
     this.deliverRelays(this.records.queuedRelays(m.id));
+    const recipientHint = resolveRecipientDeliveryStatus(this.db, id, agentId, {
+      mentionedAgentIds: this.mentionedAgents(id, m.content),
+      replyToAgentId: replyTo?.sender.type === 'agent' ? replyTo.sender.id : null,
+    });
     return {
       conversation_id: id,
       message_id: m.id,
       target_kind: targetKind,
       target_id: targetId,
       source_agent_id: agentId,
+      ...recipientHint,
     };
   }
   /** Decode an authenticated HTTP send and run its transactional business command. */
@@ -1011,6 +1026,13 @@ export class Messaging {
     const contexts = options.contexts ?? [];
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
     const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
+    const isFailureBounce = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'agent_processing_failed';
+    const failureBounceTarget = isFailureBounce && typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
+      ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+      : null;
+    const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
+      ? String((m.system_notice as { agent_id: string }).agent_id)
+      : null;
     const taskAttention = isTaskNotice && Array.isArray((m.system_notice as { attention_actor_ids?: unknown[] } | undefined)?.attention_actor_ids)
       ? new Set(((m.system_notice as { attention_actor_ids: unknown[] }).attention_actor_ids).filter((value): value is string => typeof value === 'string'))
       : null;
@@ -1019,13 +1041,16 @@ export class Messaging {
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
     for (const a of agents) {
       if (excluded.has(a.agent_id)) continue;
+      if (isFailureBounce) {
+        if (!failureBounceTarget || a.agent_id !== failureBounceTarget || a.agent_id === failureBounceFailedAgent) continue;
+      }
       if (m.sender.type==='agent' && m.sender.id===a.agent_id) continue;
       if (lifecycle(this.db,a.agent_id).desired!=='enabled' || !agentAvailable(this.db,a)) continue;
       if (!canActorAccess(this.db, this.agentUser(a.agent_id).id, c.space_id)) continue;
       if (!chatAllowed(this.db,a.agent_id,m.id)) continue;
       const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
       if (personal && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, m)) continue;
-      if (!taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
+      if (!isFailureBounce && !taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
       const relayKey = options.keyPrefix
         ? `${options.keyPrefix}:${m.id}:${a.agent_id}`
         : `${options.key ?? m.id}:${a.agent_id}`;
@@ -1037,15 +1062,19 @@ export class Messaging {
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
+      const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
+        ? { ...m, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
+        : m;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
-        message:m,sender:m.sender,participants,metadata:{
+        message:relayMessagePayload,sender:m.sender,participants,metadata:{
           conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,
           ...(agentReceipt ? {agent_receipt:true} : {}),
           ...(m.sender.type==='agent' ? {source_agent_id:m.sender.id,sender_display_name:m.sender.display_name} : {}),
           ...(m.reply_to?.sender.type==='agent' ? {reply_to_agent_id:m.reply_to.sender.id} : {}),
           ...this.deliveryFacts(a.agent_id,m),
           ...threadRelayMetadata(this.db, m.id, a.agent_id),
-          ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice ? {addressed_to_agent:true} : {}),
+          ...(isFailureBounce ? { addressed_to_agent: true, failure_bounce: true } : {}),
+          ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice && !isFailureBounce ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
           ...(background.length ? {interaction_contexts:background} : {}),
           ...(a.agent_id===options.contextOnlyAgentId ? {context_only:true} : {}),
@@ -1124,6 +1153,125 @@ export class Messaging {
     let sent=false;
     for (const node of new Set(relays.map(task=>String(task.target_node_id)))) sent=this.delivery.drain(node)||sent;
     return sent;
+  }
+  /** Owner-only idempotent retry for an agent_processing_failed system notice without duplicating source bubbles. */
+  retryFailedProcessing(viewer: Row, conversationId: string, noticeMessageId: string): ChatMessage {
+    this.access(viewer, conversationId, undefined, 'read');
+    const noticeRow = one(
+      this.db,
+      'SELECT * FROM agent_failure_notices WHERE notice_message_id=? AND conversation_id=?',
+      noticeMessageId,
+      conversationId,
+    );
+    if (!noticeRow) fail(404, 'failure_notice_not_found');
+    if (!isViewerAgentOwner(this.db, String(viewer.id), String(noticeRow.failed_agent_id))) {
+      fail(403, 'agent_owner_required');
+    }
+    const existingMsg = this.records.conversationMessage(conversationId, noticeMessageId);
+    const existingNotice = (existingMsg.system_notice ?? {}) as Record<string, unknown>;
+    if (existingNotice.kind !== 'agent_processing_failed') fail(404, 'failure_notice_not_found');
+    if (existingNotice.retry_state === 'retrying' || existingNotice.retry_state === 'recovered') {
+      return this.records.senderView(existingMsg, String(viewer.id));
+    }
+
+    const originalRelay = one(this.db, 'SELECT * FROM relay_tasks WHERE relay_task_id=?', noticeRow.relay_task_id);
+    if (!originalRelay) fail(404, 'original_relay_not_found');
+    const agent = one(
+      this.db,
+      'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0',
+      noticeRow.failed_agent_id,
+    );
+    if (!agent || !agentAvailable(this.db, agent)) fail(409, 'agent_unavailable');
+    if (lifecycle(this.db, agent.agent_id).desired !== 'enabled') fail(409, 'agent_disabled');
+
+    let retryRelay: Pick<MessageRelayRecord, 'relay_task_id' | 'target_node_id' | 'payload_json' | 'conversation_id'> | null = null;
+    let updatedMessage: ChatMessage | null = null;
+    let reconciledFrame: MessageEventFrame | null = null;
+
+    transaction(this.db, () => {
+      const freshNoticeRow = one(
+        this.db,
+        'SELECT * FROM agent_failure_notices WHERE notice_message_id=? AND conversation_id=?',
+        noticeMessageId,
+        conversationId,
+      );
+      const freshMsg = this.records.conversationMessage(conversationId, noticeMessageId);
+      const freshNotice = (freshMsg.system_notice ?? {}) as Record<string, unknown>;
+      if (!freshNoticeRow || freshNotice.retry_state === 'retrying' || freshNotice.retry_state === 'recovered') {
+        updatedMessage = freshMsg;
+        return;
+      }
+      const nextRetryCount = Number(freshNoticeRow.retry_count ?? 0) + 1;
+      const newRelayId = randomUUID().replaceAll('-', '');
+      const retryKey = `retry:${noticeMessageId}:${nextRetryCount}`;
+      const originalPayload = JSON.parse(originalRelay.payload_json) as Record<string, unknown>;
+      const originalMeta = (originalPayload.metadata ?? {}) as Record<string, unknown>;
+      const sourceMsg = this.message(String(freshNoticeRow.source_message_id));
+      const retryPayload = {
+        ...originalPayload,
+        lifecycle_revision: lifecycle(this.db, agent.agent_id).revision,
+        relay_task_id: newRelayId,
+        idempotency_key: retryKey,
+        message: sourceMsg,
+        metadata: {
+          ...originalMeta,
+          node_epoch: one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', agent.node_id)?.node_epoch ?? 0,
+          config_profile_version: agent.profile_version,
+          retry_notice_message_id: noticeMessageId,
+          retry_attempt: nextRetryCount,
+        },
+      };
+      const ts = now();
+      this.db
+        .prepare('INSERT INTO relay_tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .run(
+          newRelayId,
+          freshNoticeRow.source_message_id,
+          conversationId,
+          agent.node_id,
+          JSON.stringify(retryPayload),
+          retryKey,
+          'queued',
+          null,
+          null,
+          ts,
+          ts,
+        );
+      const nextNotice = {
+        ...freshNotice,
+        retry_state: 'retrying',
+        retry_count: nextRetryCount,
+      };
+      this.db
+        .prepare('UPDATE messages SET system_notice_json=? WHERE id=?')
+        .run(JSON.stringify(nextNotice), noticeMessageId);
+      this.db
+        .prepare('UPDATE agent_failure_notices SET retry_count=?,active_retry_relay_id=?,updated_at=? WHERE notice_message_id=?')
+        .run(nextRetryCount, newRelayId, ts, noticeMessageId);
+      updatedMessage = this.message(noticeMessageId);
+      reconciledFrame = this.records.event(
+        conversationId,
+        noticeMessageId,
+        'message.reconciled',
+        { ...updatedMessage, message_id: noticeMessageId },
+        'completed',
+        false,
+      );
+      retryRelay = {
+        relay_task_id: newRelayId,
+        target_node_id: String(agent.node_id),
+        payload_json: JSON.stringify(retryPayload),
+        conversation_id: conversationId,
+      };
+    });
+
+    if (reconciledFrame) {
+      this.publishCommitted(reconciledFrame);
+    }
+    if (retryRelay) {
+      this.deliverRelays([retryRelay]);
+    }
+    return this.records.senderView(updatedMessage ?? existingMsg, String(viewer.id));
   }
   /** Publish committed system messages and attempt their already durable relay rows. */
   publishMessages(messages: ChatMessage[], options: {deferDelivery?: boolean} = {}) {
@@ -1668,6 +1816,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const principal = s.principal(req);
     const message = await s.sendMessage(req,principal);
     return principal.kind==='gateway' ? message : attachHumanAvatars(db, s.records.senderView(message,principal.id));
+  } });
+  app.route({ ...chatRoute('retryProcessing'), handler: req => {
+    const principal = s.principal(req);
+    if (principal.kind === 'gateway' || !isHumanAccount(db, principal)) fail(403, 'Human viewer required');
+    const { conversation_id, message_id } = params(req);
+    return attachHumanAvatars(db, s.retryFailedProcessing(principal, conversation_id, message_id));
   } });
   app.route({ ...chatRoute('readInteractionDraft'), handler: req => s.interactions.readDraft(req) });
   app.route({ ...chatRoute('saveInteractionDraft'), handler: req => s.interactions.writeDraft(req) });

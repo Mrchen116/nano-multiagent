@@ -1413,6 +1413,7 @@
       "savedModel": "已保存模型",
       "modelDefault": "模型默认",
       "online": "在线",
+      "degraded": "异常",
       "offline": "离线",
       "editSettings": "编辑设置",
       "conversations": "相关聊天",
@@ -1513,6 +1514,7 @@
       "create": "创建群聊",
       "cancel": "取消",
       "online": "在线",
+      "degraded": "异常",
       "offline": "离线"
     },
     "distill": {
@@ -1566,6 +1568,37 @@
       "observerDescription": "你可以查看双方往来，不能发送消息。",
       "agentPrivateNotice": "该助手当前设为私有，暂不对外接收或发送消息",
       "agentProjectRestrictedNotice": "该助手仅面向同项目私密群成员开放，当前无法继续发送消息",
+      "agentHealth": {
+        "degradedLabel": "运行异常",
+        "ownerSummary": "{{agent}} 当前{{reason}}",
+        "ownerMetaModel": "模型：{{model}}",
+        "ownerMetaFailures": "已连续失败 {{count}} 次",
+        "peerSummary": "{{agent}} 当前响应异常（{{reason}}），请联系管理员处理",
+        "switchModel": "切换模型",
+        "openWork": "查看工作记录",
+        "category": {
+          "model_unavailable": "模型服务暂时不可用",
+          "auth_failed": "模型鉴权失败",
+          "rate_limited": "模型请求频率受限",
+          "context_overflow": "对话上下文超出上限",
+          "network_error": "模型网络连接异常",
+          "execution_failed": "处理时发生内部异常"
+        }
+      },
+      "failureNotice": {
+        "preview": "{{agent}} 未能完成处理：{{reason}}",
+        "title": "{{agent}} 未能完成处理",
+        "reason": "原因：{{reason}}",
+        "recovered": "{{agent}} 已重新处理完成",
+        "retry": "重试处理",
+        "retrying": "正在重试…",
+        "retryDone": "已重新处理",
+        "retryFailed": "重试请求失败，请稍后再试",
+        "detailsToggle": "查看技术详情",
+        "modelLabel": "模型",
+        "turnLabel": "回合",
+        "detailLabel": "错误摘要"
+      },
       "systemNotice": {
         "direct": {
           "skills": "· 后台自进化：技能已更新",
@@ -1791,6 +1824,7 @@
       "self": "本人",
       "agentRole": "Agent",
       "online": "在线",
+      "degraded": "异常",
       "offline": "离线",
       "stale": "离线 — agent 已不再由其 Gateway 广播",
       "createdByYou": "你创建 · {{count}} 名成员",

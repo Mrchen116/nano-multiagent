@@ -124,6 +124,10 @@
       "types": "./lib/agent-lifecycle.d.ts",
       "default": "./lib/agent-lifecycle.js"
     },
+    "./agent-health": {
+      "types": "./lib/agent-health.d.ts",
+      "default": "./lib/agent-health.js"
+    },
     "./serialization": {
       "types": "./lib/serialization.d.ts",
       "default": "./lib/serialization.js"

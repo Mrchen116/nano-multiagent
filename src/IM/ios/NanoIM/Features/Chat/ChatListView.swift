@@ -82,10 +82,10 @@ struct ChatListView: View {
             }
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
-                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id)) { open(chat.id) }
+                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id), presence: store.agentPresence(for: personal?.binding?.agent_id ?? chat.peerAgent?.id)) { open(chat.id) }
                         .modifier(ChatRowActions(chat: chat, patch: patch))
                 } else if let binding = personal?.binding, let id = personalID {
-                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding)) { open(id) }
+                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding), presence: store.agentPresence(for: binding.agent_id)) { open(id) }
                 } else if personal != nil {
                     setupRow
                 }
@@ -111,7 +111,11 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
-            .task { await readPersonal() }
+            .task {
+                async let p: Void = readPersonal()
+                async let h: Void = store.loadAgentHealthContacts()
+                _ = await (p, h)
+            }
             .sheet(isPresented: $setupAssistant, onDismiss: { Task { await readPersonal() } }) {
                 NavigationStack {
                     PersonalAssistantSetup(client: store.client, user: store.user) { id in
@@ -124,7 +128,11 @@ struct ChatListView: View {
                     } }
                 }
             }
-            .refreshable { await store.loadConversations(); await readPersonal() }
+            .refreshable {
+                await store.loadConversations()
+                await readPersonal()
+                await store.loadAgentHealthContacts()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -184,13 +192,13 @@ struct ChatListView: View {
     }
 
     private func personalRow(chat: Conversation?, conversationID: String?, name: String, identity: AvatarIdentity,
-                             open: @escaping () -> Void) -> some View {
+                             presence: AgentPresenceStatus? = nil, open: @escaping () -> Void) -> some View {
         let emptyPrompt = chat != nil && chat?.last_message_at == nil
             ? L("开始第一次交办", "Start your first request") : L("打开聊天", "Open chat")
         let rowID = chat?.id ?? conversationID
         return Button(action: open) {
             HStack(spacing: 12) {
-                AvatarView(id: identity, size: 55)
+                AvatarView(id: identity, size: 55, presence: presence)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(L("我的个人助手", "My personal assistant")).font(.caption2.weight(.semibold))
@@ -237,9 +245,10 @@ struct ChatListView: View {
     }
 
     private func conversationRow(_ chat: Conversation) -> some View {
-        Button { open(chat.id) } label: {
+        let rowPresence: AgentPresenceStatus? = chat.category == "agent" ? store.agentPresence(for: chat.peerAgent?.id) : nil
+        return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
-                AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42)
+                AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
                         Text(chat.title).font(.body.weight(chat.unread_count > 0 ? .bold : .semibold))

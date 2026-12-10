@@ -1,8 +1,19 @@
 import AVATAR_PALETTE from "../../../../../shared/avatar-palette.json";
 import { createContext, useContext, useMemo, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { resolveAgentPresenceStatus, type AgentHealthSummary } from "@nano/product-contracts/agent-health";
 import { AssistantPortrait } from "./assistant-portrait";
 import { markAvatarBlobBroken, useUserAvatarUrl } from "./avatar-blob-store";
 import type { Actor, Conversation } from "../chat-types";
+
+export type AvatarStatus = "online" | "degraded" | "offline" | "running";
+
+/** Derive 3-state presence dot status from node connectivity and optional agent health. */
+export function agentPresenceStatus(
+  nodeStatus: string | null | undefined,
+  health?: Pick<AgentHealthSummary, "state"> | null,
+): "online" | "degraded" | "offline" {
+  return resolveAgentPresenceStatus(nodeStatus, health) ?? "offline";
+}
 
 
 
@@ -188,7 +199,7 @@ function AvatarFaceSlot({ id, size, compact = false, cutout = false }: {
 
 /** Display an IM identity. An unresolved ID gets a neutral placeholder. */
 export function Avatar({ id, size = 32, status }: {
-  id: string; size?: number; status?: "online" | "offline" | "running" | null;
+  id: string; size?: number; status?: AvatarStatus | null;
 }) {
   const dotSize = size * 0.28;
   return (
@@ -251,7 +262,7 @@ export function ConversationAvatar({
   chat?: Conversation | null;
   selfUserId?: string | null;
   size?: number;
-  status?: "online" | "offline" | "running" | null;
+  status?: AvatarStatus | null;
   groupLabel: string;
 }) {
   if (!chat) return <Avatar id="" size={size} status={status} />;

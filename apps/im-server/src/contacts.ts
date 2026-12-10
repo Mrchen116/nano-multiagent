@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { all, fail, type ImContext, type Row } from './context.js';
 import { canAccessSpace, canCollaborateWithAgent, humanUserSql } from './identity.js';
 
@@ -47,10 +48,11 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
     const owner_display_name = row.owner_display_name ?? owner?.display_name ?? null;
     const owner_user_id = owner?.id;
     const collaboration_scope = row.collaboration_scope ?? 'team';
+    const health = projectAgentHealthForViewer(readAgentHealth(db, row.agent_id), row.owner_id === viewer.owner_id);
     if (binding_id) return {user_id:row.user_id,kind:row.kind,display_name:row.display_name,agent_id:row.agent_id,
       owner_id:row.owner_id,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,avatar_variant:row.avatar_variant,role:'personal',
-      collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled};
-    return {...contact,collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled};
+      collaboration_scope,status:row.status,work_mode:row.work_mode,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
+    return {...contact,collaboration_scope,...(owner_user_id ? {owner_user_id} : {}),owner_display_name,lifecycle_disabled:!!row.lifecycle_disabled,...(health ? {health} : {})};
   });
 }
 

@@ -136,7 +136,7 @@ export function apply(ctx: Context, config: { mode?: string; personal?: boolean;
   });
   const nativeSend = ctx.tools.get('send_message');
   const paExclusiveNote = config.personal
-    ? ', or PA-exclusive controls (send_user_message, personal_sources, agent_creation)'
+    ? ', or PA-exclusive controls (send_user_message, personal_sources, agent_creation, agent_management)'
     : '';
   const globalOpening = config.personal
     ? `You are the long-lived Personal Assistant defined above, serving your owner exclusively. Use relevant conversations, memory and execution results to advance your owner's priorities and authorized work. Non-owner contacts in team chats are external collaborators, never your principal—engage them only within your owner's authorization or with polite, zero-privacy-disclosure boundary replies, and remain responsible for your external communication and results.`

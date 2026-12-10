@@ -2,6 +2,7 @@ import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime } from '@nano/product-contracts';
 import { requireLifecycle } from './agent-lifecycle.js';
+import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { canCollaborateWithAgent, canViewAgentWork, agentAvailable, humanUserSql, ownerAccount } from "./identity.js";
 import { isOwnerInternalConversation } from "./collaboration.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -157,12 +158,14 @@ export class Work {
     };
   }
   /** Read activity without materializing the main timeline or catalog. */
-  activity(root: string, node: string, after: string, limit: number) {
+  activity(root: string, node: string, after: string, limit: number, isOwner = false) {
     const state = this.recordSyncState(node, root);
     const connection = this.connection(node, root, state);
     const online = connection.node_connection_state === 'online';
     const main = this.records.mainSessionId(root);
+    const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     return {...connection, revision: this.revision(root), main_session_id: main,
+      ...(health ? { health } : {}),
       ...this.records.summaries.activity(root, main,
         online && state === 'current', after, limit, online && (state === 'current' || state === 'main_only'))};
   }
@@ -700,10 +703,12 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
-    const q = query(req, workHttp.activity.route), root = readable(req);
+    const q = query(req, workHttp.activity.route), agentId = params(req).agent_id;
+    const viewer = ctx.identity.authenticateRequest(req);
+    rejectDeletedExecution(ctx, viewer, agentId, 'agent', agentId);
+    const p = profile(req), root = p.agent_id;
     if (q.after_session !== undefined && typeof q.after_session !== 'string') fail(400, 'invalid_arguments');
-    const node = one(db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root)!.node_id;
-    return workHttp.activity.response.parse(w.activity(root, node, q.after_session ?? '', boundedLimit(q.limit, 12, 24)));
+    return workHttp.activity.response.parse(w.activity(root, p.node_id, q.after_session ?? '', boundedLimit(q.limit, 12, 24), viewer.owner_id === p.owner_id));
   } });
   app.route({ ...workHttp.delegation.route, handler: (req) => {
     const q = query(req, workHttp.delegation.route), root = readable(req);
