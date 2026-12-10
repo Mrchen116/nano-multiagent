@@ -426,7 +426,7 @@ fn acquire_instance_or_forward(
 ) -> Result<Option<InstanceLock>, String> {
     if cli.stop {
         let _ = forward_to_running_instance(paths, cli);
-        let deadline = std::time::Instant::now() + DESKTOP_QUIT_GRACE + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if let Ok(Some(lock)) = InstanceLock::try_acquire(&paths.instance_lock_path()) {
                 stop_all_managed_local_nodes(paths, cli.dev_repo_root.as_deref());

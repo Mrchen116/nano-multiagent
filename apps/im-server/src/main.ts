@@ -92,6 +92,10 @@ async function main() {
   const gracefulShutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    app.server.closeIdleConnections?.();
+    setTimeout(() => {
+      app.server.closeAllConnections?.();
+    }, 400).unref();
     void app.close().then(() => process.exit(0));
   };
   for (const signal of ["SIGINT", "SIGTERM"]) {

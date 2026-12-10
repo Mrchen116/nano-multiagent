@@ -568,6 +568,14 @@ fn stop_managed_solo_im_blocking(mut proc: ManagedSoloImProcess, paths: &Desktop
 
 /// Gracefully stop the currently supervised Solo IM child process (if any) and clean `.solo-im.pid`.
 pub async fn stop_active_solo_im(state: &HostSharedState) {
+    let disconnect_solo_ws = state
+        .session_tx
+        .borrow()
+        .as_ref()
+        .is_some_and(|s| s.storage_key == SOLO_STORAGE_KEY);
+    if disconnect_solo_ws {
+        state.set_notification_session(None);
+    }
     let active = state.solo_im.lock().unwrap().take();
     let paths = state.paths.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -582,6 +590,7 @@ pub async fn stop_active_solo_im(state: &HostSharedState) {
 
 /// Stop Solo Node (first) and Solo IM (second) cleanly during host shutdown.
 pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
+    state.set_notification_session(None);
     if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
         let _ = tx.send(true);
     }

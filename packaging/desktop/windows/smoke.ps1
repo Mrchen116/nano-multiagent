@@ -115,8 +115,8 @@ try {
     & $bundledNode "$probeDir\probe.mjs" $versionRoot "$probeDir\home"
     if ($LASTEXITCODE -ne 0) { throw 'Bundled DSH probe failed' }
 
-    & $installedExe '--isolated-root' $isoRoot '--stop'
-    $hostProc.WaitForExit(15000) | Out-Null
+    $null = Start-Process -FilePath $installedExe -ArgumentList '--isolated-root', $isoRoot, '--stop' -Wait -PassThru
+    if (!$hostProc.WaitForExit(45000)) { throw 'Desktop Solo host did not exit within 45s after --stop' }
     if (Test-Path $soloPidPath) { throw "Solo IM pid marker survived --stop: $soloPidPath" }
     if (Get-Process -Id $soloPidObj.pid -ErrorAction SilentlyContinue) {
         throw "Solo IM process $($soloPidObj.pid) survived --stop"
@@ -151,8 +151,8 @@ try {
     & $bundledNode 'src/IM/frontend/tests/desktop-login-viewport.mjs' $remoteStateFile
     if ($LASTEXITCODE -ne 0) { throw 'Packaged Desktop login viewport regression' }
 
-    & $installedExe '--isolated-root' $remoteIsoRoot '--stop'
-    $remoteProc.WaitForExit(15000) | Out-Null
+    $null = Start-Process -FilePath $installedExe -ArgumentList '--isolated-root', $remoteIsoRoot, '--stop' -Wait -PassThru
+    if (!$remoteProc.WaitForExit(30000)) { throw 'Remote Desktop host did not exit within 30s after --stop' }
 
     & './packaging/desktop/windows/window-size-smoke.ps1' $installedExe $isoRoot
     & $bundledNode 'apps/desktop/tests/node-lifecycle.mjs' $installedExe $versionRoot

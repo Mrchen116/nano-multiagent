@@ -114,8 +114,10 @@ jobs:
           state = json.loads((root / "desktop/host-state.json").read_text())
           jar = http.cookiejar.CookieJar()
           opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-          opener.open(f"http://127.0.0.1:{state[\"port\"]}/desktop/bootstrap?nonce={state[\"boot_nonce\"]}", timeout=5).read()
-          ctx = json.loads(opener.open(f"http://127.0.0.1:{state[\"port\"]}/desktop/v1/context", timeout=5).read())
+          port = state["port"]
+          nonce = state["boot_nonce"]
+          opener.open(f"http://127.0.0.1:{port}/desktop/bootstrap?nonce={nonce}", timeout=5).read()
+          ctx = json.loads(opener.open(f"http://127.0.0.1:{port}/desktop/v1/context", timeout=5).read())
           assert ctx["workspace_mode"] == "solo", ctx
           assert ctx["solo_startup_state"] == "ready", ctx
           pid_info = json.loads((root / "nano/solo-im/.solo-im.pid").read_text())
