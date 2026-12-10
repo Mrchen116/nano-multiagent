@@ -167,8 +167,44 @@ describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
     const msg = projected.messages[0]!;
     expect(msg.system_notice?.kind).toBe('agent_processing_failed');
     expect(msg.system_notice?.failure_category).toBe('model_unavailable');
+    expect((msg.system_notice as Record<string, unknown>).agent_id).toBeUndefined();
     expect(msg.system_notice?.source_message_id.length).toBeLessThanOrEqual(8);
     expect(msg.content.some(part => (part.text ?? '').includes('Do NOT automatically resend in a loop'))).toBe(true);
+  });
+
+  it('preserves PA personal_* classification metadata on admitRetry so retried InboxStore.read keeps is_owner and actor_risk', () => {
+    const inbox = new InboxStore(':memory:');
+    const classified = makeInput({
+      relay_task_id: 'relay-pa-1',
+      agent_id: 'pa',
+      metadata: {
+        conversation_type: 'direct',
+        personal_delivery: 'participant',
+        personal_is_owner: true,
+        personal_actor_risk: { status: 'trusted', reason: 'owner' },
+      },
+      message: { id: 'm-pa-1', content: '帮我发一份日程', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    inbox.acceptRelay(classified, true, false, true);
+    const r1 = inbox.read('pa', 'sess-pa', 'c1', { target: 'c_bn8sop' });
+    inbox.commitRead('sess-pa', 'c1', [{ type: 'text', text: JSON.stringify(r1) }], false, 5);
+
+    const retry = makeInput({
+      relay_task_id: 'relay-pa-retry-1',
+      agent_id: 'pa',
+      idempotency_key: 'retry:notice-pa:1',
+      metadata: { conversation_type: 'direct', retry_notice_message_id: 'notice-pa', retry_attempt: 1 },
+      message: { id: 'm-pa-1', content: '帮我发一份日程', sender_user_id: 'u_owner', sender_type: 'user', attachments: [] },
+    });
+    const res = inbox.admitRetry(retry, true);
+    expect(res.hadClassifiedPrior).toBe(true);
+
+    const r2 = inbox.read('pa', 'sess-pa', 'c2', { target: 'c_bn8sop' }) as {
+      messages: Array<{ sender: { is_owner?: boolean }; actor_risk?: { status?: string; reason?: string } }>;
+    };
+    expect(r2.messages).toHaveLength(1);
+    expect(r2.messages[0]!.sender.is_owner).toBe(true);
+    expect(r2.messages[0]!.actor_risk).toEqual({ status: 'trusted', reason: 'owner' });
   });
 
   it('trusts host-marked personal_trusted_system_notice without PA LLM input review', () => {

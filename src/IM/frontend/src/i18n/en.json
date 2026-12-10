@@ -1421,6 +1421,7 @@
       "savedModel": "Saved model",
       "modelDefault": "Model default",
       "online": "Online",
+      "degraded": "Degraded",
       "offline": "Offline",
       "editSettings": "Edit settings",
       "conversations": "Conversations",

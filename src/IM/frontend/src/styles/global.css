@@ -6360,6 +6360,13 @@ a.im-md-link--in-app:hover {
   font-weight: 500;
   color: #b45309;
 }
+.chat-failure-notice--recovered .chat-failure-notice__details,
+.chat-failure-notice--recovered .chat-failure-notice__details summary {
+  color: #15803d;
+}
+.chat-failure-notice--recovered .chat-failure-notice__details-body {
+  border-color: #bbf7d0;
+}
 .chat-failure-notice__details-body {
   margin-top: 6px;
   padding: 8px 10px;
@@ -6420,6 +6427,13 @@ a.im-md-link--in-app:hover {
 }
 .chat-failure-notice__link:hover {
   background: #fef3c7;
+}
+.chat-failure-notice--recovered .chat-failure-notice__link {
+  border-color: #86efac;
+  color: #166534;
+}
+.chat-failure-notice--recovered .chat-failure-notice__link:hover {
+  background: #dcfce7;
 }
 .chat-failure-notice__error {
   margin: 0;

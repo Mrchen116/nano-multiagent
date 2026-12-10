@@ -703,9 +703,10 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
     return workHttp.view.response.parse(w.view(p.agent_id, q.before_turn, boundedLimit(q.limit, 20, 50), q.view === 'summary', q.message_id, q.catalog === 'separate', before));
   } });
   app.route({ ...workHttp.activity.route, handler: (req) => {
-    const q = query(req, workHttp.activity.route), p = profile(req), root = p.agent_id;
+    const q = query(req, workHttp.activity.route), agentId = params(req).agent_id;
     const viewer = ctx.identity.authenticateRequest(req);
-    rejectDeletedExecution(ctx, viewer, root, 'agent', root);
+    rejectDeletedExecution(ctx, viewer, agentId, 'agent', agentId);
+    const p = profile(req), root = p.agent_id;
     if (q.after_session !== undefined && typeof q.after_session !== 'string') fail(400, 'invalid_arguments');
     return workHttp.activity.response.parse(w.activity(root, p.node_id, q.after_session ?? '', boundedLimit(q.limit, 12, 24), viewer.owner_id === p.owner_id));
   } });

@@ -212,7 +212,7 @@ export function reconcileMessageDeliveryStatus(db:DatabaseSync,messageId:string)
   if(!msg)return;
   const relayStates=all(
     db,
-    `SELECT r.relay_task_id, r.idempotency_key, r.status, r.receipt_status,
+    `SELECT r.relay_task_id, r.idempotency_key, r.status, r.receipt_status, r.receipt_detail,
        EXISTS(
          SELECT 1 FROM agent_failure_notices fn
          WHERE fn.relay_task_id=r.relay_task_id OR fn.active_retry_relay_id=r.relay_task_id
@@ -229,9 +229,13 @@ export function reconcileMessageDeliveryStatus(db:DatabaseSync,messageId:string)
     return;
   }
   if(!nonRetryStates.every((row:Row)=>row.receipt_status!==null))return;
-  // Global Agent processing failures are surfaced via dedicated agent_processing_failed system notices
-  // rather than regressing the sender's delivered message bubble to 'failed'.
-  const nextStatus=nonRetryStates.some((row:Row)=>row.status==='failed' && !row.has_failure_notice)?'failed':'completed';
+  // Global Agent processing failures (attributed notices) and explicit user interruptions (/stop)
+  // do not regress the sender's delivered message bubble to 'failed'.
+  const nextStatus=nonRetryStates.some((row:Row)=>
+    row.status==='failed'
+    && !row.has_failure_notice
+    && !['cancelled','aborted','interrupted'].includes(String(row.receipt_detail ?? '')),
+  )?'failed':'completed';
   db.prepare('UPDATE messages SET delivery_status=? WHERE id=?').run(nextStatus,messageId);
 }
 

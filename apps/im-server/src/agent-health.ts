@@ -74,12 +74,23 @@ export function upsertAgentHealth(
   }
 
   const wasHealthy = !previous || previous.state === 'healthy';
-  const nextEpoch = (previous?.health_epoch ?? 0) + (wasHealthy ? 1 : 0);
-  const nextFailures = wasHealthy ? 1 : (previous.consecutive_failures || 0) + 1;
   const category = input.failure_category ?? 'execution_failed';
   const model = typeof input.failed_model === 'string' && input.failed_model.trim() ? input.failed_model.trim() : null;
   const turnId = typeof input.turn_id === 'string' && input.turn_id.trim() ? input.turn_id.trim() : null;
   const detail = sanitizeFailureDetail(input.detail) ?? null;
+
+  // Deduplicate multiple frames from the same failed turn (e.g., agent.health.report + N delivery_receipts).
+  const sameFailedTurn = !wasHealthy && Boolean(turnId && previous.last_failure_turn_id === turnId);
+  const nextEpoch = (previous?.health_epoch ?? 0) + (wasHealthy ? 1 : 0);
+  const nextFailures = wasHealthy
+    ? 1
+    : sameFailedTurn
+      ? (previous.consecutive_failures || 1)
+      : (previous.consecutive_failures || 0) + 1;
+  const changed = !sameFailedTurn
+    || previous.failure_category !== category
+    || previous.failed_model !== model
+    || previous.detail !== detail;
 
   db.prepare(
     `INSERT INTO agent_health(agent_id,state,health_epoch,failure_category,failed_model,consecutive_failures,last_failure_at,last_failure_turn_id,detail,updated_at)
@@ -92,7 +103,7 @@ export function upsertAgentHealth(
   ).run(input.agent_id, 'degraded', nextEpoch, category, model, nextFailures, timestamp, turnId, detail, timestamp);
 
   return {
-    changed: true,
+    changed,
     record: readAgentHealth(db, input.agent_id)!,
   };
 }

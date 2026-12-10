@@ -959,6 +959,9 @@ export class Gateway {
       if (p.delivery_status === 'read') return ack({relay_task_id:p.relay_task_id});
       if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
+      const isInterruptedReceipt =
+        p.delivery_status === 'failed'
+        && (p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted');
       const retryNoticeRow = one(
         db,
         'SELECT * FROM agent_failure_notices WHERE active_retry_relay_id=?',
@@ -972,7 +975,7 @@ export class Gateway {
         transaction(db, () => {
           db.prepare(
             "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
-          ).run(p.delivery_status, p.delivery_status, p.detail ?? null, ts, p.relay_task_id);
+          ).run(p.delivery_status, p.delivery_status, isInterruptedReceipt ? String(p.error_code) : (p.detail ?? null), ts, p.relay_task_id);
           const existingNoticeMsg = s.records.conversationMessage(String(retryNoticeRow.conversation_id), String(retryNoticeRow.notice_message_id));
           const existingNotice = (existingNoticeMsg.system_notice ?? {}) as Record<string, unknown>;
           if (p.delivery_status === 'completed') {
@@ -983,6 +986,13 @@ export class Gateway {
               .run(ts, retryNoticeRow.notice_message_id);
             const hr = upsertAgentHealth(db, { agent_id: String(targetAgent.agent_id), state: 'healthy', occurred_at: ts });
             if (hr.changed) healthBroadcast = hr.record;
+          } else if (isInterruptedReceipt) {
+            // /stop during a retry turn must NOT degrade agent_health or overwrite the original failure cause.
+            const nextNotice = { ...existingNotice, retry_state: 'failed' };
+            db.prepare('UPDATE messages SET system_notice_json=? WHERE id=?')
+              .run(JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
+            db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
+              .run(ts, retryNoticeRow.notice_message_id);
           } else {
             const classified = classifyAgentFailure({
               code: typeof p.error_code === 'string' ? p.error_code : undefined,
@@ -1050,8 +1060,6 @@ export class Gateway {
         s.delivery.receipt(c.node_id, p.relay_task_id);
         return ack({ relay_task_id: p.relay_task_id });
       }
-      const isInterruptedReceipt =
-        p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted';
       if (targetAgent.work_mode === 'global' && p.delivery_status === 'failed' && !isInterruptedReceipt) {
         const ts = now();
         const classified = classifyAgentFailure({
@@ -1081,7 +1089,7 @@ export class Gateway {
             detail,
             occurred_at: ts,
           });
-          healthRecord = hr.record;
+          if (hr.changed) healthRecord = hr.record;
           const existing = one(db, 'SELECT * FROM agent_failure_notices WHERE relay_task_id=?', p.relay_task_id);
           if (!existing) {
             const sourceMsg = one(
@@ -1184,7 +1192,7 @@ export class Gateway {
       }
       db.prepare(
         "UPDATE relay_tasks SET status=?,receipt_status=?,receipt_detail=?,updated_at=? WHERE relay_task_id=?",
-      ).run(p.delivery_status, p.delivery_status, p.detail ?? null, now(), p.relay_task_id);
+      ).run(p.delivery_status, p.delivery_status, isInterruptedReceipt ? String(p.error_code) : (p.detail ?? null), now(), p.relay_task_id);
       reconcileMessageDeliveryStatus(db, relay.message_id);
       s.event(
         relay.conversation_id,

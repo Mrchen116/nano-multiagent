@@ -1,3 +1,4 @@
+import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId } from "./identity.js";
@@ -406,7 +407,10 @@ export class PersonalAgents {
     const ids=this.pendingObservationIds(b,policy.excluded_conversation_ids,limit);
     const items:Row[]=all(this.db,'SELECT * FROM pa_source_events WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id',JSON.stringify(ids)).map(e=>{
         const conversation=e.conversation_id?one(this.db,'SELECT type,external_source FROM conversations WHERE id=?',e.conversation_id):undefined;
-        const message=e.message_id?this.ctx.messaging.message(e.message_id):null;
+        const rawMessage=e.message_id?this.ctx.messaging.message(e.message_id):null;
+        const message=rawMessage && rawMessage.system_notice && typeof rawMessage.system_notice==='object' && (rawMessage.system_notice as Record<string,unknown>).kind==='agent_processing_failed'
+          ? { ...rawMessage, system_notice: projectFailureNoticeForPeerAgent(rawMessage.system_notice as Record<string,unknown>) }
+          : rawMessage;
         return {...e,lifecycle_revision:JSON.parse(e.payload_json).lifecycle_revision??1,conversation_type:conversation?.type,channel:conversation?.external_source??'web',
           ...(message?{mentioned_agent_ids:this.addressedAgents(message),...(conversation?.external_source?{}:{agent_user_id:this.ctx.messaging.agentUser(b.agent_id).id}),...this.sourceFacts(b,message),...threadRelayMetadata(this.db,message.id,b.agent_id)}:{}),payload:e.kind==='security.incident'?this.incidentEvent(b,one(this.db,'SELECT * FROM pa_incidents WHERE id=?',JSON.parse(e.payload_json).incident_ref)!):e.kind==='credential.handoff.resolved'&&this.ctx.credentialRequests?this.ctx.credentialRequests.projectWakeupPayload(b,JSON.parse(e.payload_json)):JSON.parse(e.payload_json),
           message:message?{...message,sender_source_id:message.sender_source_id}:null};

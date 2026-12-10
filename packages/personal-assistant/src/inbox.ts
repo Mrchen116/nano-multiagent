@@ -395,22 +395,45 @@ export class InboxStore {
       if (control) this.db.prepare('INSERT OR IGNORE INTO relay_controls(agent_id,message_id,input) VALUES(?,?,?)').run(input.agent_id,input.message.id,JSON.stringify(input));
     });
   }
-  /** Atomically reset one previously failed Inbox entry for an owner-triggered retry relay. */
-  admitRetry(input: RelayInput, attention = true): void {
-    if (this.deletedAgent(input.agent_id) || this.skipped(input)) return;
+  /**
+   * Atomically reset one previously failed Inbox entry for an owner-triggered retry relay.
+   *
+   * Returns whether a previously classified Inbox row existed (so Personal Agents can preserve
+   * their `personal_*` boundary/owner metadata without re-waking unclassified rows).
+   */
+  admitRetry(input: RelayInput, attention = true): { hadClassifiedPrior: boolean } {
+    if (this.deletedAgent(input.agent_id) || this.skipped(input)) return { hadClassifiedPrior: false };
     const coreIdentity = (value: RelayInput) => sortedJsonAscii({
       agent: value.agent_id, target: value.conversation_id, id: value.message.id,
       sender_type: value.message.sender_type, content: value.message.content,
     });
+    let hadClassifiedPrior = false;
     writeTransaction(this.db, () => {
       const previous = this.db.prepare('SELECT seq, payload FROM inbox WHERE agent_id=? AND message_id=?').get(input.agent_id, input.message.id) as { seq: number; payload: string } | undefined;
       if (previous) {
         const prevInput = JSON.parse(previous.payload) as RelayInput;
         if (coreIdentity(prevInput) !== coreIdentity(input)) throw new Error('Relay retry identity conflict');
+        const prevMeta = (prevInput.metadata ?? {}) as Record<string, unknown>;
+        const preservedPersonal: Record<string, unknown> = {};
+        if (prevMeta.personal_unclassified !== true) {
+          for (const [k, v] of Object.entries(prevMeta)) {
+            if (k.startsWith('personal_') && v !== undefined) {
+              preservedPersonal[k] = v;
+            }
+          }
+          if (Object.keys(preservedPersonal).length > 0) hadClassifiedPrior = true;
+        }
+        const mergedInput: RelayInput = {
+          ...input,
+          metadata: {
+            ...preservedPersonal,
+            ...input.metadata,
+          },
+        };
         const seq = previous.seq;
         // Clear prior consumption, read fragments, ingestions, receipts, and cached read snapshots for this seq.
         this.db.prepare('UPDATE inbox SET target=?,payload=?,attention=?,consumed=0 WHERE seq=?')
-          .run(inputTarget(input), JSON.stringify(input), Number(attention), seq);
+          .run(inputTarget(mergedInput), JSON.stringify(mergedInput), Number(attention), seq);
         this.db.prepare('DELETE FROM fragments WHERE seq=?').run(seq);
         this.db.prepare('DELETE FROM ingestions WHERE seq=?').run(seq);
         this.db.prepare('DELETE FROM receipts WHERE seq=?').run(seq);
@@ -426,6 +449,10 @@ export class InboxStore {
         this.db.prepare('DELETE FROM inbox_schedule WHERE seq=?').run(seq);
         this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
           .run(seq, input.agent_id, nextOrd, 0);
+        // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
+        this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
+          .run(mergedInput.relay_task_id, mergedInput.agent_id, mergedInput.message.id, JSON.stringify(mergedInput), 'accepted');
+        this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(mergedInput.relay_task_id);
       } else {
         const nextSeq = (this.db.prepare(`SELECT max(
           coalesce((SELECT max(seq) FROM inbox),0),coalesce((SELECT max(watermark) FROM wakes),0),
@@ -435,12 +462,12 @@ export class InboxStore {
           .run(nextSeq, input.agent_id, inputTarget(input), input.message.id, JSON.stringify(input), Number(attention));
         this.db.prepare('INSERT INTO inbox_schedule(seq,agent_id,ord,due_at,notified) VALUES(?,?,?,?,0)')
           .run(nextSeq, input.agent_id, nextSeq, 0);
+        this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
+          .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), 'accepted');
+        this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
       }
-      // Insert an isolated relay_receipts row for the retry relay without inheriting prior 'failed' status.
-      this.db.prepare('INSERT OR IGNORE INTO relay_receipts(id,agent_id,message_id,input,status,confirmed,read_pending,meta) VALUES(?,?,?,?,?,0,0,NULL)')
-        .run(input.relay_task_id, input.agent_id, input.message.id, JSON.stringify(input), 'accepted');
-      this.db.prepare('UPDATE relay_receipts SET confirmed=0 WHERE id=?').run(input.relay_task_id);
     });
+    return { hadClassifiedPrior };
   }
   /** Record only the relay receipt (status='accepted') for a message routed straight to a delegated Worker without creating an unread Inbox row. */
   acceptDelegatedRelay(input: RelayInput): void {
@@ -996,7 +1023,6 @@ export class InboxStore {
       const failureNotice = sysNotice?.kind === 'agent_processing_failed'
         ? {
             kind: 'agent_processing_failed',
-            agent_id: sysNotice.agent_id,
             agent_display_name: sysNotice.agent_display_name,
             source_message_id: sysNotice.source_message_id,
             failure_category: sysNotice.failure_category,

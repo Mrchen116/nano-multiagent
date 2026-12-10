@@ -10,9 +10,9 @@ struct AgentHealthSummary: Codable, Sendable, Hashable {
     var state: String
     var failure_category: String? = nil
     var failed_model: String? = nil
-    var turn_id: String? = nil
+    var last_failure_turn_id: String? = nil
     var detail: String? = nil
-    var failed_at: String? = nil
+    var last_failure_at: String? = nil
     var consecutive_failures: Int? = nil
 
     static func decode(from value: JSONValue) -> AgentHealthSummary? {
