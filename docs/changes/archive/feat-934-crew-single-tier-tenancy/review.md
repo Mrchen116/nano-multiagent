@@ -65,3 +65,11 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - G3历史通知权限等待、焦点与令牌缺陷均已关闭。此前视频记录的邀请、申请和拒绝恢复行为未受最后Rust通知修复影响，沿用其真实录像；最终通知另有新包实测。
 - 基线共有42项运行时失败仍单独列于M2/regression-baseline.md，不纳入本unit已修复成果，也不宣称全仓CI全绿。Windows2项在macOS跳过，未作Windows实机通过声明。
 - 原始测试结果119份保存于 `/Users/czj/.cache/nano-evidence/tests/feat-934/`；Context证据另存 `/Users/czj/.cache/nano-evidence/context/feat-934/`（未收录auth.json）；迁移、iOS及早期G3原件保存在 `/Users/czj/.cache/nano-evidence/raw/`。原临时路径在清理后不再作为活运行入口。
+
+## 交付收口
+
+- canonical 15文件与独立受审预览逐字节一致；归档后文档检查248个维护源/76路由通过，平台对齐252个变更文件通过，完整归档校验通过。
+- 全部产品观察完成后，通过内部shutdown停止独立Desktop及其管理的Node/本机IM，通过e2e-down停止daily栈。已核实本任务进程退出，专属模拟器DF35853D-07A6-4D38-A87B-29ED566DE68F关闭并删除。
+- 已删除本轮独立preview安装、临时Desktop/模拟器构建、隔离runtime/config/凭据与原始临时采集目录；必要证据保存在上述仓外长期位置。正式/Applications/Crewden.app PID50137仍在运行，未操作其他任务模拟器。
+- 最终DMG保留于 `/Users/czj/.cache/nano-evidence/packages/feat-934/Crewden-Desktop-arm64.dmg`，仅为本次验收产物。开发worktree保留供未合入PR审查：`/Users/czj/.codex/worktrees/feat-934/nano-multiagent`。
+- PR目标为preview/desktop-solo-all-phases，草稿，不自动合并或部署；远端检查状态以PR当前记录为准。

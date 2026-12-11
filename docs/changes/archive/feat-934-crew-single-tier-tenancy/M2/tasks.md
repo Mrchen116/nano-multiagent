@@ -9,4 +9,5 @@
 - [x] 随包手册升级为实际可用的 M2 操作指引，并以真实模型问答复验。
 - [x] 最终 Web 1280/390 原型对照、真实 Crewden.app 和 iOS 包、Docker 容器验证，三条关键旅程录像。
 - [x] G1 独立代码/契约与 G3 真实体验审查，受影响 G2 Context 复验；所有 findings 收口。
-- [ ] 全部 15 份 delta 统一归并 canonical，文档/平台检查、同步 preview 基线、完整归档、draft PR 和必需 CI；不自动合并或部署。
+- [x] 全部15份delta归并canonical；文档/平台检查通过，同步preview基线并完整归档。
+- 远端交付：推送后创建draft PR并等待适用必需CI，检查结果随PR记录；不自动合并或部署。
