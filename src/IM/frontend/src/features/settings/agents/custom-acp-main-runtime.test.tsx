@@ -213,7 +213,10 @@ describe("custom ACP v1 main runtime frontend UX", () => {
     const status = () => ({default_model:'', models:[], catalog:[], services:[],
       main_runtimes:[ready ? {...failed, ready_for_main:true, available:true, unready_reason:null, models:[]} : failed]});
     vi.spyOn(onboardingApi, 'setupNode').mockImplementation(async (_node, input) => {
-      if (input.action === 'refresh_cli') ready = true;
+      if (input.action === 'refresh_cli') {
+        if (action === 'edit') throw new Error('refresh transport timeout');
+        ready = true;
+      }
       return status() as never;
     });
     const upsert = vi.spyOn(agentApi, 'upsertNodeAcpWorker').mockImplementation(async () => {
@@ -227,6 +230,8 @@ describe("custom ACP v1 main runtime frontend UX", () => {
     expect(screen.getByRole('button', {name:'继续'})).toBeDisabled();
     expect(screen.getByTestId('onboarding-cli-option-acp:broken')).toBeDisabled();
     if (action === 'edit') {
+      fireEvent.click(screen.getByRole('button', {name:'重新检测 Broken ACP'}));
+      await screen.findByText('刷新本机 CLI 检测失败，请确认电脑在线后重试。');
       fireEvent.click(screen.getByRole('button', {name:'编辑 Broken ACP'}));
       expect(await screen.findByDisplayValue('codeagent')).toBeVisible();
       expect(screen.getByDisplayValue('--acp')).toBeVisible();
@@ -238,6 +243,7 @@ describe("custom ACP v1 main runtime frontend UX", () => {
       fireEvent.click(screen.getByRole('button', {name:'重新检测 Broken ACP'}));
     }
     await waitFor(() => expect(screen.getByRole('button', {name:'继续'})).toBeEnabled());
+    expect(screen.queryByText('刷新本机 CLI 检测失败，请确认电脑在线后重试。')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', {name:'继续'}));
     expect(await screen.findByRole('button', {name:'创建个人助手'})).toBeEnabled();
     client.clear();

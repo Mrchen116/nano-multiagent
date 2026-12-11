@@ -122,7 +122,7 @@ it('waits for a cold Windows catalog beyond the ordinary nine-second deadline an
 
 it.each([false, true])('lets ACP setup and refresh complete after thirty seconds (Windows=%s)', async (windows) => {
   vi.useFakeTimers();
-  const {rpc,transport,connection} = fixture();
+  const {rpc,transport,connection,sent} = fixture();
   transport.windows = () => windows;
   const requests = [
     rpc.request('node', 'node.setup.request', {request_id: 'setup-slow', action: 'refresh_cli'}),
@@ -130,6 +130,8 @@ it.each([false, true])('lets ACP setup and refresh complete after thirty seconds
     rpc.request('node', 'node.acp_workers.upsert', {request_id: 'upsert-slow', runtime_id: 'acp:slow', display_name:'Slow', command:'slow', args:[]}),
   ];
   const pending = requests.map(request => request.catch(error => error));
+  expect(sent).toHaveLength(3);
+  for (const frame of sent) expect(frame.payload).toMatchObject({deadline_at:Date.now()+60_000});
   await vi.advanceTimersByTimeAsync(35_000);
   for (const [type, request_id] of [['node.setup', 'setup-slow'], ['node.workers.refresh.result', 'refresh-slow'], ['node.acp_workers.upsert.result', 'upsert-slow']]) {
     expect(rpc.accept(connection, type, {request_id, revision:'r1', worker_runtimes:[], models:[], services:[], catalog:[]})).toBe(true);

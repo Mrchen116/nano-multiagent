@@ -16,6 +16,9 @@ interface Pending<Connection> {
   stop(error: Error): void;
 }
 
+/** Allow CLI authentication and cold ACP probes to settle before the control request expires. */
+export const CLI_PROBE_REQUEST_TIMEOUT_MS = 60_000;
+
 const WINDOWS_SLOW_MUTATION_COMMANDS = new Set<NodeCommand>([
   'agent.create',
   'agent.config.apply',
@@ -37,8 +40,8 @@ export class NodeRpc<Connection> {
     // These calls await cold CLI auth/model probes before replying on every OS.
     const waitsForCliProbe = command === 'node.workers.refresh' || command === 'node.acp_workers.upsert'
       || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
-    const carriesDeadline = inspection || slowWindowsMutation;
-    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (slowWindowsMutation || waitsForCliProbe ? 60_000 : 10_000);
+    const carriesDeadline = inspection || slowWindowsMutation || waitsForCliProbe;
+    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowWindowsMutation ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);

@@ -17,6 +17,7 @@ import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
+import {CLI_PROBE_REQUEST_TIMEOUT_MS} from './node-rpc.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
 import {
   inspectionTimeouts,
@@ -176,7 +177,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
-      20_000,
+      CLI_PROBE_REQUEST_TIMEOUT_MS,
     );
     try {
       const response = await ctx.gateway.request(nodeId, "node.workers.refresh", {}, controller.signal);
@@ -294,7 +295,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(Object.assign(new Error("Custom ACP worker save timed out"), { statusCode: 504 })),
-      20_000,
+      CLI_PROBE_REQUEST_TIMEOUT_MS,
     );
     try {
       const response = await ctx.gateway.request(nodeId, "node.acp_workers.upsert", payload, controller.signal);

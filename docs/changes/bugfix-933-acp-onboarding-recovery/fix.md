@@ -52,3 +52,9 @@ M1-fix 将 ACP 默认探测预算改为 30s（Codex/Claude 原预算不变），
 - 最终集成基线更新为 preview 5753a1ff1，无冲突；其增量为 CLI 执行 ledger/session.status/live tool summaries，不改本次探测、RPC预算或开箱页面。
 - preview 已有 feat-932，发现后从当前 preview checkout 重新原子保留编号 bugfix-933；最初933之前的本机路径与证据仍使用 bugfix-932，保留原始定位。
 - pnpm typecheck 通过；文档完整性检查通过。前端全量为182文件通过/7失败（1682通过/9失败）；e1ec00169基线对同7文件复跑，cli-main-runtime.test.tsx 的 onboarding-cli-panel 查找失败稳定复现，其余6文件当前重跑35 tests全部通过。该基线测试问题不在本次范围，不宣称前端全量通过。
+
+## 独立审查修正
+
+R1 实测发现：只改 IM 的等待计时仍不足。未带 deadline_at 的请求在 Channels 中仅保留10s关联ID，30s后节点回包被当新请求重写ID，IM拒绝为 unsupported_message_type，最后60s超时；HTTP route仍有20s预算，会将最终错误显示成保存超时。修正为探测类请求携带60s deadline_at（复用既有relay寿命机制）且HTTP route使用同一预算；NodeRpc实际发帧断言与HTTP route延迟35s回归保护该链路。
+
+R1 还发现刷新失败后编辑成功仍残留旧红色错误。保存成功现在清理该错误；现有编辑恢复测试扩展为刷新传输失败→编辑成功→无过期错误→继续。

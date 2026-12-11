@@ -166,6 +166,7 @@ export function OnboardingPage() {
     mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
       upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
     onSuccess: async (result, { runtimeId }) => {
+      setCliRefreshError(null);
       setAcpModalError(null);
       setAcpModalOpen(false);
       const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);

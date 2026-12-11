@@ -180,6 +180,32 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
     }
   });
 
+  it.each(['save', 'refresh'])('waits for a slow ACP %s through the HTTP route', async (action) => {
+    const {app, ctx} = setup();
+    await app.ready();
+    vi.useFakeTimers({toFake:['setTimeout', 'clearTimeout']});
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    ctx.gateway.request = vi.fn(async (_node, _command, _payload, signal) => {
+      entered();
+      await new Promise(resolve => setTimeout(resolve, 35_000));
+      if (signal?.aborted) throw signal.reason;
+      return {worker_runtimes:sampleRuntimes, catalog_item:sampleRuntimes[0]};
+    }) as typeof ctx.gateway.request;
+    try {
+      const response = app.inject(action === 'save' ? {
+        method:'PUT', url:'/im/v1/nodes/n/acp-workers/acp:slow',
+        payload:{display_name:'Slow ACP', command:'slow', args:[]},
+      } : {method:'POST', url:'/im/v1/nodes/n/workers/refresh', payload:{}}).then(value => value);
+      await started;
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect((await response).statusCode).toBe(200);
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
+  });
+
   it('supports PUT and DELETE /im/v1/nodes/:node_id/acp-workers/:runtime_id with validation, authz, and error mapping', async () => {
     const { app, ctx } = setup();
     const customItem: WorkerRuntimeCatalogItem = {
