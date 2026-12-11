@@ -1166,6 +1166,7 @@ export class WorkerModelCatalogManager {
   private readonly fresh = new Set<ExternalCliRuntime>();
   private readonly failed = new Set<ExternalCliRuntime>();
   private readonly authCache = new Map<ExternalCliRuntime, { outcome: CliAuthProbeOutcome; checkedAtMs: number; resolvedPath: string }>();
+  private readonly authInFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private readonly inFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private writeChain: Promise<void> = Promise.resolve();
   private lastProbes: DesktopWorkerProbeItem[] = [];
@@ -1229,22 +1230,33 @@ export class WorkerModelCatalogManager {
         if (!force && existing && existing.resolvedPath === probe.resolved_path && nowMs - existing.checkedAtMs < ttlMs) {
           return;
         }
-        const outcome = await probeAuthFn(runtime, probe.resolved_path, env, authTimeoutMs).catch(
-          (): CliAuthProbeOutcome => ({
-            auth_status: 'unknown',
-            detail: `${runtime} auth probe failed`,
-            checked_at: new Date(nowMs).toISOString(),
-          }),
-        );
-        this.authCache.set(runtime, { outcome, checkedAtMs: nowMs, resolvedPath: probe.resolved_path });
-        if (outcome.auth_status === 'unauthenticated') {
-          this.fresh.delete(runtime);
-          this.failed.add(runtime);
-          if (this.cache.runtimes[runtime]) {
-            delete this.cache.runtimes[runtime];
-            cacheEvicted = true;
-          }
+        const pendingAuth = this.authInFlight.get(runtime);
+        if (!force && pendingAuth) {
+          await pendingAuth;
+          return;
         }
+        const run = (async () => {
+          const outcome = await probeAuthFn(runtime, probe.resolved_path!, env, authTimeoutMs).catch(
+            (): CliAuthProbeOutcome => ({
+              auth_status: 'unknown',
+              detail: `${runtime} auth probe failed`,
+              checked_at: new Date(nowMs).toISOString(),
+            }),
+          );
+          this.authCache.set(runtime, { outcome, checkedAtMs: nowMs, resolvedPath: probe.resolved_path! });
+          if (outcome.auth_status === 'unauthenticated') {
+            this.fresh.delete(runtime);
+            this.failed.add(runtime);
+            if (this.cache.runtimes[runtime]) {
+              delete this.cache.runtimes[runtime];
+              cacheEvicted = true;
+            }
+          }
+        })().finally(() => {
+          if (this.authInFlight.get(runtime) === run) this.authInFlight.delete(runtime);
+        });
+        this.authInFlight.set(runtime, run);
+        await run;
       }),
     );
 
@@ -1292,6 +1304,7 @@ export class WorkerModelCatalogManager {
   async refresh(
     probes?: DesktopWorkerProbeItem[],
     onlyRuntimes?: readonly ExternalCliRuntime[],
+    options?: { forceAuth?: boolean },
   ): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
@@ -1299,7 +1312,7 @@ export class WorkerModelCatalogManager {
       this.loadAcpLaunches(),
     ]);
     this.lastProbes = resolvedProbes;
-    const authStates = await this.ensureAuthProbed(resolvedProbes, true);
+    const authStates = await this.ensureAuthProbed(resolvedProbes, options?.forceAuth ?? true);
     const probeFn = this.deps.probeCli ?? probeExternalCliModels;
     const probeCustomFn = this.deps.probeCustomAcp;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS;

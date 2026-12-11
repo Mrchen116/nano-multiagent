@@ -141,11 +141,12 @@ function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typ
 async function refreshWorkerCatalogAndBroadcast(
   notifyMode: 'always' | 'if-changed' | 'never' = 'never',
   previousCatalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+  options?: { forceAuth?: boolean },
 ) {
   const beforeFingerprint = notifyMode === 'if-changed' && previousCatalog
     ? workerCatalogChangeFingerprint(previousCatalog)
     : null;
-  const catalog = await workerModelCatalog.refresh();
+  const catalog = await workerModelCatalog.refresh(undefined, undefined, options);
   await fanOutWorkerCatalog(catalog);
   if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
     // worker_runtimes is merged outside ConfigurationInspector; notify IM without aborting in-flight tool/skill inspections.
@@ -1920,7 +1921,7 @@ void workerModelCatalog.snapshot().then(items => {
       item.available &&
       (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
   );
-  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items, { forceAuth: false });
 }).catch(reportError);
 void relay.start().catch(reportError);
 paRuntime.startWatchers(reportError);
