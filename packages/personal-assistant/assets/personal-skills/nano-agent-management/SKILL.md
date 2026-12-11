@@ -1,6 +1,6 @@
 ---
 name: nano-agent-management
-description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑、工作目录（workspace）、配置与职责约定（ROLE.md），或按主人直接要求修改已有独立 Agent 的常规配置与 ROLE.md 时使用。新建 Agent 使用 agent_creation / nano-agent-creation；删除、跨电脑迁移、修改 workspace_root 或修改 PA 自身配置不通过此工具执行。"
+description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑、与界面一致的在线/离线/运行异常、工作目录（workspace）、配置与职责约定（ROLE.md），或按主人直接要求修改已有独立 Agent 的常规配置与 ROLE.md 时使用。新建 Agent 使用 agent_creation / nano-agent-creation；删除、跨电脑迁移、修改 workspace_root 或修改 PA 自身配置不通过此工具执行。"
 ---
 
 # 查看与修改主人名下已有独立 Agent
@@ -9,14 +9,32 @@ description: "仅主 PA：查看主人名下其他独立 Agent 的运行电脑�
 
 ## 随时可做的只读查询
 
-- **`action="list"`**：列出主人名下所有非 PA 独立 Agent 的运行电脑（`node_id` / `node_name`）、在线状态、启停状态（`lifecycle_desired`）、真实工作目录（`workspace_root`）、工作模式、协作范围、默认模型、配置版本与直达链接。
+- **`action="list"`**：列出主人名下所有非 PA 独立 Agent 的运行电脑（`node_id` / `node_name`）、与界面头像一致的 `presence`（在线 / 离线 / 运行异常）、启停状态（`lifecycle_desired`）、真实工作目录（`workspace_root`）、工作模式、协作范围、默认模型、配置版本与直达链接。
   - 当主人询问“我有哪些助手 / 某助手在哪台电脑、哪个目录”，或在新建 Agent 时要求“和某已有助手用同一台电脑、同一个代码仓”，直接调用 `list`（需要详情再调用 `get`），无需反问主人或去私聊询问对方。
   - 名下尚无其他独立 Agent 时如实说明，不把 PA 自己混作待管理助手。
 - **`action="get"`**（提供 `agent_id`）：读取单个独立 Agent 的完整常规配置、当前版本号（`profile_version`）、目标电脑实时可用能力目录（`capabilities`）与当前职责约定（`role`）。
   - `role.status === "loaded"` 且 `content === ""`（`version === null`）表示职责尚未设置；
   - `role.status === "unavailable"` 表示当前不可读取（如 `node_offline` 电脑离线、`node_updating` 升级中、`legacy_memory_mode` 旧记忆模式不支持或 `role_unavailable` 读取失败），**绝不要把不可读取误报为“未设置”**。
-  - 电脑离线时如实说明已离线，并可据返回的持久化配置与 `last_known_summary` 汇报已知只读信息。
+  - `presence` 为 `offline` 时如实说明电脑已离线，并可据返回的持久化配置与 `last_known_summary` 汇报已知只读信息。此时没有 `failure_category`，即使健康记录里还留着上次的运行异常。
 - **`action="get_role"`**（提供 `agent_id`）：单独读取目标在线 Agent 的最新 `ROLE.md` 正文与 `version`。
+
+## 在线、离线与运行异常
+
+`list` 与 `get` 的 `presence` 和界面头像使用同一份节点状态记录，不看 `node_online` / `node.online`。向主人说明状态时以 `presence` 为准：
+
+- `online`：在线。
+- `offline`：电脑离线。先说明离线，不要把仍留在记录里的运行异常说成当前状态。
+- `degraded`：运行异常。节点状态记录仍是在线，但最近一轮处理最终失败。只用 `failure_category` 说明原因，说法固定为：
+  - `model_unavailable`：模型服务暂时不可用
+  - `auth_failed`：模型凭据失效或无权限
+  - `rate_limited`：模型触发限流或额度不足
+  - `context_overflow`：上下文超出模型上限
+  - `network_error`：无法连接模型服务
+  - `execution_failed`：处理过程中发生异常
+
+不要把 `degraded` 说成单纯在线。不要补充失败记录里的模型名、上游报错原文或内部轮次。配置里的默认模型、备用模型和能力目录仍可照常说明。`node_online` 与 `node.online` 只表示此刻能不能读取职责或保存修改，可能和 `presence` 短暂不一致，两件事分开说。
+
+只在只有主人能看见的会话里说明运行异常和失败类别。不是主人在问，或会话里还有其他人时，不在该会话转述这些运行细节、工作目录或私有配置；需要告诉主人时改到与主人的私聊。
 
 ## 修改节奏与确认引导
 

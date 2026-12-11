@@ -136,8 +136,9 @@ it('lists cross-node owned non-PA agents without creating chats and filters PA, 
   expect(listed.agents.map((a: any) => a.agent_id)).toEqual(['nano-manager', 'paused-bot']);
   expect(listed.agents[0]).toMatchObject({
     agent_id: 'nano-manager', display_name: '禅', node_id: 'node-b', node_name: 'Work MacBook',
-    node_online: true, lifecycle_desired: 'enabled', workspace_root: '/Users/czj/Repos/nano-multiagent',
+    node_online: true, presence: 'online', lifecycle_desired: 'enabled', workspace_root: '/Users/czj/Repos/nano-multiagent',
   });
+  expect(listed.agents[0]).not.toHaveProperty('failure_category');
   expect(listed.agents[0].urls.settings).toContain('/settings/agents/nano-manager');
   expect(listed.agents[0].urls.chat).toBeUndefined();
   expect(listed.agents[1].lifecycle_desired).toBe('disabled');
@@ -157,7 +158,7 @@ it('returns compact de-duplicated online get payload and gracefully degrades on 
   const online = await f.call({ action: 'get', target_agent_id: 'nano-manager' });
   expect(online).toMatchObject({
     config_source: 'current', pending_operation: null,
-    node: { node_id: 'node-b', node_name: 'Work MacBook', online: true, updating: false },
+    node: { node_id: 'node-b', node_name: 'Work MacBook', online: true, updating: false, presence: 'online' },
     agent: { agent_id: 'nano-manager', workspace_root: '/Users/czj/Repos/nano-multiagent', skills: ['disabled-one'], skills_selection_mode: 'explicit_denylist' },
     role: { status: 'loaded', content: 'Own Nano engineering delivery.', version: 'v1' },
   });
@@ -167,6 +168,7 @@ it('returns compact de-duplicated online get payload and gracefully degrades on 
   expect(online.capabilities.features[0]).not.toHaveProperty('label_i18n');
   expect(online.capabilities.features[0]).not.toHaveProperty('help_i18n');
   expect(online.capabilities.skills[0]).not.toHaveProperty('enabled');
+  expect(online.node).not.toHaveProperty('failure_category');
 
   const unset = await f.call({ action: 'get', target_agent_id: 'unset-role' });
   expect(unset.catalog_error?.code).toBe('workspace_pending');
@@ -195,6 +197,90 @@ it('returns compact de-duplicated online get payload and gracefully degrades on 
   expect(offline.config_source).toBe('last_known');
   expect(offline.last_known_summary).toMatchObject({ disabled_skills: ['disabled-one'] });
   expect(offline.role).toEqual({ status: 'unavailable', reason: 'node_offline' });
+  expect(offline.node.presence).toBe('online');
+});
+
+it('reports avatar presence from the node status record, with offline covering a stored failure and degraded carrying only a category', async () => {
+  const f = setup();
+  const markerModel = 'presence-leak-model';
+  const markerDetail = 'presence-leak-detail sk-secret';
+  const markerTurn = 'presence-leak-turn';
+  const stamp = new Date().toISOString();
+  const writeHealth = (agentId: string, state: 'healthy' | 'degraded', category: string | null) => {
+    f.db.prepare(`INSERT INTO agent_health(
+      agent_id,state,health_epoch,failure_category,failed_model,consecutive_failures,last_failure_at,last_failure_turn_id,detail,updated_at
+    ) VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+      agentId, state, 1, category, markerModel, state === 'degraded' ? 3 : 0,
+      state === 'degraded' ? stamp : null, markerTurn, markerDetail, stamp,
+    );
+  };
+
+  insertManagedAgent(f, { agentId: 'healthy-live', nodeId: 'node-b', displayName: 'Healthy' });
+  insertManagedAgent(f, { agentId: 'healthy-row', nodeId: 'node-b', displayName: 'Recovered' });
+  writeHealth('healthy-row', 'healthy', 'auth_failed');
+  insertManagedAgent(f, { agentId: 'offline-degraded', nodeId: 'n', displayName: 'Away' });
+  f.db.prepare("UPDATE nodes SET status='offline' WHERE node_id='n'").run();
+  writeHealth('offline-degraded', 'degraded', 'auth_failed');
+  f.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,alias,status) VALUES('node-c','o1','studio','Studio','online')").run();
+  f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-c','o1',1)").run();
+  const baseConn = f.ctx.gateway.nodes.get('n')!;
+  f.ctx.gateway.nodes.set('node-c', { ...baseConn, node_id: 'node-c' });
+  insertManagedAgent(f, { agentId: 'degraded-live', nodeId: 'node-c', displayName: 'Stuck', defaultModel: 'gpt-5' });
+  writeHealth('degraded-live', 'degraded', 'rate_limited');
+  insertManagedAgent(f, { agentId: 'degraded-blank', nodeId: 'node-c', displayName: 'Blank' });
+  writeHealth('degraded-blank', 'degraded', null);
+  f.db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES('node-d','o1','unlinked','online')").run();
+  f.db.prepare("INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES('node-d','o1',1)").run();
+  insertManagedAgent(f, { agentId: 'status-online-unlinked', nodeId: 'node-d', displayName: 'Recorded' });
+
+  const listed = await f.call({ action: 'list' });
+  const byId = Object.fromEntries(listed.agents.map((agent: any) => [agent.agent_id, agent]));
+  expect(byId['healthy-live']).toMatchObject({ node_online: true, presence: 'online', default_model: 'gpt-5' });
+  expect(byId['healthy-live']).not.toHaveProperty('failure_category');
+  expect(byId['healthy-row']).toMatchObject({ presence: 'online' });
+  expect(byId['healthy-row']).not.toHaveProperty('failure_category');
+  expect(byId['offline-degraded']).toMatchObject({ node_online: true, presence: 'offline' });
+  expect(byId['offline-degraded']).not.toHaveProperty('failure_category');
+  expect(byId['degraded-live']).toMatchObject({
+    node_online: true, presence: 'degraded', failure_category: 'rate_limited', default_model: 'gpt-5',
+  });
+  expect(byId['degraded-blank']).toMatchObject({ presence: 'degraded', failure_category: 'execution_failed' });
+  expect(byId['status-online-unlinked']).toMatchObject({ node_online: false, presence: 'online' });
+  expect(byId['status-online-unlinked']).not.toHaveProperty('failure_category');
+  const listedText = JSON.stringify(listed);
+  expect(listedText).not.toContain(markerModel);
+  expect(listedText).not.toContain(markerDetail);
+  expect(listedText).not.toContain(markerTurn);
+  expect(listedText).not.toContain('failed_model');
+  expect(listedText).not.toContain('last_failure_turn_id');
+
+  const degraded = await f.call({ action: 'get', target_agent_id: 'degraded-live' });
+  expect(degraded.node).toMatchObject({ online: true, presence: 'degraded', failure_category: 'rate_limited' });
+  expect(degraded.agent.default_model).toBe('gpt-5');
+  const offline = await f.call({ action: 'get', target_agent_id: 'offline-degraded' });
+  expect(offline.node).toMatchObject({ online: true, presence: 'offline' });
+  expect(offline.node).not.toHaveProperty('failure_category');
+  const unlinked = await f.call({ action: 'get', target_agent_id: 'status-online-unlinked' });
+  expect(unlinked.node).toMatchObject({ online: false, presence: 'online' });
+  const detailText = JSON.stringify({ degraded, offline, unlinked });
+  expect(detailText).not.toContain(markerModel);
+  expect(detailText).not.toContain(markerDetail);
+  expect(detailText).not.toContain(markerTurn);
+
+  const reject = (result: unknown) => {
+    expect(() => checkGatewayReply('pa.agent.management', {
+      type: 'pa.agent.management.result', payload: { ok: true, result },
+    }, { action: 'list' })).toThrow(/Invalid IM receipt/);
+  };
+  const offlineWithCategory = structuredClone(listed);
+  offlineWithCategory.agents.find((agent: any) => agent.agent_id === 'offline-degraded').failure_category = 'auth_failed';
+  reject(offlineWithCategory);
+  const missingCategory = structuredClone(listed);
+  delete missingCategory.agents.find((agent: any) => agent.agent_id === 'degraded-live').failure_category;
+  reject(missingCategory);
+  const withDiagnostic = structuredClone(listed);
+  withDiagnostic.agents.find((agent: any) => agent.agent_id === 'degraded-live').failed_model = markerModel;
+  reject(withDiagnostic);
 });
 
 it('applies partial patch updates with null clearing, feature dependency enforcement, optimistic locking, and strict field rejection', async () => {
