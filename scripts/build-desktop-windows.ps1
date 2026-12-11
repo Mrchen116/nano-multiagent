@@ -4,6 +4,10 @@ param(
     [string]$SourceCommit = '',
     [string]$BaseUrl = '',
     [string]$DefaultImOrigin = $env:CREWDEN_DEFAULT_IM_ORIGIN,
+    [string]$UsageReceiverUrl = $env:CREWDEN_USAGE_RECEIVER_URL,
+    [string]$UsageChannel = 'official',
+    [string]$UsageWriteToken = $env:CREWDEN_USAGE_WRITE_TOKEN,
+    [switch]$UsageAllowPrivateHttp,
     [string]$OutDir = 'dist\desktop-windows-release',
     [string]$ExtraAppNote = '',
     [switch]$VersionedReleaseBase,
@@ -100,8 +104,14 @@ if ($SourceCommit) { $pyArgs += @('--source-commit', $SourceCommit) }
 if ($BaseUrl) { $pyArgs += @('--base-url', $BaseUrl) }
 if ($VersionedReleaseBase) { $pyArgs += '--versioned-release-base' }
 if ($DefaultImOrigin) { $pyArgs += @('--default-im-origin', $DefaultImOrigin) }
+if ($UsageReceiverUrl) { $pyArgs += @('--usage-receiver-url', $UsageReceiverUrl, '--usage-channel', $UsageChannel) }
+if ($UsageAllowPrivateHttp) { $pyArgs += '--usage-allow-private-http' }
 if ($ExtraAppNote) { $pyArgs += @('--extra-app-note', $ExtraAppNote) }
-Checked 'python' $pyArgs
+$previousUsageToken = $env:CREWDEN_USAGE_WRITE_TOKEN
+try {
+    $env:CREWDEN_USAGE_WRITE_TOKEN = $UsageWriteToken
+    Checked 'python' $pyArgs
+} finally { $env:CREWDEN_USAGE_WRITE_TOKEN = $previousUsageToken }
 
 $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (!(Test-Path $iscc)) {

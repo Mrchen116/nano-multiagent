@@ -1,5 +1,5 @@
 use crate::config::{
-    append_host_log, random_hex_token, write_private_json, DesktopPaths, DEFAULT_SOLO_IM_PORT,
+    append_host_log, random_hex_token, resolve_usage_distribution, write_private_json, DesktopPaths, DEFAULT_SOLO_IM_PORT,
     SOLO_STORAGE_KEY,
 };
 use crate::generated_desktop_local::LocalAdminCommand;
@@ -1625,6 +1625,15 @@ pub async fn start_and_rebootstrap_solo_im_process(
             .stdin(Stdio::piped())
             .stdout(Stdio::from(stdout_log))
             .stderr(Stdio::from(stderr_log));
+        // A parent shell's reporting configuration must not leak into a distributed app.
+        cmd.env_remove("IM_USAGE_RECEIVER_URL").env_remove("IM_USAGE_CHANNEL")
+            .env_remove("IM_USAGE_ALLOW_PRIVATE_HTTP").env_remove("IM_USAGE_TOKEN")
+            .env_remove("IM_USAGE_ACCEPT_TOKEN");
+        let seed_dir = default_seed_archives_dir(state.seed_archives_dir.as_deref());
+        if let Some((receiver, channel, private_http, token)) = resolve_usage_distribution(&state.paths, seed_dir.as_deref()) {
+            cmd.env("IM_USAGE_RECEIVER_URL", receiver).env("IM_USAGE_CHANNEL", channel).env("IM_USAGE_TOKEN", token)
+                .env("IM_USAGE_ALLOW_PRIVATE_HTTP", if private_http { "1" } else { "0" });
+        }
         if lan_enabled {
             cmd.env("IM_SOLO_ALLOW_LAN", "1");
         } else {
