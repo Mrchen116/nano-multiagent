@@ -1561,6 +1561,7 @@ export class CliMainRuntime {
         executableOverrides: this.options.executableOverrides,
         resolveAcpLaunch: rt => this.resolveAcpLaunch(rt),
         redact: text => this.redaction.redactText(text),
+        redactJson: value => this.redaction.redactJson(value).value,
       });
     }
 
@@ -1863,6 +1864,7 @@ export class CliMainRuntime {
       const runtimeDisplayName = this.displayNameForRuntime(this.runtimeOf(slot.agentId));
       const callId = `cli_call_${randomUUID().slice(0, 8)}`;
       const cleanSummary = this.redaction.redactText(req.summary);
+      const cleanInput = this.redaction.redactJson(req.input).value as typeof req.input;
       this.emit('approval.request', {
         requestId,
         callId,
@@ -1871,8 +1873,8 @@ export class CliMainRuntime {
         toolName: req.toolName,
         reason: cleanSummary,
         summary: cleanSummary,
-        toolInput: { arguments: req.input },
-        input: req.input,
+        toolInput: { arguments: cleanInput },
+        input: cleanInput,
         ...(isGlobal ? { isMainAgent: true } : {}),
         ...(runtimeDisplayName ? { runtimeDisplayName } : {}),
       });

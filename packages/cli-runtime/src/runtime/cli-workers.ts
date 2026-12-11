@@ -57,6 +57,7 @@ export interface LocalCliWorkersOptions {
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
   resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
   redact?: (text: string) => string;
+  redactJson?: <T>(value: T) => T;
 }
 
 /**
@@ -297,7 +298,8 @@ export class LocalCliWorkers {
 
     void driver.send(prompt).catch(error => {
       handle.state = 'failed';
-      handle.lastSummary = error instanceof Error ? error.message : String(error);
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      handle.lastSummary = this.options.redact ? this.options.redact(rawMsg) : rawMsg;
       this.emitWorkerChange(handle, callId);
       this.options.onWorkerCallback(workerId, label, 'failed', handle.lastSummary);
     });
@@ -421,7 +423,23 @@ export class LocalCliWorkers {
     worker.events.push({ seq, time: Date.now(), type, data });
   }
 
-  private recordWorkerDetail(worker: ManagedWorkerHandle, detail: RuntimeWorkerDetail, callId: string): void {
+  private sanitizeStructured<T>(value: T): T {
+    if (this.options.redactJson) return this.options.redactJson(value);
+    const redact = this.options.redact;
+    if (!redact) return value;
+    const walk = (item: unknown): unknown => {
+      if (typeof item === 'string') return redact(item);
+      if (Array.isArray(item)) return item.map(walk);
+      if (item && typeof item === 'object') {
+        return Object.fromEntries(Object.entries(item as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
+      }
+      return item;
+    };
+    return walk(value) as T;
+  }
+
+  private recordWorkerDetail(worker: ManagedWorkerHandle, rawDetail: RuntimeWorkerDetail, callId: string): void {
+    const detail = this.sanitizeStructured(rawDetail);
     const fact = detail.fact;
     if (fact.type === 'message' && typeof fact.payload.text === 'string') {
       const role = fact.payload.role === 'user' ? 'user/message' : 'assistant/message';

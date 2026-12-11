@@ -203,7 +203,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
       settledToolIds.add(callId);
       if (state === 'completed') {
         events.details.toolEnd(callId, entry.name, lastAssistantText || 'Awaiting parent response', false, {
-          args: entry.rawInput,
+          args: entry.rawInput ? (sanitizeAcpToolOutput(entry.rawInput, redact) as Record<string, unknown>) : undefined,
         });
       }
     }
@@ -509,12 +509,13 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
           events.permissions.cancelCall(callId);
         }
         trackedTools.set(callId, entry);
-        if (!prev) events.details.toolStart(callId, name, rawInput);
+        const safeInput = rawInput ? (sanitizeAcpToolOutput(rawInput, redact) as Record<string, unknown>) : undefined;
+        if (!prev) events.details.toolStart(callId, name, safeInput);
         if (upd.status === 'completed' || upd.status === 'failed' || upd.status === 'cancelled') {
           const rawOut = upd.content !== undefined ? upd.content : upd.rawOutput;
           events.details.toolEnd(callId, name, sanitizeAcpToolOutput(rawOut, redact), upd.status !== 'completed', {
             reason: upd.status === 'cancelled' ? 'interrupted' : undefined,
-            args: rawInput,
+            args: safeInput,
           });
           events.permissions.cancelCall(callId);
           trackedTools.delete(callId);
@@ -712,7 +713,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         events.begin(messageId, model);
       }
       const turnId = events.active!;
-      events.details.message(messageId, 'user', text);
+      events.details.message(messageId, 'user', cleanText(text));
       const rpcId = ++nextId;
       inFlightPrompts++;
       try {

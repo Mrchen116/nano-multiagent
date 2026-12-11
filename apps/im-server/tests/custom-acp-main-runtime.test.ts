@@ -160,6 +160,14 @@ it('creates an agent on acp:<slug>, projects main_runtime_display_name in Work, 
     ],
   });
 
+  // Simulate a subsequent `agent.session.ensure` re-registration that omits runtime_display_name:
+  // WorkRecords.register must preserve the previously recorded runtime_display_name.
+  app.im.gateway.work.register('acp-eng', 'sess-acp-main', 'node-1', {
+    scope: 'global_main',
+    title: 'ACP Engineer',
+    runtime: 'acp:my-local-acp',
+  });
+
   const workRes = await app.inject({
     method: 'GET',
     url: '/im/v1/agents/acp-eng/work',

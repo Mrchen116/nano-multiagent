@@ -220,13 +220,27 @@ export class WorkRecords {
           .run(reason, other.session_id);
       }
     }
+    let mergedPayload = p;
+    if (!metadataOnly && old && p.scope === "global_main") {
+      const oldPayload = JSON.parse(old.payload) as SessionMetadata;
+      const preservedSupersedes =
+        typeof oldPayload.supersedes_session_id === "string" && !p.supersedes_session_id
+          ? { supersedes_session_id: oldPayload.supersedes_session_id }
+          : {};
+      const sameRuntime = !p.runtime || !oldPayload.runtime || p.runtime === oldPayload.runtime;
+      const preservedDisplayName =
+        typeof oldPayload.runtime_display_name === "string" && !p.runtime_display_name && sameRuntime
+          ? { runtime_display_name: oldPayload.runtime_display_name }
+          : {};
+      mergedPayload = { ...preservedSupersedes, ...preservedDisplayName, ...p };
+    }
     this.db
       .prepare(
         "INSERT INTO agent_work_sessions VALUES(?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload",
       )
       .run(session, root, node, p.scope!, p.parent_session_id ?? null, metadataOnly
         ? old?.payload ?? JSON.stringify({ scope: p.scope, parent_session_id: p.parent_session_id ?? null, ...(p.scope === 'worker' && {runtime:p.runtime, call_id:p.call_id}) })
-        : JSON.stringify(p));
+        : JSON.stringify(mergedPayload));
   }
   /** Commit journal, projections and watermark in one transaction.
    * Args:

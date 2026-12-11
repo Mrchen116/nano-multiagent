@@ -55,6 +55,11 @@ export class CapabilityRequests {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
       }
+      // Probe worker runtime availability/auth concurrently with DSH catalog inspection so
+      // cold auth probes do not stack serially onto the inspection deadline.
+      const workerCatalogPromise = this.options.workerCatalogSnapshot
+        ? this.options.workerCatalogSnapshot().catch(() => undefined)
+        : Promise.resolve(undefined);
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
@@ -74,9 +79,7 @@ export class CapabilityRequests {
             ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
         }
       }
-      const workerRuntimesCatalog = this.options.workerCatalogSnapshot
-        ? await this.options.workerCatalogSnapshot().catch(() => undefined)
-        : undefined;
+      const workerRuntimesCatalog = await workerCatalogPromise;
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};

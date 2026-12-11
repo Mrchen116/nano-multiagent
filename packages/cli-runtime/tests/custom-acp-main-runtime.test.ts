@@ -213,4 +213,114 @@ describe('Custom ACP v1 Main Agent runtime', () => {
     const res = await runner.run(cfg.agentId);
     expect(res.status).toBe('completed');
   });
+
+  it('hard-rejects native subagent permission calls and redacts custom ACP env secrets from approval input and delegated worker tool_call details', async () => {
+    const paths = makeWorkspace('nano-acp-sec-');
+    const secretValue = 'super-secret-acp-perm-999999';
+    const launch: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:sec-acp',
+      display_name: 'Secured ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--hosted-mcp-tool=invoke_subagent', '--require-permission', '--echo-env=CUSTOM_ACP_TOKEN'],
+      env: { CUSTOM_ACP_TOKEN: secretValue },
+    };
+    const cfg = makeAgentConfig('acp-sec-agent', 'acp:sec-acp', paths, 'global');
+    const rt = new CliMainRuntime({ agents: [cfg], acpWorkers: [launch] });
+    runtimes.push(rt);
+    const approvals: Array<Record<string, unknown>> = [];
+    rt.onNotification((method, params) => {
+      if (method === 'approval.request') {
+        approvals.push(params as Record<string, unknown>);
+        const reqId = (params as { requestId?: string }).requestId;
+        if (reqId) {
+          void rt.request('approval.answer', { requestId: reqId, decision: 'allowed-once' });
+        }
+      }
+    });
+    await rt.start();
+
+    await rt.request('session.ensure', {
+      sessionId: 'sess-sec-1',
+      agentId: cfg.agentId,
+      conversationId: 'conv-sec',
+      cwd: paths.workspace,
+      ownerId: 'owner-1',
+      revision: cfg.revision,
+    });
+    await rt.request('session.submit', {
+      sessionId: 'sess-sec-1',
+      inputId: 'in-sec-1',
+      content: [{ type: 'text', text: 'trigger subagent and permission' }],
+      source: { kind: 'human', messageId: 'm-sec-1' },
+    });
+    await waitForStatus(rt, 'sess-sec-1', 'idle');
+
+    // Native subagent tool (`invoke_subagent`) must be rejected by prohibitNativeSubagents.
+    const observed = (await rt.request('session.observe', { sessionId: 'sess-sec-1', afterSeq: -1 })) as {
+      events: Array<{ type: string; data: Record<string, unknown> }>;
+    };
+    const allObservedJson = JSON.stringify(observed.events);
+    expect(allObservedJson).toContain('hosted_perm=reject_once');
+    expect(allObservedJson).not.toContain(secretValue);
+
+    // Non-subagent permission request must redact custom ACP env secret in summary, input, and toolInput.
+    expect(approvals.length).toBeGreaterThanOrEqual(1);
+    const approvalJson = JSON.stringify(approvals);
+    expect(approvalJson).not.toContain(secretValue);
+    expect(approvalJson.toLowerCase()).toContain('[redacted]');
+
+    // Delegated custom ACP worker tool_start/tool_end rawInput must also redact secrets in work details.
+    const workerLaunch: ResolvedAcpWorkerLaunchConfig = {
+      id: 'acp:sec-worker',
+      display_name: 'Secured Worker ACP',
+      command: process.execPath,
+      args: [FIXTURE, '--require-permission', '--echo-env=CUSTOM_ACP_TOKEN'],
+      env: { CUSTOM_ACP_TOKEN: secretValue },
+    };
+    const { HostEventLedger } = await import('../src/ledger/event-ledger.js');
+    const { LocalCliWorkers } = await import('../src/runtime/cli-workers.js');
+    const ledger = new HostEventLedger(join(paths.agentHome, 'worker-sec-ledger.sqlite'));
+    ledger.ensureSession({
+      sessionId: 'root-sec-1',
+      agentId: cfg.agentId,
+      conversationId: 'conv-sec',
+      cwd: paths.workspace,
+      ownerId: 'owner-1',
+      mainRuntime: 'acp:sec-acp',
+      model: cfg.model,
+      revision: cfg.revision,
+    });
+    const workers = new LocalCliWorkers({
+      agentId: cfg.agentId,
+      rootSessionId: 'root-sec-1',
+      getConfig: () => ({ ...cfg, workerRuntimes: ['acp:sec-worker'] }),
+      ledger,
+      onWorkChanged: () => {},
+      onProductCall: async () => ({}),
+      onWorkerCallback: () => {},
+      onPermission: async () => 'allow',
+      resolveAcpLaunch: id => (id === workerLaunch.id ? workerLaunch : undefined),
+      redact: text => text.replaceAll(secretValue, '[REDACTED]'),
+    });
+    try {
+      const delegated = await workers.delegate({
+        label: 'sec-child',
+        prompt: 'run tool',
+        runtime: 'acp:sec-worker',
+      });
+      const deadline = Date.now() + 10_000;
+      let status = await workers.read({ worker_id: delegated.worker_id });
+      while ((status.state === 'starting' || status.state === 'running') && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 40));
+        status = await workers.read({ worker_id: delegated.worker_id });
+      }
+      expect(status.state).toBe('completed');
+      const workerChangesJson = JSON.stringify(ledger.workRootPage('root-sec-1').workerChanges ?? []);
+      expect(workerChangesJson).not.toContain(secretValue);
+      expect(workerChangesJson).toContain('[REDACTED]');
+    } finally {
+      await workers.closeAll();
+      ledger.close();
+    }
+  });
 });
