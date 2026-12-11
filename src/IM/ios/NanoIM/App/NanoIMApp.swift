@@ -806,6 +806,19 @@ private struct RootTabs: View {
         }
         .task(id: scenePhase) { if scenePhase == .active { await chat.run() } }
         .task(id: scenePhase) { if scenePhase == .active { try? await client.syncTimeZone() } }
+        .task(id: scenePhase) { if scenePhase == .active { _ = await client.refreshUsageConsent() } }
+        .simultaneousGesture(TapGesture().onEnded {
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        })
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in
+            if scenePhase == .active { Task { await client.recordUsageInteraction() } }
+        }
         .onChange(of: scenePhase) { _, value in
             guard value != .active else { return }
             // Backgrounding is a draft flush point: the process may not get another turn.

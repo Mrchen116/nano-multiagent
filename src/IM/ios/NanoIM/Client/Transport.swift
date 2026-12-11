@@ -41,6 +41,7 @@ final class LiveTransport: HTTPTransport, @unchecked Sendable {
     enum Lane { case standard, foreground, preview }
 
     static func lane(for request: URLRequest) -> Lane {
+        if request.url?.path.hasPrefix("/im/v1/usage/") == true { return .preview }
         guard request.httpMethod == "GET", let url = request.url else { return .standard }
         let parts = url.pathComponents
         if parts.count == 6, parts.prefix(4).elementsEqual(["/", "im", "v1", "users"]), parts.last == "avatar" { return .preview }

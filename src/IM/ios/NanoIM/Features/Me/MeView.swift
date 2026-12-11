@@ -26,6 +26,7 @@ struct MeView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if user.accountEnabled {
                     NavigationLink { SettingsAccountView(client: client, onAccountUpdated: onAccountUpdated) } label: { identity }
+                        .accessibilityIdentifier("account-profile-entry")
                         .accessibilityHint(L("编辑个人资料与语言", "Edit profile and language"))
                     if let chatID = assistant?.conversation_id {
                         Button { openChat(chatID) } label: { assistantContact }
@@ -419,6 +420,7 @@ struct SettingsAccountView: View {
                     .padding(.vertical, 10)
                 }
 
+                UsageConsentSection(client: client)
                 AccountSecuritySection(client: client, locale: locale, onAccountUpdated: onAccountUpdated)
             } else {
                 if let error {

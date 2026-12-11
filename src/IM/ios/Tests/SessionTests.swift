@@ -32,6 +32,22 @@ final class SessionTests: XCTestCase {
         value.membership_status = "active"
         XCTAssertTrue(value.accountEnabled)
     }
+    func testOptionalUsageCannotRefreshOrInvalidateAuthentication() async throws {
+        let transport = SessionTestTransport(refreshData: try pair(user()), usageStatus: 401)
+        let vault = LockedMemoryCredentials(StoredSession(refresh_token: "old", user: user()))
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("No access token yet") } catch {}
+        let before = await transport.recorded()
+        XCTAssertTrue(before.isEmpty)
+        _ = try await session.restore()
+        do { _ = try await session.usageRequest(operation: .usageConsent); XCTFail("401 must be dropped") } catch {}
+        let requests = await transport.recorded()
+        XCTAssertEqual(requests.filter { $0.url?.path == "/im/v1/auth/refresh" }.count, 1)
+        XCTAssertEqual(try vault.load()?.user.id, "alice")
+        let current = await session.currentUser()
+        XCTAssertEqual(current?.id, "alice")
+    }
+
     func testConcurrentRequestsShareRefreshAndUseBearerWithoutBrowserCookies() async throws {
         let data = try pair(user())
         let transport = SessionTestTransport(refreshData: data, held: ["/im/v1/auth/refresh"])
@@ -302,11 +318,12 @@ final class SessionTests: XCTestCase {
 private actor SessionTestTransport: HTTPTransport {
     let refreshData: Data
     let refreshStatus: Int
+    let usageStatus: Int
     var held: Set<String>
     var requests: [URLRequest] = []
     var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     var paused: [String: [CheckedContinuation<Void, Never>]] = [:]
-    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = []) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held }
+    init(refreshData: Data, refreshStatus: Int = 200, held: Set<String> = [], usageStatus: Int = 200) { self.refreshData = refreshData; self.refreshStatus = refreshStatus; self.held = held; self.usageStatus = usageStatus }
     func recorded() -> [URLRequest] { requests }
     func waitFor(_ path: String) async {
         if requests.contains(where: { $0.url?.path == path }) { return }
@@ -321,6 +338,9 @@ private actor SessionTestTransport: HTTPTransport {
         requests.append(request)
         for waiter in waiters.removeValue(forKey: path) ?? [] { waiter.resume() }
         if held.contains(path) { await withCheckedContinuation { paused[path, default: []].append($0) } }
+        if path.hasPrefix("/im/v1/usage/") {
+            return (Data(#"{"detail":"expired"}"#.utf8), HTTPURLResponse(url:request.url!, statusCode:usageStatus, httpVersion:nil, headerFields:[:])!)
+        }
         let isRefresh = path == "/im/v1/auth/refresh"
         let data = path == "/im/v1/me/timezone" ? request.httpBody! : isRefresh ? refreshData : Data((path == "/im/v1/auth/logout" ? #"{"ok":true}"# : "{}").utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: isRefresh ? refreshStatus : 200, httpVersion: nil, headerFields: [:])!)
