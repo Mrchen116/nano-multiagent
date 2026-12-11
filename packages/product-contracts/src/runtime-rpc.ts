@@ -115,7 +115,7 @@ const methods = {
     reviewer: z.object({ provider: id, model: id }).nullable(),
   }), ok),
   'runtime.clock.advance': rpc(
-    input({nowMs: z.number().int().nonnegative(), settle: bool.optional()}),
+    input({nowMs: z.number().int().nonnegative(), settle: bool.optional(), clockOnly: bool.optional()}),
     z.object({nowMs: z.number().int().nonnegative()}),
   ),
   'knowledge.facts': rpc(input({}), z.object({facts: z.array(fact), reviews: z.array(review)})),

@@ -1,6 +1,6 @@
 /** Zero-token local CLI model probing, disk cache persistence, and catalog projection. */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,6 +10,8 @@ import {
   compareWorkerRuntimes,
   isCustomAcpWorkerRuntime,
   normalizeNodeWorkerRuntimes,
+  type CliAuthStatus,
+  type CliUnreadyReason,
   type CustomAcpWorkerRuntime,
   type DesktopWorkerProbeItem,
   type RegisteredDshModelDescriptor,
@@ -19,7 +21,13 @@ import {
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
-import { buildSafeWindowsBatchSpawn, isWindowsBatch, SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
+import {
+  DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS,
+  probeCliAuthStatus,
+  spawnWindowsSafe,
+  type CliAuthProbeOutcome,
+} from '@nano/cli-runtime';
+import { SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -70,6 +78,12 @@ export interface WorkerModelProberDeps {
     env: NodeJS.ProcessEnv,
     timeoutMs: number,
   ) => Promise<CliModelProbeOutcome | null>;
+  probeAuth?: (
+    runtime: ExternalCliRuntime,
+    executable: string,
+    env: NodeJS.ProcessEnv,
+    timeoutMs: number,
+  ) => Promise<CliAuthProbeOutcome>;
   probeCustomAcp?: (
     launch: ResolvedAcpWorkerLaunchConfig,
     executable: string,
@@ -78,6 +92,8 @@ export interface WorkerModelProberDeps {
   ) => Promise<AcpModelProbeOutcome>;
   resolveAcpLaunches?: () => Promise<ResolvedAcpWorkerLaunchConfig[]>;
   timeoutMs?: number;
+  authTimeoutMs?: number;
+  authCacheTtlMs?: number;
   now?: () => Date;
 }
 
@@ -220,23 +236,11 @@ async function stopProbe(proc: ChildProcess): Promise<void> {
 }
 
 function spawnForProbe(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
-  let command = executable;
-  let spawnArgs = args;
-  let spawnEnv = env;
-  let windowsVerbatimArguments = false;
-  if (isWindowsBatch(executable)) {
-    const safe = buildSafeWindowsBatchSpawn(executable, args, env);
-    command = safe.command;
-    spawnArgs = safe.args;
-    spawnEnv = safe.env;
-    windowsVerbatimArguments = safe.windowsVerbatimArguments;
-  }
-  return spawn(command, spawnArgs, {
+  return spawnWindowsSafe(executable, args, {
     cwd,
-    env: spawnEnv,
+    env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-    ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 }
 
@@ -936,6 +940,7 @@ export function buildWorkerRuntimeCatalog(
   freshRuntimes: ReadonlySet<ExternalCliRuntime> = new Set(),
   failedRuntimes: ReadonlySet<ExternalCliRuntime> = new Set(),
   acpLaunchConfigs?: readonly ResolvedAcpWorkerLaunchConfig[],
+  authStates: ReadonlyMap<ExternalCliRuntime, CliAuthProbeOutcome> = new Map(),
 ): WorkerRuntimeCatalogItem[] {
   const storedAcpWorkers: StoredAcpWorkerConfig[] = [...(node.gateway?.acp_workers ?? [])]
     .filter(item => item && isCustomAcpWorkerRuntime(item.id))
@@ -967,6 +972,7 @@ export function buildWorkerRuntimeCatalog(
     const probe = probeByRuntime.get(runtime);
     const enabled = enabledSet.has(runtime);
     if (runtime === 'dsh') {
+      const hasApi = dshModels.length > 0;
       items.push({
         runtime: 'dsh',
         source: 'builtin',
@@ -978,18 +984,25 @@ export function buildWorkerRuntimeCatalog(
         default_model: node.llm.default_model || dshModels[0]?.id || null,
         models: dshModels,
         checked_at: null,
+        auth_status: hasApi ? 'authenticated' : 'unauthenticated',
+        ready_for_main: hasApi,
+        unready_reason: hasApi ? null : 'no_llm_api',
+        auth_checked_at: null,
       });
       continue;
     }
 
     const available = Boolean(probe?.available && probe.resolved_path);
+    const authOutcome = authStates.get(runtime);
+    const authStatus: CliAuthStatus = !available ? 'unknown' : (authOutcome?.auth_status ?? 'unknown');
+    const authCheckedAt: string | null = !available ? null : (authOutcome?.checked_at ?? null);
     const cached = cache.runtimes[runtime];
     let modelProbeStatus: WorkerModelProbeStatus;
     let defaultModel: string | null = null;
     let models: WorkerModelOption[] = [];
     let checkedAt: string | null = null;
 
-    if (!available) {
+    if (!available || authStatus === 'unauthenticated') {
       modelProbeStatus = 'unavailable';
     } else if (cached && cached.models.length > 0) {
       const samePath = !cached.resolved_path || cached.resolved_path === probe!.resolved_path;
@@ -1005,6 +1018,26 @@ export function buildWorkerRuntimeCatalog(
       modelProbeStatus = failedRuntimes.has(runtime) ? 'unavailable' : 'unprobed';
     }
 
+    let readyForMain = false;
+    let unreadyReason: CliUnreadyReason | null = null;
+    if (!available) {
+      readyForMain = false;
+      unreadyReason = 'not_installed';
+    } else if (authStatus === 'authenticated') {
+      readyForMain = true;
+      unreadyReason = null;
+    } else if (authStatus === 'unauthenticated') {
+      readyForMain = false;
+      unreadyReason = 'not_logged_in';
+    } else if (modelProbeStatus === 'ready') {
+      // Older CLI build where auth status subcommand returned unknown, but live model probe succeeded.
+      readyForMain = true;
+      unreadyReason = null;
+    } else {
+      readyForMain = false;
+      unreadyReason = 'auth_probe_failed';
+    }
+
     items.push({
       runtime,
       source: 'builtin',
@@ -1016,6 +1049,10 @@ export function buildWorkerRuntimeCatalog(
       default_model: defaultModel,
       models,
       checked_at: checkedAt,
+      auth_status: authStatus,
+      ready_for_main: readyForMain,
+      unready_reason: unreadyReason,
+      auth_checked_at: authCheckedAt,
     });
   }
 
@@ -1042,34 +1079,65 @@ export function buildWorkerRuntimeCatalog(
     let models: WorkerModelOption[] = [];
     let checkedAt: string | null = null;
     let detail = probe?.detail ?? `未找到命令 ${stored.command}`;
+    let authStatus: CliAuthStatus = 'unknown';
+    let readyForMain = false;
+    let unreadyReason: CliUnreadyReason | null = null;
+    let authCheckedAt: string | null = null;
 
     if (!executableFound) {
       available = false;
       modelProbeStatus = 'unavailable';
+      authStatus = 'unknown';
+      readyForMain = false;
+      unreadyReason = 'not_installed';
     } else if (cacheValid && cached) {
       checkedAt = cached.checked_at;
+      authCheckedAt = cached.checked_at;
       if (cached.probe_outcome && FAILED_ACP_PROBE_OUTCOMES.has(cached.probe_outcome)) {
         available = false;
         modelProbeStatus = 'unavailable';
         detail = cached.probe_detail ?? 'ACP v1 探测失败';
+        readyForMain = false;
+        if (cached.probe_outcome === 'not_found') {
+          authStatus = 'unknown';
+          unreadyReason = 'not_installed';
+        } else if (cached.probe_outcome === 'auth_required') {
+          authStatus = 'unauthenticated';
+          unreadyReason = 'not_logged_in';
+        } else {
+          authStatus = 'unknown';
+          unreadyReason = 'acp_handshake_failed';
+        }
       } else if (cached.probe_outcome === 'no_models') {
         available = true;
         modelProbeStatus = 'unavailable';
         detail = cached.probe_detail ?? 'ACP v1 握手成功；未上报可选模型列表，派工时将使用引擎默认模型';
+        authStatus = 'authenticated';
+        readyForMain = true;
+        unreadyReason = null;
       } else if (cached.models.length > 0) {
         available = true;
         modelProbeStatus = freshRuntimes.has(runtime) ? 'ready' : 'cached';
         defaultModel = cached.default_model;
         models = cached.models;
         detail = probe?.detail ?? `已检测到 · ${probe?.resolved_path ?? stored.command}`;
+        authStatus = 'authenticated';
+        readyForMain = true;
+        unreadyReason = null;
       } else {
         available = true;
         modelProbeStatus = failedRuntimes.has(runtime) ? 'unavailable' : 'unprobed';
+        authStatus = 'unknown';
+        readyForMain = !failedRuntimes.has(runtime);
+        unreadyReason = failedRuntimes.has(runtime) ? 'acp_handshake_failed' : null;
       }
     } else {
       // Stale cache (config_fingerprint or resolved_path changed) invalidates prior failure state.
       available = true;
       modelProbeStatus = !cached && failedRuntimes.has(runtime) ? 'unavailable' : 'unprobed';
+      authStatus = 'unknown';
+      readyForMain = !( !cached && failedRuntimes.has(runtime) );
+      unreadyReason = readyForMain ? null : 'acp_handshake_failed';
     }
 
     items.push({
@@ -1084,6 +1152,10 @@ export function buildWorkerRuntimeCatalog(
       default_model: defaultModel,
       models,
       checked_at: checkedAt,
+      auth_status: authStatus,
+      ready_for_main: readyForMain,
+      unready_reason: unreadyReason,
+      auth_checked_at: authCheckedAt,
       acp: {
         command: stored.command,
         args: [...stored.args],
@@ -1095,12 +1167,14 @@ export function buildWorkerRuntimeCatalog(
   return items;
 }
 
-/** Node-owned single-writer manager for worker model probing and cache persistence. */
+/** Node-owned single-writer manager for worker model probing, zero-token auth readiness, and cache persistence. */
 export class WorkerModelCatalogManager {
   private cache: WorkerModelsCacheFile = { version: 1, runtimes: {} };
   private loaded = false;
   private readonly fresh = new Set<ExternalCliRuntime>();
   private readonly failed = new Set<ExternalCliRuntime>();
+  private readonly authCache = new Map<ExternalCliRuntime, { outcome: CliAuthProbeOutcome; checkedAtMs: number; resolvedPath: string }>();
+  private readonly authInFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private readonly inFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private writeChain: Promise<void> = Promise.resolve();
   private lastProbes: DesktopWorkerProbeItem[] = [];
@@ -1141,7 +1215,75 @@ export class WorkerModelCatalogManager {
     return this.writeChain;
   }
 
-  /** Fast non-blocking catalog snapshot using disk/in-memory cache. */
+  private async ensureAuthProbed(
+    probes: readonly DesktopWorkerProbeItem[],
+    force: boolean,
+  ): Promise<Map<ExternalCliRuntime, CliAuthProbeOutcome>> {
+    const now = this.deps.now ?? (() => new Date());
+    const nowMs = now().getTime();
+    const ttlMs = this.deps.authCacheTtlMs ?? 60_000;
+    const authTimeoutMs = this.deps.authTimeoutMs ?? DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS;
+    const probeAuthFn = this.deps.probeAuth ?? ((rt, exe, e, t) => probeCliAuthStatus(rt, exe, e, t, now));
+    const env = this.probeEnv();
+    let cacheEvicted = false;
+
+    await Promise.all(
+      cliWorkerRuntimes.map(async runtime => {
+        const probe = probes.find(item => item.runtime === runtime);
+        if (!probe?.available || !probe.resolved_path) {
+          this.authCache.delete(runtime);
+          return;
+        }
+        const existing = this.authCache.get(runtime);
+        if (!force && existing && existing.resolvedPath === probe.resolved_path && nowMs - existing.checkedAtMs < ttlMs) {
+          return;
+        }
+        const pendingAuth = this.authInFlight.get(runtime);
+        if (!force && pendingAuth) {
+          await pendingAuth;
+          return;
+        }
+        const run = (async () => {
+          const outcome = await probeAuthFn(runtime, probe.resolved_path!, env, authTimeoutMs).catch(
+            (): CliAuthProbeOutcome => ({
+              auth_status: 'unknown',
+              detail: `${runtime} auth probe failed`,
+              checked_at: new Date(nowMs).toISOString(),
+            }),
+          );
+          this.authCache.set(runtime, { outcome, checkedAtMs: nowMs, resolvedPath: probe.resolved_path! });
+          if (outcome.auth_status === 'unauthenticated') {
+            this.fresh.delete(runtime);
+            this.failed.add(runtime);
+            if (this.cache.runtimes[runtime]) {
+              delete this.cache.runtimes[runtime];
+              cacheEvicted = true;
+            }
+          }
+        })().finally(() => {
+          if (this.authInFlight.get(runtime) === run) this.authInFlight.delete(runtime);
+        });
+        this.authInFlight.set(runtime, run);
+        await run;
+      }),
+    );
+
+    if (cacheEvicted) {
+      await this.persist();
+    }
+
+    return new Map([...this.authCache.entries()].map(([rt, entry]) => [rt, entry.outcome]));
+  }
+
+  /** Probe zero-token auth readiness for one runtime directly (used by CliMainRuntime failure confirmation). */
+  async probeRuntimeAuth(runtime: ExternalCliRuntime): Promise<CliAuthStatus> {
+    const probes = this.lastProbes.length ? this.lastProbes : await this.probeExecutables();
+    this.lastProbes = probes;
+    const map = await this.ensureAuthProbed(probes, true);
+    return map.get(runtime)?.auth_status ?? 'unknown';
+  }
+
+  /** Fast catalog snapshot using short-lived (<=60s) zero-token auth check + disk/memory model cache. */
   async snapshot(probes?: DesktopWorkerProbeItem[]): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
@@ -1149,7 +1291,8 @@ export class WorkerModelCatalogManager {
       this.loadAcpLaunches(),
     ]);
     this.lastProbes = resolvedProbes;
-    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches);
+    const authStates = await this.ensureAuthProbed(resolvedProbes, false);
+    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
   }
 
   /** Drop cached probe state when a custom ACP worker is removed from the node. */
@@ -1157,6 +1300,7 @@ export class WorkerModelCatalogManager {
     await this.ensureLoaded();
     this.fresh.delete(runtime);
     this.failed.delete(runtime);
+    this.authCache.delete(runtime);
     this.lastProbes = this.lastProbes.filter(item => item.runtime !== runtime);
     if (Object.prototype.hasOwnProperty.call(this.cache.runtimes, runtime)) {
       delete this.cache.runtimes[runtime];
@@ -1168,6 +1312,7 @@ export class WorkerModelCatalogManager {
   async refresh(
     probes?: DesktopWorkerProbeItem[],
     onlyRuntimes?: readonly ExternalCliRuntime[],
+    options?: { forceAuth?: boolean },
   ): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
@@ -1175,6 +1320,7 @@ export class WorkerModelCatalogManager {
       this.loadAcpLaunches(),
     ]);
     this.lastProbes = resolvedProbes;
+    const authStates = await this.ensureAuthProbed(resolvedProbes, options?.forceAuth ?? true);
     const probeFn = this.deps.probeCli ?? probeExternalCliModels;
     const probeCustomFn = this.deps.probeCustomAcp;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS;
@@ -1188,9 +1334,11 @@ export class WorkerModelCatalogManager {
     await Promise.all([
       ...builtinTargets.map(async runtime => {
         const probe = resolvedProbes.find(item => item.runtime === runtime);
-        if (!probe?.available || !probe.resolved_path) {
+        const auth = authStates.get(runtime);
+        if (!probe?.available || !probe.resolved_path || auth?.auth_status === 'unauthenticated') {
           this.fresh.delete(runtime);
-          this.failed.delete(runtime);
+          if (auth?.auth_status === 'unauthenticated') this.failed.add(runtime);
+          else this.failed.delete(runtime);
           return;
         }
         const existing = this.inFlight.get(runtime);
@@ -1288,7 +1436,7 @@ export class WorkerModelCatalogManager {
       }),
     ]);
 
-    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches);
+    return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
   }
 
   /** Merge models observed during a live worker handshake into the node-owned cache. */

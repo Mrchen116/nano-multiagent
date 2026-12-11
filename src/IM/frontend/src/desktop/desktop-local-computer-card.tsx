@@ -313,11 +313,26 @@ export function DesktopLocalComputerCard({
       setConfirmDeleteAcpId(null);
       const code = err instanceof DesktopApiError ? err.code : undefined;
       setRefreshError(
-        code === "cannot_delete_last_enabled_runtime"
-          ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
-          : err instanceof Error
-            ? err.message
-            : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
+        code === "acp_worker_in_use_by_main_agent"
+          ? (() => {
+              const raw = err instanceof Error ? err.message : "";
+              const agents = raw.match(/used as main_runtime by:\s*(.+?)\.\s*Switch/i)?.[1]?.trim();
+              if (agents) {
+                return text(
+                  `该自定义 ACP 引擎正被以下助手用作主运行引擎，无法删除：${agents}。请先将这些助手切换为其他主运行引擎后再删除。`,
+                  `This custom ACP engine is used as main runtime by: ${agents}. Switch those assistants to another main runtime first.`,
+                );
+              }
+              return text(
+                "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手后再删除。",
+                raw || "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.",
+              );
+            })()
+          : code === "cannot_delete_last_enabled_runtime"
+            ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
+            : err instanceof Error
+              ? err.message
+              : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
       );
     },
   });
@@ -727,7 +742,7 @@ export function DesktopLocalComputerCard({
                               style={{ color: "#fff", background: "#b42318", borderColor: "#b42318" }}
                               data-testid={`desktop-confirm-delete-acp-${rt}`}
                               disabled={deleteAcpMutation.isPending}
-                              onClick={() => void deleteAcpMutation.mutateAsync(rt)}
+                              onClick={() => deleteAcpMutation.mutate(rt)}
                             >
                               {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
                             </button>

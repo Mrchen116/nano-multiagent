@@ -79,7 +79,7 @@ export class SingleThread {
       if (!data.sessionId) return;
       const binding = options.store.bindingForSession(data.sessionId);
       if (!binding || options.agents.find(agent => agent.agentId === binding.agentId)?.mode !== 'single_thread') return;
-      if ((method === 'session.event' && data.event) || method === 'model.changed') this.reconcile(data.sessionId).catch(options.onError);
+      if ((method === 'session.event' && data.event) || method === 'model.changed' || method === 'session.work.changed') this.reconcile(data.sessionId).catch(options.onError);
       if (method === 'approval.request' && !('worker' in data)) this.approval(value as Approval).catch(options.onError);
       if (method === 'approval.resolved') this.resolveApproval(value as { requestId: string; outcome: string }).catch(options.onError);
       if (method === 'session.liveness') Promise.all(options.store.activeDeliveries(data.sessionId).flatMap(delivery => delivery.messageId ? [this.delta({kind: 'run_heartbeat', message_id: delivery.messageId, source: 'dsh-agent'})] : [])).catch(options.onError);

@@ -19,9 +19,12 @@ import type {
 } from '@nano/product-contracts/desktop-local-wire';
 import { normalizeKnowledge } from '@nano/product-contracts/knowledge';
 import {
+  isCustomAcpWorkerRuntime,
+  isExternalCliMainRuntime,
   normalizeAgentWorkerPolicy,
   normalizeNodeWorkerRuntimes,
   type AgentWorkerPolicy,
+  type CustomAcpWorkerRuntime,
   type WorkerRuntime,
 } from '@nano/product-contracts/worker-runtimes';
 import { NodeConfiguration } from './configuration.js';
@@ -31,6 +34,7 @@ import {
   requestBridgeImportModels,
   requestBridgeSyncAgentKnowledge,
   requestBridgeUpdateRuntimeSettings,
+  upsertLocalNodeAcpWorker,
 } from './local-admin.js';
 import { connectionConfigPathForOrigin, LocalAdminHttpError } from './local-connection.js';
 import type { ModelConfiguration, ModelDefinition, ModelProtocol, ModelProvider } from './model-types.js';
@@ -743,14 +747,16 @@ function collectAgentRequiredProviders(
   soloLlm: ModelConfiguration,
 ): string[] {
   const modelRefs: string[] = [];
-  const defaultModel =
-    (typeof agent.default_model === 'string' && agent.default_model.trim()) ||
-    soloLlm.default_model?.trim() ||
-    '';
-  if (defaultModel) modelRefs.push(defaultModel);
-  if (Array.isArray(agent.model_fallbacks)) {
-    for (const fb of agent.model_fallbacks) {
-      if (typeof fb === 'string' && fb.trim()) modelRefs.push(fb.trim());
+  if (!isExternalCliMainRuntime(agent.main_runtime)) {
+    const defaultModel =
+      (typeof agent.default_model === 'string' && agent.default_model.trim()) ||
+      soloLlm.default_model?.trim() ||
+      '';
+    if (defaultModel) modelRefs.push(defaultModel);
+    if (Array.isArray(agent.model_fallbacks)) {
+      for (const fb of agent.model_fallbacks) {
+        if (typeof fb === 'string' && fb.trim()) modelRefs.push(fb.trim());
+      }
     }
   }
   const policy = normalizeAgentWorkerPolicy(agent.worker_policy);
@@ -773,11 +779,14 @@ function collectAgentRequiredProviders(
 }
 
 function collectRequiredCliWorkerRuntimes(agent: Record<string, unknown>): WorkerRuntime[] {
-  const policy = normalizeAgentWorkerPolicy(agent.worker_policy);
-  if (!policy) return [];
   const out: WorkerRuntime[] = [];
+  if (isExternalCliMainRuntime(agent.main_runtime)) {
+    out.push(agent.main_runtime);
+  }
+  const policy = normalizeAgentWorkerPolicy(agent.worker_policy);
+  if (!policy) return out;
   for (const rt of policy.allowed_runtimes) {
-    if ((rt === 'codex' || rt === 'claude' || rt === 'antigravity') && !out.includes(rt)) {
+    if (rt !== 'dsh' && !out.includes(rt)) {
       out.push(rt);
     }
   }
@@ -984,7 +993,9 @@ export async function inspectSoloAssets(
       work_mode: workMode,
       default_model:
         (typeof agent.default_model === 'string' && agent.default_model.trim()) ||
-        soloValue.llm.default_model?.trim() ||
+        (isExternalCliMainRuntime(agent.main_runtime)
+          ? String(agent.main_runtime)
+          : soloValue.llm.default_model?.trim()) ||
         null,
       workspace_root: agent.workspace_root,
       workspace_is_default: workspaceIsDefault,
@@ -1401,17 +1412,45 @@ export async function prepareSoloAgentClone(
     explicitModelMap = imported.model_name_map;
   }
 
-  const teamConfig = await NodeConfiguration.read(teamConfigPath);
+  let teamConfig = await NodeConfiguration.read(teamConfigPath);
   const fullModelMap = {
     ...buildCrossWorkspaceModelMap(soloConfig.value.llm.providers, teamConfig.value.llm.providers),
     ...explicitModelMap,
   };
 
   const requiredClis = collectRequiredCliWorkerRuntimes(sourceAgent);
+  const missingCustomAcps = requiredClis.filter(
+    (rt): rt is CustomAcpWorkerRuntime =>
+      isCustomAcpWorkerRuntime(rt) && !teamConfig.allowedCustomRuntimeIds().has(rt),
+  );
+  if (missingCustomAcps.length > 0) {
+    const soloAcpLaunches = await soloConfig.resolveAcpWorkerLaunchConfigs();
+    for (const acpId of missingCustomAcps) {
+      const launch = soloAcpLaunches.find(item => item.id === acpId);
+      if (!launch) continue;
+      await upsertLocalNodeAcpWorker({
+        origin: opts.origin,
+        ownerId: opts.ownerId!,
+        runtimeId: acpId,
+        ...(opts.configPath ? { configPath: opts.configPath } : {}),
+        input: {
+          display_name: launch.display_name,
+          command: launch.command,
+          args: launch.args,
+          ...(launch.mode ? { mode: launch.mode } : {}),
+          ...(launch.env && Object.keys(launch.env).length > 0 ? { env: launch.env } : {}),
+        },
+      });
+    }
+    teamConfig = await NodeConfiguration.read(teamConfigPath);
+  }
   const enabledRuntimes = teamConfig.enabledWorkerRuntimes();
   const missingClis = requiredClis.filter(rt => !enabledRuntimes.includes(rt));
   if (missingClis.length > 0) {
-    const unionRuntimes = normalizeNodeWorkerRuntimes([...enabledRuntimes, ...missingClis]);
+    const unionRuntimes = normalizeNodeWorkerRuntimes(
+      [...enabledRuntimes, ...missingClis],
+      teamConfig.allowedCustomRuntimeIds(),
+    );
     const bridged = await requestBridgeUpdateRuntimeSettings(teamConfig.path, opts.ownerId!, {
       worker_runtimes: unionRuntimes,
     });
@@ -1437,16 +1476,22 @@ export async function prepareSoloAgentClone(
     skills: sourceAgent.skills ?? [],
     skills_selection_mode: 'explicit_denylist',
   });
+  const isExternalCli = canonical.main_runtime !== 'dsh';
   const workMode: 'global' | 'single_thread' =
     sourceAgent.work_mode === 'global' ? 'global' : 'single_thread';
-  const rawDefaultModel =
-    (typeof sourceAgent.default_model === 'string' && sourceAgent.default_model.trim()) ||
-    soloConfig.value.llm.default_model?.trim() ||
-    '';
-  const remappedDefaultModel = rawDefaultModel
-    ? (fullModelMap[rawDefaultModel] ?? rawDefaultModel)
-    : (teamConfig.value.llm.default_model?.trim() || null);
-  const remappedFallbacks = (canonical.model_fallbacks ?? []).map(m => fullModelMap[m] ?? m);
+  const rawDefaultModel = isExternalCli
+    ? (typeof sourceAgent.default_model === 'string' ? sourceAgent.default_model.trim() : '')
+    : ((typeof sourceAgent.default_model === 'string' && sourceAgent.default_model.trim()) ||
+      soloConfig.value.llm.default_model?.trim() ||
+      '');
+  const remappedDefaultModel = isExternalCli
+    ? (rawDefaultModel || null)
+    : (rawDefaultModel
+      ? (fullModelMap[rawDefaultModel] ?? rawDefaultModel)
+      : (teamConfig.value.llm.default_model?.trim() || null));
+  const remappedFallbacks = isExternalCli
+    ? []
+    : (canonical.model_fallbacks ?? []).map(m => fullModelMap[m] ?? m);
   const remappedWorkerPolicy =
     workMode === 'global' ? remapWorkerPolicyModels(canonical.worker_policy, fullModelMap) : null;
 
@@ -1531,10 +1576,11 @@ export async function prepareSoloAgentClone(
     description,
     collaboration_scope: input.collaboration_scope,
     work_mode: workMode,
+    ...(isExternalCli ? { main_runtime: canonical.main_runtime } : {}),
     default_model: remappedDefaultModel,
     model_fallbacks: remappedFallbacks,
     reasoning_effort: canonical.reasoning_effort ?? null,
-    approval_mode: canonical.approval_mode ?? null,
+    approval_mode: isExternalCli ? null : (canonical.approval_mode ?? null),
     skills_selection_mode: 'explicit_denylist' as const,
     skills: canonical.skills ?? [],
     ...(toolAllowlist !== undefined ? { tool_allowlist: toolAllowlist } : {}),

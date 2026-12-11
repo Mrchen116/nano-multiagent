@@ -21,8 +21,12 @@ struct AgentWorkerPolicySection: View {
     var onWorkersRefreshed: (([WorkerRuntimeCatalogItem]) -> Void)? = nil
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = (capabilities?.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        if draft.main_runtime == "dsh" { return base }
+        var external = base.filter { $0 != "dsh" }
+        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
+        return external
     }
 
     private var effectiveAllowed: [String] {
@@ -30,7 +34,9 @@ struct AgentWorkerPolicySection: View {
     }
 
     private var effectiveDefault: String {
-        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+        if let explicit = draft.worker_policy?.default_runtime { return explicit }
+        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
+        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
     }
 
     private var revokedRuntimes: [String] {
@@ -128,19 +134,27 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var nodeEnabledRuntimes: [String] {
-        let enabled = catalog.filter(\.enabled).map(\.runtime)
-        return enabled.isEmpty ? ["dsh"] : enabled
+        let raw = catalog.filter(\.enabled).map(\.runtime)
+        let base = raw.isEmpty ? ["dsh"] : raw
+        if draft.main_runtime == "dsh" { return base }
+        var external = base.filter { $0 != "dsh" }
+        if !external.contains(draft.main_runtime) { external.append(draft.main_runtime) }
+        return external
     }
 
     private var visibleRuntimes: [String] {
         let allowed = draft.worker_policy?.allowed_runtimes ?? []
-        return WorkerRuntimeOrder.ordered(nodeEnabledRuntimes + allowed)
+        return WorkerRuntimeOrder.ordered((nodeEnabledRuntimes + allowed).filter { draft.main_runtime == "dsh" || $0 != "dsh" })
     }
 
     private var revokedRuntimes: [String] {
         guard let policy = draft.worker_policy else { return [] }
         if !catalog.isEmpty {
-            let enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            var enabled = Set(catalog.filter(\.enabled).map(\.runtime))
+            if draft.main_runtime != "dsh" {
+                enabled.remove("dsh")
+                enabled.insert(draft.main_runtime)
+            }
             return policy.allowed_runtimes.filter { !enabled.contains($0) }
         }
         return draft.revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevokedRuntimes)
@@ -151,7 +165,9 @@ struct AgentWorkerPolicyDetailView: View {
     }
 
     private var effectiveDefault: String {
-        draft.worker_policy?.default_runtime ?? WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
+        if let explicit = draft.worker_policy?.default_runtime { return explicit }
+        if draft.main_runtime != "dsh" && nodeEnabledRuntimes.contains(draft.main_runtime) { return draft.main_runtime }
+        return WorkerRuntimeOrder.defaultRuntime(for: nodeEnabledRuntimes)
     }
 
     var body: some View {
@@ -330,7 +346,7 @@ struct AgentWorkerPolicyDetailView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break
@@ -793,7 +809,7 @@ struct AgentWorkerRuntimeModelsView: View {
         switch await action(confirmed) {
         case .needsScopeWiden:
             confirmScopeWiden = true
-        case .conflicted, .pending:
+        case .needsRuntimeSwitch, .conflicted, .pending:
             dismiss()
         case .saved, .blocked, .failed:
             break

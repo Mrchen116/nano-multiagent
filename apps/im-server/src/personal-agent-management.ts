@@ -1,11 +1,13 @@
 import {
   AGENT_FAILURE_CATEGORIES,
   inspectionTimeouts,
+  isMainAgentRuntime,
   normalizeAgentWorkerPolicy,
   resolveAgentPresenceStatus,
   type AgentFailureCategory,
   type AgentWorkerPolicy,
   type CollaborationScope,
+  type MainAgentRuntime,
 } from '@nano/product-contracts';
 import { sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import type { NodeCapabilities, NodeInput } from '@nano/product-contracts/node-rpc';
@@ -29,6 +31,7 @@ import {
 } from './configuration-records.js';
 import {
   fromProfile,
+  normalizeMainRuntimeTransition,
   optionalText,
   profileResponse,
   type AgentProfileView,
@@ -42,6 +45,7 @@ import type { PersonalAgents } from './personal-agent.js';
 const ALLOWED_CHANGE_KEYS = new Set([
   'display_name',
   'description',
+  'main_runtime',
   'default_model',
   'model_fallbacks',
   'reasoning_effort',
@@ -70,6 +74,7 @@ const ROLE_MAX_LENGTH = 2000;
 interface ParsedAgentChanges {
   display_name?: string;
   description?: string;
+  main_runtime?: MainAgentRuntime;
   default_model?: string | null;
   model_fallbacks?: string[];
   reasoning_effort?: string | null;
@@ -91,6 +96,7 @@ function projectManagedAgent(view: AgentProfileView) {
     workspace_root: view.workspace_root,
     workspace_is_default: view.workspace_is_default,
     work_mode: view.work_mode,
+    main_runtime: view.main_runtime,
     collaboration_scope: view.collaboration_scope,
     default_model: view.default_model,
     model_fallbacks: view.model_fallbacks,
@@ -260,6 +266,12 @@ export function parsePartialAgentChanges(value: unknown): ParsedAgentChanges {
       fail(422, { code: 'invalid_configuration_field', message: 'description must be a string' });
     }
     parsed.description = value.description;
+  }
+  if (Object.hasOwn(value, 'main_runtime')) {
+    if (!isMainAgentRuntime(value.main_runtime)) {
+      fail(422, { code: 'invalid_configuration_field', message: 'main_runtime must be "dsh", "codex", "claude", "antigravity", or a valid custom ACP id "acp:<slug>"' });
+    }
+    parsed.main_runtime = value.main_runtime;
   }
   if (Object.hasOwn(value, 'default_model')) {
     if (value.default_model !== null && (typeof value.default_model !== 'string' || !value.default_model.trim())) {
@@ -612,6 +624,7 @@ export class PersonalAgentManagement {
             workspace_root: profile.workspace_root,
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
             work_mode: profile.work_mode,
+            main_runtime: profile.main_runtime ?? 'dsh',
             collaboration_scope: profile.collaboration_scope,
             default_model: profile.default_model,
             profile_version: profile.profile_version,
@@ -734,8 +747,10 @@ export class PersonalAgentManagement {
                 .map(tool => String(tool.name))
             : [];
 
+          const prevRuntime: MainAgentRuntime = previous.main_runtime ?? 'dsh';
           const candidate: ConfigurationCandidate = {
             ...previous,
+            ...(changes.main_runtime !== undefined ? { main_runtime: changes.main_runtime } : {}),
             ...(changes.display_name !== undefined ? { display_name: changes.display_name } : {}),
             ...(changes.description !== undefined ? { description: changes.description } : {}),
             ...(Object.hasOwn(changes, 'default_model') ? { default_model: changes.default_model } : {}),
@@ -764,7 +779,12 @@ export class PersonalAgentManagement {
               ? { heartbeat_json: changes.heartbeat === null ? null : JSON.stringify(changes.heartbeat) }
               : {}),
           };
-          return candidate;
+          return normalizeMainRuntimeTransition(candidate, {
+            previousRuntime: prevRuntime,
+            explicitFallbacks: changes.model_fallbacks !== undefined && changes.model_fallbacks.length > 0,
+            explicitApprovalMode: Object.hasOwn(changes, 'approval_mode') && changes.approval_mode != null,
+            explicitPluginManagement: changes.features?.plugin_management === true,
+          });
         };
 
         const recovered = await ops.recoverEdit(targetAgentId, ownerId, expectedVersion, candidateFor);

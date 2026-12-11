@@ -334,6 +334,10 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("supported").is_some_and(|v| v.is_boolean())
@@ -389,6 +393,10 @@ fn admin_probe_workers_output(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean()))))))
 }
 
@@ -415,6 +423,10 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -437,7 +449,11 @@ fn admin_refresh_workers_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
@@ -464,6 +480,10 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -486,7 +506,11 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("catalog_item").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("display_name").is_none_or(|v| v.is_string())
@@ -508,7 +532,11 @@ fn admin_acp_worker_upsert_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 
@@ -535,6 +563,10 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
@@ -557,7 +589,11 @@ fn admin_acp_worker_delete_output(v: &Value) -> bool {
         && obj.get("is_default").is_none_or(|v| v.is_boolean())
         && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
         && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
-        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
 

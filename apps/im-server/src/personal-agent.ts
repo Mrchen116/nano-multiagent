@@ -2,7 +2,7 @@ import { projectFailureNoticeForPeerAgent } from './agent-health.js';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { isPersonalCollaborationScope } from '@nano/product-contracts';
+import { isPersonalCollaborationScope, isMainAgentRuntime, type MainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -50,7 +50,7 @@ export class PersonalAgents {
     const binding = this.binding(owner), node=binding?one(this.db,'SELECT status FROM nodes WHERE node_id=?',binding.node_id):undefined;
     const runtime=binding?one(this.db,'SELECT available FROM pa_runtime_status WHERE binding_id=? AND node_epoch=?',binding.binding_id,binding.node_epoch):undefined;
     const profile=binding?readAgentProfile(this.db,binding.agent_id):undefined;
-    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
+    return {binding:binding?{...binding,avatar_variant:profile?.avatar_variant ?? null,main_runtime:profile?.main_runtime ?? 'dsh',collaboration_scope:profile?.collaboration_scope ?? binding.collaboration_scope ?? 'team',status:binding.status==='active'&&(node?.status!=='online'||runtime?.available===0)?'unavailable':binding.status}:null,
       policy:binding?this.policy(binding.binding_id):null,creation:binding?.status!=="active"&&binding?{request_key:binding.request_key,collaboration_scope:binding.collaboration_scope ?? 'team'}:null};
   }
   private activeBinding(principal: Row): Row | undefined {
@@ -616,6 +616,10 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const u=user(req),input=body(req);
     const avatar=parseAvatarVariant(input.avatar_variant);
     if(input.collaboration_scope!==undefined && !isPersonalCollaborationScope(input.collaboration_scope)) fail(422,'invalid_collaboration_scope');
+    if(input.main_runtime!==undefined && !isMainAgentRuntime(input.main_runtime)) fail(422,'invalid_main_runtime');
+    const requestedMainRuntime: MainAgentRuntime = isMainAgentRuntime(input.main_runtime) ? input.main_runtime : 'dsh';
+    const requestedDefaultModel = typeof input.default_model === 'string' && input.default_model.trim() ? input.default_model.trim() : null;
+    const requestedReasoningEffort = typeof input.reasoning_effort === 'string' && input.reasoning_effort.trim() ? input.reasoning_effort.trim() : null;
     if(typeof input.request_key!=='string'||!input.request_key||typeof input.display_name!=='string'||!input.display_name.trim()) fail(422,'name_and_request_key_required');
     const soloPersonalOnly = isSoloPersonalOnly(ctx);
     const effectiveInputScope = input.collaboration_scope === undefined
@@ -710,14 +714,14 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         const workspaceTools=catalog.tools!.filter(isRecord).filter(tool=>tool.source_group==='workspace').map(tool=>tool.name).filter((name):name is string=>typeof name==='string');
         const tools=[...new Set([...catalog.tools!.filter(isRecord).filter(tool=>tool.source_group!=='workspace' && (tool.default_on||tool.name==='send_message')).map(tool=>tool.name).filter((name):name is string=>typeof name==='string'),'agent_creation','agent_management'])];
         const bindingScope: 'team' | 'owner_only' = b.collaboration_scope === 'owner_only' ? 'owner_only' : 'team';
-        const paFeatures=definitionsForRole(true);
+        const paFeatures=definitionsForRole(true, undefined, 'global', requestedMainRuntime);
         const catalogToolNames = new Set(catalog.tools!.filter(isRecord).map(tool => tool.name).filter((name): name is string => typeof name === 'string'));
         const catalogSkillNames = new Set((catalog.skills ?? []).filter(isRecord).map(skill => skill.name).filter((name): name is string => typeof name === 'string'));
         const supportsComputerUse = catalogToolNames.has('computer_use') && catalogSkillNames.has('nano-computer-use');
-        let candidate={agent_id:b.agent_id,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:null,model_fallbacks:[],workspace_root:null};
+        let candidate={agent_id:b.agent_id,main_runtime:requestedMainRuntime,...(avatar === undefined ? {} : {avatar_variant:avatar}),display_name:b.display_name,owner_id:u.owner_id,work_mode:'global',personal_agent:personal,features:Object.fromEntries(paFeatures.map(feature=>[feature.key,false])),skills:[] as string[],skills_selection_mode:'explicit_denylist' as const,tool_allowlist:tools,collaboration_scope:bindingScope,default_model:requestedDefaultModel,reasoning_effort:requestedReasoningEffort,model_fallbacks:[],workspace_root:null};
         for(const feature of paFeatures) {
           if (feature.key === 'computer_use' && !supportsComputerUse) continue;
-          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{}).draft;
+          candidate=changeCapability(candidate,{kind:'feature',name:feature.key,enabled:true},{features:paFeatures}).draft;
         }
         candidate.tool_allowlist=sanitizeStaticToolAllowlist(candidate.tool_allowlist,'global','personal',workspaceTools);
         try {

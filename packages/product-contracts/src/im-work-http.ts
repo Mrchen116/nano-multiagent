@@ -25,7 +25,7 @@ const turn = z.looseObject({
 });
 const worker = {runtime:workerRuntimeSchema.optional(),runtime_display_name:text,has_work_records:flag.optional()};
 const session = z.looseObject({
-  session_id:str,scope:str,...worker,title:text,status:text,description:text,parent_session_id:text,parent_tool_call_id:text,
+  session_id:str,scope:str,...worker,retired:flag.optional(),title:text,status:text,description:text,parent_session_id:text,parent_tool_call_id:text,
   child_agent_id:text,trigger:text,job_id:text,
 });
 const items = z.looseObject({items:z.array(item),next_cursor:str.nullable(),revision:num.optional()});
@@ -35,7 +35,8 @@ const turns = z.looseObject({
 const focus = z.looseObject({turn,newer_turn_id:str.nullable(),older_turn_id:text});
 const sync = z.enum(['current','catching_up','unknown']);
 const view = turns.extend({
-  root_agent_id:str,main_session_id:str.nullable(),revision:num,node_connection_state:str,record_sync_state:sync.optional(),
+  root_agent_id:str,main_session_id:str.nullable(),main_runtime:workerRuntimeSchema.optional(),main_runtime_display_name:text,native_trajectory_supported:flag.optional(),
+  revision:num,node_connection_state:str,record_sync_state:sync.optional(),
   main_execution:str,latest_main_usage:usage.extend({turn_id:str,model_id:text}).nullable(),other_executions:z.array(session),
   catalog:z.literal('separate').optional(),timeline:z.literal('combined').optional(),execution_links_revision:num.optional(),worker_records_revision:num.optional(),
 });

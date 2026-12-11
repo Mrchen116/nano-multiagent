@@ -70,11 +70,12 @@ interface ScopeFieldProps {
   value: CollaborationScope;
   savedScope?: CollaborationScope;
   personal?: boolean;
+  mainRuntime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime;
   readOnly?: boolean;
   onChange: (scope: CollaborationScope) => void;
 }
 
-export function CollaborationScopeField({ value, savedScope, personal, readOnly, onChange }: ScopeFieldProps) {
+export function CollaborationScopeField({ value, savedScope, personal, mainRuntime = "dsh", readOnly, onChange }: ScopeFieldProps) {
   const { t } = useTranslation();
   const { isSoloPersonalOnly } = useSoloWorkspaceState();
   if (isSoloPersonalOnly) return null;
@@ -101,6 +102,15 @@ export function CollaborationScopeField({ value, savedScope, personal, readOnly,
         <option value="owner_only">{t("agents.form.behavior.ownerOnly")}</option>
       </select>
       <p className="im-settings-feature-help">{t(help[value] ?? help.team)}</p>
+      {personal && mainRuntime !== "dsh" && (
+        <p
+          role="note"
+          data-testid="pa-external-cli-risk-notice"
+          className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] leading-[1.5] text-amber-900"
+        >
+          {t("agents.form.behavior.paExternalCliRiskNotice")}
+        </p>
+      )}
       {savedScope && savedScope !== "owner_only" && value === "owner_only" && (
         <p className="im-settings-feature-help" role="status">{t("agents.form.behavior.tightenScopeNotice")}</p>
       )}

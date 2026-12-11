@@ -15,6 +15,7 @@ private struct PersonalSettings: Decodable, Sendable, IMHTTPReply {
     struct Binding: Decodable, Sendable, PersonalAvatarBinding {
         let binding_id, agent_id, conversation_id, display_name, status: String
         let avatar_variant: Int?
+        let main_runtime: String?
     }
     let binding: Binding?
     let policy: PersonalAgentPolicy?
@@ -204,9 +205,13 @@ struct PersonalAgentManagementView: View {
             NavigationLink {
                 AgentConfigView(client: client, agentID: agentID, personal: true)
             } label: {
+                let engineLabel = (savedRuntime?.config.main_runtime ?? state?.binding?.main_runtime).flatMap { rt in
+                    rt == "dsh" ? nil : WorkerRuntimeOrder.displayName(rt)
+                }
                 CrewdenNavRow(
                     title: L("模型、技能与运行设置", "Model, skills & runtime"),
-                    subtitle: L("包含主动筹划开关与任务图依赖", "Includes proactive planning & task graph"),
+                    subtitle: engineLabel.map { L("主运行引擎：\($0) · 含主动筹划", "Main runtime: \($0) · Proactive planning") }
+                        ?? L("包含主动筹划开关与任务图依赖", "Includes proactive planning & task graph"),
                     detail: savedRuntime.map { L("主动筹划 · ", "Proactive · ") + $0.statusText } ?? L("查看", "Inspect"),
                     detailColor: savedRuntime?.proactiveEnabled == true ? NanoTheme.accent : NanoTheme.muted,
                     symbol: "slider.horizontal.3",

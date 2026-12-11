@@ -464,7 +464,7 @@ export async function requestBridgeSyncAgentKnowledge(
 function mapAcpBridgeErrorStatus(code: string): number {
   if (code === 'foreign_owner') return 403;
   if (code === 'acp_worker_not_found') return 404;
-  if (code === 'node_updating' || code === 'cannot_delete_last_enabled_runtime') return 409;
+  if (code === 'node_updating' || code === 'cannot_delete_last_enabled_runtime' || code === 'acp_worker_in_use_by_main_agent') return 409;
   if (
     code === 'invalid_acp_worker' ||
     code === 'invalid_worker_runtimes' ||

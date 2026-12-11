@@ -224,7 +224,9 @@ it.each(cliWorkerRuntimes)('%s Work preserves exact focus, live activity, tool r
   expect((await read('/activity')).body.sessions).toContainEqual(expect.objectContaining({session_id:'worker',status:'running',
     has_work_records:true,turn_id:'cli-turn',latest_tool:expect.objectContaining({name:'exec',item_id:'tool:cmd',status:'running'})}));
   expect((await read(cliTurns,f.tokens.outsider)).status).toBe(404);
-  expect((await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'worker'},f.tokens.alice)).status).toBe(404);
+  const cliTraj = await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'worker'},f.tokens.alice);
+  expect(cliTraj.status).toBe(409);
+  expect(cliTraj.body).toMatchObject({ detail: { code: 'trajectory_unsupported_for_runtime', runtime } });
   await append([['worker','worker_state',{...reopen,status:'interrupted'}]]);
   expect((await read(cliTurns)).body.turns).toMatchObject([{turn_id:'cli-turn',status:'interrupted',finished_at:recent}]);
   expect((await read('/delegation')).body.nodes.find((row:{session_id:string})=>row.session_id==='worker')).toMatchObject({

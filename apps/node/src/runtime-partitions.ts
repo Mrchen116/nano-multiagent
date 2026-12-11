@@ -12,11 +12,13 @@ export interface PartitionRuntime {
   resumeAfterDependency(needed: () => boolean): Promise<void>;
   shutdown(): Promise<void>;
 }
+export type PartitionLifecycleState = 'dormant' | 'starting' | 'available' | 'degraded';
 export interface RuntimePartition {
   key: string;
   agents: AgentConfiguration[];
   runtime: PartitionRuntime;
   generation: number;
+  state: PartitionLifecycleState;
 }
 interface Options {
   agents: AgentConfiguration[];
@@ -26,6 +28,10 @@ interface Options {
   allowed?(agentId: string): boolean;
   retired?(agentId: string): boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
+  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
+  lazyOrdinaryDsh?: () => boolean;
+  /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
+  beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
 }
 const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {};
 
@@ -52,10 +58,38 @@ export class RuntimePartitions {
   constructor(private readonly options: Options) {
     this.create('ordinary');
     for (const config of options.agents) this.assign(config);
-    for (const binding of options.bindings()) { this.sessions.set(binding.sessionId, this.forAgent(binding.agentId)); this.sessionAgents.set(binding.sessionId, binding.agentId); }
+    for (const binding of options.bindings()) {
+      if (!binding.conversationId?.startsWith('history:')) this.sessions.set(binding.sessionId, this.forAgent(binding.agentId));
+      this.sessionAgents.set(binding.sessionId, binding.agentId);
+    }
   }
-  static key(config: AgentConfiguration): string { return config.personal ? `personal:${config.personal.bindingId}:${config.personal.epoch}` : 'ordinary'; }
-  get available() { return [...this.partitions.values()].every(partition => partition.runtime.available); }
+  static key(config: AgentConfiguration): string {
+    if (config.mainRuntime && config.mainRuntime !== 'dsh') return 'cli-main';
+    return config.personal ? `personal:${config.personal.bindingId}:${config.personal.epoch}` : 'ordinary';
+  }
+  /** True when every active (non-dormant) partition is available. */
+  get available() {
+    const active = [...this.partitions.values()].filter(partition => partition.state !== 'dormant');
+    if (active.length === 0) return this.started;
+    return active.every(partition => partition.runtime.available);
+  }
+  /** Return whether the ordinary DSH partition is currently dormant (not launched). */
+  isDormant(key: string): boolean {
+    return this.partitions.get(key)?.state === 'dormant';
+  }
+  /** Shut down the ordinary DSH partition and return it to `dormant` when zero DSH agents remain. */
+  async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
+    const ordinary = this.partitions.get('ordinary');
+    if (!ordinary || ordinary.state === 'dormant') return false;
+    const hasDshAgents = [...this.partitions.values()].some(
+      p => p.key !== 'cli-main' && p.agents.length > 0,
+    );
+    if (hasDshAgents) return false;
+    await ordinary.runtime.shutdown().catch(this.options.onError);
+    ordinary.state = 'dormant';
+    ordinary.generation++;
+    return true;
+  }
   availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && this.agents.get(agentId)?.runtime.available === true; }
   private agentId(value: Record<string, unknown>): string | undefined {
     const ids = [value.agentId, value.rootAgentId].filter((id): id is string => typeof id === 'string');
@@ -171,8 +205,12 @@ export class RuntimePartitions {
    *   The ordinary runtime's snapshot for the existing model.setup.sync RPC.
    */
   async personalModelSnapshot(partition: RuntimePartition): Promise<ControlResult<'model.setup.snapshot'>> {
+    const ordinary = this.partitions.get('ordinary')!;
+    if (ordinary.state === 'dormant') {
+      await this.startPartition(ordinary);
+    }
     this.awaitingModelSnapshot.add(partition);
-    const snapshot = await this.partitions.get('ordinary')!.runtime.request('model.setup.snapshot', {});
+    const snapshot = await ordinary.runtime.request('model.setup.snapshot', {});
     // Failures after this point belong to the personal runtime's own crash budget.
     this.awaitingModelSnapshot.delete(partition);
     return modelControl['model.setup.snapshot'].result.parse(snapshot);
@@ -193,26 +231,62 @@ export class RuntimePartitions {
 
   async start(): Promise<void> {
     this.started = true;
-    await this.startPartition(this.partitions.get('ordinary')!);
+    const ordinary = this.partitions.get('ordinary')!;
+    const hasDshAgents = [...this.partitions.values()].some(
+      p => p.key !== 'cli-main' && p.agents.length > 0,
+    );
+    const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
+    if (!keepOrdinaryDormant) {
+      await this.startPartition(ordinary);
+    } else {
+      ordinary.state = 'dormant';
+    }
+    const cliMain = this.partitions.get('cli-main');
+    if (cliMain) {
+      await this.startPartition(cliMain);
+    }
     // One unavailable PA must not prevent unrelated Agents from starting.
-    await Promise.all([...this.partitions.values()].filter(p => p.key !== 'ordinary').map(p => this.startPartition(p).catch(this.options.onError)));
+    await Promise.all(
+      [...this.partitions.values()]
+        .filter(p => p.key !== 'ordinary' && p.key !== 'cli-main')
+        .map(p => this.startPartition(p).catch(this.options.onError)),
+    );
   }
-  async startAgent(agentId: string) { this.started = true; await this.startPartition(this.partitions.get('ordinary')!); await this.startPartition(this.forAgent(agentId)); }
+  async startAgent(agentId: string) {
+    this.started = true;
+    const target = this.forAgent(agentId);
+    if (target.key !== 'cli-main') {
+      await this.startPartition(this.partitions.get('ordinary')!);
+    }
+    await this.startPartition(target);
+  }
   async shutdown() {
     this.awaitingModelSnapshot.clear();
-    const results=await Promise.allSettled([...this.partitions.values()].map(p => p.runtime.shutdown()));
-    const failure=results.find(result=>result.status==='rejected');
-    if(failure) throw failure.reason;
+    const results = await Promise.allSettled(
+      [...this.partitions.values()]
+        .filter(p => p.state !== 'dormant' || p.runtime.available)
+        .map(p => p.runtime.shutdown()),
+    );
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
   private async startPartition(partition: RuntimePartition): Promise<void> {
-    if (partition.runtime.available) return;
+    if (partition.runtime.available) {
+      partition.state = 'available';
+      return;
+    }
     const prior = this.starting.get(partition.key); if (prior) return prior;
-    const task = partition.runtime.start().finally(() => this.starting.delete(partition.key));
+    partition.state = 'starting';
+    const task = partition.runtime.start()
+      .then(() => { partition.state = partition.runtime.available ? 'available' : 'degraded'; })
+      .catch(error => { partition.state = 'degraded'; throw error; })
+      .finally(() => this.starting.delete(partition.key));
     this.starting.set(partition.key, task); return task;
   }
   private create(key: string): RuntimePartition {
-    const partition = { key, agents: [], generation: 0 } as unknown as RuntimePartition;
+    const partition = { key, agents: [], generation: 0, state: 'dormant' as PartitionLifecycleState } as unknown as RuntimePartition;
     partition.runtime = this.options.create(partition);
+    if (partition.runtime.available) partition.state = 'available';
     this.partitions.set(key, partition);
     for (const [method, handler] of this.handlers) this.attachHandler(partition, method, handler);
     partition.runtime.onNotification((...notice) => {
@@ -233,16 +307,38 @@ export class RuntimePartitions {
     });
     return partition;
   }
-  private routeConfiguration(config: AgentConfiguration): RuntimePartition {
+  private routeConfiguration(config: AgentConfiguration, commit = false): RuntimePartition {
     const key = RuntimePartitions.key(config);
     const prior = this.agents.get(config.agentId);
-    if (prior && prior.key !== key) throw new Error('Personal binding and runtime epoch are immutable; retire the binding before replacement');
-    const partition = prior ?? this.partitions.get(key) ?? this.create(key);
-    if (config.personal && partition.agents.some(agent => agent.agentId !== config.agentId)) throw new Error('Personal runtime may contain only its bound Agent');
-    this.agents.set(config.agentId, partition); return partition;
+    if (prior && prior.key !== key) {
+      // Allow main_runtime transitions between DSH and CLI partitions while keeping personal binding immutable.
+      const priorConfig = prior.agents.find(a => a.agentId === config.agentId);
+      const personalChanged =
+        Boolean(priorConfig?.personal) !== Boolean(config.personal) ||
+        (Boolean(priorConfig?.personal) &&
+          Boolean(config.personal) &&
+          (priorConfig!.personal!.bindingId !== config.personal!.bindingId ||
+            priorConfig!.personal!.epoch !== config.personal!.epoch));
+      const isRuntimeSwitch = (prior.key === 'cli-main') !== (key === 'cli-main');
+      if (personalChanged || !isRuntimeSwitch) {
+        throw new Error('Personal binding and runtime epoch are immutable; retire the binding before replacement');
+      }
+      if (commit) {
+        const idx = prior.agents.findIndex(a => a.agentId === config.agentId);
+        if (idx !== -1) prior.agents.splice(idx, 1);
+      }
+    }
+    const partition = (prior?.key === key ? prior : undefined) ?? this.partitions.get(key) ?? this.create(key);
+    if (config.personal && key !== 'cli-main' && partition.agents.some(agent => agent.agentId !== config.agentId)) {
+      throw new Error('Personal runtime may contain only its bound Agent');
+    }
+    if (!prior || commit) {
+      this.agents.set(config.agentId, partition);
+    }
+    return partition;
   }
   private assign(config: AgentConfiguration): RuntimePartition {
-    const partition = this.routeConfiguration(config);
+    const partition = this.routeConfiguration(config, true);
     const index = partition.agents.findIndex(agent => agent.agentId === config.agentId);
     if (index === -1) partition.agents.push(config); else partition.agents[index] = config;
     return partition;
@@ -307,6 +403,7 @@ export class RuntimePartitions {
       const prepared: RuntimePartition[] = [];
       try {
         for (const partition of this.partitions.values()) {
+          if (partition.state === 'dormant' && !partition.runtime.available) continue;
           prepared.push(partition);
           const result = await partition.runtime.request(method, params) as {ready: boolean};
           if (!result.ready) throw new Error('A runtime is busy');
@@ -314,17 +411,34 @@ export class RuntimePartitions {
         return {ready: true};
       } catch { await Promise.allSettled(prepared.map(p => p.runtime.request('update.release', params))); return {ready: false}; }
     }
-    if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
+    if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {
       const ordinary = this.partitions.get('ordinary')!;
-      if (method === 'model.setup.stage' && !this.available) throw new Error('A runtime is unavailable for model configuration');
+      if (ordinary.state === 'dormant') {
+        await this.startPartition(ordinary);
+      }
+      const dshPartitions = [...this.partitions.values()].filter(
+        p => p.key !== 'cli-main' && p.state !== 'dormant',
+      );
+      if (method === 'model.setup.stage' && !dshPartitions.every(p => p.runtime.available)) {
+        throw new Error('A runtime is unavailable for model configuration');
+      }
       const result = await ordinary.runtime.request(method, params);
       if (['model.setup.stage', 'model.setup.restore'].includes(method)) {
-        for (const partition of this.partitions.values()) if (partition !== ordinary && (method !== 'model.setup.restore' || partition.runtime.available)) await partition.runtime.request(method, params);
+        for (const partition of dshPartitions) {
+          if (partition !== ordinary && (method !== 'model.setup.restore' || partition.runtime.available)) {
+            await partition.runtime.request(method, params);
+          }
+        }
       }
       if (method === 'model.setup.finish') {
         const snapshot = await ordinary.runtime.request('model.setup.snapshot', {});
-        for (const partition of this.partitions.values()) if (partition !== ordinary && partition.runtime.available) { await partition.runtime.request(method, params); await partition.runtime.request('model.setup.sync', snapshot); }
+        for (const partition of dshPartitions) {
+          if (partition !== ordinary && partition.runtime.available) {
+            await partition.runtime.request(method, params);
+            await partition.runtime.request('model.setup.sync', snapshot);
+          }
+        }
       }
       return result;
     }
@@ -350,7 +464,36 @@ export class RuntimePartitions {
       if (this.started && !partition.runtime.available) await this.startPartition(partition);
     } else if (['configuration.preview', 'configuration.catalog'].includes(method) && value.config) {
       const candidate = value.config as AgentConfiguration;
-      partition = candidate.personal ? this.forAgent(candidate.agentId) : this.partitions.get('ordinary')!;
+      if (candidate.mainRuntime && candidate.mainRuntime !== 'dsh') {
+        partition = this.partitions.get('cli-main') ?? this.create('cli-main');
+        if (this.started && !partition.runtime.available) await this.startPartition(partition);
+      } else {
+        partition = candidate.personal ? this.forAgent(candidate.agentId) : this.partitions.get('ordinary')!;
+      }
+    } else if (method === 'trajectory.prepare') {
+      const rootAgentId = typeof value.rootAgentId === 'string' ? value.rootAgentId : undefined;
+      const rootSessionId = typeof value.rootSessionId === 'string' ? value.rootSessionId : undefined;
+      const currentPartition = rootAgentId ? this.agents.get(rootAgentId) : undefined;
+      const agentConfig = currentPartition?.agents.find(a => a.agentId === rootAgentId);
+      const binding = rootSessionId
+        ? this.options.bindings().find(b => b.sessionId === rootSessionId)
+        : undefined;
+      const isHistoricalForCliAgent =
+        !!agentConfig
+        && !!agentConfig.mainRuntime
+        && agentConfig.mainRuntime !== 'dsh'
+        && (!binding || binding.conversationId?.startsWith('history:') === true);
+      if (isHistoricalForCliAgent) {
+        const dshKey = agentConfig.personal
+          ? `personal:${agentConfig.personal.bindingId}:${agentConfig.personal.epoch}`
+          : 'ordinary';
+        partition = this.partitions.get(dshKey) ?? this.create(dshKey);
+        if (this.started && (partition.state === 'dormant' || !partition.runtime.available)) {
+          await this.startPartition(partition);
+        }
+      } else {
+        partition = this.resolve(value);
+      }
     } else partition = this.resolve(value);
     if (method === 'session.ensure') {
       const id = String(value.sessionId);
@@ -368,7 +511,11 @@ export class RuntimePartitions {
       this.observers.set(id, {partition, generation}); return result;
     }
     const readOnly = method.startsWith('configuration.') || ['session.export', 'session.work.check', 'session.work.children', 'session.work.child', 'task.execution.state', 'knowledge.usage'].includes(method);
-    const result = await this.invoke(partition, method, params, decode, readOnly);
+    const effectiveParams =
+      method === 'session.submit' && partition.key !== 'cli-main' && this.options.beforeDshSubmit && typeof value.sessionId === 'string'
+        ? this.options.beforeDshSubmit(value.sessionId, value)
+        : params;
+    const result = await this.invoke(partition, method, effectiveParams, decode, readOnly);
     if (method === 'configuration.apply' && object(result).effective === true) {
       const {operationId: _operationId, fingerprint: _fingerprint, ...applied} = value;
       this.assign(applied as unknown as AgentConfiguration);

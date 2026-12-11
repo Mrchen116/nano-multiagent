@@ -44,6 +44,7 @@ function setupStatus(value: Row) {
     catalog: (value.catalog ?? []).map((p: Row) => ({ provider: p.provider, display_name: p.display_name ?? p.provider, models: (p.models ?? []).map((m: Row) => fields(m, ['id', 'name', 'contextWindow', 'maxTokens', 'inputModalities'])) })),
     ...(Array.isArray(value.discovered_models) ? { discovered_models: value.discovered_models.map((m: Row) => fields(m, ['id', 'name', 'context_window', 'max_tokens', 'input'])) } : {}),
     default_model: value.default_model ?? '', workspace_base: value.workspace_base ?? '',
+    ...(Array.isArray(value.main_runtimes) ? { main_runtimes: value.main_runtimes } : {}),
     ...(value.operation ? { operation: { ...fields(value.operation, ['id', 'state', 'code', 'url', 'message']), ...(value.operation.error ? { error: error(value.operation.error) } : {}) } } : {}),
     ...(value.error ? { error: error(value.error) } : {}),
   };
@@ -56,7 +57,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     const user = ctx.identity.authenticateRequest(req);
     return {
       nodes: all(ctx.db, 'SELECT node_id,node_name,alias,status FROM nodes WHERE owner_id=? AND revoked_at IS NULL ORDER BY rowid', user.owner_id),
-      agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
+      agents: all(ctx.db, 'SELECT agent_id,display_name,node_id,default_model,workspace_root,work_mode,main_runtime FROM agent_profiles WHERE owner_id=? AND is_stale=0 ORDER BY rowid', user.owner_id),
       install: installMaterials(ctx.publicUrl, releaseDirectory, iosDownloadUrl, {
         allowPrivateHttp: ctx.allowPrivateHttp,
         releaseBaseUrl: ctx.releaseBaseUrl,
@@ -72,7 +73,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: ImContext, r
     };
     owned();
     const input = body(req);
-    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover'].includes(input.action)) fail(422, 'invalid setup action');
+    if (!['status', 'save', 'remove', 'login', 'cancel', 'discover', 'refresh_cli'].includes(input.action)) fail(422, 'invalid setup action');
     const payload = fields(input, ['action', 'revision', 'provider', 'source', 'display_name', 'protocol', 'base_url', 'model', 'api_key']);
     for (const value of Object.values(payload)) if (typeof value !== 'string') fail(422, 'setup values must be text');
     if (input.models !== undefined) {

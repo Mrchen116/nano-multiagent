@@ -2,8 +2,15 @@ import {z} from 'zod';
 import {imJsonOperation} from './im-json-operation.js';
 import {encodeImQuery, type ImQueryValue} from './im-http-query.js';
 import type {ImHttpRouteTemplate} from './im-http-routes.js';
+import {cliWorkerRuntimes} from './worker-runtimes.js';
 
 const text = z.string(), session = z.object({session_id:text.min(1)});
+export const trajectoryUnsupportedErrorSchema = z.object({
+  code: z.literal('trajectory_unsupported_for_runtime'),
+  runtime: z.enum(cliWorkerRuntimes),
+  message: text,
+});
+export type TrajectoryUnsupportedError = z.output<typeof trajectoryUnsupportedErrorSchema>;
 export const trajectoryAttachmentSource = z.discriminatedUnion('kind', [
   z.looseObject({kind:z.literal('workspace')}), z.looseObject({kind:z.literal('chat'), conversationId:text, messageId:text, url:text}),
 ]);

@@ -31,7 +31,7 @@ import {
   effectiveReasoningModel,
   isStaleReasoningEffort,
 } from "./model-reasoning-field";
-import { normalizedAgentFields } from "./agent-draft-fields";
+import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -182,6 +182,7 @@ function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOn
         features: effectiveFeatures,
         tool_ids: effectiveSelectedTools(draft, catalog),
         ...(draft.work_mode === "global" ? { work_mode: "global" as const } : {}),
+        ...(draft.main_runtime && draft.main_runtime !== "dsh" ? { main_runtime: draft.main_runtime } : {}),
         skill_ids: draft.skills,
         skills_selection_mode: "explicit_denylist"
       }, controller.signal);
@@ -196,7 +197,7 @@ function AgentPromptPreview({ agentId, draft, catalog, effectiveFeatures, readOn
   useEffect(() => {
     if (previewOpen && !readOnly) return schedulePromptPreview(fetchPreview);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
+  }, [readOnly, previewOpen, draft.features, draft.work_mode, draft.main_runtime, draft.tool_allowlist, draft.skills, draft.skills_selection_mode]);
 
   return (
     <PreviewDisclosure
@@ -1196,7 +1197,9 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   );
   const validationErrors = useMemo(() => (normalizedDraft ? validateDraft(normalizedDraft) : {}), [normalizedDraft]);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
-  const hasStaleReasoning = detailQuery.data?.liveCapabilities === true && !readOnly && isStaleReasoningEffort(
+  const isExternalCli = (draft?.main_runtime ?? "dsh") !== "dsh";
+  const mainRuntimes = capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? [];
+  const hasStaleReasoning = !isExternalCli && detailQuery.data?.liveCapabilities === true && !readOnly && isStaleReasoningEffort(
     modelOptions,
     effectiveReasoningModel(draft?.default_model ?? null, platformDefaultModel),
     draft?.reasoning_effort ?? null,
@@ -1207,9 +1210,14 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   );
   const fixedTools = catalog.fixed_tools;
   const absent = (names: string[], options: {name: string}[]) => names.filter(name => !options.some(option => option.name === name));
-  const missingModels = absent([draft?.default_model, ...(draft?.model_fallbacks ?? [])].filter((name): name is string => !!name), modelOptions);
+  const missingModels = isExternalCli ? [] : absent([draft?.default_model, ...(draft?.model_fallbacks ?? [])].filter((name): name is string => !!name), modelOptions);
+  const switchingMainRuntime = Boolean(
+    draft && baseConfig.current && (draft.main_runtime ?? "dsh") !== (baseConfig.current.main_runtime ?? "dsh"),
+  );
   const sanitizedAllowlist = normalizedDraft?.tool_allowlist ?? [];
-  const missingTools = absent(sanitizedAllowlist.filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
+  const missingTools = switchingMainRuntime
+    ? []
+    : absent(sanitizedAllowlist.filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
   const effectiveTools = useMemo(
     () => (draft ? effectiveSelectedTools({ ...draft, tool_allowlist: sanitizedAllowlist }, catalog) : []),
     [draft, sanitizedAllowlist, catalog],
@@ -1237,6 +1245,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   const [confirmingScopeWiden, setConfirmingScopeWiden] = useState(false);
+  const [confirmingRuntimeSwitch, setConfirmingRuntimeSwitch] = useState(false);
   const workerPolicyError = useMemo(
     () =>
       validateWorkerPolicyDraft(
@@ -1246,8 +1255,9 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         zh,
         detailQuery.data?.display.data?.revoked_runtimes,
         draft?.default_model ?? platformDefaultModel,
+        draft?.main_runtime ?? "dsh",
       ),
-    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel],
+    [draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
   const refreshWorkersMutation = useMutation({
@@ -1292,6 +1302,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
     },
     onSuccess: async (updated) => {
       setConfirmingScopeWiden(false);
+      setConfirmingRuntimeSwitch(false);
       setApplyPending(false);
       setErrorMessage(null);
       markSaved();
@@ -1513,6 +1524,12 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
       try { await roleEditor.save(); }
       catch { return; } // The role field retains its draft and reports the failure.
     }
+    const currentSavedRuntime = detailQuery.data?.config.main_runtime ?? "dsh";
+    const nextRuntime = normalizedDraft.main_runtime ?? "dsh";
+    if (configDirty && currentSavedRuntime !== nextRuntime) {
+      setConfirmingRuntimeSwitch(true);
+      return;
+    }
     const currentSavedScope = detailQuery.data?.config.collaboration_scope ?? "team";
     if (configDirty && currentSavedScope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
       setConfirmingScopeWiden(true);
@@ -1523,9 +1540,11 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   }
 
   const features = (capabilities.features ?? []).filter(feature =>
-    personal || (feature.modes
-      ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
-      : draft.work_mode === "global" || feature.key !== "proactive_planning"),
+    (!isExternalCli || feature.key !== "plugin_management") && (
+      personal || (feature.modes
+        ? feature.modes.includes(draft.work_mode === "single_thread" ? "single_thread" : "global")
+        : draft.work_mode === "global" || feature.key !== "proactive_planning")
+    ),
   );
   const capabilitiesKnown = detailQuery.data?.liveCapabilities === true;
   const effectiveFeatures = resolveEffectiveFeatures(draft, features, catalog, capabilitiesKnown);
@@ -1618,7 +1637,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             ["channels", t("agents.detail.sections.channels")],
             ...(draft.work_mode === "global" ? [["events", t("agents.detail.sections.events")]] : []),
             ["skills", t("agents.detail.sections.skills")],
-            ["plugins", t("agents.detail.sections.plugins")],
+            ...(!isExternalCli ? [["plugins", t("agents.detail.sections.plugins")]] : []),
             ["sessions", t("agents.detail.sections.sessions")],
           ] as Array<[AgentDetailSection, string]>).map(([section, label]) => (
             <button
@@ -1645,7 +1664,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           <AgentWorkPanel agentId={agentId} agentName={draft.display_name} />
         ) : activeSection === "skills" ? (
           <AgentSkillsUsagePanel agentId={agentId} />
-        ) : activeSection === "plugins" ? (
+        ) : activeSection === "plugins" && !isExternalCli ? (
           <AgentPluginsPanel agentId={agentId} readOnly={settings.connectionReadOnly} />
         ) : activeSection === "overview" ? (
           <AgentOverviewPanel config={detailQuery.data!.config} model={platformDefaultModel} nodeName={displayedNodeName} nodeState={displayedNodeStatus} personal={personal} onConfigure={() => setActiveSection("config")} />
@@ -1705,6 +1724,11 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             models={availableModels}
             platformDefaultModel={platformDefaultModel}
             reasoningModels={modelOptions}
+            mainRuntimes={mainRuntimes}
+            personal={personal}
+            onMainRuntimeChange={(nextRuntime) => {
+              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal));
+            }}
             disabled={readOnly}
             reasoning={{
               idPrefix: "detail-agent", applyPending, capabilitiesKnown: detailQuery.data?.liveCapabilities === true && !readOnly,
@@ -1715,6 +1739,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           >
             <WorkerPolicyField
               workMode={draft.work_mode ?? "global"}
+              mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
               nodeCatalog={capabilities.worker_runtimes ?? []}
               dshModelOptions={availableModels}
@@ -1740,12 +1765,14 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
         {capabilityEditor.toast}
         <section className="im-agent-card">
           <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
-          <ApprovalModeField
-            inheritedRules={capabilities.inherited_approval_rules}
-            disabled={readOnly}
-            value={draft.approval_mode}
-            onChange={approval_mode => editDraft({ approval_mode })}
-          />
+          {!isExternalCli && (
+            <ApprovalModeField
+              inheritedRules={capabilities.inherited_approval_rules}
+              disabled={readOnly}
+              value={draft.approval_mode}
+              onChange={approval_mode => editDraft({ approval_mode })}
+            />
+          )}
           {canManageRole && <AgentRoleEditor editor={roleEditor} />}
           <AgentFeatureField
             features={features}
@@ -1775,6 +1802,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             value={draft.collaboration_scope}
             savedScope={detailQuery.data?.config.collaboration_scope ?? "team"}
             personal={personal}
+            mainRuntime={draft.main_runtime ?? "dsh"}
             readOnly={readOnly}
             onChange={collaboration_scope => editDraft({ collaboration_scope })}
           />
@@ -1884,14 +1912,16 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
               readOnly={readOnly}
               label={t("agents.form.access.tools")}
               labelAction={
-                <button
-                  type="button"
-                  className="inline-flex min-h-8 items-center gap-1 rounded px-1 text-sm text-[var(--im-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)]"
-                  onClick={() => setActiveSection("plugins")}
-                >
-                  {t("agents.plugins.manage")}
-                  <span aria-hidden="true">→</span>
-                </button>
+                !isExternalCli ? (
+                  <button
+                    type="button"
+                    className="inline-flex min-h-8 items-center gap-1 rounded px-1 text-sm text-[var(--im-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)]"
+                    onClick={() => setActiveSection("plugins")}
+                  >
+                    {t("agents.plugins.manage")}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                ) : undefined
               }
               {...agentToolChoices(capabilities.tools, effectiveTools, fixedTools, missingTools)}
               isLoading={detailQuery.isLoading}
@@ -1977,6 +2007,52 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
           </div>
         </footer>
       ) : null}
+      {confirmingRuntimeSwitch && normalizedDraft && (
+        <div className="chat-modal-backdrop" role="presentation">
+          <section
+            className="chat-modal"
+            role="dialog"
+            aria-modal="true"
+            data-testid="runtime-switch-confirm-modal"
+            aria-labelledby="agent-runtime-switch-title"
+          >
+            <header className="chat-modal-header bg-white">
+              <h2 id="agent-runtime-switch-title">{t("agents.form.behavior.runtimeSwitchTitle")}</h2>
+            </header>
+            <div className="chat-modal-body">
+              <p className="m-0 text-sm text-slate-600">
+                {t("agents.form.behavior.runtimeSwitchBody")}
+              </p>
+            </div>
+            <footer className="chat-modal-footer bg-white">
+              <button
+                className="chat-modal-btn-ghost"
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => setConfirmingRuntimeSwitch(false)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                className="chat-modal-btn-primary"
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => {
+                  setConfirmingRuntimeSwitch(false);
+                  const currentSavedScope = detailQuery.data?.config.collaboration_scope ?? "team";
+                  if (currentSavedScope === "owner_only" && normalizedDraft.collaboration_scope !== "owner_only") {
+                    setConfirmingScopeWiden(true);
+                    return;
+                  }
+                  mutation.mutate(normalizedDraft);
+                }}
+              >
+                {t("agents.form.behavior.runtimeSwitchConfirm")}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
       {confirmingScopeWiden && normalizedDraft && (
         <div className="chat-modal-backdrop" role="presentation">
           <section className="chat-modal" role="dialog" aria-modal="true" aria-labelledby="agent-scope-widen-title">
