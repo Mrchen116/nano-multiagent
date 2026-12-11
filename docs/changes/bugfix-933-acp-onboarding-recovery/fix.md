@@ -1,4 +1,4 @@
-# bugfix-932: ACP 慢启动与开箱失败恢复
+# bugfix-933: ACP 慢启动与开箱失败恢复
 
 ## Relations
 
@@ -30,7 +30,7 @@
 |---|---|---|---|
 | 修复与恢复体验 | 慢启动是否获合理预算；失败能否诊断/编辑/重试并恢复继续；是否保留就绪保护和脱敏 | change-code-review + frontend-experience-review | Node 真实 ACP fixture、IM RPC 时限测试、前端交互回归及隔离浏览器实际页面 |
 
-**关键旅程录屏**：保留修前失败状态与修后同路径恢复画面；Windows 专有 CodeAgentCLI 实调不以本机 fixture 冒充。
+**关键旅程录屏**：修前由基线失败回归复现，修后提供真实恢复链路录屏；Windows 专有 CodeAgentCLI 实调不以本机 fixture 冒充。
 
 ## 修复
 
@@ -46,3 +46,9 @@ M1-fix 将 ACP 默认探测预算改为 30s（Codex/Claude 原预算不变），
 - 隔离脚本 e2e-up 启动真实 IM + Node（零 API、无 Agent、隔离身份/数据）；本机内置 CLI 由测试 PATH 桩返回未登录，不改真实登录状态。ACP 使用仓库真实 stdio fixture，35000ms 延迟导致 30s 超时，再经浏览器编辑为 8500ms，真实保存/探测后就绪并进入命名页。
 - Chromium 1280×900 原始截图/录屏位于 worktree output/playwright；同页面适用于 Web/Desktop 共享前端。未独立复测 Windows CodeAgentCLI 本体、原生 WebView 或真实模型回复；这次不改原生宿主，不把 fixture 作为上游本体实测。
 
+
+## 基线同步与扩展验证
+
+- 最终集成基线更新为 preview 5753a1ff1，无冲突；其增量为 CLI 执行 ledger/session.status/live tool summaries，不改本次探测、RPC预算或开箱页面。
+- preview 已有 feat-932，发现后从当前 preview checkout 重新原子保留编号 bugfix-933；最初933之前的本机路径与证据仍使用 bugfix-932，保留原始定位。
+- pnpm typecheck 通过；文档完整性检查通过。前端全量为182文件通过/7失败（1682通过/9失败）；e1ec00169基线对同7文件复跑，cli-main-runtime.test.tsx 的 onboarding-cli-panel 查找失败稳定复现，其余6文件当前重跑35 tests全部通过。该基线测试问题不在本次范围，不宣称前端全量通过。
