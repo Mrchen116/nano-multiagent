@@ -7,8 +7,10 @@ import { testAuthUser } from "../../test/auth-user";
 import { JoinPage } from "./join-page";
 import { RegisterPage } from "./register-page";
 import { MembershipPage } from "./membership-page";
+import { OAuthCompletePage } from "./oauth-complete-page";
+import * as authApi from "./auth-api";
 import { useAuthStore } from "./auth-store";
-import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
+import { DEFAULT_AUTH_CONFIG, getCachedAuthConfig, setAuthConfigCacheForTest } from "./use-auth-config";
 
 const config = {...DEFAULT_AUTH_CONFIG,team_name:"Design Crew",public_application_enabled:true};
 const applicant = testAuthUser("applicant","lin","Lin",{membership_status:"pending",team_role:null,owned_node_ids:[]});
@@ -16,14 +18,40 @@ const json = (value:unknown,status=200) => Response.json(value,{status});
 function mount(path:string) {
   return render(<MemoryRouter initialEntries={[path]}><Routes>
     <Route path="/register" element={<RegisterPage/>}/><Route path="/join" element={<JoinPage/>}/><Route path="/membership" element={<MembershipPage/>}/>
+    <Route path="/auth/oauth/complete" element={<OAuthCompletePage/>}/>
     <Route path="/onboarding" element={<p>First setup</p>}/><Route path="/chat" element={<p>Crew chats</p>}/><Route path="/login" element={<p>Sign in page</p>}/>
   </Routes></MemoryRouter>);
 }
 beforeEach(() => {
   setLanguage("en");useAuthStore.getState().clear();setAuthConfigCacheForTest(config);
+  vi.spyOn(authApi, "getAuthConfig").mockImplementation(async () => getCachedAuthConfig() ?? config);
   useAuthStore.setState({hydrated:true,hydrationError:false});
 });
 afterEach(() => {vi.useRealTimers();vi.restoreAllMocks();setAuthConfigCacheForTest(null);});
+
+it.each(["invite_invalid", "invite_required"])("returns an OAuth %s admission failure to the joining flow", async error => {
+  window.location.hash = `#error=${error}`;
+  setAuthConfigCacheForTest({...config, public_application_enabled:false});
+  mount("/auth/oauth/complete");
+  expect(await screen.findByRole("heading", {name:error === "invite_invalid" ? "This invitation is no longer valid" : "Design Crew is invitation only"})).toBeVisible();
+  expect(screen.queryByText("Sign in page")).toBeNull();
+  expect(window.location.hash).toBe("");
+});
+
+it.each(["", "%20%20"])("does not turn a supplied empty invitation into an application (%s)", async code => {
+  mount(`/register?invite=${code}`);
+  expect(await screen.findByRole("heading", {name:"This invitation is no longer valid"})).toBeVisible();
+  expect(screen.queryByRole("button", {name:"Submit application"})).toBeNull();
+});
+
+it("revalidates the joining policy cached before another administrator opened applications", async () => {
+  vi.mocked(authApi.getAuthConfig).mockRestore();
+  setAuthConfigCacheForTest({...config, public_application_enabled:false});
+  const fetch = vi.spyOn(globalThis,"fetch").mockResolvedValue(json(config));
+  mount("/join");
+  expect(await screen.findByRole("link", {name:"Apply to join"})).toBeVisible();
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/auth/config"))).toBe(true);
+});
 
 it("shows the team and approval requirement, registers once and stays restricted", async () => {
   const fetch = vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {

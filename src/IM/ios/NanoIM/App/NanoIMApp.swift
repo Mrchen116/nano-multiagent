@@ -138,9 +138,9 @@ struct NanoIMApp: App {
             }
             .alert(L("切换团队并加入？", "Switch teams to join?"), isPresented: Binding(
                 get: { model.pendingInviteSwitch != nil }, set: { if !$0 { model.pendingInviteSwitch = nil } }
-            ), presenting: model.pendingInviteSwitch) { _ in
+            ), presenting: model.pendingInviteSwitch) { invite in
                 Button(L("取消", "Cancel"), role: .cancel) { model.pendingInviteSwitch = nil }
-                Button(L("前往团队", "Continue to team")) { Task { await model.confirmInviteSwitch() } }
+                Button(L("前往团队", "Continue to team")) { Task { await model.confirmInviteSwitch(invite) } }
             } message: { invite in
                 Text(L("将前往 \(invite.origin.host ?? invite.origin.absoluteString) 加入团队，不会携带当前团队的登录状态。", "Continue to \(invite.origin.host ?? invite.origin.absoluteString). Your current team's credentials will not be shared."))
             }
@@ -459,8 +459,9 @@ final class AppModel {
         } catch { inviteAlertError = error.localizedDescription }
     }
 
-    func confirmInviteSwitch() async {
-        guard let invite = pendingInviteSwitch, !busy else { return }
+    func confirmInviteSwitch(_ invite: PendingServerSwitch) async {
+        // SwiftUI clears the presentation binding before the asynchronous task can resume.
+        guard !busy else { return }
         pendingInviteSwitch = nil
         busy = true; defer { busy = false }
         do {

@@ -95,7 +95,7 @@
 
 #### Scenario: 所有者或管理员查看、批准或拒绝申请
 - **WHEN** 所有者或管理员读取 `GET /im/v1/company/members?status=pending`
-- **THEN** 返回全部待审批申请人
+- **THEN** 按游标分页返回待审批申请人，每次最多 50 条；通过 next_cursor 可读取全部申请人
 - **WHEN** 所有者或管理员调用 `POST /im/v1/company/members/:id/approve` 或 `POST /im/v1/company/members/:id/reject`
 - **THEN** 申请人分别成为 `active` 或 `rejected`，在线的所有者与管理员收到更新后的 `pending_count`
 - **AND** 拒绝只能作用于 `pending` 账号；普通成员不能列出、批准或拒绝申请
@@ -130,7 +130,7 @@
 - **WHEN** `pending`、`rejected` 或 `suspended` 账号登录，或请求 `GET /im/v1/auth/me`、刷新令牌、退出登录，或读取、修改本人资料与密码
 - **THEN** 请求正常处理，客户端据 `membership_status` 显示待审批、申请未通过或“账号已被停用”状态；`pending` 与 `rejected` 账号还可调用 `POST /im/v1/team/redeem-invite`，`suspended` 账号调用时被拒绝
 - **WHEN** 同一账号请求会话、消息、联系人、成员、Agent、节点、Work、任务、附件等其他数据面接口
-- **THEN** 返回 `403 team_membership_required`，不泄露团队内容；服务端不为其建立实时 WebSocket 通道
+- **THEN** 返回 `403 company_membership_required`，不泄露团队内容；服务端不为其建立实时 WebSocket 通道
 
 #### Scenario: 批准后无需重新登录即可进入团队
 - **WHEN** 管理员批准一个已登录的待审批账号
@@ -359,7 +359,7 @@ Web 账号页以个人身份、自定义圆形图片头像管理、显示名编�
 
 ### Requirement: 数据面按登录身份、聊天成员与资源管理归属确定访问
 
-普通真人请求中，除 `/im/v1/auth/*` 外,所有数据面路由(`me` / conversations / messages / agents / nodes 等)要求合法 Bearer access token 和有效团队成员账号（`active`），待审批、已拒绝或已停用账号返回 `403 team_membership_required`;缺失或非法 token 返回 401。默认聊天列表按成员关系及双方 Agent owner 的只读观察资格；详情、消息、历史与受保护附件核对会话可见范围：有效团队成员可读公开群，私密群和普通私聊仅成员可读；恰含两个可协作 Agent 的私聊允许双方有效真人 owner 只读观察；一个 PA 与一个真人的私聊允许该 PA 主人按 [personal-agent](../../../../specs/im/personal-agent.md) 只读观察，无资格返回 404；写入还须未解散会话的成员资格，且一对一对象为他人「私有」Agent 或当前无共同未解散私密群的他人「项目级」Agent 时禁止写入；Agent／Gateway 配置保持 owner 管理归属。联系人目录返回本人及本人名下全部可用助手，有效团队成员还可按 [统一权限矩阵](../../../../specs/im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核) 发现其他有效团队成员、其设为「团队公开」的普通 Agent 与已激活 PA、以及与查看者共同处于至少一个未解散私密群的「项目级」普通 Agent（隐藏他人「私有」助手及圈外「项目级」助手）；全局 Agent Work 的完整读取以 [agent-work](../../../../specs/im/agent-work.md) 为准，不因此放开原聊天或管理操作。Gateway 机器数据入口另接受绑定当前已注册连接的运行凭据，范围见 [gateway-relay](../../../../specs/im/gateway-relay.md)，不能用于真人账号／配置管理。请求主体身份取自服务端验证的 token,不接受 `?user_id=` 之类的查询参数作为信任锚。
+普通真人请求中，除 `/im/v1/auth/*` 外,所有数据面路由(`me` / conversations / messages / agents / nodes 等)要求合法 Bearer access token 和有效团队成员账号（`active`），待审批、已拒绝或已停用账号返回 `403 company_membership_required`;缺失或非法 token 返回 401。默认聊天列表按成员关系及双方 Agent owner 的只读观察资格；详情、消息、历史与受保护附件核对会话可见范围：有效团队成员可读公开群，私密群和普通私聊仅成员可读；恰含两个可协作 Agent 的私聊允许双方有效真人 owner 只读观察；一个 PA 与一个真人的私聊允许该 PA 主人按 [personal-agent](../../../../specs/im/personal-agent.md) 只读观察，无资格返回 404；写入还须未解散会话的成员资格，且一对一对象为他人「私有」Agent 或当前无共同未解散私密群的他人「项目级」Agent 时禁止写入；Agent／Gateway 配置保持 owner 管理归属。联系人目录返回本人及本人名下全部可用助手，有效团队成员还可按 [统一权限矩阵](../../../../specs/im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核) 发现其他有效团队成员、其设为「团队公开」的普通 Agent 与已激活 PA、以及与查看者共同处于至少一个未解散私密群的「项目级」普通 Agent（隐藏他人「私有」助手及圈外「项目级」助手）；全局 Agent Work 的完整读取以 [agent-work](../../../../specs/im/agent-work.md) 为准，不因此放开原聊天或管理操作。Gateway 机器数据入口另接受绑定当前已注册连接的运行凭据，范围见 [gateway-relay](../../../../specs/im/gateway-relay.md)，不能用于真人账号／配置管理。请求主体身份取自服务端验证的 token,不接受 `?user_id=` 之类的查询参数作为信任锚。
 
 #### Scenario: 无 token 的数据面请求返回 401
 - **WHEN** 浏览器前端未带 Bearer 调 `GET /im/v1/me` / `/im/v1/conversations` / `/im/v1/agents` / `/im/v1/nodes`

@@ -44,7 +44,7 @@ export function setAuthConfigCacheForTest(config: AuthConfig | null) {
 }
 
 /** Load instance authentication capabilities from GET /im/v1/auth/config with retry on transient failure. */
-export function useAuthConfig(enabled = true) {
+export function useAuthConfig(enabled = true, revalidateOnMount = false) {
   const [config, setConfig] = useState<AuthConfig | null>(cachedConfig);
   const [loading, setLoading] = useState<boolean>(enabled && cachedConfig === null);
   const [error, setError] = useState<boolean>(false);
@@ -75,10 +75,11 @@ export function useAuthConfig(enabled = true) {
     if (cachedConfig) {
       setConfig(cachedConfig);
       setLoading(false);
+      if (revalidateOnMount) void load();
       return;
     }
     void load();
-  }, [enabled, load]);
+  }, [enabled, load, revalidateOnMount]);
 
   useEffect(() => {
     if (!enabled) return;

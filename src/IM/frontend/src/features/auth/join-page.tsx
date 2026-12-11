@@ -9,7 +9,7 @@ import { useAuthConfig } from "./use-auth-config";
 export function JoinPage() {
   const { t } = useTranslation();
   const [params] = useSearchParams();
-  const {config,error,retry} = useAuthConfig();
+  const {config,error,retry} = useAuthConfig(true, true);
   if (config?.setup_required) return <Navigate to="/setup" replace />;
   const invalid = params.get("reason") === "invalid";
   const open = config?.public_application_enabled === true;

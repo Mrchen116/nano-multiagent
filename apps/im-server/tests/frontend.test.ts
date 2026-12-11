@@ -27,7 +27,7 @@ it("never caches the frontend entrypoint on direct or SPA routes", async () => {
     });
     expect(setup.statusCode).toBe(201);
 
-    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup"]) {
+    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup", "/join", "/join?reason=invalid"]) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toContain("no-store");

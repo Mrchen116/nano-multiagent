@@ -278,6 +278,20 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertEqual(afterSuspended, beforeSuspended)
     }
 
+    func testConfirmedTeamInviteSurvivesTheAlertBindingDismissal() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        let confirmed = try XCTUnwrap(model.pendingInviteSwitch)
+        model.pendingInviteSwitch = nil
+        await model.confirmInviteSwitch(confirmed)
+        XCTAssertEqual(model.client.baseURL, confirmed.origin)
+        XCTAssertEqual(model.inviteRegistration?.code, "INVITE-123")
+        XCTAssertNil(model.user)
+        let previewCalls = await transport.previewCalls
+        XCTAssertEqual(previewCalls, 1)
+    }
+
     private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true, membershipStatus: String? = nil) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
@@ -301,7 +315,8 @@ final class AppLocalBootstrapTests: XCTestCase {
             if let openGate { await openGate.enter() }
             return try ChatRepository.open(partition, location: location, legacyAttemptRoot: base.appendingPathComponent("legacy"))
         }) { _ in location }
-        let model = AppModel(client: client, storage: controller)
+        let model = AppModel(client: client, storage: controller, transportOverride: transport,
+                             credentialsFactory: { _ in LockedMemoryCredentials() })
         models.append(model)
         return (model, transport)
     }
@@ -311,11 +326,18 @@ private actor BootstrapTransport: HTTPTransport {
     private var user: AuthUser
     func setMembership(_ status: String) { user.membership_status = status }
     private(set) var requests = 0
+    private(set) var previewCalls = 0
     init(user: AuthUser) { self.user = user }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests += 1
         let data: Data
-        if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
+        if request.url!.path.hasSuffix("/invite-preview") {
+            previewCalls += 1
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            data = Data(#"{"valid":true,"team_name":"Other Crew"}"#.utf8)
+        } else if request.url!.path.hasSuffix("/logout") {
+            data = Data("{}".utf8)
+        } else if request.url!.path.hasSuffix("/refresh") || request.url!.path.hasSuffix("/login") {
             data = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
         } else if request.url!.path.hasSuffix("/me") { data = try wireFixture(user) }
         else { throw URLError(.notConnectedToInternet) }

@@ -51,10 +51,10 @@ export function OAuthCompletePage() {
     if (error) {
       pendingExchange = null;
       window.history.replaceState(null, "", window.location.pathname);
-      const target =
-        error === "invite_code_required" || error === "invite_code_invalid" || error === "registration_closed"
-          ? "/register"
-          : "/login";
+      const target = error === "invite_invalid" || error === "invite_code_invalid"
+        ? "/join?reason=invalid"
+        : error === "invite_required" || error === "invite_code_required" || error === "registration_closed"
+          ? "/join" : "/login";
       navigate(target, { replace: true, state: { oauthError: error, from: returnTo } });
       return () => {
         active = false;

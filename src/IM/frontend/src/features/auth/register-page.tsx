@@ -39,7 +39,7 @@ export function RegisterPage() {
   const cooldown = useAuthCooldown();
   const codeCooldown = useAuthCooldown();
   const codeRateLimit = useAuthCooldown();
-  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig();
+  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(true, true);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
   const [step, setStep] = useState<RegistrationStep>("email");
@@ -76,7 +76,7 @@ export function RegisterPage() {
   const passwordRef = useRef<HTMLInputElement>(null);
 
   const emailRequired = config.email_verification_required;
-  const invited = Boolean(inviteCode);
+  const invited = searchParams.has("invite");
   const teamName = (invitePreview?.code === inviteCode ? invitePreview.team_name : undefined) || config.team_name;
   const joiningTitle = t(invited ? "teamJoin.invitedTitle" : "teamJoin.applicationTitle", {name:teamName});
   const joiningSubtitle = t(invited ? "teamJoin.invitedSubtitle" : "teamJoin.applicationSubtitle");
@@ -192,6 +192,8 @@ export function RegisterPage() {
         }
         setFieldErrors((prev) => ({ ...prev, [mapped.field]: mapped.code }));
         setResponseErrorField(mapped.field);
+      } else if (error instanceof AuthApiError && error.code === "invite_required") {
+        navigate("/join", {replace:true});
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
         setFormError("registrationClosed");
       } else {
@@ -284,6 +286,8 @@ export function RegisterPage() {
         }
         setFieldErrors({ [fieldFeedback.field]: fieldFeedback.code });
         setResponseErrorField(fieldFeedback.field);
+      } else if (error instanceof AuthApiError && error.code === "invite_required") {
+        navigate("/join", {replace:true});
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
         setFormError("registrationClosed");
       } else {
@@ -313,6 +317,8 @@ export function RegisterPage() {
   if (loadedConfig?.setup_required) {
     return <Navigate to="/setup" replace />;
   }
+
+  if (invited && !inviteCode) return <Navigate to="/join?reason=invalid" replace />;
 
   if (!loadedConfig || (invited && invitePreview?.code !== inviteCode)) {
     return <AuthPageFrame intent="register" title={t("teamJoin.loadingTitle")} subtitle={t("teamJoin.loadingHint")} footer={footer}>

@@ -7,6 +7,7 @@ import { createMemoryRouter, MemoryRouter, Navigate, RouterProvider } from "reac
 import { setLanguage } from "../../i18n";
 import { LoginPage } from "./login-page";
 import { RegisterPage } from "./register-page";
+import * as authApi from "./auth-api";
 import { AUTH_STORAGE_KEY, useAuthStore } from "./auth-store";
 import { DEFAULT_AUTH_CONFIG, setAuthConfigCacheForTest } from "./use-auth-config";
 
@@ -30,6 +31,7 @@ describe("auth form experience", () => {
     localStorage.clear();
     setLanguage("en");
     setAuthConfigCacheForTest({...DEFAULT_AUTH_CONFIG,team_name:"Test Crew",public_application_enabled:true});
+    vi.spyOn(authApi, "getAuthConfig").mockResolvedValue({...DEFAULT_AUTH_CONFIG,team_name:"Test Crew",public_application_enabled:true});
     useAuthStore.getState().clear();
   });
 
