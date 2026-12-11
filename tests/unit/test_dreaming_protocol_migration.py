@@ -51,6 +51,7 @@ def fixture(tmp_path):
                 "agents": [
                     {
                         "agent_id": "a",
+                        "custom_prompt": "企业助手",
                         "workspace_root": str(workspace),
                         "knowledge": {
                             "dreaming": {
@@ -62,8 +63,10 @@ def fixture(tmp_path):
                         "features": {"dreaming": False},
                     }
                 ]
-            }
-        )
+            },
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
     )
     return config, domain, tmp_path / "backup", memory
 
@@ -82,7 +85,8 @@ def test_upgrade_preserves_activation_receipts_documents_and_new_progress(tmp_pa
     assert (backup / "workspaces/0/memory/MEMORY.md").read_bytes() == before
     run = json.loads((domain / "runs/partial.json").read_text())["record"]
     assert run["planRetired"] and run["receipts"][0]["saved"]
-    agent = yaml.safe_load(config.read_text())["agents"][0]
+    agent = yaml.safe_load(config.read_bytes())["agents"][0]
+    assert agent["custom_prompt"] == "企业助手"
     assert agent["knowledge"]["dreaming"] == {"maxInputTokens": 2000}
     assert agent["features"]["dreaming"] is False
     owner["streams"]["root"]["cursor"] = 100

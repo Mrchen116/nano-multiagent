@@ -1,7 +1,7 @@
 import { desktopRequest } from '@nano/product-contracts/desktop-http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -271,11 +271,44 @@ export async function prepareDesktopUpdate(
   const execNode = existsSync(nodeBin) ? nodeBin : process.execPath;
   const layoutScript = join(finalRuntimeRoot, 'layout.mjs');
   const hasLayout = existsSync(layoutScript);
-  let published = false;
-  if (!existsSync(finalVersionRoot)) {
-    const appArchive = join(cacheDir, `${desc.app.sha256}-${desc.app.name}`);
-    await downloadVerifiedAsset(desc.app.download_url, appArchive, desc.app.sha256, signal, opts);
-    await onInstalling();
+  const ready = join(finalVersionRoot, '.ready');
+  async function finishVersion(): Promise<Error | undefined> {
+    if (!matches(await loadNodeRelease(finalVersionRoot), target)) {
+      throw new Error('Installed desktop version does not match the selected target');
+    }
+    if (existsSync(ready)) return;
+    if (hasLayout) {
+      try {
+        await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
+      } catch (error) {
+        // Only the verifier's rejection establishes a bad layout. Cancellation or spawn failure is retryable in place.
+        if (signal?.aborted || typeof (error as {code?: unknown}).code !== 'number') throw error;
+        if (existsSync(ready)) return;
+        const rejected = join(versionsDir, '.rejected-' + randomUUID());
+        await renameWithRetry(finalVersionRoot, rejected);
+        await rm(rejected, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+        return error as Error;
+      }
+    }
+    await atomicPrivate(ready, `${target.sha256}\n`);
+  }
+
+  const result = { versionRoot: finalVersionRoot, runtimeReused };
+  const appArchive = join(cacheDir, `${desc.app.sha256}-${desc.app.name}`);
+  const fetchApp = () => downloadVerifiedAsset(desc.app.download_url, appArchive, desc.app.sha256, signal, opts);
+  const fetched = !existsSync(finalVersionRoot);
+  if (fetched) await fetchApp();
+  await onInstalling();
+
+  // Updates from different node configurations share the slot and must agree on recovery vs. promotion.
+  const unlock = await lockfile.lock(versionsDir, {
+    lockfilePath: finalVersionRoot + '.publish-lock', realpath: false,
+    retries: { retries: 120, minTimeout: 100, maxTimeout: 1000 },
+  });
+  try {
+    signal?.throwIfAborted();
+    if (existsSync(finalVersionRoot) && !(await finishVersion())) return result;
+    if (!fetched) await fetchApp();
 
     const versionStage = await mkdtemp(join(versionsDir, '.version-stage-'));
     let appExtract = versionStage;
@@ -287,34 +320,17 @@ export async function prepareDesktopUpdate(
       }
       await atomicPrivate(join(versionStage, '.release-manifest.json'), target);
       await verifyReleaseMetadata(versionStage, target);
-      published = await publishDirectory(versionStage, finalVersionRoot);
+      await publishDirectory(versionStage, finalVersionRoot);
+      const rejected = await finishVersion();
+      if (rejected) throw rejected;
+      return result;
     } finally {
       await rm(versionStage, { recursive: true, force: true }).catch(() => {});
       if (appExtract !== versionStage) await rm(appExtract, { recursive: true, force: true }).catch(() => {});
     }
-  } else {
-    await onInstalling();
+  } finally {
+    await unlock();
   }
-
-  // A previous worker may have published the directory and exited before verification.
-  if (!matches(await loadNodeRelease(finalVersionRoot), target)) {
-    throw new Error('Installed desktop version does not match the selected target');
-  }
-  if (!existsSync(join(finalVersionRoot, '.ready'))) {
-    if (hasLayout) {
-      try {
-        await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
-      } catch (error) {
-        // A fresh, rejected publication can be unpacked again. Leave other publishers' slots alone.
-        if (published && !signal?.aborted && !existsSync(join(finalVersionRoot, '.ready'))) {
-          await rm(finalVersionRoot, { recursive: true, force: true }).catch(() => {});
-        }
-        throw error;
-      }
-    }
-    await atomicPrivate(join(finalVersionRoot, '.ready'), `${target.sha256}\n`);
-  }
-  return { versionRoot: finalVersionRoot, runtimeReused };
 }
 
 async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Promise<void> {

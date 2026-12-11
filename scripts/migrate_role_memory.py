@@ -93,7 +93,7 @@ def normalize_agent(agent):
     features = dict(agent.get("features") or {})
     workspace_config = Path(agent["workspace_root"]) / ".nanoassistant/config.yaml"
     evolution = (
-        (yaml.safe_load(workspace_config.read_text()) or {}).get("self_evolution", {})
+        (yaml.safe_load(workspace_config.read_bytes()) or {}).get("self_evolution", {})
         if workspace_config.exists()
         else {}
     )
@@ -182,7 +182,7 @@ def migrate(config_path, baselines, migration_id, writers_stopped=False):
             },
         }
         if manifest_path.exists():
-            manifest = json.loads(manifest_path.read_text())
+            manifest = json.loads(manifest_path.read_bytes())
             if (
                 manifest["agentId"] != agent["agent_id"]
                 or manifest["workspace"] != str(root.parent)
@@ -287,7 +287,7 @@ def migrate(config_path, baselines, migration_id, writers_stopped=False):
     )
     for report in reports:
         path = Path(report["manifest"])
-        manifest = json.loads(path.read_text())
+        manifest = json.loads(path.read_bytes())
         manifest["phase"] = "completed"
         save_manifest(path, manifest)
     return reports
@@ -304,7 +304,7 @@ if __name__ == "__main__":
         json.dumps(
             migrate(
                 args.config,
-                json.loads(Path(args.baselines).read_text()),
+                json.loads(Path(args.baselines).read_bytes()),
                 args.migration_id,
                 args.writers_stopped,
             ),

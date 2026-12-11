@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {homedir, hostname} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, relative, resolve} from 'node:path';
+import {ensurePrivateDirectory} from './platform-io.js';
 import type {DesktopLocalInspectResponse} from '@nano/product-contracts/desktop-local';
 import type {BrowserPairingDeps} from './browser-pairing.js';
 
@@ -26,6 +27,15 @@ export function connectionConfigPathForOrigin(origin: string, explicitConfigPath
   const root = resolve(process.env.NANO_INSTALL_ROOT ?? join(homedir(), '.nanoassistant'));
   const connection = createHash('sha256').update(url.origin).digest('hex').slice(0, 16);
   return resolve(join(root, 'connections', connection, 'config.yaml'));
+}
+
+/** Protect the product-managed Windows connection root on setup and on ordinary startup. */
+export async function protectConnectionDirectory(configPath: string, origin: string, create = false): Promise<void> {
+  if (process.platform !== 'win32') return;
+  // Existing gateway configurations can use the WebSocket form of the IM URL.
+  const httpOrigin = origin.replace(/^ws(s?):/i, 'http$1:');
+  const managed = /^https?:\/\//i.test(httpOrigin) && relative(connectionConfigPathForOrigin(httpOrigin), configPath) === '';
+  if (managed || create) await ensurePrivateDirectory(dirname(configPath), {repairManagedDirectory: managed});
 }
 
 export interface LocalInspectInput {

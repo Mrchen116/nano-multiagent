@@ -53,7 +53,14 @@ test('fresh and previously inherited connection credentials get a private DACL i
           }));
           await ChannelKey.load(keyPath);
         }
-        await bootstrapNode(origin, configPath);
+        if (previous) {
+          // A previously paired installation normally starts its gateway without running setup.
+          // Stop this fixture at the unbound check, after the real startup has repaired its directory.
+          await assert.rejects(run(process.execPath, [resolve('apps/node/lib/main.js'), '--config', configPath]),
+            error => /Bind this node before starting its runtime/.test(error.stderr));
+        } else {
+          await bootstrapNode(origin, configPath);
+        }
         await ChannelKey.load(keyPath);
         const dirAcl = await acl(directory);
         assert.equal(dirAcl.protected, true);

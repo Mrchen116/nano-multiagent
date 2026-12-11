@@ -1,11 +1,10 @@
 import { access } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { dump } from 'js-yaml';
 import { NodeConfiguration } from './configuration.js';
-import { ensurePrivateDirectory } from './platform-io.js';
-import { connectionConfigPathForOrigin } from './local-connection.js';
+import { connectionConfigPathForOrigin, protectConnectionDirectory } from './local-connection.js';
 import { atomicPrivate } from './lifecycle.js';
 
 /** Create a dormant node for one hosted IM, preserving any existing connection. */
@@ -13,12 +12,9 @@ export async function bootstrapNode(origin: string, path?: string): Promise<Node
   const url = new URL(origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
     throw new Error('Use the HTTP(S) address of your Nano IM service');
-  const defaultPath = connectionConfigPathForOrigin(url.origin);
-  const configPath = resolve(path ?? defaultPath);
+  const configPath = resolve(path ?? connectionConfigPathForOrigin(url.origin));
   const directory = dirname(configPath);
-  if (process.platform === 'win32') {
-    await ensurePrivateDirectory(directory, {repairManagedDirectory: relative(defaultPath, configPath) === ''});
-  }
+  await protectConnectionDirectory(configPath, url.origin, true);
   try {
     await access(configPath);
     const existing = await NodeConfiguration.read(configPath);

@@ -126,3 +126,16 @@ it('unpacks again after its freshly published layout fails verification', async 
   await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
   expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(target.sha256 + '\n');
 }, 30000);
+
+it('recovers a matching but damaged unready slot during concurrent updates', async () => {
+  const {versionRoot, target, oldEntry} = await desktopBundle();
+  const install = () => prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
+  await install();
+  await rm(join(versionRoot, '.ready'));
+  const client = join(versionRoot, 'packages/dsh-integration/client.js');
+  await rm(client);
+  const [first, second] = await Promise.all([install(), install()]);
+  expect(first.versionRoot).toBe(second.versionRoot);
+  await access(client);
+  expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(target.sha256 + '\n');
+}, 30000);

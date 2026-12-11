@@ -48,9 +48,11 @@ export function localNodeBridgeEndpoint(
  * Args:
  *   source: Existing entry to move.
  *   dest: Destination path under the same filesystem.
+ *   beforeAttempt: Recheck any ownership condition on each move attempt.
  */
-export async function renameWithRetry(source: string, dest: string): Promise<void> {
+export async function renameWithRetry(source: string, dest: string, beforeAttempt?: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt++) {
+    await beforeAttempt?.();
     try {
       return await rename(source, dest);
     } catch (error) {

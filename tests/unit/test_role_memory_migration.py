@@ -22,6 +22,7 @@ def fixture(tmp_path):
     (memory / "custom/fact.md").write_bytes(b"custom source")
     (memory / ".git").mkdir()
     (memory / ".git/config").write_bytes(b"git metadata")
+    (memory.parent / "config.yaml").write_bytes("description: 企业助手".encode())
     config = tmp_path / "node.yaml"
     config.write_text(
         yaml.safe_dump(

@@ -32,6 +32,12 @@ it.runIf(process.platform === 'win32')('retries workspace and home locks and res
     await writeFile(note, 'workspace');
     release.push(await holdFile(note));
     release.push(await holdFile(role));
+    // Another agent can reserve this path while a scanner delays the first rename.
+    let checks = 0;
+    const reservation = {...target, agent_id: 'other', workspace_root: workspace!.path};
+    await expect(config.removeAgent(target.agent_id, 'op-reserved', workspace,
+      () => ++checks === 1 ? [] : [reservation])).rejects.toThrow('Workspace is no longer exclusive');
+    expect(await readFile(note, 'utf8')).toBe('workspace');
     setTimeout(release[0]!, 150);
     const operationId = 'op-locked';
     await expect(config.removeAgent(target.agent_id, operationId, workspace, () => []))

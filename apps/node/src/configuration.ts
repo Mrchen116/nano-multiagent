@@ -528,9 +528,13 @@ export class NodeConfiguration {
         if (detached?.witness!==workspace.witness && await lstat(stash).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;}))
           throw new Error('Unexpected workspace cleanup directory');
         if (!detached && this.value.agents.some(item=>item.agent_id===agentId)) {
-          const current = await this.exclusiveWorkspace(agentId,pending());
-          if (current?.path!==workspace.path || current.witness!==workspace.witness) throw new Error('Workspace is no longer exclusive');
-          await renameWithRetry(workspace.path,stash);
+          await renameWithRetry(workspace.path, stash, async () => {
+            const current = await this.exclusiveWorkspace(agentId, pending());
+            if (current?.path !== workspace.path || current.witness !== workspace.witness)
+              throw new Error('Workspace is no longer exclusive');
+          });
+          if ((await workspaceIdentity(stash))?.witness !== workspace.witness)
+            throw new Error('Unexpected workspace cleanup directory');
         }
       }
       // Stash Agent Home before writing config.yaml and even on crash-retry when the config entry is already gone.
@@ -553,7 +557,13 @@ export class NodeConfiguration {
         throw error;
       }
     });
-    if (stash) await rm(stash,{recursive:true,force:true});
+    if (stash && workspace) {
+      const entry = await lstat(stash).catch(error => { if (error.code === 'ENOENT') return; throw error; });
+      if (entry) {
+        if ((await workspaceIdentity(stash))?.witness !== workspace.witness) throw new Error('Unexpected workspace cleanup directory');
+        await rm(stash, {recursive:true, force:true});
+      }
+    }
     await rm(homeStash, { recursive: true, force: true });
   }
 
