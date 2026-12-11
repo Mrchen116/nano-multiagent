@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, onTestFinished } from 'vitest';
 import type { ReleaseManifest } from '@nano/product-contracts';
 import { prepareDesktopUpdate } from '../src/update-worker.js';
+import { holdFile } from './windows-file-lock.js';
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -138,4 +139,31 @@ it('recovers a matching but damaged unready slot during concurrent updates', asy
   expect(first.versionRoot).toBe(second.versionRoot);
   await access(client);
   expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(target.sha256 + '\n');
+}, 30000);
+
+it.runIf(process.platform === 'win32')('preserves a native publisher finishing the slot while retirement is blocked', async () => {
+  const {versionRoot, runtimeRoot, target, oldEntry} = await desktopBundle();
+  const install = () => prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
+  await install();
+  const ready = join(versionRoot, '.ready');
+  const client = join(versionRoot, 'packages/dsh-integration/client.js');
+  const verifying = join(versionRoot, 'verify-started');
+  await rm(ready);
+  await rm(client);
+  const layout = join(runtimeRoot, 'layout.mjs');
+  const observed = "if (process.argv[2] === 'verify') (await import('node:fs')).writeFileSync(process.argv[3] + '/verify-started', 'native slot');";
+  await writeFile(layout, observed + '\n' + await readFile(layout, 'utf8'));
+
+  const release = await holdFile(join(versionRoot, 'workspaces.json'));
+  const update = install();
+  try {
+    await expect.poll(() => access(verifying).then(() => true, () => false)).toBe(true);
+    await delay(100);
+    await writeFile(client, '');
+    await writeFile(ready, target.sha256 + '\n');
+  } finally {
+    await release();
+  }
+  await update;
+  expect(await readFile(verifying, 'utf8')).toBe('native slot');
 }, 30000);

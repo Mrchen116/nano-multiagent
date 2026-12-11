@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import lockfile from 'proper-lockfile';
@@ -278,6 +278,7 @@ export async function prepareDesktopUpdate(
     }
     if (existsSync(ready)) return;
     if (hasLayout) {
+      const slot = await lstat(finalVersionRoot, { bigint: true });
       try {
         await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
       } catch (error) {
@@ -285,7 +286,25 @@ export async function prepareDesktopUpdate(
         if (signal?.aborted || typeof (error as {code?: unknown}).code !== 'number') throw error;
         if (existsSync(ready)) return;
         const rejected = join(versionsDir, '.rejected-' + randomUUID());
-        await renameWithRetry(finalVersionRoot, rejected);
+        const changed = new Error('Desktop version changed during layout verification');
+        const isSameSlot = async (path: string) => {
+          const entry = await lstat(path, { bigint: true });
+          return entry.dev === slot.dev && entry.ino === slot.ino && entry.birthtimeNs === slot.birthtimeNs;
+        };
+        try {
+          // The native desktop publisher can finish this slot during a Windows sharing-violation retry.
+          await renameWithRetry(finalVersionRoot, rejected, async () => {
+            if (existsSync(ready) || !(await isSameSlot(finalVersionRoot))) throw changed;
+          });
+        } catch (moveError) {
+          if (moveError === changed && existsSync(ready) && matches(await loadNodeRelease(finalVersionRoot), target)) return;
+          throw moveError;
+        }
+        // Check the detached entry too: a native publication can race the last check and the syscall.
+        if (existsSync(join(rejected, '.ready')) || !(await isSameSlot(rejected))) {
+          await publishDirectory(rejected, finalVersionRoot);
+          throw changed;
+        }
         await rm(rejected, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
         return error as Error;
       }
