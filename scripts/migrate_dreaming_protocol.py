@@ -38,13 +38,13 @@ def migrate(config_path, domain_path, backup_path, writers_stopped=False):
     identity = {"config": str(config_path), "domain": str(domain_path)}
     manifest_path = backup_path / "manifest.json"
     if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads(manifest_path.read_bytes())
         if manifest["identity"] != identity:
             raise ValueError("Migration paths differ from the saved manifest")
         if manifest["completed"]:
             return manifest
     else:
-        config = yaml.safe_load(config_path.read_text())
+        config = yaml.safe_load(config_path.read_bytes())
         roots = [
             Path(a["workspace_root"]).resolve() / ".nanoassistant"
             for a in config["agents"]
@@ -59,7 +59,7 @@ def migrate(config_path, domain_path, backup_path, writers_stopped=False):
         owners = {}
         documents = {}
         for path in (domain_path / "owners").glob("*.json"):
-            doc = json.loads(path.read_text())
+            doc = json.loads(path.read_bytes())
             owner = doc["record"]
             if doc["version"] != 1 or owner.get("protocol") == 2:
                 raise ValueError("Expected an unmigrated version-1 domain")
@@ -77,7 +77,7 @@ def migrate(config_path, domain_path, backup_path, writers_stopped=False):
         if not owners:
             raise ValueError("No existing owner records found")
         for path in (domain_path / "runs").glob("*.json"):
-            doc = json.loads(path.read_text())
+            doc = json.loads(path.read_bytes())
             run = doc["record"]
             owner = owners.get(run["agentId"])
             if owner is None:

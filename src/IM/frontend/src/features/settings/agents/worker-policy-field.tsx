@@ -1,6 +1,7 @@
 import {
+  compareWorkerRuntimes,
   defaultWorkerRuntimeFor,
-  workerRuntimes as ALL_WORKER_RUNTIMES,
+  isCustomAcpWorkerRuntime,
   type AgentWorkerPolicy,
   type WorkerModelOption,
   type WorkerRuntime,
@@ -11,15 +12,23 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ModelOption } from "./im-agent-config-api";
 
-const RUNTIME_LABELS: Record<WorkerRuntime, { zh: string; en: string }> = {
+const RUNTIME_LABELS: Record<string, { zh: string; en: string }> = {
   dsh: { zh: "内置默认引擎", en: "Built-in default engine" },
   codex: { zh: "Codex CLI", en: "Codex CLI" },
   claude: { zh: "Claude Code", en: "Claude Code" },
   antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
 };
 
-export function runtimeDisplayName(runtime: WorkerRuntime, zh: boolean): string {
-  return zh ? RUNTIME_LABELS[runtime].zh : RUNTIME_LABELS[runtime].en;
+export function runtimeDisplayName(
+  runtime: WorkerRuntime,
+  zh: boolean,
+  catalog?: readonly Pick<WorkerRuntimeCatalogItem, "runtime" | "display_name">[],
+): string {
+  const builtin = RUNTIME_LABELS[runtime];
+  if (builtin) return zh ? builtin.zh : builtin.en;
+  const fromCatalog = catalog?.find((item) => item.runtime === runtime)?.display_name?.trim();
+  if (fromCatalog) return fromCatalog;
+  return isCustomAcpWorkerRuntime(runtime) ? runtime.slice(4) : runtime;
 }
 
 function enabledCatalogItems(catalog: readonly WorkerRuntimeCatalogItem[]): WorkerRuntimeCatalogItem[] {
@@ -140,7 +149,7 @@ export function validateWorkerPolicyDraft(
   }
   const revoked = computeRevokedRuntimes(policy, catalog, serverRevoked);
   if (revoked.length > 0) {
-    const names = revoked.map((rt) => runtimeDisplayName(rt, zh)).join(zh ? "、" : ", ");
+    const names = revoked.map((rt) => runtimeDisplayName(rt, zh, catalog)).join(zh ? "、" : ", ");
     return text(
       `以下引擎已被节点停用：${names}。请先移除已停用引擎后再保存。`,
       `The following engines were disabled on this node: ${names}. Remove them before saving.`,
@@ -158,23 +167,24 @@ export function validateWorkerPolicyDraft(
       : (catalogEntry?.default_model ?? null);
     const effectiveDefault = mp.default_model ?? runtimeDefault;
     const whitelist = mp.allowed_models;
+    const label = runtimeDisplayName(rt, zh, catalog);
     if (whitelist !== undefined && whitelist !== null) {
       if (whitelist.length === 0) {
         return text(
-          `${runtimeDisplayName(rt, zh)} 已开启模型白名单，请至少选择 1 个允许模型。`,
-          `${runtimeDisplayName(rt, zh)} uses an allowlist; select at least one allowed model.`,
+          `${label} 已开启模型白名单，请至少选择 1 个允许模型。`,
+          `${label} uses an allowlist; select at least one allowed model.`,
         );
       }
       if (mp.default_model && !whitelist.includes(mp.default_model)) {
         return text(
-          `${runtimeDisplayName(rt, zh)} 的默认模型「${mp.default_model}」不在允许白名单内。`,
-          `${runtimeDisplayName(rt, zh)} default model "${mp.default_model}" must be in the allowlist.`,
+          `${label} 的默认模型「${mp.default_model}」不在允许白名单内。`,
+          `${label} default model "${mp.default_model}" must be in the allowlist.`,
         );
       }
       if (!effectiveDefault || !whitelist.includes(effectiveDefault)) {
         return text(
-          `${runtimeDisplayName(rt, zh)} 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。`,
-          `${runtimeDisplayName(rt, zh)} allowlist excludes the engine default; pick a default model from the allowlist.`,
+          `${label} 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。`,
+          `${label} allowlist excludes the engine default; pick a default model from the allowlist.`,
         );
       }
     }
@@ -182,8 +192,8 @@ export function validateWorkerPolicyDraft(
       const targetModelOpt = effectiveDefault ? catalogEntry.models.find((m) => m.id === effectiveDefault) : undefined;
       if (targetModelOpt?.reasoning_efforts && targetModelOpt.reasoning_efforts.length > 0 && !targetModelOpt.reasoning_efforts.includes(mp.reasoning_effort)) {
         return text(
-          `${runtimeDisplayName(rt, zh)} 的推理强度「${mp.reasoning_effort}」不被当前模型支持。`,
-          `${runtimeDisplayName(rt, zh)} reasoning effort "${mp.reasoning_effort}" is not supported by the selected model.`,
+          `${label} 的推理强度「${mp.reasoning_effort}」不被当前模型支持。`,
+          `${label} reasoning effort "${mp.reasoning_effort}" is not supported by the selected model.`,
         );
       }
     }
@@ -275,9 +285,9 @@ export function WorkerPolicyField({
     : defaultWorkerRuntimeFor(nodeEnabledRuntimes);
 
   // Show node-enabled runtimes plus any revoked runtimes currently referenced by the saved policy.
-  const visibleRuntimes: WorkerRuntime[] = ALL_WORKER_RUNTIMES.filter(
-    (rt) => nodeEnabledRuntimes.includes(rt) || (policy?.allowed_runtimes.includes(rt) ?? false),
-  );
+  const visibleRuntimes: WorkerRuntime[] = Array.from(
+    new Set<WorkerRuntime>([...nodeEnabledRuntimes, ...(policy?.allowed_runtimes ?? [])]),
+  ).sort(compareWorkerRuntimes);
 
   const effectiveAgentDshDefault = agentDefaultModel || platformDefaultModel;
   const validationError = validateWorkerPolicyDraft(
@@ -309,7 +319,7 @@ export function WorkerPolicyField({
       onChange(null);
       return;
     }
-    const ordered = ALL_WORKER_RUNTIMES.filter((rt) => next.allowed_runtimes.includes(rt));
+    const ordered = Array.from(new Set(next.allowed_runtimes)).sort(compareWorkerRuntimes);
     const runtimeModels = cleanRuntimeModels(ordered, next.runtime_models);
     onChange({
       allowed_runtimes: ordered,
@@ -323,7 +333,7 @@ export function WorkerPolicyField({
     const currentlyIncluded = base.allowed_runtimes.includes(runtime);
     const nextAllowed = currentlyIncluded
       ? base.allowed_runtimes.filter((item) => item !== runtime)
-      : ALL_WORKER_RUNTIMES.filter((item) => item === runtime || base.allowed_runtimes.includes(item));
+      : Array.from(new Set<WorkerRuntime>([...base.allowed_runtimes, runtime])).sort(compareWorkerRuntimes);
     const nextDefault = nextAllowed.includes(base.default_runtime)
       ? base.default_runtime
       : nextAllowed.length > 0
@@ -375,7 +385,7 @@ export function WorkerPolicyField({
     });
   }
 
-  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh)).join(zh ? "、" : ", ");
+  const allowedNamesSummary = effectiveAllowed.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(zh ? "、" : ", ");
 
   return (
     <div className="im-worker-policy-root" data-testid="worker-policy-field">
@@ -410,8 +420,8 @@ export function WorkerPolicyField({
           </div>
           <div className="im-worker-summary-meta">
             {text(
-              `默认引擎：${runtimeDisplayName(effectiveDefault, zh)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
-              `Default: ${runtimeDisplayName(effectiveDefault, zh)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
+              `默认引擎：${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · 已开放 ${effectiveAllowed.length} 个引擎（${allowedNamesSummary || "无"}）`,
+              `Default: ${runtimeDisplayName(effectiveDefault, zh, nodeCatalog)} · ${effectiveAllowed.length} enabled (${allowedNamesSummary || "none"})`,
             )}
           </div>
         </div>
@@ -485,8 +495,8 @@ export function WorkerPolicyField({
             <div className="im-worker-alert warn" role="alert" style={{ margin: "10px 14px 0" }}>
               <span>
                 {text(
-                  `节点已停用 ${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh)).join("、")}，移除后即可保存新配置。`,
-                  `${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh)).join(", ")} disabled on node. Remove before saving.`,
+                  `节点已停用 ${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join("、")}，移除后即可保存新配置。`,
+                  `${revokedRuntimes.map((rt) => runtimeDisplayName(rt, zh, nodeCatalog)).join(", ")} disabled on node. Remove before saving.`,
                 )}
               </span>
               <button
@@ -525,12 +535,14 @@ export function WorkerPolicyField({
               const supportedEfforts = selectedModelOpt?.reasoning_efforts ?? [];
               const savedEffort = modelPolicy?.reasoning_effort ?? "";
 
+              const isCustomAcp = isCustomAcpWorkerRuntime(rt);
+              const customDetail = isCustomAcp ? catalogEntry?.detail?.trim() : "";
               const modelSummaryLine = isRevoked
                 ? text("该引擎已在节点停用，无法被新任务调度", "Disabled on node; cannot be scheduled")
                 : isOfflineStale
                   ? text("节点离线，恢复在线后同步本机探测与可用模型", "Node offline; status syncs once reconnected")
                   : !isAvailable
-                    ? text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
+                    ? customDetail || text("本机尚未检测到该引擎 CLI，安装并刷新后可用", "CLI not found on this node")
                     : !isChecked
                       ? (probeStatus === "ready" || probeStatus === "cached"
                           ? text(`未启用（已发现 ${models.length} 个可用模型）`, `Disabled (${models.length} models available)`)
@@ -540,10 +552,12 @@ export function WorkerPolicyField({
                             `已发现 ${models.length} 个可用模型${catalogDefaultModel ? ` · 引擎默认 ${catalogDefaultModel}` : ""}${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}${isRestricted ? ` · 已收紧至 ${modelPolicy!.allowed_models!.length} 个` : ""}`,
                             `${models.length} models available${catalogDefaultModel ? ` · default ${catalogDefaultModel}` : ""}${savedEffort ? ` · effort ${savedEffort}` : ""}${isRestricted ? ` · allowlist (${modelPolicy!.allowed_models!.length})` : ""}`,
                           )
-                        : text(
-                            `暂无法列出模型（常规任务仍可使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
-                            `Model list unavailable (routine tasks still use engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
-                          );
+                        : customDetail
+                          ? `${customDetail}${savedEffort ? text(` · 推理强度 ${savedEffort}`, ` · effort ${savedEffort}`) : ""}`
+                          : text(
+                              `暂无法列出模型（常规任务仍可使用引擎默认模型）${savedEffort ? ` · 推理强度 ${savedEffort}` : ""}`,
+                              `Model list unavailable (routine tasks still use engine default)${savedEffort ? ` · effort ${savedEffort}` : ""}`,
+                            );
 
               const effectiveWhitelist = modelPolicy?.allowed_models ?? [];
               const whitelistExcludesRuntimeDefault =
@@ -584,12 +598,12 @@ export function WorkerPolicyField({
                     "This computer is offline, so available models cannot be loaded. Routine tasks will still use the engine default.",
                   )
                 : !isAvailable
-                  ? text(
+                  ? customDetail || text(
                       "当前运行中的节点进程尚未检测到该引擎 CLI，安装或重启节点后刷新即可选择模型。",
                       "The running node process has not detected this CLI yet. Install it or restart the node, then refresh.",
                     )
                   : probeStatus === "unavailable"
-                    ? text(
+                    ? customDetail || text(
                         "暂无法从该引擎获取模型列表（请确认 CLI 已登录可用后重试）；常规任务仍可使用引擎默认模型。",
                         "Unable to load models from this engine (verify the CLI is signed in and retry). Routine tasks still use the engine default.",
                       )
@@ -610,12 +624,15 @@ export function WorkerPolicyField({
                         type="checkbox"
                         checked={isChecked}
                         disabled={disabled}
-                        aria-label={runtimeDisplayName(rt, zh)}
+                        aria-label={runtimeDisplayName(rt, zh, nodeCatalog)}
                         onChange={() => handleToggleRuntime(rt)}
                       />
                       <div className="im-worker-row-meta">
                         <div className="im-worker-row-title-line">
-                          <span className="im-worker-row-title">{runtimeDisplayName(rt, zh)}</span>
+                          <span className="im-worker-row-title">{runtimeDisplayName(rt, zh, nodeCatalog)}</span>
+                          {isCustomAcpWorkerRuntime(rt) && (
+                            <span className="im-worker-chip muted">{rt}</span>
+                          )}
                           <span className={`im-worker-chip ${isRevoked ? "err" : isOfflineStale ? "muted" : isAvailable ? "ok" : "warn"}`}>
                             {isRevoked
                               ? text("节点已停用", "Disabled on node")
@@ -623,7 +640,9 @@ export function WorkerPolicyField({
                                 ? text("节点离线", "Offline")
                                 : isAvailable
                                   ? text("可用", "Ready")
-                                  : text("未安装", "Not installed")}
+                                  : isCustomAcpWorkerRuntime(rt)
+                                    ? text("不可用", "Unavailable")
+                                    : text("未安装", "Not installed")}
                           </span>
                         </div>
                         <span className="im-worker-row-sub">{modelSummaryLine}</span>

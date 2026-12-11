@@ -17,7 +17,14 @@ import {ConfigurationInspector, type ConfigurationInspection} from './configurat
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
 
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
-export { findWindowsWorker } from './local-workers/worker-executable.js';
+export { terminateRuntimeTree } from './runtime-health.js';
+export {
+  buildSafeWindowsBatchSpawn,
+  findWindowsWorker,
+  isWindowsBatch,
+  resolveWorkerExecutable,
+} from './local-workers/worker-executable.js';
+export { SecretRedactionRegistry } from './credentials/redaction.js';
 
 const require = createRequire(import.meta.url);
 const integrationRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');

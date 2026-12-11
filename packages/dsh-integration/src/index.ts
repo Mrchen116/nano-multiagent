@@ -217,10 +217,18 @@ export default class NanoRuntime {
     const askWorkerOwner = (root: Agent, row: import('./local-workers/manager.js').WorkerRecord) =>
       async (callId: string, toolName: string, summary: Record<string, unknown>, escalation: string, signal: AbortSignal, timeout: number) => {
         if (disabled(root.id) || !this.bindings.has(root.id)) return {allow:false, reason:'Worker root is unavailable.'};
-        const worker = {workerId:row.workerId, label:row.label, runtime:row.runtime};
-        const reason = `${JSON.stringify(worker.label)} (${worker.runtime}, ${worker.workerId}) · ${toolName}\n${JSON.stringify(summary)}\n${escalation}`;
+        const safeSummary = workers.redactJsonForWorker(row.workerId, summary);
+        const safeEscalation = workers.redactTextForWorker(row.workerId, escalation);
+        const worker = {
+          workerId: row.workerId,
+          label: row.label,
+          runtime: row.runtime,
+          ...(row.runtimeDisplayName ? { runtimeDisplayName: row.runtimeDisplayName } : {}),
+        };
+        const runtimeTag = worker.runtimeDisplayName ? `${worker.runtimeDisplayName} (${worker.runtime})` : worker.runtime;
+        const reason = `${JSON.stringify(worker.label)} (${runtimeTag}, ${worker.workerId}) · ${toolName}\n${JSON.stringify(safeSummary)}\n${safeEscalation}`;
         const result = await this.waitForApproval({sessionId:root.id, callId, toolName, worker, reason,
-          toolInput:{arguments:summary}}, signal, timeout);
+          toolInput:{arguments:safeSummary}}, signal, timeout);
         return {allow:result.outcome === 'allowed-once', reason:result.reason || result.outcome};
       };
     workers=new LocalWorkers(ctx,async(root,worker,event,text)=>{
@@ -623,9 +631,9 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; channelKeyPath?: string };
-      if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels)) {
-        workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels);
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string };
+      if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels) || Array.isArray(config.acpWorkers)) {
+        workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels, config.acpWorkers);
       }
       workers.onPinDshModel = async (workerId, root, route) => {
         const scopes = await configuration;
@@ -674,6 +682,7 @@ export default class NanoRuntime {
         nodeDshHome: config.nodeDshHome,
         partitionHome: process.env.DSH_HOME,
         channelKeyPath: config.channelKeyPath,
+        acpWorkerSecretsPath: config.acpWorkerSecretsPath,
         getActiveTempCredentialDirs: () => [...credsService.activeTempDirs],
       });
       ctx.effect(() => () => { credentialGuardDisposer?.(); credentialGuardDisposer = undefined; });
@@ -1443,6 +1452,7 @@ export default class NanoRuntime {
         workers.setWorkerCatalog(
           value.workerCatalog,
           value.registeredDshModels,
+          value.acpWorkers,
         );
         if (value.workerRuntimes) {
           await (await configuration).updateNodeWorkerRuntimes(value.workerRuntimes);

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { probeDesktopWorkers } from '../../apps/node/lib/local-admin.js';
+import { probeAcpV1Models, probeExternalCliModels } from '../../apps/node/lib/worker-models.js';
 import { openCliWorker } from '../../packages/dsh-integration/lib/local-workers/drivers.js';
 
 // A harmless worker implements just the native protocols' session handshakes.
@@ -81,4 +82,43 @@ test('desktop-discovered Windows workers open native stdio sessions', {skip: pro
   await copyFile(process.execPath, join(bin, 'codex.exe'));
   await writeFile(join(cwd, 'app-server'), fixture);
   assert.deepEqual((await launch('codex', 'codex.exe')).args, ['--listen', 'stdio://']);
+});
+
+test('Windows model probes reap batch worker descendants on timeout and success', {skip: process.platform !== 'win32'}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'nano model probe '));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await writeFile(join(root, 'model-probe.cjs'), `
+    require('node:fs').writeFileSync(process.env.PROBE_PID_FILE, String(process.pid));
+    if (process.env.PROBE_CLAUDE === '1') {
+      console.log(JSON.stringify({type:'system', subtype:'init', models:['fixture-model']}));
+    }
+    // A broken prober may kill cmd.exe while this worker still owns the stdio pipes.
+    setTimeout(() => process.exit(0), 30_000);
+  `);
+  for (const name of ['codex.cmd', 'claude.bat', 'custom.cmd']) {
+    await writeFile(join(root, name), `@echo off\r\n"${process.execPath}" "%~dp0model-probe.cjs" %*\r\n`);
+    await t.test(name, async () => {
+      const executable = join(root, name);
+      const pidFile = join(root, name + '.pid');
+      const env = {...process.env, PROBE_PID_FILE:pidFile, PROBE_CLAUDE:name === 'claude.bat' ? '1' : '0'};
+      try {
+        if (name === 'custom.cmd') {
+          assert.equal((await probeAcpV1Models(executable, [], env, 2500)).outcome, 'timeout');
+        } else if (name === 'claude.bat') {
+          assert.equal((await probeExternalCliModels('claude', executable, env, 5000))?.default_model, 'fixture-model');
+        } else {
+          assert.equal(await probeExternalCliModels('codex', executable, env, 2500), null);
+        }
+        const pid = Number(await readFile(pidFile, 'utf8'));
+        assert.throws(() => process.kill(pid, 0), {code:'ESRCH'});
+      } catch (failure) {
+        // Make the failure reproducible without leaking the process from an unfixed checkout.
+        const pid = await readFile(pidFile, 'utf8').catch(() => '');
+        if (pid) {
+          try { process.kill(Number(pid)); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+        }
+        throw failure;
+      }
+    });
+  }
 });

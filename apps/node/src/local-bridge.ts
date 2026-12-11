@@ -2,7 +2,15 @@ import net from 'node:net';
 import { localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { encodeTrajectoryValue, type SessionBinding, type TrajectoryScope, type WorkerRuntime, type WorkerRuntimeCatalogItem } from '@nano/product-contracts';
+import {
+  encodeTrajectoryValue,
+  type CustomAcpWorkerRuntime,
+  type CustomAcpWorkerUpsertInput,
+  type SessionBinding,
+  type TrajectoryScope,
+  type WorkerRuntime,
+  type WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts';
 import { localNodeBridgeEndpoint } from './platform-io.js';
 import type { PartitionRuntime } from './runtime-partitions.js';
 
@@ -39,6 +47,13 @@ export interface LocalNodeBridgeOptions {
     target_agent_id: string;
     custom_knowledge: unknown;
   }) => Promise<{ synced: boolean }>;
+  upsertAcpWorker?: (
+    runtimeId: CustomAcpWorkerRuntime,
+    input: CustomAcpWorkerUpsertInput,
+  ) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[]; catalog_item: WorkerRuntimeCatalogItem }>;
+  deleteAcpWorker?: (
+    runtimeId: CustomAcpWorkerRuntime,
+  ) => Promise<{ worker_runtimes: WorkerRuntimeCatalogItem[] }>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -314,6 +329,75 @@ export class LocalNodeBridge {
           id: rpcId,
           ok: false,
           code: 'sync_knowledge_failed',
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.upsertAcpWorker.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_updating', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.upsertAcpWorker) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Custom ACP worker management is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.upsertAcpWorker(msg.runtime_id, {
+          display_name: msg.display_name,
+          command: msg.command,
+          args: msg.args,
+          mode: msg.mode,
+          env_updates: msg.env_updates,
+          enable: msg.enable,
+        });
+        await sendFrame(localBridgeReply('upsertAcpWorker', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'acp_worker_upsert_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.deleteAcpWorker.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_updating', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.deleteAcpWorker) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Custom ACP worker management is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.deleteAcpWorker(msg.runtime_id);
+        await sendFrame(localBridgeReply('deleteAcpWorker', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+            ? (error as { error_code: string }).error_code
+            : 'acp_worker_delete_failed';
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code,
           message: error instanceof Error ? error.message : String(error),
         }));
       }

@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  workerRuntimes as ALL_WORKER_RUNTIMES,
+  builtinWorkerRuntimes,
+  compareWorkerRuntimes,
+  isCustomAcpWorkerRuntime,
+  type CustomAcpWorkerRuntime,
+  type CustomAcpWorkerUpsertInput,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from "@nano/product-contracts/worker-runtimes";
@@ -8,13 +12,16 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import {
   AgentConfigRequestError,
+  deleteNodeAcpWorker,
   getAgentConfigRequestDetail,
   getNodeCapabilities,
   normalizeModelOptions,
   refreshNodeWorkers,
   updateNodeRuntimeSettings,
+  upsertNodeAcpWorker,
 } from "../agents/im-agent-config-api";
 import { runtimeDisplayName } from "../agents/worker-policy-field";
+import { CustomAcpWorkerModal } from "./custom-acp-worker-modal";
 import "./node-runtime-settings-section.css";
 
 interface NodeRuntimeSettingsSectionProps {
@@ -32,6 +39,16 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   const code = err instanceof AgentConfigRequestError ? err.code : null;
   const status = err instanceof AgentConfigRequestError ? err.status : null;
   const detail = err instanceof AgentConfigRequestError ? getAgentConfigRequestDetail(err) : "";
+  if (code === "cannot_delete_last_enabled_runtime") {
+    return zh
+      ? "至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。"
+      : "Cannot delete the only enabled background engine. Enable another engine first.";
+  }
+  if (code === "acp_worker_not_found") {
+    return zh
+      ? "该自定义 ACP 引擎在节点上已不存在，请刷新查看最新列表。"
+      : "This custom ACP engine no longer exists on the node.";
+  }
   if (code === "node_updating" || status === 409) {
     return zh
       ? "节点正在升级切换中，请等待恢复在线后再试。"
@@ -52,7 +69,7 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
       ? "至少需要保留 1 个有效的后台执行引擎。"
       : "Keep at least one valid background execution engine enabled.";
   }
-  if (code === "runtime_settings_timeout" || status === 504) {
+  if (code === "runtime_settings_timeout" || code === "acp_worker_timeout" || status === 504) {
     return zh
       ? "节点响应超时，请稍后重试。"
       : "Request timed out while contacting this node. Please try again.";
@@ -60,7 +77,7 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   return detail || (zh ? fallbackZh : fallbackEn);
 }
 
-/** Online node-level management for allowed execution engines and tool approval model (feat-850). */
+/** Online node-level management for allowed execution engines, custom ACP workers, and tool approval model. */
 export function NodeRuntimeSettingsSection({
   nodeId,
   canManage,
@@ -83,13 +100,23 @@ export function NodeRuntimeSettingsSection({
     () => (Array.isArray(capabilitiesQuery.data?.worker_runtimes) ? capabilitiesQuery.data.worker_runtimes : []),
     [capabilitiesQuery.data?.worker_runtimes],
   );
+  const orderedRuntimes = useMemo<WorkerRuntime[]>(() => {
+    const customIds = catalog
+      .map((item) => item.runtime)
+      .filter((rt) => isCustomAcpWorkerRuntime(rt));
+    return Array.from(new Set<WorkerRuntime>([...builtinWorkerRuntimes, ...customIds])).sort(compareWorkerRuntimes);
+  }, [catalog]);
+  const existingCustomIds = useMemo(
+    () => catalog.map((item) => item.runtime).filter((rt) => isCustomAcpWorkerRuntime(rt)),
+    [catalog],
+  );
   const models = useMemo(
     () => (capabilitiesQuery.data ? normalizeModelOptions(capabilitiesQuery.data) : []),
     [capabilitiesQuery.data],
   );
   const serverEnabledRuntimes = useMemo<WorkerRuntime[]>(() => {
     const enabled = catalog.filter((item) => item.enabled).map((item) => item.runtime);
-    return enabled.length > 0 ? ALL_WORKER_RUNTIMES.filter((rt) => enabled.includes(rt)) : ["dsh"];
+    return enabled.length > 0 ? Array.from(new Set(enabled)).sort(compareWorkerRuntimes) : ["dsh"];
   }, [catalog]);
   const serverApprovalModel = capabilitiesQuery.data?.tool_approval_model ?? "";
 
@@ -100,11 +127,20 @@ export function NodeRuntimeSettingsSection({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
+  const [acpModalOpen, setAcpModalOpen] = useState(false);
+  const [editingAcpItem, setEditingAcpItem] = useState<WorkerRuntimeCatalogItem | null>(null);
+  const [acpModalError, setAcpModalError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<CustomAcpWorkerRuntime | null>(null);
+
   useEffect(() => {
     setInitialized(false);
     setSaveSuccess(null);
     setSaveError(null);
     setRefreshError(null);
+    setConfirmDeleteId(null);
+    setAcpModalOpen(false);
+    setEditingAcpItem(null);
+    setAcpModalError(null);
   }, [nodeId]);
 
   const dirty =
@@ -150,9 +186,10 @@ export function NodeRuntimeSettingsSection({
     onSuccess: (res) => {
       setSaveError(null);
       setSaveSuccess(text("已免重启热更新生效。", "Saved and applied without restart."));
-      const nextEnabled = ALL_WORKER_RUNTIMES.filter((rt) =>
-        res.worker_runtimes.some((item) => item.runtime === rt && item.enabled),
-      );
+      const nextEnabled = res.worker_runtimes
+        .filter((item) => item.enabled)
+        .map((item) => item.runtime)
+        .sort(compareWorkerRuntimes);
       setSelectedRuntimes(nextEnabled.length > 0 ? nextEnabled : selectedRuntimes);
       setApprovalModel(res.tool_approval_model ?? "");
       // Commit authoritative PATCH result directly into cache without blocking isPending on a cold capabilities refetch.
@@ -179,13 +216,80 @@ export function NodeRuntimeSettingsSection({
     },
   });
 
+  const upsertAcpMutation = useMutation({
+    mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
+      upsertNodeAcpWorker(nodeId, runtimeId, payload),
+    onSuccess: (res, variables) => {
+      setAcpModalError(null);
+      setAcpModalOpen(false);
+      setEditingAcpItem(null);
+      setSaveError(null);
+      setSaveSuccess(
+        res.catalog_item.available
+          ? text(
+              `已保存并探测「${res.catalog_item.display_name ?? variables.runtimeId}」，免重启即时生效。`,
+              `Saved and probed "${res.catalog_item.display_name ?? variables.runtimeId}" without restart.`,
+            )
+          : text(
+              `已保存「${res.catalog_item.display_name ?? variables.runtimeId}」，当前状态：${res.catalog_item.detail}`,
+              `Saved "${res.catalog_item.display_name ?? variables.runtimeId}". Status: ${res.catalog_item.detail}`,
+            ),
+      );
+      const isEnabledOnServer = res.catalog_item.enabled;
+      setSelectedRuntimes((prev) => {
+        const next = isEnabledOnServer
+          ? Array.from(new Set<WorkerRuntime>([...prev, variables.runtimeId])).sort(compareWorkerRuntimes)
+          : prev.filter((rt) => rt !== variables.runtimeId);
+        return next;
+      });
+      queryClient.setQueryData(
+        ["settings", "node-capabilities", nodeId],
+        (prev: Record<string, unknown> | undefined) =>
+          prev ? { ...prev, worker_runtimes: res.worker_runtimes } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings", "nodes", nodeId, "create-state"] });
+      void queryClient.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err) => {
+      setAcpModalError(
+        localizeNodeRuntimeError(err, zh, "保存自定义 ACP 引擎失败，请检查配置后重试。", "Failed to save custom ACP engine."),
+      );
+    },
+  });
+
+  const deleteAcpMutation = useMutation({
+    mutationFn: (runtimeId: CustomAcpWorkerRuntime) => deleteNodeAcpWorker(nodeId, runtimeId),
+    onSuccess: (res, runtimeId) => {
+      setConfirmDeleteId(null);
+      setSaveError(null);
+      setSaveSuccess(text("已删除自定义 ACP 引擎并即时生效。", "Removed custom ACP engine."));
+      setSelectedRuntimes((prev) => prev.filter((rt) => rt !== runtimeId));
+      queryClient.setQueryData(
+        ["settings", "node-capabilities", nodeId],
+        (prev: Record<string, unknown> | undefined) =>
+          prev ? { ...prev, worker_runtimes: res.worker_runtimes } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void queryClient.invalidateQueries({ queryKey: ["settings", "nodes", nodeId, "create-state"] });
+      void queryClient.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err) => {
+      setConfirmDeleteId(null);
+      setSaveSuccess(null);
+      setSaveError(
+        localizeNodeRuntimeError(err, zh, "删除自定义 ACP 引擎失败，请稍后重试。", "Failed to delete custom ACP engine."),
+      );
+    },
+  });
+
   function toggleRuntime(rt: WorkerRuntime) {
     setSaveSuccess(null);
     setSaveError(null);
     setSelectedRuntimes((prev) =>
       prev.includes(rt)
         ? prev.filter((item) => item !== rt)
-        : ALL_WORKER_RUNTIMES.filter((item) => item === rt || prev.includes(item)),
+        : Array.from(new Set<WorkerRuntime>([...prev, rt])).sort(compareWorkerRuntimes),
     );
   }
 
@@ -202,19 +306,36 @@ export function NodeRuntimeSettingsSection({
   const approvalOutOfCatalog =
     Boolean(approvalModel) && !models.some((m) => m.name === approvalModel);
 
+  const busy = saveMutation.isPending || upsertAcpMutation.isPending || deleteAcpMutation.isPending;
+
   return (
     <section className="node-runtime-section" data-testid="node-runtime-settings">
       <div className="node-runtime-head">
         <h4 className="node-runtime-title">{text("后台执行引擎与审批模型", "Execution engines & approval model")}</h4>
         {canManage && (
-          <button
-            type="button"
-            className="browser-pairing-btn"
-            disabled={refreshMutation.isPending || capabilitiesQuery.isPending}
-            onClick={() => void refreshMutation.mutateAsync()}
-          >
-            {refreshMutation.isPending ? text("正在刷新…", "Refreshing…") : text("刷新模型", "Refresh models")}
-          </button>
+          <div className="node-runtime-head-actions">
+            <button
+              type="button"
+              className="browser-pairing-btn"
+              data-testid="add-custom-acp-btn"
+              disabled={busy || capabilitiesQuery.isPending}
+              onClick={() => {
+                setEditingAcpItem(null);
+                setAcpModalError(null);
+                setAcpModalOpen(true);
+              }}
+            >
+              {text("+ 添加本地 ACP 引擎", "+ Add local ACP engine")}
+            </button>
+            <button
+              type="button"
+              className="browser-pairing-btn"
+              disabled={refreshMutation.isPending || capabilitiesQuery.isPending}
+              onClick={() => void refreshMutation.mutateAsync()}
+            >
+              {refreshMutation.isPending ? text("正在刷新…", "Refreshing…") : text("刷新模型", "Refresh models")}
+            </button>
+          </div>
         )}
       </div>
       <p className="node-runtime-sub" style={{ margin: 0 }}>
@@ -262,8 +383,9 @@ export function NodeRuntimeSettingsSection({
           )}
 
           <div className="node-runtime-list" role="group" aria-label={text("节点开放的后台执行引擎", "Node background execution engines")}>
-            {ALL_WORKER_RUNTIMES.map((rt) => {
+            {orderedRuntimes.map((rt) => {
               const entry = catalogByRuntime.get(rt);
+              const isCustom = isCustomAcpWorkerRuntime(rt);
               const checked = selectedRuntimes.includes(rt);
               const available = rt === "dsh" ? true : Boolean(entry?.available);
               const status = entry?.model_probe_status ?? (rt === "dsh" ? "ready" : "unprobed");
@@ -273,40 +395,115 @@ export function NodeRuntimeSettingsSection({
                 : (entry?.default_model ?? null);
 
               const shownDefault = defaultModel && defaultModel !== "default" ? defaultModel : null;
+              const labelText = runtimeDisplayName(rt, zh, catalog);
               const metaLine = !available
-                ? text("本机尚未检测到该引擎 CLI（可先勾选，安装后即自动可用）", "CLI not detected on this computer yet")
+                ? isCustom && entry?.detail
+                  ? entry.detail
+                  : text("本机尚未检测到该引擎 CLI（可先勾选，安装后即自动可用）", "CLI not detected on this computer yet")
                 : status === "ready" || status === "cached"
                   ? text(
                       `已发现 ${modelCount} 个模型${shownDefault ? ` · 默认 ${shownDefault}` : ""}`,
                       `${modelCount} models discovered${shownDefault ? ` · default ${shownDefault}` : ""}`,
                     )
                   : status === "unavailable"
-                    ? text("暂无法列出模型（可直接使用默认模型，或稍后点击右上角刷新模型）", "Unable to list models right now (use CLI default or click Refresh models later)")
+                    ? isCustom && entry?.detail
+                      ? entry.detail
+                      : text("暂无法列出模型（可直接使用默认模型，或稍后点击右上角刷新模型）", "Unable to list models right now (use CLI default or click Refresh models later)")
                     : text("暂未探测模型列表（点击右上角刷新模型，或默认不传模型运行）", "Models not probed yet (click Refresh models or use CLI default)");
 
+              const customCommandMeta =
+                isCustom && entry?.acp
+                  ? `${entry.acp.command}${entry.acp.args.length ? ` ${entry.acp.args.join(" ")}` : ""}${
+                      entry.acp.env_keys && entry.acp.env_keys.length > 0
+                        ? text(` · ${entry.acp.env_keys.length} 项密文环境变量`, ` · ${entry.acp.env_keys.length} secret env`)
+                        : ""
+                    }`
+                  : null;
+              const confirmingDelete = isCustom && confirmDeleteId === rt;
+
               return (
-                <label
+                <div
                   key={rt}
-                  className={`node-runtime-row${saveMutation.isPending ? " disabled" : ""}`}
+                  className={`node-runtime-row${busy ? " disabled" : ""}`}
                   data-testid={`node-runtime-row-${rt}`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={saveMutation.isPending}
-                    aria-label={runtimeDisplayName(rt, zh)}
-                    onChange={() => toggleRuntime(rt)}
-                  />
-                  <div className="node-runtime-row-body">
-                    <div className="node-runtime-row-top">
-                      <span className="node-runtime-name">{runtimeDisplayName(rt, zh)}</span>
-                      <span className={`browser-pairing-chip ${available ? "online" : "warn"}`}>
-                        {available ? text("可用", "Ready") : text("未安装", "Not installed")}
-                      </span>
+                  <label className="node-runtime-row-main">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={busy}
+                      aria-label={labelText}
+                      onChange={() => toggleRuntime(rt)}
+                    />
+                    <div className="node-runtime-row-body">
+                      <div className="node-runtime-row-top">
+                        <span className="node-runtime-name">{labelText}</span>
+                        {isCustom && <code className="node-runtime-id-tag">{rt}</code>}
+                        <span className={`browser-pairing-chip ${available ? "online" : "warn"}`}>
+                          {available
+                            ? text("可用", "Ready")
+                            : isCustom
+                              ? text("不可用", "Unavailable")
+                              : text("未安装", "Not installed")}
+                        </span>
+                      </div>
+                      <span className="node-runtime-meta">{metaLine}</span>
+                      {customCommandMeta && (
+                        <span className="node-runtime-meta node-runtime-cmd-meta">{customCommandMeta}</span>
+                      )}
                     </div>
-                    <span className="node-runtime-meta">{metaLine}</span>
-                  </div>
-                </label>
+                  </label>
+                  {isCustom && entry && (
+                    <div className="node-runtime-row-controls">
+                      {confirmingDelete ? (
+                        <>
+                          <button
+                            type="button"
+                            className="node-runtime-inline-btn danger"
+                            disabled={busy}
+                            data-testid={`confirm-delete-acp-${rt}`}
+                            onClick={() => void deleteAcpMutation.mutateAsync(rt)}
+                          >
+                            {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
+                          </button>
+                          <button
+                            type="button"
+                            className="node-runtime-inline-btn"
+                            disabled={busy}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            {text("取消", "Cancel")}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="node-runtime-inline-btn"
+                            disabled={busy}
+                            data-testid={`edit-acp-${rt}`}
+                            onClick={() => {
+                              setEditingAcpItem(entry);
+                              setAcpModalError(null);
+                              setAcpModalOpen(true);
+                            }}
+                          >
+                            {text("编辑", "Edit")}
+                          </button>
+                          <button
+                            type="button"
+                            className="node-runtime-inline-btn danger-subtle"
+                            disabled={busy}
+                            data-testid={`delete-acp-${rt}`}
+                            onClick={() => setConfirmDeleteId(rt)}
+                          >
+                            {text("删除", "Delete")}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -392,6 +589,22 @@ export function NodeRuntimeSettingsSection({
           </div>
         </>
       )}
+
+      <CustomAcpWorkerModal
+        open={acpModalOpen}
+        editingItem={editingAcpItem}
+        existingIds={existingCustomIds}
+        submitting={upsertAcpMutation.isPending}
+        errorMessage={acpModalError}
+        onClose={() => {
+          setAcpModalOpen(false);
+          setEditingAcpItem(null);
+          setAcpModalError(null);
+        }}
+        onSubmit={async (runtimeId, payload) => {
+          await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+        }}
+      />
     </section>
   );
 }

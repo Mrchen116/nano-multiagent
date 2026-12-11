@@ -40,6 +40,7 @@
 | 判断前端信息主次、文案删留、阅读路径和状态反馈 | [共同体验标准](development/frontend-experience.md) → [真实纠正案例](development/frontend-experience-cases.md) |
 | 设计或审查 Agent 实际消费的 Prompt、Skill、工具、消息、Memory 与历史链路 | [`development/agent-context-engineering.md`](development/agent-context-engineering.md) |
 | 判断测试、CI、截图、runtime 或 LLM 日志能证明什么 | [`development/evidence.md`](development/evidence.md) |
+| 判断是否需要、如何录制并交付关键旅程录屏 | [`development/journey-recording.md`](development/journey-recording.md) |
 | 按指定场景或核心能力真实试用，检查用户体验、后台执行并归因 | [Nano 场景与归因参考](development/product-tryout.md) |
 | 设计、移动或退役长期文档 | [`development/documentation-system.md`](development/documentation-system.md) |
 | 启动、调试或恢复服务 | [`operations/`](operations/README.md) |
@@ -84,6 +85,7 @@
 | 测试如何分层、什么值得进入长期测试 | [`development/testing.md`](development/testing.md) | 测试规范 |
 | 一次验证如何形成可复查证据、结果保存和归并到哪里 | [`development/evidence.md`](development/evidence.md) | Nano 证据入口与保存约束；链接通用证据方法 |
 | 哪些真实用户旅程必须长期守护 | [`development/e2e-critical-paths.md`](development/e2e-critical-paths.md) | 确定性关键路径与 E2E 对账 |
+| 交付时给用户看的关键旅程录屏如何判断、录制与保存 | [`development/journey-recording.md`](development/journey-recording.md) | Nano 录制入口与保存约定；链接通用规则与方法 |
 | 服务如何启动、观察、恢复和排障 | [`operations/`](operations/README.md) | 开发主链路、公网 HTTPS/Tunnel 生产舰队、Gateway 或排障 |
 | 首次升级 PA workspace/global home 目录 | [`operations/pa-workspace-layout-migration.md`](operations/pa-workspace-layout-migration.md) | 两机一次性、无覆盖的人工迁移 prompt |
 | LLM provider、本地代理与交互日志如何联调 | [`development/llm-integration.md`](development/llm-integration.md) | 模型与代理入口 |

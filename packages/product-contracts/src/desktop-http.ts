@@ -14,6 +14,7 @@ export type {
 import {controlHttp} from './im-control-http.js';
 import {trajectoryHttp} from './im-trajectory-http.js';
 import type { DesktopBrowserActionInput, DesktopLocalConfigInput, DesktopUpdaterDismissInput, DesktopUpdaterPreferencesInput } from './desktop-local.js';
+import type { CustomAcpWorkerRuntime, CustomAcpWorkerUpsertInput } from './worker-runtimes.js';
 import { imHttpRequestBody, imHttpRoutes, type ImHttpRouteTemplate } from './im-http-routes.js';
 import { identityHttp, type LoginInput, type PairRedeemInput, type RegisterInput, type SetupInput } from './im-identity-http.js';
 
@@ -176,6 +177,8 @@ export const desktopHttp = {
   localCloneSoloAgent: jsonRoute('POST', '/desktop/v1/local-node/clone-solo-agent', 'json', cloneSoloAgentResult),
   localProbeWorkers: jsonRoute('POST', '/desktop/v1/local-node/probe-workers', 'json', localAdminCommands['probe-workers'].output),
   localRefreshWorkers: jsonRoute('POST', '/desktop/v1/local-node/refresh-workers', 'optional-json', localAdminCommands['refresh-workers'].output),
+  localUpsertAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/upsert', 'json', localAdminCommands['acp-worker-upsert'].output),
+  localDeleteAcpWorker: jsonRoute('POST', '/desktop/v1/local-node/acp-workers/delete', 'json', localAdminCommands['acp-worker-delete'].output),
   localBrowser: jsonRoute('POST', '/desktop/v1/local-node/browser', 'json', localAdminCommands.browser.output),
   localConnect: jsonRoute('POST', '/desktop/v1/local-node/connect', 'json', connect),
   localLifecycle: jsonRoute('POST', '/desktop/v1/local-node/lifecycle', 'json', inspect),
@@ -262,6 +265,8 @@ interface Bodies {
   localImportSoloModels: DesktopImportSoloModelsInput;
   localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;
+  localUpsertAcpWorker: CustomAcpWorkerUpsertInput & {runtime_id: CustomAcpWorkerRuntime};
+  localDeleteAcpWorker: {runtime_id: CustomAcpWorkerRuntime};
   localProbeWorkers: {extra_path?: string; path?: string};
   localBrowser: DesktopBrowserActionInput;
   localConnect: {confirm_transfer?: boolean; node_name?: string};

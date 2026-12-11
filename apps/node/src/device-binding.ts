@@ -1,7 +1,8 @@
+import { renameWithRetry } from './platform-io.js';
 import { identityRequests } from '@nano/product-contracts/im-identity-http';
 import { deviceHttp } from '@nano/product-contracts/im-device-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
-import { readFile, rm, rename, mkdir, access } from "node:fs/promises";
+import { readFile, rm, mkdir, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -255,7 +256,7 @@ export async function bindDevice(
     operation.archive_path ??= home + ".previous-owner-" + randomUUID();
     await atomicPrivate(path, operation);
     if (!(await exists(operation.archive_path)) && (await exists(home)))
-      await rename(home, operation.archive_path);
+      await renameWithRetry(home, operation.archive_path);
   }
   await mkdir(home, { recursive: true });
   const snapshot = result.snapshot;
@@ -299,7 +300,7 @@ export async function bindDevice(
     if(previous && (previous.bindingId!==binding.binding_id || previous.ownerId!==binding.owner_id))throw new Error('Personal binding identity changed');
     if(previous && previous.epoch!==binding.node_epoch) {
       const partition=(epoch:number)=>join(home,'pa',Buffer.from(`personal:${binding.binding_id}:${epoch}`).toString('base64url'));
-      if(await exists(partition(previous.epoch)) && !await exists(partition(binding.node_epoch)))await rename(partition(previous.epoch),partition(binding.node_epoch));
+      if(await exists(partition(previous.epoch)) && !await exists(partition(binding.node_epoch)))await renameWithRetry(partition(previous.epoch),partition(binding.node_epoch));
     }
     agent.personal_agent={bindingId:binding.binding_id,ownerId:binding.owner_id,conversationId:binding.conversation_id,epoch:binding.node_epoch};
   }

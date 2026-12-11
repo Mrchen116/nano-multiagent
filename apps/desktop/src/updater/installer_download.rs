@@ -224,7 +224,7 @@ pub(super) async fn download(
                 return Err(Failure::Digest);
             }
             progress(installer.size)?;
-            fs::rename(part, dest)?;
+            crate::file_io::rename_with_retry(&part, dest)?;
             return Ok(());
         }
         unreachable!("final attempt returns its result")

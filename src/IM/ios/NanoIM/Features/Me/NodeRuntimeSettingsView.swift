@@ -70,21 +70,23 @@ struct NodeRuntimeSettingsView: View {
                     }
                 }
 
+                let orderedRuntimes = WorkerRuntimeOrder.ordered(WorkerRuntimeOrder.all + catalog.map(\.runtime))
                 CrewdenSection(L("节点开放的后台执行引擎", "Enabled background execution engines")) {
-                    ForEach(Array(WorkerRuntimeOrder.all.enumerated()), id: \.element) { index, rt in
+                    ForEach(Array(orderedRuntimes.enumerated()), id: \.element) { index, rt in
                         if index > 0 { CrewdenDivider() }
                         let entry = catalog.first(where: { $0.runtime == rt })
+                        let isCustom = WorkerRuntimeOrder.isCustomAcp(rt)
                         let available = rt == "dsh" ? true : (entry?.available ?? false)
                         let status = entry?.model_probe_status ?? (rt == "dsh" ? "ready" : "unprobed")
                         let count = rt == "dsh" ? max(entry?.models.count ?? 0, models.count) : (entry?.models.count ?? 0)
                         let defModel = rt == "dsh" ? (capabilities.platform_default_model ?? entry?.default_model) : entry?.default_model
                         let shownDefault = defModel.flatMap { $0 == "default" ? nil : $0 }
                         let detailLine = !available
-                            ? L("该节点尚未检测到此引擎 CLI", "CLI not detected on this node yet")
+                            ? (isCustom && !(entry?.detail.isEmpty ?? true) ? entry!.detail : L("该节点尚未检测到此引擎 CLI", "CLI not detected on this node yet"))
                             : (status == "ready" || status == "cached")
                                 ? L("已发现 \(count) 个模型", "\(count) models discovered") + (shownDefault.map { L(" · 默认 \($0)", " · default \($0)") } ?? "")
                                 : status == "unavailable"
-                                    ? L("暂无法列出模型（可使用默认模型或稍后刷新）", "Unable to list models right now (use CLI default or refresh later)")
+                                    ? (isCustom && !(entry?.detail.isEmpty ?? true) ? entry!.detail : L("暂无法列出模型（可使用默认模型或稍后刷新）", "Unable to list models right now (use CLI default or refresh later)"))
                                     : L("暂未探测模型列表（点击上方刷新模型）", "Models not probed yet (tap Refresh above)")
 
                         Toggle(isOn: Binding(
@@ -93,7 +95,7 @@ struct NodeRuntimeSettingsView: View {
                                 success = nil; error = nil
                                 if on {
                                     if !draft.worker_runtimes.contains(rt) {
-                                        draft.worker_runtimes = WorkerRuntimeOrder.all.filter { $0 == rt || draft.worker_runtimes.contains($0) }
+                                        draft.worker_runtimes = WorkerRuntimeOrder.ordered(draft.worker_runtimes + [rt])
                                     }
                                 } else {
                                     draft.worker_runtimes.removeAll { $0 == rt }
@@ -105,8 +107,8 @@ struct NodeRuntimeSettingsView: View {
                                     .padding(.top, 1)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(WorkerRuntimeOrder.displayName(rt)).font(.subheadline.weight(.semibold))
-                                        CrewdenStatusPill(text: available ? L("可用", "Ready") : L("未安装", "Not installed"), tone: available ? .success : .warm)
+                                        Text(WorkerRuntimeOrder.displayName(rt, catalog: catalog)).font(.subheadline.weight(.semibold))
+                                        CrewdenStatusPill(text: available ? L("可用", "Ready") : (isCustom ? L("不可用", "Unavailable") : L("未安装", "Not installed")), tone: available ? .success : .warm)
                                     }
                                     Text(detailLine)
                                         .font(.caption)
@@ -207,7 +209,7 @@ struct NodeRuntimeSettingsView: View {
             capabilities = caps
             let enabled = (caps.worker_runtimes ?? []).filter(\.enabled).map(\.runtime)
             let initial = NodeRuntimeSettingsDraft(
-                worker_runtimes: enabled.isEmpty ? ["dsh"] : WorkerRuntimeOrder.all.filter { enabled.contains($0) },
+                worker_runtimes: enabled.isEmpty ? ["dsh"] : WorkerRuntimeOrder.ordered(enabled),
                 tool_approval_model: caps.tool_approval_model ?? ""
             )
             baseline = initial
@@ -237,7 +239,7 @@ struct NodeRuntimeSettingsView: View {
             capabilities?.tool_approval_model = res.tool_approval_model
             let enabled = res.worker_runtimes.filter(\.enabled).map(\.runtime)
             let committed = NodeRuntimeSettingsDraft(
-                worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.all.filter { enabled.contains($0) },
+                worker_runtimes: enabled.isEmpty ? draft.worker_runtimes : WorkerRuntimeOrder.ordered(enabled),
                 tool_approval_model: res.tool_approval_model ?? ""
             )
             baseline = committed

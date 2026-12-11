@@ -1,47 +1,159 @@
 import {z} from 'zod';
 
-/** Local CLI adapters covered by the shared worker conformance tests. */
-export const cliWorkerRuntimes = ['codex', 'claude', 'antigravity'] as const;
-export const workerRuntimes = ['dsh', ...cliWorkerRuntimes] as const;
-export type WorkerRuntime = (typeof workerRuntimes)[number];
+/** Built-in local CLI adapters covered by the shared worker conformance tests. */
+export const builtinCliWorkerRuntimes = ['codex', 'claude', 'antigravity'] as const;
+/** @deprecated Use builtinCliWorkerRuntimes; kept as alias for built-in external CLI runtimes. */
+export const cliWorkerRuntimes = builtinCliWorkerRuntimes;
+export const builtinWorkerRuntimes = ['dsh', ...builtinCliWorkerRuntimes] as const;
+/** Built-in worker runtimes in canonical display order. */
+export const workerRuntimes = builtinWorkerRuntimes;
+
+export type BuiltinCliWorkerRuntime = (typeof builtinCliWorkerRuntimes)[number];
+export type BuiltinWorkerRuntime = (typeof builtinWorkerRuntimes)[number];
+
+export const CUSTOM_ACP_RUNTIME_PREFIX = 'acp:';
+export const CUSTOM_ACP_RUNTIME_PATTERN = '^acp:[a-z0-9][a-z0-9._-]{0,63}$';
+export const CUSTOM_ACP_RUNTIME_RE = new RegExp(CUSTOM_ACP_RUNTIME_PATTERN);
+export const CUSTOM_ACP_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export type CustomAcpWorkerRuntime = `acp:${string}`;
+export type ExternalCliWorkerRuntime = BuiltinCliWorkerRuntime | CustomAcpWorkerRuntime;
+export type WorkerRuntime = 'dsh' | ExternalCliWorkerRuntime;
 
 /** Probe freshness state for a worker runtime's discovered model catalog. */
 export const workerModelProbeStatuses = ['ready', 'cached', 'unavailable', 'unprobed'] as const;
 export type WorkerModelProbeStatus = (typeof workerModelProbeStatuses)[number];
 
-const runtime = z.enum(workerRuntimes);
+export const workerRuntimeSources = ['builtin', 'custom_acp'] as const;
+export type WorkerRuntimeSource = (typeof workerRuntimeSources)[number];
+
+export const customAcpWorkerRuntimeSchema = z.string().regex(CUSTOM_ACP_RUNTIME_RE) as z.ZodType<CustomAcpWorkerRuntime>;
+export const workerRuntimeSchema: z.ZodType<WorkerRuntime> = z.union([
+  z.enum(builtinWorkerRuntimes),
+  customAcpWorkerRuntimeSchema,
+]);
+export const externalCliWorkerRuntimeSchema: z.ZodType<ExternalCliWorkerRuntime> = z.union([
+  z.enum(builtinCliWorkerRuntimes),
+  customAcpWorkerRuntimeSchema,
+]);
+
+export const customAcpWorkerMetadataSchema = z.object({
+  command: z.string().min(1),
+  args: z.array(z.string()),
+  mode: z.string().nullish(),
+  env_keys: z.array(z.string()),
+});
+export type CustomAcpWorkerMetadata = z.output<typeof customAcpWorkerMetadataSchema>;
+
+export const customAcpEnvUpdateSchema = z.object({
+  key: z.string().min(1),
+  value: z.string().nullable(),
+});
+export type CustomAcpEnvUpdate = z.output<typeof customAcpEnvUpdateSchema>;
+
+export const customAcpWorkerUpsertInputSchema = z.object({
+  display_name: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()),
+  mode: z.string().nullish(),
+  env_updates: z.array(customAcpEnvUpdateSchema).optional(),
+  enable: z.boolean().optional(),
+});
+export type CustomAcpWorkerUpsertInput = z.output<typeof customAcpWorkerUpsertInputSchema>;
+
+/** Node-internal launch definition passed over private local stdio RPC to DSH partitions. */
+export const resolvedAcpWorkerLaunchConfigSchema = z.object({
+  id: customAcpWorkerRuntimeSchema,
+  display_name: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()),
+  mode: z.string().nullish(),
+  env: z.record(z.string(), z.string()),
+});
+export type ResolvedAcpWorkerLaunchConfig = z.output<typeof resolvedAcpWorkerLaunchConfigSchema>;
+
 export const workerModelOptionSchema = z.object({
-  id:z.string(), display_name:z.string().optional(), is_default:z.boolean().optional(),
-  reasoning_efforts:z.array(z.string()).optional(), default_reasoning_effort:z.string().nullish(),
+  id: z.string(),
+  display_name: z.string().optional(),
+  is_default: z.boolean().optional(),
+  reasoning_efforts: z.array(z.string()).optional(),
+  default_reasoning_effort: z.string().nullish(),
 });
 export type WorkerModelOption = z.output<typeof workerModelOptionSchema>;
+
 export const workerRuntimeCatalogItemSchema = z.object({
-  runtime, enabled:z.boolean(), available:z.boolean(), resolved_path:z.string().nullable(), detail:z.string(),
-  model_probe_status:z.enum(workerModelProbeStatuses), default_model:z.string().nullable(),
-  models:z.array(workerModelOptionSchema), checked_at:z.string().nullable(),
+  runtime: workerRuntimeSchema,
+  display_name: z.string().optional(),
+  source: z.enum(workerRuntimeSources).optional(),
+  acp: customAcpWorkerMetadataSchema.optional(),
+  enabled: z.boolean(),
+  available: z.boolean(),
+  resolved_path: z.string().nullable(),
+  detail: z.string(),
+  model_probe_status: z.enum(workerModelProbeStatuses),
+  default_model: z.string().nullable(),
+  models: z.array(workerModelOptionSchema),
+  checked_at: z.string().nullable(),
 });
 export type WorkerRuntimeCatalogItem = z.output<typeof workerRuntimeCatalogItemSchema>;
+
 const runtimeModelPolicy = z.object({
-  default_model:z.string().nullish(), reasoning_effort:z.string().nullish(), allowed_models:z.array(z.string()).nullish(),
+  default_model: z.string().nullish(),
+  reasoning_effort: z.string().nullish(),
+  allowed_models: z.array(z.string()).nullish(),
 });
 export type WorkerRuntimeModelPolicy = z.output<typeof runtimeModelPolicy>;
+
 export const agentWorkerPolicySchema = z.object({
-  allowed_runtimes:z.array(runtime).min(1), default_runtime:runtime,
-  runtime_models:z.partialRecord(runtime, runtimeModelPolicy).optional(),
+  allowed_runtimes: z.array(workerRuntimeSchema).min(1),
+  default_runtime: workerRuntimeSchema,
+  runtime_models: (z.record(z.string(), runtimeModelPolicy).refine(
+    rec => Object.keys(rec).every(key => isWorkerRuntime(key)),
+    'runtime_models keys must be valid worker runtimes',
+  ) as z.ZodType<Partial<Record<WorkerRuntime, WorkerRuntimeModelPolicy>>>).optional(),
 });
 export type AgentWorkerPolicy = z.output<typeof agentWorkerPolicySchema>;
 
 export const registeredDshModelSchema = z.object({
-  name:z.string(), provider:z.string(), model:z.string(), display_name:z.string().optional(),
-  reasoningEffort:z.string().optional(), reasoningEfforts:z.array(z.string()).optional(),
+  name: z.string(),
+  provider: z.string(),
+  model: z.string(),
+  display_name: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  reasoningEfforts: z.array(z.string()).optional(),
 });
 export type RegisteredDshModelDescriptor = z.output<typeof registeredDshModelSchema>;
 
-const RUNTIME_INDEX = new Map<string, number>(workerRuntimes.map((rt, idx) => [rt, idx]));
+const RUNTIME_INDEX = new Map<string, number>(builtinWorkerRuntimes.map((rt, idx) => [rt, idx]));
+
+/** Check whether an unknown value is a built-in worker runtime identifier. */
+export function isBuiltinWorkerRuntime(value: unknown): value is BuiltinWorkerRuntime {
+  return typeof value === 'string' && RUNTIME_INDEX.has(value);
+}
+
+/** Check whether an unknown value is a valid local custom ACP runtime identifier (`acp:<slug>`). */
+export function isCustomAcpWorkerRuntime(value: unknown): value is CustomAcpWorkerRuntime {
+  return typeof value === 'string' && CUSTOM_ACP_RUNTIME_RE.test(value);
+}
+
+/** Check whether an unknown value is a supported external CLI worker runtime (built-in or `acp:<slug>`). */
+export function isExternalCliWorkerRuntime(value: unknown): value is ExternalCliWorkerRuntime {
+  return isWorkerRuntime(value) && value !== 'dsh';
+}
 
 /** Check whether an unknown wire value is a supported worker runtime identifier. */
 export function isWorkerRuntime(value: unknown): value is WorkerRuntime {
-  return typeof value === 'string' && RUNTIME_INDEX.has(value);
+  return isBuiltinWorkerRuntime(value) || isCustomAcpWorkerRuntime(value);
+}
+
+/** Deterministic comparator placing built-in runtimes first, then custom `acp:<slug>` lexicographically. */
+export function compareWorkerRuntimes(a: WorkerRuntime, b: WorkerRuntime): number {
+  const ai = RUNTIME_INDEX.get(a);
+  const bi = RUNTIME_INDEX.get(b);
+  if (ai !== undefined && bi !== undefined) return ai - bi;
+  if (ai !== undefined) return -1;
+  if (bi !== undefined) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** Return the preferred default runtime from a non-empty list (preferring built-in DSH). */
@@ -51,27 +163,140 @@ export function defaultWorkerRuntimeFor(runtimes: readonly WorkerRuntime[]): Wor
   return 'dsh';
 }
 
-/** Normalize node-level enabled worker runtimes with backward compatibility for legacy single selection. */
+/** Validate and normalize a local custom ACP worker upsert payload.
+ *
+ * Args:
+ *   runtimeId: Target custom ACP runtime ID (`acp:<slug>`).
+ *   raw: Untrusted upsert input from HTTP/RPC or local-admin.
+ * Returns:
+ *   Canonical validated upsert payload.
+ */
+export function normalizeCustomAcpWorkerUpsert(
+  runtimeId: unknown,
+  raw: unknown,
+): { runtimeId: CustomAcpWorkerRuntime; input: CustomAcpWorkerUpsertInput } {
+  if (!isCustomAcpWorkerRuntime(runtimeId)) {
+    throw new Error('Custom ACP runtime id must match acp:<slug> (lowercase letters, digits, ., _, -)');
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Custom ACP worker payload must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const display_name = typeof obj.display_name === 'string' ? obj.display_name.trim() : '';
+  if (!display_name || display_name.length > 80 || /[\r\n\0]/.test(display_name)) {
+    throw new Error('display_name must be a non-empty single-line string (<= 80 chars)');
+  }
+  const command = typeof obj.command === 'string' ? obj.command.trim() : '';
+  if (!command || command.length > 512 || /[\r\n\0]/.test(command)) {
+    throw new Error('command must be a non-empty single-line executable name or path');
+  }
+  if (!Array.isArray(obj.args) || obj.args.length > 64) {
+    throw new Error('args must be an array of at most 64 literal strings');
+  }
+  const args: string[] = [];
+  for (const arg of obj.args) {
+    if (typeof arg !== 'string' || /[\r\n\0]/.test(arg) || arg.length > 1024) {
+      throw new Error('Each arg must be a single-line string without NUL or newline characters');
+    }
+    args.push(arg);
+  }
+  let mode: string | null | undefined;
+  if (obj.mode !== undefined) {
+    if (obj.mode === null || (typeof obj.mode === 'string' && obj.mode.trim() === '')) {
+      mode = null;
+    } else if (typeof obj.mode === 'string') {
+      const cleaned = obj.mode.trim();
+      if (cleaned.length > 80 || /[\r\n\0]/.test(cleaned)) {
+        throw new Error('mode must be a single-line string (<= 80 chars) or null');
+      }
+      mode = cleaned;
+    } else {
+      throw new Error('mode must be a string or null');
+    }
+  }
+  let env_updates: CustomAcpEnvUpdate[] | undefined;
+  if (obj.env_updates !== undefined) {
+    if (!Array.isArray(obj.env_updates) || obj.env_updates.length > 64) {
+      throw new Error('env_updates must be an array of at most 64 entries');
+    }
+    const seenKeys = new Set<string>();
+    env_updates = [];
+    for (const item of obj.env_updates) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('Each env_updates entry must be an object with key and string|null value');
+      }
+      const entry = item as Record<string, unknown>;
+      const key = typeof entry.key === 'string' ? entry.key.trim() : '';
+      if (!key || key.length > 128 || !CUSTOM_ACP_ENV_KEY_RE.test(key)) {
+        throw new Error(`Invalid environment variable name: ${key || '<empty>'}`);
+      }
+      if (seenKeys.has(key)) {
+        throw new Error(`Duplicate environment variable name in env_updates: ${key}`);
+      }
+      seenKeys.add(key);
+      if (entry.value !== null && typeof entry.value !== 'string') {
+        throw new Error(`Invalid environment variable value for ${key}: must be string or null`);
+      }
+      if (typeof entry.value === 'string' && (entry.value.includes('\0') || entry.value.length > 8192)) {
+        throw new Error(`Invalid environment variable value for ${key}`);
+      }
+      env_updates.push({ key, value: entry.value });
+    }
+  }
+  let enable: boolean | undefined;
+  if (obj.enable !== undefined) {
+    if (typeof obj.enable !== 'boolean') throw new Error('enable must be a boolean');
+    enable = obj.enable;
+  }
+  return {
+    runtimeId,
+    input: {
+      display_name,
+      command,
+      args,
+      ...(mode !== undefined ? { mode } : {}),
+      ...(env_updates !== undefined ? { env_updates } : {}),
+      ...(enable !== undefined ? { enable } : {}),
+    },
+  };
+}
+
+/** Normalize node-level enabled worker runtimes with backward compatibility for legacy single selection.
+ *
+ * Args:
+ *   workerRuntimesInput: Preferred multi-select array of enabled runtimes.
+ *   legacyWorkerRuntime: Legacy single runtime fallback.
+ *   allowedCustomIds: Optional set of defined `acp:<slug>` IDs on this node; when provided, unknown custom IDs are rejected.
+ * Returns:
+ *   Deduplicated, deterministically sorted non-empty list of enabled runtimes.
+ */
 export function normalizeNodeWorkerRuntimes(
   workerRuntimesInput: unknown,
   legacyWorkerRuntime?: unknown,
+  allowedCustomIds?: ReadonlySet<string>,
 ): WorkerRuntime[] {
   if (workerRuntimesInput !== undefined) {
     if (!Array.isArray(workerRuntimesInput) || workerRuntimesInput.length === 0) {
-      throw new Error('gateway.worker_runtimes must be a non-empty list of dsh, codex, claude, or antigravity');
+      throw new Error('gateway.worker_runtimes must be a non-empty list of supported worker runtimes');
     }
     const seen = new Set<WorkerRuntime>();
     for (const item of workerRuntimesInput) {
       if (!isWorkerRuntime(item)) {
-        throw new Error('gateway.worker_runtimes must contain only dsh, codex, claude, or antigravity');
+        throw new Error(`Unsupported worker runtime: ${String(item)}`);
+      }
+      if (isCustomAcpWorkerRuntime(item) && allowedCustomIds && !allowedCustomIds.has(item)) {
+        throw new Error(`Custom ACP worker runtime "${item}" is not configured on this node`);
       }
       seen.add(item);
     }
-    return [...seen].sort((a, b) => RUNTIME_INDEX.get(a)! - RUNTIME_INDEX.get(b)!);
+    return [...seen].sort(compareWorkerRuntimes);
   }
   if (legacyWorkerRuntime !== undefined) {
     if (!isWorkerRuntime(legacyWorkerRuntime)) {
-      throw new Error('gateway.worker_runtime must be dsh, codex, claude, or antigravity');
+      throw new Error(`Unsupported gateway.worker_runtime: ${String(legacyWorkerRuntime)}`);
+    }
+    if (isCustomAcpWorkerRuntime(legacyWorkerRuntime) && allowedCustomIds && !allowedCustomIds.has(legacyWorkerRuntime)) {
+      throw new Error(`Custom ACP worker runtime "${legacyWorkerRuntime}" is not configured on this node`);
     }
     return [legacyWorkerRuntime];
   }
@@ -105,7 +330,7 @@ export function normalizeAgentWorkerPolicy(raw: unknown): AgentWorkerPolicy | nu
     }
     allowedSet.add(item);
   }
-  const allowed_runtimes = [...allowedSet].sort((a, b) => RUNTIME_INDEX.get(a)! - RUNTIME_INDEX.get(b)!);
+  const allowed_runtimes = [...allowedSet].sort(compareWorkerRuntimes);
 
   if (!isWorkerRuntime(obj.default_runtime)) {
     throw new Error('Invalid worker_policy: default_runtime must be a supported runtime');
@@ -176,7 +401,7 @@ export function normalizeAgentWorkerPolicy(raw: unknown): AgentWorkerPolicy | nu
       entries.push([key, normalizedPolicy]);
     }
     if (entries.length > 0) {
-      entries.sort((a, b) => RUNTIME_INDEX.get(a[0])! - RUNTIME_INDEX.get(b[0])!);
+      entries.sort((a, b) => compareWorkerRuntimes(a[0], b[0]));
       runtime_models = Object.fromEntries(entries);
     }
   }

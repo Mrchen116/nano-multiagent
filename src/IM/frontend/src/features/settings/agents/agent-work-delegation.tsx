@@ -3,7 +3,7 @@ import { Archive, LoaderCircle } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { i18n } from "../../../i18n";
-import { hasSessionRecords, workerRuntimeNames, workAccessLost, workReads, workRequest, type WorkCatalogPage, type WorkDelegationNode, type WorkDelegationPage } from "./agent-work-api";
+import { formatWorkerRuntimeName, hasSessionRecords, workAccessLost, workReads, workRequest, type WorkCatalogPage, type WorkDelegationNode, type WorkDelegationPage } from "./agent-work-api";
 import { formatWorkTokens, tr } from "./agent-work-text";
 
 type Window = WorkDelegationPage["window"];
@@ -127,7 +127,7 @@ export function WorkDelegation({agentId, agentName, visible, openSession}: {
       <strong>{label}</strong>
       <span className={`im-work-graph-node-meta ${node.status}`}>
         {isRoot ? agentName && tr("主 Agent") : <>
-          {worker && node.runtime && `${workerRuntimeNames[node.runtime]} · `}
+          {worker && node.runtime && `${formatWorkerRuntimeName(node.runtime, node.runtime_display_name)} · `}
           {!worker && node.last_active_at && <time dateTime={node.last_active_at}>{timestamp(node.last_active_at)} · </time>}
           {tr(states[node.status] ?? node.status)}
           {ambiguous && ` · ${id.slice(-8)}`}

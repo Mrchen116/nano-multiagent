@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { ModelRunProjection, RuntimeEvent, RuntimePublicationEvidence, RuntimeWorkerDetail, RuntimeWorkCatalog, RuntimeWorkPage } from './index.js';
-import { workerRuntimes } from './worker-runtimes.js';
+import { workerRuntimeSchema } from './worker-runtimes.js';
 import { validateWorkPayload, workObject } from './work-event-codec.js';
 import { bool, count, cursor, dataObject, id, ids, input, rpc, text } from './runtime-rpc-schema.js';
 
@@ -41,7 +41,8 @@ const detailFact = z.custom<RuntimeWorkerDetail['fact']>(value => {
   try { return validateWorkPayload(value.type, value.payload); } catch { return false; }
 });
 const workerChange = z.object({
-  id, time: z.number(), workerId: id, rootId: id, callId: id, label: text, runtime: z.enum(workerRuntimes),
+  id, time: z.number(), workerId: id, rootId: id, callId: id, label: text, runtime: workerRuntimeSchema,
+  runtimeDisplayName: text.optional(),
   state: z.enum(['starting', 'running', 'completed', 'interrupted', 'failed']),
   detail: z.object({turnId: id, fact: detailFact}).optional(),
   launch: z.object({callId:id,turnId:id}).optional(),

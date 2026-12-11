@@ -1128,7 +1128,10 @@ pub fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), St
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, path).map_err(|e| format!("Rename {} to {}: {e}", tmp.display(), path.display()))?;
+    crate::file_io::rename_with_retry(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Rename {} to {}: {e}", tmp.display(), path.display())
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

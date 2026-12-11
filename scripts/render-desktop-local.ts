@@ -13,7 +13,7 @@ const snake = (name: string) => name.replaceAll('-', '_').replace(/([a-z0-9])([A
 export function validator(name: string, wire: z.ZodType) {
   const root = z.toJSONSchema(wire, {io:'input'});
   function test(s: Schema): string {
-    const supported = new Set(['$schema','$defs','$ref','type','properties','required','additionalProperties','items','anyOf','oneOf','const','enum','minLength','minimum','maximum']);
+    const supported = new Set(['$schema','$defs','$ref','type','properties','required','additionalProperties','items','anyOf','oneOf','const','enum','minLength','maxLength','pattern','minimum','maximum']);
     for (const key of Object.keys(s)) if (!supported.has(key)) throw Error(`Unsupported ${key} in ${name}`);
     if (s.$ref) {
       const target = root.$defs?.[s.$ref.split('/').at(-1)!];
@@ -34,9 +34,20 @@ export function validator(name: string, wire: z.ZodType) {
     switch (s.type) {
       case 'null': return 'v.is_null()';
       case 'boolean': return 'v.is_boolean()';
-      case 'string':
-        if (s.minLength === 1) return 'v.as_str().is_some_and(|s| !s.is_empty())';
-        return s.minLength ? `v.as_str().is_some_and(|s| s.encode_utf16().count() >= ${s.minLength})` : 'v.is_string()';
+      case 'string': {
+        const checks: string[] = [];
+        if (s.minLength === 1) checks.push('!s.is_empty()');
+        else if (s.minLength) checks.push(`s.encode_utf16().count() >= ${s.minLength}`);
+        if (s.maxLength !== undefined) checks.push(`s.encode_utf16().count() <= ${s.maxLength}`);
+        if (s.pattern !== undefined) {
+          if (s.pattern === '^acp:[a-z0-9][a-z0-9._-]{0,63}$') {
+            checks.push('s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b\'.\' | b\'_\' | b\'-\')) })');
+          } else {
+            throw Error(`Unsupported string pattern ${s.pattern} in ${name}`);
+          }
+        }
+        return checks.length ? `v.as_str().is_some_and(|s| ${checks.join(' && ')})` : 'v.is_string()';
+      }
       case 'integer': {
         const bounds = [s.minimum, s.maximum].map((n,i) => typeof n === 'number' ? 'n ' + (i ? '<= ' : '>= ') + n : null).filter(Boolean);
         return bounds.length ? 'v.as_i64().is_some_and(|n| ' + bounds.join(' && ') + ')' : 'v.is_i64()';

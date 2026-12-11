@@ -237,6 +237,20 @@ export function refreshDesktopWorkers() {
   return authedDesktopJson(desktopRequest('localRefreshWorkers', {}));
 }
 
+/** Create or update a local custom ACP worker runtime on this computer. */
+export function upsertDesktopAcpWorker(
+  payload: Parameters<typeof desktopRequest<'localUpsertAcpWorker'>>[1],
+) {
+  return authedDesktopJson(desktopRequest('localUpsertAcpWorker', payload));
+}
+
+/** Delete a local custom ACP worker runtime from this computer. */
+export function deleteDesktopAcpWorker(
+  runtimeId: Parameters<typeof desktopRequest<'localDeleteAcpWorker'>>[1]['runtime_id'],
+) {
+  return authedDesktopJson(desktopRequest('localDeleteAcpWorker', { runtime_id: runtimeId }));
+}
+
 /** Inspect, open guided setup tabs, pair, or disconnect the local daily Chrome extension. */
 export function manageDesktopLocalBrowser(input: DesktopBrowserActionInput) {
   return authedDesktopJson(desktopRequest('localBrowser', input));

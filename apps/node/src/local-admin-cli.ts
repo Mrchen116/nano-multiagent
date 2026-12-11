@@ -26,14 +26,50 @@ const handlers = {
   inspect: handle('inspect', (_, opts) => inspectLocalNode(opts)),
   supervise: handle('supervise', (_, opts) => inspectLocalNode({...opts, supervisionOnly:true})),
   'probe-workers': handle('probe-workers', async (input, opts) => {
-    const {probeDesktopWorkers} = await import('./local-admin.js');
+    const [{ existsSync }, { connectionConfigPathForOrigin, probeDesktopWorkers }, { NodeConfiguration }] = await Promise.all([
+      import('node:fs'),
+      import('./local-admin.js'),
+      import('./configuration.js'),
+    ]);
     const current = await inspectLocalNode(opts);
     if (current.ownership === 'foreign_owner') throw new LocalAdminHttpError(403, 'foreign_owner', 'This computer belongs to another account');
-    return {workers: await probeDesktopWorkers(input.path ?? undefined)};
+    let acpWorkers;
+    const cfgPath = connectionConfigPathForOrigin(opts.origin, opts.configPath);
+    if (existsSync(cfgPath)) {
+      const cfg = await NodeConfiguration.read(cfgPath).catch(() => null);
+      if (cfg && (!cfg.value.node.user_id || cfg.value.node.user_id === opts.ownerId)) {
+        acpWorkers = cfg.configuredAcpWorkers();
+      }
+    }
+    return {workers: await probeDesktopWorkers(input.path ?? undefined, acpWorkers)};
   }),
   'refresh-workers': handle('refresh-workers', async (_, opts) => {
     const {refreshLocalNodeWorkers} = await import('./local-admin.js');
     return refreshLocalNodeWorkers({...opts, ownerId:opts.ownerId ?? ''});
+  }),
+  'acp-worker-upsert': handle('acp-worker-upsert', async (input, opts) => {
+    const {upsertLocalNodeAcpWorker} = await import('./local-admin.js');
+    return upsertLocalNodeAcpWorker({
+      ...opts,
+      ownerId: opts.ownerId ?? '',
+      runtimeId: input.runtime_id,
+      input: {
+        display_name: input.display_name,
+        command: input.command,
+        args: input.args,
+        mode: input.mode,
+        env_updates: input.env_updates,
+        enable: input.enable,
+      },
+    });
+  }),
+  'acp-worker-delete': handle('acp-worker-delete', async (input, opts) => {
+    const {deleteLocalNodeAcpWorker} = await import('./local-admin.js');
+    return deleteLocalNodeAcpWorker({
+      ...opts,
+      ownerId: opts.ownerId ?? '',
+      runtimeId: input.runtime_id,
+    });
   }),
   browser: handle('browser', async (actionInput, opts) => {
     const {manageLocalNodeBrowser} = await import('./local-admin.js');

@@ -1,7 +1,12 @@
 import {viewerRequest, viewerFragment} from './window-bridge.js';
 import { z } from 'zod';
 import { identityUser } from './im-identity-http.js';
-import { workerRuntimes, workerRuntimeCatalogItemSchema } from './worker-runtimes.js';
+import {
+  customAcpWorkerRuntimeSchema,
+  customAcpWorkerUpsertInputSchema,
+  workerRuntimeCatalogItemSchema,
+  workerRuntimeSchema,
+} from './worker-runtimes.js';
 
 const str = z.string(), bool = z.boolean(), int = z.number().int();
 const strings = z.array(str);
@@ -11,8 +16,10 @@ const worker = workerRuntimeCatalogItemSchema.omit({enabled:true}).partial({
 }).extend({
   restart_required:bool.optional(),
 });
-const runtimes = z.array(z.enum(workerRuntimes));
+const runtimes = z.array(workerRuntimeSchema);
 const catalog = z.array(workerRuntimeCatalogItemSchema);
+const acpWorkerUpsert = customAcpWorkerUpsertInputSchema.extend({runtime_id: customAcpWorkerRuntimeSchema});
+const acpWorkerDelete = z.object({runtime_id: customAcpWorkerRuntimeSchema});
 const ownership = z.enum(['unbound','takeover_available','managed_online','managed_stopped','foreign_owner']);
 const browserState = z.enum(['unsupported','not_paired','paired','verified','reconnect']);
 const browserProfile = z.object({profile:str, extension_installed:bool});
@@ -33,13 +40,13 @@ const inspect = z.object({
   ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
-  worker_runtime:z.enum(workerRuntimes).optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
   proxy:proxy.optional(), tool_approval_model:str.nullable().optional(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:z.enum(workerRuntimes).optional(), worker_runtimes:runtimes.optional(), proxy, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
 });
 const empty = z.object({});
 const ok = z.literal(true);
@@ -101,6 +108,10 @@ export const localAdminCommands = {
   supervise: command(['inspect','supervision'], empty, inspect),
   'probe-workers': command(['probe-workers'], z.object({path:str.nullable().optional()}), z.object({workers:z.array(worker)})),
   'refresh-workers': command(['refresh-workers'], empty, z.object({workers:z.array(worker), worker_runtimes:catalog, delegated_to_daemon:bool})),
+  'acp-worker-upsert': command(['acp-worker-upsert'], acpWorkerUpsert,
+    z.object({workers:z.array(worker), worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema, delegated_to_daemon:bool})),
+  'acp-worker-delete': command(['acp-worker-delete'], acpWorkerDelete,
+    z.object({workers:z.array(worker), worker_runtimes:catalog, delegated_to_daemon:bool})),
   browser: command(['browser'], browserInput, browserResult),
   connect: command(['connect'], z.object({access_token:str, confirm_transfer:bool.optional(), active_metadata:activeMetadata.optional()}),
     z.object({ok, node_id:str, node_name:str, ready:bool, autostart:bool, pid:int.optional()})),
@@ -188,6 +199,8 @@ export const nodeAdminBridgeRequests = {
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
   importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
   syncAgentKnowledge:localRequest('local.agents.sync_knowledge', {ownerId:str, target_agent_id:str, custom_knowledge:z.json()}),
+  upsertAcpWorker:localRequest('local.acp_workers.upsert', {ownerId:str, ...acpWorkerUpsert.shape}),
+  deleteAcpWorker:localRequest('local.acp_workers.delete', {ownerId:str, runtime_id:customAcpWorkerRuntimeSchema}),
 };
 export const localBridgeRequests = {...desktopBridgeRequests, ...nodeAdminBridgeRequests};
 const {ping, ...otherRequests} = localBridgeRequests;
@@ -217,6 +230,8 @@ export const localBridgeReplies = {
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),
   syncAgentKnowledge:z.object({id, ok, result:z.object({synced:bool})}),
+  upsertAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog, catalog_item:workerRuntimeCatalogItemSchema})}),
+  deleteAcpWorker:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
 };
 
 /** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */

@@ -987,18 +987,7 @@ impl RuntimeArchive {
 }
 
 pub(crate) fn publish_seed_directory(stage: &Path, target: &Path) -> Result<(), String> {
-    let mut result = fs::rename(stage, target);
-    if cfg!(windows) {
-        // NTFS also reports access denied while a child of the staged directory is open.
-        for delay_ms in [25, 50, 100, 200, 400, 800] {
-            if !matches!(&result, Err(e) if e.raw_os_error() == Some(5)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            result = fs::rename(stage, target);
-        }
-    }
-    result.map_err(|e| {
+    crate::file_io::rename_with_retry(stage, target).map_err(|e| {
         format!("Rename seed directory {} to {}: {e}", stage.display(), target.display())
     })
 }

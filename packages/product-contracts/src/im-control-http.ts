@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {customAcpWorkerUpsertInputSchema, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
 import {imJsonOperation} from './im-json-operation.js';
 import {nodeCommands} from './node-rpc.js';
 import {scheduleActions} from './runtime-rpc-schedule.js';
@@ -50,6 +50,10 @@ export const controlHttp = {
   refreshWorkers:imJsonOperation(`${node}/workers/refresh`,'POST',refreshedWorkers,empty),
   updateRuntimeSettings:imJsonOperation(`${node}/runtime-settings`,'PATCH',refreshedWorkers.extend({tool_approval_model:text.nullable()}),
     rpc['node.runtime_settings.update'].input),
+  upsertAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id`,'PUT',
+    refreshedWorkers.extend({catalog_item:workerRuntimeCatalogItemSchema}),
+    customAcpWorkerUpsertInputSchema),
+  deleteAcpWorker:imJsonOperation(`${node}/acp-workers/:runtime_id`,'DELETE',refreshedWorkers),
   agents:imJsonOperation('/im/v1/agents','GET',summaries),
   nodes:imJsonOperation('/im/v1/nodes','GET',nodeInfo.array()),
   config:{...configOperation, request(agentId:string, source:"live" | "mirror") {

@@ -1,22 +1,32 @@
 import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
 import { DEFAULT_DESKTOP_NO_PROXY, type DesktopLocalInspectResponse, type DesktopWorkerProbeItem } from "@nano/product-contracts/desktop-local";
-import { workerRuntimes, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
+import {
+  builtinWorkerRuntimes,
+  compareWorkerRuntimes,
+  isCustomAcpWorkerRuntime,
+  type CustomAcpWorkerRuntime,
+  type CustomAcpWorkerUpsertInput,
+  type WorkerRuntime,
+} from "@nano/product-contracts/worker-runtimes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuthStore } from "../features/auth/auth-store";
 import type { NodeSettingsProfile } from "../features/settings/im-settings-api";
 import { BrowserPairingSection } from "../features/settings/nodes/browser-pairing-section";
+import { CustomAcpWorkerModal } from "../features/settings/nodes/custom-acp-worker-modal";
 import { computerName, computerVersion } from "../features/settings/nodes/node-display";
 import { nodeUpdateNeedsRecovery, nodeUpdateSwitching } from "../features/settings/nodes/node-update-panel";
 import { useTranslation } from "../i18n";
 import {
   controlDesktopLocalNode,
+  deleteDesktopAcpWorker,
   DesktopApiError,
   inspectDesktopLocalNode,
   probeDesktopWorkers,
   refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
+  upsertDesktopAcpWorker,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
@@ -63,12 +73,22 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
   return raw || (zh ? "保存设置失败，已保留原可用设置。" : "Failed to apply settings; previous configuration preserved.");
 }
 
-const WORKER_LABELS: Record<WorkerRuntime, { zh: string; en: string }> = {
+const WORKER_LABELS: Record<string, { zh: string; en: string }> = {
   dsh: { zh: "内置默认引擎（开箱即用）", en: "Built-in default engine (Ready out of the box)" },
   codex: { zh: "Codex CLI", en: "Codex CLI" },
   claude: { zh: "Claude Code", en: "Claude Code" },
   antigravity: { zh: "Antigravity CLI", en: "Antigravity CLI" },
 };
+
+function desktopWorkerLabel(
+  rt: WorkerRuntime,
+  probe: DesktopWorkerProbeItem | undefined,
+  zh: boolean,
+): string {
+  const builtin = WORKER_LABELS[rt];
+  if (builtin) return zh ? builtin.zh : builtin.en;
+  return probe?.display_name?.trim() || (isCustomAcpWorkerRuntime(rt) ? rt.slice(4) : rt);
+}
 
 /** Top-pinned "本机节点" progressive-disclosure card on `/settings/nodes` inside Crewden Desktop. */
 export function DesktopLocalComputerCard({
@@ -127,6 +147,10 @@ export function DesktopLocalComputerCard({
   const [confirmBusyCount, setConfirmBusyCount] = useState<number | null>(null);
   const [liveWorkers, setLiveWorkers] = useState<DesktopWorkerProbeItem[] | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [acpModalOpen, setAcpModalOpen] = useState(false);
+  const [editingAcpProbe, setEditingAcpProbe] = useState<DesktopWorkerProbeItem | null>(null);
+  const [acpModalError, setAcpModalError] = useState<string | null>(null);
+  const [confirmDeleteAcpId, setConfirmDeleteAcpId] = useState<CustomAcpWorkerRuntime | null>(null);
 
   const [logQuery, setLogQuery] = useState("");
   const [logCopied, setLogCopied] = useState(false);
@@ -216,6 +240,88 @@ export function DesktopLocalComputerCard({
     },
   });
 
+  const upsertAcpMutation = useMutation({
+    mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
+      upsertDesktopAcpWorker({ runtime_id: runtimeId, ...payload }),
+    onSuccess: (res, variables) => {
+      setAcpModalError(null);
+      setAcpModalOpen(false);
+      setEditingAcpProbe(null);
+      setRefreshError(null);
+      setLiveWorkers(res.workers);
+      const serverEnabled = res.worker_runtimes
+        .filter((item) => item.enabled)
+        .map((item) => item.runtime)
+        .sort(compareWorkerRuntimes);
+      // Partial local sync: update only the saved custom ACP runtime without touching unsaved proxy/env/approval/other runtime drafts.
+      setSelectedWorkerRuntimes((prev) => {
+        const next = res.catalog_item.enabled
+          ? Array.from(new Set<WorkerRuntime>([...prev, variables.runtimeId])).sort(compareWorkerRuntimes)
+          : prev.filter((rt) => rt !== variables.runtimeId);
+        return next;
+      });
+      client.setQueryData<DesktopLocalInspectResponse>(
+        ["desktop", "local-node", userId],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                workers: res.workers,
+                worker_runtimes: serverEnabled.length > 0 ? serverEnabled : prev.worker_runtimes,
+              }
+            : prev,
+      );
+      void client.invalidateQueries({ queryKey: ["settings", "nodes"] });
+      void client.invalidateQueries({ queryKey: ["settings", "node-capabilities"] });
+      void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void client.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err) => {
+      setAcpModalError(err instanceof Error ? err.message : text("保存本地 ACP 引擎失败", "Failed to save local ACP engine"));
+    },
+  });
+
+  const deleteAcpMutation = useMutation({
+    mutationFn: (runtimeId: CustomAcpWorkerRuntime) => deleteDesktopAcpWorker(runtimeId),
+    onSuccess: (res, runtimeId) => {
+      setConfirmDeleteAcpId(null);
+      setRefreshError(null);
+      setLiveWorkers(res.workers);
+      const serverEnabled = res.worker_runtimes
+        .filter((item) => item.enabled)
+        .map((item) => item.runtime)
+        .sort(compareWorkerRuntimes);
+      // Partial local sync: remove only the deleted custom ACP runtime while preserving all other unsaved drafts.
+      setSelectedWorkerRuntimes((prev) => prev.filter((rt) => rt !== runtimeId));
+      client.setQueryData<DesktopLocalInspectResponse>(
+        ["desktop", "local-node", userId],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                workers: res.workers,
+                worker_runtimes: serverEnabled.length > 0 ? serverEnabled : prev.worker_runtimes,
+              }
+            : prev,
+      );
+      void client.invalidateQueries({ queryKey: ["settings", "nodes"] });
+      void client.invalidateQueries({ queryKey: ["settings", "node-capabilities"] });
+      void client.invalidateQueries({ queryKey: ["settings", "agents"] });
+      void client.invalidateQueries({ queryKey: ["onboarding"] });
+    },
+    onError: (err) => {
+      setConfirmDeleteAcpId(null);
+      const code = err instanceof DesktopApiError ? err.code : undefined;
+      setRefreshError(
+        code === "cannot_delete_last_enabled_runtime"
+          ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
+          : err instanceof Error
+            ? err.message
+            : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
+      );
+    },
+  });
+
   const configMutation = useMutation({
     mutationFn: saveDesktopLocalNodeConfig,
     onSuccess: (next) => {
@@ -294,6 +400,12 @@ export function DesktopLocalComputerCard({
     : t("computers.assistantCount", { count: matchedNode?.agent_count ?? 0 });
 
   const workers = liveWorkers ?? inspect.workers ?? [];
+  const existingCustomAcpIds = workers
+    .map((w) => w.runtime)
+    .filter((rt) => isCustomAcpWorkerRuntime(rt));
+  const orderedDesktopRuntimes = Array.from(
+    new Set<WorkerRuntime>([...builtinWorkerRuntimes, ...existingCustomAcpIds]),
+  ).sort(compareWorkerRuntimes);
   const logs = (inspect.logs ?? []).filter(
     (line) => !logQuery.trim() || line.toLowerCase().includes(logQuery.trim().toLowerCase()),
   );
@@ -484,16 +596,31 @@ export function DesktopLocalComputerCard({
           <div className="local-panel-box">
             <h3>
               <span>{text("开放的后台执行引擎", "Enabled background engines")}</span>
-              <button
-                type="button"
-                className="desktop-btn subtle compact"
-                disabled={refreshWorkersMutation.isPending}
-                onClick={() => refreshWorkersMutation.mutate()}
-              >
-                {refreshWorkersMutation.isPending
-                  ? text("刷新中…", "Refreshing…")
-                  : text("刷新可用模型", "Refresh available models")}
-              </button>
+              <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
+                <button
+                  type="button"
+                  className="desktop-btn subtle compact"
+                  data-testid="desktop-add-custom-acp-btn"
+                  disabled={upsertAcpMutation.isPending || deleteAcpMutation.isPending}
+                  onClick={() => {
+                    setEditingAcpProbe(null);
+                    setAcpModalError(null);
+                    setAcpModalOpen(true);
+                  }}
+                >
+                  {text("+ 添加本地 ACP 引擎", "+ Add local ACP engine")}
+                </button>
+                <button
+                  type="button"
+                  className="desktop-btn subtle compact"
+                  disabled={refreshWorkersMutation.isPending}
+                  onClick={() => refreshWorkersMutation.mutate()}
+                >
+                  {refreshWorkersMutation.isPending
+                    ? text("刷新中…", "Refreshing…")
+                    : text("刷新可用模型", "Refresh available models")}
+                </button>
+              </span>
             </h3>
             <p className="hint">
               {text(
@@ -507,8 +634,9 @@ export function DesktopLocalComputerCard({
               </p>
             )}
             <div className="local-worker-options" role="group" aria-label={text("开放的后台执行引擎", "Enabled background engines")}>
-              {workerRuntimes.map((rt) => {
+              {orderedDesktopRuntimes.map((rt) => {
                 const probe = workers.find((w) => w.runtime === rt);
+                const isCustom = isCustomAcpWorkerRuntime(rt);
                 const available = rt === "dsh" ? true : Boolean(probe?.available);
                 const restartRequired = rt !== "dsh" && !available && Boolean(probe?.restart_required);
                 const checked = selectedWorkerRuntimes.includes(rt);
@@ -519,61 +647,126 @@ export function DesktopLocalComputerCard({
                       "Running node process has not loaded this path yet; restart the node to apply",
                     )
                   : !available
-                    ? text("安装后自动探测可用模型", "Models auto-discovered once installed")
+                    ? isCustom
+                      ? null
+                      : text("安装后自动探测可用模型", "Models auto-discovered once installed")
                     : probe?.model_probe_status === "ready" || probe?.model_probe_status === "cached"
                       ? text(
                           `已发现 ${modelCount} 个模型${probe.default_model ? ` · 默认 ${probe.default_model}` : ""}`,
                           `${modelCount} models discovered${probe.default_model ? ` · default ${probe.default_model}` : ""}`,
                         )
                       : probe?.model_probe_status === "unavailable"
-                        ? text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
+                        ? isCustom && probe?.detail
+                          ? probe.detail
+                          : text("暂无法列出模型（仍可使用该引擎默认模型）", "Model list unavailable (engine default still works)")
                         : probe?.model_probe_status === "unprobed"
                           ? text("尚未探测模型（点击右上角刷新）", "Models not probed yet (click Refresh)")
                           : null;
                 const detailText =
                   rt === "dsh"
                     ? text("随客户端内置 · 无需额外安装", "Built into Crewden · No extra install needed")
-                    : restartRequired && probe?.resolved_path
-                      ? `${text("已检测到", "Detected")} · ${probe.resolved_path}（${text("重启节点后生效", "Restart node to apply")}）`
-                      : probe?.resolved_path
-                        ? `${text("已检测到", "Detected")} · ${probe.resolved_path}`
-                        : text(
-                            "本机暂未安装（安装后自动识别，也可在下方补充 PATH）",
-                            "Not installed yet (auto-detected once installed, or add PATH below)",
-                          );
+                    : isCustom && !available && probe?.detail
+                      ? probe.detail
+                      : restartRequired && probe?.resolved_path
+                        ? `${text("已检测到", "Detected")} · ${probe.resolved_path}（${text("重启节点后生效", "Restart node to apply")}）`
+                        : probe?.resolved_path
+                          ? `${text("已检测到", "Detected")} · ${probe.resolved_path}`
+                          : isCustom && probe?.acp
+                            ? probe.detail || `${text("未找到命令", "Command not found")} ${probe.acp.command}`
+                            : text(
+                                "本机暂未安装（安装后自动识别，也可在下方补充 PATH）",
+                                "Not installed yet (auto-detected once installed, or add PATH below)",
+                              );
+                const labelText = desktopWorkerLabel(rt, probe, zh);
+                const confirmingDelete = isCustom && confirmDeleteAcpId === rt;
                 return (
-                  <button
-                    key={rt}
-                    type="button"
-                    className="local-worker-option"
-                    role="checkbox"
-                    aria-checked={checked}
-                    onClick={() => {
-                      setSelectedWorkerRuntimes((prev) =>
-                        prev.includes(rt)
-                          ? prev.filter((item) => item !== rt)
-                          : workerRuntimes.filter((item) => item === rt || prev.includes(item)),
-                      );
-                      setDirty(true);
-                      setSaveError(null);
-                    }}
-                  >
-                    <span className={`local-worker-check${checked ? " checked" : ""}`} aria-hidden="true">
-                      {checked ? "✓" : ""}
-                    </span>
-                    <div>
-                      <strong style={{ fontSize: 13 }}>{zh ? WORKER_LABELS[rt].zh : WORKER_LABELS[rt].en}</strong>
-                      <small>{detailText}</small>
-                      {modelSummary && <small>{modelSummary}</small>}
-                    </div>
-                    <span className={`desktop-chip ${available ? "online" : "warn"}`}>
-                      {available
-                        ? text("可用", "Ready")
-                        : restartRequired
-                          ? text("需重启节点", "Restart required")
-                          : text("未安装", "Not found")}
-                    </span>
-                  </button>
+                  <div key={rt} className="local-worker-option-wrap" data-testid={`desktop-worker-row-${rt}`}>
+                    <button
+                      type="button"
+                      className="local-worker-option"
+                      role="checkbox"
+                      aria-checked={checked}
+                      onClick={() => {
+                        setSelectedWorkerRuntimes((prev) =>
+                          prev.includes(rt)
+                            ? prev.filter((item) => item !== rt)
+                            : Array.from(new Set<WorkerRuntime>([...prev, rt])).sort(compareWorkerRuntimes),
+                        );
+                        setDirty(true);
+                        setSaveError(null);
+                      }}
+                    >
+                      <span className={`local-worker-check${checked ? " checked" : ""}`} aria-hidden="true">
+                        {checked ? "✓" : ""}
+                      </span>
+                      <div>
+                        <strong style={{ fontSize: 13 }}>
+                          {labelText}
+                          {isCustom && <code style={{ marginLeft: 6, fontSize: 11, fontWeight: 500, opacity: 0.72 }}>{rt}</code>}
+                        </strong>
+                        <small>{detailText}</small>
+                        {modelSummary && <small>{modelSummary}</small>}
+                      </div>
+                      <span className={`desktop-chip ${available ? "online" : "warn"}`}>
+                        {available
+                          ? text("可用", "Ready")
+                          : restartRequired
+                            ? text("需重启节点", "Restart required")
+                            : isCustom
+                              ? text("不可用", "Unavailable")
+                              : text("未安装", "Not found")}
+                      </span>
+                    </button>
+                    {isCustom && probe && (
+                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: 4 }}>
+                        {confirmingDelete ? (
+                          <>
+                            <button
+                              type="button"
+                              className="desktop-btn compact"
+                              style={{ color: "#fff", background: "#b42318", borderColor: "#b42318" }}
+                              data-testid={`desktop-confirm-delete-acp-${rt}`}
+                              disabled={deleteAcpMutation.isPending}
+                              onClick={() => void deleteAcpMutation.mutateAsync(rt)}
+                            >
+                              {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
+                            </button>
+                            <button
+                              type="button"
+                              className="desktop-btn subtle compact"
+                              onClick={() => setConfirmDeleteAcpId(null)}
+                            >
+                              {text("取消", "Cancel")}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="desktop-btn subtle compact"
+                              data-testid={`desktop-edit-acp-${rt}`}
+                              onClick={() => {
+                                setEditingAcpProbe(probe);
+                                setAcpModalError(null);
+                                setAcpModalOpen(true);
+                              }}
+                            >
+                              {text("编辑", "Edit")}
+                            </button>
+                            <button
+                              type="button"
+                              className="desktop-btn subtle compact"
+                              style={{ color: "#b42318" }}
+                              data-testid={`desktop-delete-acp-${rt}`}
+                              onClick={() => setConfirmDeleteAcpId(rt)}
+                            >
+                              {text("删除", "Delete")}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -916,6 +1109,22 @@ export function DesktopLocalComputerCard({
           </div>
         </div>
       </details>
+
+      <CustomAcpWorkerModal
+        open={acpModalOpen}
+        editingItem={editingAcpProbe}
+        existingIds={existingCustomAcpIds}
+        submitting={upsertAcpMutation.isPending}
+        errorMessage={acpModalError}
+        onClose={() => {
+          setAcpModalOpen(false);
+          setEditingAcpProbe(null);
+          setAcpModalError(null);
+        }}
+        onSubmit={async (runtimeId, payload) => {
+          await upsertAcpMutation.mutateAsync({ runtimeId, payload });
+        }}
+      />
     </section>
   );
 }

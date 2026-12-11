@@ -268,8 +268,8 @@ export class WorkRecords {
         const observedAt = e.observed_at ?? now();
         let firstWorkerRecord = false;
         if (fact?.type === 'worker_state') {
-          const {runtime, call_id, parent_session_id, title, status} = fact.payload;
-          const relation = {runtime, call_id, parent_session_id, title, status, parent_tool_call_id:call_id,
+          const {runtime, runtime_display_name, call_id, parent_session_id, title, status} = fact.payload;
+          const relation = {runtime, ...(runtime_display_name ? {runtime_display_name} : {}), call_id, parent_session_id, title, status, parent_tool_call_id:call_id,
             scope:'worker' as const, last_active_at:observedAt};
           this.register(e.root_agent_id, e.session_id, node, relation, !available);
         } else if (fact?.type === "session_registered") {

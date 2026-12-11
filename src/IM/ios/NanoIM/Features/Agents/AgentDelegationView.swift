@@ -141,7 +141,7 @@ private struct AgentDelegationWindow: View {
             Text(ambiguous ? title + " · " + node.id.suffix(8) : title).font(.headline)
             HStack {
                 Text(agentWorkStatus(node.status))
-                if let runtime = node.runtime { Text(WorkerRuntimeOrder.displayName(runtime)) }
+                if let runtime = node.runtime { Text(WorkerRuntimeOrder.displayName(runtime, snapshotName: node.runtime_display_name)) }
                 if let time = node.last_active_at { NanoTimestamp(value: time) }
             }.font(.caption).foregroundStyle(.secondary)
             if let usage = node.usage {
