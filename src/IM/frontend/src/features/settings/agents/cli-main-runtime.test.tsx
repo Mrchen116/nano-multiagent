@@ -1,0 +1,282 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "../../../i18n";
+import { useAuthStore } from "../../auth/auth-store";
+import { AgentHealthBanner } from "../../chat/components/agent-health-ui";
+import { OnboardingPage } from "../../onboarding/onboarding-page";
+import * as onboardingApi from "../../onboarding/onboarding-api";
+import * as personalApi from "../../personal-agent/personal-agent-api";
+import { CollaborationScopeField } from "./agent-behavior-fields";
+import { patchForMainRuntimeChange } from "./agent-draft-fields";
+import { AgentModelField } from "./agent-model-field";
+import { AgentTrajectory } from "./agent-trajectory";
+import type { WorkerRuntimeCatalogItem } from "./im-agent-config-api";
+
+const READY_CODEX: WorkerRuntimeCatalogItem = {
+  runtime: "codex",
+  enabled: true,
+  available: true,
+  auth_status: "authenticated",
+  ready_for_main: true,
+  resolved_path: "/usr/local/bin/codex",
+  detail: "logged in",
+  model_probe_status: "ready",
+  default_model: "gpt-5.4",
+  models: [{ id: "gpt-5.4", display_name: "GPT-5.4", is_default: true, reasoning_efforts: ["medium", "high"] }],
+  checked_at: "2026-12-11T00:00:00Z",
+};
+
+const UNAUTH_CLAUDE: WorkerRuntimeCatalogItem = {
+  runtime: "claude",
+  enabled: true,
+  available: true,
+  auth_status: "unauthenticated",
+  ready_for_main: false,
+  resolved_path: "/usr/local/bin/claude",
+  detail: "login required",
+  model_probe_status: "unprobed",
+  default_model: null,
+  models: [],
+  checked_at: "2026-12-11T00:00:00Z",
+};
+
+describe("cli main runtime frontend UX", () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage("zh");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("strips dsh from worker_policy and clears DSH-only fields when switching to external CLI", () => {
+    const patchOnlyDsh = patchForMainRuntimeChange(
+      {
+        features: { plugin_management: true, dreaming: true },
+        tool_allowlist: ["task_graph", "notes", "workflow"],
+        model_fallbacks: ["gpt-4.1"],
+        approval_mode: "cc",
+        worker_policy: { allowed_runtimes: ["dsh"], default_runtime: "dsh" },
+      },
+      "codex",
+    );
+    expect(patchOnlyDsh).toMatchObject({
+      main_runtime: "codex",
+      model_fallbacks: [],
+      approval_mode: null,
+      worker_policy: null,
+      tool_allowlist: ["task_graph"],
+    });
+    expect(patchOnlyDsh.features?.plugin_management).toBeUndefined();
+    expect(patchOnlyDsh.features?.dreaming).toBe(true);
+
+    const patchMixed = patchForMainRuntimeChange(
+      {
+        features: {},
+        tool_allowlist: [],
+        model_fallbacks: [],
+        approval_mode: null,
+        worker_policy: { allowed_runtimes: ["dsh", "claude"], default_runtime: "dsh" },
+      },
+      "codex",
+    );
+    expect(patchMixed.worker_policy).toEqual({
+      allowed_runtimes: ["claude"],
+      default_runtime: "claude",
+    });
+  });
+
+  it("renders main runtime selector, hides fallbacks on external CLI, and maps CLI models", () => {
+    const onMainRuntimeChange = vi.fn();
+    render(
+      <AgentModelField
+        draft={{ main_runtime: "codex", default_model: null, model_fallbacks: [], reasoning_effort: null }}
+        models={[{ name: "gpt-4o", provider: "openai" }]}
+        platformDefaultModel="gpt-4o"
+        mainRuntimes={[READY_CODEX, UNAUTH_CLAUDE]}
+        onMainRuntimeChange={onMainRuntimeChange}
+        reasoning={{ idPrefix: "test" }}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("main-runtime-select")).toHaveValue("codex");
+    expect(screen.getByTestId("external-cli-runtime-note")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /备用/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /GPT-5\.4/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("main-runtime-select"), { target: { value: "dsh" } });
+    expect(onMainRuntimeChange).toHaveBeenCalledWith("dsh");
+  });
+
+  it("shows one compact PA external CLI risk notice for both team and owner_only scopes, and hides it for dsh", () => {
+    const { rerender } = render(
+      <CollaborationScopeField value="team" personal mainRuntime="codex" onChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toBeInTheDocument();
+
+    rerender(<CollaborationScopeField value="owner_only" personal mainRuntime="codex" onChange={vi.fn()} />);
+    expect(screen.getByTestId("pa-external-cli-risk-notice")).toBeInTheDocument();
+
+    rerender(<CollaborationScopeField value="team" personal mainRuntime="dsh" onChange={vi.fn()} />);
+    expect(screen.queryByTestId("pa-external-cli-risk-notice")).not.toBeInTheDocument();
+  });
+
+  it("renders friendly empty state with back button on unsupported external CLI trajectory", () => {
+    const onBack = vi.fn();
+    useAuthStore.setState({ user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice" } as any, revision: 1 });
+    render(
+      <AgentTrajectory
+        agentId="a1"
+        sessionId="s1"
+        unsupportedRuntime="codex"
+        positions={{}}
+        onBack={onBack}
+      />,
+    );
+    expect(screen.getByTestId("trajectory-unsupported-state")).toHaveTextContent("Codex");
+    fireEvent.click(screen.getByRole("button", { name: "返回工作记录" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders cli_auth_required and cli_rate_limited health banners with switch-engine link", () => {
+    render(
+      <MemoryRouter>
+        <AgentHealthBanner
+          agents={[
+            {
+              agent_id: "a1",
+              display_name: "Codex助手",
+              status: "online",
+              isOwner: true,
+              health: { state: "degraded", failure_category: "cli_auth_required", consecutive_failures: 1 },
+            },
+            {
+              agent_id: "a2",
+              display_name: "Claude助手",
+              status: "online",
+              isOwner: true,
+              health: { state: "degraded", failure_category: "cli_rate_limited", consecutive_failures: 2 },
+            },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("agent-health-banner-a1")).toHaveTextContent("本机 CLI 登录已失效");
+    expect(screen.getByTestId("agent-health-banner-a2")).toHaveTextContent("本机 CLI 触发订阅限流");
+    expect(screen.getAllByRole("link", { name: "切换引擎 / 检查配置" })).toHaveLength(2);
+  });
+
+  it("completes zero-API onboarding via compact Step 2 CLI tab and Step 3 PA creation with risk notice", async () => {
+    useAuthStore.setState({
+      user: { id: "u1", owner_id: "o1", username: "alice", display_name: "Alice" } as any,
+      accessToken: "tok",
+      revision: 1,
+    });
+    vi.spyOn(onboardingApi, "getOnboarding").mockResolvedValue({
+      nodes: [{ node_id: "n1", node_name: "MacBook", alias: null, status: "online" }],
+      agents: [],
+      install: { available: false, origin: "http://im.test", command: "" } as any,
+    });
+    const setupSpy = vi.spyOn(onboardingApi, "setupNode").mockResolvedValue({
+      revision: "r1",
+      services: [],
+      models: [],
+      catalog: [],
+      main_runtimes: [READY_CODEX, UNAUTH_CLAUDE],
+      default_model: "",
+      workspace_base: "/tmp",
+    } as any);
+    vi.spyOn(personalApi, "getPersonalAgent").mockResolvedValue({ binding: null, policy: null, creation: null } as any);
+    const createPaSpy = vi.spyOn(personalApi, "createPersonalAgent").mockResolvedValue({
+      binding: {
+        binding_id: "b1",
+        owner_id: "o1",
+        agent_id: "pa1",
+        node_id: "n1",
+        conversation_id: "c1",
+        display_name: "小助理",
+        request_key: "rk",
+        status: "active",
+        main_runtime: "codex",
+      },
+    } as any);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter([
+      { path: "/onboarding", element: <OnboardingPage /> },
+      { path: "/chat/:id", element: <div>Chat opened</div> },
+    ], { initialEntries: ["/onboarding"] });
+
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("onboarding-cli-panel");
+    expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByTestId("onboarding-cli-refresh"));
+    await waitFor(() => expect(setupSpy).toHaveBeenCalledWith("n1", { action: "refresh_cli" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "继续" }));
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    fireEvent.click(screen.getByRole("button", { name: "创建个人助手" }));
+
+    await waitFor(() => {
+      expect(createPaSpy).toHaveBeenCalledWith(expect.objectContaining({
+        node_id: "n1",
+        main_runtime: "codex",
+        collaboration_scope: "team",
+      }));
+    });
+  });
+
+  it("includes main_runtime in PATCH /agents/:id/config payloads when hot-switching engines", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({
+        agent_id: "ag-switch",
+        owner_id: "u1",
+        node_id: "n1",
+        display_name: "Switch",
+        description: "",
+        profile_version: 2,
+        main_runtime: "antigravity",
+        collaboration_scope: "team",
+        default_model: null,
+        model_fallbacks: [],
+        reasoning_effort: null,
+        approval_mode: null,
+        work_mode: "global",
+        worker_policy: null,
+        workspace_root: "/tmp/ag",
+        workspace_is_default: true,
+        skills: [],
+        skills_selection_mode: "explicit_denylist",
+        tool_allowlist: [],
+        features: {},
+        updated_at: "2026-12-11T00:00:00Z",
+      }), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const { updateAgentConfig } = await import("./im-agent-config-api");
+    const updated = await updateAgentConfig("ag-switch", {
+      profile_version: 1,
+      display_name: "Switch",
+      description: "",
+      main_runtime: "antigravity",
+      skills: [],
+      tool_allowlist: [],
+      collaboration_scope: "team",
+      default_model: null,
+      model_fallbacks: [],
+      reasoning_effort: null,
+      approval_mode: null,
+      worker_policy: null,
+    });
+    expect(updated.main_runtime).toBe("antigravity");
+    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body)).main_runtime).toBe("antigravity");
+  });
+});

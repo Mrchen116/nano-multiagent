@@ -1,4 +1,6 @@
+/// <reference lib="es2024.promise" />
 import {ComputerHost} from './computer/host.js';
+import type {} from '@deepseek-ai/dsh-fs';
 /** Nano's sole stdio server inside an unmodified DSH profile. */
 import { buildDisclosureEvidence, materializeReviewImages, personalEvidenceMessages, personalReviewAction, reviewPersonal, assertPersonalConfiguration } from './personal-security.js';
 import { randomUUID } from 'node:crypto';
@@ -25,7 +27,7 @@ import type {} from '@deepseek-ai/dsh-jobs';
 import type {} from '@deepseek-ai/dsh-terminal';
 import { ColdLifecycleBarrier, type RuntimeLifecycle } from './runtime-lifecycle.js';
 import { UpdateBarrier } from './update-barrier.js';
-import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap } from '@nano/product-contracts/runtime-rpc';
+import { dispatchRuntime, runtimeMethods, RuntimeRpcValidationError, type RuntimeHandlerMap, type RuntimeInput, type RuntimeMethod, type RuntimeOutput, type ScheduleHandlerMap, type ScheduleOutput } from '@nano/product-contracts/runtime-rpc';
 import { RpcError, RpcPeer } from './rpc.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
@@ -127,6 +129,7 @@ export default class NanoRuntime {
     process.kill(process.pid, 'SIGTERM');
   });
   private readonly bindings = new Map<string, SessionBinding>();
+  private readonly historicalBindings = new Map<string, SessionBinding>();
   private readonly configurations = new Map<string, AgentConfiguration>();
   private readonly inputs = new Map<string, ReturnType<NanoRuntime['submit']>>();
   private readonly approvals = new Map<string, (answer: ApprovalOutcome, reason?: string) => void>();
@@ -265,18 +268,52 @@ export default class NanoRuntime {
     workers.reviewThreadReply = async (actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary) => {
       return (await approval).reviewThreadReply(actor, workerId, threadTarget, normalizedArgs, callId, signal, dispatchSummary);
     };
-    new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent));
+    new ComputerHost(ctx,this.bindings,agent=>configurationService?.forAgent(agent),{
+      acquire: async (surface, signal) => {
+        signal.throwIfAborted();
+        let leaseId: string;
+        try {
+          const res = await this.peer.request('host.computer.lock.acquire', { surface }) as { leaseId: string };
+          leaseId = res.leaseId;
+        } catch (error) {
+          // Standalone DSH harnesses without a Nano Node host fall back to ComputerHost's local per-surface queue.
+          if (error instanceof Error && /Unknown method/i.test(error.message)) {
+            return () => {};
+          }
+          throw error;
+        }
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          void this.peer.request('host.computer.lock.release', { leaseId }).catch(() => {});
+        };
+        if (signal.aborted) {
+          release();
+          throw signal.reason ?? new Error('Computer operation aborted');
+        }
+        return release;
+      },
+    });
     this.capabilities = new CapabilityState((config, names) => configurationService.selection(config, names));
     const history = new NativeHistory(ctx, process.env.DSH_HOME!);
     this.cron = new CronOwners(ctx, process.env.DSH_HOME!, (agentId, action) => !['catalog', 'history', 'list', 'view', 'delete'].includes(action) && (this.capabilities.held(agentId, {kind: 'feature', name: 'cron_scheduling'}) || this.capabilities.held(agentId, {kind: 'tool', name: `schedule_${action}`})));
     const self = this;
     new LogicalCronClock(ctx, {
-      get enabled() { return self.cron.isLogicalClock; },
+      get enabled() { return self.cron.isHostBridged || self.cron.isLogicalClock; },
       now: () => self.clockNow(),
-      createSchedule: (agentId, sessionId, args, signal) => self.cron.createAtLogicalClock(agentId, sessionId, args, signal),
-      listSchedules: (agentId, sessionId, args) => self.cron.listAtLogicalClock(agentId, sessionId, args),
-      viewSchedule: (agentId, sessionId, id) => self.cron.viewAtLogicalClock(agentId, sessionId, id),
-      editSchedule: (agentId, sessionId, args, signal) => self.cron.editAtLogicalClock(agentId, sessionId, args, signal),
+      createSchedule: (agentId, sessionId, args, signal) => self.cron.isHostBridged
+        ? self.peer.request('host.schedule.command', { agentId, sessionId, action: 'create', args }) as Promise<ScheduleOutput<'create'>>
+        : self.cron.createAtLogicalClock(agentId, sessionId, args, signal),
+      listSchedules: (agentId, sessionId, args) => self.cron.isHostBridged
+        ? self.peer.request('host.schedule.command', { agentId, sessionId, action: 'list', args: args ?? {} }) as Promise<ScheduleOutput<'list'>>
+        : self.cron.listAtLogicalClock(agentId, sessionId, args),
+      viewSchedule: (agentId, sessionId, id) => self.cron.isHostBridged
+        ? self.peer.request('host.schedule.command', { agentId, sessionId, action: 'view', args: { id } }) as Promise<ScheduleOutput<'view'>>
+        : self.cron.viewAtLogicalClock(agentId, sessionId, id),
+      editSchedule: (agentId, sessionId, args, signal) => self.cron.isHostBridged
+        ? self.peer.request('host.schedule.command', { agentId, sessionId, action: 'edit', args }) as Promise<ScheduleOutput<'edit'>>
+        : self.cron.editAtLogicalClock(agentId, sessionId, args, signal),
     });
     const activeSubagents = new Set<string>();
     let wakeSubagentIdle: (() => void) | undefined;
@@ -512,7 +549,7 @@ export default class NanoRuntime {
       ctx.inject(['sessionController'], child => { resolve(child.sessionController); });
     });
     new TrajectoryAttachments(ctx);
-    const trajectory = new NativeTrajectory(ctx, { controller: this.sessionController, bindings: this.bindings, configurations: this.configurations });
+    const trajectory = new NativeTrajectory(ctx, { controller: this.sessionController, bindings: this.bindings, configurations: this.configurations, historicalBindings: this.historicalBindings });
     trajectory.register(this.peer, (id, action) => deletion ? deletion.admit(id, action) : action());
     const scheduleNotifyHolds = new Map<string, {gate: PromiseWithResolvers<void>; maintenance?: Promise<unknown>}>();
     const scheduleNotifyPending = new Map<string, Promise<{durable: true}>>();
@@ -631,7 +668,7 @@ export default class NanoRuntime {
     });
     handle('initialize', async value => {
       if (this.accepting) throw new RpcError(-32002, 'Runtime is already initialized');
-      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string };
+      const config = value as { inspectionCheckout?: {cwd:string;deadlineAt:number;requestId?:string}; recoveryMarkers?: boolean; observationOnly?: boolean; ownerTimezone?: string; initialLogicalNowMs?: number; lifecycle?: Record<string, RuntimeLifecycle>; blockedScheduleIds?: string[]; protocol: number; pendingConfigurations?: {operationId: string; fingerprint: string; config: AgentConfiguration}[]; taskStops?: string[]; taskStopFences?: (string|{sessionId:string;stoppedAt?:string})[]; packageManager?: ProfilePnpmInvocation; agents: AgentConfiguration[]; bindings: SessionBinding[]; historicalTrajectoryBindings?: SessionBinding[]; workerCatalog?: import('@nano/product-contracts').WorkerRuntimeCatalogItem[]; registeredDshModels?: import('@nano/product-contracts').RegisteredDshModelDescriptor[]; acpWorkers?: import('@nano/product-contracts').ResolvedAcpWorkerLaunchConfig[]; providers?: Parameters<NativeModelSetup['apply']>[0]; nodeDshHome?: string; nodeCredentialsDir?: string; channelKeyPath?: string; acpWorkerSecretsPath?: string; hostServices?: { schedule?: boolean; credentials?: boolean; dynamicMcp?: boolean } };
       if (Array.isArray(config.workerCatalog) || Array.isArray(config.registeredDshModels) || Array.isArray(config.acpWorkers)) {
         workers.setWorkerCatalog(config.workerCatalog ?? [], config.registeredDshModels, config.acpWorkers);
       }
@@ -657,6 +694,7 @@ export default class NanoRuntime {
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
+      for (const binding of config.historicalTrajectoryBindings ?? []) this.historicalBindings.set(binding.sessionId, binding);
       for (const agent of config.agents) {
         const retired = deletion?.retiredRevision(agent.agentId);
         lifecycle.configure(agent.agentId, retired === undefined ? config.lifecycle?.[agent.agentId] ?? {revision: 1} : {revision: retired, disabled: true, disabledThroughRevision: retired});
@@ -677,10 +715,31 @@ export default class NanoRuntime {
       await credentialFiber.await();
       const credsService = await redactionReady;
       await dynamicMcpFiber?.await();
+      if (config.hostServices?.schedule) {
+        this.cron.useHostBridge();
+      }
+      if (config.hostServices?.credentials) {
+        credsService.setHostBridge({
+          listSlots: (agentId, consumerId) => this.peer.request('host.credential.list', { agentId, ...(consumerId ? { consumerId } : {}) }) as Promise<import('./credentials/handoff-service.js').CredentialSlotSummary[]>,
+          resolveSlot: (agentId, consumerId, slotId) => this.peer.request('host.credential.resolve', { agentId, consumerId, slotId }) as Promise<import('./credentials/handoff-service.js').ResolvedCredentialSlot | undefined>,
+          submitAndVerify: input => this.peer.request('host.credential.submit_and_verify', input) as Promise<import('./credentials/handoff-service.js').SubmitAndVerifyResult>,
+          attemptStatus: input => this.peer.request('host.credential.status', input) as Promise<import('./credentials/handoff-service.js').AttemptStatusResult>,
+          clearSlot: (agentId, consumerId, slotId) => this.peer.request('host.credential.clear', { agentId, consumerId, slotId }) as Promise<{ cleared: boolean; unmounted_servers?: string[] }>,
+          clearFromRemote: input => this.peer.request('host.credential.clear_remote', input) as Promise<{ status: 'cleared' | 'superseded_by_newer_credential'; unmounted_servers?: string[] }>,
+        });
+      }
+      if (config.hostServices?.dynamicMcp) {
+        ctx.get('nanoDynamicMcp')?.setHostBridge({
+          listMounts: agentId => this.peer.request('host.dynamic_mcp.list_mounts', { agentId }) as Promise<any[]>,
+          saveMount: record => this.peer.request('host.dynamic_mcp.save_mount', record).then(() => undefined),
+          removeMount: (agentId, serverName) => this.peer.request('host.dynamic_mcp.remove_mount', { agentId, serverName }).then(() => undefined),
+        });
+      }
       credentialGuardDisposer?.();
       credentialGuardDisposer = installCredentialFileGuard(ctx, {
         nodeDshHome: config.nodeDshHome,
         partitionHome: process.env.DSH_HOME,
+        nodeCredentialsDir: config.nodeCredentialsDir,
         channelKeyPath: config.channelKeyPath,
         acpWorkerSecretsPath: config.acpWorkerSecretsPath,
         getActiveTempCredentialDirs: () => [...credsService.activeTempDirs],
@@ -725,6 +784,7 @@ export default class NanoRuntime {
       }
       for(const sessionId of config.taskStops??[])this.tasks.block(sessionId,true);
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
+      for (const binding of config.historicalTrajectoryBindings ?? []) this.historicalBindings.set(binding.sessionId, binding);
       updateServices = { models: await models, knowledge: await knowledge, workflow: await workflow };
       for (const pending of config.pendingConfigurations ?? []) if (!deletion?.retired(pending.config.agentId)) await prepare(pending,true);
       this.accepting = true;
@@ -1049,6 +1109,60 @@ export default class NanoRuntime {
     for (const method of ['configuration.features', 'schedule.enabled']) handle(method, () => {
       throw new RpcError(-32602, 'Use configuration.prepare and configuration.apply with a complete candidate');
     });
+    handle('session.handoff.snapshot', async value => {
+      const { sessionId, maxBytes = 7_500 } = value as { agentId: string; sessionId: string; maxBytes?: number };
+      const live = ctx.agents.get(SessionId(sessionId));
+      const wf = await workflow;
+      const runs = live ? await wf.read(live).catch(() => []) : [];
+      const activeRuns = runs.filter(run => ['running', 'paused', 'waiting'].includes(String((run as { status?: string }).status ?? '')));
+      if (activeSubagents.size > 0 || activeRuns.length > 0) {
+        return {
+          busy: true,
+          busyReason: activeRuns.length > 0 ? 'active_dsh_workflow' : 'active_dsh_subagent',
+          summary: '',
+        };
+      }
+      if (live && live.status === 'running') {
+        await live.whenIdle();
+      }
+      let events: ReadonlyArray<{ type: string; data?: Record<string, unknown> }> = [];
+      if (live) {
+        events = live.session.snapshotEvents() as unknown as ReadonlyArray<{ type: string; data?: Record<string, unknown> }>;
+      } else {
+        try {
+          using cold = await ctx.sessionQuery.observeSession(SessionId(sessionId));
+          events = cold.events as unknown as ReadonlyArray<{ type: string; data?: Record<string, unknown> }>;
+        } catch {
+          events = [];
+        }
+      }
+      const lines: string[] = [];
+      for (const ev of events) {
+        const data = (ev.data ?? {}) as Record<string, unknown>;
+        if (ev.type === 'user/message') {
+          const content = Array.isArray(data.content) ? data.content : [];
+          const txt = content
+            .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
+            .map(p => (p.type === 'text' ? String(p.text ?? '') : `[${p.type}]`))
+            .join(' ')
+            .trim();
+          if (txt) lines.push(`User: ${txt}`);
+        } else if (ev.type === 'assistant/message') {
+          const msg = (data.message ?? data) as { content?: Array<{ type: string; text?: string }> };
+          const content = Array.isArray(msg.content) ? msg.content : [];
+          const txt = content
+            .filter(p => p.type === 'text' && typeof p.text === 'string')
+            .map(p => p.text!)
+            .join(' ')
+            .trim();
+          if (txt) lines.push(`Assistant: ${txt}`);
+        }
+      }
+      const joined = lines.slice(-30).join('\n');
+      const limit = Math.max(512, Math.min(8_192, maxBytes));
+      const summary = joined.length <= limit ? joined : joined.slice(-limit);
+      return { busy: false, summary };
+    });
     handle('schedule.deleted.notify',async value=>{
       const {agentId,sessionId,inputId,content}=value as {agentId:string;sessionId:string;inputId:string;content:Submit['content']};
       if(!inputId.startsWith('schedule-deleted:'))throw new RpcError(-32602,'Invalid Schedule change identity');
@@ -1122,6 +1236,9 @@ export default class NanoRuntime {
     const scheduleHandlers = {
       jobs: async ({agentId, sessionId}) => {
         scheduleOwner(agentId, sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId, sessionId, action: 'jobs', args: {} }) as Promise<ScheduleOutput<'jobs'>>;
+        }
         const tasks = await this.cron.catalog(agentId);
         return tasks.map(task => ({
           id: task.id,
@@ -1136,14 +1253,23 @@ export default class NanoRuntime {
       },
       catalog: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'catalog', args: {} }) as Promise<ScheduleOutput<'catalog'>>;
+        }
         return this.cron.catalog(input.agentId);
       },
       history: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'history', args: input.args }) as Promise<ScheduleOutput<'history'>>;
+        }
         return this.cron.history(input.agentId, input.sessionId, input.args.id, input.args.limit);
       },
       create: async input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'create', args: input.args }) as Promise<ScheduleOutput<'create'>>;
+        }
         if (this.cron.isLogicalClock) {
           const created = await this.cron.createAtLogicalClock(input.agentId, input.sessionId, input.args);
           if ('code' in created) throw new RpcError(-32602, created.message);
@@ -1154,24 +1280,36 @@ export default class NanoRuntime {
       },
       list: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'list', args: input.args ?? {} }) as Promise<ScheduleOutput<'list'>>;
+        }
         if (this.cron.isLogicalClock) return this.cron.listAtLogicalClock(input.agentId, input.sessionId, input.args);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           listSessionSchedules(service, input.sessionId, input.args));
       },
       view: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'view', args: input.args }) as Promise<ScheduleOutput<'view'>>;
+        }
         if (this.cron.isLogicalClock) return this.cron.viewAtLogicalClock(input.agentId, input.sessionId, input.args.id);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           viewSessionSchedule(service, input.sessionId, input.args.id));
       },
       edit: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'edit', args: input.args }) as Promise<ScheduleOutput<'edit'>>;
+        }
         if (this.cron.isLogicalClock) return this.cron.editAtLogicalClock(input.agentId, input.sessionId, input.args);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           editSessionSchedule(service, input.sessionId, input.args));
       },
       delete: input => {
         scheduleOwner(input.agentId, input.sessionId);
+        if (this.cron.isHostBridged) {
+          return this.peer.request('host.schedule.command', { agentId: input.agentId, sessionId: input.sessionId, action: 'delete', args: input.args }) as Promise<ScheduleOutput<'delete'>>;
+        }
         if (this.cron.isLogicalClock) return this.cron.deleteAtLogicalClock(input.agentId, input.sessionId, input.args.id, input.args.expectedUpdatedAt);
         return this.cron.withSchedule(input.agentId, input.action, service =>
           deleteSessionSchedule(service, input.sessionId, input.args.id, input.args.expectedUpdatedAt));
@@ -1467,6 +1605,7 @@ export default class NanoRuntime {
         if (!this.cron.isLogicalClock) throw new RpcError(-32002, 'Logical clock is not enabled on this runtime');
         if (value.nowMs < (this.logicalNowMs ?? 0)) throw new RpcError(-32602, 'Logical clock cannot move backwards');
         this.logicalNowMs = value.nowMs;
+        if (value.clockOnly === true) return { nowMs: value.nowMs };
         const activeAgentIds = [...new Set([...this.configurations.values()].map(item => item.agentId))]
           .filter(agentId => !lifecycle.current(agentId).disabled && deletion?.retired(agentId) !== true);
         const settleRuntime = async () => {
@@ -1488,15 +1627,17 @@ export default class NanoRuntime {
             }
           }
         };
-        await this.cron.advanceClock(activeAgentIds, value.nowMs, async (agentId, sessionId, msg) => {
-          const agent = await this.agent(sessionId);
-          const stamped = freezeMessage({
-            ...msg,
-            source: { ...msg.source, lifecycle_revision: lifecycle.current(agentId).revision },
+        if (!this.cron.isHostBridged) {
+          await this.cron.advanceClock(activeAgentIds, value.nowMs, async (agentId, sessionId, msg) => {
+            const agent = await this.agent(sessionId);
+            const stamped = freezeMessage({
+              ...msg,
+              source: { ...msg.source, lifecycle_revision: lifecycle.current(agentId).revision },
+            });
+            agent.followup(stamped);
+            await this.flush(agent);
           });
-          agent.followup(stamped);
-          await this.flush(agent);
-        });
+        }
         if (value.settle) await settleRuntime();
         for (const agentId of activeAgentIds) {
           await (await knowledge).dreaming.tick(agentId, value.nowMs);
@@ -1511,7 +1652,9 @@ export default class NanoRuntime {
         const nowMs=this.clockNow();
         const checked_at=new Date(nowMs).toISOString();
         if(!config||this.bindings.get(sessionId)?.agentId!==agentId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
-        const catalog=await this.cron.catalog(agentId);
+        const catalog = this.cron.isHostBridged
+          ? (await this.peer.request('host.schedule.command', { agentId, sessionId, action: 'catalog', args: {} }) as ScheduleOutput<'catalog'>)
+          : await this.cron.catalog(agentId);
         const task=catalog.find(t=>t.id===scheduleId);
         if(task&&task.sessionId!==sessionId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
         const agent=await this.agent(sessionId);await this.flush(agent);
@@ -1522,7 +1665,13 @@ export default class NanoRuntime {
       },
       'schedule.evidence': async value => {
         const agent = await this.agent(value.sessionId); await this.flush(agent);
-        return scheduleEvidence(agent.session.snapshotEvents());
+        const local = scheduleEvidence(agent.session.snapshotEvents());
+        if (!this.cron.isHostBridged) return local;
+        const agentId = this.bindings.get(value.sessionId)?.agentId;
+        if (!agentId) return local;
+        const hostEv = await this.peer.request('host.schedule.evidence', { agentId, sessionId: value.sessionId }) as typeof local;
+        const seen = new Set(local.map(item => item.messageId));
+        return [...local, ...hostEv.filter(item => !seen.has(item.messageId))];
       },
       'schedule.command': scheduleHandlers,
     } satisfies RuntimeHandlerMap;

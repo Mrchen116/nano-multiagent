@@ -1691,6 +1691,7 @@ async fn handle_local_trajectory_prepare(
     }
     if upstream.status() == reqwest::StatusCode::FORBIDDEN
         || upstream.status() == reqwest::StatusCode::NOT_FOUND
+        || upstream.status() == reqwest::StatusCode::CONFLICT
     {
         let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::FORBIDDEN);
         let bytes = upstream.bytes().await.unwrap_or_default();

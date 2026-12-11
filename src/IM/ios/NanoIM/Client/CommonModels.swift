@@ -26,6 +26,8 @@ func localizedAgentFailureReason(_ category: String?) -> String {
     case "model_unavailable": return L("模型服务暂时不可用", "Model service temporarily unavailable")
     case "auth_failed": return L("模型鉴权失败", "Model authentication failed")
     case "rate_limited": return L("模型请求频率受限", "Model rate limit reached")
+    case "cli_auth_required": return L("本机 CLI 登录已失效", "Local CLI sign-in expired")
+    case "cli_rate_limited": return L("本机 CLI 触发订阅限流", "Local CLI subscription rate-limited")
     case "context_overflow": return L("对话上下文超出上限", "Context length exceeded")
     case "network_error": return L("模型网络连接异常", "Model network connection failed")
     default: return L("处理时发生内部异常", "Internal runtime error")

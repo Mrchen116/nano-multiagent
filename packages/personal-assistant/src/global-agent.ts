@@ -1,7 +1,7 @@
 import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
-import { isAttachmentOnlyInput, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
+import { isAttachmentOnlyInput, isExternalCliMainRuntime, isTrustedPersonalInput, PersonalAssistant } from './personal-assistant.js';
 import type { TaskContext } from './task-context.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentDownloader, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
 import { SessionControls, sessionControl } from './session-controls.js';
@@ -209,7 +209,7 @@ export class GlobalAgent {
   runtimeUnavailable(agentIds: readonly string[]): void {
     const cut = Symbol('runtime outage');
     for (const binding of this.options.store.bindings()) {
-      if (!agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
+      if (binding.conversationId?.startsWith('history:') || !agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
       this.coldRoots.set(binding.sessionId, cut);
       this.options.inbox.workPending(binding.sessionId, true);
     }
@@ -259,9 +259,45 @@ export class GlobalAgent {
     const { runtime } = this.options; const binding = this.binding(config);
     const { conversationId: _, ...runtimeBinding } = binding;
     await runtime.request('session.ensure', { ...runtimeBinding, ownerRef: this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId) });
-    this.append(binding, 'registered', {type: 'session_registered', payload: { scope: 'global_main', title: config.agentId }});
+    this.append(binding, 'registered', {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: config.agentId,
+        runtime: config.mainRuntime ?? 'dsh',
+        ...(config.mainRuntimeDisplayName ? { runtime_display_name: config.mainRuntimeDisplayName } : {}),
+      },
+    });
     await this.ensureAuthority(binding);
     return binding;
+  }
+
+  /** Record a `global_main` runtime switch in the Work journal, retiring the old session while preserving its history/trajectory. */
+  recordRuntimeSwitch(
+    oldBinding: SessionBinding,
+    newBinding: SessionBinding,
+    newRuntime: import('@nano/product-contracts').MainAgentRuntime,
+    newRuntimeDisplayName?: string,
+  ): void {
+    this.append(oldBinding, `retired:${newBinding.sessionId}`, {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: oldBinding.agentId,
+        retired: true,
+        retired_reason: 'runtime_switch',
+      },
+    });
+    this.append(newBinding, 'registered', {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: newBinding.agentId,
+        runtime: newRuntime,
+        ...(newRuntimeDisplayName ? { runtime_display_name: newRuntimeDisplayName } : {}),
+        supersedes_session_id: oldBinding.sessionId,
+      },
+    });
   }
   /** The channel invokes this at its actual send boundary, including system/final paths. */
   async externalDelivery(delivery:ExternalDelivery):Promise<string|undefined> {
@@ -658,7 +694,7 @@ export class GlobalAgent {
     if((isTaskNotice && !taskContext) || this.outsideScope(input,config)){this.options.inbox.skip(input);this.scheduleReceipts();return;}
     const high=!unaddressedControl && !isTaskNotice && chatDelivery(input,config,this.options.ownerId)==='high';
     const nowMs = this.options.clockNow?.() ?? Date.now();
-    if (config.personal && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
+    if (config.personal && !isExternalCliMainRuntime(config) && !isTrustedPersonalInput(input.metadata) && !isAttachmentOnlyInput(input)) {
       const currentState = this.options.inbox.reviews.get(config.agentId, input.message.id)?.state;
       if (currentState !== 'admitted') {
         const dueAt = input.metadata.context_only || isTaskNotice ? null : (high ? 0 : nowMs + 600_000);
@@ -2364,7 +2400,7 @@ export class GlobalAgent {
   async recordStopped(agentId: string, stoppedRevision: number, read: Options['runtime']['request']): Promise<void> {
     const {store,inbox}=this.options;
     const global=this.options.agents.find(agent=>agent.agentId===agentId)?.mode==='global';
-    for (const binding of store.bindings().filter(binding=>binding.agentId===agentId)) {
+    for (const binding of store.bindings().filter(binding=>binding.agentId===agentId && !binding.conversationId?.startsWith('history:'))) {
       await Promise.allSettled([this.drains.get(binding.sessionId),this.childDrains.get(binding.sessionId)]);
       if (global) { inbox.workPending(binding.sessionId,true); this.options.onWork?.(); }
       let more:boolean;

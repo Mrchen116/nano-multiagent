@@ -4,8 +4,8 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult} from '@nano/product-contracts';
-import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
+import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
 import {activeTaskCount, withdrawsTask} from './task-graphs.js';
@@ -56,6 +56,7 @@ function heartbeat(v: unknown): string | null {
 }
 export const gatewayKeys: (keyof AgentConfigurationFields)[] = [
   "agent_id",
+  "main_runtime",
   "display_name",
   "skills",
   "skills_selection_mode",
@@ -76,8 +77,10 @@ export function copyConfigurationField<K extends keyof AgentConfigurationFields>
   if (key in source) target[key] = source[key];
 }
 export function gatewayCandidate(c: AgentConfigurationFields): AgentConfigurationFields & {agent_id: string} {
+  const mainRuntime: MainAgentRuntime = c.main_runtime ?? "dsh";
   const p: AgentConfigurationFields & {agent_id: string} = {
     agent_id: optionalText(c.agent_id) ?? "",
+    main_runtime: mainRuntime,
     display_name: optionalText(c.display_name) ?? c.agent_id,
     tool_allowlist: stringList(c.tool_allowlist),
     collaboration_scope: c.collaboration_scope ?? "team",
@@ -109,20 +112,107 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
 export function candidateFingerprint(c: AgentConfigurationFields): string {
   const p = gatewayCandidate(c);
   if (p.heartbeat_json === "{}") p.heartbeat_json = null;
-  // Null keeps pre-strategy and inherited-worker-policy operation receipts valid during upgrade/recovery.
+  // Default 'dsh' main_runtime, null approval_mode, and null worker_policy are omitted to keep legacy receipts compatible.
   const keys = gatewayKeys.filter(
-    k => (k !== "approval_mode" || p.approval_mode !== null) && (k !== "worker_policy" || p.worker_policy !== null),
+    k =>
+      (k !== "main_runtime" || (p.main_runtime ?? "dsh") !== "dsh") &&
+      (k !== "approval_mode" || p.approval_mode !== null) &&
+      (k !== "worker_policy" || p.worker_policy !== null),
   );
   if(p.personal_agent) keys.push("personal_agent");
   return createHash("sha256")
     .update(serializeCandidateJson(Object.fromEntries(keys.map((k) => [k, p[k] ?? null]))))
     .digest("hex");
 }
+/**
+ * Validate explicit DSH-only fields against `targetRuntime` and auto-normalize inherited DSH fields
+ * when transitioning an Agent between `dsh` and an external CLI / custom ACP runtime.
+ */
+export function normalizeMainRuntimeTransition(
+  candidate: ConfigurationCandidate,
+  options: {
+    previousRuntime: MainAgentRuntime;
+    explicitFallbacks?: boolean;
+    explicitApprovalMode?: boolean;
+    explicitPluginManagement?: boolean;
+  },
+): ConfigurationCandidate {
+  const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+  if (target === 'dsh') {
+    if (options.previousRuntime !== 'dsh') {
+      const enablePluginManagement =
+        !options.explicitPluginManagement && candidate.features?.plugin_management === undefined;
+      const nextFeatures = enablePluginManagement
+        ? { ...(candidate.features ?? {}), plugin_management: true }
+        : { ...(candidate.features ?? {}) };
+      const restoredTools = new Set<string>(Array.isArray(candidate.tool_allowlist) ? candidate.tool_allowlist : []);
+      for (const tool of cliNativeSatisfiedTools) restoredTools.add(tool);
+      if (nextFeatures.plugin_management !== false) {
+        restoredTools.add('plugin_manager');
+        for (const tool of pluginInspectTools) restoredTools.add(tool);
+      }
+      return {
+        ...candidate,
+        main_runtime: 'dsh',
+        features: nextFeatures,
+        tool_allowlist: [...restoredTools],
+      };
+    }
+    return { ...candidate, main_runtime: 'dsh' };
+  }
+  // Reject explicit DSH-only settings submitted for an external CLI main agent.
+  if (options.explicitFallbacks && Array.isArray(candidate.model_fallbacks) && candidate.model_fallbacks.length > 0) {
+    fail(422, { code: 'unsupported_for_main_runtime', message: `model_fallbacks is not supported for main_runtime "${target}".` });
+  }
+  if (options.explicitApprovalMode && candidate.approval_mode != null) {
+    fail(422, { code: 'unsupported_for_main_runtime', message: `approval_mode is not supported for main_runtime "${target}".` });
+  }
+  if (options.explicitPluginManagement && candidate.features?.plugin_management === true) {
+    fail(422, { code: 'unsupported_for_main_runtime', message: `plugin_management is not supported for main_runtime "${target}".` });
+  }
+
+  // Normalize worker_policy unconditionally: strip 'dsh' and collapse empty allowed_runtimes to null.
+  let nextWorkerPolicy = candidate.worker_policy ?? null;
+  if (nextWorkerPolicy) {
+    const allowed = nextWorkerPolicy.allowed_runtimes.filter(rt => rt !== 'dsh');
+    if (allowed.length === 0) {
+      nextWorkerPolicy = null;
+    } else {
+      const nextDefault =
+        nextWorkerPolicy.default_runtime === 'dsh'
+          ? (allowed.includes(target) ? target : allowed[0]!)
+          : nextWorkerPolicy.default_runtime;
+      const runtimeModels = nextWorkerPolicy.runtime_models
+        ? Object.fromEntries(Object.entries(nextWorkerPolicy.runtime_models).filter(([k]) => k !== 'dsh'))
+        : undefined;
+      nextWorkerPolicy = {
+        allowed_runtimes: allowed,
+        default_runtime: nextDefault,
+        ...(runtimeModels && Object.keys(runtimeModels).length ? { runtime_models: runtimeModels } : {}),
+      };
+    }
+  }
+  const nextFeatures = { ...(candidate.features ?? {}) };
+  delete nextFeatures.plugin_management;
+  const nextTools = Array.isArray(candidate.tool_allowlist)
+    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, candidate.personal_agent ? 'personal' : 'root')
+    : [];
+  return {
+    ...candidate,
+    main_runtime: target,
+    model_fallbacks: [],
+    approval_mode: null,
+    worker_policy: nextWorkerPolicy,
+    features: nextFeatures,
+    tool_allowlist: nextTools,
+  };
+}
 type ProfileFields = Pick<AgentProfileSummary, "agent_id" | "owner_id" | "display_name" | "description" |
   "profile_version" | "default_model" | "workspace_root" | "workspace_is_default">;
 export interface AgentProfileView extends Omit<ConfigurationCandidate, 'initial_role' | keyof ProfileFields>, ProfileFields {
   space_id: string;
   node_id: string | null;
+  main_runtime: MainAgentRuntime;
   collaboration_scope: import('@nano/product-contracts').CollaborationScope;
   reasoning_effort: string | null;
   approval_mode: 'cc' | 'codex' | null;
@@ -152,6 +242,7 @@ export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentPr
   const skillMode = requireDenylistMode(p.skills_selection_mode, `agent_profiles(${p.agent_id})`);
   return {
     agent_id:p.agent_id, owner_id:p.owner_id, space_id:p.space_id, node_id:p.node_id,
+    main_runtime: (p.main_runtime ?? 'dsh') as MainAgentRuntime,
     ...(p.avatar_variant == null ? {} : {avatar_variant:p.avatar_variant}),
     display_name:p.display_name, description:p.description, collaboration_scope:p.collaboration_scope,
     default_model:p.default_model, reasoning_effort:p.reasoning_effort, approval_mode:p.approval_mode,
@@ -177,6 +268,7 @@ function pending(): never {
 }
 const safeRejections = new Set([
   'role_conflict', 'role_unavailable', 'role_too_long',
+  'unsupported_for_main_runtime', 'cli_runtime_unready',
   'capability_in_use', 'invalid_capability_dependencies', 'capability_unavailable', 'capability_usage_unavailable',
   "agent_id_already_exists",
   "invalid_agent_config",
@@ -229,14 +321,15 @@ export class ConfigOperations {
       if(previous)previous={...previous,personal_agent:candidate.personal_agent};
     } else {candidate={...candidate};delete candidate.personal_agent;}
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
-    const roleFeatures = definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode);
+    const candidateMainRuntime: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
+    const roleFeatures = definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode, candidateMainRuntime);
     const unchangedDreaming = !!previous && previous.features?.dreaming !== false && candidate.features?.dreaming !== false
       && validateCapabilities(previous).some(block => block.required_by?.includes('dreaming'));
     const blocks = validateCapabilities(candidate, {features:roleFeatures.filter(feature => feature.key !== 'dreaming' || !unchangedDreaming)});
     if (blocks.length) fail(422, {code:'invalid_capability_dependencies', message:'Configuration is missing required capabilities', blocks});
     if (previous && withdrawsTask(previous, candidate) && activeTaskCount(this.dependencies.db, candidate.agent_id)) {
       const prevMode = previous.work_mode === 'global' ? 'global' : 'single_thread';
-      const prevFeatures = definitionsForRole(Boolean(previous.personal_agent), undefined, prevMode);
+      const prevFeatures = definitionsForRole(Boolean(previous.personal_agent), undefined, prevMode, previous.main_runtime ?? 'dsh');
       const kind = effectiveFeatures(previous.features, prevFeatures, previous).task_graph && !effectiveFeatures(candidate.features, roleFeatures, candidate).task_graph ? 'feature' : 'tool';
       fail(409, {code:'capability_in_use', message:'Pause or finish active tasks before withdrawing Task capability', blocks:[{code:'active_tasks',target:{kind,name:'task_graph'}}]});
     }
@@ -317,7 +410,7 @@ export class ConfigOperations {
         )
         .run(JSON.stringify(result), code, result.message ?? null, now(), op.operation_id);
       fail(
-        code === 'capability_usage_unavailable' ? 503 : ['invalid_capability_dependencies','capability_unavailable'].includes(code) ? 422 : code.startsWith("workspace_") &&
+        code === 'capability_usage_unavailable' ? 503 : ['invalid_capability_dependencies','capability_unavailable','unsupported_for_main_runtime','cli_runtime_unready'].includes(code) ? 422 : code.startsWith("workspace_") &&
           !["workspace_already_assigned", "workspace_confirmation_required"].includes(code)
           ? 422
           : 409,
@@ -474,13 +567,14 @@ export class ConfigOperations {
         JSON.stringify(c.features ?? {}),
         c.heartbeat_json ?? null,
         c.worker_policy ? JSON.stringify(normalizeAgentWorkerPolicy(c.worker_policy)) : null,
+        c.main_runtime ?? "dsh",
       ];
       if (existing) {
         const scopeChanged = (existing.collaboration_scope ?? "team") !== (c.collaboration_scope ?? "team");
         const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [op.agent_id] }) : undefined;
         const changed = db
           .prepare(
-            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
+            "UPDATE agent_profiles SET display_name=?,description=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,work_mode=?,workspace_root=?,workspace_is_default=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,profile_version=profile_version+1,registration_seed=0,pending_create_operation_id=NULL,updated_at=? WHERE agent_id=? AND profile_version=?",
           )
           .run(...vals, now(), op.agent_id, existing.profile_version);
         if (!changed.changes) fail(409, "profile_version conflict");
@@ -497,7 +591,7 @@ export class ConfigOperations {
         }
       } else
         db.prepare(
-          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+          "INSERT INTO agent_profiles(display_name,description,skills_json,skills_selection_mode,tool_allowlist_json,collaboration_scope,default_model,model_fallbacks_json,reasoning_effort,approval_mode,work_mode,workspace_root,workspace_is_default,features_json,heartbeat_json,worker_policy_json,main_runtime,agent_id,owner_id,node_id,profile_version,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
         ).run(...vals, op.agent_id, op.owner_id, op.node_id, now(), now(), defaultSpace(ownerAccount(db, op.owner_id)!));
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",

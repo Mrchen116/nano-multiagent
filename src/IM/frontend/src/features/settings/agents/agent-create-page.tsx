@@ -28,7 +28,7 @@ import {
   isStaleReasoningEffort,
   normalizeReasoningEffort,
 } from "./model-reasoning-field";
-import { normalizedAgentFields } from "./agent-draft-fields";
+import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
 import { AgentModelField } from "./agent-model-field";
 import { PillSelector } from "./pill-selector";
 import { SkillSourceSelector } from "./skill-source-selector";
@@ -71,13 +71,15 @@ function defaultNames(options: { name: string; default_on?: boolean; source_grou
 
 function normalizeDraft(draft: CreateAgentFormState, modelOptions: ModelOption[], capabilities?: CapabilitySnapshot): CreateAgentFormState {
   const fields = normalizedAgentFields(draft, capabilities);
+  const isExternalCli = (fields.main_runtime ?? "dsh") !== "dsh";
   return {
     ...draft,
     agent_id: draft.agent_id.trim(),
     initial_role: draft.initial_role?.trim() ? draft.initial_role : undefined,
     ...fields,
-    reasoning_effort: normalizeReasoningEffort(modelOptions, fields.default_model, draft.reasoning_effort),
-    worker_policy: draft.work_mode === "single_thread" ? null : (draft.worker_policy ?? null),
+    reasoning_effort: isExternalCli
+      ? (draft.reasoning_effort?.trim() || null)
+      : normalizeReasoningEffort(modelOptions, fields.default_model, draft.reasoning_effort),
     workspace_root: draft.workspace_root?.trim() || null,
     confirm_existing_workspace: draft.confirm_existing_workspace ?? false,
   };
@@ -138,6 +140,7 @@ function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId
         features: effectiveFeatures,
         tool_ids: effectiveSelectedTools(draft, catalog),
         ...(draft.work_mode ? { work_mode: draft.work_mode } : {}),
+        ...(draft.main_runtime && draft.main_runtime !== "dsh" ? { main_runtime: draft.main_runtime } : {}),
         skill_ids: draft.skills ?? [],
         skills_selection_mode: draft.skills_selection_mode,
         agent_id_hint: draft.agent_id || undefined,
@@ -160,6 +163,7 @@ function CreatePromptPreview({ draft, catalog, effectiveFeatures, selectedNodeId
     draft.features,
     draft.tool_allowlist,
     draft.work_mode,
+    draft.main_runtime,
     draft.skills,
     draft.agent_id,
     workspaceMode,
@@ -227,6 +231,7 @@ export function AgentCreatePage() {
       ...current,
       skills: [],
       tool_allowlist: [],
+      main_runtime: undefined,
       default_model: null,
       model_fallbacks: [],
       reasoning_effort: null,
@@ -251,6 +256,8 @@ export function AgentCreatePage() {
   );
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
+  const mainRuntimes = capabilities?.main_runtimes ?? capabilities?.worker_runtimes ?? [];
+  const isExternalCli = (draft.main_runtime ?? "dsh") !== "dsh";
   const normalizedDraft = useMemo(() => {
     const normalized = normalizeDraft(draft, modelOptions, capabilities);
     return {
@@ -262,7 +269,7 @@ export function AgentCreatePage() {
   }, [draft, existingConfirmationRequired, existingConfirmed, modelOptions, capabilities, workspaceMode]);
   const validationErrors = useMemo(() => validateDraft(normalizedDraft, t), [normalizedDraft, t]);
   const hasValidationErrors = Object.keys(validationErrors).length > 0;
-  const hasStaleReasoning = isStaleReasoningEffort(
+  const hasStaleReasoning = !isExternalCli && isStaleReasoningEffort(
     modelOptions,
     effectiveReasoningModel(draft.default_model, platformDefaultModel),
     draft.reasoning_effort,
@@ -276,8 +283,9 @@ export function AgentCreatePage() {
         zh,
         undefined,
         draft.default_model ?? platformDefaultModel,
+        draft.main_runtime ?? "dsh",
       ),
-    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel],
+    [draft.worker_policy, capabilities?.worker_runtimes, draft.work_mode, zh, draft.default_model, platformDefaultModel, draft.main_runtime],
   );
   const refreshWorkersMutation = useMutation({
     mutationFn: () => refreshNodeWorkers(selectedNodeId),
@@ -336,23 +344,38 @@ export function AgentCreatePage() {
 
     if (!capabilitiesEditedRef.current) {
       setDraft((current) => {
+        const hasDsh = capabilities.model_options.length > 0 || Boolean(capabilities.platform_default_model);
+        const readyCli = (capabilities.main_runtimes ?? capabilities.worker_runtimes ?? []).find(
+          (item) => item.runtime !== "dsh" && item.ready_for_main === true,
+        );
+        const autoMainRuntime =
+          !hasDsh && (current.main_runtime ?? "dsh") === "dsh" && readyCli
+            ? readyCli.runtime
+            : (current.main_runtime ?? "dsh");
+        const baseCurrent = autoMainRuntime !== (current.main_runtime ?? "dsh")
+          ? { ...current, ...patchForMainRuntimeChange(current, autoMainRuntime) }
+          : current;
         const workspaceNames = capabilities.tools.filter((tool) => tool.source_group === "workspace").map((tool) => tool.name);
-        const toolDefaults = defaultNames(capabilities.tools, current.work_mode);
+        const toolDefaults = defaultNames(capabilities.tools, baseCurrent.work_mode);
         if (
-          current.tool_allowlist.length > 0 &&
-          !sameStringList(current.tool_allowlist, autoDefaultToolsRef.current)
+          baseCurrent.tool_allowlist.length > 0 &&
+          !sameStringList(baseCurrent.tool_allowlist, autoDefaultToolsRef.current)
         ) {
-          return current;
+          return baseCurrent;
         }
-        const modeFeatures = capabilityCatalog(capabilities, current.work_mode, false, current).features ?? [];
-        let next = { ...current, features: Object.fromEntries(modeFeatures.map(f => [f.key, f.default_on])), tool_allowlist: toolDefaults };
+        const modeFeatures = capabilityCatalog(capabilities, baseCurrent.work_mode, false, baseCurrent).features ?? [];
+        let next = { ...baseCurrent, features: Object.fromEntries(modeFeatures.map(f => [f.key, f.default_on])), tool_allowlist: toolDefaults };
         for (const feature of modeFeatures) {
           if (feature.default_on) next = changeCapability(next, { kind: "feature", name: feature.key, enabled: true }, capabilityCatalog(capabilities, next.work_mode, false, next)).draft;
         }
         const cleaned = sanitizeStaticToolAllowlist(next.tool_allowlist, next.work_mode, "root", workspaceNames);
         next = { ...next, tool_allowlist: cleaned };
         autoDefaultToolsRef.current = cleaned;
-        if (sameStringList(current.tool_allowlist, cleaned) && JSON.stringify(current.features) === JSON.stringify(next.features)) return current;
+        if (
+          current.main_runtime === next.main_runtime &&
+          sameStringList(current.tool_allowlist, cleaned) &&
+          JSON.stringify(current.features) === JSON.stringify(next.features)
+        ) return current;
         return next;
       });
     }
@@ -709,11 +732,18 @@ export function AgentCreatePage() {
             draft={draft}
             models={availableModels}
             platformDefaultModel={platformDefaultModel}
+            mainRuntimes={mainRuntimes}
+            onMainRuntimeChange={(nextRuntime) => {
+              setErrorMessage(null);
+              setIsDirty(true);
+              setDraft((current) => ({ ...current, ...patchForMainRuntimeChange(current, nextRuntime) }));
+            }}
             reasoning={{idPrefix: "create-agent", applyPending}}
             onChange={editDraft}
           >
             <WorkerPolicyField
               workMode={draft.work_mode ?? "global"}
+              mainRuntime={draft.main_runtime ?? "dsh"}
               value={draft.worker_policy ?? null}
               nodeCatalog={capabilities.worker_runtimes ?? []}
               dshModelOptions={availableModels}
@@ -836,11 +866,13 @@ export function AgentCreatePage() {
         {capabilityEditor.toast}
         <section className="im-agent-card">
           <div><h3 className="im-agent-card-title">{t("agents.form.behavior.title")}</h3></div>
-          <ApprovalModeField
-            inheritedRules={inheritedApprovalRules}
-            value={draft.approval_mode}
-            onChange={approval_mode => editDraft({ approval_mode })}
-          />
+          {!isExternalCli && (
+            <ApprovalModeField
+              inheritedRules={inheritedApprovalRules}
+              value={draft.approval_mode}
+              onChange={approval_mode => editDraft({ approval_mode })}
+            />
+          )}
           <div className="im-agent-field">
             <Label.Root htmlFor="initial-role">{t("agents.form.behavior.initialRole")}</Label.Root>
             <textarea

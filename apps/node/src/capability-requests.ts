@@ -3,6 +3,7 @@ import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-c
 import type {NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError} from '@nano/dsh-integration/client';
+import {CliCatalogInspector} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities} from './capabilities.js';
 import {providerProfiles} from './providers.js';
@@ -21,6 +22,7 @@ type Reply<T> = (value:T)=>Promise<void>;
 /** Own the finite lifetime of each IM waiter, not the underlying shared inspection. */
 export class CapabilityRequests {
   private readonly requests = new Map<string,AbortController>();
+  private readonly cliInspector = new CliCatalogInspector();
   constructor(private readonly options: Options) {}
   cancel(id:unknown):void {
     if (typeof id === 'string') this.requests.get(id)?.abort(new InspectionError('catalog_cancelled','Capability request cancelled'));
@@ -38,24 +40,46 @@ export class CapabilityRequests {
   catalog(input:Target,context:NodeRequestContext,reply:Reply<NodeReply<'node.capabilities.resolve'>>) {
     return this.run(context,reply,async (signal,deadlineAt)=>{
       const {config,agent,workspace} = this.target(input);
-      const candidate = config.llm.default_model || agent ? this.options.configuration.runtime({...(agent ?? {work_mode:'global' as const, skills: [] as string[], skills_selection_mode: 'explicit_denylist' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace}) : undefined;
+      const isZeroApiNode = config.llm.providers.length === 0;
+      const useCliInspector = Boolean(agent?.main_runtime && agent.main_runtime !== 'dsh') || (!agent && isZeroApiNode);
+      const candidate = useCliInspector
+        ? this.options.configuration.runtime({
+            ...(agent ?? { work_mode: 'global' as const, main_runtime: 'codex' as const, skills: [] as string[], skills_selection_mode: 'explicit_denylist' as const }),
+            agent_id: input.agent_id ?? 'preview',
+            workspace_root: workspace,
+          })
+        : (config.llm.default_model || agent
+            ? this.options.configuration.runtime({...(agent ?? {work_mode:'global' as const, skills: [] as string[], skills_selection_mode: 'explicit_denylist' as const}),agent_id:input.agent_id ?? 'preview',workspace_root:workspace})
+            : undefined);
       if (candidate && !agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
       }
+      // Probe worker runtime availability/auth concurrently with DSH catalog inspection so
+      // cold auth probes do not stack serially onto the inspection deadline.
+      const workerCatalogPromise = this.options.workerCatalogSnapshot
+        ? this.options.workerCatalogSnapshot().catch(() => undefined)
+        : Promise.resolve(undefined);
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
-        const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
-        if (nodeDefaults) this.options.inspector.prewarm();
         signal.throwIfAborted();
-        catalog = await this.options.inspector.inspect({method:'catalog',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
-          packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
-          ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
+        if (useCliInspector) {
+          const cliCat = await this.cliInspector.catalog(candidate);
+          catalog = {
+            tools: cliCat.tools.map(t => ({ name: t.name, description: '' })),
+            skills: cliCat.skills.map(s => ({ name: s.name, description: '', source: 'global' })),
+            workflows: [],
+          };
+        } else {
+          const nodeDefaults = !input.agent_id && !input.agent_id_hint && !input.workspace_root;
+          if (nodeDefaults) this.options.inspector.prewarm();
+          catalog = await this.options.inspector.inspect({method:'catalog',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
+            packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt,
+            ...(nodeDefaults && allocated ? {freshDefaultWorkspace:true as const} : {})},signal) as typeof catalog;
+        }
       }
-      const workerRuntimesCatalog = this.options.workerCatalogSnapshot
-        ? await this.options.workerCatalogSnapshot().catch(() => undefined)
-        : undefined;
+      const workerRuntimesCatalog = await workerCatalogPromise;
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
@@ -65,8 +89,11 @@ export class CapabilityRequests {
   preview(input:Preview,context:NodeRequestContext,reply:Reply<NodeReply<'node.prompt.preview.request'>>) {
     return this.run(context,reply,async (signal,deadlineAt)=>{
       const {config,agent,workspace} = this.target(input);
-      if (!config.llm.default_model && !agent) return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
-      const candidate = this.options.configuration.runtime({...agent,agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
+      const effectiveMainRuntime = (input as { main_runtime?: import('@nano/product-contracts').MainAgentRuntime }).main_runtime ?? agent?.main_runtime ?? (config.llm.providers.length === 0 ? 'codex' : 'dsh');
+      if (effectiveMainRuntime === 'dsh' && !config.llm.default_model && !agent) {
+        return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
+      }
+      const candidate = this.options.configuration.runtime({...agent,main_runtime:effectiveMainRuntime,agent_id:input.agent_id ?? 'preview',workspace_root:workspace,
         features:input.features,tool_allowlist:input.tool_ids,skills:input.skill_ids,skills_selection_mode:input.skills_selection_mode,work_mode:input.work_mode});
       if (!agent) {
         delete candidate.agentHome;
@@ -74,6 +101,10 @@ export class CapabilityRequests {
       }
       await mkdir(workspace,{recursive:true});
       signal.throwIfAborted();
+      if (effectiveMainRuntime !== 'dsh') {
+        const preview = await this.cliInspector.preview(candidate);
+        return {preview:{prompt:preview.prompt,section_count:preview.section_count}};
+      }
       const preview = await this.options.inspector.inspect({method:'preview',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
         packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt},signal) as {prompt:string;section_count:number};
       return {preview:{prompt:preview.prompt,section_count:preview.section_count}};

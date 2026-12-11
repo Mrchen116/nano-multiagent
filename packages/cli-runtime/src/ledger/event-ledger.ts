@@ -1,0 +1,611 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  MainAgentRuntime,
+  ModelRunProjection,
+  RuntimeEvent,
+  RuntimePublicationEvidence,
+  RuntimeWorkPage,
+} from '@nano/product-contracts';
+
+export interface LedgerSessionRecord {
+  sessionId: string;
+  agentId: string;
+  conversationId: string;
+  mainRuntime: MainAgentRuntime;
+  cliSessionId: string | null;
+  model: string | null;
+  reasoningEffort: string | null;
+  revision: string;
+  cwd: string;
+  ownerId: string;
+  configDirty: boolean;
+  updatedAt: number;
+}
+
+export interface LedgerInputReceipt {
+  inputId: string;
+  sessionId: string;
+  seq: number;
+  turn: number;
+  status: 'accepted' | 'withdrawn';
+  contentJson: string;
+  acceptedAt: number;
+}
+
+export interface PendingContextItem {
+  inputId: string;
+  sessionId: string;
+  kind: 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
+  conversationId: string | null;
+  payload: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface LedgerWorkerChange {
+  id: string;
+  time: number;
+  workerId: string;
+  rootId: string;
+  callId: string;
+  label: string;
+  runtime: MainAgentRuntime;
+  state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
+  detail?: Record<string, unknown>;
+  launch?: { callId: string; turnId: string };
+  turnUsage?: { id: string; totalTokens: number | null };
+}
+
+/**
+ * Durable per-Agent SQLite event ledger (`<agentHome>/cli-ledger.sqlite3`) backing
+ * `session.observe`, `session.lookup`, `session.work.root`, `session.publication`,
+ * `session.export`, `PendingContextBuffer`, and `SessionRehydration`.
+ */
+export class HostEventLedger {
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
+  private readonly pendingWorkerChanges = new Map<string, LedgerWorkerChange[]>();
+  private readonly pendingInboxDelivered = new Map<string, Set<string>>();
+
+  constructor(readonly agentHome: string) {
+    mkdirSync(agentHome, { recursive: true });
+    this.dbPath = join(agentHome, 'cli-ledger.sqlite3');
+    this.db = new DatabaseSync(this.dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL DEFAULT '',
+        main_runtime TEXT NOT NULL,
+        cli_session_id TEXT,
+        model TEXT,
+        reasoning_effort TEXT,
+        revision TEXT NOT NULL DEFAULT '',
+        cwd TEXT NOT NULL DEFAULT '',
+        owner_id TEXT NOT NULL DEFAULT '',
+        config_dirty INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        turn INTEGER NOT NULL,
+        time INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE TABLE IF NOT EXISTS inputs (
+        input_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        turn INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'accepted',
+        content_json TEXT NOT NULL DEFAULT '[]',
+        accepted_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS pending_context (
+        input_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        conversation_id TEXT,
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS model_runs (
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, run_id)
+      );
+    `);
+  }
+
+  /** Create or update a durable session header record. */
+  ensureSession(params: {
+    sessionId: string;
+    agentId: string;
+    conversationId?: string;
+    mainRuntime: MainAgentRuntime;
+    model?: string | null;
+    reasoningEffort?: string | null;
+    revision: string;
+    cwd: string;
+    ownerId: string;
+  }): LedgerSessionRecord {
+    const existing = this.getSession(params.sessionId);
+    const now = Date.now();
+    const record: LedgerSessionRecord = {
+      sessionId: params.sessionId,
+      agentId: params.agentId,
+      conversationId: params.conversationId ?? existing?.conversationId ?? '',
+      mainRuntime: params.mainRuntime,
+      cliSessionId: existing?.cliSessionId ?? null,
+      model: params.model !== undefined ? params.model : (existing?.model ?? null),
+      reasoningEffort: params.reasoningEffort !== undefined ? params.reasoningEffort : (existing?.reasoningEffort ?? null),
+      revision: params.revision,
+      cwd: params.cwd,
+      ownerId: params.ownerId,
+      configDirty: existing?.configDirty ?? false,
+      updatedAt: now,
+    };
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO sessions (
+          session_id, agent_id, conversation_id, main_runtime, cli_session_id,
+          model, reasoning_effort, revision, cwd, owner_id, config_dirty, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        record.sessionId,
+        record.agentId,
+        record.conversationId,
+        record.mainRuntime,
+        record.cliSessionId,
+        record.model,
+        record.reasoningEffort,
+        record.revision,
+        record.cwd,
+        record.ownerId,
+        record.configDirty ? 1 : 0,
+        record.updatedAt,
+      );
+    return record;
+  }
+
+  getSession(sessionId: string): LedgerSessionRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return this.mapSessionRow(row);
+  }
+
+  listSessionsForAgent(agentId: string): LedgerSessionRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM sessions WHERE agent_id = ? ORDER BY updated_at DESC')
+      .all(agentId) as Record<string, unknown>[];
+    return rows.map(r => this.mapSessionRow(r));
+  }
+
+  private mapSessionRow(row: Record<string, unknown>): LedgerSessionRecord {
+    return {
+      sessionId: String(row.session_id),
+      agentId: String(row.agent_id),
+      conversationId: String(row.conversation_id ?? ''),
+      mainRuntime: String(row.main_runtime) as MainAgentRuntime,
+      cliSessionId: row.cli_session_id ? String(row.cli_session_id) : null,
+      model: row.model ? String(row.model) : null,
+      reasoningEffort: row.reasoning_effort ? String(row.reasoning_effort) : null,
+      revision: String(row.revision ?? ''),
+      cwd: String(row.cwd ?? ''),
+      ownerId: String(row.owner_id ?? ''),
+      configDirty: Number(row.config_dirty) === 1,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  updateCliSessionId(sessionId: string, cliSessionId: string | null): void {
+    this.db
+      .prepare('UPDATE sessions SET cli_session_id = ?, updated_at = ? WHERE session_id = ?')
+      .run(cliSessionId, Date.now(), sessionId);
+  }
+
+  setConfigDirty(sessionId: string, dirty: boolean): void {
+    this.db
+      .prepare('UPDATE sessions SET config_dirty = ?, updated_at = ? WHERE session_id = ?')
+      .run(dirty ? 1 : 0, Date.now(), sessionId);
+  }
+
+  updateModelAndEffort(sessionId: string, model: string | null | undefined, reasoningEffort: string | null | undefined): void {
+    const current = this.getSession(sessionId);
+    if (!current) return;
+    this.db
+      .prepare('UPDATE sessions SET model = ?, reasoning_effort = ?, updated_at = ? WHERE session_id = ?')
+      .run(
+        model !== undefined ? model : current.model,
+        reasoningEffort !== undefined ? reasoningEffort : current.reasoningEffort,
+        Date.now(),
+        sessionId,
+      );
+  }
+
+  /** Allocate the next strictly sequential per-session sequence number (0-based, matching DSH/RuntimeWorkPage) and append an event. */
+  appendEvent(sessionId: string, turn: number, type: string, data: Record<string, unknown>, time = Date.now()): RuntimeEvent {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), -1) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
+      max_seq: number;
+    };
+    const seq = Number(row.max_seq) + 1;
+    this.db
+      .prepare('INSERT INTO events (session_id, seq, turn, time, type, payload_json) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(sessionId, seq, turn, time, type, JSON.stringify(data));
+    return { seq, time, type, data };
+  }
+
+  /** Return the highest 0-based sequence number for a session (-1 if empty). */
+  headSeq(sessionId: string): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), -1) AS max_seq FROM events WHERE session_id = ?').get(sessionId) as {
+      max_seq: number;
+    };
+    return Number(row.max_seq);
+  }
+
+  /** Return the highest turn number for a session (0 if empty). */
+  latestTurn(sessionId: string): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(turn), 0) AS max_turn FROM events WHERE session_id = ?').get(sessionId) as {
+      max_turn: number;
+    };
+    return Number(row.max_turn);
+  }
+
+  /** Record durable input acceptance for idempotency (`session.lookup` / `session.submit`). */
+  recordInput(params: {
+    inputId: string;
+    sessionId: string;
+    seq: number;
+    turn: number;
+    content: unknown;
+    status?: 'accepted' | 'withdrawn';
+    acceptedAt?: number;
+  }): LedgerInputReceipt {
+    const acceptedAt = params.acceptedAt ?? Date.now();
+    const status = params.status ?? 'accepted';
+    const contentJson = JSON.stringify(params.content ?? []);
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO inputs (input_id, session_id, seq, turn, status, content_json, accepted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(params.inputId, params.sessionId, params.seq, params.turn, status, contentJson, acceptedAt);
+    return {
+      inputId: params.inputId,
+      sessionId: params.sessionId,
+      seq: params.seq,
+      turn: params.turn,
+      status,
+      contentJson,
+      acceptedAt,
+    };
+  }
+
+  lookupInput(sessionId: string, inputId: string): {
+    accepted: boolean;
+    pending: boolean;
+    acceptedSeq?: number;
+    consumedSeq?: number;
+    turn?: number;
+    turns?: number[];
+    terminal?: { kind: string };
+    providerDelivered?: boolean;
+    hostInterrupted?: boolean;
+  } {
+    const row = this.db
+      .prepare('SELECT seq, turn, status FROM inputs WHERE session_id = ? AND input_id = ?')
+      .get(sessionId, inputId) as { seq: number; turn: number; status: string } | undefined;
+    if (!row || row.status !== 'accepted') return { accepted: false, pending: false };
+    const seq = Number(row.seq);
+    const turn = Number(row.turn);
+    const endRow = this.db
+      .prepare("SELECT payload_json FROM events WHERE session_id = ? AND turn = ? AND type = 'turn/end' ORDER BY seq DESC LIMIT 1")
+      .get(sessionId, turn) as { payload_json: string } | undefined;
+    if (!endRow) {
+      return {
+        accepted: true,
+        pending: true,
+        acceptedSeq: seq,
+        consumedSeq: seq,
+        turn,
+        turns: [turn],
+      };
+    }
+    const parsed = JSON.parse(endRow.payload_json) as { reason?: { kind?: string } };
+    const kind = typeof parsed.reason?.kind === 'string' && parsed.reason.kind ? parsed.reason.kind : 'completed';
+    return {
+      accepted: true,
+      pending: false,
+      acceptedSeq: seq,
+      consumedSeq: seq,
+      turn,
+      turns: [turn],
+      terminal: { kind },
+      providerDelivered: kind === 'completed',
+      ...(kind === 'interrupted' ? { hostInterrupted: true } : {}),
+    };
+  }
+
+  upsertModelRun(sessionId: string, run: ModelRunProjection): void {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO model_runs (session_id, run_id, turn, payload_json, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+      `)
+      .run(sessionId, run.id, run.turn, JSON.stringify(run), Date.now());
+  }
+
+  listModelRuns(sessionId: string): ModelRunProjection[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM model_runs WHERE session_id = ? ORDER BY turn ASC, updated_at ASC')
+      .all(sessionId) as { payload_json: string }[];
+    return rows.map(r => JSON.parse(r.payload_json) as ModelRunProjection);
+  }
+
+  modelVersion(sessionId: string): string {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), 0) AS max_u FROM model_runs WHERE session_id = ?')
+      .get(sessionId) as { cnt: number; max_u: number };
+    return `${row.cnt}:${row.max_u}`;
+  }
+
+  /** Record a worker change event for WorkSync projection. */
+  recordWorkerChange(sessionId: string, change: LedgerWorkerChange): void {
+    const list = this.pendingWorkerChanges.get(sessionId) ?? [];
+    list.push(change);
+    this.pendingWorkerChanges.set(sessionId, list);
+  }
+
+  confirmWorkerChanges(sessionId: string, confirmed: readonly { workerId: string; id: string }[]): void {
+    const list = this.pendingWorkerChanges.get(sessionId);
+    if (!list?.length) return;
+    const keys = new Set(confirmed.map(c => `${c.workerId}:${c.id}`));
+    const remaining = list.filter(item => !keys.has(`${item.workerId}:${item.id}`));
+    if (remaining.length) this.pendingWorkerChanges.set(sessionId, remaining);
+    else this.pendingWorkerChanges.delete(sessionId);
+  }
+
+  recordInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
+    if (!inputIds.length) return;
+    const set = this.pendingInboxDelivered.get(sessionId) ?? new Set<string>();
+    for (const id of inputIds) set.add(id);
+    this.pendingInboxDelivered.set(sessionId, set);
+  }
+
+  confirmInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
+    const set = this.pendingInboxDelivered.get(sessionId);
+    if (!set) return;
+    for (const id of inputIds) set.delete(id);
+    if (set.size === 0) this.pendingInboxDelivered.delete(sessionId);
+  }
+
+  /** Read events strictly after `afterSeq` (default -1 so 0-based seq=0 is returned on initial sync). */
+  readEvents(sessionId: string, afterSeq = -1, limit = 500): { events: RuntimeEvent[]; throughSeq: number; more: boolean } {
+    const startSeq = Math.max(-1, afterSeq);
+    const rows = this.db
+      .prepare('SELECT seq, time, type, payload_json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      .all(sessionId, startSeq, limit + 1) as Array<{ seq: number; time: number; type: string; payload_json: string }>;
+    const more = rows.length > limit;
+    const slice = more ? rows.slice(0, limit) : rows;
+    const events: RuntimeEvent[] = slice.map(r => ({
+      seq: Number(r.seq),
+      time: Number(r.time),
+      type: String(r.type),
+      data: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+    }));
+    const throughSeq = events.length > 0 ? events.at(-1)!.seq : startSeq;
+    return { events, throughSeq, more };
+  }
+
+  /** Build a contract-valid `RuntimeWorkPage` for `session.work.root`. */
+  workRootPage(sessionId: string, afterSeq = -1, stoppedRevision?: number): RuntimeWorkPage {
+    const normalizedAfter = Math.max(-1, afterSeq);
+    const { events, throughSeq, more } = this.readEvents(sessionId, normalizedAfter);
+    const workerChanges = this.pendingWorkerChanges.get(sessionId);
+    const inboxDelivered = stoppedRevision === undefined ? [...(this.pendingInboxDelivered.get(sessionId) ?? [])] : [];
+    return {
+      durable: true,
+      events,
+      modelRuns: this.listModelRuns(sessionId),
+      modelVersion: this.modelVersion(sessionId),
+      throughSeq: events.length > 0 ? throughSeq : normalizedAfter,
+      more,
+      ...(workerChanges?.length ? { workerChanges: workerChanges as unknown as RuntimeWorkPage['workerChanges'] } : {}),
+      ...(inboxDelivered.length ? { inboxDelivered } : {}),
+    };
+  }
+
+  /** Build `RuntimePublicationEvidence` for `session.publication`. */
+  publicationEvidence(sessionId: string, afterSeq: number, callId?: string, readIds: readonly string[] = []): RuntimePublicationEvidence {
+    const head = this.headSeq(sessionId);
+    const rows = this.db
+      .prepare('SELECT seq, turn, time, type, payload_json FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC')
+      .all(sessionId, Math.max(-1, afterSeq)) as Array<{
+      seq: number;
+      turn: number;
+      time: number;
+      type: string;
+      payload_json: string;
+    }>;
+    const readSet = new Set(readIds);
+    let call: { turn: number; seq: number } | undefined;
+    const reads: RuntimeEvent[] = [];
+    for (const r of rows) {
+      const data = JSON.parse(r.payload_json) as Record<string, unknown>;
+      if (callId && r.type === 'tool/call' && data.callId === callId) {
+        call = { turn: Number(r.turn), seq: Number(r.seq) };
+      }
+      if (r.type === 'tool/result') {
+        const msg = data.message as { toolCallId?: string } | undefined;
+        if (readSet.size === 0 || (msg?.toolCallId && readSet.has(msg.toolCallId))) {
+          reads.push({ seq: Number(r.seq), time: Number(r.time), type: r.type, data });
+        }
+      }
+    }
+    return {
+      durable: true,
+      ...(call ? { call } : {}),
+      reads,
+      throughSeq: head,
+      head,
+    };
+  }
+
+  /** Enqueue a passive/queued context item into `pending_context` for injection on the next turn. */
+  enqueuePendingContext(item: PendingContextItem): void {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO pending_context (input_id, session_id, kind, conversation_id, payload_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        item.inputId,
+        item.sessionId,
+        item.kind,
+        item.conversationId,
+        JSON.stringify(item.payload),
+        item.createdAt,
+      );
+  }
+
+  listPendingContext(sessionId: string): PendingContextItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM pending_context WHERE session_id = ? ORDER BY created_at ASC')
+      .all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map(r => ({
+      inputId: String(r.input_id),
+      sessionId: String(r.session_id),
+      kind: String(r.kind) as PendingContextItem['kind'],
+      conversationId: r.conversation_id ? String(r.conversation_id) : null,
+      payload: JSON.parse(String(r.payload_json)) as Record<string, unknown>,
+      createdAt: Number(r.created_at),
+    }));
+  }
+
+  removePendingContext(inputIds: readonly string[]): void {
+    if (!inputIds.length) return;
+    const stmt = this.db.prepare('DELETE FROM pending_context WHERE input_id = ?');
+    for (const id of inputIds) stmt.run(id);
+  }
+
+  removePendingContextForConversation(sessionId: string, conversationId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT input_id FROM pending_context WHERE session_id = ? AND conversation_id = ?')
+      .all(sessionId, conversationId) as Array<{ input_id: string }>;
+    const ids = rows.map(r => String(r.input_id));
+    this.removePendingContext(ids);
+    return ids;
+  }
+
+  /** Build a bounded summary (<= maxBytes) of recent user/assistant/tool exchanges for handoff or rehydration. */
+  recentConversationSummary(sessionId: string, maxBytes = 6_000): string {
+    const rows = this.db
+      .prepare(`
+        SELECT seq, turn, time, type, payload_json FROM events
+        WHERE session_id = ? AND type IN ('user/message', 'assistant/message', 'tool/call')
+        ORDER BY seq DESC LIMIT 60
+      `)
+      .all(sessionId) as Array<{ seq: number; turn: number; time: number; type: string; payload_json: string }>;
+    rows.reverse();
+    const lines: string[] = [];
+    for (const r of rows) {
+      const data = JSON.parse(r.payload_json) as Record<string, unknown>;
+      if (r.type === 'user/message') {
+        const text = extractTextFromBlocks(data.content);
+        if (text) lines.push(`[user] ${text.slice(0, 400)}`);
+      } else if (r.type === 'assistant/message') {
+        const msg = data.message as { content?: unknown } | undefined;
+        const text = extractTextFromBlocks(msg?.content);
+        if (text) lines.push(`[assistant] ${text.slice(0, 500)}`);
+      } else if (r.type === 'tool/call') {
+        lines.push(`[tool] ${String(data.name ?? 'unknown')}`);
+      }
+    }
+    const joined = lines.join('\n');
+    const buf = Buffer.from(joined, 'utf8');
+    if (buf.byteLength <= maxBytes) return joined;
+    return buf.subarray(buf.byteLength - maxBytes).toString('utf8');
+  }
+
+  /** Export a human-readable session transcript to `<agentHome>/exports/<sessionId>.txt`. */
+  exportTranscript(sessionId: string): string {
+    const outPath = join(this.agentHome, 'exports', `${sessionId}.txt`);
+    mkdirSync(dirname(outPath), { recursive: true });
+    const rows = this.db
+      .prepare('SELECT seq, turn, time, type, payload_json FROM events WHERE session_id = ? ORDER BY seq ASC')
+      .all(sessionId) as Array<{ seq: number; turn: number; time: number; type: string; payload_json: string }>;
+    const lines: string[] = [`# Session ${sessionId}`, ''];
+    for (const r of rows) {
+      const ts = new Date(Number(r.time)).toISOString();
+      const data = JSON.parse(r.payload_json) as Record<string, unknown>;
+      if (r.type === 'user/message') {
+        lines.push(`[${ts}] USER (turn ${r.turn}): ${extractTextFromBlocks(data.content)}`);
+      } else if (r.type === 'assistant/message') {
+        const msg = data.message as { content?: unknown } | undefined;
+        lines.push(`[${ts}] ASSISTANT (turn ${r.turn}): ${extractTextFromBlocks(msg?.content)}`);
+      } else if (r.type === 'tool/call') {
+        lines.push(`[${ts}] TOOL CALL (turn ${r.turn}): ${String(data.name ?? '')}`);
+      } else if (r.type === 'tool/result') {
+        const msg = data.message as { toolCallId?: string; isError?: boolean; content?: unknown } | undefined;
+        lines.push(
+          `[${ts}] TOOL RESULT (turn ${r.turn}, ${msg?.isError ? 'error' : 'ok'}): ${extractTextFromBlocks(msg?.content).slice(0, 400)}`,
+        );
+      }
+    }
+    writeFileSync(outPath, lines.join('\n') + '\n', 'utf8');
+    return outPath;
+  }
+
+  /** Collect all local attachment paths currently referenced in `pending_context` (used by media LRU GC). */
+  referencedPendingPaths(): Set<string> {
+    const rows = this.db.prepare('SELECT payload_json FROM pending_context').all() as Array<{ payload_json: string }>;
+    const out = new Set<string>();
+    const scan = (val: unknown) => {
+      if (typeof val === 'string') {
+        if (val.includes('downloads/inbox') || val.includes('downloads\\inbox')) out.add(val);
+        return;
+      }
+      if (Array.isArray(val)) {
+        for (const item of val) scan(item);
+        return;
+      }
+      if (val && typeof val === 'object') {
+        for (const v of Object.values(val as Record<string, unknown>)) scan(v);
+      }
+    };
+    for (const r of rows) {
+      try {
+        scan(JSON.parse(r.payload_json));
+      } catch {
+        // Ignore malformed payload.
+      }
+    }
+    return out;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+function extractTextFromBlocks(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map(block => {
+      if (!block || typeof block !== 'object') return '';
+      const rec = block as Record<string, unknown>;
+      return typeof rec.text === 'string' ? rec.text : '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}

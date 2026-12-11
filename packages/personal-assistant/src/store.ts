@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { sourceInstant } from './attention.js';
 import type { ScheduleDeletionIntent } from './schedule-deletions.js';
 import type { ControlIntent } from './session-controls.js';
@@ -401,9 +402,21 @@ export class NodeStore {
     return row ? JSON.parse(row.binding) as SessionBinding : undefined;
   }
   bindings(agentId?: string): SessionBinding[] {
-    const rows = agentId === undefined ? this.db.prepare('SELECT binding FROM sessions').all()
-      : this.db.prepare('SELECT binding FROM sessions WHERE agent_id=?').all(agentId);
-    return (rows as { binding: string }[]).map(row => JSON.parse(row.binding) as SessionBinding);
+    const rows = (agentId === undefined
+      ? this.db.prepare('SELECT conversation_id, binding FROM sessions').all()
+      : this.db.prepare('SELECT conversation_id, binding FROM sessions WHERE agent_id=?').all(agentId)) as {
+      conversation_id: string;
+      binding: string;
+    }[];
+    return rows.map(row => {
+      const parsed = JSON.parse(row.binding) as SessionBinding;
+      // Repair legacy global sessions retired before rotateAgentSessions synced binding JSON;
+      // SingleThread `/new` resets intentionally preserve their delivery conversationId.
+      if (row.conversation_id.startsWith('history:') && parsed.conversationId.startsWith('global:')) {
+        return { ...parsed, conversationId: row.conversation_id };
+      }
+      return parsed;
+    });
   }
 
   canonical(agentId: string): SessionBinding | undefined {
@@ -462,6 +475,51 @@ export class NodeStore {
       this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(next.sessionId, binding.agentId, binding.sessionId);
       this.saveCommand(commandId, '已开始新会话。');
     });
+  }
+
+  /**
+   * Atomically retire all active session bindings for `agentId` into `history:<sessionId>`
+   * and mint fresh `sessionId` bindings per conversation during a `DSH <-> CLI` runtime switch.
+   */
+  rotateAgentSessions(
+    agentId: string,
+    revision: string,
+    nextSessionId: () => string = () => randomUUID(),
+  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> {
+    const active = (
+      this.db
+        .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%'")
+        .all(agentId) as { binding: string }[]
+    ).map(row => JSON.parse(row.binding) as SessionBinding);
+    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> = [];
+    if (active.length === 0) return rotated;
+    writeTransaction(this.db, () => {
+      for (const oldBinding of active) {
+        const retiredConversationId = `history:${oldBinding.sessionId}`;
+        const retiredBinding: SessionBinding = {
+          ...oldBinding,
+          conversationId: retiredConversationId,
+        };
+        const newBinding: SessionBinding = {
+          ...oldBinding,
+          sessionId: nextSessionId(),
+          revision,
+        };
+        this.db.prepare('UPDATE sessions SET conversation_id=?,binding=? WHERE session_id=?').run(
+          retiredConversationId,
+          JSON.stringify(retiredBinding),
+          oldBinding.sessionId,
+        );
+        this.bind(newBinding);
+        this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(
+          newBinding.sessionId,
+          agentId,
+          oldBinding.sessionId,
+        );
+        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
+      }
+    });
+    return rotated;
   }
 
   /** Park the original without starting its session. Only live messages carry a deadline. */

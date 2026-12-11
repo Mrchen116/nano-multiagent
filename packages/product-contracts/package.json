@@ -108,6 +108,10 @@
       "types": "./lib/worker-runtimes.d.ts",
       "default": "./lib/worker-runtimes.js"
     },
+    "./builtin-model-catalog": {
+      "types": "./lib/builtin-model-catalog.d.ts",
+      "default": "./lib/builtin-model-catalog.js"
+    },
     "./capabilities": {
       "types": "./lib/capabilities.d.ts",
       "default": "./lib/capabilities.js"

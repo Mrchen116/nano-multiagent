@@ -59,7 +59,9 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
         break;
       case 'session_registered':
         if (!['global_main', 'subagent', 'workflow', 'cron'].includes(String(p.scope))) throw new WorkEventError('invalid_scope');
-        fields(p, ['scope', 'child_agent_id', 'workflow_run_id', 'title', 'description'], text);
+        fields(p, ['scope', 'child_agent_id', 'workflow_run_id', 'title', 'description', 'supersedes_session_id', 'runtime_display_name'], text);
+        fields(p, ['runtime'], value => isWorkerRuntime(value));
+        fields(p, ['retired_reason'], value => value === 'runtime_switch' || value === 'pa_restore');
         fields(p, ['parent_session_id'], nullable(text)); fields(p, ['retired', 'historical_only'], boolean); break;
       case 'session_linked':
         if (!['parent_session_id', 'child_session_id'].every(key => typeof p[key] === 'string' && !!p[key])) throw new WorkEventError('invalid_event');

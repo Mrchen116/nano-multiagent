@@ -5,6 +5,8 @@ export const AGENT_FAILURE_CATEGORIES = [
   'model_unavailable',
   'auth_failed',
   'rate_limited',
+  'cli_auth_required',
+  'cli_rate_limited',
   'context_overflow',
   'network_error',
   'execution_failed',
@@ -65,10 +67,10 @@ export type AgentProcessingFailedNotice = z.output<typeof agentProcessingFailedN
 
 const AUTH_STATUS_RE = /(?:^|[^\d])(?:401|403)(?:$|[^\d])/;
 const AUTH_TEXT_RE =
-  /invalid[_\s-]?api[_\s-]?key|unauthorized|authentication[_\s-]?error|invalid[_\s-]?credential|permission[_\s-]?denied|access[_\s-]?denied|forbidden|密钥|鉴权|认证失败/i;
+  /invalid[_\s-]?api[_\s-]?key|unauthorized|unauthenticated|authentication[_\s-]?error|invalid[_\s-]?credential|not[_\s-]+(?:logged|signed)[_\s-]+in|login[_\s-]+required|please run \/login|oauth token expired|token expired|credentials? expired|auth[_\s-]?failed|permission[_\s-]?denied|access[_\s-]?denied|forbidden|密钥|鉴权|认证失败|未登录|登录已失效/i;
 const RATE_STATUS_RE = /(?:^|[^\d])(?:429|402)(?:$|[^\d])/;
 const RATE_TEXT_RE =
-  /rate[_\s-]?limit|too many requests|insufficient[_\s-]?(?:quota|balance|credit)|quota[_\s-]?exceeded|billing|payment required|欠费|余额不足|额度|限流/i;
+  /rate[_\s-]?limit|too many requests|usage[_\s-]?limit|5-hour limit|weekly limit|limit reached|resource[_\s-]?exhausted|insufficient[_\s-]?(?:quota|balance|credit)|quota[_\s-]?exceeded|billing|payment required|欠费|余额不足|额度|限流/i;
 const CONTEXT_TEXT_RE =
   /context[_\s-]?(?:length|window|overflow)|maximum context|prompt is too long|too many tokens|input is too long|上下文.*(?:超限|过长|溢出)/i;
 const UNAVAILABLE_STATUS_RE = /(?:^|[^\d])(?:500|502|503|504|529)(?:$|[^\d])/;
@@ -114,6 +116,7 @@ export function classifyAgentFailure(input: {
   code?: string | null;
   message?: string | null;
   model?: string | null;
+  mainRuntime?: string | null;
 }): {
   category: AgentFailureCategory;
   model?: string;
@@ -124,12 +127,17 @@ export function classifyAgentFailure(input: {
   const combined = `${code} ${message}`.trim();
   const detail = sanitizeFailureDetail(message || code);
   const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : undefined;
+  const isExternalCli = typeof input.mainRuntime === 'string' && input.mainRuntime !== '' && input.mainRuntime !== 'dsh';
 
   let category: AgentFailureCategory = 'execution_failed';
-  if (AUTH_TEXT_RE.test(combined) || AUTH_STATUS_RE.test(combined)) {
-    category = 'auth_failed';
+  if (code === 'cli_auth_required') {
+    category = 'cli_auth_required';
+  } else if (code === 'cli_rate_limited') {
+    category = 'cli_rate_limited';
+  } else if (AUTH_TEXT_RE.test(combined) || AUTH_STATUS_RE.test(combined)) {
+    category = isExternalCli ? 'cli_auth_required' : 'auth_failed';
   } else if (RATE_TEXT_RE.test(combined) || RATE_STATUS_RE.test(combined)) {
-    category = 'rate_limited';
+    category = isExternalCli ? 'cli_rate_limited' : 'rate_limited';
   } else if (CONTEXT_TEXT_RE.test(combined)) {
     category = 'context_overflow';
   } else if (UNAVAILABLE_TEXT_RE.test(combined) || UNAVAILABLE_STATUS_RE.test(combined)) {
@@ -163,6 +171,10 @@ export function desensitizedFailureReason(category: AgentFailureCategory, locale
         return 'model credentials invalid or unauthorized';
       case 'rate_limited':
         return 'model rate-limited or quota exhausted';
+      case 'cli_auth_required':
+        return 'local CLI sign-in required';
+      case 'cli_rate_limited':
+        return 'local CLI subscription limit reached';
       case 'context_overflow':
         return 'conversation context exceeded model limit';
       case 'network_error':
@@ -178,6 +190,10 @@ export function desensitizedFailureReason(category: AgentFailureCategory, locale
       return '模型凭据失效或无权限';
     case 'rate_limited':
       return '模型触发限流或额度不足';
+    case 'cli_auth_required':
+      return '本机外部 CLI 未登录或登录已失效';
+    case 'cli_rate_limited':
+      return '本机外部 CLI 触发订阅限流或额度上限';
     case 'context_overflow':
       return '上下文超出模型上限';
     case 'network_error':

@@ -34,8 +34,19 @@ import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
-import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
+import {
+  CliDreamingRunner,
+  CliMainRuntime,
+  HostComputerService,
+  HostCredentialVault,
+  HostDynamicMcpProxy,
+  HostScheduler,
+  NodeSurfaceLockCoordinator,
+  RuntimeHandoffStore,
+  SecretRedactionCore,
+} from '@nano/cli-runtime';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
 import { migrateAgentHomes } from './agent-home-migration.js';
@@ -75,6 +86,20 @@ const workerModelCatalog = new WorkerModelCatalogManager(
   () => buildWorkerProbeEnv(config.gateway?.environment),
   { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs() },
 );
+let latestAcpLaunches: ResolvedAcpWorkerLaunchConfig[] = await configuration.resolveAcpWorkerLaunchConfigs();
+function syncAcpLaunches(launches: ResolvedAcpWorkerLaunchConfig[]): void {
+  latestAcpLaunches = launches;
+  const secretValues: string[] = [];
+  for (const launch of launches) {
+    for (const value of Object.values(launch.env)) {
+      if (value) secretValues.push(value);
+    }
+  }
+  if (secretValues.length > 0 && typeof nodeRedaction !== 'undefined') {
+    nodeRedaction.registerValues(secretValues);
+  }
+  cliMainRuntime?.setAcpWorkers(launches);
+}
 async function fanOutWorkerCatalog(
   catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
   workerRuntimes?: WorkerRuntime[],
@@ -83,6 +108,7 @@ async function fanOutWorkerCatalog(
     catalog ? Promise.resolve(catalog) : workerModelCatalog.snapshot(),
     configuration.resolveAcpWorkerLaunchConfigs(),
   ]);
+  syncAcpLaunches(acpWorkers);
   const registeredDshModels = registeredDshModelDescriptors(config);
   await Promise.all(
     [...runtime.partitions.values()].map(partition =>
@@ -117,11 +143,12 @@ function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typ
 async function refreshWorkerCatalogAndBroadcast(
   notifyMode: 'always' | 'if-changed' | 'never' = 'never',
   previousCatalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
+  options?: { forceAuth?: boolean },
 ) {
   const beforeFingerprint = notifyMode === 'if-changed' && previousCatalog
     ? workerCatalogChangeFingerprint(previousCatalog)
     : null;
-  const catalog = await workerModelCatalog.refresh();
+  const catalog = await workerModelCatalog.refresh(undefined, undefined, options);
   await fanOutWorkerCatalog(catalog);
   if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
     // worker_runtimes is merged outside ConfigurationInspector; notify IM without aborting in-flight tool/skill inspections.
@@ -199,15 +226,17 @@ async function applyNodeAcpWorkerUpsert(
   admissions++;
   try {
     const applied = await configuration.upsertAcpWorker(runtimeId, input);
-    if (applied.workerRuntimesChanged) {
-      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
-      const allProjectedAgents = new Set<AgentConfiguration>([
-        ...agents,
-        ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
-      ]);
-      for (const agentCfg of allProjectedAgents) {
+    const allProjectedAgents = new Set<AgentConfiguration>([
+      ...agents,
+      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+    ]);
+    for (const agentCfg of allProjectedAgents) {
+      if (agentCfg.mainRuntime === applied.runtimeId) {
+        agentCfg.mainRuntimeDisplayName = applied.launchConfig.display_name;
+      }
+      if (applied.workerRuntimesChanged) {
         agentCfg.workerRuntimes = [...applied.workerRuntimes];
-        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? defaultWorkerRuntimeFor(applied.workerRuntimes);
       }
     }
     const catalog = await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
@@ -259,21 +288,118 @@ async function applyNodeAcpWorkerDelete(runtimeId: CustomAcpWorkerRuntime) {
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
-// Failed inspection recovery must not prevent durable conversation runtimes from starting.
-await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+const hasAnyDshWorkAtStartup = config.llm.providers.length > 0 || config.agents.some(a => (a.main_runtime ?? 'dsh') === 'dsh');
+if (hasAnyDshWorkAtStartup) {
+  // Failed inspection recovery must not prevent durable conversation runtimes from starting.
+  await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+}
 const machineBoot = await readMachineBootToken();
 await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
 await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {
   // Persisted explicit tool restrictions may leave new Dreaming or legacy proactive_planning unavailable after upgrade.
   const workMode = agent.work_mode === 'global' ? 'global' : 'single_thread';
-  const roleFeatures = definitionsForRole(Boolean(agent.personal_agent), undefined, workMode).filter(
+  const mainRt = agent.main_runtime ?? 'dsh';
+  const roleFeatures = definitionsForRole(Boolean(agent.personal_agent), undefined, workMode, mainRt).filter(
     feature => feature.key !== 'dreaming' && (feature.key !== 'proactive_planning' || agent.features?.proactive_planning !== undefined),
   );
-  const invalid = validateCapabilities({...agent, work_mode: workMode}, {features: roleFeatures});
+  const invalid = validateCapabilities({...agent, work_mode: workMode, main_runtime: mainRt}, {features: roleFeatures});
   if (invalid.length) throw new Error(`Invalid capability dependencies for ${agent.agent_id}: ${JSON.stringify(invalid)}`);
 }
 const agents: AgentConfiguration[] = config.agents.map(agent => configuration.runtime(agent));
+const nodeRedaction = new SecretRedactionCore();
+const nodeSurfaceLock = new NodeSurfaceLockCoordinator();
+let hostDynamicMcp: HostDynamicMcpProxy;
+const hostCredentialVault = new HostCredentialVault({
+  nodeStateDir: home,
+  redaction: nodeRedaction,
+  legacyDshHomes: () => [home],
+  onVerifyMcpMount: async params =>
+    hostDynamicMcp.probeWithValues(
+      params.mountSpec,
+      params.targetBinding,
+      params.values,
+      agents.find(a => a.agentId === params.agentId)?.workspace ?? process.cwd(),
+    ),
+  onMountMcpAfterCommit: async params => {
+    const res = await hostDynamicMcp.mount(params);
+    return res.tools;
+  },
+  onUnmountMcpForSlot: async (agentId, consumerId, slotId) => {
+    await hostDynamicMcp.unmountForSlot(agentId, consumerId, slotId);
+  },
+});
+hostDynamicMcp = new HostDynamicMcpProxy({
+  vault: hostCredentialVault,
+  redaction: nodeRedaction,
+  resolveAgentHome: agentId => configuration.agentHome(agentId),
+  resolveDefaultCwd: agentId => agents.find(a => a.agentId === agentId)?.workspace ?? process.cwd(),
+  legacyDshHomes: () => [home],
+});
+hostCredentialVault.importLegacyDshCredentials();
+const hostComputer = new HostComputerService(() => agents[0]?.workspace ?? process.cwd());
+const handoffStore = new RuntimeHandoffStore(home);
+const cliDegradedAgents = new Set<string>();
+const cliMainInstanceId = randomUUID();
+let cliMainRuntime: CliMainRuntime | undefined;
+syncAcpLaunches(latestAcpLaunches);
+function reportCliHealthToIm(event: {
+  agentId: string;
+  sessionId?: string;
+  runtime: string;
+  status: 'healthy' | 'degraded';
+  category?: 'cli_auth_required' | 'cli_rate_limited';
+  detail?: string;
+}): void {
+  if (event.status === 'degraded') cliDegradedAgents.add(event.agentId);
+  else cliDegradedAgents.delete(event.agentId);
+  if (!relay?.ready) return;
+  const agent = agents.find(a => a.agentId === event.agentId);
+  void relay.request('agent.health.report', {
+    node_id: config.node.node_id,
+    agent_id: event.agentId,
+    state: event.status,
+    failure_category: event.status === 'degraded' ? (event.category ?? null) : null,
+    failed_model: event.status === 'degraded' ? (agent?.model || event.runtime) : null,
+    detail: event.detail ? event.detail.slice(0, 500) : null,
+    occurred_at: new Date().toISOString(),
+  }, { priority: 'control' }).catch(reportError);
+}
+const hostScheduler = new HostScheduler({
+  resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
+  listAgentIds: () => agents.map(a => a.agentId),
+  isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  legacyDshHomes: () => [home],
+  onError: error => reportError(error),
+  deliver: async payload => {
+    const agent = agents.find(a => a.agentId === payload.agentId);
+    if (!agent || !runtime.availableFor(agent.agentId)) return { accepted: false };
+    const binding = agent.mode === 'global'
+      ? await globalProduct.heartbeatBinding(agent)
+      : await product.heartbeatBinding(agent);
+    await runtime.product.request('session.submit', {
+      sessionId: binding.sessionId,
+      inputId: payload.messageId,
+      mode: 'followup',
+      content: [{ type: 'text', text: `[Scheduled reminder: ${payload.title} (${payload.scheduledAtLocal})]\n${payload.prompt}` }],
+      source: { kind: 'system', actorId: agent.agentId, channel: 'schedule', messageId: payload.messageId },
+    });
+    return { accepted: true, targetSessionId: binding.sessionId };
+  },
+});
+const cliDreamingRunner = new CliDreamingRunner({
+  resolveAgentHome: agentId => agents.find(a => a.agentId === agentId)?.agentHome ?? configuration.agentHome(agentId),
+  getConfig: agentId => agents.find(a => a.agentId === agentId),
+  readRecentTranscript: agentId => cliMainRuntime?.readRecentTranscript(agentId) ?? '',
+  resolveRootSessionId: agentId =>
+    store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
+  resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
+  redact: text => nodeRedaction.redactText(text),
+  isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  onMemoryUpdated: (agentId, facts, review) => {
+    cliMainRuntime?.notifyMemoryUpdated(agentId, facts, review);
+  },
+});
 const store = new NodeStore(join(home, 'node.sqlite3'), config.node.user_id);
 const inbox = new InboxStore(join(home, 'global.sqlite3'));
 inbox.attachToolReferences(store.toolReferences);
@@ -382,7 +508,66 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
   allowed: agentId => agentLifecycle?.allowed(agentId) === true,
   retired: agentId => !!deletionLedger.read(agentId),
   execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
+  lazyOrdinaryDsh: () => config.llm.providers.length === 0,
+  beforeDshSubmit: (sessionId, params) => {
+    const binding = store.bindingForSession(sessionId);
+    if (!binding) return params;
+    const snap = handoffStore.consume(binding.agentId, binding.conversationId);
+    if (!snap || !snap.content.trim()) return params;
+    const existing = Array.isArray(params.content) ? params.content : [];
+    const header = [
+      `<nano-handoff-snapshot from="${snap.fromRuntime}" to="${snap.toRuntime}" conversation="${binding.conversationId}">`,
+      snap.content,
+      '</nano-handoff-snapshot>',
+    ].join('\n');
+    return { ...params, content: [{ type: 'text', text: header }, ...existing] };
+  },
   create: partition => {
+    if (partition.key === 'cli-main') {
+      const cliRt = new CliMainRuntime({
+        agents: partition.agents,
+        acpWorkers: latestAcpLaunches,
+        credentials: hostCredentialVault,
+        dynamicMcp: hostDynamicMcp,
+        computer: hostComputer,
+        surfaceLock: nodeSurfaceLock,
+        hostScheduler,
+        dreamingRunner: cliDreamingRunner,
+        handoffs: handoffStore,
+        redaction: nodeRedaction,
+        resolveConversationId: sid => store.bindingForSession(sid)?.conversationId,
+        confirmCliAuth: rt => workerModelCatalog.probeRuntimeAuth(rt),
+        onHealthSignal: ev => reportCliHealthToIm(ev),
+      });
+      cliMainRuntime = cliRt;
+      const partitionRunning = new Set<string>();
+      runningSessionsByPartition.set(partition.key, partitionRunning);
+      return {
+        get available() { return cliRt.available; },
+        request: (method, params) => cliRt.request(method, params),
+        onNotification: listener => cliRt.onNotification(listener),
+        handle: (method, handler) => cliRt.handle(method, handler),
+        start: async () => {
+          await cliRt.start();
+          installPartitionConsumers(partition);
+          for (const agent of partition.agents) {
+            if (agentLifecycle.allowed(agent.agentId)) {
+              await agentLifecycle.launching(agent.agentId, cliMainInstanceId);
+              await agentLifecycle.ready(agent.agentId, cliMainInstanceId);
+            }
+          }
+          await reportPersonalAvailability(partition, true);
+          if (runtime.isDormant('ordinary')) {
+            await lifecycle.ready(process.pid);
+          }
+          const generation = partition.generation, registration = registrationGeneration;
+          const current = () => !stopping && partition.generation === generation && registrationGeneration === registration && partition.runtime.available;
+          schedulePartitionRecovery(partition, `${generation}:${registration}`, current);
+        },
+        resumeAfterDependency: needed => cliRt.resumeAfterDependency(needed),
+        shutdown: () => cliRt.shutdown(),
+      };
+    }
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
       // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
@@ -420,10 +605,26 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           acpWorkers,
           providers: providerProfiles(config.llm).providers,
           nodeDshHome: home,
+          nodeCredentialsDir: hostCredentialVault.credentialsDir,
           channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
+          hostServices: { schedule: true, credentials: true, dynamicMcp: true },
           acpWorkerSecretsPath: acpWorkerSecretsPath(configuration.ownerRoot),
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
-          bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
+          bindings: store.bindings()
+            .filter(binding => !binding.conversationId.startsWith('history:') && partition.agents.some(agent => agent.agentId === binding.agentId))
+            .map(({ conversationId: _, ...binding }) => binding),
+          historicalTrajectoryBindings: store.bindings()
+            .filter(binding => {
+              if (!binding.conversationId.startsWith('history:')) return false;
+              const agent = agents.find(item => item.agentId === binding.agentId);
+              if (!agent || agent.mode !== 'global') return false;
+              const dshKey = agent.personal
+                ? `personal:${agent.personal.bindingId}:${agent.personal.epoch}`
+                : 'ordinary';
+              return dshKey === partition.key;
+            })
+            .map(({ conversationId: _, ...binding }) => binding),
+        });
       },
       onReady: async () => {
         installPartitionConsumers(partition);
@@ -449,7 +650,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         const current=()=>!stopping && partition.generation===generation && registrationGeneration===registration && partition.runtime.available;
         schedulePartitionRecovery(partition,`${generation}:${registration}`,current);
       },
-      onError: reportError,
+      onError: error => reportError(error),
       onUnavailable: async () => {
         runningSessionsByPartition.get(partition.key)?.clear();
         for (const agent of partition.agents) workerApprovals.cancelAgent(agent.agentId, 'unavailable');
@@ -492,7 +693,10 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
 });
 const wechatStateRoot = join(home, 'wechat-state');
 let wechatLogin: WeChatLoginCoordinator;
-const modelSetup = new ModelSetup(configuration, runtime);
+const modelSetup = new ModelSetup(configuration, runtime, undefined, {
+  snapshot: () => workerModelCatalog.snapshot(),
+  refresh: () => refreshWorkerCatalogAndBroadcast('always'),
+});
 const relay = new WebRelayConnection({
   url: config.im_service.url,
   requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
@@ -700,7 +904,7 @@ const relay = new WebRelayConnection({
     };
     await recover();
   },
-  onError: reportError,
+  onError: error => reportError(error),
   onDiagnostic: event => { process.stderr.write(`${JSON.stringify({ ...event, node_id: config.node.node_id, component: 'im_relay' })}\n`); },
 });
 const capabilityRequests = new CapabilityRequests({
@@ -1003,9 +1207,12 @@ configuration.onModelsChanged = modelRevision => {
 };
 trajectory = new NodeTrajectory({ imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
+  const agent = agents.find(item => item.agentId === scope.rootAgentId);
+  const validConversation = binding?.conversationId === `global:${scope.rootAgentId}`
+    || (binding?.conversationId === `history:${scope.rootSessionId}` && agent?.mode === 'global');
   return relay.ready && scope.nodeId === config.node.node_id && scope.ownerId === config.node.user_id
     && scope.nodeEpoch === relay.registration?.node_epoch && binding?.ownerId === scope.ownerId
-    && binding?.agentId === scope.rootAgentId && binding.conversationId === `global:${scope.rootAgentId}`;
+    && binding?.agentId === scope.rootAgentId && validConversation;
 } });
 async function downloadImage(url: string, agentId: string) {
     if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
@@ -1028,7 +1235,7 @@ external = new ExternalChannels(join(home, 'external.sqlite3'), { nodeId: config
   personalAgent: id => !!agents.find(agent => agent.agentId === id)?.personal,
   globalAgent: id => agents.some(agent => agent.agentId === id && agent.mode === 'global' && !agent.personal),
   personalDelivery: delivery => globalProduct.externalDelivery(delivery),
-  onError: reportError,
+  onError: error => reportError(error),
   runtimeFooter: provider => (provider === 'wechat'
     ? config.display?.platforms?.wechat?.runtime_footer?.enabled
     : config.display?.platforms?.feishu?.runtime_footer?.enabled) ?? config.display?.runtime_footer?.enabled ?? false,
@@ -1056,7 +1263,7 @@ managed = new ManagedChannels(join(home, 'channels.sqlite3'), { nodeId: config.n
         env: { ...process.env, ...env },
       }, {
         receive: message => external.receive(channel.agent_id, message, 'wechat'),
-        onError: reportError,
+        onError: error => reportError(error),
         status: state => {
           callbacks.status(state);
           const summary = typeof state === 'string' ? state : `${state.state}:${state.code ?? ''}`;
@@ -1082,7 +1289,7 @@ managedEventSources = new ManagedEventSources(join(home, 'event-sources.sqlite3'
   relay,
   hasAgent: id => agents.some(agent => agent.agentId === id && agent.mode === 'global') && !deletionLedger.read(id),
   isAgentEnabled: id => store.lifecycle.allowed(id),
-  onError: reportError,
+  onError: error => reportError(error),
   purgeSource: async ({ agentId, sourceId }) => {
     eventInbox.purgeSource(agentId, sourceId);
     await rm(join(eventSourceStateRoot, sourceId), { recursive: true, force: true });
@@ -1109,7 +1316,7 @@ managedEventSources = new ManagedEventSources(join(home, 'event-sources.sqlite3'
         baseEnv: { ...process.env, ...env },
         onEmit: callbacks.emit,
         onStatus: callbacks.status,
-        onError: reportError,
+        onError: error => reportError(error),
       });
     }
     if (source.source_type === 'gmail') {
@@ -1168,13 +1375,13 @@ paRuntime = assemblePersonalAssistantRuntime({
   stageExternalImage: input => external.stageOutboundImage(input),
   uploadAttachment: input => uploadAttachment(im, input),
   downloadAttachment: input => downloadAttachment({ baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
-  onError: reportError,
+  onError: error => reportError(error),
   onWork: () => workSync.signal(),
   authorityEpoch: () => relay.registration?.node_epoch,
   drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
   eventSources: { eventInbox, managedEventSources },
   proactive: {
-    available: agentId => !updateHolding && runtime.availableFor(agentId) && relay.ready,
+    available: agentId => !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && relay.ready,
   },
 });
 tasks = paRuntime.tasks;
@@ -1193,17 +1400,69 @@ product = new SingleThread({
   },
   recoveryGeneration: binding => {
     const channelAvailable = binding.conversationId.startsWith('external:') ? external.canRecoverConversation(binding.agentId,binding.conversationId) : relay.ready;
-    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId))
-      return supervisors.get(runtime.forAgent(binding.agentId).key)?.processInstanceId;
+    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId)) {
+      const partKey = runtime.forAgent(binding.agentId).key;
+      return partKey === 'cli-main' ? cliMainInstanceId : supervisors.get(partKey)?.processInstanceId;
+    }
   },
 });
 runtime.handle('session.recovery.mark', value => {
   const {sessionId, agentId} = value as {sessionId: string; agentId: string};
   const binding = store.bindingForSession(sessionId);
-  const generation = supervisors.get(runtime.forAgent(agentId).key)?.processInstanceId;
+  const partKey = runtime.forAgent(agentId).key;
+  const generation = partKey === 'cli-main' ? cliMainInstanceId : supervisors.get(partKey)?.processInstanceId;
   if (!generation || binding?.agentId !== agentId) throw new Error('Invalid writable Session recovery identity');
   store.markSessionWritable(sessionId, generation);
   return {marked: true};
+});
+runtime.handle('host.computer.lock.acquire', async value => {
+  const { surface } = value as { surface: 'browser' | 'desktop' };
+  const lease = await nodeSurfaceLock.acquire(surface);
+  return { leaseId: lease.leaseId };
+});
+runtime.handle('host.computer.lock.release', value => {
+  const { leaseId } = value as { leaseId: string };
+  return { released: nodeSurfaceLock.releaseById(leaseId) };
+});
+runtime.handle('host.schedule.command', value => {
+  const p = value as { agentId: string; sessionId?: string; action: string; args?: Record<string, unknown> };
+  return hostScheduler.command(p);
+});
+runtime.handle('host.schedule.evidence', value => {
+  const p = value as { agentId: string; sessionId: string };
+  return hostScheduler.evidence(p.agentId, p.sessionId);
+});
+runtime.handle('host.credential.list', value => {
+  const p = value as { agentId: string; consumerId?: string };
+  return hostCredentialVault.listSlots(p.agentId, p.consumerId);
+});
+runtime.handle('host.credential.resolve', value => {
+  const p = value as { agentId: string; consumerId: string; slotId: string };
+  return hostCredentialVault.resolveSlot(p.agentId, p.consumerId, p.slotId) ?? null;
+});
+runtime.handle('host.credential.clear', value => {
+  const p = value as { agentId: string; consumerId: string; slotId: string };
+  return hostCredentialVault.clearSlot(p.agentId, p.consumerId, p.slotId);
+});
+runtime.handle('host.credential.submit_and_verify', value => {
+  return hostCredentialVault.submitAndVerify(value as Parameters<HostCredentialVault['submitAndVerify']>[0]);
+});
+runtime.handle('host.credential.status', value => {
+  return hostCredentialVault.attemptStatus(value as Parameters<HostCredentialVault['attemptStatus']>[0]);
+});
+runtime.handle('host.credential.clear_remote', value => {
+  return hostCredentialVault.clearFromRemote(value as Parameters<HostCredentialVault['clearFromRemote']>[0]);
+});
+runtime.handle('host.dynamic_mcp.list_mounts', value => {
+  const p = value as { agentId: string };
+  return hostDynamicMcp.listPersistedMounts(p.agentId);
+});
+runtime.handle('host.dynamic_mcp.save_mount', value => {
+  return hostDynamicMcp.savePersistedMount(value as Parameters<HostDynamicMcpProxy['savePersistedMount']>[0]);
+});
+runtime.handle('host.dynamic_mcp.remove_mount', value => {
+  const p = value as { agentId: string; serverName: string };
+  return hostDynamicMcp.removePersistedMount(p.agentId, p.serverName);
 });
 async function syncRuntimeTimeZone(): Promise<void> {
   const timezone = proactiveCoordinator.effectiveTimeZone();
@@ -1262,12 +1521,42 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       return {ready: false, error_code: 'capability_in_use', message: 'Heartbeat is active', blocks: [{code: 'capability_busy', target: {kind: 'feature', name: 'heartbeat'}}]};
     }
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
-    const candidateProactive = effectiveFeatures(candidate.features, definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode), candidate).proactive_planning === true;
+    const candidateRuntime = candidate.main_runtime ?? 'dsh';
+    const previousRuntime = previous?.mainRuntime ?? 'dsh';
+    const candidateProactive = effectiveFeatures(
+      candidate.features,
+      definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode, candidateRuntime),
+      candidate,
+    ).proactive_planning === true;
     const withdrawProactive = Boolean(previous && isProactivePlanningEnabled(previous) && !candidateProactive);
     if (withdrawProactive && !proactiveCoordinator.hold(candidate.agent_id, intent.operation_id)) {
       heartbeat.release(candidate.agent_id, intent.operation_id);
       proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
       return {ready: false, error_code: 'capability_in_use', message: 'Proactive planning is active', blocks: [{code: 'capability_busy', target: {kind: 'feature', name: 'proactive_planning'}}]};
+    }
+    // Check DSH-exclusive active subagents / workflows before admitting a DSH -> CLI hot switch.
+    if (previous && previousRuntime === 'dsh' && candidateRuntime !== 'dsh') {
+      const activeBindings = store.bindings(candidate.agent_id).filter(b => !b.conversationId.startsWith('history:'));
+      const dshPart = runtime.forAgent(candidate.agent_id);
+      if (dshPart.key !== 'cli-main' && dshPart.runtime.available) {
+        for (const binding of activeBindings) {
+          const check = await dshPart.runtime.request('session.handoff.snapshot', {
+            agentId: candidate.agent_id,
+            sessionId: binding.sessionId,
+            maxBytes: 512,
+          }).catch(() => ({ busy: false, summary: '' })) as { busy: boolean; busyReason?: string };
+          if (check.busy) {
+            heartbeat.release(candidate.agent_id, intent.operation_id);
+            proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
+            return {
+              ready: false,
+              error_code: 'capability_in_use',
+              message: `Active DSH ${check.busyReason ?? 'task'} blocks switching to ${candidateRuntime}`,
+              blocks: [{ code: 'capability_busy', target: { kind: 'feature', name: 'workflow' } }],
+            };
+          }
+        }
+      }
     }
     // A persisted creation may already have a later user edit: only initialize before the first config write.
     const initialRole = configuration.current(candidate.agent_id) ? undefined : intent.initial_role;
@@ -1308,9 +1597,72 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       previous.collaborationScope = 'project';
       external.restrictToOwner(next.agentId);
     }
+    const prevRuntime = previous?.mainRuntime ?? 'dsh';
+    const nextRuntime = next.mainRuntime ?? 'dsh';
+    const runtimeChanged = Boolean(previous && prevRuntime !== nextRuntime);
+    const crossingDshBoundary = Boolean(previous && (prevRuntime === 'dsh') !== (nextRuntime === 'dsh'));
+    if (runtimeChanged) {
+      const activeBindings = store.bindings(next.agentId).filter(b => !b.conversationId.startsWith('history:'));
+      if (prevRuntime !== 'dsh' && cliMainRuntime) {
+        await cliMainRuntime.drainAgent(next.agentId);
+        for (const binding of activeBindings) {
+          const summary = cliMainRuntime.exportHandoffSummary(next.agentId, binding.sessionId);
+          if (summary.trim()) {
+            handoffStore.save({
+              agentId: next.agentId,
+              conversationId: binding.conversationId,
+              fromRuntime: prevRuntime,
+              toRuntime: nextRuntime,
+              content: summary,
+            });
+          }
+        }
+        if (crossingDshBoundary) {
+          await cliMainRuntime.unregisterAgent(next.agentId);
+        }
+      } else if (prevRuntime === 'dsh') {
+        const oldPart = runtime.forAgent(next.agentId);
+        if (oldPart.key !== 'cli-main' && oldPart.runtime.available) {
+          for (const binding of activeBindings) {
+            const snap = await oldPart.runtime.request('session.handoff.snapshot', {
+              agentId: next.agentId,
+              sessionId: binding.sessionId,
+              maxBytes: 7_500,
+            }).catch(() => ({ busy: false, summary: '' })) as { busy: boolean; summary: string };
+            if (snap.summary?.trim()) {
+              handoffStore.save({
+                agentId: next.agentId,
+                conversationId: binding.conversationId,
+                fromRuntime: prevRuntime,
+                toRuntime: nextRuntime,
+                content: snap.summary,
+              });
+            }
+          }
+        }
+      }
+      const rotated = store.rotateAgentSessions(next.agentId, next.revision);
+      if (next.mode === 'global') {
+        const mainRot = rotated.find(r => r.conversationId === `global:${next.agentId}`);
+        if (mainRot) {
+          globalProduct.recordRuntimeSwitch(mainRot.oldBinding, mainRot.newBinding, nextRuntime, next.mainRuntimeDisplayName);
+        }
+      }
+      if (prevRuntime === 'dsh') {
+        hostScheduler.importLegacyDshSchedules(next.agentId);
+      }
+      const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
+      if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+    }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
     if (previous) Object.assign(previous, next); else agents.push(next);
+    if (crossingDshBoundary && prevRuntime === 'dsh') {
+      await runtime.reclaimDormantOrdinaryIfEmpty().catch(reportError);
+    }
+    if (prevRuntime !== nextRuntime && cliDegradedAgents.has(next.agentId)) {
+      reportCliHealthToIm({ agentId: next.agentId, runtime: nextRuntime, status: 'healthy' });
+    }
     if (runtime.availableFor(next.agentId)) {
       if (next.personal) await reportPersonalAvailability(runtime.forAgent(next.agentId), true);
       await tasks.recoverStops([next.agentId]);
@@ -1326,10 +1678,26 @@ heartbeat = new Heartbeat(join(home, 'heartbeat.sqlite3'), { agents, runtime: ru
   settings: agentId => ({ ...(config.agents.find(agent => agent.agent_id === agentId)?.heartbeat ?? {}), timezone: store.ownerTimezone }) as HeartbeatSettings,
   binding: agent => agent.mode === 'global' ? globalProduct.heartbeatBinding(agent) : product.heartbeatBinding(agent),
   beforeAdmit: (agent, binding) => globalProduct.syncProactiveObservations(agent, binding),
-  available: agentId => !updateHolding && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
+  available: agentId => !updateHolding && !cliDegradedAgents.has(agentId) && runtime.availableFor(agentId) && (relay.ready || external.available(agentId) && (agents.find(agent => agent.agentId === agentId)?.mode === 'global' || store.canonical(agentId)?.conversationId.startsWith('external:') === true)),
 });
 logicalClock = LogicalClockController.fromEnvironment({
   advancePartitions: async (nowMs, settle) => {
+    const activeDshAgentIds = agents
+      .filter(agent =>
+        (!agent.mainRuntime || agent.mainRuntime === 'dsh')
+        && agentLifecycle.allowed(agent.agentId)
+        && !deletionLedger.read(agent.agentId),
+      )
+      .map(agent => agent.agentId);
+    if (activeDshAgentIds.length > 0) {
+      // Sync logical time to DSH partitions before hostScheduler fires due DSH schedules.
+      await settlePartitions(
+        [...runtime.partitions.values()]
+          .filter(partition => partition.key !== 'cli-main' && partition.runtime.available)
+          .map(partition => partition.runtime.request('runtime.clock.advance', { nowMs, clockOnly: true })),
+      );
+      await hostScheduler.advanceTo(nowMs, activeDshAgentIds);
+    }
     await settlePartitions(
       [...runtime.partitions.values()]
         .filter(partition => partition.runtime.available)
@@ -1349,13 +1717,15 @@ if (logicalClock) {
   const readLogicalNow = () => logicalClock!.now();
   paRuntime.useClock(readLogicalNow);
   heartbeat.useClock(readLogicalNow);
+  hostScheduler.useClock(readLogicalNow);
+  cliDreamingRunner.useClock(readLogicalNow);
 }
 runtime.onNotification((method, value) => {
   if (method === 'configuration.catalog.changed' || method === 'knowledge.changed') publishCatalogChange();
   if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
 });
 const updater = new NodeUpdater(configuration, {
-  onError: reportError,
+  onError: error => reportError(error),
   prepare: async operationId => {
     if (updateHolding && updateHolding !== operationId) return false;
     updateHolding = operationId;
@@ -1393,15 +1763,37 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
       if (current?.path!==workspace.path || current.witness!==workspace.witness) throw new Error('Workspace is no longer exclusive');
     }
     const knownSessionIds=[...new Set([...store.bindings().filter(row=>row.agentId===intent.agent_id).map(row=>row.sessionId),
-      ...inbox.deletionSessionIds(intent.agent_id)])];
-    const result = await supervisors.get('ordinary')!.request('agent.deletion.plan',{agentId:intent.agent_id,revision:intent.revision,knownSessionIds});
-    return result as {sessionIds:string[]};
+      ...inbox.deletionSessionIds(intent.agent_id),
+      ...(cliMainRuntime?.listAgentSessions(intent.agent_id).map(s => s.sessionId) ?? [])])];
+    const ordinarySup = supervisors.get('ordinary');
+    if (ordinarySup?.available) {
+      const result = await ordinarySup.request('agent.deletion.plan',{agentId:intent.agent_id,revision:intent.revision,knownSessionIds}) as {sessionIds:string[]};
+      return { ...result, sessionIds: [...new Set([...knownSessionIds, ...result.sessionIds])] };
+    }
+    return { version: 1, agentId: intent.agent_id, revision: intent.revision, sessionIds: knownSessionIds, entries: [] };
   },
   purge: async (intent,plan) => {
-    await supervisors.get('ordinary')!.request('agent.deletion.purge',{agentId:intent.agent_id,revision:intent.revision,operationId:intent.operation_id,plan});
+    // Always purge CLI-side host state & ledgers (never touching external CLI global config dirs).
+    if (cliMainRuntime) {
+      await cliMainRuntime.request('agent.deletion.purge', {
+        agentId: intent.agent_id,
+        revision: intent.revision,
+        operationId: intent.operation_id,
+        knownSessionIds: plan.sessionIds,
+      }).catch(reportError);
+    }
+    hostScheduler.purgeAgent(intent.agent_id);
+    handoffStore.purgeAgent(intent.agent_id);
+    hostCredentialVault.purgeAgent(intent.agent_id);
+    await hostDynamicMcp.closeAgent(intent.agent_id).catch(reportError);
+    const ordinarySup = supervisors.get('ordinary');
+    if (ordinarySup?.available) {
+      await ordinarySup.request('agent.deletion.purge',{agentId:intent.agent_id,revision:intent.revision,operationId:intent.operation_id,plan});
+    }
   },
   finalize: async (intent,plan) => {
     const agentId=intent.agent_id;
+    cliDegradedAgents.delete(agentId);
     const manifest=inbox.deletionWork(agentId);
     for (let i=0;i<manifest.entries.length;i+=250) {
       await relay.request('agent.deletion.work',{node_id:config.node.node_id,agent_id:agentId,operation_id:intent.operation_id,
@@ -1433,7 +1825,24 @@ agentLifecycle = new NodeAgentLifecycle({
   proof: agentId => store.lifecycle.proof(agentId),
   saveProof: (agentId, proof) => store.lifecycle.saveProof(agentId, proof),
   host: agentId => {
-    const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
+    const partition = runtime.forAgent(agentId);
+    if (partition.key === 'cli-main') {
+      return {
+        get available() { return partition.runtime.available; },
+        get processInstanceId() { return cliMainInstanceId; },
+        disable: async () => {
+          await runtime.startAgent(agentId);
+          const revision = store.lifecycle.snapshot(agentId)!.revision;
+          const res = await partition.runtime.request('agent.disable', { agentId, revision }) as { confirmed: boolean };
+          if (res.confirmed) {
+            agentLifecycle.recordCleanup(agentId, revision, cliMainInstanceId);
+            await globalProduct.recordStopped(agentId, revision, typedRuntimeRequest(partition.runtime.request.bind(partition.runtime)));
+          }
+          return { confirmed: res.confirmed, processInstanceId: cliMainInstanceId };
+        },
+      };
+    }
+    const supervisor = supervisors.get(partition.key)!;
     return {get available() {return supervisor.available;}, get processInstanceId() {return supervisor.processInstanceId;}, disable: async () => {
       await runtime.startAgent(agentId);
       const revision=store.lifecycle.snapshot(agentId)!.revision;
@@ -1449,14 +1858,15 @@ agentLifecycle = new NodeAgentLifecycle({
     await runtime.startAgent(agentId);
     const state = store.lifecycle.snapshot(agentId)!;
     const frozen = await relay.request('task.execution.frozen_schedules', {node_id:config.node.node_id,agent_id:agentId}, {priority:'control'});
-    const supervisor = supervisors.get(runtime.forAgent(agentId).key)!;
-    await supervisor.request('agent.enable', {agentId, revision:state.revision, disabledThroughRevision:state.disabled_through_revision, blockedScheduleIds:frozen.payload.schedule_ids ?? []});
-    await agentLifecycle.launching(agentId, supervisor.processInstanceId!);
+    const partition = runtime.forAgent(agentId);
+    const instanceId = partition.key === 'cli-main' ? cliMainInstanceId : supervisors.get(partition.key)!.processInstanceId!;
+    await partition.runtime.request('agent.enable', {agentId, revision:state.revision, disabledThroughRevision:state.disabled_through_revision, blockedScheduleIds:frozen.payload.schedule_ids ?? []});
+    await agentLifecycle.launching(agentId, instanceId);
     if (!updateHolding) await admitted(async () => {
       if (relay.ready) await tasks.recoverStops([agentId]);
       await product.recover(!relay.ready, [agentId]);
     });
-    await agentLifecycle.ready(agentId, supervisor.processInstanceId!);
+    await agentLifecycle.ready(agentId, instanceId);
     void managedEventSources.resumeAgent(agentId).catch(reportError);
   },
   cancel: agentId => { store.cancelAgent(agentId); inbox.cancelAgent(agentId); eventInbox.clearOnDisable(agentId); void managedEventSources.pauseAgent(agentId).catch(reportError); external.cancelAgent(agentId); workerApprovals.cancelAgent(agentId); product.cancelAgent(agentId); globalProduct.cancelAgent(agentId); },
@@ -1499,7 +1909,12 @@ await managedEventSources.start();
 workSync.start();
 // Empty nodes have no execution intent to reconcile, but still expose the
 // management host while the center is unreachable.
-if (!agents.length) await runtime.start();
+if (!agents.length) {
+  await runtime.start();
+  if (runtime.isDormant('ordinary')) {
+    await lifecycle.ready(process.pid);
+  }
+}
 if (logicalClock) await logicalClock.start();
 void workerModelCatalog.snapshot().then(items => {
   const needsWarm = items.some(
@@ -1508,11 +1923,22 @@ void workerModelCatalog.snapshot().then(items => {
       item.available &&
       (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
   );
-  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items);
+  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items, { forceAuth: false });
 }).catch(reportError);
 void relay.start().catch(reportError);
 paRuntime.startWatchers(reportError);
 heartbeat.start();
+hostScheduler.start();
+const cliDreamingWatch = setInterval(() => {
+  if (logicalClock || updateHolding || stopping) return;
+  const nowMs = Date.now();
+  for (const agent of agents) {
+    if (agent.mainRuntime && agent.mainRuntime !== 'dsh' && store.lifecycle.allowed(agent.agentId) && !cliDegradedAgents.has(agent.agentId)) {
+      void cliDreamingRunner.tick(agent.agentId, nowMs).catch(reportError);
+    }
+  }
+}, 10 * 60_000);
+cliDreamingWatch.unref();
 const taskWatch=setInterval(()=>{
   if(relay.ready&&!updateHolding)void tasks.watch().catch(reportError);
 },60_000);taskWatch.unref();
@@ -1523,6 +1949,7 @@ async function stop() {
   clearTimeout(relayRecoveryTimer);
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(taskWatch);
+  clearInterval(cliDreamingWatch);
   trajectory.closeAll();
   await localBridge.close().catch(reportError);
   const finish = async (close:()=>unknown) => {
@@ -1531,8 +1958,8 @@ async function stop() {
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
     ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
-    ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>knowledge.stop(), ()=>workflows.stop(),
-    ()=>runtime.shutdown(), ()=>workerApprovals.stop(),
+    ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>Promise.resolve(hostScheduler.stop()), ()=>knowledge.stop(), ()=>workflows.stop(),
+    ()=>runtime.shutdown(), ()=>hostComputer.close(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>Promise.resolve(handoffStore.close()), ()=>workerApprovals.stop(),
   ]) await finish(close);
   for (const agent of agents) {
     const child=supervisors.get(RuntimePartitions.key(agent))?.process;

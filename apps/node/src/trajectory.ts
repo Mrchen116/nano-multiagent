@@ -38,7 +38,7 @@ export class NodeTrajectory {
         initialized = true;
         if (!active()) { void this.options.runtime.request('trajectory.close', { observerId: scope.observerId }).catch(() => {}); return; }
         void write({ type: 'ready', observerId: scope.observerId, ...value as object });
-      }).catch(error => { write({ type: 'failed', observerId: scope.observerId, message: String(error) }); socket.close(1011); });
+      }).catch(error => { void write({ type: 'failed', observerId: scope.observerId, message: String(error) }).finally(() => socket.close(1011)); });
     });
     socket.on('message', raw => {
       const bytes = Array.isArray(raw) ? raw.reduce((size, item) => size + item.byteLength, 0) : raw.byteLength;

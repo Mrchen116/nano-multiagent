@@ -465,3 +465,38 @@
     margin-top: 10px;
   }
 }
+
+/* feat-928: compact 44px Step 2 runtime switcher & local CLI zero-API onboarding panel */
+.onboarding-runtime-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; height: 42px; margin: 0 0 14px; border: 1px solid var(--im-border); border-radius: 10px; background: var(--im-surface-2); }
+.onboarding-runtime-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; border-radius: 7px; background: transparent; color: var(--im-text-muted); font-size: 13px; font-weight: 600; cursor: pointer; padding: 0 10px; }
+.onboarding-runtime-tabs button[aria-selected="true"] { background: white; color: var(--im-accent); box-shadow: 0 1px 4px #00000014; }
+.onboarding-tab-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--im-accent-soft); color: var(--im-accent); font-size: 11px; font-weight: 700; }
+.onboarding-cli-panel { display: grid; gap: 12px; }
+.onboarding-cli-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--im-text-muted); }
+.onboarding-cli-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.onboarding-cli-refresh { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--im-border-strong); background: white; color: var(--im-text); border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.onboarding-cli-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 8px; }
+.onboarding-cli-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--im-border); border-radius: 10px; background: white; text-align: left; cursor: pointer; color: var(--im-text); }
+.onboarding-cli-item.selected { border-color: var(--im-accent); background: #f2f9f6; box-shadow: 0 0 0 1px var(--im-accent); }
+.onboarding-cli-item:disabled { opacity: 0.6; cursor: not-allowed; background: var(--im-surface-2); }
+.onboarding-cli-item-main { flex: 1; min-width: 0; }
+.onboarding-cli-item-main strong { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; min-width: 0; }
+.onboarding-cli-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onboarding-cli-tag { flex-shrink: 0; padding: 1px 5px; border-radius: 4px; background: var(--im-accent-soft); color: var(--im-accent); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
+.onboarding-cli-item-main small { display: block; font-size: 11px; color: var(--im-text-muted); }
+.onboarding-cli-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.onboarding-cli-dot.ready { background: #16a34a; }
+.onboarding-cli-dot.warn { background: #d97706; }
+.onboarding-cli-dot.off { background: #94a3b8; }
+.onboarding-cli-model-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.onboarding-cli-model-row label { margin: 0 0 5px; font-size: 12px; }
+.onboarding-cli-model-row select { padding: 8px 10px; font-size: 13px; }
+.onboarding-dual-empty { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.onboarding-dual-empty-col { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: 14px; border: 1px solid var(--im-border); border-radius: 10px; background: var(--im-surface-2); font-size: 12.5px; }
+.onboarding-dual-empty-col strong { font-size: 13px; color: var(--im-text); }
+.onboarding-dual-empty-col p { margin: 0; color: var(--im-text-muted); line-height: 1.55; }
+.onboarding-dual-empty-col .onboarding-secondary { width: fit-content; padding: 7px 12px; font-size: 12px; }
+.onboarding-cli-risk-notice { margin: 6px 0 0; padding: 8px 10px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; color: #92400e; font-size: 12px; line-height: 1.5; }
+@media (max-width: 767px) {
+  .onboarding-cli-list, .onboarding-dual-empty { grid-template-columns: 1fr; }
+}

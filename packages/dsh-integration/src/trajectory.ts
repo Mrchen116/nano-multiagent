@@ -34,6 +34,7 @@ export class NativeTrajectory {
     controller: Promise<SessionController>;
     bindings: Map<string, SessionBinding>;
     configurations: Map<string, AgentConfiguration>;
+    historicalBindings?: Map<string, SessionBinding>;
   }) {}
 
   /** Register the private carrier operations with the existing runtime peer. */
@@ -103,7 +104,10 @@ export class NativeTrajectory {
   async prepare(scope: TrajectoryScope) {
     const binding = this.options.bindings.get(scope.rootSessionId);
     const config = binding && this.options.configurations.get(`nano:${binding.agentId}:${binding.revision}`);
-    if (!binding || binding.agentId !== scope.rootAgentId || binding.ownerId !== scope.ownerId || config?.mode !== 'global') throw new Error('trajectory_scope_not_allowed');
+    const historical = !binding ? this.options.historicalBindings?.get(scope.rootSessionId) : undefined;
+    const activeAllowed = !!binding && binding.agentId === scope.rootAgentId && binding.ownerId === scope.ownerId && config?.mode === 'global';
+    const historicalAllowed = !!historical && historical.agentId === scope.rootAgentId && historical.ownerId === scope.ownerId;
+    if (!activeAllowed && !historicalAllowed) throw new Error('trajectory_scope_not_allowed');
     const controller = new AbortController();
     using selected = await this.ctx.sessionQuery.observeSession(SessionId(scope.sessionId), { signal: controller.signal });
     let current = selected.header;

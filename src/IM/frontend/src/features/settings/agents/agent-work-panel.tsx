@@ -324,6 +324,16 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
   const sessions = separate ? [] : view?.other_executions ?? [];
   const selected = separate ? metadata.data : sessions.find(s => s.session_id === metadataId);
   const externalWorker = selected?.scope === "worker" && isExternalCliWorker(selected.runtime);
+  const selectedRuntime =
+    metadataId && metadataId !== view?.main_session_id
+      ? selected?.runtime
+      : (view?.main_runtime ?? "dsh");
+  const selectedRuntimeLabel =
+    metadataId && metadataId !== view?.main_session_id
+      ? selected?.runtime_display_name ?? null
+      : (view?.main_runtime_display_name ?? null);
+  const unsupportedMainRuntime =
+    !externalWorker && selectedRuntime && selectedRuntime !== "dsh" ? selectedRuntime : null;
   const nativeAvailable = !externalWorker && (!separate || !metadataId || metadataId === view?.main_session_id || metadata.isSuccess);
   useEffect(() => {
     if (!nativeMode || !externalWorker || !metadataId) return;
@@ -493,7 +503,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
             </span>}
           </div>
         </div>
-        {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}
+        {nativeMode && (nativeAvailable || metadata.isError) && <AgentTrajectory key={nativeSelectionVersion} onActiveSessionChange={onActiveNative} rootSessionId={view.main_session_id} unsupportedRuntime={unsupportedMainRuntime} unsupportedRuntimeLabel={selectedRuntimeLabel} initialTitle={nativeTitle} agentId={agentId} sessionId={nativeSession === view.main_session_id && !mainTurns.length ? null : nativeSession} positions={nativePositions.current} onBack={showRecords} />}
         {continuous && <WorkDelegation agentId={agentId} agentName={agentName} visible={graphMode} openSession={openGraphSession} />}
         <div hidden={nativeMode || graphMode}>
         {graphReturn.current && !saved.selected && <button type="button" className="im-work-child-link" onClick={backToGraph}>{tr("← 返回派工关系")}</button>}

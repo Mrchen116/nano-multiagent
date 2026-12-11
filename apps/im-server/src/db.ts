@@ -231,6 +231,9 @@ export function openDatabase(path: string): DatabaseSync {
     migrate("agent-worker-policy-v1", () => {
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
+    migrate("agent-main-runtime-v1", () => {
+      addColumn("agent_profiles", "main_runtime", "TEXT NOT NULL DEFAULT 'dsh'");
+    });
     migrate("messaging-pipeline-views-triggers-v1", () => {
       db.exec(`
         DROP VIEW IF EXISTS owner_direct_agent_messages;
@@ -259,7 +262,7 @@ export function openDatabase(path: string): DatabaseSync {
           "skills_json", "skills_selection_mode", "tool_allowlist_json", "collaboration_scope", "default_model",
           "model_fallbacks_json", "reasoning_effort", "approval_mode", "work_mode", "workspace_root",
           "workspace_is_default", "registration_seed", "pending_create_operation_id", "profile_version",
-          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json",
+          "created_at", "updated_at", "is_stale", "staled_at", "features_json", "heartbeat_json", "worker_policy_json", "main_runtime",
         ];
         const existingCols = new Set((db.prepare("PRAGMA table_info(agent_profiles)").all() as { name: string }[]).map((c) => c.name));
         const copyCols = targetCols.filter((c) => existingCols.has(c)).join(",");
@@ -295,7 +298,8 @@ export function openDatabase(path: string): DatabaseSync {
             staled_at TEXT,
             features_json TEXT NOT NULL DEFAULT '{}',
             heartbeat_json TEXT,
-            worker_policy_json TEXT
+            worker_policy_json TEXT,
+            main_runtime TEXT NOT NULL DEFAULT 'dsh'
           );
           INSERT INTO agent_profiles_v2(${copyCols}) SELECT ${copyCols} FROM agent_profiles;
           DROP TABLE agent_profiles;

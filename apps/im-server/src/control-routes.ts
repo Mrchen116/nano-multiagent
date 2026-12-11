@@ -12,7 +12,7 @@ import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField} from './control.js';
+import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField, normalizeMainRuntimeTransition} from './control.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
@@ -344,7 +344,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const message = response.message || "Failed to delete custom ACP worker";
         if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
         if (code === "acp_worker_not_found") fail(404, { code, message });
-        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime") fail(409, { code, message });
+        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime" || code === "acp_worker_in_use_by_main_agent") fail(409, { code, message });
         fail(502, { code, message });
       }
       catalogs.invalidateNode(nodeId);
@@ -549,10 +549,14 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req),
       id = controlRouteId(req, 'agent_id'),
       b = parseConfigurationInput(req.body);
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const candidateFor = (p: AgentProfileRecord): ConfigurationCandidate => {
       const previous = fromProfile(p);
+      const prevRuntime = previous.main_runtime ?? 'dsh';
+      const targetRuntime = b.main_runtime ?? prevRuntime;
       const c: ConfigurationCandidate = {
         ...previous,
+        main_runtime: targetRuntime,
         work_mode: b.work_mode ?? previous.work_mode,
         display_name: b.display_name,
         description: b.description ?? "",
@@ -573,7 +577,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         if (k in b && (k === "reasoning_effort" || b[k] !== null)) c[k] = b[k];
       if (b.heartbeat != null && !("heartbeat_json" in b))
         c.heartbeat_json = JSON.stringify(b.heartbeat);
-      return c;
+      const rawFeatures = rawBody.features && typeof rawBody.features === 'object' ? (rawBody.features as Record<string, unknown>) : undefined;
+      const isDshToCli = prevRuntime === 'dsh' && targetRuntime !== 'dsh';
+      const inheritedFallbacks =
+        isDshToCli && JSON.stringify(rawBody.model_fallbacks ?? []) === JSON.stringify(previous.model_fallbacks ?? []);
+      const inheritedApproval = isDshToCli && rawBody.approval_mode === (previous.approval_mode ?? null);
+      const inheritedPluginMgmt = isDshToCli && rawFeatures?.plugin_management === (previous.features?.plugin_management === true);
+      return normalizeMainRuntimeTransition(c, {
+        previousRuntime: prevRuntime,
+        explicitFallbacks: Array.isArray(rawBody.model_fallbacks) && rawBody.model_fallbacks.length > 0 && !inheritedFallbacks,
+        explicitApprovalMode: 'approval_mode' in rawBody && rawBody.approval_mode != null && !inheritedApproval,
+        explicitPluginManagement: rawFeatures?.plugin_management === true && !inheritedPluginMgmt,
+      });
     };
     return ops.serialized(id, async () => {
       const recovered = await ops.recoverEdit(id, u.owner_id, b.profile_version, candidateFor);

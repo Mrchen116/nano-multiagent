@@ -304,6 +304,52 @@ struct AgentContractsTests {
         draft.tool_approval_model = "deepseek:chat"
         #expect(draft.payload()["tool_approval_model"] == .string("deepseek:chat"))
     }
+
+    @Test func cliMainRuntimeSwitchStripsDshFieldsAndHealthLabels() {
+        var draft = AgentDraft()
+        draft.display_name = "CLI Eng"
+        draft.default_model = "gpt-4o"
+        draft.model_fallbacks = ["gpt-4.1"]
+        draft.approval_mode = "cc"
+        draft.features = ["plugin_management": true, "dreaming": true]
+        draft.tool_allowlist = ["task_graph", "notes", "workflow", "bash", "edit", "subagent", "apply_patch"]
+        draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh")
+
+        draft.switchMainRuntime(to: "codex")
+        #expect(draft.main_runtime == "codex")
+        #expect(draft.default_model.isEmpty)
+        #expect(draft.model_fallbacks.isEmpty)
+        #expect(draft.approval_mode.isEmpty)
+        #expect(draft.features["plugin_management"] == nil)
+        #expect(draft.features["dreaming"] == true)
+        #expect(draft.tool_allowlist == ["task_graph"])
+        #expect(draft.worker_policy == nil)
+
+        let payload = draft.payload(version: 2)
+        #expect(payload["main_runtime"] == .string("codex"))
+        #expect(payload["model_fallbacks"] == .array([]))
+        #expect(payload["approval_mode"] == .null)
+        #expect(payload["worker_policy"] == .null)
+
+        #expect(localizedAgentFailureReason("cli_auth_required") != localizedAgentFailureReason("execution_failed"))
+        #expect(localizedAgentFailureReason("cli_rate_limited") != localizedAgentFailureReason("execution_failed"))
+    }
+
+    @Test func customAcpMainRuntimeDraftAndDisplayNameResolution() throws {
+        let catalogItem = try JSONDecoder().decode(
+            WorkerRuntimeCatalogItem.self,
+            from: Data(#"{"runtime":"acp:my-agent","display_name":"My ACP","source":"custom_acp","enabled":true,"available":true,"resolved_path":"/usr/local/bin/my-acp","detail":"ready","model_probe_status":"ready","default_model":"acp-pro","models":[],"checked_at":null,"auth_status":"authenticated","ready_for_main":true,"unready_reason":null,"auth_checked_at":null}"#.utf8)
+        )
+        #expect(catalogItem.ready_for_main == true)
+        #expect(WorkerRuntimeOrder.displayName("acp:my-agent", catalog: [catalogItem]) == "My ACP")
+
+        var draft = AgentDraft()
+        draft.display_name = "ACP Main"
+        draft.switchMainRuntime(to: "acp:my-agent")
+        #expect(draft.main_runtime == "acp:my-agent")
+        let payload = draft.payload(version: 1)
+        #expect(payload["main_runtime"] == .string("acp:my-agent"))
+    }
 }
 
 @Test func previewUsesUnsavedHeartbeatAndCronSwitches() {

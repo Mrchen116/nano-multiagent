@@ -1225,7 +1225,8 @@ export class Gateway {
     if (type === 'agent.session.ensure') {
       const agent=this.requireAgent(c,String(p.agent_id));
       if(agent.work_mode!=='global' || typeof p.session_id!=='string' || !p.session_id)fail(400,'invalid_scope');
-      this.work.register(agent.agent_id,p.session_id,c.node_id,{scope:'global_main',title:agent.display_name});
+      const runtime = (agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
+      this.work.register(agent.agent_id,p.session_id,c.node_id,{scope:'global_main',title:agent.display_name,runtime});
       return ack({session_id:p.session_id});
     }
     if (type === 'agent.message.status') {

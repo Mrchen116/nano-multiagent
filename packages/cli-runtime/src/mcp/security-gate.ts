@@ -1,0 +1,299 @@
+export type TurnInputSource =
+  | 'user'
+  | 'schedule'
+  | 'heartbeat'
+  | 'proactive'
+  | 'external_event'
+  | 'worker_callback'
+  | 'credential_resume';
+
+export interface ActiveTurnContext {
+  turnId: string;
+  sessionId: string;
+  conversationId: string;
+  inputSource: TurnInputSource;
+  /** True only when triggered by a real-time human message turn. */
+  interactive: boolean;
+  /** True when the turn carries or mixed any external event source input. */
+  isExternalEvent: boolean;
+  hasDirectOwnerRequest: boolean;
+  /** Only governs routine non-fail-closed actions during unattended runs. */
+  unattendedFallback: 'deny' | 'allow';
+  /** Verified human message IDs admitted into this turn/window. */
+  ownerRequestRefs: ReadonlySet<string>;
+}
+
+export interface HostApprovalRequest {
+  toolName: string;
+  action?: string;
+  summary: string;
+  input: Record<string, unknown>;
+}
+
+export type HostApprovalDecision = 'allowed-once' | 'rejected';
+
+export type GateDecision =
+  | { allow: true; requiresHumanApproval: false }
+  | { allow: true; requiresHumanApproval: true; summary: string }
+  | { allow: false; code: 'fail_closed' | 'missing_source_message' | 'tool_disabled'; reason: string };
+
+const READ_ONLY_COMPUTER_ACTIONS = new Set([
+  'describe',
+  'status',
+  'snapshot',
+  'screenshot',
+  'list_tabs',
+  'list_windows',
+  'get_text',
+  'read_dom',
+]);
+
+/**
+ * Host-side mandatory security gate evaluated inside `HostMcpGateway` on EVERY `tools/call`.
+ *
+ * Because external CLIs auto-allow `nano-host` / `nano-computer` MCP calls without invoking
+ * CLI `onPermission`, this gate is the authoritative fail-closed boundary for:
+ * - `external_credential` (`request` | `clear` | `run_cli`)
+ * - `dynamic_mcp` (`mount` | `unmount` | `call`) and proxied `mcp__<alias>__*`
+ * - `computer_use`
+ * - `propose_event_source`
+ * - `agent_creation` / `agent_management`
+ */
+export class HostToolSecurityGate {
+  constructor(
+    private readonly options: {
+      isToolAllowed: (toolName: string) => boolean;
+      requestHumanApproval: (req: HostApprovalRequest, signal: AbortSignal) => Promise<HostApprovalDecision>;
+    },
+  ) {}
+
+  /** Evaluate policy synchronously before executing or requesting human approval. */
+  evaluate(toolName: string, args: Record<string, unknown>, turn: ActiveTurnContext | undefined): GateDecision {
+    const isDynamicProxy = toolName.startsWith('mcp__');
+    if (!isDynamicProxy && !this.options.isToolAllowed(toolName)) {
+      return {
+        allow: false,
+        code: 'tool_disabled',
+        reason: `Tool "${toolName}" is not enabled for this agent.`,
+      };
+    }
+
+    const effectiveTurn: ActiveTurnContext = turn ?? {
+      turnId: 'none',
+      sessionId: 'none',
+      conversationId: '',
+      inputSource: 'schedule',
+      interactive: false,
+      isExternalEvent: false,
+      hasDirectOwnerRequest: false,
+      unattendedFallback: 'deny',
+      ownerRequestRefs: new Set(),
+    };
+
+    // 1. external_credential
+    if (toolName === 'external_credential') {
+      const action = String(args.action ?? '');
+      if (action === 'list' || action === 'status') {
+        return { allow: true, requiresHumanApproval: false };
+      }
+      if (effectiveTurn.isExternalEvent) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'external_credential mutating/execution actions are unconditionally blocked during external_event turns.',
+        };
+      }
+      if (!effectiveTurn.interactive) {
+        // Independent fail-closed: ignores unattendedFallback: 'allow'!
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'external_credential request/clear/run_cli is blocked during unattended turns.',
+        };
+      }
+      if (action === 'request') {
+        // Issues an owner-only encrypted credential handoff card directly.
+        return { allow: true, requiresHumanApproval: false };
+      }
+      if (action === 'clear' || action === 'run_cli') {
+        return {
+          allow: true,
+          requiresHumanApproval: true,
+          summary: `external_credential(${action}) for ${String(args.consumer_id ?? 'unknown')}/${String(args.credential_slot ?? 'default')}`,
+        };
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
+    // 2. dynamic_mcp (mount/unmount + call shares the exact same gate as mcp__<alias>__*!)
+    if (toolName === 'dynamic_mcp') {
+      const action = String(args.action ?? '');
+      if (action === 'status' || action === 'describe') {
+        return { allow: true, requiresHumanApproval: false };
+      }
+      if (action === 'mount' || action === 'unmount') {
+        if (effectiveTurn.isExternalEvent) {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `dynamic_mcp(${action}) is unconditionally blocked during external_event turns.`,
+          };
+        }
+        if (!effectiveTurn.interactive) {
+          // Independent fail-closed: ignores unattendedFallback: 'allow'!
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `dynamic_mcp(${action}) is blocked during unattended turns.`,
+          };
+        }
+        return {
+          allow: true,
+          requiresHumanApproval: true,
+          summary: `dynamic_mcp(${action}) server=${String(args.server_name ?? (args.mount_spec as { server_name?: string } | undefined)?.server_name ?? 'unknown')}`,
+        };
+      }
+      if (action === 'call') {
+        return this.evaluateDynamicMcpCall(String(args.tool ?? 'dynamic_mcp_tool'), effectiveTurn);
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
+    // 3. Direct proxied third-party MCP tools `mcp__<alias>__*`
+    if (isDynamicProxy) {
+      return this.evaluateDynamicMcpCall(toolName, effectiveTurn);
+    }
+
+    // 4. computer_use (`nano-computer`)
+    if (toolName === 'computer_use') {
+      const action = String(args.action ?? '');
+      const surface = String(args.surface ?? 'browser');
+      if (effectiveTurn.isExternalEvent) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'computer_use is unconditionally blocked during external_event turns.',
+        };
+      }
+      const isReadOnly = READ_ONLY_COMPUTER_ACTIONS.has(action);
+      if (!effectiveTurn.interactive) {
+        if (!isReadOnly && effectiveTurn.unattendedFallback !== 'allow') {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `computer_use(${surface}:${action}) is blocked during unattended turns (unattendedFallback=${effectiveTurn.unattendedFallback}).`,
+          };
+        }
+        return { allow: true, requiresHumanApproval: false };
+      }
+      if (!isReadOnly) {
+        return {
+          allow: true,
+          requiresHumanApproval: true,
+          summary: `computer_use(${surface}:${action})`,
+        };
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
+    // 5. propose_event_source
+    if (toolName === 'propose_event_source') {
+      if (effectiveTurn.isExternalEvent) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: 'propose_event_source is blocked during external_event turns.',
+        };
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
+    // 6. agent_creation & agent_management (mutating actions)
+    if (toolName === 'agent_creation' || toolName === 'agent_management') {
+      const action = String(args.action ?? '');
+      const isReadOnly = action === 'list' || action === 'get' || action === 'get_role' || action === 'options' || action === 'status';
+      if (effectiveTurn.isExternalEvent) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: `${toolName} is unconditionally blocked during external_event turns.`,
+        };
+      }
+      if (!isReadOnly && !effectiveTurn.interactive) {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: `${toolName}(${action}) requires an interactive owner turn.`,
+        };
+      }
+      if (!isReadOnly) {
+        const sourceMessageId = typeof args.source_message_id === 'string' ? args.source_message_id.trim() : '';
+        if (!sourceMessageId) {
+          return {
+            allow: false,
+            code: 'missing_source_message',
+            reason: `${toolName}(${action}) requires a valid source_message_id from a direct owner request.`,
+          };
+        }
+        if (effectiveTurn.ownerRequestRefs.size > 0 && !effectiveTurn.ownerRequestRefs.has(sourceMessageId)) {
+          return {
+            allow: false,
+            code: 'missing_source_message',
+            reason: `source_message_id "${sourceMessageId}" does not match a verified owner request in this turn.`,
+          };
+        }
+      }
+      return { allow: true, requiresHumanApproval: false };
+    }
+
+    return { allow: true, requiresHumanApproval: false };
+  }
+
+  private evaluateDynamicMcpCall(targetTool: string, turn: ActiveTurnContext): GateDecision {
+    if (turn.isExternalEvent) {
+      return {
+        allow: false,
+        code: 'fail_closed',
+        reason: `Proxied third-party MCP tool "${targetTool}" is unconditionally blocked during external_event turns.`,
+      };
+    }
+    if (!turn.interactive && turn.unattendedFallback !== 'allow') {
+      return {
+        allow: false,
+        code: 'fail_closed',
+        reason: `Proxied third-party MCP tool "${targetTool}" is blocked during unattended turns.`,
+      };
+    }
+    return { allow: true, requiresHumanApproval: false };
+  }
+
+  /**
+   * Enforce the gate and, when human approval is required, wait for owner decision.
+   *
+   * Throws an Error with a clear denial message if rejected or fail-closed.
+   */
+  async enforce(
+    toolName: string,
+    args: Record<string, unknown>,
+    turn: ActiveTurnContext | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const decision = this.evaluate(toolName, args, turn);
+    if (!decision.allow) {
+      throw new Error(`[host-security-gate:${decision.code}] ${decision.reason}`);
+    }
+    if (!decision.requiresHumanApproval) return;
+    const outcome = await this.options.requestHumanApproval(
+      {
+        toolName,
+        action: typeof args.action === 'string' ? args.action : undefined,
+        summary: decision.summary,
+        input: args,
+      },
+      signal,
+    );
+    if (outcome !== 'allowed-once') {
+      throw new Error(`Owner rejected approval for ${decision.summary}.`);
+    }
+  }
+}
