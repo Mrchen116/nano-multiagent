@@ -1,3 +1,4 @@
+import { UsageConsentCard } from '../../usage/usage-consent';
 import { Avatar, AvatarIdentities } from "../../chat/components/avatar";
 import { evictUserAvatarBlobs } from "../../chat/components/avatar-blob-store";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -483,6 +484,7 @@ export function AccountPage() {
 
         {!isSoloOwnerSession && <AccountSecurityCard />}
         <DesktopHistorySettings />
+        <UsageConsentCard />
 
         <section className="settings-card settings-section">
           <header>

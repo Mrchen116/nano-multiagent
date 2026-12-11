@@ -1,3 +1,4 @@
+import { UsageConsentCard } from '../usage/usage-consent';
 import { randomUuid } from "../../random-uuid";
 import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/components/avatar-picker";
 
@@ -787,6 +788,7 @@ export function OnboardingPage() {
           {step === 3 && <div className="onboarding-footer"><Link to="/settings/agents">{text('管理助手','Manage assistants')}</Link>{existingAgent && !personal.data?.creation ? <button type="button" className="onboarding-primary" onClick={()=>navigate(`/chat/${existingAgent.conversation_id}`)}>{text('打开个人助手 →','Open personal assistant →')}</button> : <button type="button" className="onboarding-primary" disabled={!personal.data?.creation || create.isPending || confirming || node?.status !== 'online'} onClick={submit}>{create.isPending || confirming ? text('正在准备…','Preparing…') : text('重新准备','Retry setup')}</button>}</div>}
 
           </>}
+          <UsageConsentCard compact />
         </section>
       </div>
     </main>}

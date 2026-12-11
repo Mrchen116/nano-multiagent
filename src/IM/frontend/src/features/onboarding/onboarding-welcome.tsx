@@ -1,3 +1,4 @@
+import { UsageConsentCard } from '../usage/usage-consent';
 import { AssistantIllustration } from "../chat/components/avatar";
 import { Laptop, KeyRound } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -19,6 +20,7 @@ export function OnboardingWelcome({ name, onStart }: { name: string; onStart(): 
       <button className="onboarding-primary" onClick={onStart}>{text('设置我的助手', 'Set up my assistant')} <span aria-hidden="true">→</span></button>
       <Link className="onboarding-welcome-skip" to="/chat">{text('先进入空间看看', 'Explore my space first')}</Link>
       <p className="onboarding-welcome-resume">{text('连接节点 → 连接模型 → 为助手命名。可以中途离开，回来继续。', 'Connect a node, connect a model, then name your assistant. You can leave and continue later.')}</p>
+      <UsageConsentCard compact />
     </section>
     <aside className="onboarding-welcome-preview" aria-label={text('个人助手使用示意', 'Illustration of using an assistant')}>
       <div className="onboarding-preview-label">{text('设置完成后 · 使用示意', 'After setup · Illustration')}</div>

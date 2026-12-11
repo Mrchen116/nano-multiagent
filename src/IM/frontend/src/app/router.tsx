@@ -1,3 +1,4 @@
+import { UsagePage } from '../features/usage/usage-page';
 import { createBrowserRouter, Link, Navigate, RouteObject, useMatch, useRouteError } from "react-router-dom";
 import { Suspense, type ReactElement } from "react";
 
@@ -140,6 +141,7 @@ export const appRoutes: RouteObject[] = [
               }
             ]
           },
+          { path: "usage", element: <UsagePage /> },
           { path: "models", element: <Suspense fallback={null}><ModelsPage /></Suspense> },
           { path: "remote-access", element: <RemoteAccessPage /> },
           { path: "company", element: <SoloHiddenTeamRoute><CompanyMembersPage /></SoloHiddenTeamRoute> },
