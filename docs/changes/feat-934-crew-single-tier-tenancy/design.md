@@ -1,6 +1,6 @@
 # feat-934: 一个 IM 服务即一个团队（Crew） — 技术方案
 
-> 对齐: spec.md v1（`12f9b1a52`）
+> 对齐: spec.md v2（Gate 2 R1 修订，修正 PA 两档可见范围勘误）
 
 ## Changelog
 
@@ -240,7 +240,7 @@ flowchart LR
 
 - `membership_status` 枚举改为 `pending|active|rejected|suspended`。
 - 新增 `team_role: 'owner'|'admin'|'member'|null`（仅 `active` 时有值）。
-- 新增 `team: { name, active_member_count, invite_enabled }`（仅 `active` 时返回）。
+- 新增 `team: { name, active_member_count, invite_enabled, public_application_enabled, pending_request_count }`（仅 `active` 时返回；`pending_request_count` 仅对所有者/管理员返回当前待审批数，普通成员恒为 `0`，使 Web、Desktop 与已配对移动客户端共享一致的审批提醒与单人精简投影）。
 - 删除 `personal_space_enabled`。
 - `is_company_admin`、`is_solo_owner` 保留为派生兼容字段（admin 或 owner 为真；本机所有者为真），本 unit 的客户端不再读取，留待后续清理。
 - `account_status` 继续返回 `active` 或当前成员状态。
@@ -289,8 +289,9 @@ flowchart LR
   - 聊天会话列表顶部显示紧凑入口“N 人申请加入团队”。
   - 点开后，Web 宽屏为弹层，窄屏为底部抽屉，iOS 为 sheet。每行显示申请人，提供批准或拒绝，处理完一行即移除该行；没有待审批时入口消失。
   - 入口内保留“成员管理”链接，指向完整设置页。
-  - 数量来源：首屏请求 `GET members?status=pending`，之后由 `team.join_requests_changed` 增量刷新。
-  - Desktop 在应用失焦时，对新申请复用现有原生通知通道，最多提醒一次。
+  - **显示优先级高于单人团队精简（见 D9）**：只要 `public_application_enabled === true` 或 `pending_request_count > 0`，即使本机团队只有所有者一人且未开邀请，聊天内待审批入口（有待审批时）与成员管理路由也不得被隐藏；关闭公开申请但仍有待审批申请时同样保留至清空。
+  - 数量来源：首屏取自 `/auth/me.team.pending_request_count` 并可在展开时请求 `GET members?status=pending`，之后由 `team.join_requests_changed` 实时刷新。
+  - Desktop 在应用失焦时，对每条新到达的申请复用现有原生通知通道，最多提醒一次。
 - 拒绝的备选：
   - 申请人也走 WS：要为未入队账号开放实时通道，增加越权面；轮询 5 秒已满足“无需刷新”。
   - 只给管理员发系统通知：不满足“打开聊天就能看到”。
@@ -307,12 +308,14 @@ flowchart LR
 | 不带邀请，公开申请关闭 | 跳转 `/join` |
 
 - 客户端发送邀请码时不再判断 `registration_mode`。
-- `/join` 是“加入团队”的统一落点：
-  - 始终提供“粘贴邀请链接”的输入框，解析出同源邀请码后跳到 `/register?invite=`；同时保留登录入口。
+- `/join` 是“加入团队”的统一落点，同时区分「同源加入」与「官网/跨服务邀请链接引导」：
+  - 始终提供“粘贴邀请链接”的输入框，以及登录入口：
+    - **粘贴纯邀请码或同源邀请链接**：直接站内跳转到当前服务的 `/register?invite=<code>`；
+    - **粘贴跨源有效邀请链接**（如官网访客粘贴同事自部署服务器或 Tailscale / 局域网本机托管团队的邀请链接）：先严格校验 URL 合法性（仅允许 `https:` 或受控私网 `http:`，拒绝 `javascript:`/`data:`、含 `user:pass@`、非 `/register?invite=` 或缺邀请码的链接）；**绝不静默自动跳转**（防开放重定向钓鱼），在原位清晰展示解析出的目标团队服务主机（如 `team.example.com`），并说明“将前往该团队服务加入，不会携带当前站点的任何登录状态”；用户点击确认后在浏览器打开 `<target_origin>/register?invite=<code>`（不附带任何当前站 Cookie、Token 或查询凭据；若处于 Desktop WebView 中，则直接交由 Desktop 宿主走 D8 切换/新增目标团队并打开注册页）。
   - 公开申请关闭时：标题为“<团队名>仅限邀请加入”（即原型 s3）。
   - 公开申请开启时：标题为“加入 <团队名>”，主按钮为“申请加入”，指向 `/register`；粘贴邀请链接作为次要入口。
   - `?reason=invalid` 时：标题为“邀请链接已失效”，其余同上。
-- 官网（`product-header.tsx`、`public-home-page.tsx`、`public-download-section.tsx`）：主行动为下载；原来的“注册”按钮改为“加入团队”，指向 `/join`。
+- 官网（`product-header.tsx`、`public-home-page.tsx`、`public-download-section.tsx`）：主行动为下载；原来的“注册”按钮改为“加入团队”，指向 `/join`（凭借上述跨源安全引导，访客可从官网直接进入官方团队或任意自部署/本机托管团队，且不引入跨团队身份或联邦）。
 
 **D8. 客户端粘贴邀请链接加入团队，复用各端现有的切换服务器机制。**
 
@@ -327,9 +330,9 @@ flowchart LR
   - 创建所有者账号（`active`，管理员），写入团队初始化和团队名。
   - 已有本机库时，由 D2 的迁移收敛，bootstrap 只复用已有所有者。
 - **开启邀请**：去掉“初始化组织、强制 `owner_only`”。邀请开关仍然维护 `solo_team_hosting.invite_enabled` 和那一条活跃邀请链接。
-- **单人团队判定**：`solo_mode && active_member_count===1 && !invite_enabled`。
-  - 新建 Agent 默认私有，延续 feat-921 / 929 的单人体验。
-  - 客户端隐藏“同事”分类、成员管理等多人入口。
+- **单人团队判定**：`solo_mode && active_member_count === 1 && !invite_enabled && !public_application_enabled && pending_request_count === 0`。
+  - 仅在满足上述全部条件时进入单人精简态：新建 Agent 默认私有（延续 feat-921 / 929 的单人体验），隐藏“同事”分类与成员管理等多人入口。
+  - 一旦所有者开启公开申请，或存在未清空的待审批申请（哪怕已关闭公开申请、未开邀请且 `active_member_count === 1`），立即解除隐藏，保障聊天列表待审批入口与 `/settings/company` 成员管理页可访问（`SoloHiddenTeamRoute` 与 iOS 菜单同步遵循此共享投影，已配对移动客户端表现一致）。
   - 前端 `useSoloWorkspaceState` 改为基于 `/auth/me.team` 计算，删除本地覆盖 store。
 - **公开申请**：本机团队同样可以开启，默认关闭。界面放在“邀请成员”面板的高级区。
 
@@ -342,17 +345,32 @@ flowchart LR
 
 逐处见下文“模型 Context 影响”一节。PA 披露审核的枚举值从 `eligible_company_members_*` 改名为 `eligible_team_members_*`，im-server、dsh-integration、评测用例和测试同步修改。
 
-**D13. 节点整机交接后，被转移的 Agent 退出原主人的私有会话。**
+**D13. 节点整机交接后，被转移的 Agent 退出原主人的私有会话，同时以独立只读归属表承接原主人的历史读取权。**
 
-- 原来交接时把 `personal:*` 改写给接收人，借此切断与旧个人空间的联系。空间合并后，被转移的 Agent 若仍是原主人私有会话（D1 的定义）的参与者，新主人就可能通过该 Agent 的工具或 Work 读到原主人的私聊。
-- 新规则：交接事务内，把被转移的 Agent 从“原主人私有会话”的参与者中移除；历史消息仍归原主人可读，新主人和该 Agent 都不能再读取或发送。与其他人共有的会话不受影响，按现有成员与可见范围规则处理。
-- 由 G1 审查，并用测试覆盖。
+- 背景：原来交接时把 `personal:*` 改写给接收人，借此切断与旧个人空间的联系。空间合并后，不仅被转移的 Agent 不能留在原主人私有会话的参与者中（防止新主人通过该 Agent 读到原主人私聊），还必须解决“纯 Agent 私聊（如 `X↔Y` 或 `X↔Z`，原主人 `A` 本身不是 `conversation_participants` 成员、原来仅靠 `observerOwners` 旁观）在移出参与者后原主人失去历史读取入口”的问题。
+- **数据结构**：新增 `conversation_historical_readers(conversation_id TEXT NOT NULL, user_id TEXT NOT NULL, archived_at TEXT NOT NULL, PRIMARY KEY (conversation_id, user_id))`。
+- **交接事务规则**（`deviceCommit` 跨 owner 转移，**在更新 `agent_profiles.owner_id` 之前**执行）：
+  1. 找出所有包含至少一个被转移 Agent、且交接前全部参与者均为原主人 `A` 或 `A` 名下 Agent 的「原主人私有会话」`C`（覆盖单聊 `A↔X`、`X↔Y`、`X↔Z` 与私有群 `A+X+Z`、`X+Y`）；
+  2. 对每个 `C`：`INSERT OR IGNORE INTO conversation_historical_readers(conversation_id, user_id, archived_at) VALUES (C.id, A.user_id, now)`，持久承接 `A` 对 `C` 的历史只读归属；
+  3. 从 `conversation_participants` 删除本次被转移的 Agent；
+  4. 若 `C.type === 'direct'`：清空 `C.direct_key = NULL`，确保后续同一对 Agent（如 `X↔Y` 归新主人 `B` 后，或 `A↔X`、`Z↔X` 在 `X` 为团队公开时）再发起直聊时创建全新会话，不触发 `direct_key` 唯一冲突，也绝不复用 `C` 的旧历史。
+- **查询与写权限边界**：
+  - `conversationRowAccess`：先验 `currentActorCanAccess`（原主人必须仍为 `active`，停用即失权），再查 `conversation_historical_readers`：命中则授予读取权（非成员时 `is_observer: true, can_join: false`）；当 `C.type === 'direct'` 且存在历史归属记录（对端已交接移出）时，无论原主人或留下的原主人 Agent `Z` 均设为只读（`can_write: false, write_blocked_reason: 'agent_transferred'`）；私有群若仍有未转移参与者（如 `A+Z`）则继续可读写，若参与者已清空（如 `X+Y`）则仅 `A` 只读。`messaging.conversation()` 兼容空参与者列表（回退使用 `c.title`）。
+  - `readableConversationIds`（消息搜索）与 `messaging.conversations(userId, "joined")`（聊天列表）均并入 `conversation_historical_readers` 中归属 `userId` 的会话；附件与任务图经 `conversationAccess` 自动继承原主人只读权。
+  - 新主人 `B` 与已移出的 Agent 既不在 `conversation_participants` 也不在 `conversation_historical_readers`，且 `directAgentOwners` 无法命中，因此均无法读取、搜索或写入 `C`；`deviceCommit` 既有的 `captureTaskContextAccess` + withdrawal 自动撤回其任务上下文访问。
+  - 保留既有的本机 workspace / Work 随节点整机交接转移边界，不将本机物理工作区与历史聊天权限混为一谈；与其他成员共有的会话不受影响，按既有成员与可见范围规则处理。
+- 由 G1 审查，并补齐四类自动化测试：① 两名同主人 Agent 均被交接（`X↔Y`，原主人非 participant）；② 仅交接其中一名（`X↔Z`，原主人非 participant）；③ 原主人与单个 Agent 私聊（`A↔X`）；④ 交接后 `X↔Y` 在新主人名下新建 direct 不撞 `direct_key` 且历史严格隔离。
 
-**D12. 拆为两期顺序交付（用户已确认）。**
+**D12. 拆为两期顺序交付（用户已确认），边界与过渡态明确隔离。**
 
-- M1 把模型收敛为单层团队，同时完成全端术语、团队名、邀请即入队、停用即退出、本机团队与 Docker 的调整，以及模型可见文本。
-- M2 重做加入体验：注册即申请、等待页、聊天内审批与拒绝、`/join` 与官网入口、客户端粘贴邀请链接。
-- M2 依赖 M1 的数据和契约。M1 交付后，旧的待审批流程仍可经设置页完成审批，产品可独立发布。
+- **M1（单层团队模型、基础准入与全端术语收敛）**：
+  - 服务端完成全部单层模型改造、启动迁移 `single-team-v1`、D13 交接历史读取表与查询、成员状态 `pending|active|rejected|suspended`（去掉 `none`、`/company/join` 返 410）、所有模式下邀请直入 `active`、`team_settings`、`/auth/config` 与 `/auth/me` 新字段、停用全量吊销与受限会话、本机 bootstrap 命名团队、Docker 导出简化与 `.github/workflows/docker-im.yml` 同步、空白初始化团队名。
+  - 客户端同步全端术语、团队名展示与 Desktop 切换器、单人精简投影、模型可见内容，并完成**M1 最小过渡适配**：`/register` 无视模式提交 `?invite=` 直入 `active`，开启公开申请时无邀请提交进入 `pending`；既有 `/membership` 状态页移除「申请加入团队 / 继续个人使用」，展示 `pending/suspended` 基础状态、手动刷新与退出登录；管理员暂经既有团队成员设置页（`/settings/company`）批准 `pending` 成员。
+  - M1 交付后系统完全可独立运行与验收，且**不提前将包含 M2 未实现承诺的 delta-spec 归并入 `docs/specs/**`**。
+- **M2（加入体验重做与完整归档）**：
+  - 服务端补齐 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`。
+  - 客户端替换 M1 的过渡认证/状态页为完整体验：`/register` 四态、`/join`（含跨源邀请链接安全引导与失效态）、5 秒轮询自动进入的等待/拒绝页（拒绝态支持粘贴邀请恢复）、Web/iOS 聊天列表顶部待审批入口与浮层/底部抽屉/sheet、Desktop 失焦申请通知与粘贴邀请链接加入、iOS 粘贴/深链加入、官网首页改为下载加「加入团队」。
+  - M2 验收通过后，统一将全部 17 份 delta-spec 归并至 `docs/specs/**`。
 
 ## 接口与数据流
 
@@ -394,7 +412,7 @@ sequenceDiagram
 |---|---|
 | 进入数据面 | `membership_status==='active'`；Agent 主体要求其主人为 `active` 且 Agent 未失效 |
 | 待审批 / 已拒绝 / 已停用的账号 | 只能访问 `/auth/me`、`/auth/refresh`、`/auth/logout`、账号自身的资料与密码；待审批和已拒绝的账号另可调用 `/team/redeem-invite`；其他接口返回 `403 team_membership_required` |
-| 会话与 Agent 可见性 | 沿用会话成员、`collaboration_scope`、群的公开或私密、PA 私有等既有规则；去掉空间分支 |
+| 会话与 Agent 可见性 | 沿用会话成员、`collaboration_scope`（普通助手三档、PA「团队公开/私有」两档且私人配置/记忆/Work 仅主人可见）、群公开或私密等既有规则；去掉空间分支；节点交接后原主人私有会话经 `conversation_historical_readers` 保留只读归属 |
 | 管理动作 | 所有者或管理员可以审批、拒绝、停用、管理邀请、修改团队设置；所有者不能被停用 |
 
 ## 前端原型
@@ -431,12 +449,12 @@ sequenceDiagram
 | 原型区域 / 状态 | 对齐级别 | 产品入口 | 必验 viewport / 状态 | 下游验收投影 |
 |---|---|---|---|---|
 | s1 申请注册页：标题含团队名、提交前说明需要批准、“提交申请” | must-match | `/register`（公开申请开启，无邀请） | 1280 / 390；含邮箱验证两步流程时的标题与按钮 | M2 `[reviewer]` 公开申请 Scenario 2 |
-| s1 持邀请：标题“加入 <团队名>”、邀请横幅、无审批说明、不显示邀请码输入框 | must-match | `/register?invite=` | 1280 / 390 | M2 `[reviewer]`；M1 `[reviewer]` 邀请即成员 |
+| s1 持邀请：标题“加入 <团队名>”、邀请横幅、无审批说明、不显示邀请码输入框 | must-match | `/register?invite=` | 1280 / 390 | M2 `[reviewer]`（M1 仅验持邀请直入 `active` 的功能过渡态，视觉四态在 M2 兑现） |
 | s1 邀请横幅中“由谁分享” | out-of-scope | — | — | N/A（invite-preview 只返回团队名） |
 | s2 等待页：团队状态卡、自动进入说明、无团队内容、无刷新或继续个人使用 | must-match | 待审批账号登录后 | 1280 / 390；pending、批准过渡、拒绝 | M2 `[reviewer]` 公开申请 Scenario 2、4、5 |
-| s3 仅限邀请页与失效邀请页：粘贴链接、登录入口、无注册表单 | must-match | `/join`、`/join?reason=invalid` | 1280 / 390 | M2 `[reviewer]` 访客指引、邀请失效 |
+| s3 仅限邀请页与失效邀请页：粘贴链接（含跨源链接目标主机确认，不静默跳转）、登录入口、无注册表单 | must-match | `/join`、`/join?reason=invalid` | 1280 / 390；含同源与跨源链接粘贴 | M2 `[reviewer]` 访客指引、邀请失效、官网入口 |
 | `/join` 在公开申请开启时的形态（“加入 <团队名>”加“申请加入”主按钮，粘贴链接为次要）：原型未画，沿用 s3 版式 | may-adapt | `/join`（公开申请开启） | 1280 / 390 | M2 `[reviewer]` 官网入口、公开申请 Scenario 2 |
-| s4 聊天列表待审批入口：位置（搜索下方、列表上方）、数量徽标、普通成员不可见、清空后消失 | must-match | 管理员 `/chat` | 1280 / 390 | M2 `[reviewer]` 公开申请 Scenario 3 |
+| s4 聊天列表待审批入口：位置（搜索下方、列表上方）、数量徽标、普通成员不可见、单人本机团队开启公开申请或有 pending 时可见、清空后消失 | must-match | 管理员 `/chat` | 1280 / 390 | M2 `[reviewer]` 公开申请 Scenario 3 |
 | s4 浮层 / 底部抽屉：申请人行、批准与拒绝、处理反馈、“成员管理”链接 | must-match | 同上 | 1280 浮层，390 底部抽屉 | 同上 |
 | s4 动效时长、反馈文案细节 | may-adapt | 同上 | — | M2 体验独立评价 |
 | 静态背景（导航轨、会话列表、空白主区、插画） | out-of-scope | — | — | N/A |
@@ -478,9 +496,9 @@ sequenceDiagram
 
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| G1 服务端模型与迁移 | 单层判定是否完整替换两层，有无遗漏的 `personal:` 或 `personal_space_enabled` 分支；迁移是否幂等、不越权、不丢数据，并正确处理 `direct_key` 冲突；准入状态机、停用吊销、契约字段与 D3~D5 是否一致 | `change-code-review`（M1、M2 各一轮） | diff 加 im-server 全量测试；用本机 Solo 库和多用户库的副本跑迁移（包括双空间同一对参与者的单聊）；隐私矩阵测试覆盖私有、项目级、团队公开、私聊、PA 旁观；`rg 'personal:\|personal_space_enabled'` 只允许出现在迁移代码中 |
+| G1 服务端模型与迁移 | 单层判定是否完整替换两层，有无遗漏的 `personal:` 或 `personal_space_enabled` 分支；迁移是否幂等、不越权、不丢数据，并正确处理 `direct_key` 冲突；D13 节点交接后原主人对纯 Agent 私聊的历史只读承接与 `direct_key` 隔离；准入状态机、停用吊销、契约字段与 D3~D5 是否一致 | `change-code-review`（M1、M2 各一轮） | diff 加 im-server 全量测试；用本机 Solo 库和多用户库的副本跑迁移（包括双空间同一对参与者的单聊）；隐私矩阵测试覆盖私有、项目级、团队公开、PA 两档、私聊、PA 旁观及 D13 四类节点交接场景；`rg 'personal:\|personal_space_enabled'` 只允许出现在迁移代码中 |
 | G2 模型 Context | 根 prompt、披露审核、手册、`agent_creation` 结果的新说法是否准确、无旧概念残留；缓存前缀是否稳定 | `agent-context-review` + `verify-context-cache-prefix`（M1） | 真实模型：PA 披露审核评测子集，加两轮 PA 手册问答的轨迹；缓存前缀验证 skill 的产出 |
-| G3 真实产品旅程与体验 | 用户能否按 spec 场景 1~7 完成任务：本机开箱得到命名团队、邀请同事直入、公开申请、等待、聊天内审批与拒绝、仅限邀请和失效邀请、跨团队切换与导入、停用、官网入口；界面是否已无旧概念；原型 must-match 是否兑现 | `product-journey-review` + `frontend-experience-review`（M1 做术语与团队名部分，M2 做加入体验全量） | 真实产物：打包的 Desktop（隔离根目录），Docker 镜像或非本机 im-server 自部署实例，Web 宽屏与窄屏，iOS 模拟器；录屏见下 |
+| G3 真实产品旅程与体验 | 用户能否按 spec 场景 1~7 完成任务：本机开箱得到命名团队、邀请同事直入、公开申请、等待、聊天内审批与拒绝、仅限邀请/失效邀请/官网跨源邀请、跨团队切换与导入、停用、Docker 迁移恢复；界面是否已无旧概念；原型 must-match 是否兑现 | `product-journey-review` + `frontend-experience-review`（M1 验 M1 Scenario 子集，M2 验 M2 加入体验全量） | 真实交付载体不降级：① Desktop 开箱/命名/邀请/切换/导出必须运行真实构建的 `Crewden.app` 隔离主窗口；② Docker 空白初始化与导出迁移包恢复必须运行真实 `Dockerfile` 镜像与导出 `docker-compose.yml`（本机 Docker 或 GitHub Actions `docker-im.yml` `ubuntu-24.04` 真实容器，不得用源码 Node 进程替代）；③ 普通共享 Web 旅程用隔离源码栈；④ iOS 用真实模拟器；录屏见下 |
 
 **关键旅程录屏**：
 
@@ -526,23 +544,23 @@ delta 文件位于 `specs/` 下，镜像 canonical 路径：
 
 | 服务 / 门禁 | 停止 / 清理命令 | 启动 / 验证命令 | 健康与成功判据 |
 |---|---|---|---|
-| 隔离自部署 IM + Web（非本机） | `./scripts/e2e-down.sh` | `./scripts/e2e-up.sh` | `curl -fsS $IM_URL/health` 返回 200；`/im/v1/auth/config` 带 `team_name` |
-| 空白自部署实例（初始化、公开申请） | `kill "$BLANK_IM_PID"; rm -rf "$BLANK_DIR"` | `IM_DB_PATH="$BLANK_DIR/im.sqlite3" IM_UPLOAD_DIR="$BLANK_DIR/uploads" IM_PUBLIC_URL=http://127.0.0.1:18041 node apps/im-server/lib/main.js serve --host 127.0.0.1 --port 18041` | `/auth/config` 中 `setup_required: true`；初始化后返回团队名 |
-| 隔离 Desktop 宿主（内置本机 IM 与 Node） | `apps/desktop/target/debug/crewden-desktop --isolated-root "$ISO_ROOT" --stop` | `python3 scripts/build-desktop-archives.py --platform darwin-arm64 --output-dir "$SEED_DIR" && CREWDEN_SUPPRESS_OS_OPEN=1 apps/desktop/target/debug/crewden-desktop --isolated-root "$ISO_ROOT" --seed-archives-dir "$SEED_DIR" --headless-host` | `/desktop/internal/status` 返回 `ready: true`；`GET /desktop/v1/workspaces` 中的条目带 `team_name` |
-| 迁移副本验证 | `rm -rf "$MIG_COPY"` | 把 feat-930 时代的 Solo 库和多用户库复制到 `$MIG_COPY`，用非本机方式启动 im-server 指向该副本 | 启动成功；不再存在 `personal:` 行；`direct_key` 唯一；原私有内容只对原参与者可读 |
-| iOS 模拟器 | 关闭模拟器 | `xcodebuild -scheme NanoIM -destination 'platform=iOS Simulator,name=iPhone 16'` 后安装运行，连接隔离 IM | 能完成邀请加入与审批旅程 |
+| 隔离源码栈（普通共享 Web/后端旅程：公开申请、等待、审批、`/join`、官网入口、停用与隐私矩阵） | `./scripts/e2e-down.sh` | `./scripts/e2e-up.sh` | `curl -fsS $IM_URL/health` 返回 200；`/im/v1/auth/config` 返回 `team_name` 与 `public_application_enabled` |
+| 真实 macOS 打包 Desktop 安装产物（`Crewden.app` 主窗口，必验：开箱命名团队、原地邀请、团队切换器、跨团队导入、导出迁移包；不得用 `--headless-host` 替代） | `"$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop && rm -rf "$ISO_ROOT" "$PKG_DIR"` | `cargo build --release --manifest-path apps/desktop/Cargo.toml && python3 scripts/package-macos-desktop.py --binary apps/desktop/target/release/crewden-desktop --out-dir "$PKG_DIR" --app-out "$PKG_DIR/Crewden.app" --skip-dmg && "$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT"` | 真实主窗口打开免登录进入 `<称呼>的团队`；`/desktop/internal/status` `ready: true`；`GET /desktop/v1/workspaces` 返回服务端 `team_name`；导出的 `crewden-im-migration-*.tar.gz` 完整生成 |
+| 真实 Docker 容器（必验：空白自部署初始化 + 用导出 `.tar.gz` 内 `docker-compose.yml` 启动真实构建镜像；不得用源码 Node 进程等效替代） | `CREWDEN_IM_IMAGE="crewden-im:feat-934" IM_PORT=18014 docker compose -p feat934-mig -f "$MIG_DIR/crewden-im-migration/docker-compose.yml" down -v --remove-orphans; IM_PORT=18012 docker compose -f docker-compose.yml down -v --remove-orphans; rm -rf "$MIG_DIR"` | 本地有 Docker 时：`docker build -t crewden-im:feat-934 .`，① 按 `docker-compose.yml` 启空白实例验 `setup_required: true`、初始化设团队名与默认关闭公开申请；② `tar -xzf "$EXPORT_TAR_GZ" -C "$MIG_DIR"` 后在 `crewden-im-migration/` 执行 `CREWDEN_IM_IMAGE=crewden-im:feat-934 IM_PORT=18014 docker compose -p feat934-mig up -d --pull never`。本机无 Docker 守护进程（如无 Docker Desktop 的 macOS）时，必须经 PR/分支运行同步更新后的 GitHub Actions `.github/workflows/docker-im.yml`（`ubuntu-24.04` 真实 Docker 运行时）取证；两处均不可用时记为未完成缺口 | 空白容器初始化后 `team_name` 生效且 `public_application_enabled: false`；迁移容器 `id -u == 1000`、`/data/.im_jwt_secret` 与 `/data/im_service.sqlite3` 权限 `600`、compose 无 `IM_REGISTRATION_MODE`、`/im/v1/auth/config` `setup_required: false`、所有者以 `team_role: "owner"` 登录并完整读回团队名、成员、历史消息、附件与头像 |
+| 迁移副本验证（`single-team-v1`） | `kill "$MIG_SRC_PID"; rm -rf "$MIG_COPY"` | 将 preview 基线版本生成的 Solo 库与多用户库（含同对参与者双空间单聊）复制到 `$MIG_COPY`，以隔离 `im-server` 启动指向该副本并验证幂等重启 | 启动与二次重启均成功；无 `personal:` 行；`direct_key` 唯一无冲突；原私有内容仅原参与者可读；`none` 成员转为 `pending` |
+| iOS 模拟器 | 关闭模拟器 | `xcodebuild -scheme NanoIM -destination 'platform=iOS Simulator,name=iPhone 16'` 后安装运行，连接隔离 IM | 邮箱/OAuth 按返回状态分流，完成粘贴邀请加入、等待页自动进入与聊天内 sheet 审批旅程 |
 
 **Review 驱动方式**：
 
-- G1 读 diff，跑 `pnpm --filter @nano/im-server test`、product-contracts 测试和迁移副本验证。
-- G2 用本机 `LLM_PROXY` 跑真实模型评测和 PA 问答。
-- G3 在上表的隔离现场，用 Playwright 驱动 Web 和 Desktop 主窗口，在 iOS 模拟器上手动操作，按 spec 场景逐条判定并录屏。
+- G1 读 diff，跑 `pnpm --filter @nano/im-server test`、`product-contracts` 测试、迁移副本验证与 D13 交接/隐私矩阵测试。
+- G2 用本机 `LLM_PROXY` 跑真实模型披露评测、PA 手册问答与缓存前缀验证。
+- G3 严格按载体分工验证并录屏：Web 共享旅程在隔离源码栈由 Playwright 驱动；Desktop 开箱/邀请/切换/导出必须操作真实打包 `Crewden.app` 主窗口；Docker 空白初始化与导出恢复必须以真实容器（本地 Docker 或 `.github/workflows/docker-im.yml` `ubuntu-24.04`）验证；iOS 在真实模拟器操作。
 
-**验收前置**：Node 24+、pnpm、Rust toolchain、Xcode 与 iOS 模拟器、Playwright Chromium + ffmpeg、本机 `LLM_PROXY`（`http://127.0.0.1:4000`），以及 feat-930 时代的 Solo 库与多用户库副本（无现成副本时由 worker 在 M1 中用 preview 基线版本生成并存入 evidence）。
+**验收前置**：Node 24+、pnpm、Rust toolchain、Xcode 与 iOS 模拟器、Playwright Chromium + ffmpeg、本机 `LLM_PROXY`（`http://127.0.0.1:4000`）、Docker daemon 或 GitHub Actions `docker-im.yml` 运行权限（缺则显式记为未完成缺口，不降级替代），以及 preview 基线生成的 Solo 库与多用户库副本（由 worker 在 M1 中生成并存入 evidence）。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | 单层团队模型与全端术语收敛 | — | A | `apps/im-server/**`（判定、迁移、准入、停用、团队设置、本机 bootstrap 与团队托管、Docker 导出）；`packages/product-contracts/**` 与 `apps/desktop/src/generated_*`；`apps/desktop/src/{config,host_server,local_im}.rs`；`apps/node/src/{solo-bridge,local-admin-cli}.ts`；Web 中除 M2 页面外的全部文案与准入判定（user-menu、account、me、people、chat 首用、router、solo-mode、remote-access、invites card、bridge dialog、docker 导出、切换器、团队设置与初始化页团队名）；iOS 的成员判定、文案、团队名；`dsh-integration` 的 task-graphs 与 personal-security、`evals/pa_disclosure_review`、`nanoassistant-docs`；`docs/specs` 归并、`SPEC.md`、`vision.md`、运维与 README；依赖审批流的脚本 | `[reviewer]` spec 中“全端以团队为唯一组织概念”、“首次开箱得到本机托管团队”、“邀请链接加入即成员”（含持邀请时无需审批）、“团队内隐私”、“停用即退出”、“迁移与跨团队能力”各 Scenario 在 Web、Desktop、iOS 真实入口通过，界面不再出现个人空间、公司、申请加入公司；`[worker]` im-server、contracts、Web、Desktop Rust、iOS XCTest、dsh-integration 测试全绿；迁移副本验证和隐私矩阵测试通过；`rg 'personal:\|personal_space_enabled'` 只在迁移代码中命中；缓存前缀验证、披露审核评测和 PA 手册问答证据存入 evidence |
-| M2 | 加入体验：注册即申请、等待、聊天内审批与官网入口 | M1 | A | im-server 的 reject、`members?status=pending`、`join_requests_changed` 事件、invite-preview、redeem-invite；Web 的 register 四态、`/join`、等待与拒绝页、聊天列表待审批入口与弹层或抽屉、公开申请开关、官网入口；Desktop 失焦申请通知、粘贴邀请链接加入；iOS 的等待与拒绝页、聊天列表待审批 sheet、粘贴或通用链接加入 | `[reviewer]` spec 中“公开申请在注册入口一步完成并由管理员就地审批”（全部 5 个 Scenario）、“未开放加入方式时访客得到清晰指引”、“邀请链接无效时给出可行动说明”、“客户端粘贴邀请链接加入团队”、“官网只负责下载”两个 Scenario 在真实产品通过；原型 must-match 行在 Web 宽屏与窄屏兑现，体验独立评价通过；三条关键旅程录屏完成；`[worker]` im-server、Web、Desktop、iOS 测试全绿；保存原型对照截图并在 review.md 记录证据位置 |
+| M1 | 单层团队模型、基础准入与全端术语收敛 | — | A | `apps/im-server/**`（单层判定、`single-team-v1` 迁移、D13 `conversation_historical_readers` 与交接清理、`pending\|active\|rejected\|suspended` 状态与 `/company/join` 410、全模式邀请直入 `active`、`team_settings`、`/auth/config` 与 `/auth/me` 含 `pending_request_count`、停用全量吊销与受限会话、本机 bootstrap 命名团队、Docker 导出简化与 `.github/workflows/docker-im.yml` 同步、空白初始化团队名）；`packages/product-contracts/**` 与 `apps/desktop/src/generated_*`；`apps/desktop/src/{config,host_server,local_im}.rs`；`apps/node/src/{solo-bridge,local-admin-cli}.ts`；Web 全端术语、团队名、团队切换器、单人精简投影、团队设置、初始化页团队名及过渡态认证/状态页（`/register` 无视模式携带 `?invite=` 直入 `active`、`/membership` 移除申请/个人使用按钮并展示基础等待/停用态、`/settings/company` 保留批准入口）；iOS 成员判定、文案、团队名与基础状态页分流；`dsh-integration`（task-graphs 与 personal-security）、`evals/pa_disclosure_review`、`nanoassistant-docs`；`SPEC.md`、`vision.md`、运维文档、README 与依赖审批流的脚本（**`docs/specs/**` canonical 归并推迟至 M2 完成后统一执行**） | `[reviewer]` 仅验 M1 独立可运行的 Scenario 子集：① `全端以「团队」作为唯一的组织概念`（全 2 个 Scenario）；② `Desktop 首次开箱得到一个只有自己的本机托管团队`（全 2 个 Scenario，**真实 `Crewden.app` 主窗口**）；③ `邀请链接加入即成为成员` 第 1 个 Scenario（`持有效邀请链接注册直接进入团队`）；④ `公开申请在注册入口一步完成` 第 1 个 Scenario（`管理员开启或关闭公开申请` 生效，过渡期可经设置页完成审批）；⑤ `团队内的隐私只由助手可见范围与会话成员决定`（含 PA 两档可见性与 D13 交接历史只读边界）；⑥ `停用即退出团队访问`；⑦ `迁移与跨团队能力沿用团队语义`（全 3 个 Scenario，**真实 `Crewden.app` + 真实 Docker 容器/CI `docker-im.yml`**）。界面不再出现个人空间、公司、申请加入公司；`[worker]` im-server、contracts、Web、Desktop Rust、iOS XCTest、dsh-integration 测试全绿；`single-team-v1` 迁移副本（含双空间同对 `direct_key` 冲突与二次幂等重启）、隐私矩阵及 D13 四类节点交接测试通过；`.github/workflows/docker-im.yml`（或本地 Docker）容器冒烟通过；`rg 'personal:\|personal_space_enabled'` 只在迁移代码中命中；缓存前缀验证、披露审核评测和 PA 手册问答真实模型证据存入 evidence |
+| M2 | 加入体验重做（注册即申请、等待、聊天内审批、官网与跨源邀请）与契约归并 | M1 | A | im-server 的 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`；Web 替换 M1 过渡页为完整 `/register` 四态、`/join`（含官网/跨源邀请链接安全目标确认与失效态）、5 秒轮询等待与拒绝页（拒绝态粘贴邀请恢复）、聊天列表顶部待审批入口与浮层/底部抽屉（单人本机团队开启公开申请或有 pending 时不受精简隐藏）、官网首页下载加「加入团队」；Desktop 失焦每条申请提醒一次、粘贴邀请链接加入；iOS 等待/拒绝/停用状态页（含邮箱/OAuth 按状态分流与轮询）、聊天列表待审批 sheet、粘贴或通用链接加入；**全量 17 份 delta-spec 归并入 `docs/specs/**`** | `[reviewer]` 验 M2 Scenario 子集：① `邀请链接加入即成为成员` 第 2、3 个 Scenario（失效邀请页、Desktop/iOS 粘贴邀请链接加入）；② `公开申请在注册入口一步完成，并由管理员就地审批` 第 2~5 个 Scenario（注册即申请、聊天内审批/拒绝、获批自动进入、拒绝明确且可凭邀请恢复，含单人本机团队开启公开申请与关闭后留存 pending 情形）；③ `未开放加入方式时访客得到清晰指引`；④ `官网只负责下载，官方 IM 按团队规则加入`（全 2 个 Scenario，含从官网粘贴自部署团队邀请链接安全前往目标且不带官网凭据）。原型全部 `must-match` 行在 Web 1280/390 兑现且体验独立评价通过；三条关键旅程录屏完成（Desktop 录屏取自真实 `Crewden.app`）；`[worker]` im-server、Web、Desktop、iOS 测试全绿；保存原型对照截图并在 `review.md` 记录证据位置；`python3 scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 通过且 `docs/specs/**` 归并一致 |

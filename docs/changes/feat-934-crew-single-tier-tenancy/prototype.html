@@ -554,9 +554,16 @@ body.mark-new .static-bg::after { content: '现有界面背景（静态）'; pos
     <button type="button" class="im-membership-secondary" data-paste-open>已有邀请链接？粘贴链接</button>
     <form class="join-paste" data-paste-form hidden novalidate>
       <div class="im-auth-field"><div class="im-auth-label-row"><label>邀请链接</label></div>
-        <div class="im-auth-email-row"><div class="im-auth-input-shell"><input data-paste-input placeholder="粘贴团队成员发给你的链接" autocomplete="off"></div><button type="submit" class="im-auth-code-btn">继续</button></div>
+        <div class="im-auth-email-row"><div class="im-auth-input-shell"><input data-paste-input placeholder="粘贴团队成员发给你的链接（含自部署/本机团队链接）" autocomplete="off"></div><button type="submit" class="im-auth-code-btn">继续</button></div>
       </div>
       <p class="im-auth-alert" data-paste-error hidden></p>
+      <div class="im-auth-admin-notice" data-cross-confirm hidden style="display:grid;gap:10px;padding:12px 14px">
+        <div style="font-size:13px;line-height:1.55">将前往目标团队服务 <strong data-cross-host></strong> 完成加入，不会携带当前站点的任何登录状态。</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button type="button" class="company-action" data-cross-cancel>取消</button>
+          <button type="button" class="company-action company-action--primary" data-cross-go>前往目标团队</button>
+        </div>
+      </div>
     </form>
   </div>
 </template>
@@ -721,12 +728,37 @@ function mountPaste(container) {
   const form = container.querySelector('[data-paste-form]');
   const input = container.querySelector('[data-paste-input]');
   const err = container.querySelector('[data-paste-error]');
+  const confirmBox = container.querySelector('[data-cross-confirm]');
+  const crossHost = container.querySelector('[data-cross-host]');
+  const crossCancel = container.querySelector('[data-cross-cancel]');
+  const crossGo = container.querySelector('[data-cross-go]');
+  confirmBox.style.display = 'none';
   open.addEventListener('click', () => { open.hidden = true; form.hidden = false; input.focus(); });
+  crossCancel.addEventListener('click', () => { confirmBox.hidden = true; confirmBox.style.display = 'none'; input.focus(); });
+  crossGo.addEventListener('click', () => { confirmBox.hidden = true; confirmBox.style.display = 'none'; state.s1 = 'invite'; go('s1'); });
   form.addEventListener('submit', e => {
     e.preventDefault();
+    err.hidden = true;
+    confirmBox.hidden = true; confirmBox.style.display = 'none';
     const v = input.value.trim();
     if (!v) { err.textContent = '请粘贴邀请链接。'; err.hidden = false; return; }
+    if (/^(javascript|data|file):/i.test(v)) { err.textContent = '不支持该链接协议，请粘贴完整的 http(s) 邀请链接。'; err.hidden = false; return; }
     if (/expired/i.test(v)) { state.s3 = 'expired'; go('s3'); return; }
+    if (/^https?:\/\//i.test(v)) {
+      try {
+        const u = new URL(v);
+        if (u.username || u.password || !u.searchParams.get('invite')) {
+          err.textContent = '无法识别该邀请链接，请确认链接包含有效邀请码。'; err.hidden = false; return;
+        }
+        if (u.origin !== location.origin) {
+          crossHost.textContent = u.host;
+          confirmBox.hidden = false; confirmBox.style.display = 'grid';
+          return;
+        }
+      } catch {
+        err.textContent = '邀请链接格式无效。'; err.hidden = false; return;
+      }
+    }
     state.s1 = 'invite'; go('s1');
   });
 }
