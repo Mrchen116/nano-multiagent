@@ -37,7 +37,7 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 ## 回归与运行边界
 
 - 完整运行时1531项首轮1480通过/49失败/2既有跳过；49项对照复跑当前7通过/42失败、干净preview基线5通过/44失败，当前42失败全部基线共有，当前独有0。独立G1已读原始JSON，不修改无关产品或弱化断言。详见 [基线对照](M2/regression-baseline.md)，不能宣称全仓CI全绿。
-- Python工具318、Node架构/契约21、Web全量1728及后续认证127、Rust全部library项与显式HTTP/Node集成、iOS34及后续10+9、Windows协议、生成契约、build/typecheck、ruff、平台检查均有通过证据。
+- Python工具318、Node架构/契约21、Web全量1728及后续认证127、Rust全部library项与显式HTTP/Node集成、iOS34及后续10+9、生成契约、build/typecheck、ruff、平台检查均有通过证据。Windows可执行/DACL专项在macOS按既有条件跳过2项，本轮未运行Windows实机，不把此项记为通过。
 - 最终真实Docker CI [48820355920](https://github.com/Mrchen116/nano-multiagent/actions/runs/48820355920) 在edc7987b4成功；原始job150107206106记录ALL DOCKER RUNTIME SMOKE TESTS PASSED，空白初始化与导出迁移真实容器通过，仅validation_only，无镜像发布。
 - G3完整报告 `/Users/czj/.cache/nano-evidence/journeys/feat-934-m2-g3/README.md`；单人仅owner开启公开申请、有pending后关闭申请仍可审批、跨源确认、Web/iOS分页、真实iOS邀请切服与自动进入均已亲看。
 

@@ -40,4 +40,4 @@
 | `packages/dsh-integration/tests/proactive-dreaming-feedback.test.ts` | 1 |
 | `packages/dsh-integration/tests/worker-tools-bridge-and-cli-skills.test.ts` | 1 |
 
-其他交付检查：Python工具318通过、Node架构/契约21通过；ruff check/format、Windows协议、生成契约、平台对齐检查通过。Web全量1728通过后，修订认证面定向127通过；IM全量受影响失败已按M1记录闭环，M2新增路由/申请事件另有通过证据。真实旅程与Rust补验见review和各平台progress。
+其他交付检查：Python工具318通过、Node架构/契约21通过；ruff check/format、生成契约、平台对齐检查通过；Windows可执行/DACL专项在macOS按既有条件跳过2项，非实机通过。Web全量1728通过后，修订认证面定向127通过；IM全量受影响失败已按M1记录闭环，M2新增路由/申请事件另有通过证据。真实旅程与Rust补验见review和各平台progress。
