@@ -7,7 +7,7 @@
 - [x] 按 verify-context-cache-prefix 执行有界 root baseline 模型检查。
 - [x] 最新构建的 DSH root/child provider wire 重放完成并归集。
 - [x] 集中隔离活栈中让真实 PA 按需加载手册回答两轮问题，并观察普通团队 agent_creation 默认范围和实际创建轨迹。
-- [ ] 本机单人 `owner_only` 默认仍由真实 Desktop 隔离现场补验，不以非 Solo daily 团队替代。
+- [x] 本机单人 `owner_only` 默认仍由真实 Desktop 隔离现场补验，不以非 Solo daily 团队替代。
 
 ## 测试策略
 

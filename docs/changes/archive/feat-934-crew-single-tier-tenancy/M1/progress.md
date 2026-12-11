@@ -4,7 +4,7 @@
 
 - 设计基线：`d88e1b320`，Gate 2 Round 4 Approved。
 - 分支：`codex/feat-934-crew-single-tier-tenancy`，基于用户指定 preview 集成分支。
-- M1 实现已集成，正在独立审查与真实载体验收；尚未宣布 M1 可发布，不部署现有实例。canonical specs 留到 M2 归并。
+- M1 实施与独立 G1/G2/G3 均已 Approved；最终证据与版本见 [review.md](review.md)。以下按发生顺序保留实施记录，canonical specs 留到 M2 归并，不部署现有实例。
 
 ## 已实施
 

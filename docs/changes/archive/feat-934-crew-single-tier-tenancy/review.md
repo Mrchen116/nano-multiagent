@@ -5,8 +5,8 @@
 - 范围：一个 IM 服务一个团队、准入/对象隐私、迁移、Web/Desktop/iOS 加入体验与随包手册；按 design 的 G1/G2/G3 编组。
 - executed_base: `d88e1b320`；目标分支 `preview/desktop-solo-all-phases`，2026-12-12 已重新 fetch 确认未前移。
 - M1 validated_at: G1 `f174a81be`，G2 `54b4f6acf`，G3最终真实包 `ac303c3d8`；实际版本差异与补验见 [M1 review](M1/review.md)。M1 已 Approved。
-- M2 validated_at: G1 `edc7987b4`；G2 `3910ae2bd`，三份随包参考手册已实际投影并独立问答闭环；G3 仅通知显示/点击等待系统授权。
-- 整体结论：**Blocked (Inconclusive)**。实施、代码与 Context 审查已完成；其余真实旅程均通过，独立通知身份的系统授权待用户处理，尚未归档。
+- M2 validated_at: G1 `70a5de139`（代码）/`ef829c0c6`（最终delta和15份规范预归并）；G2 `3910ae2bd`，三份随包参考手册已实际投影并独立问答闭环；G3 最终 `70a5de139` 真包持续运行16分13秒后新申请通知/点击通过；代码后续仅文档收口。
+- 整体结论：**Approved**。实施、独立代码、Context、真实产品旅程与前端体验均已收口；15份canonical与独立审查预览逐字节一致。
 
 ## 审查结果
 
@@ -15,13 +15,13 @@
 | M1 单层权限、迁移、准入与跨团队功能 | change-code-review；feat934_m1_code_review；独立 full+closure | pass | f174a81be 无存活 findings，模型导入修复/部署顺序已复核；详见 M1 review |
 | M1 默认范围与随包手册实际可见内容 | agent-context-review；feat934_m1_context_review；独立 full+closure | pass | DSH实际手册读取+回复；Solo Codex CLI真实创建owner_only；详见 M1 review |
 | M1 指定真实旅程与全端体验 | product-journey-review + frontend-experience-review；feat934_m1_journey_review；独立 full+closure | pass | 真实 macOS 包、共享Web、iOS模拟器与Docker原始CI；ac303c3d8模型导入复验成功 |
-| M2 加入体验代码、契约与最终delta | change-code-review；feat934_m1_code_review；独立 full+closure | pass | edc7987b4 无存活 findings；Web独立30/30，认证127/127，原生焦点补丁与tray3/notification6独立复核，15份delta aligned；归并后再核对落点 |
+| M2 加入体验代码、契约与最终delta | change-code-review；feat934_m1_code_review；独立 full+closure | pass | 70a5de139 代码与ef829c0c6 delta无存活findings；认证127/127，tray3/notification7；15份规范归并逐字节匹配独立审查预览 |
 | M2 随包加入指引实际可见与理解 | agent-context-review；feat934_m1_context_review；独立 delta+closure | pass | 3910ae2bd真实DSH读取及产品回复，已登录iPhone导航缺项关闭；原始证据/tmp/feat934-context-evidence/m2/ |
-| M2 加入/等待/审批/恢复与原型对照 | product-journey-review + frontend-experience-review；feat934_m1_journey_review；独立 full+closure | inconclusive | 其余场景与1280/390对照已亲操作通过，唯Desktop原生申请通知显示及点击等待用户处理独立preview的系统通知授权 |
+| M2 加入/等待/审批/恢复与原型对照 | product-journey-review + frontend-experience-review；feat934_m1_journey_review；独立 full+closure | pass | 1280/390、真实Web/Desktop/iOS通过；用户授权preview通知后实测显示/点击/去重通过，70a5de139同PID自然驻留16分13秒后新申请通知及点击审批通过 |
 
 ## Findings 与关闭
 
-M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存活项。M2 G1/G2 已关闭下列问题；G3 仍在观察真实产品。
+M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存活项。M2 G1/G2/G3 已关闭下列问题；无存活阻塞项。
 
 - G1-M2-01：OAuth 授权期间邀请失效/需要邀请的返回码遗漏，已导向 /join 对应状态，先红后绿回归。
 - G1-M2-02：显式空邀请码被误当公开申请，现区分参数缺省与空值，空/全空白进入失效邀请页。
@@ -43,10 +43,25 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 
 ## 流程收口
 
-- 重要目标和关键设计覆盖：M1 已完成；M2 实施与G1/G2已完成。
-- 开放问题 / pending / inconclusive：仅M2 G3原生通知的系统授权后显示/点击观察。基线共有42项失败单列，不视为本unit已修或全仓CI通过。
-- 最终 delta 校对：待 M2 验收后统一归并 15 份 delta，并由 G1 校对。
+- 重要目标和关键设计覆盖：M1/M2 全部完成，G1/G2/G3 Approved。
+- 开放问题 / pending / inconclusive：无
+- 最终 delta 校对：15份delta已归并canonical，23新增/44修改/14移除；独立G1 Approved且实际文件逐字节匹配受审预览，docs_check通过。
 - 版本变化后保留 / 补验：按真实 diff 判定，见每项记录；不以提交号改变机械重跑全部。
 - 关键旅程录屏：M2目录下 `01-desktop-invite.mp4`（120秒）、`02-public-application.mp4`（101秒，双视角明确独立时间线）、`03-reject-recover.mp4`（91秒），均正常速度、完整解码并已自看关键帧；M1原始视频保留。
-- 测试资源：root保留daily IM52829、独立preview PID66310、专属模拟器DF35853D-07A6-4D38-A87B-29ED566DE68F、两浏览器通知验收会话，等待用户处理权限后继续最后观察并统一回收；不停止正式/Applications/Crewden.app PID50137或其它任务模拟器。未完成G3前保活现场。
+- 测试资源：全部依赖现场的观察已完成，由root回收本轮daily栈、独立preview与专属模拟器；正式Crewden与其他任务现场不在回收范围。回收结果另记交付收口。
 - 交付范围：完成 unit 后提交到用户指定 preview 目标的 draft PR，等待必需CI；不自动合并，不部署生产。worktree在PR合入前保留。
+
+## 通知补验进展（用户授权后）
+
+- 用户明确回复“我允许”后，仅开启独立 Crewden Review 934 的通知权限；正式 Crewden 未修改。真实新申请已弹出系统通知，点击进入聊天审批，处理其他申请未重复通知同一申请。
+- 长时间常驻发现 pending 快照沿用启动时 access token；`70a5de139` 复用现有串行刷新机制，在 admission 快照读取前更新凭据。真实HTTP回归先红后绿7/7，G1已独立Approved；没有改变WS会话或新增刷新循环。
+- 最新安装包构建与DMG打包成功（DMG SHA256 `7bfc7ddc8445a3d38cb8d79b05266abe3354274742c7b826333743f6fa31f44c`）。G3于01:41:31 JST在独立身份下确认最终包，保持原会话自然等待15分钟后复验。
+- G1已独立核对最终15份canonical预归并：23新增、44修改、14移除，Requirement归类、Purpose、索引和链接均通过；工作树规范尚未归并。
+
+## 最终通知闭环与证据有效性
+
+- G3在2026-12-12 01:57:25 JST实际提交m2_after_idle，距离同PID87392的启动时间16分13秒；原生banner立即出现，真实鼠标点击进入Join requests浮层54项。原件为G3目录下native-after-idle-banner/approvals截图及native-after-idle-delivery-click.log。
+- 提交前应用自然刷新过shared会话（01:56:17），提交后快照刷新时间01:57:25；没有人工重启、切服、注入token或改时钟。此观察证明超过15分钟的真实产品会话仍可通知，不宣称期间绝无内部重连/刷新；过期token路径由先红后绿的真实HTTP7/7回归另行覆盖。
+- G3历史通知权限等待、焦点与令牌缺陷均已关闭。此前视频记录的邀请、申请和拒绝恢复行为未受最后Rust通知修复影响，沿用其真实录像；最终通知另有新包实测。
+- 基线共有42项运行时失败仍单独列于M2/regression-baseline.md，不纳入本unit已修复成果，也不宣称全仓CI全绿。Windows2项在macOS跳过，未作Windows实机通过声明。
+- 原始测试结果119份保存于 `/Users/czj/.cache/nano-evidence/tests/feat-934/`；Context证据另存 `/Users/czj/.cache/nano-evidence/context/feat-934/`（未收录auth.json）；迁移、iOS及早期G3原件保存在 `/Users/czj/.cache/nano-evidence/raw/`。原临时路径在清理后不再作为活运行入口。

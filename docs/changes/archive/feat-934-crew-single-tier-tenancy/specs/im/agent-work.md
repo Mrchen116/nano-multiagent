@@ -13,7 +13,7 @@
 - **AND** 不附带与该聊天无关的整段全局执行轨迹
 
 #### Scenario: 查看员工整体工作
-- **WHEN** 全局 Agent 的管理者本人，或（当该全局普通 Agent 处于「团队公开」且其管理者为有效团队成员时）其他有效团队成员，或（当该全局普通 Agent 处于「项目级」且其管理者为有效团队成员时）当前与该 Agent 共享至少一个未解散私密群的有效团队成员进入该全局 Agent 的工作视图（完整权限边界见 [统一权限矩阵](../../../../specs/im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核)）
+- **WHEN** 全局 Agent 的管理者本人，或（当该全局普通 Agent 处于「团队公开」且其管理者为有效团队成员时）其他有效团队成员，或（当该全局普通 Agent 处于「项目级」且其管理者为有效团队成员时）当前与该 Agent 共享至少一个未解散私密群的有效团队成员进入该全局 Agent 的工作视图（完整权限边界见 [统一权限矩阵](../../../../../specs/im/auth-tenancy.md#requirement-agent-与个人助手按统一权限矩阵控制发现会话轨迹与披露审核)）
 - **THEN** 可以查看主 Agent 跨聊天的连续工作轨迹，辨认其读取、执行及委派过程
 - **AND** 若该全局 Agent 处于「私有」（`owner_only`）、处于「项目级」但查看者不在任何共同未解散私密群中、或属于个人助手（PA），非管理者访问其 Work 相关接口返回 404 且不接收其实时 `agent.work.updated` 事件。
 
@@ -25,7 +25,7 @@
 #### Scenario: Work 内容完整可见，原聊天仍按会话范围访问
 - **GIVEN** 主执行和子执行记录包含查看者未参与的聊天内容
 - **WHEN** 有该 Agent Work 查看资格的用户查看 Work，或从中点击来源聊天及受保护附件
-- **THEN** Work 的已有内容不按来源聊天过滤或遮盖；打开原聊天和受保护附件仍按[当前会话读取资格](../../../../specs/im/auth-tenancy.md#requirement-数据面按登录身份聊天成员与资源管理归属确定访问)单独判定，Work 可见不额外授予来源访问权。
+- **THEN** Work 的已有内容不按来源聊天过滤或遮盖；打开原聊天和受保护附件仍按[当前会话读取资格](../../../../../specs/im/auth-tenancy.md#requirement-数据面按登录身份聊天成员与资源管理归属确定访问)单独判定，Work 可见不额外授予来源访问权。
 
 #### Scenario: 非管理者持续查看工作进度
 - **GIVEN** 有效团队成员打开有权访问的「团队公开」或同项目「项目级」全局普通 Agent Work
@@ -34,7 +34,7 @@
 
 ### Requirement: Work 提供工作记录与原生轨迹两种查看方式
 
-此双视图要求适用于 Web 与 [Desktop 客户端](../../../../specs/im/desktop-client.md)（iPhone 提供原生 Crewden 工作记录与派工查阅，遵循原生 [iOS 客户端](../../../../specs/im/ios-client.md)契约）。`agent_work_sessions` 对 `global_main` 主会话同样记录 `runtime` 与热切换退场标记（`retired`）：对于使用本机外部 CLI 作为主运行引擎（`codex` / `claude` / `antigravity`）的会话，工作记录视图保持完整可读与持久回看，而 Web `trajectory/prepare` 与 Desktop 本地直读 `trajectory/authorize` 均返回结构化 `409 trajectory_unsupported_for_runtime` 响应并在界面呈现友好不可用说明（不报错、不白屏，也不伪造 DSH 轨迹）；跨主运行引擎热切换（同时支持 PA 与普通 Global Agent）完整保留历史会话记录及旧 DSH 会话的原生轨迹资格。
+此双视图要求适用于 Web 与 [Desktop 客户端](../../../../../specs/im/desktop-client.md)（iPhone 提供原生 Crewden 工作记录与派工查阅，遵循原生 [iOS 客户端](../../../../../specs/im/ios-client.md)契约）。`agent_work_sessions` 对 `global_main` 主会话同样记录 `runtime` 与热切换退场标记（`retired`）：对于使用本机外部 CLI 作为主运行引擎（`codex` / `claude` / `antigravity`）的会话，工作记录视图保持完整可读与持久回看，而 Web `trajectory/prepare` 与 Desktop 本地直读 `trajectory/authorize` 均返回结构化 `409 trajectory_unsupported_for_runtime` 响应并在界面呈现友好不可用说明（不报错、不白屏，也不伪造 DSH 轨迹）；跨主运行引擎热切换（同时支持 PA 与普通 Global Agent）完整保留历史会话记录及旧 DSH 会话的原生轨迹资格。
 
 #### Scenario: 查看当前主执行或关联执行的原生轨迹
 - **GIVEN** 全局 Agent 的 Work 已有主执行或关联执行（且对应执行会话属于 DSH 原生执行）

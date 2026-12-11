@@ -1,6 +1,6 @@
 # gateway (personal_assistant) Specification
 
-> 对齐: feat-932
+> 对齐: feat-934
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
 
@@ -10,7 +10,7 @@
 
 它对外承担的可观察职责:① 终端用户在任一通道发消息能被正确的 Agent 接受，single_thread 的回复回到原通道原目标，全局 Agent 自主摄取 Inbox 并显式选择发言目标; ② 群聊按各 Agent 配置与命令寻址规则触发;③ 运维者用启停命令把它当后台服务管理（含无任何 LLM API 配置时的纯本机外部 CLI 节点启动与就绪）; ④ IM 服务在线时它主动连出、注册节点、周期心跳、同步配置、中继 Web IM 消息;⑤ IM 离线时按模式保持本地自治，显式投递的可用性以目标链路为准;⑥ 进程重启后会话映射自动恢复,Heartbeat 错过周期不补跑；Cron 使用共享宿主持久调度并按一次性/周期语义及跨主运行引擎热切换后的最新活跃会话恢复。
 
-**显式不负责**：不实现 Agent Loop、不直接执行模型/工具、不代管原生执行日志；这些分别由 DSH 运行时或用户本机已安装的外部 CLI 原生执行循环负责。IM 拥有账号、私人/公司空间与聊天。Node 管理运行时子进程与分区路由；PA 通过产品 RuntimePort 接入，只有 `packages/dsh-integration` 使用公开 DSH exports，外部 CLI 主运行引擎仅由零 DSH 依赖的 `packages/cli-runtime` 承载。旧 Coding CLI 已退役，边界见 [SPEC](../../../SPEC.md)。
+**显式不负责**：不实现 Agent Loop、不直接执行模型/工具、不代管原生执行日志；这些分别由 DSH 运行时或用户本机已安装的外部 CLI 原生执行循环负责。IM 拥有账号、团队成员资格与聊天（一个 IM 服务即一个团队）。Node 管理运行时子进程与分区路由；PA 通过产品 RuntimePort 接入，只有 `packages/dsh-integration` 使用公开 DSH exports，外部 CLI 主运行引擎仅由零 DSH 依赖的 `packages/cli-runtime` 承载。旧 Coding CLI 已退役，边界见 [SPEC](../../../SPEC.md)。
 
 ## Canonical Areas
 
