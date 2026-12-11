@@ -27,3 +27,11 @@
 .usage-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; }
 .usage-page .usage-footnote { font-size:12px; margin-top:14px; }
 @media(max-width:650px) { .usage-page { padding:18px 16px 40px; }.usage-section{padding:18px}.usage-metrics,.usage-columns { grid-template-columns:1fr; }.usage-consent-compact{margin:0 16px}.usage-filters label {flex:1;}.usage-filters select{min-width:0;width:100%;} }
+/* Onboarding's general form rules must not turn an optional checkbox into a text field. */
+.usage-consent .usage-choice,
+.onboarding-card .usage-consent .usage-choice { display:flex; align-items:center; gap:9px; margin:0; width:fit-content; }
+.usage-consent .usage-choice input,
+.onboarding-card .usage-consent .usage-choice input { flex:0 0 16px; width:16px; height:16px; min-height:16px; margin:0; padding:0; }
+.usage-consent-compact { flex:0 0 auto; }
+.usage-consent-compact details[open] { max-height:180px; overflow-y:auto; }
+@media(max-width:650px) { .usage-filters label { flex:1 1 calc(50% - 12px); min-width:0; } }
