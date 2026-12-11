@@ -16,6 +16,7 @@ const FILE_PATH_TOOLS = new Set([
 
 const ATTACHMENT_TOOLS = new Set(['send_message', 'send_user_message']);
 const CREDENTIALS_BASENAME_RE = /^\.credentials\.yaml(?:[.\-~].*)?$/i;
+const ACP_SECRETS_BASENAME_RE = /^acp-worker-secrets\.json(?:[.\-~].*)?$/i;
 
 export interface CredentialGuardOptions {
   /** Shared node DSH root containing ordinary `.credentials.yaml` and per-PA `.credentials.yaml`. */
@@ -26,6 +27,8 @@ export interface CredentialGuardOptions {
   nodeCredentialsDir?: string;
   /** Exact node channel private key file path (`join(dirname(configPath), 'channel-credentials-v1.pem')`). */
   channelKeyPath?: string;
+  /** Exact host-managed custom ACP worker secrets file path (`join(ownerRoot, 'acp-worker-secrets.json')`). */
+  acpWorkerSecretsPath?: string;
   /** Dynamic list of temporary CLI credential directories currently active in this process. */
   getActiveTempCredentialDirs?: () => readonly string[];
   /** Optional platform override for cross-platform unit tests. */
@@ -197,6 +200,19 @@ export function isProtectedCredentialTarget(
     const keyCanonical = canonicalizeGuardPath(options.channelKeyPath, baseDir, { platform, homeDir });
     if (canonical === keyCanonical || (isSearchTool && isSameOrChild(keyCanonical, canonical, platform))) {
       return 'Access to the node credential private key (channel-credentials-v1.pem) is blocked.';
+    }
+  }
+
+  // 2b. Protect the node-managed local custom ACP worker secrets store (`acp-worker-secrets.json*`).
+  if (options.acpWorkerSecretsPath) {
+    const secretsCanonical = canonicalizeGuardPath(options.acpWorkerSecretsPath, baseDir, { platform, homeDir });
+    const secretsDir = dirname(secretsCanonical);
+    if (
+      canonical === secretsCanonical ||
+      (ACP_SECRETS_BASENAME_RE.test(base) && isSameOrChild(canonical, secretsDir, platform)) ||
+      (isSearchTool && isSameOrChild(secretsCanonical, canonical, platform))
+    ) {
+      return 'Access to host-managed custom ACP worker secrets (acp-worker-secrets.json) is blocked.';
     }
   }
 

@@ -1,4 +1,4 @@
-import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimes} from './worker-runtimes.js';
+import {agentWorkerPolicySchema, workerRuntimeCatalogItemSchema, workerRuntimeSchema} from './worker-runtimes.js';
 import {z} from 'zod';
 import {COLLABORATION_SCOPES} from './collaboration.js';
 import {agentHealthSummarySchema} from './agent-health.js';
@@ -17,7 +17,7 @@ const features = z.record(text,flag);
 const heartbeat = z.object({every:text.optional(),active_hours:z.object({start:text.optional(),end:text.optional(),timezone:text.optional()}).optional()});
 const summary = z.looseObject({
   agent_id:text,user_id:text.nullish(),owner_id:text,display_name:text,description:text,profile_version:z.int(),default_model:text.nullable(),
-  main_runtime:z.enum(workerRuntimes).optional(),
+  main_runtime:workerRuntimeSchema.optional(),
   workspace_root:text.nullable(),workspace_is_default:flag.nullable(),node_id:text.nullish(),node_name:text.nullish(),
   node_status:text.nullish(),avatar_variant:z.int().nullish(),updated_at:text.nullish(),
   health:agentHealthSummarySchema.nullish(),
@@ -34,7 +34,7 @@ export const nodeInfo = z.looseObject({
   relay_enabled:flag,reporting_enabled:flag,alias:text.nullable(),last_error:text.nullable(),update:nodeUpdateView.optional(),
 });
 const write = z.object({
-  main_runtime:z.enum(workerRuntimes).optional(),
+  main_runtime:workerRuntimeSchema.optional(),
   worker_policy:agentWorkerPolicySchema.nullish(),
   display_name:text,description:text.optional(),workspace_root:text.nullish(),skills:strings.optional(),
   skills_selection_mode:selection.nullish(),tool_allowlist:strings.optional(),collaboration_scope:scope.optional(),
@@ -63,8 +63,8 @@ export const catalog = z.looseObject({
 export const approvalView = z.object({inherited_approval_rules:inherited.nullable()});
 const savedModel = model.pick({name:true,display_name:true,provider_display_name:true}).extend({provider:text.optional(),source:z.enum(['explicit','inherited'])});
 const display = z.looseObject({
-  main_runtime:z.enum(workerRuntimes).optional(),
-  worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(z.enum(workerRuntimes)).optional(),
+  main_runtime:workerRuntimeSchema.optional(),
+  worker_policy:agentWorkerPolicySchema.nullish(), revoked_runtimes:z.array(workerRuntimeSchema).optional(),
   profile_version:z.int(),derived_current:flag,models:z.array(savedModel),
   reasoning:z.object({value:text,source:z.enum(['explicit','inherited'])}).nullable(),
   features:z.array(z.object({key:text,label_i18n:text.optional(),help_i18n:text.optional(),enabled:flag.nullable(),source:text})),

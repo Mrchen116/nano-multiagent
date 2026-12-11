@@ -333,6 +333,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/participants/:user_id", ["DELETE": .none]),
         .init("/im/v1/conversations/:conversation_id/permissions/:request_id", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/threads/:root_id", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/nodes/:node_id/acp-workers/:runtime_id", ["PUT": .json, "DELETE": .none]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/rotate-token", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/retry", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/event-sources/:source_id/recent", ["GET": .none, "HEAD": .none]),

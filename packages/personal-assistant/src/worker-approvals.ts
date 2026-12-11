@@ -4,7 +4,15 @@ import type { NodeStore } from './store.js';
 
 interface Approval {
   requestId: string; sessionId: string; callId?: string; toolName: string; reason?: string; summary?: string;
-  worker?: WorkerPermissionRequest['worker']; isMainAgent?: boolean; expiresAt?: number;
+  worker?: {
+    workerId: string;
+    label: string;
+    runtime: WorkerPermissionRequest['worker']['runtime'];
+    runtimeDisplayName?: string;
+    runtime_display_name?: string;
+    isMainAgent?: boolean;
+  };
+  isMainAgent?: boolean; expiresAt?: number;
   toolInput?: {arguments: Record<string, unknown>}; input?: Record<string, unknown>; lifecycle_revision?: number;
 }
 interface Pending {
@@ -61,11 +69,19 @@ export class WorkerApprovals {
 
   private async publish(request: Approval, agentId: string, revision: number): Promise<string> {
     const agentCfg = this.options.agents.find(a => a.agentId === agentId);
-    const workerMeta: WorkerPermissionRequest['worker'] = request.worker ?? {
-      workerId: request.sessionId,
-      label: agentCfg?.displayName ?? agentId,
-      runtime: (agentCfg?.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? agentCfg.mainRuntime : 'codex'),
-    };
+    const runtimeDisplayName = request.worker?.runtimeDisplayName ?? request.worker?.runtime_display_name;
+    const workerMeta: WorkerPermissionRequest['worker'] = request.worker
+      ? {
+          workerId: request.worker.workerId,
+          label: request.worker.label,
+          runtime: request.worker.runtime,
+          ...(runtimeDisplayName ? { runtime_display_name: runtimeDisplayName } : {}),
+        }
+      : {
+          workerId: request.sessionId,
+          label: agentCfg?.displayName ?? agentId,
+          runtime: (agentCfg?.mainRuntime && agentCfg.mainRuntime !== 'dsh' ? agentCfg.mainRuntime : 'codex'),
+        };
     const reasonText = request.reason ?? request.summary ?? `Allow ${request.toolName}?`;
     const expiresAt = request.expiresAt ?? Date.now() + 10 * 60 * 1000;
     request.expiresAt = expiresAt;

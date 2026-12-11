@@ -3,14 +3,20 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import type { WorkerModelOption, WorkerRuntime, RuntimeWorkerDetail, WorkUsage } from '@nano/product-contracts';
+import type {
+  ResolvedAcpWorkerLaunchConfig,
+  WorkerModelOption,
+  WorkerRuntime,
+  RuntimeWorkerDetail,
+  WorkUsage,
+} from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime } from '@nano/product-contracts';
 import { WorkerTurnDetails, codexItem, type CodexItem } from './work-details.js';
-import { findWindowsWorker, isWindowsBatch } from './worker-executable.js';
+import { findWindowsWorker, isWindowsBatch, resolveWorkerExecutable } from './worker-executable.js';
 import { nativeCliEnvironment } from './cli-environment.js';
 import { CliProcess, acknowledged } from './cli-process.js';
+import { runAcpV1Worker } from './acp-driver.js';
 import {
-  identifyHostedAcpTool,
   hostedWorkerMcp,
   WorkerPermissions,
   type HostedMcpServerSpec,
@@ -22,6 +28,8 @@ import { isNativeSubagentToolName } from './auth-probe.js';
 export type CliEndState = 'completed' | 'failed' | 'interrupted';
 export interface CliWorkerOptions {
   runtime: Exclude<WorkerRuntime, 'dsh'>;
+  acpLaunch?: ResolvedAcpWorkerLaunchConfig;
+  redact?: (text: string) => string;
   cwd: string;
   sessionId?: string;
   model?: string;
@@ -47,7 +55,7 @@ export interface CliWorkerOptions {
 }
 
 // Keep report order, including the terminal report after a refusal on the same stdout stream.
-class TurnEvents {
+export class TurnEvents {
   active?: string;
   private delivery = Promise.resolve();
   private terminal = Promise.withResolvers<void>();
@@ -799,649 +807,74 @@ async function claude(options: CliWorkerOptions, executable: string) {
   };
 }
 
-const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
-const ANTIGRAVITY_MAX_TOOL_TEXT = 16_000;
-
-function normalizeAcpToolName(title?: string, kind?: string) {
-  const trimmed = title?.trim();
-  if (trimmed) {
-    return trimmed
-      .replace(/^Run(?:ning)?\s+/i, '')
-      .replace(/\?$/, '')
-      .trim() || trimmed;
-  }
-  return typeof kind === 'string' && kind.trim() ? kind.trim() : undefined;
-}
-
-function sanitizeAcpToolOutput(value: unknown): unknown {
-  if (typeof value === 'string') {
-    if (/^data:image\//i.test(value)) return '[image omitted]';
-    return value.length > ANTIGRAVITY_MAX_TOOL_TEXT
-      ? `${value.slice(0, ANTIGRAVITY_MAX_TOOL_TEXT)}…`
-      : value;
-  }
-  if (Array.isArray(value)) return value.map(sanitizeAcpToolOutput);
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    if (record.type === 'content' && record.content !== undefined) {
-      return sanitizeAcpToolOutput(record.content);
-    }
-    if (record.type === 'image') return { type: 'image', omitted: true };
-    return Object.fromEntries(
-      Object.entries(record).map(([key, item]) => [
-        key,
-        key === 'data' && typeof record.mimeType === 'string' && record.mimeType.startsWith('image/')
-          ? '[image omitted]'
-          : sanitizeAcpToolOutput(item),
-      ]),
-    );
-  }
-  return value;
-}
-
-function normalizeAntigravityAuthError(error: unknown): Error {
-  const code = (error as { code?: unknown } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
-  if (code === -32000 || /No browser is available here|not logged in|not signed in|sign in/i.test(message)) {
-    return new Error(`Antigravity CLI is not signed in on this machine: ${message}`);
-  }
-  return error instanceof Error ? error : new Error(message);
-}
-
-interface AcpPromptResult {
-  stopReason?: string;
-  usage?: {
-    inputTokens?: unknown;
-    outputTokens?: unknown;
-    cachedReadTokens?: unknown;
-  };
-}
-
-interface TrackedAcpTool {
-  name: string;
-  explicitName?: string;
-  title?: string;
-  kind?: string;
-  rawInput?: Record<string, unknown>;
-  locations?: { path?: string }[];
-}
-
 async function antigravity(options: CliWorkerOptions, executable: string) {
-  const hosted = hostedWorkerMcp(options.mcp, options.computer, options.plugins, options.thread, options.hostMcp);
-  const runtimeTmp = await mkdtemp(join(tmpdir(), 'nano-agy-tmp-'));
-  const proc = new CliProcess(executable, ['acp', '--process-per-session'], options.cwd, {
-    env: {
-      ...options.runtimeEnv,
-      SSH_CLIENT: undefined,
-      SSH_CONNECTION: undefined,
-      SSH_TTY: undefined,
-      BROWSER: undefined,
-      AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
-      NO_COLOR: '1',
-      PYTHONUNBUFFERED: '1',
-      ...(process.platform === 'win32' ? { TEMP: runtimeTmp, TMP: runtimeTmp } : { TMPDIR: runtimeTmp }),
-    },
-    onStdoutLine: (line) =>
-      line.startsWith('Open the following link to authenticate')
-        ? new Error('Antigravity CLI is not signed in on this machine. Run agy login first.')
-        : undefined,
-    onCleanup: () => rm(runtimeTmp, { recursive: true, force: true }),
+  return runAcpV1Worker({
+    options,
+    executable,
+    args: ['acp', '--process-per-session'],
+    displayName: 'Antigravity',
+    isAntigravity: true,
+    mode: 'auto',
+    events: new TurnEvents(options),
+    actionTarget,
+    redact: options.redact,
   });
-  const events = new TurnEvents(options);
-  let sessionId = options.sessionId ?? '';
-  let nextId = 0;
-  let msgSeq = 0;
-  let model: string | undefined;
-  let supportsAppend = false;
-  let sentInitialInstructions = Boolean(options.sessionId);
-  let stopping = false;
-  let inFlightPrompts = 0;
-  let assistantDraft = '';
-  let lastAssistantText = '';
-  const trackedTools = new Map<string, TrackedAcpTool>();
-  const settledToolIds = new Set<string>();
-
-  const freshStats = () => ({
-    contextUsed: undefined as number | undefined,
-    contextWindow: undefined as number | undefined,
-    totalInput: 0,
-    totalOutput: 0,
-    totalCacheRead: 0,
-    settledPrompts: 0,
-    allPromptsReportedTokens: true,
-    allPromptsReportedCache: true,
-    highestSettledId: 0,
-    outcome: undefined as { state: CliEndState; stopReason?: string; error?: string } | undefined,
-  });
-  let stats = freshStats();
-
-  const flushAssistant = () => {
-    if (!assistantDraft) return;
-    lastAssistantText = assistantDraft;
-    events.details.message(`assistant:${++msgSeq}`, 'assistant', assistantDraft);
-    assistantDraft = '';
-  };
-
-  const settleOpenTools = (state: CliEndState) => {
-    for (const [callId, entry] of trackedTools) {
-      settledToolIds.add(callId);
-      if (state === 'completed') {
-        events.details.toolEnd(callId, entry.name, lastAssistantText || 'Awaiting parent response', false, {
-          args: entry.rawInput,
-        });
-      }
-    }
-    trackedTools.clear();
-  };
-
-  const buildTurnUsage = (): WorkUsage | null => {
-    const out: WorkUsage = {};
-    if (stats.contextUsed !== undefined) out.context_used = stats.contextUsed;
-    if (stats.contextWindow !== undefined) out.context_window = stats.contextWindow;
-    if (inFlightPrompts === 0 && stats.settledPrompts > 0 && stats.allPromptsReportedTokens) {
-      out.output = stats.totalOutput;
-      out.total_tokens = stats.totalInput + stats.totalOutput;
-      if (stats.allPromptsReportedCache) {
-        out.cache_read_tokens = stats.totalCacheRead;
-        out.cache_total_input_tokens = stats.totalInput;
-      }
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  };
-
-  function settlePrompt(
-    turnId: string,
-    rpcId: number,
-    reply: { result?: AcpPromptResult } | { error: unknown; interrupted: boolean },
-  ) {
-    inFlightPrompts = Math.max(0, inFlightPrompts - 1);
-    if (events.active !== turnId) return;
-    stats.settledPrompts++;
-    const usage = 'error' in reply ? undefined : reply.result?.usage;
-    if (usage && tokenCount(usage.inputTokens) && tokenCount(usage.outputTokens)) {
-      const cacheRead = tokenCount(usage.cachedReadTokens) ? usage.cachedReadTokens : undefined;
-      stats.totalInput += usage.inputTokens + (cacheRead ?? 0);
-      stats.totalOutput += usage.outputTokens;
-      if (cacheRead !== undefined) stats.totalCacheRead += cacheRead;
-      else stats.allPromptsReportedCache = false;
-    } else {
-      stats.allPromptsReportedTokens = false;
-      stats.allPromptsReportedCache = false;
-    }
-    if (rpcId >= stats.highestSettledId) {
-      stats.highestSettledId = rpcId;
-      if ('error' in reply) {
-        stats.outcome = reply.interrupted
-          ? { state: 'interrupted' }
-          : { state: 'failed', error: normalizeAntigravityAuthError(reply.error).message };
-      } else {
-        const stopReason = reply.result?.stopReason;
-        const state = stopping || stopReason === 'cancelled' ? 'interrupted'
-          : stopReason === 'refusal' || stopReason === 'error' ? 'failed' : 'completed';
-        stats.outcome = { state, stopReason };
-      }
-    }
-    if (inFlightPrompts > 0) return;
-    flushAssistant();
-    const outcome = stats.outcome;
-    const state: CliEndState = stopping ? 'interrupted' : (outcome?.state ?? 'completed');
-    const replyText =
-      state === 'interrupted'
-        ? 'Antigravity turn interrupted'
-        : outcome?.error
-          ? outcome.error
-          : lastAssistantText || `Antigravity turn ${outcome?.stopReason ?? state}`;
-    settleOpenTools(state);
-    events.end(turnId, state, replyText, buildTurnUsage());
-  }
-
-  function endSessionTurn(state: CliEndState, text: string) {
-    if (!events.active) return;
-    settleOpenTools(state);
-    // Pending prompts already suppress partial totals in buildTurnUsage.
-    events.end(events.active, state, text, buildTurnUsage());
-    inFlightPrompts = 0;
-  }
-
-  const request = async <T>(method: string, params: unknown) => {
-    const id = ++nextId;
-    try {
-      return await proc.request<T>(id, { jsonrpc: '2.0', id, method, params }, `Antigravity ${method}`);
-    } catch (error) {
-      throw normalizeAntigravityAuthError(error);
-    }
-  };
-
-  proc.onExit = (error) => {
-    flushAssistant();
-    if (events.active) endSessionTurn(stopping ? 'interrupted' : 'failed', normalizeAntigravityAuthError(error).message);
-  };
-
-  proc.onMessage = ({ id, method, params, result, error }) => {
-    if (!method) {
-      proc.resolve(id, result, error);
-      return;
-    }
-    if (id !== undefined) {
-      if (method === 'session/request_permission') {
-        const rawCall = (params?.toolCall ?? {}) as {
-          toolCallId?: string;
-          name?: string;
-          toolName?: string;
-          title?: string;
-          kind?: string;
-          rawInput?: unknown;
-          locations?: { path?: string }[];
-        };
-        const opts = (Array.isArray(params?.options) ? params.options : []) as {
-          optionId?: string;
-          kind?: string;
-          name?: string;
-        }[];
-        const optionId = (kind: string) => {
-          const id = opts.find((option) => option.kind === kind)?.optionId;
-          return id && opts.filter((option) => option.optionId === id).length === 1 ? id : undefined;
-        };
-        const allow = optionId('allow_once');
-        const reject = optionId('reject_once');
-        const reply = (optionId?: string) => {
-          const outcome = optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
-          if (!proc.ended) void proc.write({ jsonrpc: '2.0', id, result: { outcome } }).catch(console.error);
-        };
-        const call = rawCall.toolCallId;
-        if (
-          !sessionId ||
-          params?.sessionId !== sessionId ||
-          !events.active ||
-          !events.permissions.open ||
-          !call ||
-          settledToolIds.has(call)
-        ) {
-          reply(reject);
-          return;
-        }
-        const cached = trackedTools.get(call);
-        const title = rawCall.title ?? cached?.title;
-        if (call.startsWith('interaction_')) {
-          reply();
-          events.report(
-            `question:${call}:${id}`,
-            details('Antigravity requested user input.', {
-              question: title || 'Choose an option',
-              options: opts.map((o) => o.name || o.optionId),
-            }),
-          );
-          return;
-        }
-        const kind = rawCall.kind ?? cached?.kind;
-        const names = [rawCall.name, rawCall.toolName, cached?.explicitName].filter((v): v is string => !!v);
-        const name = names[0] ?? normalizeAcpToolName(title, kind);
-        const fromRequest = rawCall.rawInput;
-        const rawInput = {
-          ...cached?.rawInput,
-          ...(fromRequest && typeof fromRequest === 'object' && !Array.isArray(fromRequest)
-            ? fromRequest
-            : {}),
-        };
-        const locations = (rawCall.locations ?? cached?.locations ?? [])
-          .map((loc) => loc.path)
-          .filter(Boolean);
-        const target = actionTarget(rawInput);
-        const path = target.Path ?? target.path ?? target.file_path;
-        const summary = {
-          kind,
-          input: target,
-          ...(locations.length && !(locations.length === 1 && locations[0] === path) ? { locations } : {}),
-        };
-        const report = (allowed: boolean, reason: string) =>
-          events.report(
-            `request:${call}:${id}`,
-            details(`Antigravity ${allowed ? 'allowed' : 'declined'} ${name ?? 'action'}.`, {
-              ...summary,
-              decision: reason,
-            }),
-          );
-        const titles = [rawCall.title, cached?.title]
-          .filter((v): v is string => !!v)
-          .map((t) => t.replace(/\?$/, ''));
-        const conflicting =
-          names.some((n) => n !== name) ||
-          (rawCall.kind && cached?.kind && rawCall.kind !== cached.kind) ||
-          (fromRequest != null && (typeof fromRequest !== 'object' || Array.isArray(fromRequest))) ||
-          (cached?.rawInput &&
-            fromRequest &&
-            Object.entries(fromRequest).some(
-              ([key, value]) => key in cached.rawInput! && !isDeepStrictEqual(cached.rawInput![key], value),
-            ));
-        if (!allow || !name || conflicting) {
-          reply(reject);
-          report(false, 'Missing single-use decision or unambiguous tool identity.');
-          return;
-        }
-        const hostedTool = identifyHostedAcpTool(hosted, names, titles, kind, rawInput);
-        if (hostedTool !== 'ordinary') {
-          reply(hostedTool === 'bound' ? allow : reject);
-          if (hostedTool === 'conflict') report(false, 'Conflicting host tool identity.');
-          return;
-        }
-        if (options.prohibitNativeSubagents && (isNativeSubagentToolName(name) || names.some(isNativeSubagentToolName))) {
-          reply(reject);
-          report(false, 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.');
-          return;
-        }
-        const hasTarget =
-          locations.length ||
-          Object.keys(target).some((key) => !['reason', 'type', 'toolSummary'].includes(key));
-        if (!Object.keys(rawInput).length || !hasTarget) {
-          reply(reject);
-          report(false, 'Missing target or tool arguments.');
-          return;
-        }
-        events.permissions.request(
-          id,
-          call,
-          {
-            name,
-            input: { ...rawCall, title, kind, rawInput, locations },
-            summary,
-          },
-          (decision) => {
-            reply(decision.allow ? allow : reject);
-            if (!decision.allow || decision.report) report(decision.allow, decision.reason);
-          },
-        );
-        return;
-      }
-      void proc
-        .write({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported worker host request' } })
-        .catch(console.error);
-      return;
-    }
-    if (method === '$/cancelRequest' && (!params?.sessionId || params.sessionId === sessionId))
-      events.permissions.cancel(params.id);
-    if (method !== 'session/update' || !sessionId || params?.sessionId !== sessionId) return;
-    const upd = params?.update;
-    if (!upd || typeof upd !== 'object') return;
-    if (upd.sessionUpdate === 'config_option_update') {
-      const updatedModel =
-        upd.id === 'model' && typeof upd.currentValue === 'string'
-          ? upd.currentValue
-          : Array.isArray(upd.configOptions)
-            ? upd.configOptions.find((entry: { id?: string; currentValue?: unknown }) => entry?.id === 'model')
-                ?.currentValue
-            : undefined;
-      if (typeof updatedModel === 'string' && updatedModel) {
-        model = updatedModel;
-        events.details.model = model;
-      }
-    }
-    if (!events.active) return;
-    switch (upd.sessionUpdate) {
-      case 'agent_message_chunk': {
-        const chunk = upd.content?.text;
-        if (typeof chunk === 'string' && chunk.length > 0) {
-          assistantDraft += chunk;
-          options.onStreamDelta?.(events.active, chunk);
-        }
-        break;
-      }
-      case 'tool_call':
-      case 'tool_call_update': {
-        const callId = typeof upd.toolCallId === 'string' ? upd.toolCallId : undefined;
-        if (!callId || settledToolIds.has(callId)) break;
-        flushAssistant();
-        const prev = trackedTools.get(callId);
-        const name =
-          prev?.name ??
-          (typeof upd.name === 'string' && upd.name ? upd.name : undefined) ??
-          (typeof upd.toolName === 'string' && upd.toolName ? upd.toolName : undefined) ??
-          normalizeAcpToolName(upd.title, upd.kind) ??
-          'tool';
-        const rawInput =
-          upd.rawInput !== undefined && typeof upd.rawInput === 'object' && upd.rawInput !== null
-            ? { ...prev?.rawInput, ...upd.rawInput }
-            : prev?.rawInput;
-        const entry: TrackedAcpTool = {
-          name,
-          explicitName: upd.name ?? upd.toolName ?? prev?.explicitName,
-          title: typeof upd.title === 'string' ? upd.title : prev?.title,
-          kind: typeof upd.kind === 'string' ? upd.kind : prev?.kind,
-          rawInput,
-          locations: Array.isArray(upd.locations) ? upd.locations : prev?.locations,
-        };
-        if (
-          (upd.rawInput && !isDeepStrictEqual(prev?.rawInput, rawInput)) ||
-          ((upd.name || upd.toolName) && (upd.name ?? upd.toolName) !== prev?.explicitName) ||
-          (upd.kind && upd.kind !== prev?.kind) ||
-          (upd.title && upd.title !== prev?.title) ||
-          (upd.locations && !isDeepStrictEqual(prev?.locations, upd.locations))
-        )
-          events.permissions.cancelCall(callId);
-        trackedTools.set(callId, entry);
-        if (!prev) events.details.toolStart(callId, name, rawInput);
-        if (upd.status === 'completed' || upd.status === 'failed' || upd.status === 'cancelled') {
-          const rawOut = upd.content !== undefined ? upd.content : upd.rawOutput;
-          events.details.toolEnd(callId, name, sanitizeAcpToolOutput(rawOut), upd.status !== 'completed', {
-            reason: upd.status === 'cancelled' ? 'interrupted' : undefined,
-            args: rawInput,
-          });
-          events.permissions.cancelCall(callId);
-          trackedTools.delete(callId);
-          settledToolIds.add(callId);
-        }
-        break;
-      }
-      case 'usage_update': {
-        if (tokenCount(upd.used)) stats.contextUsed = upd.used;
-        if (tokenCount(upd.size) && upd.size > 0) stats.contextWindow = upd.size;
-        break;
-      }
-    }
-  };
-
-  try {
-    const initialized = await request<{
-      agentCapabilities?: {
-        sessionCapabilities?: { resume?: unknown };
-        _meta?: { antigravity?: { systemPrompt?: { append?: boolean } } };
-      };
-    }>('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: 'nano_worker', title: 'Nano worker', version: '1' },
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
-      },
-    });
-    supportsAppend = initialized?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-    const mcpServers = hosted.map(({ server: name, launch }) => ({
-      name,
-      command: launch.command,
-      args: launch.args,
-      env: Object.entries(launch.env).map(([name, value]) => ({ name, value })),
-    }));
-    const meta = supportsAppend
-      ? { _meta: { antigravity: { systemPrompt: { append: options.instructions } } } }
-      : {};
-    type SessionSetup = {
-      sessionId?: string;
-      modes?: { currentModeId?: string; availableModes?: { id?: string }[] };
-      configOptions?: { id?: string; category?: string; currentValue?: unknown; options?: unknown[] }[];
-    };
-    let setup: SessionSetup;
-    if (options.sessionId) {
-      if (!initialized?.agentCapabilities?.sessionCapabilities?.resume) {
-        throw new Error('Antigravity CLI does not support session/resume');
-      }
-      setup = await request<SessionSetup>('session/resume', {
-        sessionId: options.sessionId,
-        cwd: options.cwd,
-        mcpServers,
-        ...meta,
-      });
-      if (setup?.sessionId !== options.sessionId) {
-        throw new Error('Antigravity returned a different or empty session id');
-      }
-    } else {
-      setup = await request<SessionSetup>('session/new', {
-        cwd: options.cwd,
-        mcpServers,
-        ...meta,
-      });
-      if (!setup?.sessionId) throw new Error('Antigravity returned an empty session id');
-    }
-    sessionId = setup.sessionId;
-    if (!setup.modes?.availableModes?.some((entry) => entry?.id === 'auto')) {
-      throw new Error('Antigravity CLI does not offer auto permission mode');
-    }
-    await request('session/set_mode', { sessionId, modeId: 'auto' });
-    const modelConfigOption = setup.configOptions?.find((entry) => entry?.id === 'model' || entry?.category === 'model');
-    const effortConfigOption = setup.configOptions?.find(
-      (entry) => entry?.id === 'thought_level' || entry?.category === 'thought_level' || entry?.id === 'reasoning_effort',
-    );
-    const observedEfforts: string[] = [];
-    if (effortConfigOption && Array.isArray(effortConfigOption.options)) {
-      const flattenEfforts = (entries: unknown[]) => {
-        for (const item of entries) {
-          if (!item || typeof item !== 'object') continue;
-          const rec = item as Record<string, unknown>;
-          if (Array.isArray(rec.options)) { flattenEfforts(rec.options); continue; }
-          if (typeof rec.value === 'string' && rec.value.trim()) observedEfforts.push(rec.value.trim());
-        }
-      };
-      flattenEfforts(effortConfigOption.options);
-    }
-    const observedDefaultEffort =
-      typeof effortConfigOption?.currentValue === 'string' && effortConfigOption.currentValue.trim()
-        ? effortConfigOption.currentValue.trim()
-        : undefined;
-    const selectedModel = modelConfigOption?.currentValue;
-    if (modelConfigOption && Array.isArray(modelConfigOption.options)) {
-      const observed: WorkerModelOption[] = [];
-      const flatten = (entries: unknown[]) => {
-        for (const item of entries) {
-          if (!item || typeof item !== 'object') continue;
-          const rec = item as Record<string, unknown>;
-          if (Array.isArray(rec.options)) { flatten(rec.options); continue; }
-          const id = typeof rec.value === 'string' ? rec.value.trim() : '';
-          if (!id) continue;
-          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
-          observed.push({
-            id,
-            ...(name && name !== id ? { display_name: name } : {}),
-            ...(id === selectedModel ? { is_default: true } : {}),
-            ...(observedEfforts.length > 0 ? { reasoning_efforts: [...new Set(observedEfforts)] } : {}),
-            ...(observedDefaultEffort ? { default_reasoning_effort: observedDefaultEffort } : {}),
-          });
-        }
-      };
-      flatten(modelConfigOption.options);
-      if (observed.length > 0) options.onModelsObserved?.(observed, typeof selectedModel === 'string' && selectedModel ? selectedModel : null);
-    }
-    let modelSwitched = false;
-    if (options.model) {
-      if (options.model !== selectedModel) {
-        await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
-        modelSwitched = true;
-      }
-      model = options.model;
-      events.details.model = model;
-    } else if (typeof selectedModel === 'string' && selectedModel) {
-      model = selectedModel;
-      events.details.model = model;
-    }
-    if (options.reasoningEffort && (modelSwitched || options.reasoningEffort !== effortConfigOption?.currentValue)) {
-      const configId = typeof effortConfigOption?.id === 'string' && effortConfigOption.id
-        ? effortConfigOption.id
-        : 'thought_level';
-      await request('session/set_config_option', { sessionId, configId, value: options.reasoningEffort });
-    }
-  } catch (error) {
-    await proc.close();
-    throw error;
-  }
-
-  return {
-    sessionId,
-    async send(text: string): Promise<string | void> {
-      if (Buffer.byteLength(text, 'utf8') > ANTIGRAVITY_MAX_INPUT_BYTES) {
-        throw new Error(`Antigravity input exceeds ${ANTIGRAVITY_MAX_INPUT_BYTES}-byte limit`);
-      }
-      if (proc.ended) throw new Error('Worker process is closing');
-      const messageId = randomUUID();
-      const wireText =
-        !supportsAppend && !sentInitialInstructions
-          ? ((sentInitialInstructions = true), `${options.instructions}\n\n---\n\n${text}`)
-          : text;
-      const startsTurn = !events.active;
-      if (startsTurn) {
-        stats = freshStats();
-        inFlightPrompts = 0;
-        assistantDraft = '';
-        lastAssistantText = '';
-        trackedTools.clear();
-        events.begin(messageId, model);
-      }
-      const turnId = events.active!;
-      events.details.message(messageId, 'user', text);
-      const rpcId = ++nextId;
-      inFlightPrompts++;
-      try {
-        const { response } = await proc.sendRequest<AcpPromptResult>(rpcId, {
-          jsonrpc: '2.0',
-          id: rpcId,
-          method: 'session/prompt',
-          params: { sessionId, prompt: [{ type: 'text', text: wireText }] },
-        });
-        void response.then(
-          result => settlePrompt(turnId, rpcId, { result }),
-          error => settlePrompt(turnId, rpcId, { error, interrupted: stopping }),
-        );
-      } catch (error) {
-        settlePrompt(turnId, rpcId, { error, interrupted: false });
-        throw error;
-      }
-      return startsTurn ? turnId : undefined;
-    },
-    async stop() {
-      events.permissions.stop();
-      if (!events.active) {
-        await events.finished;
-        return;
-      }
-      const finished = events.finished;
-      stopping = true;
-      try {
-        await proc.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } });
-        await acknowledged(finished, 'Antigravity turn to stop');
-      } finally {
-        stopping = false;
-      }
-    },
-    async close() {
-      events.permissions.stop();
-      await proc.close();
-      endSessionTurn('interrupted', 'Worker session closed');
-      await events.finished;
-    },
-  };
 }
 
-const cliDrivers = { codex, claude, antigravity };
+async function customAcp(options: CliWorkerOptions, executable: string) {
+  const launch = options.acpLaunch;
+  if (!launch) {
+    throw new Error(`Custom ACP worker "${options.runtime}" launch definition is unavailable on this node.`);
+  }
+  return runAcpV1Worker({
+    options,
+    executable,
+    args: [...launch.args],
+    displayName: launch.display_name,
+    isAntigravity: false,
+    mode: launch.mode ?? null,
+    customEnv: launch.env,
+    events: new TurnEvents(options),
+    actionTarget,
+    redact: options.redact,
+  });
+}
+
+const builtinCliDrivers = { codex, claude, antigravity };
 
 /** Open the native CLI session in the assigned workspace and use its installed model and identity. */
 export async function openCliWorker(options: CliWorkerOptions) {
+  const env = nativeCliEnvironment();
+  const pathKey = Object.keys(env).sort().find(key => key.toUpperCase() === 'PATH');
+  const searchPath = (pathKey && env[pathKey]) ?? '';
+
+  if (isCustomAcpWorkerRuntime(options.runtime)) {
+    const launch = options.acpLaunch;
+    if (!launch) {
+      throw new Error(`Custom ACP worker "${options.runtime}" is not configured on this node.`);
+    }
+    if (options.executableOverride) {
+      return customAcp(options, options.executableOverride);
+    }
+    const mergedEnv = { ...env, ...launch.env };
+    const customPathKey = Object.keys(mergedEnv).sort().find(key => key.toUpperCase() === 'PATH');
+    const customSearchPath = (customPathKey && mergedEnv[customPathKey]) ?? searchPath;
+    const found = await resolveWorkerExecutable(launch.command, customSearchPath);
+    if (!found) {
+      throw new Error(`Custom ACP worker "${launch.display_name}" executable "${launch.command}" not found`);
+    }
+    return customAcp(options, found);
+  }
+
   if (options.executableOverride) {
-    return cliDrivers[options.runtime](options, options.executableOverride);
+    return builtinCliDrivers[options.runtime](options, options.executableOverride);
   }
   const binary = options.runtime === 'antigravity' ? 'agy' : options.runtime;
   let executable: string = binary;
   if (process.platform === 'win32') {
-    const env = nativeCliEnvironment();
-    const pathKey = Object.keys(env).sort().find(key => key.toUpperCase() === 'PATH');
-    const found = await findWindowsWorker(binary, (pathKey && env[pathKey]) ?? '');
+    const found = await findWindowsWorker(binary, searchPath);
     if (!found) throw new Error(`Worker ${binary} not found on PATH`);
     executable = found;
   }
-  return cliDrivers[options.runtime](options, executable);
+  return builtinCliDrivers[options.runtime](options, executable);
 }

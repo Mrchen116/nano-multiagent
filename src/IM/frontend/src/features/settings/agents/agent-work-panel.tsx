@@ -18,7 +18,7 @@ import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
 import { i18n, useTranslation } from "../../../i18n";
 import { PermissionCard } from "../../chat/components/permission-card";
 import { WorkNavigationContext, WorkThreadLink } from "../../chat/components/work-thread-link";
-import { isExternalCliWorker, workerRuntimeNames, refreshReadyWork, AgentExecutionDeletedError, workAccessLost, workReads, workRequest, type WorkRead, type WorkItemTarget, type WorkItemsPage, type WorkFocus, type WorkItem, type WorkSession, type WorkTurn, type WorkTurnPage, type WorkView } from "./agent-work-api";
+import { formatWorkerRuntimeName, isExternalCliWorker, refreshReadyWork, AgentExecutionDeletedError, workAccessLost, workReads, workRequest, type WorkRead, type WorkItemTarget, type WorkItemsPage, type WorkFocus, type WorkItem, type WorkSession, type WorkTurn, type WorkTurnPage, type WorkView } from "./agent-work-api";
 import "./agent-work.css";
 import { useWorkHistory, workHistoryTurnKey } from './agent-work-history';
 import { BackgroundWorkLink, WorkLink } from './agent-work-links';
@@ -530,7 +530,7 @@ export function AgentWorkPanel({ agentId, agentName }: { agentId: string; agentN
               : parentPositions.current.length ? "← 返回发起位置" : graphReturn.current ? "← 返回派工关系" : "← 返回主工作记录")}</button>
             <header><div>
               <h3>{tr(sessionTitle(selected))}</h3>
-              <small>{selected?.scope === "worker" && selected.runtime ? workerRuntimeNames[selected.runtime] : tr(selected?.scope === "workflow" ? "Workflow 执行" : selected?.scope === "subagent" ? "子 Agent" : selected?.scope || "关联执行")}{!continuous && ` · ${saved.selected}`}</small>
+              <small>{selected?.scope === "worker" && selected.runtime ? formatWorkerRuntimeName(selected.runtime, selected.runtime_display_name) : tr(selected?.scope === "workflow" ? "Workflow 执行" : selected?.scope === "subagent" ? "子 Agent" : selected?.scope || "关联执行")}{!continuous && ` · ${saved.selected}`}</small>
               {continuous && <details className="im-work-child-id"><summary>{tr("执行标识")}</summary><code>{saved.selected}</code></details>}
             </div>
             {continuous

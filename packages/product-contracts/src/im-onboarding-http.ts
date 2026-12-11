@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { publicInstall } from './im-bootstrap.js';
 import { imJsonOperation } from './im-json-operation.js';
 import { nodeCommands } from './node-rpc.js';
-import { workerRuntimes } from './worker-runtimes.js';
+import { workerRuntimeSchema } from './worker-runtimes.js';
 
 const text = z.string();
 const modelProtocol = z.enum(['openai-completions', 'anthropic-messages', 'openai-responses', 'google-generative-ai']);
@@ -28,7 +28,7 @@ const status = z.object({
 const node = z.object({node_id: text, node_name: text, alias: text.nullable(), status: text});
 const agent = z.object({
   agent_id: text, display_name: text, node_id: text.nullable(), default_model: text.nullable(),
-  workspace_root: text.nullable(), work_mode: text, main_runtime: z.enum(workerRuntimes).optional(),
+  workspace_root: text.nullable(), work_mode: text, main_runtime: workerRuntimeSchema.optional(),
 });
 const browser = nodeCommands['node.browser.request'];
 const fields = browser.result.shape;

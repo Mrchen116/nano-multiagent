@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { bindAnchoredPopover } from "./bind-anchored-popover";
 import { useTranslation } from "../../../i18n";
 import { subscribeUserStream } from "../../../realtime/user-stream";
-import { hasSessionRecords, workerRuntimeNames, refreshReadyWork, workReads, workRequest, type WorkActivity } from "../../settings/agents/agent-work-api";
+import { formatWorkerRuntimeName, hasSessionRecords, refreshReadyWork, workReads, workRequest, type WorkActivity } from "../../settings/agents/agent-work-api";
 import "./agent-activity-popover.css";
 
 export interface AgentActivityAnchor {
@@ -146,7 +146,7 @@ export function AgentActivityPopover({anchor, nodeName, canConfigure, fallbackRu
               {session.latest_tool && <small className="chat-agent-activity-last-tool">{label("latestTool")} · {session.latest_tool.name} {session.latest_tool.label}
                 {session.latest_tool.status && ` · ${label(session.latest_tool.status)}`}</small>}
             </div>
-            <small>{session.runtime && `${workerRuntimeNames[session.runtime]} · `}{label(session.status)}</small>
+            <small>{session.runtime && `${formatWorkerRuntimeName(session.runtime, session.runtime_display_name)} · `}{label(session.status)}</small>
           </li>)}</ul>}
           {expanded && active && (extra.data ? extra.hasNextPage : data.next_cursor) && <button type="button" className="chat-agent-activity-more"
             disabled={extra.isFetching} onClick={() => extra.data ? void extra.fetchNextPage() : void extra.refetch()}>{label("more")}</button>}

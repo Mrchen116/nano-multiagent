@@ -2,7 +2,12 @@ import {capabilityBlock} from './capabilities.js';
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
 import {parseAgentConfigurationFields, type AgentConfigurationFields} from './configuration-rpc.js';
-import {workerRuntimes, workerRuntimeCatalogItemSchema} from './worker-runtimes.js';
+import {
+  customAcpWorkerRuntimeSchema,
+  customAcpWorkerUpsertInputSchema,
+  workerRuntimeCatalogItemSchema,
+  workerRuntimeSchema,
+} from './worker-runtimes.js';
 import {
   chatCredentialFieldDescriptorSchema,
   credentialDeliveryModeSchema,
@@ -43,7 +48,7 @@ const catalogRead = capabilities.extend({capabilities:capabilities.optional(),..
 const catalog = z.union([z.object({capabilities}),z.object({error_code:id,message:text})]);
 const previewInput = z.object({features:z.record(text,z.boolean()),tool_ids:strings,skill_ids:strings,
   skills_selection_mode:z.literal('explicit_denylist'),scenario:text,work_mode:z.enum(['single_thread','global']).optional(),
-  main_runtime:z.enum(workerRuntimes).optional(),
+  main_runtime:workerRuntimeSchema.optional(),
   workspace_root:text.nullish(),workspace_mode:text.optional(),agent_id_hint:text.nullish(),heartbeat_enabled:z.boolean().optional(),cron_enabled:z.boolean().optional()});
 const preview = z.object({preview:z.object({prompt:text,section_count:z.number()}).optional(),
   error:z.object({code:text,detail:text.optional()}).optional(),...failure}).refine((p): p is WithField<typeof p, 'preview' | 'error' | 'error_code'> => !!(p.preview || p.error || p.error_code));
@@ -169,8 +174,8 @@ export const nodeCommands = {
   'agent.config.apply':{...command('agent.config.apply.result',intent,writtenReceipt),read:receipt},
   'agent.config.operation.status':{...command('agent.config.operation.status.result',z.object({operation_id:id}),writtenReceipt),read:receipt},
   'agent.config.get':command('agent.config',agent,configuration.and(z.object({agent:configuration.nullish()}))),
-  'agent.capabilities.resolve':{...inspection('agent.capabilities',target.extend({main_runtime:z.enum(workerRuntimes).optional()}),catalog),read:catalogRead},
-  'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional(),main_runtime:z.enum(workerRuntimes).optional()}),catalog),read:catalogRead},
+  'agent.capabilities.resolve':{...inspection('agent.capabilities',target.extend({main_runtime:workerRuntimeSchema.optional()}),catalog),read:catalogRead},
+  'node.capabilities.resolve':{...inspection('node.capabilities',z.object({workspace_root:text.optional(),agent_id_hint:text.optional(),main_runtime:workerRuntimeSchema.optional()}),catalog),read:catalogRead},
   'node.workers.refresh':command(
     'node.workers.refresh.result',
     z.object({}),
@@ -182,7 +187,7 @@ export const nodeCommands = {
   'node.runtime_settings.update':command(
     'node.runtime_settings.update.result',
     z.object({
-      worker_runtimes:z.array(z.enum(workerRuntimes)).nonempty().optional(),
+      worker_runtimes:z.array(workerRuntimeSchema).nonempty().optional(),
       tool_approval_model:text.nullable().optional(),
     }).refine(value => value.worker_runtimes !== undefined || value.tool_approval_model !== undefined),
     z.object({
@@ -193,6 +198,29 @@ export const nodeCommands = {
       (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
     ),
     {error_code:'invalid_node_runtime_settings',message:'Invalid node runtime settings update.'},
+  ),
+  'node.acp_workers.upsert':command(
+    'node.acp_workers.upsert.result',
+    customAcpWorkerUpsertInputSchema.extend({runtime_id:customAcpWorkerRuntimeSchema}),
+    z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      catalog_item:workerRuntimeCatalogItemSchema.optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Invalid custom ACP worker configuration.'},
+  ),
+  'node.acp_workers.delete':command(
+    'node.acp_workers.delete.result',
+    z.object({runtime_id:customAcpWorkerRuntimeSchema}),
+    z.object({
+      worker_runtimes:z.array(workerRuntimeCatalogItemSchema).optional(),
+      ...failure,
+    }).refine(
+      (p): p is WithField<typeof p, 'worker_runtimes' | 'error_code'> => p.worker_runtimes !== undefined || !!p.error_code,
+    ),
+    {error_code:'invalid_acp_worker',message:'Custom ACP worker could not be removed.'},
   ),
   'node.approval.resolve':command('node.approval.resolve.result',z.object({workspace_root:id}),z.object({inherited_approval_rules:z.unknown()})),
   'agent.prompt.preview.request':inspection('agent.prompt.preview',previewInput.extend({agent_id:id}),preview),

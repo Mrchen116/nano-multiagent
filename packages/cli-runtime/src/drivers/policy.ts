@@ -2,6 +2,7 @@
 
 import {
   defaultWorkerRuntimeFor,
+  isCustomAcpWorkerRuntime,
   isWorkerRuntime,
   workerRuntimes,
   type AgentWorkerPolicy,
@@ -27,6 +28,7 @@ export const MAX_CONTEXT_MODELS_PER_RUNTIME = SHORT_LIST_MODELS_PER_RUNTIME;
 
 export interface AvailableWorkerSummary {
   runtime: WorkerRuntime;
+  display_name?: string;
   is_default: boolean;
   available: boolean;
   default_model: string | null;
@@ -47,6 +49,7 @@ export interface WorkerRuntimeCatalogModelDetail {
 
 export interface WorkerRuntimeDiscoveryItem {
   runtime: WorkerRuntime;
+  display_name?: string;
   is_default: boolean;
   available: boolean;
   model_probe_status: WorkerModelProbeStatus;
@@ -218,6 +221,7 @@ function buildAvailableWorkersSummary(
     const omitted = orderedModels.length - shown.length;
     return {
       runtime,
+      ...(entry.display_name ? { display_name: entry.display_name } : {}),
       is_default: runtime === effectiveDefault,
       available: entry.available,
       default_model: defaultModel,
@@ -269,7 +273,7 @@ export function listWorkerRuntimesCatalog(
       return {
         ok: false,
         code: 'worker_runtime_not_allowed',
-        message: `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}.`,
+        message: `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}, or acp:<slug>.`,
         available_workers: availableWorkers,
       };
     }
@@ -348,6 +352,7 @@ export function listWorkerRuntimesCatalog(
 
     return {
       runtime,
+      ...(entry.display_name ? { display_name: entry.display_name } : {}),
       is_default: runtime === effectiveDefault,
       available: entry.available,
       model_probe_status: entry.model_probe_status,
@@ -394,7 +399,7 @@ export function resolveWorkerDispatch(
     if (!isWorkerRuntime(requestedRuntime)) {
       return reject(
         'worker_runtime_not_allowed',
-        `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}.`,
+        `Unknown worker runtime "${requestedRuntime}". Supported runtimes: ${workerRuntimes.join(', ')}, or acp:<slug>.`,
       );
     }
     if (!allowed.includes(requestedRuntime)) {
@@ -625,7 +630,18 @@ export function formatWorkerRuntimesContext(
     const entry = catalogEntryFor(rt, config, catalog, registeredDshModels);
     return entry.available && entry.models.length > 0;
   });
-  if (!configuredDefaultDisabled && allowed.length <= 1 && !hasModelCustomization && !anyCatalogModels) return null;
+  const hasCustomAcp = allowed.some(isCustomAcpWorkerRuntime);
+  const anyUnavailable = allowed.some(rt => !catalogEntryFor(rt, config, catalog, registeredDshModels).available);
+  if (
+    !configuredDefaultDisabled &&
+    allowed.length <= 1 &&
+    !hasModelCustomization &&
+    !anyCatalogModels &&
+    !hasCustomAcp &&
+    !anyUnavailable
+  ) {
+    return null;
+  }
 
   const lines: string[] = [
     configuredDefaultDisabled
@@ -637,9 +653,13 @@ export function formatWorkerRuntimesContext(
   }
   for (const runtime of allowed) {
     const entry = catalogEntryFor(runtime, config, catalog, registeredDshModels);
-    const tag = runtime === effectiveDefault ? `${runtime} [default]` : runtime;
+    const label = isCustomAcpWorkerRuntime(runtime) && entry.display_name
+      ? `${runtime} (${entry.display_name})`
+      : runtime;
+    const tag = runtime === effectiveDefault ? `${label} [default]` : label;
     if (!entry.available) {
-      lines.push(`- ${tag}: unavailable (CLI not found on node)`);
+      const reason = entry.detail?.trim() || 'CLI not found on node';
+      lines.push(`- ${tag}: unavailable (${reason})`);
       continue;
     }
     const modelPolicy = config.workerPolicy?.runtime_models?.[runtime];

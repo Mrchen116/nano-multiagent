@@ -179,4 +179,94 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
       await app.close();
     }
   });
+
+  it('supports PUT and DELETE /im/v1/nodes/:node_id/acp-workers/:runtime_id with validation, authz, and error mapping', async () => {
+    const { app, ctx } = setup();
+    const customItem: WorkerRuntimeCatalogItem = {
+      runtime: 'acp:opencode',
+      display_name: 'OpenCode',
+      source: 'custom_acp',
+      enabled: true,
+      available: true,
+      resolved_path: '/usr/local/bin/opencode',
+      detail: 'Ready',
+      model_probe_status: 'ready',
+      default_model: 'opencode-pro',
+      models: [{ id: 'opencode-pro', is_default: true }],
+      checked_at: '2026-12-10T00:00:00.000Z',
+      acp: { command: 'opencode', args: ['acp'], env_keys: ['OPENCODE_KEY'] },
+    };
+
+    ctx.gateway.request = vi.fn(async (_node, action, payload: any) => {
+      if (action === 'node.acp_workers.upsert') {
+        return { worker_runtimes: [...sampleRuntimes, customItem], catalog_item: customItem };
+      }
+      if (action === 'node.acp_workers.delete') {
+        if (payload.runtime_id === 'acp:only-one') {
+          return { error_code: 'cannot_delete_last_enabled_runtime', message: 'Cannot delete the only enabled runtime' };
+        }
+        return { worker_runtimes: sampleRuntimes };
+      }
+      if (action === 'node.runtime_settings.update') {
+        return { worker_runtimes: [...sampleRuntimes, customItem], tool_approval_model: null };
+      }
+      return { ok: true };
+    });
+
+    try {
+      // Invalid slug -> 422
+      const badSlug = await app.inject({
+        method: 'PUT',
+        url: '/im/v1/nodes/n/acp-workers/not-acp',
+        payload: { display_name: 'Bad', command: 'foo', args: [] },
+      });
+      expect(badSlug.statusCode).toBe(422);
+
+      // Valid upsert -> 200
+      const upserted = await app.inject({
+        method: 'PUT',
+        url: '/im/v1/nodes/n/acp-workers/acp:opencode',
+        payload: {
+          display_name: 'OpenCode',
+          command: 'opencode',
+          args: ['acp'],
+          env_updates: [{ key: 'OPENCODE_KEY', value: 'secret-123' }],
+        },
+      });
+      expect(upserted.statusCode).toBe(200);
+      expect(upserted.json().catalog_item).toMatchObject({ runtime: 'acp:opencode', display_name: 'OpenCode' });
+
+      // PATCH runtime-settings accepts acp:<slug>
+      const patched = await app.inject({
+        method: 'PATCH',
+        url: '/im/v1/nodes/n/runtime-settings',
+        payload: { worker_runtimes: ['dsh', 'acp:opencode'] },
+      });
+      expect(patched.statusCode).toBe(200);
+
+      // Deleting last enabled runtime -> 409
+      const delLast = await app.inject({
+        method: 'DELETE',
+        url: '/im/v1/nodes/n/acp-workers/acp:only-one',
+      });
+      expect(delLast.statusCode).toBe(409);
+
+      // Valid delete -> 200
+      const deleted = await app.inject({
+        method: 'DELETE',
+        url: '/im/v1/nodes/n/acp-workers/acp:opencode',
+      });
+      expect(deleted.statusCode).toBe(200);
+
+      // Foreign owner -> 404
+      const foreign = await app.inject({
+        method: 'DELETE',
+        url: '/im/v1/nodes/n/acp-workers/acp:opencode',
+        headers: { 'x-user': 'u2' },
+      });
+      expect(foreign.statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
 });

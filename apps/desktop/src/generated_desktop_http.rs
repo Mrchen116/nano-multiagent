@@ -29,6 +29,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/probe-workers", post(handle_local_probe_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_probe_workers_reply))))
         .route("/desktop/v1/local-node/refresh-workers", post(handle_local_refresh_workers).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_refresh_workers_reply))))
+        .route("/desktop/v1/local-node/acp-workers/upsert", post(handle_local_upsert_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_upsert_acp_worker_reply))))
+        .route("/desktop/v1/local-node/acp-workers/delete", post(handle_local_delete_acp_worker).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_delete_acp_worker_reply))))
         .route("/desktop/v1/local-node/browser", post(handle_local_browser).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_browser_reply))))
         .route("/desktop/v1/local-node/connect", post(handle_local_connect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_connect_reply))))
         .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
@@ -46,7 +48,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/open-external" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -129,6 +131,8 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/desktop/v1/local-node/inspect"),
     ("POST", "/desktop/v1/local-node/probe-workers"),
     ("POST", "/desktop/v1/local-node/refresh-workers"),
+    ("POST", "/desktop/v1/local-node/acp-workers/upsert"),
+    ("POST", "/desktop/v1/local-node/acp-workers/delete"),
     ("POST", "/desktop/v1/local-node/browser"),
     ("POST", "/desktop/v1/local-node/connect"),
     ("POST", "/desktop/v1/local-node/lifecycle"),
@@ -388,10 +392,17 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
-        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
-        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
+        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
-        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -406,7 +417,7 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
-        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api")) || v.is_null())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
         && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|
@@ -443,7 +454,14 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
 pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
-        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -458,7 +476,7 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
-        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api")) || v.is_null())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
         && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean()))))))
 }
@@ -466,7 +484,14 @@ pub(super) fn valid_local_probe_workers_reply(v: &Value) -> bool {
 pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
-        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -481,11 +506,18 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
-        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api")) || v.is_null())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
         && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
-        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
         && obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
@@ -501,7 +533,147 @@ pub(super) fn valid_local_refresh_workers_reply(v: &Value) -> bool {
         && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
-        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api")) || v.is_null())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_local_upsert_acp_worker_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
+        && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_some_and(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("catalog_item").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_some_and(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))
+        && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_local_delete_acp_worker_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("workers").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_none_or(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
+        && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
+        && obj.get("worker_runtimes").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
+        && obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detail").is_some_and(|v| v.is_string())
+        && obj.get("model_probe_status").is_some_and(|v| matches!(v.as_str(), Some("ready" | "cached" | "unavailable" | "unprobed")))
+        && obj.get("default_model").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("models").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("id").is_some_and(|v| v.is_string())
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("is_default").is_none_or(|v| v.is_boolean())
+        && obj.get("reasoning_efforts").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("default_reasoning_effort").is_none_or(|v| v.is_string() || v.is_null())))))
+        && obj.get("checked_at").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
+        && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
         && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())))))
         && obj.get("delegated_to_daemon").is_some_and(|v| v.is_boolean()))
 }
@@ -550,10 +722,17 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
-        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
-        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))))
+        && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
-        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")))
+        obj.get("runtime").is_some_and(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
+        && obj.get("display_name").is_none_or(|v| v.is_string())
+        && obj.get("source").is_none_or(|v| matches!(v.as_str(), Some("builtin" | "custom_acp")))
+        && obj.get("acp").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("command").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("args").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))
+        && obj.get("mode").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("env_keys").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string())))))
         && obj.get("available").is_some_and(|v| v.is_boolean())
         && obj.get("resolved_path").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("detail").is_some_and(|v| v.is_string())
@@ -568,7 +747,7 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("auth_status").is_none_or(|v| matches!(v.as_str(), Some("authenticated" | "unauthenticated" | "unknown")))
         && obj.get("ready_for_main").is_none_or(|v| v.is_boolean())
-        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api")) || v.is_null())
+        && obj.get("unready_reason").is_none_or(|v| matches!(v.as_str(), Some("not_installed" | "not_logged_in" | "auth_probe_failed" | "no_llm_api" | "acp_handshake_failed")) || v.is_null())
         && obj.get("auth_checked_at").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("restart_required").is_none_or(|v| v.is_boolean())))))
         && obj.get("browser").is_none_or(|v| v.as_object().is_some_and(|obj|

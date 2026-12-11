@@ -8,10 +8,103 @@ import { homedir } from 'node:os';
 import { load, dump } from 'js-yaml';
 import { defaultReasoning, resolveModelReasoning, supportedReasoningLevels } from './providers.js';
 import { readApproval } from './approval.js';
-import type { AgentConfiguration, AgentWorkerPolicy, CanonicalAgentConfiguration, AgentWorkspaceWitness, MainAgentRuntime, WorkerRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts';
+import type {
+  AgentConfiguration,
+  AgentWorkerPolicy,
+  CanonicalAgentConfiguration,
+  AgentWorkspaceWitness,
+  CustomAcpWorkerRuntime,
+  CustomAcpWorkerUpsertInput,
+  MainAgentRuntime,
+  ResolvedAcpWorkerLaunchConfig,
+  WorkerRuntime,
+  WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts';
 import {canonicalAgentConfiguration, agentConfigurationFingerprint} from '@nano/product-contracts/configuration';
 import {normalizeKnowledge} from '@nano/product-contracts/knowledge';
-import {defaultWorkerRuntimeFor, normalizeNodeWorkerRuntimes} from '@nano/product-contracts/worker-runtimes';
+import {
+  compareWorkerRuntimes,
+  defaultWorkerRuntimeFor,
+  isCustomAcpWorkerRuntime,
+  normalizeCustomAcpWorkerUpsert,
+  normalizeNodeWorkerRuntimes,
+} from '@nano/product-contracts/worker-runtimes';
+
+export interface StoredAcpWorkerConfig {
+  id: CustomAcpWorkerRuntime;
+  display_name: string;
+  command: string;
+  args: string[];
+  mode?: string;
+  env_keys?: string[];
+  /** Optional operator-edited fallback env values in config.yaml; node secrets file takes precedence. */
+  env?: Record<string, string>;
+}
+
+export interface AcpWorkerSecretsFile {
+  version: 1;
+  workers: Record<string, Record<string, string>>;
+}
+
+/** Return the node-local secrets file path storing custom ACP worker environment values. */
+export function acpWorkerSecretsPath(ownerRoot: string): string {
+  return join(ownerRoot, 'acp-worker-secrets.json');
+}
+
+function assertSafeSecretsOwnerRoot(ownerRoot: string): void {
+  if (!process.env.VITEST) return;
+  const realDefaultRoot = resolve(join(homedir(), '.nanoassistant'));
+  if (resolve(ownerRoot) === realDefaultRoot) {
+    throw new Error(
+      `Refusing to write acp-worker-secrets.json into real user home (${ownerRoot}) during Vitest; isolate gateway.environment.NANO_OWNER_CONFIG_ROOT`,
+    );
+  }
+}
+
+/** Read custom ACP worker secret environment values from disk; degrades to empty when missing. */
+export async function readAcpWorkerSecrets(ownerRoot: string): Promise<AcpWorkerSecretsFile> {
+  try {
+    const raw = await readFile(acpWorkerSecretsPath(ownerRoot), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<AcpWorkerSecretsFile>;
+    if (parsed && parsed.version === 1 && parsed.workers && typeof parsed.workers === 'object') {
+      const workers: Record<string, Record<string, string>> = {};
+      for (const [runtimeId, rawEnv] of Object.entries(parsed.workers)) {
+        if (!isCustomAcpWorkerRuntime(runtimeId) || !rawEnv || typeof rawEnv !== 'object') continue;
+        const cleanEnv: Record<string, string> = {};
+        for (const [key, value] of Object.entries(rawEnv)) {
+          if (typeof value === 'string') cleanEnv[key] = value;
+        }
+        if (Object.keys(cleanEnv).length > 0) workers[runtimeId] = cleanEnv;
+      }
+      return { version: 1, workers };
+    }
+  } catch {
+    // Missing or unreadable secrets file degrades cleanly to empty map.
+  }
+  return { version: 1, workers: {} };
+}
+
+/** Atomically write custom ACP worker secret environment values with owner-only 0600 permissions. */
+export async function writeAcpWorkerSecrets(ownerRoot: string, secrets: AcpWorkerSecretsFile): Promise<void> {
+  assertSafeSecretsOwnerRoot(ownerRoot);
+  await atomicPrivate(acpWorkerSecretsPath(ownerRoot), JSON.stringify(secrets, null, 2) + '\n');
+}
+
+/** Compute a deterministic SHA-256 fingerprint for a resolved ACP worker launch configuration. */
+export function acpWorkerConfigFingerprint(launch: ResolvedAcpWorkerLaunchConfig): string {
+  const sortedEnv = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        id: launch.id,
+        command: launch.command,
+        args: launch.args,
+        mode: launch.mode ?? null,
+        env: sortedEnv,
+      }),
+    )
+    .digest('hex');
+}
 
 export interface LocalAgent extends Record<string, unknown> {
   agent_id: string; workspace_root: string; work_mode?: 'single_thread' | 'global';
@@ -25,7 +118,7 @@ export interface NodeConfigurationFile {
   node: { node_id: string; node_name?: string; user_id: string; workspace_base?: string };
   im_service: { url: string; token: string;username?:string;password?:string;refresh_token?:string };
   agents: LocalAgent[];
-  gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
+  gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];acp_workers?:StoredAcpWorkerConfig[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
   display?: { runtime_footer?: { enabled?: boolean }; platforms?: { feishu?: { runtime_footer?: { enabled?: boolean } }; wechat?: { runtime_footer?: { enabled?: boolean } } } };
   channels?: { name: string; enabled?: boolean; settings: Record<string, string> }[];
   llm: ModelConfiguration;
@@ -47,7 +140,8 @@ export class NodeConfiguration {
   private constructor(readonly path: string, readonly value: NodeConfigurationFile) {}
   static async read(path: string, deletions: ReadonlyMap<string,boolean> = new Map()) {
     const value=load(await readFile(path,'utf8')) as NodeConfigurationFile;const config=new NodeConfiguration(path,value);
-    normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime);
+    const allowedCustom = config.allowedCustomRuntimeIds(value);
+    normalizeNodeWorkerRuntimes(value.gateway?.worker_runtimes, value.gateway?.worker_runtime, allowedCustom);
     value.agents=value.agents.filter(agent=>deletions.get(agent.agent_id)!==true);
     for (const agent of value.agents) {
       if (agent.skills_selection_mode !== 'explicit_denylist') {
@@ -60,13 +154,85 @@ export class NodeConfiguration {
     }
     return config;
   }
+  /** Return normalized custom ACP worker definitions stored in config.yaml, sorted deterministically. */
+  configuredAcpWorkers(candidate: NodeConfigurationFile = this.value): StoredAcpWorkerConfig[] {
+    const raw = candidate.gateway?.acp_workers;
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: StoredAcpWorkerConfig[] = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!isCustomAcpWorkerRuntime(id)) {
+        throw Object.assign(new Error(`Invalid custom ACP worker runtime id: ${String(entry.id)}`), { error_code: 'invalid_acp_worker' });
+      }
+      if (seen.has(id)) {
+        throw Object.assign(new Error(`Duplicate custom ACP worker runtime id: ${id}`), { error_code: 'invalid_acp_worker' });
+      }
+      const displayName = typeof entry.display_name === 'string' ? entry.display_name.trim() : '';
+      const command = typeof entry.command === 'string' ? entry.command.trim() : '';
+      if (!displayName || !command) {
+        throw Object.assign(new Error(`Custom ACP worker ${id} requires display_name and command`), { error_code: 'invalid_acp_worker' });
+      }
+      const args = Array.isArray(entry.args) ? entry.args.filter((item): item is string => typeof item === 'string') : [];
+      const mode = typeof entry.mode === 'string' && entry.mode.trim() ? entry.mode.trim() : undefined;
+      const envKeys = Array.isArray(entry.env_keys)
+        ? [...new Set(entry.env_keys.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).map(item => item.trim()))].sort()
+        : undefined;
+      const env = entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env)
+        ? Object.fromEntries(Object.entries(entry.env).filter((pair): pair is [string, string] => typeof pair[0] === 'string' && typeof pair[1] === 'string'))
+        : undefined;
+      seen.add(id);
+      out.push({
+        id,
+        display_name: displayName,
+        command,
+        args,
+        ...(mode ? { mode } : {}),
+        ...(envKeys && envKeys.length > 0 ? { env_keys: envKeys } : {}),
+        ...(env && Object.keys(env).length > 0 ? { env } : {}),
+      });
+    }
+    out.sort((left, right) => compareWorkerRuntimes(left.id, right.id));
+    return out;
+  }
+  /** Return the set of configured custom ACP runtime IDs for this node. */
+  allowedCustomRuntimeIds(candidate: NodeConfigurationFile = this.value): ReadonlySet<CustomAcpWorkerRuntime> {
+    return new Set(this.configuredAcpWorkers(candidate).map(item => item.id));
+  }
+  /** Resolve launch configurations for all configured custom ACP workers by merging config.yaml and acp-worker-secrets.json. */
+  async resolveAcpWorkerLaunchConfigs(candidate: NodeConfigurationFile = this.value): Promise<ResolvedAcpWorkerLaunchConfig[]> {
+    const stored = this.configuredAcpWorkers(candidate);
+    if (stored.length === 0) return [];
+    const secrets = await readAcpWorkerSecrets(this.ownerRoot);
+    return stored.map(item => {
+      const secretEnv = secrets.workers[item.id] ?? {};
+      const mergedEnv: Record<string, string> = {
+        ...(item.env ?? {}),
+        ...secretEnv,
+      };
+      return {
+        id: item.id,
+        display_name: item.display_name,
+        command: item.command,
+        args: [...item.args],
+        ...(item.mode ? { mode: item.mode } : {}),
+        env: mergedEnv,
+      };
+    });
+  }
   /** Return normalized enabled worker runtimes for this node (backward-compatible with single worker_runtime). */
   enabledWorkerRuntimes(candidate: NodeConfigurationFile = this.value): WorkerRuntime[] {
-    return normalizeNodeWorkerRuntimes(candidate.gateway?.worker_runtimes, candidate.gateway?.worker_runtime);
+    return normalizeNodeWorkerRuntimes(
+      candidate.gateway?.worker_runtimes,
+      candidate.gateway?.worker_runtime,
+      this.allowedCustomRuntimeIds(candidate),
+    );
   }
   /** Validate node-scoped runtime and approval settings even when the node has zero Agents. */
   validateNodeSettings(candidate: NodeConfigurationFile = this.value): void {
-    normalizeNodeWorkerRuntimes(candidate.gateway?.worker_runtimes, candidate.gateway?.worker_runtime);
+    const allowedCustom = this.allowedCustomRuntimeIds(candidate);
+    normalizeNodeWorkerRuntimes(candidate.gateway?.worker_runtimes, candidate.gateway?.worker_runtime, allowedCustom);
     if (candidate.llm.tool_approval_model) {
       const reviewer = candidate.llm.providers.find(provider =>
         provider.models.some(model => model.name === candidate.llm.tool_approval_model),
@@ -555,7 +721,7 @@ export class NodeConfiguration {
       let nextRuntimes = prevRuntimes;
       if (patch.worker_runtimes !== undefined) {
         try {
-          nextRuntimes = normalizeNodeWorkerRuntimes(patch.worker_runtimes);
+          nextRuntimes = normalizeNodeWorkerRuntimes(patch.worker_runtimes, undefined, this.allowedCustomRuntimeIds());
         } catch (error) {
           throw Object.assign(
             new Error(error instanceof Error ? error.message : 'Invalid worker_runtimes'),
@@ -628,6 +794,215 @@ export class NodeConfiguration {
         approvalModel: nextApproval,
         approvalModelChanged,
         approvalReviewer,
+      };
+    });
+    this.persistence = task.then(() => {}, () => {});
+    return task;
+  }
+
+  /** Validate and atomically create or update one custom ACP worker along with its 0600 secrets file. */
+  upsertAcpWorker(
+    runtimeId: string,
+    input: CustomAcpWorkerUpsertInput,
+  ): Promise<{
+    runtimeId: CustomAcpWorkerRuntime;
+    workerRuntimes: WorkerRuntime[];
+    workerRuntimesChanged: boolean;
+    launchConfig: ResolvedAcpWorkerLaunchConfig;
+  }> {
+    const task = this.persistence.then(async () => {
+      let normalized: ReturnType<typeof normalizeCustomAcpWorkerUpsert>;
+      try {
+        normalized = normalizeCustomAcpWorkerUpsert(runtimeId, input);
+      } catch (error) {
+        throw Object.assign(
+          new Error(error instanceof Error ? error.message : 'Invalid custom ACP worker configuration'),
+          { error_code: 'invalid_acp_worker' },
+        );
+      }
+      const id = normalized.runtimeId;
+      const body = normalized.input;
+      const existingWorkers = this.configuredAcpWorkers();
+      const existing = existingWorkers.find(item => item.id === id);
+      const isCreate = !existing;
+      const prevRuntimes = this.enabledWorkerRuntimes();
+
+      const prevSecrets = await readAcpWorkerSecrets(this.ownerRoot);
+      const nextSecrets: AcpWorkerSecretsFile = {
+        version: 1,
+        workers: { ...prevSecrets.workers },
+      };
+      const workerSecrets: Record<string, string> = { ...(prevSecrets.workers[id] ?? {}) };
+      const remainingYamlEnv: Record<string, string> = { ...(existing?.env ?? {}) };
+
+      for (const update of body.env_updates ?? []) {
+        if (update.value === null) {
+          delete workerSecrets[update.key];
+          delete remainingYamlEnv[update.key];
+        } else {
+          workerSecrets[update.key] = update.value;
+          delete remainingYamlEnv[update.key];
+        }
+      }
+      if (Object.keys(workerSecrets).length > 0) {
+        nextSecrets.workers[id] = workerSecrets;
+      } else {
+        delete nextSecrets.workers[id];
+      }
+
+      const mergedEnv: Record<string, string> = {
+        ...remainingYamlEnv,
+        ...workerSecrets,
+      };
+      const envKeys = Object.keys(mergedEnv).sort();
+      const storedEntry: StoredAcpWorkerConfig = {
+        id,
+        display_name: body.display_name,
+        command: body.command,
+        args: [...body.args],
+        ...(body.mode ? { mode: body.mode } : {}),
+        ...(envKeys.length > 0 ? { env_keys: envKeys } : {}),
+        ...(Object.keys(remainingYamlEnv).length > 0 ? { env: remainingYamlEnv } : {}),
+      };
+
+      const nextAcpWorkers = existingWorkers
+        .filter(item => item.id !== id)
+        .concat(storedEntry)
+        .sort((left, right) => compareWorkerRuntimes(left.id, right.id));
+      const allowedCustom = new Set(nextAcpWorkers.map(item => item.id));
+
+      let desiredRuntimes: WorkerRuntime[] = [...prevRuntimes];
+      const shouldEnable = body.enable !== undefined ? body.enable : isCreate ? true : prevRuntimes.includes(id);
+      if (shouldEnable && !desiredRuntimes.includes(id)) {
+        desiredRuntimes.push(id);
+      } else if (!shouldEnable && desiredRuntimes.includes(id)) {
+        desiredRuntimes = desiredRuntimes.filter(rt => rt !== id);
+      }
+      let nextRuntimes: WorkerRuntime[];
+      try {
+        nextRuntimes = normalizeNodeWorkerRuntimes(desiredRuntimes, undefined, allowedCustom);
+      } catch (error) {
+        throw Object.assign(
+          new Error(error instanceof Error ? error.message : 'At least one worker runtime must remain enabled'),
+          { error_code: 'invalid_worker_runtimes' },
+        );
+      }
+
+      const workerRuntimesChanged =
+        nextRuntimes.length !== prevRuntimes.length ||
+        nextRuntimes.some((rt, idx) => rt !== prevRuntimes[idx]);
+
+      const nextGateway = {
+        ...(this.value.gateway ?? {}),
+        acp_workers: nextAcpWorkers,
+        worker_runtimes: nextRuntimes,
+        worker_runtime: nextRuntimes[0],
+      };
+      const nextValue: NodeConfigurationFile = {
+        ...this.value,
+        gateway: nextGateway,
+      };
+      this.validateNodeSettings(nextValue);
+
+      const secretsChanged = JSON.stringify(prevSecrets.workers) !== JSON.stringify(nextSecrets.workers);
+      if (secretsChanged) {
+        await writeAcpWorkerSecrets(this.ownerRoot, nextSecrets);
+      }
+      try {
+        await this.writeFile(nextValue);
+      } catch (error) {
+        if (secretsChanged) {
+          await writeAcpWorkerSecrets(this.ownerRoot, prevSecrets).catch(() => {});
+        }
+        throw error;
+      }
+      this.value.gateway = nextGateway;
+
+      return {
+        runtimeId: id,
+        workerRuntimes: nextRuntimes,
+        workerRuntimesChanged,
+        launchConfig: {
+          id,
+          display_name: storedEntry.display_name,
+          command: storedEntry.command,
+          args: [...storedEntry.args],
+          ...(storedEntry.mode ? { mode: storedEntry.mode } : {}),
+          env: mergedEnv,
+        },
+      };
+    });
+    this.persistence = task.then(() => {}, () => {});
+    return task;
+  }
+
+  /** Atomically delete one custom ACP worker and its secret entries while guarding non-empty worker_runtimes. */
+  deleteAcpWorker(runtimeId: string): Promise<{
+    runtimeId: CustomAcpWorkerRuntime;
+    workerRuntimes: WorkerRuntime[];
+    workerRuntimesChanged: boolean;
+  }> {
+    const task = this.persistence.then(async () => {
+      const trimmed = typeof runtimeId === 'string' ? runtimeId.trim() : '';
+      if (!isCustomAcpWorkerRuntime(trimmed)) {
+        throw Object.assign(new Error(`Invalid custom ACP worker runtime id: ${runtimeId}`), {
+          error_code: 'invalid_acp_worker',
+        });
+      }
+      const existingWorkers = this.configuredAcpWorkers();
+      if (!existingWorkers.some(item => item.id === trimmed)) {
+        throw Object.assign(new Error(`Custom ACP worker not found: ${trimmed}`), {
+          error_code: 'acp_worker_not_found',
+        });
+      }
+      const prevRuntimes = this.enabledWorkerRuntimes();
+      const remainingRuntimes = prevRuntimes.filter(rt => rt !== trimmed);
+      if (remainingRuntimes.length === 0) {
+        throw Object.assign(
+          new Error('Cannot delete the only enabled worker runtime on this node; enable another runtime first.'),
+          { error_code: 'cannot_delete_last_enabled_runtime' },
+        );
+      }
+      const nextAcpWorkers = existingWorkers.filter(item => item.id !== trimmed);
+      const allowedCustom = new Set(nextAcpWorkers.map(item => item.id));
+      const nextRuntimes = normalizeNodeWorkerRuntimes(remainingRuntimes, undefined, allowedCustom);
+      const workerRuntimesChanged =
+        nextRuntimes.length !== prevRuntimes.length ||
+        nextRuntimes.some((rt, idx) => rt !== prevRuntimes[idx]);
+
+      const nextGateway: NonNullable<NodeConfigurationFile['gateway']> = {
+        ...(this.value.gateway ?? {}),
+        worker_runtimes: nextRuntimes,
+        worker_runtime: nextRuntimes[0],
+      };
+      if (nextAcpWorkers.length > 0) {
+        nextGateway.acp_workers = nextAcpWorkers;
+      } else {
+        delete nextGateway.acp_workers;
+      }
+      const nextValue: NodeConfigurationFile = {
+        ...this.value,
+        gateway: nextGateway,
+      };
+      this.validateNodeSettings(nextValue);
+
+      await this.writeFile(nextValue);
+      this.value.gateway = nextGateway;
+
+      const prevSecrets = await readAcpWorkerSecrets(this.ownerRoot);
+      if (Object.prototype.hasOwnProperty.call(prevSecrets.workers, trimmed)) {
+        const nextSecrets: AcpWorkerSecretsFile = {
+          version: 1,
+          workers: { ...prevSecrets.workers },
+        };
+        delete nextSecrets.workers[trimmed];
+        await writeAcpWorkerSecrets(this.ownerRoot, nextSecrets);
+      }
+
+      return {
+        runtimeId: trimmed,
+        workerRuntimes: nextRuntimes,
+        workerRuntimesChanged,
       };
     });
     this.persistence = task.then(() => {}, () => {});

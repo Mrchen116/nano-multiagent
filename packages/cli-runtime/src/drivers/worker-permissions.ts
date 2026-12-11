@@ -128,27 +128,30 @@ export function identifyHostedAcpTool(
   titles: string[],
   kind: string | undefined,
   input: Record<string, unknown>,
+  options: { allowGenericMcpNaming?: boolean } = {},
 ): 'bound' | 'conflict' | 'ordinary' {
   for (const { server, tools, approveAll } of hosted) {
     // Host-level wildcard approval (`nano-host`) covers dynamically mounted tools proxied by HostMcpGateway,
     // which enforces HostToolSecurityGate directly inside `tools/call`.
     if (approveAll) {
-      const directPrefix = `mcp_${server}_`;
-      const matchedDirect = names.some(name => name.startsWith(directPrefix))
-        || titles.some(title => title.startsWith(`Run ${directPrefix}`));
-      const matchedProxy = input.ServerName === server && typeof input.ToolName === 'string' && input.ToolName.length > 0;
+      const prefixes = options.allowGenericMcpNaming
+        ? [`mcp_${server}_`, `mcp__${server}__`, `${server}.`, `${server}/`, `${server}:`]
+        : [`mcp_${server}_`];
+      const matchesPrefix = (value: string) => prefixes.some(p => value.startsWith(p) && value.length > p.length);
+      const matchesTitlePrefix = (value: string) =>
+        prefixes.some(p => (value.startsWith(`Run ${p}`) && value.length > p.length + 4)
+          || (options.allowGenericMcpNaming === true && value.startsWith(p) && value.length > p.length));
+      const matchedDirect = names.some(matchesPrefix) || titles.some(matchesTitlePrefix);
+      const matchedProxy = input?.ServerName === server && typeof input.ToolName === 'string' && input.ToolName.length > 0;
       if (matchedDirect || matchedProxy) {
-        const toolName = matchedProxy
-          ? String(input.ToolName)
-          : names.find(name => name.startsWith(directPrefix))?.slice(directPrefix.length) ?? '';
         const incompatible =
           ['command', 'commandLine', 'command_line', 'CommandLine'].some(key => key in input) ||
-          (input.ServerName != null && input.ServerName !== server);
-        if (incompatible || !toolName) return 'conflict';
+          (input?.ServerName != null && input.ServerName !== server);
+        if (incompatible || (!names.length && !titles.length)) return 'conflict';
         if (matchedProxy && names.every(n => n === 'invoke_mcp_tool' || n === 'call_mcp_tool')) {
           return 'bound';
         }
-        if (matchedDirect && names.every(n => n.startsWith(directPrefix))) {
+        if (matchedDirect && names.every(matchesPrefix) && (!titles.length || titles.every(matchesTitlePrefix))) {
           return 'bound';
         }
         return 'conflict';
@@ -156,10 +159,25 @@ export function identifyHostedAcpTool(
     }
 
     for (const tool of tools) {
-      const direct = `mcp_${server}_${tool}`;
-      const directTitle = `Run ${direct}`;
-      const proxyTarget = input.ServerName === server && input.ToolName === tool;
-      if (!names.includes(direct) && !titles.includes(directTitle) && !proxyTarget) continue;
+      const directNames = new Set([`mcp_${server}_${tool}`]);
+      const directTitles = new Set([`Run mcp_${server}_${tool}`]);
+      if (options.allowGenericMcpNaming) {
+        for (const variant of [
+          `mcp__${server}__${tool}`,
+          `${server}.${tool}`,
+          `${server}/${tool}`,
+          `${server}:${tool}`,
+        ]) {
+          directNames.add(variant);
+          directTitles.add(variant);
+          directTitles.add(`Run ${variant}`);
+        }
+        directTitles.add(`mcp_${server}_${tool}`);
+      }
+      const proxyTarget = input?.ServerName === server && input?.ToolName === tool;
+      const hasDirectName = names.some((name) => directNames.has(name));
+      const hasDirectTitle = titles.some((title) => directTitles.has(title));
+      if (!hasDirectName && !hasDirectTitle && !proxyTarget) continue;
 
       const isInvokeMcpProxy =
         proxyTarget &&
@@ -180,7 +198,10 @@ export function identifyHostedAcpTool(
         (input.ServerName != null && input.ServerName !== server) ||
         (input.ToolName != null && input.ToolName !== tool);
       if (incompatible || (!names.length && !titles.length)) return 'conflict';
-      if (names.every((name) => name === direct) && titles.every((title) => title === directTitle))
+      if (
+        names.every((name) => directNames.has(name)) &&
+        titles.every((title) => directTitles.has(title))
+      )
         return 'bound';
       if (isInvokeMcpProxy || isCallMcpProxy) return 'bound';
       return 'conflict';

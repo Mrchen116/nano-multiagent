@@ -18,7 +18,14 @@ import {readAgentProfile, type AgentProfileRecord} from './configuration-records
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
-import {inspectionTimeouts, normalizeNodeWorkerRuntimes, type WorkerRuntime} from '@nano/product-contracts';
+import {
+  inspectionTimeouts,
+  isCustomAcpWorkerRuntime,
+  normalizeCustomAcpWorkerUpsert,
+  normalizeNodeWorkerRuntimes,
+  type CustomAcpWorkerRuntime,
+  type WorkerRuntime,
+} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
 import {catalogReads, type CatalogRead, type CatalogScope} from './catalog-reads.js';
 function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProfileRecord {
@@ -206,7 +213,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         fail(422, { code: "invalid_worker_runtimes", message: "worker_runtimes must be a non-empty list" });
       }
       try {
-        workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes);
+        const requestedCustom = new Set<CustomAcpWorkerRuntime>(
+          raw.worker_runtimes.filter((item): item is CustomAcpWorkerRuntime => isCustomAcpWorkerRuntime(item)),
+        );
+        workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes, undefined, requestedCustom);
       } catch (error) {
         fail(422, {
           code: "invalid_worker_runtimes",
@@ -251,6 +261,99 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       };
     } catch (error) {
       if (controller.signal.aborted) fail(504, { code: "runtime_settings_timeout", message: "Node runtime settings update timed out" });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.upsertAcpWorker), handler: async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    const nodeId = controlRouteId(req, "node_id");
+    const runtimeId = controlRouteId(req, "runtime_id");
+    requireNode(ctx, nodeId, u.owner_id);
+    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
+    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
+      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+    }
+    const raw = body(req);
+    let normalized: ReturnType<typeof normalizeCustomAcpWorkerUpsert>;
+    try {
+      normalized = normalizeCustomAcpWorkerUpsert(runtimeId, raw);
+    } catch (error) {
+      fail(422, {
+        code: "invalid_acp_worker",
+        message: error instanceof Error ? error.message : "Invalid custom ACP worker configuration",
+      });
+    }
+    const payload: NodeInput<"node.acp_workers.upsert"> = {
+      runtime_id: normalized.runtimeId,
+      ...normalized.input,
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(Object.assign(new Error("Custom ACP worker save timed out"), { statusCode: 504 })),
+      20_000,
+    );
+    try {
+      const response = await ctx.gateway.request(nodeId, "node.acp_workers.upsert", payload, controller.signal);
+      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+        const code = response.error_code;
+        const message = response.message || "Failed to save custom ACP worker";
+        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
+        if (code === "node_updating") fail(409, { code, message });
+        fail(502, { code, message });
+      }
+      catalogs.invalidateNode(nodeId);
+      return {
+        node_id: nodeId,
+        worker_runtimes: response.worker_runtimes ?? [],
+        catalog_item: response.catalog_item!,
+      };
+    } catch (error) {
+      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker save timed out" });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }});
+  app.route({ ...jsonRouteOptions(controlHttp.deleteAcpWorker), handler: async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const u = await user(req);
+    const nodeId = controlRouteId(req, "node_id");
+    const runtimeId = controlRouteId(req, "runtime_id");
+    requireNode(ctx, nodeId, u.owner_id);
+    if (!isCustomAcpWorkerRuntime(runtimeId)) {
+      fail(422, { code: "invalid_acp_worker", message: "runtime_id must be a valid acp:<slug> identifier" });
+    }
+    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
+    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
+      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(Object.assign(new Error("Custom ACP worker delete timed out"), { statusCode: 504 })),
+      15_000,
+    );
+    try {
+      const response = await ctx.gateway.request(nodeId, "node.acp_workers.delete", { runtime_id: runtimeId }, controller.signal);
+      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
+      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
+        const code = response.error_code;
+        const message = response.message || "Failed to delete custom ACP worker";
+        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
+        if (code === "acp_worker_not_found") fail(404, { code, message });
+        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime") fail(409, { code, message });
+        fail(502, { code, message });
+      }
+      catalogs.invalidateNode(nodeId);
+      return {
+        node_id: nodeId,
+        worker_runtimes: response.worker_runtimes ?? [],
+      };
+    } catch (error) {
+      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker delete timed out" });
       throw error;
     } finally {
       clearTimeout(timer);

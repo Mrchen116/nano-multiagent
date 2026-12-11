@@ -10,6 +10,7 @@ export * from './drivers/work-details.js';
 export * from './drivers/cli-skills.js';
 export * from './drivers/policy.js';
 export * from './drivers/report-bridge.js';
+export * from './drivers/acp-driver.js';
 export * from './drivers/drivers.js';
 export * from './computer/backend.js';
 export * from './computer/scope.js';

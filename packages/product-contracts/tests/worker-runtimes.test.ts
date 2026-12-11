@@ -2,8 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   agentConfigurationFingerprint,
   canonicalAgentConfiguration,
+  decodeChatStream,
+  decodeWorkEvent,
   defaultWorkerRuntimeFor,
+  isCustomAcpWorkerRuntime,
+  isExternalCliWorkerRuntime,
+  isWorkerRuntime,
   normalizeAgentWorkerPolicy,
+  normalizeCustomAcpWorkerUpsert,
   normalizeNodeWorkerRuntimes,
 } from '../src/index.js';
 
@@ -124,5 +130,117 @@ describe('worker-runtimes contracts', () => {
         },
       }),
     ).toThrow(/single_thread/i);
+  });
+
+  it('validates custom acp:<slug> runtimes, ordering, upsert payloads, and work/approval codecs', () => {
+    expect(isCustomAcpWorkerRuntime('acp:my-agent_1.0')).toBe(true);
+    expect(isExternalCliWorkerRuntime('acp:my-agent_1.0')).toBe(true);
+    expect(isWorkerRuntime('acp:my-agent_1.0')).toBe(true);
+    expect(isCustomAcpWorkerRuntime('acp:UPPER')).toBe(false);
+    expect(isCustomAcpWorkerRuntime('acp:')).toBe(false);
+    expect(isCustomAcpWorkerRuntime('acp:-bad')).toBe(false);
+    expect(isWorkerRuntime('unknown')).toBe(false);
+
+    expect(
+      normalizeNodeWorkerRuntimes(['acp:zeta', 'codex', 'acp:alpha', 'dsh', 'acp:alpha']),
+    ).toEqual(['dsh', 'codex', 'acp:alpha', 'acp:zeta']);
+    expect(() =>
+      normalizeNodeWorkerRuntimes(['dsh', 'acp:missing'], undefined, new Set(['acp:alpha'])),
+    ).toThrow(/not configured/i);
+
+    const policy = normalizeAgentWorkerPolicy({
+      allowed_runtimes: ['acp:zeta', 'dsh', 'acp:alpha'],
+      default_runtime: 'acp:alpha',
+      runtime_models: {
+        'acp:alpha': { default_model: 'my-model', reasoning_effort: 'high' },
+      },
+    });
+    expect(policy).toEqual({
+      allowed_runtimes: ['dsh', 'acp:alpha', 'acp:zeta'],
+      default_runtime: 'acp:alpha',
+      runtime_models: {
+        'acp:alpha': { default_model: 'my-model', reasoning_effort: 'high' },
+      },
+    });
+
+    const upsert = normalizeCustomAcpWorkerUpsert('acp:my-cli', {
+      display_name: '  My CLI  ',
+      command: ' /usr/local/bin/my-cli ',
+      args: ['--acp', 'path with spaces'],
+      mode: '  fast  ',
+      env_updates: [
+        { key: 'MY_API_KEY', value: 'sk-secret-123456' },
+        { key: 'OLD_KEY', value: null },
+      ],
+      enable: true,
+    });
+    expect(upsert).toEqual({
+      runtimeId: 'acp:my-cli',
+      input: {
+        display_name: 'My CLI',
+        command: '/usr/local/bin/my-cli',
+        args: ['--acp', 'path with spaces'],
+        mode: 'fast',
+        env_updates: [
+          { key: 'MY_API_KEY', value: 'sk-secret-123456' },
+          { key: 'OLD_KEY', value: null },
+        ],
+        enable: true,
+      },
+    });
+    expect(() =>
+      normalizeCustomAcpWorkerUpsert('acp:my-cli', {
+        display_name: 'Bad',
+        command: 'cmd',
+        args: ['ok\nbad'],
+      }),
+    ).toThrow(/single-line/i);
+    expect(() =>
+      normalizeCustomAcpWorkerUpsert('acp:my-cli', {
+        display_name: 'Bad',
+        command: 'cmd',
+        args: [],
+        env_updates: [{ key: '1INVALID', value: 'x' }],
+      }),
+    ).toThrow(/environment variable/i);
+
+    const decodedWork = decodeWorkEvent({
+      seq: 1,
+      event_id: 'ev-1',
+      root_agent_id: 'agent-1',
+      session_id: 'worker-1',
+      type: 'worker_state',
+      payload: {
+        parent_session_id: 'root-1',
+        title: 'Build',
+        call_id: 'call-1',
+        runtime: 'acp:my-cli',
+        runtime_display_name: 'My CLI',
+        status: 'running',
+      },
+    });
+    expect(decodedWork.fact?.type).toBe('worker_state');
+
+    const decodedPerm = decodeChatStream({
+      kind: 'worker_permission_request',
+      agent_id: 'agent-1',
+      session_id: 'root-1',
+      run_id: 'run-1',
+      expires_at: 1700000000000,
+      worker: {
+        workerId: 'worker-1',
+        label: 'Build',
+        runtime: 'acp:my-cli',
+        runtime_display_name: 'My CLI',
+      },
+      permission_request: {
+        request_id: 'req-1',
+        call_id: 'call-1',
+        tool_name: 'write_file',
+        question: 'Allow write?',
+        tool_input: { path: '/tmp/a.txt' },
+      },
+    });
+    expect(decodedPerm.kind).toBe('worker_permission_request');
   });
 });

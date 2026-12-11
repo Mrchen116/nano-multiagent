@@ -1399,6 +1399,24 @@ async fn handle_local_refresh_workers(
     invoke_local_admin(state, LocalAdminCommand::RefreshWorkers, caller.owner_id, None, None).await
 }
 
+async fn handle_local_upsert_acp_worker(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, LocalAdminCommand::AcpWorkerUpsert, caller.owner_id, None, Some(body)).await
+}
+
+async fn handle_local_delete_acp_worker(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    invoke_local_admin(state, LocalAdminCommand::AcpWorkerDelete, caller.owner_id, None, Some(body)).await
+}
+
 async fn handle_local_browser(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,

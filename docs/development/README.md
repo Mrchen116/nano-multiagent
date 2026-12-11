@@ -17,6 +17,7 @@
 | 决定测什么、测试放在哪一层 | [`testing.md`](testing.md) |
 | 判断某类证据能证明什么、结果保存在哪里 | [`evidence.md`](evidence.md) |
 | 设计或审查前端的具体取舍 | [共同体验标准](frontend-experience.md) → [真实纠正案例](frontend-experience-cases.md) |
+| 判断 unit 是否需要关键旅程录屏，录制并交付给用户 | [`journey-recording.md`](journey-recording.md) |
 | 探索性试用产品，发现体验和后台运行问题并核实归因 | [Nano 场景与归因参考](product-tryout.md) |
 | 设计、移动、退役或治理仓库知识 | [`documentation-system.md`](documentation-system.md) |
 | 在 worktree 内启动隔离 IM、Gateway 或 Vite | [`worktree-runtime.md`](worktree-runtime.md) |
@@ -42,6 +43,7 @@
 | [`documentation-system.md`](documentation-system.md) | Agent-Native 仓库知识体系方法论与维护检查表；已通过本仓迁移和真实 Agent 任务验证 |
 | [`worktree-runtime.md`](worktree-runtime.md) | 临时服务的端口、config、数据、进程和清理契约 |
 | [`e2e-critical-paths.md`](e2e-critical-paths.md) | 用户旅程与确定性 E2E 守护测试的对账 |
+| [`journey-recording.md`](journey-recording.md) | Nano 关键旅程录屏的判断样例、录制入口、保存位置与交付方式；链接通用录屏规则与方法 |
 | [`coding-guidelines.md`](coding-guidelines.md) | 跨模块通用代码编写规范；当前包含 public API docstring、意图注释和 TODO/FIXME |
 | [`agent-context-engineering.md`](agent-context-engineering.md) | Nano 运行时落点与场景；链接通用设计方法和取证入口 |
 | [`llm-integration.md`](llm-integration.md) | 本地 LLM 代理配置、协议、日志和验证方法 |
