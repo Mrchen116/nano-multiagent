@@ -73,6 +73,9 @@ async function desktopBundle(holdRuntime = false) {
     'node_modules/@nano/personal-assistant/index.js': '',
     'node_modules/@deepseek-ai/dsh/package.json': '{}',
     'node_modules/@deepseek-ai/dsh-base/package.json': '{}',
+    // Publication fixtures satisfy layout shape checks without borrowing host dependencies.
+    'node_modules/fastify/index.js': 'module.exports = {};',
+    'node_modules/sharp/index.js': 'module.exports = () => ({ png: () => ({ toBuffer: async () => Buffer.alloc(8) }) });',
     'ui/frontend/index.html': 'updated',
   });
   const bytes = Buffer.from(JSON.stringify({ ...meta, runtime, app }));
