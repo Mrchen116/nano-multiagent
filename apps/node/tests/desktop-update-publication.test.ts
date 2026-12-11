@@ -147,23 +147,28 @@ it.runIf(process.platform === 'win32')('preserves a native publisher finishing t
   await install();
   const ready = join(versionRoot, '.ready');
   const client = join(versionRoot, 'packages/dsh-integration/client.js');
-  const verifying = join(versionRoot, 'verify-started');
+  const verificationFailed = join(versionRoot, 'verify-failed');
+  const nativeFile = join(versionRoot, 'native-publication');
   await rm(ready);
   await rm(client);
   const layout = join(runtimeRoot, 'layout.mjs');
-  const observed = "if (process.argv[2] === 'verify') (await import('node:fs')).writeFileSync(process.argv[3] + '/verify-started', 'native slot');";
+  const observed = `if (process.argv[2] === 'verify') {
+    const {writeFileSync} = await import('node:fs');
+    process.on('exit', code => { if (code) writeFileSync(process.argv[3] + '/verify-failed', String(code)); });
+  }`;
   await writeFile(layout, observed + '\n' + await readFile(layout, 'utf8'));
 
   const release = await holdFile(join(versionRoot, 'workspaces.json'));
   const update = install();
   try {
-    await expect.poll(() => access(verifying).then(() => true, () => false)).toBe(true);
+    await expect.poll(() => access(verificationFailed).then(() => true, () => false), { timeout: 5000 }).toBe(true);
     await delay(100);
     await writeFile(client, '');
+    await writeFile(nativeFile, 'completed by native publisher');
     await writeFile(ready, target.sha256 + '\n');
   } finally {
     await release();
   }
   await update;
-  expect(await readFile(verifying, 'utf8')).toBe('native slot');
+  expect(await readFile(nativeFile, 'utf8')).toBe('completed by native publisher');
 }, 30000);
