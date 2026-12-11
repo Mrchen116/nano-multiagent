@@ -13,13 +13,13 @@
 1. 只读确认目标服务、当前/目标提交、真实数据库与附件目录、Solo 模式及现有注册策略；保存到受保护的本地部署记录。不要依据历史机器路径推断生产位置。
 2. 按运行手册停止该实例写入与服务，备份一致的 SQLite 数据库及其关联数据、配置、旧产物；SQLite 有 WAL 时使用数据库备份机制或完成 checkpoint 后复制，不能只复制一个仍在写入的主文件。记录恢复路径。
 3. 部署已验证目标产物，以原模式启动。`openDatabase` 自动在事务内执行 `single-team-v1`，成功后写 `schema_migrations` 标记；不要另行执行重复 SQL 或删除迁移标记。
-4. 首次迁移前保留旧 `IM_REGISTRATION_MODE`：仅已有真人的非 Solo 服务读取它初始化公开申请，Solo 和空白库默认关闭。迁移完成后策略由 team_settings 管理，旧环境变量不再控制运行行为；如清理该废弃变量，须在确认迁移标记后单独记录配置写回。团队名由现有所有者信息默认生成或由管理界面设置，不要求为迁移修改名称。
+4. 首次迁移前必须在目标 IM 进程的实际环境中保留原有 `IM_REGISTRATION_MODE`，启动前核对 effective mode；新版 Compose 已移除该环境映射，单独保留旧 `.env` 不会传入容器，因此 Compose 升级须临时通过 environment override 或等效方式注入原值，不能把原 invite/closed 静默变成缺省 open：仅已有真人的非 Solo 服务读取它初始化公开申请，Solo 和空白库默认关闭。迁移完成后策略由 team_settings 管理，旧环境变量不再控制运行行为；如清理该废弃变量，须在确认迁移标记后单独记录配置写回。团队名由现有所有者信息默认生成或由管理界面设置，不要求为迁移修改名称。
 5. 执行下述有限只读核对，观察本次启动至一次健康检查完成；有异常停止继续升级其他实例，保留日志和备份。
 
 ## 验证与完成判据
 
 - **隔离环境，交付前**：真实旧 Solo/多人库副本升级，消息/会话身份与内容不丢失、私有可见范围不扩大、重复 direct_key 正确归并、第二次启动幂等、事务失败不写标记。M1 原始证据 `/tmp/feat934-migration-evidence/`，代码保护为 single-team-migration 与 device-transfer-history 测试；最终有效性与真实 Docker/客户端结果见 unit review。
-- **正式环境，只读**：服务健康；schema_migrations 含 single-team-v1；team_settings 单例存在；初始化 owner 是 active 管理员；四张资源表没有 personal: 前缀；direct_key 无重复；与停机备份相比消息/会话/任务计数无非预期减少，抽查备份中已有的少量私有助手 collaboration_scope 未改变。查询结果只保存在受保护部署记录，unit 不收录生产原文。
+- **正式环境，只读**：服务健康；schema_migrations 含 single-team-v1；team_settings 单例存在，公开申请开关与旧有效策略一致（已有非 Solo 的 open 为 true，invite/closed 为 false；Solo/空白库为 false）；初始化 owner 是 active 管理员；四张资源表没有 personal: 前缀；direct_key 无重复；与停机备份相比消息/会话/任务计数无非预期减少，抽查备份中已有的少量私有助手 collaboration_scope 未改变。查询结果只保存在受保护部署记录，unit 不收录生产原文。
 - 正式核对不发送聊天、不创建助手、不发邀请、不更改公开申请、不跑完整产品回归。没有这些写入式生产测试不构成迁移缺项。
 
 ## 中断与回退
