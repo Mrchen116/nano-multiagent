@@ -24,6 +24,10 @@ interface ImRouteIdentity {
 }
 
 const routes = {
+  '/im/v1/usage/consent': route({ ...get, PATCH: 'json' }),
+  '/im/v1/usage/activity': route({ POST: 'json' }),
+  '/im/v1/usage/ingest': route({ POST: 'json' }),
+  '/im/v1/usage/summary': read,
   '/*': route({ OPTIONS: 'none' }),
   '/downloads': { ...read, requires: 'downloads' },
   '/downloads/*': { ...read, requires: 'downloads' },

@@ -11,13 +11,20 @@ const desktopFiles = new Set([
 ]);
 
 /** Serve published Desktop artifacts from the administrator's dedicated directory. */
-export function registerDesktopDownloads(app: FastifyInstance, directory: string) {
+export function registerDesktopDownloads(app: FastifyInstance, directory: string, onDownload?: (version:string, platform:string)=>void) {
   const missing = { detail: 'Download not found' };
   app.get(serviceHttp.downloads.url, (_req, reply) => reply.code(404).send(missing));
   app.route({
     method: ['GET', 'HEAD'],
     url: serviceHttp.artifact.url,
     exposeHeadRoute: false,
+    onResponse: async (req,reply) => {
+      if(req.method!=='GET'||![200,206].includes(reply.statusCode))return;
+      const [tag,name]=(req.params as {'*':string})['*'].split('/');
+      if(!name?.endsWith('.dmg')&&!name?.endsWith('.exe'))return;
+      if(reply.statusCode===206&&!String(reply.getHeader('content-range')).startsWith('bytes 0-'))return;
+      try{onDownload?.(tag,name.endsWith('.dmg')?'macos':'windows');}catch{/* Optional statistics never fail artifact delivery. */}
+    },
     async handler(req, reply) {
       const parts = (req.params as { '*': string })['*'].split('/');
       const [tag, name] = parts;

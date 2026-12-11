@@ -24,6 +24,7 @@ const graph = '/im/v1/task-graphs';
 type Operations = { [P in ImHttpRouteTemplate]: `${(typeof imHttpRoutes)[P]['methods'][number]} ${P}` }[ImHttpRouteTemplate];
 
 export const imHttpQueries = {
+  'GET /im/v1/usage/summary': fields([], ['days','channel','version','platform']),
   'GET /im/v1/company/members': fields([], ['cursor']),
   'GET /im/v1/people': fields([], ['q', 'cursor']),
   'GET /im/v1/contacts': fields([], ['q', 'kind', 'cursor']),

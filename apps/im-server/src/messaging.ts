@@ -192,6 +192,7 @@ export class Messaging {
    *   Transaction owners that must not announce a rolled-back write call this after commit.
    */
   publishCommitted(frame:MessageEventFrame):void {
+    this.ctx.usageFacts?.message(frame);
     this.ctx.gateway.broadcast('conversation-readers',frame);
   }
   get db() {
@@ -1278,6 +1279,7 @@ export class Messaging {
     let delivered = false;
     for (const m of messages) {
       const e = this.records.createdEvent(m.id);
+      this.ctx.usageFacts?.message({event_type:e.event_type,message_id:m.id,data:m,created_at:e.created_at});
       const data = JSON.parse(e.payload_json);
       this.ctx.gateway.broadcast('conversation-readers',{op:"event",event_id:e.event_id,conversation_id:m.conversation_id,message_id:m.id,event_type:e.event_type,delivery_status:e.delivery_status,created_at:e.created_at,data:{...data,...this.message(m.id),message_id:m.id,event_id:e.event_id}});
       this.wakePersonalEvent(e.event_id);

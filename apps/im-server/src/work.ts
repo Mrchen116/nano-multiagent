@@ -126,7 +126,11 @@ export class Work {
   focus(root: string, messageId: string, separate = false) { return this.records.focus(root, messageId, separate); }
   append(node: string, input: unknown, historical = false): WorkAppendAck {
     const batch = readWorkBatch(input);
+    const before = one(this.db, 'SELECT through_seq FROM agent_work_journals WHERE node_id=? AND journal_id=?', node, batch.journal_id)?.through_seq ?? 0;
     const {ack, appliedRoots} = this.records.append(node, batch, historical);
+    if (!historical) for (const event of batch.events) if (event.seq > before && event.seq <= ack.through_seq) {
+      this.ctx.usageFacts?.work(node, batch.journal_id, event);
+    }
     for (const root of appliedRoots) this.notifyUpdated(root, node);
     return ack;
   }

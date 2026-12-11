@@ -122,6 +122,7 @@ export function reportAgentDeletion(ctx: ImContext, operation: Row, input: Row):
     return conversations.map(id=>ctx.messaging.event(id,null,'conversation.execution_cleanup',
       {conversation_id:id,execution_cleanup_revision:executionCleanupRevision(ctx,id)},'completed',false));
   });
+  if (input.state === 'deleted') ctx.usageFacts?.snapshot(operation.agent_id);
   for (const frame of frames) {
     ctx.messaging.publishCommitted(frame);
   }

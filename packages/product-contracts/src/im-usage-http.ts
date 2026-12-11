@@ -1,0 +1,51 @@
+import { z } from 'zod';
+import { imJsonOperation } from './im-json-operation.js';
+
+export const usagePolicyVersion = '1';
+export const usageMetricNames = [
+  'consent_started','model_ready','assistant_ready','request_started','first_success',
+  'active_minutes','requests','agents_created','agents_current','pa_current','agents_used',
+  'runs_started','runs_completed','runs_failed','runs_cancelled','worker_runs',
+  'duration_ms','duration_samples','first_response_ms','first_response_samples',
+  'files','browser','schedule','memory','skills','delegation','other',
+  'api','subscription','openai','anthropic','google','custom','dsh','codex','claude','antigravity',
+  'error_network','error_auth','error_limit','error_other','feedback_helpful','feedback_problem',
+] as const;
+export type UsageMetric = typeof usageMetricNames[number];
+const count = z.number().int().min(0).max(1_000_000_000);
+export const usagePlatform = z.enum(['web','macos','windows','ios','linux','unknown']);
+const label = z.string().max(80).regex(/^[a-zA-Z0-9._-]+$/);
+export const usageConsent = z.object({
+  enabled:z.boolean(), available:z.boolean(), receiver:z.string(), policy_version:z.literal(usagePolicyVersion),
+  retention_days:z.literal(90), scope:z.literal('current_server_account'), generation:z.string(),
+  suspended:z.boolean(),
+}).strict();
+export const usageActivity = z.object({
+  kind:z.enum(['active','model_ready','assistant_ready','feedback_helpful','feedback_problem']),
+  client_id:z.uuid(), generation:z.string().max(80), platform:usagePlatform, version:label,
+}).strict();
+export const usageDaily = z.object({
+  subject_id:z.uuid(), day:z.iso.date(), first_day:z.iso.date(),
+  revision:z.number().int().positive(), channel:label, version:label, platform:usagePlatform,
+  mode:z.enum(['personal','team']), devices:count, client_ids:z.array(z.uuid()).max(64), metrics:z.partialRecord(z.enum(usageMetricNames),count),
+}).strict();
+export const usageSummary = z.object({
+  days:z.number(), subjects:count, devices:count, active_subjects:count, weekly_active:count,
+  downloads:count, modes:z.object({personal:count,team:count}), multi_device_subjects:count, metrics:z.partialRecord(z.enum(usageMetricNames),count),
+  retention:z.array(z.object({day:z.number(),eligible:count,retained:count})),
+  daily:z.array(z.object({day:z.string(),active:count,observed:count})),
+  dimensions:z.object({channels:z.array(z.string()),versions:z.array(z.string()),platforms:z.array(z.string())}),
+  generated_at:z.string(),
+}).strict();
+const ok=z.object({status:z.literal('ok')}).strict();
+export const usageHttp = {
+  consent:imJsonOperation('/im/v1/usage/consent','GET',usageConsent),
+  setConsent:imJsonOperation('/im/v1/usage/consent','PATCH',usageConsent,z.object({enabled:z.boolean(),receiver:z.string().max(2048),policy_version:z.literal(usagePolicyVersion)}).strict()),
+  activity:imJsonOperation('/im/v1/usage/activity','POST',ok,usageActivity),
+  ingest:imJsonOperation('/im/v1/usage/ingest','POST',ok,z.object({schema_version:z.literal(1),records:z.array(usageDaily).min(1).max(50)}).strict()),
+  summary:imJsonOperation('/im/v1/usage/summary','GET',usageSummary),
+};
+export type UsageConsent = z.infer<typeof usageConsent>;
+export type UsageDaily = z.infer<typeof usageDaily>;
+export type UsageSummary = z.infer<typeof usageSummary>;
+export type UsageActivity = z.infer<typeof usageActivity>;

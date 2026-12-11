@@ -1,3 +1,5 @@
+import { Usage, registerUsage, type UsageOptions } from './usage.js';
+import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
 import {chatRequest} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
@@ -48,6 +50,7 @@ import { EventSourceProposals, registerEventSourceProposalRoutes } from "./event
 import { CredentialRequestsService, registerCredentialRequestRoutes } from "./credential-requests.js";
 import { fail, one, all, query, type Row, type ImContext } from "./context.js";
 export interface ServerOptions {
+  usage?: UsageOptions;
   dbPath?: string;
   publicUrl?: string;
   jwtSecret?: string;
@@ -322,6 +325,15 @@ export async function createServer(options: ServerOptions = {}) {
       { soloMode },
     ),
   } as ImContext;
+  const usageOptions: UsageOptions = options.usage ?? {
+    receiverUrl: process.env.IM_USAGE_RECEIVER_URL, channel: process.env.IM_USAGE_CHANNEL,
+    token: process.env.IM_USAGE_TOKEN, acceptToken: process.env.IM_USAGE_ACCEPT_TOKEN,
+    allowPrivateHttp: process.env.IM_USAGE_ALLOW_PRIVATE_HTTP === '1',
+  };
+  ctx.usage = new Usage({...usageOptions,mode:soloMode?'personal':'team'}, dbPath + '.usage.sqlite');
+  ctx.usageFacts = new UsageFacts(ctx);
+  registerUsage(app, ctx, ctx.usage);
+  app.addHook('onClose', async () => { ctx.usage?.close(); });
   ctx.messaging = new Messaging(ctx);
   ctx.gateway = new Gateway(ctx);
   ctx.messaging.delivery.start();
@@ -407,7 +419,7 @@ export async function createServer(options: ServerOptions = {}) {
         .header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     const path = req.url.split("?")[0]!;
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
-    if (path.startsWith("/im/v1/auth/")) reply.header("Cache-Control", "no-store");
+    if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
     if (String(reply.getHeader("content-type")).startsWith("text/html") && !reply.getHeader("content-security-policy")) {
       const dynamicConnectHosts = new Set<string>(connectHosts);
       if (ctx.soloMode) {
@@ -485,7 +497,7 @@ export async function createServer(options: ServerOptions = {}) {
   const iosDownloadUrl = options.iosDownloadUrl ?? process.env.IM_IOS_DOWNLOAD_URL;
   const downloadDir = options.downloadDir ?? process.env.IM_DOWNLOAD_DIR?.trim();
   const publicMediaDir = options.publicMediaDir ?? process.env.IM_PUBLIC_MEDIA_DIR?.trim();
-  if (downloadDir) registerDesktopDownloads(app, downloadDir);
+  if (downloadDir) registerDesktopDownloads(app, downloadDir, (version, platform) => ctx.usage?.download(version, platform));
   registerPublicMedia(app, publicMediaDir);
   registerInstallRoutes(app, ctx, releaseDirectory, iosDownloadUrl);
   registerNodeUpdateRoutes(app, ctx, releaseDirectory);

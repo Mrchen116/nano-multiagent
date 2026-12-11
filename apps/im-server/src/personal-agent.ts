@@ -739,6 +739,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
         for(const id of [u.id,agentUser.id])ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(b!.conversation_id,id);
         ctx.db.prepare("UPDATE personal_agent_bindings SET status='active' WHERE binding_id=?").run(b!.binding_id);
       });
+      const ready=pa.binding(u.owner_id);if(ready)ctx.usageFacts?.snapshot(ready.agent_id,true);
       reply.code(201);return pa.state(u.owner_id);
     });
   } });
