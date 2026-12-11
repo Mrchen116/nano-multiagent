@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)、[specs/im/desktop-client.md](specs/im/desktop-client.md)、[specs/im/spec.md](specs/im/spec.md)
 - 实际 `executed_base` / `validated_at`：`08e860d814bfdb32d111a910935ffcb9e13d1c11` / `b00ff27346ee65961f32f8e4ca76447bc0643ed0`（首轮 Gate 4 冻结受审提交 `493a581f2ddc7cb6fd0dc91b8c37d19099ada9a2`，修复 G1/G2 检出项后复审 `b00ff27346ee65961f32f8e4ca76447bc0643ed0`）
-- 最终 `effective_base` / `effective_through` 与保留依据：`08e860d814bfdb32d111a910935ffcb9e13d1c11` / `b00ff27346ee65961f32f8e4ca76447bc0643ed0`（独立审查者 `a07329cc` 与 `73438fe2` 均在 `b00ff27346ee65961f32f8e4ca76447bc0643ed0` 完成 Round 2 增量复验、最终 `corrected-delta` 校对与真实打包种子活栈闭环，所有检出项 `closed` 并返回 `Approved`）
+- 最终 `effective_base` / `effective_through` 与保留依据：`08e860d814bfdb32d111a910935ffcb9e13d1c11` / `be19b0a6b8e3d601a5fe057a7ccf2105b23ef62e`（独立审查者 `a07329cc` 与 `73438fe2` 均在 `b00ff27346ee65961f32f8e4ca76447bc0643ed0` 完成 Round 2 增量复验、最终 `corrected-delta` 校对与真实打包种子活栈闭环并返回 `Approved`；`b00ff2734..be19b0a6b` 仅补齐 `.github/workflows/docker-im.yml` Step 8 冒烟脚本的 `sender_user_id`/`sender_type` 参数并将 `DesktopServerBar` 的「管理空间…」按钮移入已保存空间行以恢复 `380×560` 极窄登录视口单屏预算，经本地打包种子 `desktop-login-viewport.mjs` 与单测核验零功能行为变更，保留 `Approved`）
 - 整体结论：`Approved`
 
 ## 审查结果
