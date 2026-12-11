@@ -132,7 +132,7 @@ it('acknowledges all revoked team work without replaying dropped content', async
 
 it('closes every revoked trajectory and invalidates the node for a suspended owner', async () => {
   const { app, db, register } = await createServerFixture();
-  const owner = await register('native-owner'), reader = await register('native-reader');
+  const reader = await register('native-reader'), owner = await register('native-owner');
   db.prepare("UPDATE users SET membership_status='active' WHERE id IN (?,?)").run(owner.user.id, reader.user.id);
   db.prepare('UPDATE users SET is_company_admin=1 WHERE id=?').run(reader.user.id);
   agent(db, 'native-private', owner.user.id, `personal:${owner.user.id}`);

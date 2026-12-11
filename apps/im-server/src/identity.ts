@@ -1214,6 +1214,7 @@ export class Identity {
         next = 'rejected';
         this.run("UPDATE users SET membership_status='rejected' WHERE id=?",userId);
       } else if (action === "suspend") {
+        if (this.teamRole(target) === "owner") throw new IdentityError(409, "cannot suspend the team owner");
         if (!['active','suspended'].includes(target.membership_status))
           throw new IdentityError(409, "only active members can be suspended");
         if (

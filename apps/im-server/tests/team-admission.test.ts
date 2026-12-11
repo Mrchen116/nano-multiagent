@@ -51,3 +51,12 @@ it('registers an application once, keeps pending accounts restricted, and allows
   expect((await request(suspended.access_token,'POST','/im/v1/team/redeem-invite',{code:invite.code})).statusCode).toBe(409);
   expect((await request(suspended.access_token,'GET','/im/v1/contacts')).statusCode).toBe(403);
 });
+
+it('does not let another administrator suspend the team owner', async () => {
+  const {register,request,db}=await createServerFixture();
+  const owner=await register('owner'),admin=await register('administrator');
+  db.prepare('UPDATE users SET is_company_admin=1 WHERE id=?').run(admin.user.id);
+  const response=await request(admin.access_token,'POST',`/im/v1/company/members/${owner.user.id}/suspend`,{});
+  expect(response.statusCode).toBe(409);
+  expect((await request(owner.access_token,'GET','/im/v1/auth/me')).json()).toMatchObject({membership_status:'active',team_role:'owner'});
+});
