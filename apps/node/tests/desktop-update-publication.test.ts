@@ -39,25 +39,30 @@ async function desktopBundle(holdRuntime = false) {
   }
 
   const layout = await readFile(new URL('../../../packaging/desktop/layout.mjs', import.meta.url), 'utf8');
-  // Hold a real NTFS handle denying DELETE sharing after runtime layout exits.
+  // Keep the staged Windows node.exe and its working directory in use after layout exits.
+  const worker = `
+    const fs = require('node:fs');
+    const [held, release] = process.argv.slice(1);
+    fs.writeFileSync(held, '');
+    fs.writeFileSync('locked', 'held');
+    const deadline = Date.now() + 30000;
+    const timer = setInterval(() => {
+      if (fs.existsSync(release) || Date.now() >= deadline) {
+        fs.unlinkSync(held);
+        clearInterval(timer);
+      }
+    }, 25);
+  `;
   const hold = `
     if (process.platform === 'win32' && action === 'runtime') {
       const {spawn} = await import('node:child_process');
       const {existsSync} = await import('node:fs');
-      const locked = join(stage, 'locked');
-      const ps = [
-        "$ErrorActionPreference='Stop'",
-        "$file=[IO.File]::OpenRead($env:TEST_LOCK_PATH)",
-        "[IO.File]::WriteAllText($env:TEST_HOLDING,'held')",
-        "[IO.File]::WriteAllText($env:TEST_LOCK_READY,'held')",
-        "$until=(Get-Date).AddSeconds(30)",
-        "try { while (!(Test-Path -LiteralPath $env:TEST_RELEASE_LOCK) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25 } }",
-        "finally { $file.Dispose(); [IO.File]::Delete($env:TEST_HOLDING) }"
-      ].join(';');
-      spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',ps], {stdio:'ignore', detached:true, windowsHide:true, env:{...process.env,
-        TEST_LOCK_PATH:join(stage,'dependencies.json'),TEST_LOCK_READY:locked,TEST_HOLDING:${JSON.stringify(join(home, 'holding-test-lock'))},TEST_RELEASE_LOCK:${JSON.stringify(releaseLock)}}}).unref();
-      for(let i=0; i<250 && !existsSync(locked); i++) await new Promise(r => setTimeout(r, 20));
-      if (!existsSync(locked)) throw new Error('test file lock unavailable');
+      const node = join(stage, 'node.exe');
+      copyFileSync(process.execPath, node);
+      spawn(node, ['-e', ${JSON.stringify(worker)}, ${JSON.stringify(join(home, 'holding-test-lock'))}, ${JSON.stringify(releaseLock)}],
+        {cwd:stage, stdio:'ignore', detached:true, windowsHide:true}).unref();
+      for (let i=0; i<250 && !existsSync(join(stage,'locked')); i++) await new Promise(r => setTimeout(r, 20));
+      if (!existsSync(join(stage, 'locked'))) throw new Error('staged Node did not start');
     }`;
   const runtime = await archive('runtime', { 'layout.mjs': holdRuntime ? layout + hold : layout, 'dependencies.json': '{}' });
   const app = await archive('app', {
@@ -104,4 +109,20 @@ it('refuses to mark a conflicting version ready', async () => {
   await writeFile(join(versionRoot, '.nano-release.json'), JSON.stringify(target));
   await expect(prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {})).rejects.toThrow();
   await expect(access(join(versionRoot, '.ready'))).rejects.toMatchObject({code:'ENOENT'});
+}, 30000);
+
+it('unpacks again after its freshly published layout fails verification', async () => {
+  const {versionRoot, runtimeRoot, target, oldEntry} = await desktopBundle();
+  const layout = join(runtimeRoot, 'layout.mjs');
+  let original = '';
+  await expect(prepareDesktopUpdate(target, oldEntry, async () => {
+    original = await readFile(layout, 'utf8');
+    // Damage only the first published copy before the real package resolver checks it.
+    const fault = "if (process.argv[2] === 'verify') (await import('node:fs')).unlinkSync(process.argv[3] + '/packages/dsh-integration/client.js');";
+    await writeFile(layout, fault + '\n' + original);
+  }, undefined, {})).rejects.toThrow();
+  await expect(access(versionRoot)).rejects.toMatchObject({code:'ENOENT'});
+  await writeFile(layout, original);
+  await prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
+  expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(target.sha256 + '\n');
 }, 30000);

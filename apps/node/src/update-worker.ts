@@ -271,6 +271,7 @@ export async function prepareDesktopUpdate(
   const execNode = existsSync(nodeBin) ? nodeBin : process.execPath;
   const layoutScript = join(finalRuntimeRoot, 'layout.mjs');
   const hasLayout = existsSync(layoutScript);
+  let published = false;
   if (!existsSync(finalVersionRoot)) {
     const appArchive = join(cacheDir, `${desc.app.sha256}-${desc.app.name}`);
     await downloadVerifiedAsset(desc.app.download_url, appArchive, desc.app.sha256, signal, opts);
@@ -286,7 +287,7 @@ export async function prepareDesktopUpdate(
       }
       await atomicPrivate(join(versionStage, '.release-manifest.json'), target);
       await verifyReleaseMetadata(versionStage, target);
-      await publishDirectory(versionStage, finalVersionRoot);
+      published = await publishDirectory(versionStage, finalVersionRoot);
     } finally {
       await rm(versionStage, { recursive: true, force: true }).catch(() => {});
       if (appExtract !== versionStage) await rm(appExtract, { recursive: true, force: true }).catch(() => {});
@@ -301,7 +302,15 @@ export async function prepareDesktopUpdate(
   }
   if (!existsSync(join(finalVersionRoot, '.ready'))) {
     if (hasLayout) {
-      await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
+      try {
+        await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
+      } catch (error) {
+        // A fresh, rejected publication can be unpacked again. Leave other publishers' slots alone.
+        if (published && !signal?.aborted && !existsSync(join(finalVersionRoot, '.ready'))) {
+          await rm(finalVersionRoot, { recursive: true, force: true }).catch(() => {});
+        }
+        throw error;
+      }
     }
     await atomicPrivate(join(finalVersionRoot, '.ready'), `${target.sha256}\n`);
   }
