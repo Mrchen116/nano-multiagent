@@ -200,6 +200,49 @@ describe("custom ACP v1 main runtime frontend UX", () => {
     expect(option.querySelector(".onboarding-cli-tag")?.textContent).toBe("ACP");
   });
 
+  it.each(['retry', 'edit'])('recovers a failed onboarding ACP engine with %s without bypassing readiness', async (action) => {
+    localStorage.clear();
+    vi.spyOn(personalApi, 'getPersonalAgent').mockResolvedValue({binding: null, creation: null} as never);
+    vi.spyOn(onboardingApi, 'getOnboarding').mockResolvedValue({
+      nodes: [{node_id:'node-1', node_name:'Test computer', alias:null, status:'online'}], agents:[],
+      install:{available:false, origin:'http://localhost', command:''},
+    } as never);
+    let ready = false;
+    const failed = {...FAILED_CUSTOM_ACP, detail:'ACP v1 探测超时（>30s，等待 session/new）',
+      acp:{command:'codeagent', args:['--acp'], mode:null, env_keys:['TOKEN']}};
+    const status = () => ({default_model:'', models:[], catalog:[], services:[],
+      main_runtimes:[ready ? {...failed, ready_for_main:true, available:true, unready_reason:null, models:[]} : failed]});
+    vi.spyOn(onboardingApi, 'setupNode').mockImplementation(async (_node, input) => {
+      if (input.action === 'refresh_cli') ready = true;
+      return status() as never;
+    });
+    const upsert = vi.spyOn(agentApi, 'upsertNodeAcpWorker').mockImplementation(async () => {
+      ready = true;
+      return {catalog_item:status().main_runtimes[0], worker_runtimes:status().main_runtimes} as never;
+    });
+    const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+    const router = createMemoryRouter([{path:'/onboarding', element:<OnboardingPage />}], {initialEntries:['/onboarding']});
+    render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>);
+    expect(await screen.findByText(failed.detail)).toBeVisible();
+    expect(screen.getByRole('button', {name:'继续'})).toBeDisabled();
+    expect(screen.getByTestId('onboarding-cli-option-acp:broken')).toBeDisabled();
+    if (action === 'edit') {
+      fireEvent.click(screen.getByRole('button', {name:'编辑 Broken ACP'}));
+      expect(await screen.findByDisplayValue('codeagent')).toBeVisible();
+      expect(screen.getByDisplayValue('--acp')).toBeVisible();
+      fireEvent.change(screen.getByDisplayValue('codeagent'), {target:{value:'codeagent-fixed'}});
+      fireEvent.click(screen.getByTestId('acp-modal-submit'));
+      await waitFor(() => expect(upsert).toHaveBeenCalledWith('node-1', 'acp:broken', expect.objectContaining({command:'codeagent-fixed', args:['--acp']})));
+      expect(upsert.mock.calls[0][2]).not.toHaveProperty('env_updates');
+    } else {
+      fireEvent.click(screen.getByRole('button', {name:'重新检测 Broken ACP'}));
+    }
+    await waitFor(() => expect(screen.getByRole('button', {name:'继续'})).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', {name:'继续'}));
+    expect(await screen.findByRole('button', {name:'创建个人助手'})).toBeEnabled();
+    client.clear();
+  });
+
   it("prunes DSH built-in tools (bash, edit, subagent, etc.) when switching to an external CLI/ACP runtime", async () => {
     const { patchForMainRuntimeChange } = await import("./agent-draft-fields");
     const patched = patchForMainRuntimeChange(

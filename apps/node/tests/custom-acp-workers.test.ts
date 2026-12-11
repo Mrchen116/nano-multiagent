@@ -58,6 +58,28 @@ async function makeNodeConfig(ownerRoot: string, extra?: Partial<NodeConfigurati
 }
 
 describe('Node custom ACP worker configuration, secrets, and probing', () => {
+  it('allows a cold ACP session beyond eight seconds and reports the timed-out phase on retry', async () => {
+    const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-acp-slow-'));
+    tempDirs.push(ownerRoot);
+    const config = await makeNodeConfig(ownerRoot);
+    await config.upsertAcpWorker('acp:slow', {
+      display_name: 'Slow ACP', command: process.execPath,
+      args: [FIXTURE, '--session-delay-ms=8500'], enable: true,
+    });
+    const manager = new WorkerModelCatalogManager(
+      () => config.ownerRoot, () => config.value,
+      () => probeDesktopWorkers(undefined, config.configuredAcpWorkers()),
+      () => process.env,
+      { resolveAcpLaunches: () => config.resolveAcpWorkerLaunchConfigs() },
+    );
+    const catalog = await manager.refresh(undefined, ['acp:slow']);
+    expect(catalog.find(item => item.runtime === 'acp:slow')).toMatchObject({ready_for_main: true});
+    const timedOut = await probeAcpV1Models(process.execPath, [FIXTURE, '--session-delay-ms=8500'], process.env, 1000);
+    expect(timedOut.outcome).toBe('timeout');
+    expect(timedOut.detail).toContain('session/new');
+    expect(timedOut.detail).not.toContain('请确认命令支持');
+  }, 20_000);
+
   it('persists secrets to 0600 acp-worker-secrets.json, keeps config.yaml secret-free, handles tri-state env_updates, and guards last enabled runtime deletion', async () => {
     const ownerRoot = await mkdtemp(join(tmpdir(), 'nano-node-acp-cfg-'));
     tempDirs.push(ownerRoot);

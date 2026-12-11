@@ -33,6 +33,8 @@ import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpW
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
 
 export const DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS = 8_000;
+// ACP session creation includes cold engine startup, not just a model-list RPC.
+export const DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS = 30_000;
 
 export type AcpProbeOutcomeKind =
   | 'ready'
@@ -701,7 +703,7 @@ export async function probeAcpV1Models(
   executable: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  timeoutMs = DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS,
+  timeoutMs = DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS,
   options?: {
     secretValues?: readonly string[];
     mode?: string;
@@ -715,6 +717,7 @@ export async function probeAcpV1Models(
       let stderrText = '';
       let spawnErrCode: string | undefined;
       let initAuthMethodsCount = 0;
+      let phase = 'initialize';
 
       const finish = (value: AcpModelProbeOutcome) => {
         if (settled) return;
@@ -742,7 +745,7 @@ export async function probeAcpV1Models(
           outcome: 'timeout',
           default_model: null,
           models: [],
-          detail: `ACP v1 探测超时（>${Math.round(timeoutMs / 1000)}s），请确认命令支持 stdio ACP v1 协议`,
+          detail: `引擎检测超时（>${Math.round(timeoutMs / 1000)}s，等待 ${phase}），可重新检测；若持续超时，请检查引擎启动或登录状态。`,
         });
       }, timeoutMs);
       timer.unref();
@@ -808,6 +811,7 @@ export async function probeAcpV1Models(
           if (Array.isArray(initResult.authMethods)) {
             initAuthMethodsCount = initResult.authMethods.length;
           }
+          phase = 'session/new';
           const setup = await request('session/new', { cwd: probeDir, mcpServers: [] });
           const extracted = extractAcpV1ModelsAndModes(setup);
           if (
@@ -1324,6 +1328,7 @@ export class WorkerModelCatalogManager {
     const probeFn = this.deps.probeCli ?? probeExternalCliModels;
     const probeCustomFn = this.deps.probeCustomAcp;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_CLI_MODEL_PROBE_TIMEOUT_MS;
+    const acpTimeoutMs = this.deps.timeoutMs ?? DEFAULT_ACP_MODEL_PROBE_TIMEOUT_MS;
     const now = this.deps.now ?? (() => new Date());
     const env = this.probeEnv();
     const targetFilter = onlyRuntimes ? new Set<ExternalCliRuntime>(onlyRuntimes) : null;
@@ -1347,7 +1352,7 @@ export class WorkerModelCatalogManager {
           return;
         }
         const run = (async () => {
-          const outcome = await probeFn(runtime, probe.resolved_path!, env, timeoutMs).catch(() => null);
+          const outcome = await probeFn(runtime, probe.resolved_path!, env, runtime === 'antigravity' ? acpTimeoutMs : timeoutMs).catch(() => null);
           if (outcome && outcome.models.length > 0) {
             this.cache.runtimes[runtime] = {
               resolved_path: probe.resolved_path,
@@ -1395,7 +1400,7 @@ export class WorkerModelCatalogManager {
         const run = (async () => {
           const mergedEnv: NodeJS.ProcessEnv = { ...env, ...launch.env, NO_COLOR: '1' };
           const outcome = probeCustomFn
-            ? await probeCustomFn(launch, probe.resolved_path!, mergedEnv, timeoutMs).catch(
+            ? await probeCustomFn(launch, probe.resolved_path!, mergedEnv, acpTimeoutMs).catch(
                 (error): AcpModelProbeOutcome => ({
                   outcome: 'handshake_failed',
                   default_model: null,
@@ -1403,7 +1408,7 @@ export class WorkerModelCatalogManager {
                   detail: scrubProbeText(error instanceof Error ? error.message : String(error), Object.values(launch.env)),
                 }),
               )
-            : await probeAcpV1Models(probe.resolved_path!, launch.args, mergedEnv, timeoutMs, {
+            : await probeAcpV1Models(probe.resolved_path!, launch.args, mergedEnv, acpTimeoutMs, {
                 secretValues: Object.values(launch.env),
                 mode: launch.mode ?? undefined,
               });

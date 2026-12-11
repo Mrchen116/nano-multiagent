@@ -34,8 +34,15 @@
 
 ## 修复
 
-由 M1-fix 回填。
+M1-fix 将 ACP 默认探测预算改为 30s（Codex/Claude 原预算不变），超时详情记录 initialize/session/new 等待阶段；IM 中等待 CLI 探测的刷新/保存请求使用 60s 外层预算。开箱卡片保留未就绪选择禁用，仅自定义 ACP 增加脱敏原因、编辑和重新检测入口，复用共享编辑弹窗并保留 env_keys 三态更新语义。
+
+不新增协议字段、不改变引擎派工或模型上下文；iOS 不提供该开箱本地命令编辑入口。Web/两种 Desktop 复用同一前端，Node 三系统共用探测与 IM 请求预算逻辑。无需迁移或随包 Skill 更新。
 
 ## 验证
 
-由 M1-fix 回填。
+- 修前：真实 ACP fixture 延迟 8500ms 时 ready_for_main 为 false；前端失败原因及恢复入口断言失败；RPC 35s 回包无法关联（原 10s 已超时）。原始输出 /tmp/bugfix-932-red-node.log、/tmp/bugfix-932-red-ui.log。
+- 修后：custom-acp-workers + node-rpc 14 tests；onboarding-page + custom-acp-main-runtime 39 tests 通过。追加 RPC 有效回包校验 9 tests 通过；其余 worker-models、worker-models-bridge、custom-acp-main-agent、cli-main-runtime 四文件 13 tests 通过。
+- Node 工作区递归构建、前端 TypeScript + Vite 构建通过；更广回归结果在最终 review 记录。
+- 隔离脚本 e2e-up 启动真实 IM + Node（零 API、无 Agent、隔离身份/数据）；本机内置 CLI 由测试 PATH 桩返回未登录，不改真实登录状态。ACP 使用仓库真实 stdio fixture，35000ms 延迟导致 30s 超时，再经浏览器编辑为 8500ms，真实保存/探测后就绪并进入命名页。
+- Chromium 1280×900 原始截图/录屏位于 worktree output/playwright；同页面适用于 Web/Desktop 共享前端。未独立复测 Windows CodeAgentCLI 本体、原生 WebView 或真实模型回复；这次不改原生宿主，不把 fixture 作为上游本体实测。
+

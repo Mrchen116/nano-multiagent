@@ -34,8 +34,11 @@ export class NodeRpc<Connection> {
     const inspection = nodeCommands[command].inspection, requestId = payload.request_id ?? randomUUID();
     const isWindows = this.transport.windows(nodeId);
     const slowWindowsMutation = isWindows && WINDOWS_SLOW_MUTATION_COMMANDS.has(command);
+    // These calls await cold CLI auth/model probes before replying on every OS.
+    const waitsForCliProbe = command === 'node.workers.refresh' || command === 'node.acp_workers.upsert'
+      || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
     const carriesDeadline = inspection || slowWindowsMutation;
-    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (slowWindowsMutation ? 60_000 : 10_000);
+    const timeoutMs = inspection ? inspectionTimeouts(isWindows).rpcMs : (slowWindowsMutation || waitsForCliProbe ? 60_000 : 10_000);
     if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);

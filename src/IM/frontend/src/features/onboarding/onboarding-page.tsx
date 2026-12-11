@@ -137,6 +137,7 @@ export function OnboardingPage() {
   const [cliEffort, setCliEffort] = useState<string>(draft.cliEffort ?? '');
   const [cliRefreshError, setCliRefreshError] = useState<string | null>(null);
   const [acpModalOpen, setAcpModalOpen] = useState(false);
+  const [editingAcp, setEditingAcp] = useState<WorkerRuntimeCatalogItem | null>(null);
   const [acpModalError, setAcpModalError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
@@ -558,6 +559,7 @@ export function OnboardingPage() {
                       disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
                       onClick={() => {
                         setAcpModalError(null);
+                        setEditingAcp(null);
                         setAcpModalOpen(true);
                       }}
                     >
@@ -588,15 +590,15 @@ export function OnboardingPage() {
                         const statusText = ready
                           ? (isCustom ? text('自定义 ACP · 就绪', 'Custom ACP · Ready') : text('已登录 · 就绪', 'Signed in · Ready'))
                           : entry?.unready_reason === 'acp_handshake_failed'
-                            ? text('ACP 握手失败', 'ACP handshake failed')
+                            ? text('检测未通过', 'Check unsuccessful')
                             : entry?.unready_reason === 'not_logged_in' || entry?.auth_status === 'unauthenticated'
                               ? text('已安装 · 未登录', 'Installed · Sign in required')
                               : entry && entry.available === false
                                 ? (isCustom ? text('未找到命令', 'Command not found') : text('未安装', 'Not installed'))
                                 : text('未就绪', 'Not ready');
                         return (
+                          <div key={rt} className="onboarding-cli-card">
                           <button
-                            key={rt}
                             type="button"
                             role="radio"
                             aria-checked={selected}
@@ -619,6 +621,22 @@ export function OnboardingPage() {
                             </span>
                             {selected && <Check size={15} aria-hidden="true" />}
                           </button>
+                          {!ready && isCustom && entry?.detail && <p className="onboarding-cli-detail">{entry.detail}</p>}
+                          {isCustom && <div className="onboarding-cli-actions">
+                            {isCustom && <button type="button" className="onboarding-link"
+                              aria-label={text(`编辑 ${cliRuntimeName(rt, entry)}`, `Edit ${cliRuntimeName(rt, entry)}`)}
+                              disabled={node?.status !== 'online' || saveAcpWorker.isPending || refreshCli.isPending}
+                              onClick={() => { setEditingAcp(entry!); setAcpModalError(null); setAcpModalOpen(true); }}>
+                              {text('编辑', 'Edit')}
+                            </button>}
+                            {!ready && <button type="button" className="onboarding-link"
+                              aria-label={text(`重新检测 ${cliRuntimeName(rt, entry)}`, `Retry ${cliRuntimeName(rt, entry)}`)}
+                              disabled={node?.status !== 'online' || refreshCli.isPending || saveAcpWorker.isPending}
+                              onClick={() => refreshCli.mutate()}>
+                              {refreshCli.isPending ? text('检测中…', 'Checking…') : text('重新检测', 'Retry')}
+                            </button>}
+                          </div>}
+                          </div>
                         );
                       })}
                     </div>
@@ -680,6 +698,7 @@ export function OnboardingPage() {
                           disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
                           onClick={() => {
                             setAcpModalError(null);
+                            setEditingAcp(null);
                             setAcpModalOpen(true);
                           }}
                         >
@@ -773,6 +792,7 @@ export function OnboardingPage() {
     {currentNodeId && (
       <CustomAcpWorkerModal
         open={acpModalOpen}
+        editingItem={editingAcp}
         existingIds={customAcpRuntimes.map(item => item.runtime)}
         submitting={saveAcpWorker.isPending}
         errorMessage={acpModalError}

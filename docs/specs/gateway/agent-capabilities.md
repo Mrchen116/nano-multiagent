@@ -1513,6 +1513,11 @@ Global / PA Agent 配置支持可选的 `worker_policy`：缺省（`null`）表�
 
 每个主 Agent（Global、PA 与 SingleThread）通过 `main_runtime` 声明主运行引擎（`'dsh' | 'codex' | 'claude' | 'antigravity' | 'acp:<slug>'`，缺省为 `'dsh'`）；同一节点允许 DSH、内置外部 CLI 与本地自定义 ACP v1 主 Agent 共存且互不干扰。节点对三家内置外部 CLI 执行零 Token 认证状态探测并在登出时立即清除旧模型缓存，对节点已配置的本地自定义 ACP v1 引擎按 ACP v1 握手探针结果映射主引擎就绪态（握手成功含 `no_models` 时 `ready_for_main = true`；命令缺失、未登录、握手失败/超时分别映射 `not_installed` / `not_logged_in` / `acp_handshake_failed`），确保能力目录准确反映安装与登录就绪态；当 `main_runtime` 为 `'dsh'` 时，双处配置指纹（共享契约与中心服务）均省略该字段以保持与存量节点的 100% 兼容，既有 DSH 能力与行为零退化；当 `main_runtime` 为外部 CLI 或本地自定义 ACP 引擎时，节点直接通过零 DSH 依赖路径返回模型/推理强度目录与配置预览，按引擎自动排除 DSH 专属特性（如 `plugin_management`），并在自定义 ACP 引擎不支持 `session/resume` 或 `session/load` 时自动经由会话上下文重水合保持连续对话，同时允许已创建的 Global、PA 与 SingleThread Agent 随时在 `CLI/ACP ↔ CLI/ACP` 与 `DSH ↔ CLI/ACP` 之间按会话隔离热切换主运行引擎。
 
+#### Scenario: ACP 慢启动与检测超时有可恢复的结果
+- **WHEN** 节点探测 ACP 引擎并等待初始化及创建会话
+- **THEN** 默认提供 30 秒的 ACP 总探测预算；超时详情注明当前等待阶段并提示重新检测或检查启动/登录状态，不把超时直接描述为协议不支持
+- **AND** 显式刷新与自定义 ACP 保存请求的 IM 等待预算容纳该探测；刷新可以替换已缓存的失败状态，未就绪仍不得冒充可用
+
 #### Scenario: 零 API 节点按纯 Node 路径完成内置 CLI 与自定义 ACP 就绪探测并返回配置目录且不启动 DSH
 - **GIVEN** 节点未配置任何 LLM API 服务商（`llm.providers` 为空），本机已安装并登录至少一个受支持的内置外部 CLI，或已在节点配置一个可通过 ACP v1 握手的本地自定义 ACP 引擎（或存在已登出的旧缓存 CLI）
 - **WHEN** 节点启动、收到刷新请求，或 IM/客户端向该节点请求 `configuration.catalog`、`configuration.preview`、`configuration.selection` 或 `model.setup(action="status")`

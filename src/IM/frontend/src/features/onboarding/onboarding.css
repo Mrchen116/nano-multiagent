@@ -933,3 +933,11 @@
 @media (max-width: 767px) {
   .onboarding-cli-list, .onboarding-dual-empty { grid-template-columns: 1fr; }
 }
+
+.onboarding-cli-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--im-border); border-radius: 10px; overflow: hidden; background: white; }
+.onboarding-cli-card .onboarding-cli-item { width: 100%; border: 0; border-radius: 0; min-height: 55px; }
+.onboarding-cli-card:has(.selected) { border-color: var(--im-accent); box-shadow: 0 0 0 1px var(--im-accent); }
+.onboarding-cli-card .onboarding-cli-item.selected { box-shadow: none; }
+.onboarding-cli-detail { margin: 0; padding: 8px 12px 0; font-size: 12px; line-height: 1.5; color: var(--im-text-muted); overflow-wrap: anywhere; }
+.onboarding-cli-actions { display: flex; justify-content: flex-end; gap: 14px; padding: 8px 12px; margin-top: auto; }
+.onboarding-cli-actions .onboarding-link { font-size: 12px; }

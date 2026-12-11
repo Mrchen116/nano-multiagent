@@ -4,6 +4,7 @@
  *
  * Behavior is controlled via environment variables or CLI flags:
  *   --banner                 Emit a non-JSON startup banner on stdout before JSON-RPC frames.
+ *   --session-delay-ms=N     Delay session/new to exercise slow startup probes.
  *   --no-models              Report an empty models list from session/new.
  *   --no-resume              Omit loadSession/resumeSession capabilities and reject session/resume.
  *   --auth-error             Reject session/new with an authentication-required error.
@@ -103,6 +104,8 @@ rl.on('line', async (line) => {
   }
 
   if (method === 'session/new') {
+    const delayMs = Number(flagValue('--session-delay-ms') || 0);
+    if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
     if (failWithEnvKey) {
       const leaked = process.env[failWithEnvKey] ?? '';
       process.stderr.write(`Fatal init error with secret=${leaked}\n`);
