@@ -119,6 +119,9 @@ interface LiveSessionSlot {
   queuedInputs: Array<{
     inputId: string;
     text: string;
+    source: Record<string, unknown>;
+    projectedContent: Array<Record<string, unknown>>;
+    rawContent: unknown[];
     inputSource: TurnInputSource;
     interactive: boolean;
     isExternalEvent: boolean;
@@ -1126,61 +1129,88 @@ export class CliMainRuntime {
     mediaStaging.cleanup(protectedPaths, this.nowMs());
 
     const srcInfo = classifyInputSource(source);
-    const turnNumber = slot.state === 'running' ? slot.activeTurnNumber : slot.activeTurnNumber + 1;
-    const ev = ledger.appendEvent(
-      sessionId,
-      turnNumber,
-      'user/message',
-      {
-        id: inputId,
-        source,
-        content: content.map(c => (c.type === 'text' ? { type: 'text', text: c.text } : { type: c.type })),
-      },
-      this.nowMs(),
-    );
-    ledger.recordInput({ inputId, sessionId, seq: ev.seq, turn: turnNumber, content });
-    this.emit('session.work.changed', { sessionId, agentId: slot.agentId });
-
+    const projectedContent = content.map(c => (c.type === 'text' ? { type: 'text', text: c.text } : { type: c.type }));
     const textBody = textParts.join('\n').trim() || (stagedMedia.length ? '[Image attachment]' : '');
 
     // If session is already running:
-    // - Codex supports native `turn/steer` when mode === 'steer'
-    // - Claude / Antigravity merge queued messages for the next boundary turn
+    // - Codex supports native `turn/steer` when mode === 'steer' (appends `user/message` inside the open turn)
+    // - Claude / Antigravity / non-steer inputs queue for `activeTurnNumber + 1` so `turn/start` precedes `user/message`
     const runtime = this.runtimeOf(slot.agentId);
     if (slot.state === 'running') {
-      if (srcInfo.isExternalEvent && slot.activeTurn) {
-        slot.activeTurn.isExternalEvent = true;
-      }
-      if (srcInfo.ownerRequestId && slot.activeTurn) {
-        (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
-      }
       if (runtime === 'codex' && mode === 'steer' && slot.driver) {
+        if (srcInfo.isExternalEvent && slot.activeTurn) {
+          slot.activeTurn.isExternalEvent = true;
+        }
+        if (srcInfo.ownerRequestId && slot.activeTurn) {
+          (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
+        }
+        const turnNumber = slot.activeTurnNumber;
+        const ev = ledger.appendEvent(
+          sessionId,
+          turnNumber,
+          'user/message',
+          { id: inputId, source, content: projectedContent },
+          this.nowMs(),
+        );
+        ledger.recordInput({ inputId, sessionId, seq: ev.seq, turn: turnNumber, content });
+        this.emit('session.work.changed', { sessionId, rootSessionId: sessionId, agentId: slot.agentId });
         void slot.driver.send(textBody).catch(() => {});
-      } else {
-        slot.queuedInputs.push({
-          inputId,
-          text: textBody,
-          inputSource: srcInfo.inputSource,
-          interactive: srcInfo.interactive,
-          isExternalEvent: srcInfo.isExternalEvent,
-          ownerRequestId: srcInfo.ownerRequestId,
-          stagedMedia,
-        });
+        return {
+          accepted: true,
+          pending: true,
+          acceptedSeq: ev.seq,
+          consumedSeq: ev.seq,
+          turn: turnNumber,
+          turns: [turnNumber],
+          durable: true,
+        };
       }
+
+      const queuedTurn = slot.activeTurnNumber + 1;
+      const queuedIdx = slot.queuedInputs.length;
+      const ev = ledger.appendEvent(
+        sessionId,
+        queuedTurn,
+        'agent/inbox/spliced',
+        {
+          target: 'next-turn',
+          start: queuedIdx,
+          removedCount: 0,
+          inserted: [{ id: inputId, role: 'user', source, content: projectedContent }],
+        },
+        this.nowMs(),
+      );
+      ledger.recordInput({ inputId, sessionId, seq: ev.seq, turn: queuedTurn, content });
+      slot.queuedInputs.push({
+        inputId,
+        text: textBody,
+        source,
+        projectedContent,
+        rawContent: content,
+        inputSource: srcInfo.inputSource,
+        interactive: srcInfo.interactive,
+        isExternalEvent: srcInfo.isExternalEvent,
+        ownerRequestId: srcInfo.ownerRequestId,
+        stagedMedia,
+      });
+      this.emit('session.work.changed', { sessionId, rootSessionId: sessionId, agentId: slot.agentId });
       return {
         accepted: true,
         pending: true,
         acceptedSeq: ev.seq,
         consumedSeq: ev.seq,
-        turn: turnNumber,
-        turns: [turnNumber],
+        turn: queuedTurn,
+        turns: [queuedTurn],
         durable: true,
       };
     }
 
     // Start new turn asynchronously so `session.submit` returns durable receipt immediately (matching DSH semantics).
+    // IMPORTANT: `turn/start` MUST precede `user/message` in the ledger so `work-projection.ts` emits `turn_started`
+    // (`status: "running"`) and `im-server` exposes live `latest_tool` in `AgentActivityPopover`.
+    const turnNumber = slot.activeTurnNumber + 1;
     slot.activeTurnNumber = turnNumber;
-    this.startTurnExecution(slot, {
+    const { userSeqs } = this.startTurnExecution(slot, {
       inputId,
       turnNumber,
       text: textBody,
@@ -1189,13 +1219,22 @@ export class CliMainRuntime {
       isExternalEvent: srcInfo.isExternalEvent,
       ownerRequestId: srcInfo.ownerRequestId,
       stagedMedia,
+      initialMessages: [
+        {
+          inputId,
+          source,
+          projectedContent,
+          rawContent: content,
+        },
+      ],
     });
+    const acceptedSeq = userSeqs[0]!;
 
     return {
       accepted: true,
       pending: true,
-      acceptedSeq: ev.seq,
-      consumedSeq: ev.seq,
+      acceptedSeq,
+      consumedSeq: acceptedSeq,
       turn: turnNumber,
       turns: [turnNumber],
       durable: true,
@@ -1213,12 +1252,19 @@ export class CliMainRuntime {
       isExternalEvent: boolean;
       ownerRequestId?: string;
       stagedMedia: StagedInboxMedia[];
+      initialMessages?: ReadonlyArray<{
+        inputId: string;
+        source: Record<string, unknown>;
+        projectedContent: Array<Record<string, unknown>>;
+        rawContent: unknown[];
+      }>;
     },
-  ): void {
+  ): { turnId: string; userSeqs: number[] } {
     this.clearIdleTimer(slot);
     const cfg = this.agents.get(slot.agentId)!;
     const ledger = this.ledgerFor(slot.agentId);
     const runtime = this.runtimeOf(slot.agentId);
+    const wasRunning = slot.state === 'running';
 
     const ownerRefs = new Set<string>();
     if (turnInput.ownerRequestId) ownerRefs.add(turnInput.ownerRequestId);
@@ -1241,15 +1287,49 @@ export class CliMainRuntime {
     };
     slot.activeTurnDone = Promise.withResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>();
 
-    ledger.appendEvent(slot.sessionId, turnInput.turnNumber, 'turn/start', { turn: turnInput.turnNumber }, this.nowMs());
+    const effectiveModel = cfg.model || this.displayNameForRuntime(runtime) || runtime;
+    const now = this.nowMs();
+    ledger.appendEvent(
+      slot.sessionId,
+      turnInput.turnNumber,
+      'request/context',
+      { turn: turnInput.turnNumber, model: effectiveModel },
+      now,
+    );
+    ledger.appendEvent(slot.sessionId, turnInput.turnNumber, 'turn/start', { turn: turnInput.turnNumber }, now);
+    const userSeqs: number[] = [];
+    for (const msg of turnInput.initialMessages ?? []) {
+      const ev = ledger.appendEvent(
+        slot.sessionId,
+        turnInput.turnNumber,
+        'user/message',
+        {
+          id: msg.inputId,
+          source: msg.source,
+          content: msg.projectedContent,
+        },
+        this.nowMs(),
+      );
+      ledger.recordInput({
+        inputId: msg.inputId,
+        sessionId: slot.sessionId,
+        seq: ev.seq,
+        turn: turnInput.turnNumber,
+        content: msg.rawContent,
+      });
+      userSeqs.push(ev.seq);
+    }
     ledger.upsertModelRun(slot.sessionId, {
       id: turnId,
       sessionId: slot.sessionId,
       turn: turnInput.turnNumber,
       state: 'running',
-      attempts: [{ turn: turnInput.turnNumber, route: { provider: runtime, model: cfg.model || runtime } }],
+      attempts: [{ turn: turnInput.turnNumber, route: { provider: runtime, model: effectiveModel } }],
     });
-    this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+    if (!wasRunning) {
+      this.emit('session.status', { sessionId: slot.sessionId, status: 'running' });
+    }
+    this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
 
     const runPromise = this.runTurnAsync(slot, turnId, turnInput).finally(() => {
       if (slot.activeTurnPromise === runPromise) {
@@ -1257,6 +1337,7 @@ export class CliMainRuntime {
       }
     });
     slot.activeTurnPromise = runPromise;
+    return { turnId, userSeqs };
   }
 
   private async runTurnAsync(
@@ -1440,7 +1521,8 @@ export class CliMainRuntime {
         category: healthCategory,
         detail: cleanText,
       });
-      this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+      this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
+      this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
       return;
     }
 
@@ -1463,7 +1545,7 @@ export class CliMainRuntime {
     const ledger = this.ledgerFor(slot.agentId);
     slot.activeTurn = undefined;
     slot.activeMediaPaths.clear();
-    this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+    this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
 
     // Drain any queued messages merged during this turn (Claude/Agy path).
     if (slot.queuedInputs.length > 0) {
@@ -1483,6 +1565,12 @@ export class CliMainRuntime {
         isExternalEvent: anyExternalEvent,
         ownerRequestId: firstOwnerReq,
         stagedMedia: allMedia,
+        initialMessages: batch.map(item => ({
+          inputId: item.inputId,
+          source: item.source,
+          projectedContent: item.projectedContent,
+          rawContent: item.rawContent,
+        })),
       });
       return;
     }
@@ -1491,11 +1579,14 @@ export class CliMainRuntime {
     const sessionRow = ledger.getSession(slot.sessionId);
     if (sessionRow?.configDirty) {
       ledger.setConfigDirty(slot.sessionId, false);
+      slot.state = 'idle_warm';
+      this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
       void this.hibernateSession(slot).catch(() => {});
       return;
     }
 
     slot.state = 'idle_warm';
+    this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
     this.scheduleIdleHibernation(slot);
   }
 
@@ -1514,7 +1605,7 @@ export class CliMainRuntime {
         rootSessionId: slot.sessionId,
         getConfig: () => this.agents.get(slot.agentId) ?? cfg,
         ledger,
-        onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, agentId: slot.agentId }),
+        onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
         onWorkerCallback: (workerId, label, state, text) => {
           const inputId = `worker:${workerId}:${Date.now()}`;
@@ -1526,23 +1617,12 @@ export class CliMainRuntime {
             payload: { worker_id: workerId, label, state, text },
             createdAt: this.nowMs(),
           });
-          this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+          this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           // Wake an idle/hibernated/dormant main session so completed delegated workers never stall indefinitely.
           if (slot.state !== 'running' && slot.state !== 'degraded_paused' && !this.disabledAgents.has(slot.agentId)) {
             const turnNumber = slot.activeTurnNumber + 1;
             const summaryText = `Delegated worker "${label}" (${workerId}) finished with state=${state}. Review its output in <nano-runtime-context> and act or report to the owner as needed.`;
-            const ev = ledger.appendEvent(
-              slot.sessionId,
-              turnNumber,
-              'user/message',
-              {
-                id: inputId,
-                source: { kind: 'system', actorId: slot.agentId, channel: 'worker', messageId: inputId },
-                content: [{ type: 'text', text: summaryText }],
-              },
-              this.nowMs(),
-            );
-            ledger.recordInput({ inputId, sessionId: slot.sessionId, seq: ev.seq, turn: turnNumber, content: [{ type: 'text', text: summaryText }] });
+            const contentBlocks = [{ type: 'text', text: summaryText }];
             slot.activeTurnNumber = turnNumber;
             this.startTurnExecution(slot, {
               inputId,
@@ -1552,6 +1632,14 @@ export class CliMainRuntime {
               interactive: false,
               isExternalEvent: false,
               stagedMedia: [],
+              initialMessages: [
+                {
+                  inputId,
+                  source: { kind: 'system', actorId: slot.agentId, channel: 'worker', messageId: inputId },
+                  projectedContent: contentBlocks,
+                  rawContent: contentBlocks,
+                },
+              ],
             });
           }
         },
@@ -1610,7 +1698,7 @@ export class CliMainRuntime {
               this.nowMs(),
             );
           }
-          this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+          this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
         },
         computer: this.options.computer,
         surfaceLock: this.options.surfaceLock,
@@ -1720,7 +1808,7 @@ export class CliMainRuntime {
               { turn: turnNum, callId, name: toolName, arguments: this.redaction.redactText(serializedArgs) },
               this.nowMs(),
             );
-            this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+            this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           } else if (fact.type === 'tool_end') {
             const p = fact.payload as {
               call_id?: string;
@@ -1750,7 +1838,7 @@ export class CliMainRuntime {
               },
               this.nowMs(),
             );
-            this.emit('session.work.changed', { sessionId: slot.sessionId, agentId: slot.agentId });
+            this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           }
         },
         onEnd: async (_id, state, text, usage) => {
@@ -2038,6 +2126,7 @@ export class CliMainRuntime {
 
   private async closeSessionSlot(slot: LiveSessionSlot): Promise<void> {
     this.clearIdleTimer(slot);
+    const wasRunning = slot.state === 'running';
     slot.queuedInputs.length = 0;
     if (slot.driver) {
       const d = slot.driver;
@@ -2055,6 +2144,9 @@ export class CliMainRuntime {
       await w.closeAll().catch(() => {});
     }
     slot.state = 'hibernated';
+    if (wasRunning) {
+      this.emit('session.status', { sessionId: slot.sessionId, status: 'idle' });
+    }
   }
 }
 

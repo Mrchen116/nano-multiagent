@@ -138,6 +138,25 @@ it('bounds presenter-less summaries without losing their complete output', () =>
   expect(toolPresentation(result, [call, result])?.detail).toMatchObject({content: output});
 });
 
+it.each([
+  ['Bash', {command: 'pnpm --filter @nano/im-server test\necho done'}, 'pnpm --filter @nano/im-server test'],
+  ['commandExecution', {command: 'git status --short', cwd: '/repo'}, 'git status --short'],
+  ['Read', {file_path: 'apps/im-server/src/server.ts'}, 'apps/im-server/src/server.ts'],
+  ['fileChange', {changes: [{path: 'src/a.ts'}, {path: 'src/b.ts'}]}, 'src/a.ts, src/b.ts'],
+  ['Grep', {pattern: 'latest_tool', glob: '*.ts'}, 'latest_tool (*.ts)'],
+  ['inbox', {action: 'read', target: 'c_team'}, 'read c_team'],
+  ['delegate_worker', {action: 'start', label: '排查限流问题', runtime: 'codex'}, 'start · 排查限流问题 · codex'],
+] as const)('extracts concise argument summaries for %s CLI and host tools across start and completion', (name, input, expectedSummary) => {
+  const call = {seq: 1, time: 1, type: 'tool/call', data: {callId: 'cli-1', name, arguments: JSON.stringify(input)}};
+  const result = {seq: 2, time: 5, type: 'tool/result', data: {message: {toolCallId: 'cli-1', isError: false, content: [{type: 'text', text: 'VERBOSE_FILE_OR_STDOUT_BODY\n'.repeat(20)}]}}};
+  expect(toolPresentation(call, [call])?.output).toBe(expectedSummary);
+  expect(toolPresentation(result, [call, result])).toMatchObject({
+    output: expectedSummary,
+    status: 'completed',
+    duration_ms: 4,
+  });
+});
+
 
 it('projects compaction metrics even when the standalone receipt crosses pages', () => {
   const start = {seq: 1, time: 1000, type: 'compaction/start', data: {compactionId: 'compact', turn: null}};

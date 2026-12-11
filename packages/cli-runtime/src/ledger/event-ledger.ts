@@ -51,6 +51,7 @@ export interface LedgerWorkerChange {
   callId: string;
   label: string;
   runtime: MainAgentRuntime;
+  runtimeDisplayName?: string;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   detail?: Record<string, unknown>;
   launch?: { callId: string; turnId: string };
