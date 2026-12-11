@@ -227,6 +227,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
       runtime: {
         available: true,
         request: async (method: string, params: unknown) => {
+          if (key === 'cli-main') throw new Error(`Unsupported CliMainRuntime method: ${method}`);
           if (method === 'model.setup.snapshot') return structuredClone(ordinarySnapshot);
           if (method === 'model.setup.sync') {
             const snap = structuredClone(params as typeof ordinarySnapshot);
@@ -247,6 +248,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
     const partitions = new Map<string, RuntimePartition>([
       ['ordinary', makePartition('ordinary')],
       [activePaKey, makePartition(activePaKey)],
+      ['cli-main', makePartition('cli-main')],
     ]);
     let busy = false;
     const importer = createDaemonModelImporter({
@@ -293,6 +295,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
     expect(resA.model_name_map['nano-solo-proxy/deepseek-v3']).toBe('nano-team-proxy/deepseek-v3');
     expect(resB.hot_reloaded).toBe(true);
     expect(modelChangedRevisions).toHaveLength(2);
+    expect(syncedByPartition.has('cli-main')).toBe(false);
 
     // Both ordinary and active PA partitions received full merged credentials without dropping nano-team-keep.
     for (const key of ['ordinary', activePaKey]) {

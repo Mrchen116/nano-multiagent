@@ -1233,8 +1233,9 @@ export function createDaemonModelImporter(deps: {
 
       await deps.configuration.persistModels(merged.nextLlm, deps.configuration.modelRevision, {
         apply: async () => {
+          // Native CLI runtimes own their model configuration and do not expose DSH model.setup RPCs.
           const activePartitions = [...deps.runtime.partitions.values()].filter(
-            partition => partition.runtime.available,
+            partition => partition.key !== 'cli-main' && partition.runtime.available,
           );
           const activeHomes = new Set<string>();
           await Promise.all(
@@ -1272,7 +1273,7 @@ export function createDaemonModelImporter(deps: {
         },
         rollback: async () => {
           const activePartitions = [...deps.runtime.partitions.values()].filter(
-            partition => partition.runtime.available,
+            partition => partition.key !== 'cli-main' && partition.runtime.available,
           );
           await Promise.allSettled(
             activePartitions.map(partition =>
