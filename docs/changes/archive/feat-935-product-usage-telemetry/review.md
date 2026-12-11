@@ -51,6 +51,7 @@
 - Desktop：发行 Python 8、Rust 配置 4 与 boot 版本注入 1 通过；真实 Rust 宿主原始 `/tmp/feat935-desktop-runtime/verification.json`、`receiver-summary.json`、`revoked.json`。
 - iOS：最终门控/实际 Session/IMClient 切账号/401 回归 5/5，`/tmp/feat935-ios-bound-tests.xcresult`；最终受控失败真实 UI 1/1，`/tmp/feat935-ios-bound-retry-journey.xcresult`；代理 `/tmp/feat935-runtime/ios-retry.log` 最后三条为 true(503)、true(200)、false(200)。
 - 架构依赖、契约库存、生成契约、文档与归档检查按最终交付提交执行；新入口仅增加既有公开 product-contracts exports 的明确登记，不放宽 DSH 边界。
+- PR CI 收尾：修正依赖登记换行格式；Windows 安装包检查暴露目标分支已有更新测试仍写死 shell protocol 3，而当前 Windows 为 6。仅将该夹具改为引用既有 `DESKTOP_SHELL_PROTOCOL` 常量，本地 publication 回归 4 passed / 1 Windows-only skipped（`/tmp/feat935-ci-publication-local.log`），不改运行时或已验收交互。
 - 首轮隔离栈能力探测出现 7s 超时；保留 `/tmp/feat935-runtime/gateway-initial.log`，未扩大本任务修复。重新建立完整隔离栈后就绪，真实聊天及接收证据成立。
 
 ## 原始旅程产物

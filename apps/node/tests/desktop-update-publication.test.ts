@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it, onTestFinished } from 'vitest';
-import type { ReleaseManifest } from '@nano/product-contracts';
+import { DESKTOP_SHELL_PROTOCOL, type ReleaseManifest } from '@nano/product-contracts';
 import { prepareDesktopUpdate } from '../src/update-worker.js';
 import { holdFile } from './windows-file-lock.js';
 
@@ -23,7 +23,7 @@ async function desktopBundle(holdRuntime = false) {
     await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const base = 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/';
-  const meta = { version: '1.2.3', source_commit: 'a'.repeat(40), updater_protocol: 1, data_epoch: 1, shell_protocol: 3 } as const;
+  const meta = { version: '1.2.3', source_commit: 'a'.repeat(40), updater_protocol: 1, data_epoch: 1, shell_protocol: DESKTOP_SHELL_PROTOCOL['desktop-win32-x64'] } as const;
   async function archive(name: string, files: Record<string, string>) {
     const dir = join(home, name);
     for (const [path, data] of Object.entries(files)) {
