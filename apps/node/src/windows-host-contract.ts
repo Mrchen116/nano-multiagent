@@ -11,7 +11,7 @@ export const windowsHostCommands = {
   'boot-filetime': command([], [], '^[0-9]+$'),
   'open-browser': command(['url'], [], '^$'),
   'confirm-transfer': command(['message'], [], '^(yes|no)$'),
-  'private-directory': command(['directory'], [], '^$'),
+  'private-directory': command(['directory'], ['repair'], '^$'),
   serve: command(['config','graceMs'], ['encodedOrigin'], '^$'),
   worker: command(['config','operation','package'], [], '^$'),
   'launch-worker': command(['config','operation','pid','birth'], [], '^$'),

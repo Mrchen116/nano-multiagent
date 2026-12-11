@@ -2,6 +2,7 @@ pub mod generated_desktop_local;
 use crate::generated_desktop_local::LocalAdminCommand;
 pub mod autostart;
 pub mod config;
+mod file_io;
 pub mod generated_contracts;
 pub mod host_server;
 pub mod local_node;

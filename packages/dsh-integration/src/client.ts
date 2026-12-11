@@ -17,6 +17,7 @@ import {ConfigurationInspector, type ConfigurationInspection} from './configurat
 export {ConfigurationInspector, InspectionError, type ConfigurationInspection} from './configuration-inspector.js';
 
 export { RpcError, type RpcDiagnosticData } from './rpc.js';
+export { terminateRuntimeTree } from './runtime-health.js';
 export {
   buildSafeWindowsBatchSpawn,
   findWindowsWorker,

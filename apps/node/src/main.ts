@@ -30,6 +30,7 @@ import { LocalNodeBridge } from './local-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
+import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
@@ -60,6 +61,7 @@ try {
 const deletionLedger = new AgentDeletionLedger(`${configPath}.deletions.sqlite3`);
 const configuration = await NodeConfiguration.read(configPath,deletionLedger.states());
 const config = configuration.value;
+await protectConnectionDirectory(configPath, config.im_service.url);
 const release = await loadNodeRelease();
 let updateHolding: string | undefined;
 let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
