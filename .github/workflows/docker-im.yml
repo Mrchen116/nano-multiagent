@@ -317,9 +317,9 @@ jobs:
           echo "$EXPORT_JSON" | grep -q '"ok":true'
           docker rm -f "$SOLO_CONTAINER" >/dev/null 2>&1 || true
 
-          TAR_BALL="$(ls "$MIG_WORK/exports"/crewden-im-migration-*.tar.gz | head -n1)"
-          test -f "$TAR_BALL"
-          tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
+          TAR_BALL="$(sudo sh -c 'ls "$1"/crewden-im-migration-*.tar.gz | head -n1' _ "$MIG_WORK/exports")"
+          sudo test -f "$TAR_BALL"
+          sudo tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
           sudo chown -R 0:0 "$MIG_WORK/extracted/crewden-im-migration"
           sudo chmod 600 \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3" \
@@ -327,7 +327,7 @@ jobs:
 
           (
             cd "$MIG_WORK/extracted/crewden-im-migration"
-            CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" up -d
+            CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" up -d --pull never
           )
           wait_health "http://127.0.0.1:18014/health"
 
