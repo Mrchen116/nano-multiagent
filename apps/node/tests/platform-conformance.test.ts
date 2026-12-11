@@ -59,6 +59,8 @@ describe('apps/node cross-platform I/O conformance', () => {
       await ensurePrivateDirectory(sub, {
         platform: 'win32',
         runWindowsHost: async (cmd, ...args) => {
+          // The native helper applies its protected DACL when it creates the directory.
+          await expect(stat(sub)).rejects.toMatchObject({ code: 'ENOENT' });
           winCalls.push([cmd, ...args]);
           return 'ok';
         },

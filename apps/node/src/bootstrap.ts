@@ -1,10 +1,11 @@
 import { access } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
-import { homedir, hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import { dump } from 'js-yaml';
 import { NodeConfiguration } from './configuration.js';
 import { ensurePrivateDirectory } from './platform-io.js';
+import { connectionConfigPathForOrigin } from './local-connection.js';
 import { atomicPrivate } from './lifecycle.js';
 
 /** Create a dormant node for one hosted IM, preserving any existing connection. */
@@ -12,9 +13,12 @@ export async function bootstrapNode(origin: string, path?: string): Promise<Node
   const url = new URL(origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
     throw new Error('Use the HTTP(S) address of your Nano IM service');
-  const root = resolve(process.env.NANO_INSTALL_ROOT ?? join(homedir(), '.nanoassistant'));
-  const connection = createHash('sha256').update(url.origin).digest('hex').slice(0, 16);
-  const configPath = resolve(path ?? join(root, 'connections', connection, 'config.yaml'));
+  const defaultPath = connectionConfigPathForOrigin(url.origin);
+  const configPath = resolve(path ?? defaultPath);
+  const directory = dirname(configPath);
+  if (process.platform === 'win32') {
+    await ensurePrivateDirectory(directory, {repairManagedDirectory: relative(defaultPath, configPath) === ''});
+  }
   try {
     await access(configPath);
     const existing = await NodeConfiguration.read(configPath);
@@ -24,8 +28,6 @@ export async function bootstrapNode(origin: string, path?: string): Promise<Node
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const directory = dirname(configPath);
-  if (process.platform === 'win32') await ensurePrivateDirectory(directory);
   await atomicPrivate(configPath, dump({
     node: { node_id: `computer-${randomUUID().slice(0, 8)}`, user_id: '', node_name: hostname(), workspace_base: join(directory, 'workspaces') },
     im_service: { url: url.origin, token: '' },

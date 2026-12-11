@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, access } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import lockfile from 'proper-lockfile';
@@ -19,6 +19,7 @@ import {
   type ParseReleaseManifestOptions,
   type ReleaseManifest,
 } from '@nano/product-contracts';
+import { renameWithRetry } from './platform-io.js';
 import { NodeConfiguration } from './configuration.js';
 import { applyGatewayEnvironment, atomicPrivate, defaultGatewayStartupSeconds, gatewayState, processBirth, type GatewayState } from './lifecycle.js';
 import { readUpdateFile, reportUpdate, updatePath, validLease, type UpdateLease, type UpdateHandoff } from './node-updater.js';
@@ -171,6 +172,19 @@ async function prepareWindowsUpdate(target: ReleaseManifest, oldEntry: string, o
   return versionRoot;
 }
 
+// Rust's installer and updates from other node configurations share these digest slots.
+async function publishDirectory(stage: string, target: string): Promise<boolean> {
+  if (existsSync(target)) return false;
+  try {
+    await renameWithRetry(stage, target);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code && ['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(code) && existsSync(target)) return false;
+    throw error;
+  }
+}
+
 /** Prepare a Desktop split-archive (`runtime` + `app` + `ui/`) release while reusing cached `runtime` bytes. */
 export async function prepareDesktopUpdate(
   target: ReleaseManifest,
@@ -195,10 +209,9 @@ export async function prepareDesktopUpdate(
   const finalVersionRoot = join(versionsDir, target.sha256);
   if (existsSync(join(finalVersionRoot, '.ready'))) {
     const installed = await loadNodeRelease(finalVersionRoot);
-    if (matches(installed, target)) {
-      await onInstalling();
-      return { versionRoot: finalVersionRoot, runtimeReused: true };
-    }
+    if (!matches(installed, target)) throw new Error('Installed desktop version does not match the selected target');
+    await onInstalling();
+    return { versionRoot: finalVersionRoot, runtimeReused: true };
   }
 
   const descriptorPath = join(cacheDir, `descriptor-${target.sha256}.json`);
@@ -225,6 +238,7 @@ export async function prepareDesktopUpdate(
     const runtimeArchive = join(cacheDir, `${desc.runtime.sha256}-${desc.runtime.name}`);
     runtimeReused = await downloadVerifiedAsset(desc.runtime.download_url, runtimeArchive, desc.runtime.sha256, signal, opts);
     const runtimeStage = await mkdtemp(join(runtimesDir, '.runtime-stage-'));
+    let keepBacking = false;
     try {
       await exec(TAR_BIN, ['-xzf', runtimeArchive, '-C', runtimeStage], { signal, windowsHide: true });
       const nodeBin = join(runtimeStage, process.platform === 'win32' ? 'node.exe' : 'bin/node');
@@ -235,55 +249,63 @@ export async function prepareDesktopUpdate(
         await exec(existsSync(nodeBin) ? nodeBin : process.execPath, [join(runtimeStage, 'layout.mjs'), 'runtime', runtimeStage, finalRuntimeRoot], { signal, windowsHide: true });
       }
       await atomicPrivate(join(runtimeStage, '.ready'), '');
-      try {
-        await rename(runtimeStage, finalRuntimeRoot);
-      } catch (error) {
-        if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      }
-    } finally {
-      await rm(runtimeStage, { recursive: true, force: true }).catch(() => {});
-    }
-  }
-
-  const appArchive = join(cacheDir, `${desc.app.sha256}-${desc.app.name}`);
-  await downloadVerifiedAsset(desc.app.download_url, appArchive, desc.app.sha256, signal, opts);
-  await onInstalling();
-
-  const versionStage = await mkdtemp(join(versionsDir, '.version-stage-'));
-  const appExtract = await mkdtemp(join(versionsDir, '.app-extract-'));
-  try {
-    await exec(TAR_BIN, ['-xzf', appArchive, '-C', appExtract], { signal, windowsHide: true });
-    const nodeBin = join(finalRuntimeRoot, process.platform === 'win32' ? 'node.exe' : 'bin/node');
-    const execNode = existsSync(nodeBin) ? nodeBin : process.execPath;
-    const layoutScript = join(finalRuntimeRoot, 'layout.mjs');
-    if (existsSync(layoutScript)) {
-      await exec(execNode, [layoutScript, 'version', versionStage, finalVersionRoot, finalRuntimeRoot, appExtract], { signal, windowsHide: true });
-    } else {
-      await rename(appExtract, versionStage);
-    }
-    await atomicPrivate(join(versionStage, '.release-manifest.json'), target);
-    await verifyReleaseMetadata(versionStage, target);
-    try {
-      await rename(versionStage, finalVersionRoot);
-    } catch (error) {
-      if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    }
-    if (!existsSync(join(finalVersionRoot, '.ready'))) {
-      try {
-        if (existsSync(layoutScript) && existsSync(join(finalVersionRoot, 'workspaces.json'))) {
-          await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
+      if (process.platform === 'win32') {
+        // A child handle can block renaming the backing tree even after layout exits.
+        const junction = runtimeStage + '.junction';
+        await symlink(runtimeStage, junction, 'junction');
+        try {
+          keepBacking = await publishDirectory(junction, finalRuntimeRoot);
+        } finally {
+          await rm(junction, { force: true });
         }
-        await atomicPrivate(join(finalVersionRoot, '.ready'), `${target.sha256}\n`);
-      } catch (verifyError) {
-        await rm(finalVersionRoot, { recursive: true, force: true }).catch(() => {});
-        throw verifyError;
+      } else {
+        await publishDirectory(runtimeStage, finalRuntimeRoot);
       }
+      await access(join(finalRuntimeRoot, '.ready'));
+    } finally {
+      if (!keepBacking) await rm(runtimeStage, { recursive: true, force: true }).catch(() => {});
     }
-    return { versionRoot: finalVersionRoot, runtimeReused };
-  } finally {
-    await rm(versionStage, { recursive: true, force: true }).catch(() => {});
-    await rm(appExtract, { recursive: true, force: true }).catch(() => {});
   }
+
+  const nodeBin = join(finalRuntimeRoot, process.platform === 'win32' ? 'node.exe' : 'bin/node');
+  const execNode = existsSync(nodeBin) ? nodeBin : process.execPath;
+  const layoutScript = join(finalRuntimeRoot, 'layout.mjs');
+  const hasLayout = existsSync(layoutScript);
+  if (!existsSync(finalVersionRoot)) {
+    const appArchive = join(cacheDir, `${desc.app.sha256}-${desc.app.name}`);
+    await downloadVerifiedAsset(desc.app.download_url, appArchive, desc.app.sha256, signal, opts);
+    await onInstalling();
+
+    const versionStage = await mkdtemp(join(versionsDir, '.version-stage-'));
+    let appExtract = versionStage;
+    try {
+      if (hasLayout) appExtract = await mkdtemp(join(versionsDir, '.app-extract-'));
+      await exec(TAR_BIN, ['-xzf', appArchive, '-C', appExtract], { signal, windowsHide: true });
+      if (hasLayout) {
+        await exec(execNode, [layoutScript, 'version', versionStage, finalVersionRoot, finalRuntimeRoot, appExtract], { signal, windowsHide: true });
+      }
+      await atomicPrivate(join(versionStage, '.release-manifest.json'), target);
+      await verifyReleaseMetadata(versionStage, target);
+      await publishDirectory(versionStage, finalVersionRoot);
+    } finally {
+      await rm(versionStage, { recursive: true, force: true }).catch(() => {});
+      if (appExtract !== versionStage) await rm(appExtract, { recursive: true, force: true }).catch(() => {});
+    }
+  } else {
+    await onInstalling();
+  }
+
+  // A previous worker may have published the directory and exited before verification.
+  if (!matches(await loadNodeRelease(finalVersionRoot), target)) {
+    throw new Error('Installed desktop version does not match the selected target');
+  }
+  if (!existsSync(join(finalVersionRoot, '.ready'))) {
+    if (hasLayout) {
+      await exec(execNode, [layoutScript, 'verify', finalVersionRoot], { signal, timeout: 60000, windowsHide: true });
+    }
+    await atomicPrivate(join(finalVersionRoot, '.ready'), `${target.sha256}\n`);
+  }
+  return { versionRoot: finalVersionRoot, runtimeReused };
 }
 
 async function notifyDesktopHostReload(desktopHome: string, imUrl: string): Promise<void> {

@@ -1,5 +1,6 @@
+import { renameWithRetry } from './platform-io.js';
 import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
-import { readFile, rename, mkdir, realpath, lstat, rm } from 'node:fs/promises';
+import { readFile, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { atomicPrivate } from './lifecycle.js';
@@ -529,7 +530,7 @@ export class NodeConfiguration {
         if (!detached && this.value.agents.some(item=>item.agent_id===agentId)) {
           const current = await this.exclusiveWorkspace(agentId,pending());
           if (current?.path!==workspace.path || current.witness!==workspace.witness) throw new Error('Workspace is no longer exclusive');
-          await rename(workspace.path,stash);
+          await renameWithRetry(workspace.path,stash);
         }
       }
       // Stash Agent Home before writing config.yaml and even on crash-retry when the config entry is already gone.
@@ -537,7 +538,7 @@ export class NodeConfiguration {
       const hasHomeStash = await lstat(homeStash).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
       let renamedHome = false;
       if (hasHome && !hasHomeStash) {
-        await rename(homePath, homeStash);
+        await renameWithRetry(homePath, homeStash);
         renamedHome = true;
       }
       const agents = this.value.agents.filter(item=>item.agent_id!==agentId);
@@ -548,7 +549,7 @@ export class NodeConfiguration {
         this.value.agents=agents;
         this.value.channels=channels;
       } catch (error) {
-        if (renamedHome) await rename(homeStash, homePath).catch(() => {});
+        if (renamedHome) await renameWithRetry(homeStash, homePath).catch(() => {});
         throw error;
       }
     });

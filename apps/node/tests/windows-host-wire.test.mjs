@@ -1,7 +1,9 @@
 // Run immediately after compiling the two helpers, without touching a user's scheduled tasks.
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {resolve} from 'node:path';
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
 
@@ -15,5 +17,59 @@ test('both Windows executables reject undeclared commands and arity before side 
     for (const argv of [['unknown-command'],['birth'],['boot','extra'],['start','c','1','true','--invalid','x']]) {
       await assert.rejects(run(executable,argv,options), e => e.code === 1 && /invalid|unknown/i.test(e.stderr));
     }
+  }
+});
+
+test('fresh and previously inherited connection credentials get a private DACL in both Windows installations', {skip:process.platform !== 'win32'}, async () => {
+  const {bootstrapNode} = await import('../lib/bootstrap.js');
+  const {connectionConfigPathForOrigin} = await import('../lib/local-connection.js');
+  const {ChannelKey} = await import('@nano/channels/channel-credentials');
+  const root = await mkdtemp(join(tmpdir(), 'crewden-connection-dacl-'));
+  const saved = {install:process.env.NANO_INSTALL_ROOT, desktop:process.env.CREWDEN_DESKTOP_MANAGED};
+  async function acl(path) {
+    const {stdout} = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+      "$ErrorActionPreference = 'Stop'",
+      '$acl = Get-Acl -LiteralPath $env:NANO_ACL_PATH',
+      '[PSCustomObject]@{protected = $acl.AreAccessRulesProtected; sddl = $acl.Sddl;',
+      'user = [string][Security.Principal.WindowsIdentity]::GetCurrent().User;',
+      'principals = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference })} | ConvertTo-Json -Compress',
+    ].join('\n')], {env:{...process.env,NANO_ACL_PATH:path}, windowsHide:true});
+    return JSON.parse(stdout);
+  }
+  try {
+    process.env.NANO_INSTALL_ROOT = root;
+    for (const desktop of ['0','1']) {
+      process.env.CREWDEN_DESKTOP_MANAGED = desktop;
+      for (const previous of [false,true]) {
+        const origin = `https://setup-${desktop}-${previous}.example`;
+        const configPath = connectionConfigPathForOrigin(origin);
+        const directory = dirname(configPath);
+        const keyPath = join(directory, 'channel-credentials-v1.pem');
+        if (previous) {
+          await mkdir(directory, {recursive:true});
+          await writeFile(configPath, JSON.stringify({
+            node:{node_id:'existing',user_id:''}, im_service:{url:origin,token:''}, agents:[],
+            llm:{default_model:'',providers:[]},
+          }));
+          await ChannelKey.load(keyPath);
+        }
+        await bootstrapNode(origin, configPath);
+        await ChannelKey.load(keyPath);
+        const dirAcl = await acl(directory);
+        assert.equal(dirAcl.protected, true);
+        assert.deepEqual(dirAcl.principals, [dirAcl.user]);
+        const keyAcl = await acl(keyPath);
+        assert.deepEqual(keyAcl.principals, [dirAcl.user]);
+      }
+    }
+    const explicit = join(root, 'shared');
+    await mkdir(explicit);
+    const before = await acl(explicit);
+    await bootstrapNode('https://custom.example', join(explicit, 'config.yaml'));
+    assert.equal((await acl(explicit)).sddl, before.sddl);
+  } finally {
+    if (saved.install === undefined) delete process.env.NANO_INSTALL_ROOT; else process.env.NANO_INSTALL_ROOT = saved.install;
+    if (saved.desktop === undefined) delete process.env.CREWDEN_DESKTOP_MANAGED; else process.env.CREWDEN_DESKTOP_MANAGED = saved.desktop;
+    await rm(root, {recursive:true, force:true});
   }
 });

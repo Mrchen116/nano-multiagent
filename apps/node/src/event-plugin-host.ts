@@ -28,7 +28,7 @@ export interface LocalEventPluginRuntimeOptions {
 
 function expandHome(value: string): string {
   if (value === '~') return homedir();
-  if (value.startsWith('~/')) return join(homedir(), value.slice(2));
+  if (value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'))) return join(homedir(), value.slice(2));
   return value;
 }
 

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, open, readFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname, join, posix, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { windowsHost } from './windows-platform.js';
 
 export interface LocalNodeBridgeEndpointOptions {
@@ -42,6 +43,24 @@ export function localNodeBridgeEndpoint(
     : join(tmp, `crewden-node-${digest}.sock`);
 }
 
+/** Move an entry, allowing transient Windows handles time to close.
+ *
+ * Args:
+ *   source: Existing entry to move.
+ *   dest: Destination path under the same filesystem.
+ */
+export async function renameWithRetry(source: string, dest: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(source, dest);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
+      await delay(25 * 2 ** attempt);
+    }
+  }
+}
+
 /** Flush a parent directory entry after atomic rename on POSIX filesystems.
  *
  * Windows flushes metadata prior to rename and rejects `fsync` on directory handles.
@@ -73,15 +92,19 @@ export async function ensurePrivateDirectory(
   dirPath: string,
   options: {
     platform?: NodeJS.Platform;
+    repairManagedDirectory?: boolean;
     runWindowsHost?: typeof windowsHost;
   } = {},
 ): Promise<void> {
   const platform = options.platform ?? process.platform;
-  await mkdir(dirPath, { recursive: true, mode: 0o700 });
   if (platform === 'win32') {
-    await (options.runWindowsHost ?? windowsHost)('private-directory', {directory:dirPath});
+    // Only the native creator can install the inheritable DACL at directory creation.
+    await (options.runWindowsHost ?? windowsHost)('private-directory', {
+      directory: dirPath, ...(options.repairManagedDirectory ? {repair: 'managed'} : {}),
+    });
     return;
   }
+  await mkdir(dirPath, { recursive: true, mode: 0o700 });
   await chmod(dirPath, 0o700).catch(() => {});
 }
 

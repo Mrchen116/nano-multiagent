@@ -1,13 +1,14 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ManagedEventSourceItem } from '@nano/product-contracts/event-sources';
 import { LocalEventPluginRuntime } from '../src/event-plugin-host.js';
 
 describe('LocalEventPluginRuntime', () => {
   it('spawns structured command with shell:false, parses NDJSON events, restarts on crash, and stops cleanly', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'nano-plugin-host-'));
+    const dir = await mkdtemp(join(process.platform === 'win32' ? homedir() : tmpdir(), 'nano-plugin-host-'));
+    const cwd = process.platform === 'win32' ? join('~', relative(homedir(), dir)) : dir;
     const scriptPath = join(dir, 'plugin.mjs');
     const crashFlag = join(dir, 'crashed-once');
     await writeFile(
@@ -42,7 +43,7 @@ setInterval(() => {}, 10_000);
       source_type: 'local_plugin',
       display_name: 'Smart Lock Watcher',
       enabled: true,
-      config: { command: process.execPath, args: [scriptPath], cwd: dir },
+      config: { command: process.execPath, args: [scriptPath], cwd },
       secret_revision: 1,
       source_revision: 1,
     };

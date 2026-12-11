@@ -1,0 +1,107 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { access, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, it, onTestFinished } from 'vitest';
+import type { ReleaseManifest } from '@nano/product-contracts';
+import { prepareDesktopUpdate } from '../src/update-worker.js';
+
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+async function desktopBundle(holdRuntime = false) {
+  const home = await mkdtemp(join(tmpdir(), 'desktop-publish-'));
+  const cache = join(home, 'cache');
+  await mkdir(cache);
+  const releaseLock = join(home, 'release-test-lock');
+  onTestFinished(async () => {
+    await writeFile(releaseLock, '');
+    const held = join(home, 'holding-test-lock');
+    for (let i = 0; i < 100 && await access(held).then(() => true, () => false); i++) await delay(50);
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const base = 'https://github.com/Mrchen116/nano-multiagent/releases/download/v1.2.3/';
+  const meta = { version: '1.2.3', source_commit: 'a'.repeat(40), updater_protocol: 1, data_epoch: 1, shell_protocol: 3 } as const;
+  async function archive(name: string, files: Record<string, string>) {
+    const dir = join(home, name);
+    for (const [path, data] of Object.entries(files)) {
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), data);
+    }
+    const tarFile = join(home, name + '.tgz');
+    execFileSync('tar', ['-czf', tarFile, '-C', dir, '.']);
+    const bytes = await readFile(tarFile);
+    const sha256 = digest(bytes);
+    name += '.tgz';
+    await writeFile(join(cache, sha256 + '-' + name), bytes);
+    return { name, sha256, size: bytes.length, download_url: base + name };
+  }
+
+  const layout = await readFile(new URL('../../../packaging/desktop/layout.mjs', import.meta.url), 'utf8');
+  // Hold a real NTFS handle denying DELETE sharing after runtime layout exits.
+  const hold = `
+    if (process.platform === 'win32' && action === 'runtime') {
+      const {spawn} = await import('node:child_process');
+      const {existsSync} = await import('node:fs');
+      const locked = join(stage, 'locked');
+      const ps = [
+        "$ErrorActionPreference='Stop'",
+        "$file=[IO.File]::OpenRead($env:TEST_LOCK_PATH)",
+        "[IO.File]::WriteAllText($env:TEST_HOLDING,'held')",
+        "[IO.File]::WriteAllText($env:TEST_LOCK_READY,'held')",
+        "$until=(Get-Date).AddSeconds(30)",
+        "try { while (!(Test-Path -LiteralPath $env:TEST_RELEASE_LOCK) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25 } }",
+        "finally { $file.Dispose(); [IO.File]::Delete($env:TEST_HOLDING) }"
+      ].join(';');
+      spawn('powershell.exe', ['-NoProfile','-NonInteractive','-Command',ps], {stdio:'ignore', detached:true, windowsHide:true, env:{...process.env,
+        TEST_LOCK_PATH:join(stage,'dependencies.json'),TEST_LOCK_READY:locked,TEST_HOLDING:${JSON.stringify(join(home, 'holding-test-lock'))},TEST_RELEASE_LOCK:${JSON.stringify(releaseLock)}}}).unref();
+      for(let i=0; i<250 && !existsSync(locked); i++) await new Promise(r => setTimeout(r, 20));
+      if (!existsSync(locked)) throw new Error('test file lock unavailable');
+    }`;
+  const runtime = await archive('runtime', { 'layout.mjs': holdRuntime ? layout + hold : layout, 'dependencies.json': '{}' });
+  const app = await archive('app', {
+    '.nano-release.json': JSON.stringify(meta),
+    'workspaces.json': JSON.stringify({ 'node_modules/@nano/dsh-integration': 'packages/dsh-integration' }),
+    'packages/dsh-integration/client.js': '',
+    'node_modules/@nano/personal-assistant/index.js': '',
+    'node_modules/@deepseek-ai/dsh/package.json': '{}',
+    'node_modules/@deepseek-ai/dsh-base/package.json': '{}',
+    'ui/frontend/index.html': 'updated',
+  });
+  const bytes = Buffer.from(JSON.stringify({ ...meta, runtime, app }));
+  const platform = 'desktop-win32-x64';
+  const target: ReleaseManifest = { ...meta, platform, sha256: digest(bytes), size: bytes.length,
+    package: platform + '.json', download_url: base + platform + '.json', node_major: 24, pnpm_version: '11.7.0',
+    installer: {size: 16, sha256: 'b'.repeat(64), download_url: base + 'Crewden-Desktop-Setup-x64.exe'} };
+  await writeFile(join(cache, 'descriptor-' + target.sha256 + '.json'), bytes);
+  const versionRoot = join(home, 'versions', target.sha256);
+  const runtimeRoot = join(home, 'runtimes', runtime.sha256);
+  const oldEntry = join(home, 'versions/old/apps/node/lib/cli.js');
+  return { versionRoot, runtimeRoot, target, oldEntry, releaseLock };
+}
+
+it('publishes a fresh runtime with a held Windows handle and resumes a version awaiting its ready marker', async () => {
+  const {versionRoot, runtimeRoot, oldEntry, target, releaseLock} = await desktopBundle(true);
+  const install = () => prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {});
+  expect((await install()).versionRoot).toBe(versionRoot);
+  if (process.platform === 'win32') {
+    expect((await lstat(runtimeRoot)).isSymbolicLink()).toBe(true);
+    expect(await readFile(join(runtimeRoot, 'locked'), 'utf8')).toBe('held');
+    await writeFile(releaseLock, '');
+  }
+  await rm(join(versionRoot, '.ready'));
+  await writeFile(join(versionRoot, 'original-publication'), 'preserved');
+  expect((await install()).versionRoot).toBe(versionRoot);
+  expect(await readFile(join(versionRoot, '.ready'), 'utf8')).toBe(target.sha256 + '\n');
+  expect(await readFile(join(versionRoot, 'original-publication'), 'utf8')).toBe('preserved');
+}, 30000);
+
+it('refuses to mark a conflicting version ready', async () => {
+  const {versionRoot, target, oldEntry} = await desktopBundle();
+  await mkdir(versionRoot, { recursive: true });
+  await writeFile(join(versionRoot, '.release-manifest.json'), JSON.stringify({...target, sha256: 'c'.repeat(64)}));
+  await writeFile(join(versionRoot, '.nano-release.json'), JSON.stringify(target));
+  await expect(prepareDesktopUpdate(target, oldEntry, async () => {}, undefined, {})).rejects.toThrow();
+  await expect(access(join(versionRoot, '.ready'))).rejects.toMatchObject({code:'ENOENT'});
+}, 30000);
