@@ -301,7 +301,7 @@ jobs:
                   "content-type": "application/json",
                   authorization: "Bearer " + boot.access_token,
                 },
-                body: JSON.stringify({ content: "Solo migration history survives!" }),
+                body: JSON.stringify({ sender_user_id: boot.user.id, sender_type: "user", content: "Solo migration history survives!" }),
               });
               if (!msgRes.ok) throw new Error("createMessage failed: " + msgRes.status);
               process.stdout.write(conv.id);

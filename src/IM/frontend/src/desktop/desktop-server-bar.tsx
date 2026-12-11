@@ -125,7 +125,7 @@ export function DesktopServerBar() {
           <div className="desktop-server-editor-head" style={{ gap: 6 }}>
             <strong>
               {soloAvailable
-                ? text("切换空间或服务地址", "Workspace & server")
+                ? text("服务地址", "Server")
                 : text("连接到的 IM 服务地址", "Target IM server address")}
             </strong>
             <div className="desktop-action-row" style={{ gap: 6 }}>
@@ -140,15 +140,6 @@ export function DesktopServerBar() {
                   {text("回到个人空间", "Personal space")}
                 </button>
               )}
-              <button
-                type="button"
-                className="desktop-btn compact"
-                data-testid="desktop-open-workspaces-dialog-btn"
-                disabled={saving}
-                onClick={() => setDialogOpen(true)}
-              >
-                {text("管理空间…", "Workspaces…")}
-              </button>
               <button
                 type="button"
                 className="desktop-btn compact"
@@ -195,6 +186,15 @@ export function DesktopServerBar() {
                   {ws.label}
                 </button>
               ))}
+              <button
+                type="button"
+                className="desktop-btn compact"
+                data-testid="desktop-open-workspaces-dialog-btn"
+                disabled={saving}
+                onClick={() => setDialogOpen(true)}
+              >
+                {text("管理空间…", "Workspaces…")}
+              </button>
             </div>
           )}
 
