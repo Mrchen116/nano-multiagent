@@ -3,10 +3,6 @@
 > Unit: `feat-934-crew-single-tier-tenancy`
 > Target: `docs/specs/im/auth-tenancy.md`
 
-## MODIFIED Purpose
-
-账号鉴权、单层团队成员准入与停用、认证限流、聊天成员可见性、资源管理归属和系统策略的 IM 契约。
-
 ## ADDED Requirements
 
 ### Requirement: 一个 IM 服务即一个团队，成员资格经邀请或审批取得并由管理员停用
