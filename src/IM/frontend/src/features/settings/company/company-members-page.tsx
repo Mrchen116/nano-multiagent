@@ -135,7 +135,7 @@ export function CompanyMembersPage() {
                       </button>
                     )}
                     {member.membership_status === "pending" && <button className="company-action company-action--approve" disabled={change.isPending} onClick={() => { setFeedback(null); change.mutate({ id: member.id, action: "approve", name }); }}>{t("company.approve")}</button>}
-                    {member.membership_status === "active" && <button aria-label={t("company.suspend")} className="company-action company-action--suspend" disabled={change.isPending} onClick={() => { change.reset(); setFeedback(null); setTarget(member); }}>{t("company.suspendAction")}</button>}
+                    {member.membership_status === "active" && member.team_role !== "owner" && <button aria-label={t("company.suspend")} className="company-action company-action--suspend" disabled={change.isPending} onClick={() => { change.reset(); setFeedback(null); setTarget(member); }}>{t("company.suspendAction")}</button>}
                   </div>
                 </li>
               );

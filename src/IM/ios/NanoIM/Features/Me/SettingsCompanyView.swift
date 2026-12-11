@@ -104,7 +104,7 @@ struct SettingsCompanyView: View {
 
                                         Spacer(minLength: 0)
 
-                                        if member.membership_status == "active" && member.id != user.id {
+                                        if member.membership_status == "active" && member.team_role != "owner" && member.id != user.id {
                                             Button(L("停用成员", "Suspend"), role: .destructive) { error = nil; suspendTarget = member }
                                                 .buttonStyle(.crewdenChipDestructive)
                                                 .disabled(changing)

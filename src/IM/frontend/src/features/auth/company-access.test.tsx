@@ -161,6 +161,16 @@ describe("company access", () => {
     expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
 
+  it("does not offer to suspend the team owner to another administrator", async () => {
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin", is_company_admin: true });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => response(String(input).endsWith("/team/settings")
+      ? { name: "Test Crew", public_application_enabled: false }
+      : { members: [{ ...TEST_AUTH_USER, id: "other-owner", display_name: "Crew Owner", membership_status: "active", team_role: "owner", node_count: 1, agent_count: 1 }], next_cursor: null }));
+    mount("/settings/company");
+    expect(await screen.findByText("Crew Owner")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend member" })).not.toBeInTheDocument();
+  });
+
   it("explains why the last administrator cannot be suspended", async () => {
     useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
