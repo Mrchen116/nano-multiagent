@@ -30,3 +30,17 @@
 - Desktop `54b4f6acf` 实际 Crewden.app；Web 隔离 daily `http://127.0.0.1:52829`；iOS 专属模拟器 `DF35853D-07A6-4D38-A87B-29ED566DE68F`。
 - Docker 真实 CI run [48802233678](https://github.com/Mrchen116/nano-multiagent/actions/runs/48802233678)，reviewer 已亲读原始容器日志；c567ce9c5 后变动不影响正常初始化与导出恢复，保留该部分证据。
 - 原始现场证据：`/tmp/feat934-g3-evidence/`。最终裁决待返回后补充。
+
+## G3-F1 修订与补验
+
+- reviewer 在真实 `54b4f6acf` 包中跨团队导入模型配置，得到 `Unsupported CliMainRuntime method: model.setup.sync`，Changes Requested。此项是 M1 承诺保留的功能，accepted。
+- 根因：Node 在线导入向所有 available runtime partitions 广播 DSH 专有 RPC，误包含 cli-main。与已有 RuntimePartitions 的模型配置边界对齐，apply/rollback 都只同步 DSH 分区，保留磁盘凭据与既有热更新。
+- `ac303c3d8`：扩展真实 LocalNodeBridge 测试包含拒绝 DSH RPC 的 CLI 分区，修复前同错、修复后 3/3。G1 独立复跑模型/助手导入 5/5并确认修复；新真实包已交 G3 定向复验。
+- 新包 `/private/tmp/feat934-desktop-m1-jy9a_ba6/package-closure/Crewden.app`，随包源码 ac303c3d8，签名 binary SHA256 `f0d75d8629d8d4a6c781c78e7ce1d2b565f3d5a6f79f96167ead50e549df40d9`。DMG SHA256 `10de76e7f461a41c6d654dde9445382e8d79c3f691767542fbb8da0f20719d50`。
+- 部署提示词补充实际容器环境注入与先配置后启动顺序。G1 `f174a81be` closure Approved；两条文档 finding 已关闭。代码侧无新增 Context 语义，G2 结论 retained；不将真实包复验 pending 改为通过。
+
+## 完整回归补充
+
+- b495f7c2a 的 IM 730 项/Web 1700 项并发执行时出现资源争用超时。失败文件保持源码和超时阈值不变，改为 maxWorkers=2 分批复跑：IM 22 文件73/73；Web 473/473。与首次已通过部分合并，全体用例均取得通过结果，不宣称首次全量一次通过。
+- 原始日志与 JSON：`/tmp/feat934-m1-final-im.*`、`/tmp/feat934-m1-im-bounded.*`、`/tmp/feat934-m1-final-web.*`、`/tmp/feat934-m1-web-bounded.*`。
+- 新 Node 修复另有 `/tmp/feat934-cli-model-{red,green,build}.log`；Web重建 `/tmp/feat934-m1-closure-web-build.log`，打包 `/tmp/feat934-m1-closure-package.log`。
