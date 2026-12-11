@@ -1,3 +1,4 @@
+import { executionFailureCategory } from '@nano/product-contracts';
 import { normalizeUsageVersion, type UsageDaily, type UsageMetric } from '@nano/product-contracts/im-usage-http';
 import { all, one, type ImContext, type Row } from './context.js';
 
@@ -13,6 +14,7 @@ export function usageNodeMeta(ctx:ImContext,node:string|undefined):Meta {
 /** Project existing product facts to a fixed vocabulary before sending anything to the worker. */
 export class UsageFacts {
  private starts=new Map<string,Execution>();
+ private chatRuns=new Map<string,string>();
  constructor(private ctx:ImContext){}
  private agent(id:string){return one(this.ctx.db,'SELECT owner_id,node_id,space_id,work_mode,main_runtime,default_model,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
  private meta(a:Row):Meta{return {...usageNodeMeta(this.ctx,a.node_id),mode:String(a.space_id).startsWith('personal:')?'personal':'team'};}
@@ -39,8 +41,8 @@ export class UsageFacts {
   const metric:UsageMetric=/cancel|abort|interrupt/.test(status)?'runs_cancelled':/fail|error/.test(status)?'runs_failed':'runs_completed';
   if(this.valid(start.owner)){
    const owner=start.owner!.owner;this.emit(owner,metric,`end:${key}`,1,at,start.meta);
-   const duration=typeof elapsed==='number'?elapsed:at-start.at;
-   if(Number.isFinite(duration)&&duration>=0){this.emit(owner,'duration_ms',`duration:${key}`,Math.min(86_400_000,Math.round(duration)),at,start.meta);this.emit(owner,'duration_samples',`duration-count:${key}`,1,at,start.meta);}
+   const duration=typeof elapsed==='number'?elapsed:key.startsWith('work:')?at-start.at:undefined;
+   if(typeof duration==='number'&&Number.isFinite(duration)&&duration>=0){this.emit(owner,'duration_ms',`duration:${key}`,Math.min(86_400_000,Math.round(duration)),at,start.meta);this.emit(owner,'duration_samples',`duration-count:${key}`,1,at,start.meta);}
    if(metric==='runs_failed')this.emit(owner,errorCategory(error),`error:${key}`,1,at,start.meta);
   }
   if(metric==='runs_completed'&&this.valid(start.initiator))this.emit(start.initiator!.owner,'first_success','first_success',1,at,start.meta);
@@ -59,24 +61,32 @@ export class UsageFacts {
   const at=e.observed_at?Date.parse(e.observed_at):Date.now();if(!Number.isFinite(at))return;
   const p=e.payload??{},key=`work:${e.root_agent_id}:${e.session_id}:${e.turn_id??p.turn_id??''}`,event=`${node}:${journal}:${e.seq}`,meta=this.meta(a);
   const session=one(this.ctx.db,'SELECT scope,payload FROM agent_work_sessions WHERE session_id=?',e.session_id);
-  if(session?.scope==='worker'){if(this.grant(a.owner_id,at)&&e.type==='worker_state'&&['completed','failed','interrupted'].includes(p.status))this.emit(a.owner_id,'worker_runs',`worker:${e.session_id}`,1,at,meta);return;}
+  if(session?.scope==='worker'){
+   const workerKey=`worker:${e.session_id}`;
+   if(e.type==='worker_state'&&p.status==='starting'){const owner=this.grant(a.owner_id,at);if(owner){if(this.starts.size>=1000)this.starts.delete(this.starts.keys().next().value!);this.starts.set(workerKey,{at,first:false,owner,meta});}}
+   if(e.type==='worker_state'&&['completed','failed','interrupted'].includes(p.status)){const start=this.starts.get(workerKey);if(this.valid(start?.owner))this.emit(a.owner_id,'worker_runs',workerKey,1,at,meta);this.starts.delete(workerKey);}return;
+  }
   if(e.type==='turn_start'||e.type==='turn_started'){
    this.start(a,key,at,p.trigger?.kind==='human'?this.initiator(p.trigger?.source?.messageId):undefined);
    const runtime=session?.payload?JSON.parse(session.payload).runtime:a.main_runtime;
    if(['dsh','codex','claude','antigravity'].includes(runtime))this.emit(a.owner_id,runtime,`engine:${key}`,1,at,meta);
   }
-  if(e.type==='message_delta'||e.type==='text_delta'||e.type==='message'&&p.role==='assistant')this.first(key,at);
+  if(e.type==='message_sent')this.first(key,at);
   if(e.type==='turn_end')this.finish(key,String(p.status??p.stop_reason??'completed'),p.elapsed_ms??p.duration_ms,p.error,at);
-  if(e.type==='tool_end')this.emit(a.owner_id,toolCategory(String(p.tool_name??p.name??'')),`tool:${event}`,1,at,meta);
-  if(e.type==='model_selected')this.emit(a.owner_id,modelCategory(String(p.model??'')),`model:${event}`,1,at,meta);
+  if(e.type==='tool_end'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,toolCategory(String(p.tool_name??p.name??'')),`tool:${event}`,1,at,meta);
+  if(e.type==='model_selected'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,modelCategory(String(p.model??'')),`model:${event}`,1,at,meta);
  }catch{/* Optional statistics never throw into Work persistence. */}}
  /** Link an accepted single-thread response to its actual input without retaining message contents. */
- chatStart(agent:string,messageId:string,sourceMessageId?:string){try{
+ chatStart(agent:string,messageId:string,sourceMessageId?:string,run?:string){try{
   const a=this.agent(agent),m=one(this.ctx.db,'SELECT created_at,conversation_id FROM messages WHERE id=?',messageId);
-  if(!a||a.work_mode!=='single_thread'||!m)return;
-  const key=`chat:${agent}:${messageId}`,initiator=this.initiator(sourceMessageId,m.conversation_id),existing=this.starts.get(key);
+  if(!sourceMessageId||!a||a.work_mode!=='single_thread'||!m)return;
+  const messageKey=`chat:${agent}:${messageId}`,key=run?`chat:${agent}:${run}`:messageKey;
+  if(this.chatRuns.size>=1000)this.chatRuns.delete(this.chatRuns.keys().next().value!);this.chatRuns.set(messageKey,key);
+  const initiator=this.initiator(sourceMessageId,m.conversation_id),existing=this.starts.get(key);
   if(existing){if(initiator)existing.initiator=initiator;}else this.start(a,key,Date.parse(m.created_at),initiator);
+  const meta=this.meta(a);if(['dsh','codex','claude','antigravity'].includes(a.main_runtime))this.emit(a.owner_id,a.main_runtime,`engine:${key}`,1,Date.parse(m.created_at),meta);if(a.default_model)this.emit(a.owner_id,modelCategory(a.default_model),`model:${key}`,1,Date.parse(m.created_at),meta);
  }catch{}}
+ chatEnd(agent:string,message:string,outcome:string|undefined,category:string|undefined,elapsed:unknown){try{const key=this.chatRuns.get(`chat:${agent}:${message}`);if(!key||!outcome)return;this.finish(key,outcome,elapsed,category,Date.now());}catch{}}
  message(frame:{event_type:string;message_id?:string|null;data:Row;created_at?:string}){try{
   if(!this.ctx.usage?.anyEnabled()||!frame.message_id)return;const p=frame.data;
   const m=one(this.ctx.db,'SELECT sender_type,sender_user_id,conversation_id,created_at,delivery_status,elapsed_ms FROM messages WHERE id=?',frame.message_id);if(!m)return;
@@ -88,22 +98,11 @@ export class UsageFacts {
   }
   if(m.sender_type!=='agent')return;
   const user=one(this.ctx.db,'SELECT username FROM users WHERE id=?',m.sender_user_id),id=String(user?.username??'').replace(/^agent:/,''),a=this.agent(id);
-  if(!a||a.work_mode!=='single_thread')return;const key=`chat:${id}:${frame.message_id}`,meta=this.meta(a);
-  if(frame.event_type==='message.created'&&m.delivery_status==='running'){
-   this.start(a,key,at);if(['dsh','codex','claude','antigravity'].includes(a.main_runtime))this.emit(a.owner_id,a.main_runtime,`engine:${key}`,1,at,meta);
-   if(a.default_model)this.emit(a.owner_id,modelCategory(a.default_model),`model:${key}`,1,at,meta);
-  }
+  if(!a||a.work_mode!=='single_thread')return;const key=this.chatRuns.get(`chat:${id}:${frame.message_id}`),meta=this.meta(a);if(!key)return;
   if(frame.event_type==='message.delta')this.first(key,at);
-  if(frame.event_type==='message.completed')this.finish(key,String(m.delivery_status),m.elapsed_ms,p.error,at);
-  if(frame.event_type==='tool_call.completed')this.emit(a.owner_id,toolCategory(String(p.tool_call?.name??'')),`tool:${key}:${p.tool_call?.id}`,1,at,meta);
+  if(frame.event_type==='tool_call.completed'&&this.valid(this.starts.get(key)?.owner))this.emit(a.owner_id,toolCategory(String(p.tool_call?.name??'')),`tool:${key}:${p.tool_call?.id}`,1,at,meta);
  }catch{/* Optional statistics never throw into message publication. */}}
 }
-function errorCategory(error:unknown):UsageMetric {
- const e=error as {code?:unknown;status?:unknown;message?:unknown}|undefined;
- const value=String(e?.code??e?.status??e?.message??(typeof error==='string'?error:'')).toLowerCase();
- if(/401|403|unauthor|auth|credential|api.key/.test(value))return 'error_auth';
- if(/429|quota|rate.limit|credit|insufficient/.test(value))return 'error_limit';
- if(/timeout|network|econn|fetch.failed|connection|socket|dns/.test(value))return 'error_network';return 'error_other';
-}
+function errorCategory(error:unknown):UsageMetric {return `error_${executionFailureCategory(error)}`;}
 function toolCategory(name:string):UsageMetric {if(/^(read|write|edit|list_directory|file|glob|grep)(_|$)/.test(name))return 'files';if(/browser|web_search|web_fetch/.test(name))return 'browser';if(/cron|schedule/.test(name))return 'schedule';if(/memory|dream/.test(name))return 'memory';if(/skill/.test(name))return 'skills';if(/delegate|subagent|worker/.test(name))return 'delegation';return 'other';}
 function modelCategory(name:string):UsageMetric {if(/^(openai[:/]|gpt-|o[134]-)/i.test(name))return 'openai';if(/^(anthropic[:/]|claude)/i.test(name))return 'anthropic';if(/^(google[:/]|gemini)/i.test(name))return 'google';return 'custom';}

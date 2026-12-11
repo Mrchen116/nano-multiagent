@@ -8,6 +8,7 @@ struct UsageConsentSection: View {
     @State private var paused = false
     @State private var administrator = false
     @State private var enabled = false
+    @State private var pendingChoice: Bool?
 
     var body: some View {
         CrewdenSection(L("隐私与使用统计", "Privacy & usage statistics")) {
@@ -29,7 +30,7 @@ struct UsageConsentSection: View {
                 }
                 if let error {
                     Text(error).foregroundStyle(Color.red)
-                    Button(L("重试", "Retry")) { Task { if paused { await save(false) } else { await load() } } }
+                    Button(L("重试", "Retry")) { Task { if let pendingChoice { await save(pendingChoice) } else if paused { await save(false) } else { await load() } } }.accessibilityIdentifier("usage-consent-retry")
                 }
                 if administrator {
                     Link(L("在网页中查看产品使用统计", "View product statistics on the web"), destination: client.baseURL.appendingPathComponent("settings/usage"))
@@ -58,11 +59,12 @@ struct UsageConsentSection: View {
     private func save(_ enabled: Bool) async {
         guard let consent, !busy else { return }
         busy = true
-        if !enabled { paused = true }
+        pendingChoice = enabled
+        paused = !enabled
         defer { busy = false }
         do {
             self.consent = try await client.setUsageConsent(.init(enabled: enabled, receiver: consent.receiver, policy_version: consent.policy_version))
-            paused = false; error = nil
+            pendingChoice = nil; paused = false; error = nil
             self.enabled = self.consent?.enabled == true && self.consent?.suspended != true
         } catch {
             self.enabled = false

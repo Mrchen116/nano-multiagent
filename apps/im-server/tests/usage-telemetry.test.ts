@@ -62,3 +62,8 @@ it('does not let a continuously active subject starve an unsent peer',()=>{
  expect(s.pending()[0].subject_id).not.toBe(first);
  }finally{s.close();}
 });
+it('does not count an old consent as a new opt-in inside the selected period',()=>{
+ const s=store();try{s.consent('u',true);const row=s.pending()[0];const old=new Date(Date.now()-45*86400000).toISOString().slice(0,10);
+ s.ingest([{...row,first_day:old,metrics:{active_minutes:1},active_buckets:[1]}]);expect(s.summary(30,{}).metrics.consent_started).toBe(0);
+ }finally{s.close();}
+});

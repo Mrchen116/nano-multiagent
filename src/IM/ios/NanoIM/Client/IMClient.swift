@@ -36,10 +36,11 @@ actor IMClient {
     func serverURL() -> URL { baseURL }
     /// Refreshes consent without changing authentication state; failures leave collection disabled.
     func refreshUsageConsent() async -> UsageConsent? {
-        let revision = usageGate.revision
         let userID = await session.currentUser()?.id
+        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
+        let revision = usageGate.revision
         do {
-            let (data, response) = try await session.usageRequest(operation: .usageConsent)
+            let (data, response) = try await session.usageRequest(operation: .usageConsent, expectedUserID: userID)
             try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "GET", operations: [.usageConsent], status: response.statusCode)
             let consent = try JSONDecoder().decode(UsageConsent.self, from: data)
             guard let userID, await session.currentUser()?.id == userID else { return nil }
@@ -55,9 +56,13 @@ actor IMClient {
         }
     }
     func setUsageConsent(_ input: UsageConsentInput) async throws -> UsageConsent {
-        usageGate.pause()
         let userID = await session.currentUser()?.id
-        let result: UsageConsent = try await send("/im/v1/usage/consent", method: "PATCH", body: input, timeout: 3)
+        if usageUserID != userID { usageGate.resetAccount(); usageUserID = userID }
+        usageGate.beginChange(enabled: input.enabled)
+        let encoded = try JSONEncoder().encode(input)
+        let (data, response) = try await session.usageRequest(operation: .usageSetConsent, body: .json(encoded), expectedUserID: userID)
+        try IMHTTPRoute.validateReply(data, path: "/im/v1/usage/consent", method: "PATCH", operations: [.usageSetConsent], status: response.statusCode)
+        let result = try JSONDecoder().decode(UsageConsent.self, from: data)
         guard let userID, await session.currentUser()?.id == userID else { throw CancellationError() }
         usageUserID = userID
         usageGate.update(enabled: result.enabled && !result.suspended, generation: result.generation, allowResume: true)
@@ -84,7 +89,7 @@ actor IMClient {
         let version = rawVersion.range(of: "^[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil ? rawVersion : "unknown"
         let body = UsageActivityInput(kind: "active", client_id: clientID, generation: generation, version: version)
         guard let encoded = try? JSONEncoder().encode(body) else { return }
-        _ = try? await session.usageRequest(operation: .usageActivity, body: .json(encoded))
+        _ = try? await session.usageRequest(operation: .usageActivity, body: .json(encoded), expectedUserID: user.id)
     }
 
     /// Report each foreground activation because another device may have updated the account.

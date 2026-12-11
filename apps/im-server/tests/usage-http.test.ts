@@ -87,3 +87,18 @@ it('attributes success to the consenting initiator even when the Agent owner opt
  app.im.usageFacts!.work('node','j',{...start,turn_id:'t3',seq:5});app.im.usageFacts!.work('node','j',{...start,turn_id:'t3',seq:6,type:'turn_end',payload:{status:'completed'}});
  expect(calls.some(c=>c[1]==='first_success')).toBe(false);
 });
+it('does not count reasoning as public response or tool and worker completion from a revoked generation',async()=>{
+ const {app,owner}=await fixture();await app.im.usage!.consent(owner,true);
+ app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,work_mode,created_at,updated_at) VALUES('g',?,'Agent','global',datetime('now'),datetime('now'))").run(owner);
+ app.im.db.prepare("INSERT INTO agent_work_sessions VALUES('s','g','n','global_main',NULL,'{}'),('w','g','n','worker','s','{}')").run();
+ const calls:any[]=[];const original=app.im.usage!.metric.bind(app.im.usage!);app.im.usage!.metric=((...args:any[])=>{calls.push(args);return (original as any)(...args);}) as any;
+ const event={root_agent_id:'g',session_id:'s',turn_id:'t',seq:1,type:'turn_started',payload:{}};
+ app.im.usageFacts!.work('n','j',event);calls.length=0;
+ app.im.usageFacts!.work('n','j',{...event,seq:2,type:'message',payload:{role:'assistant',text:'',reasoning_content:'private'}});
+ expect(calls.some(c=>c[1]==='first_response_samples')).toBe(false);
+ app.im.usageFacts!.work('n','j',{...event,session_id:'w',seq:3,type:'worker_state',payload:{status:'starting'}});
+ await app.im.usage!.consent(owner,false);await app.im.usage!.consent(owner,true);calls.length=0;
+ app.im.usageFacts!.work('n','j',{...event,seq:4,type:'tool_end',payload:{tool_name:'read_file'}});
+ app.im.usageFacts!.work('n','j',{...event,session_id:'w',seq:5,type:'worker_state',payload:{status:'completed'}});
+ expect(calls.some(c=>['files','worker_runs'].includes(c[1]))).toBe(false);
+});

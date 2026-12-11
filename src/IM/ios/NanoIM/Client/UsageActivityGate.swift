@@ -15,6 +15,10 @@ struct UsageActivityGate {
         self.enabled = enabled && !suspended
         self.generation = generation
     }
+    mutating func resetAccount() { enabled = false; generation = ""; suspended = false; lastMinute = nil; revision += 1 }
+    mutating func beginChange(enabled: Bool) {
+        revision += 1; self.enabled = false; suspended = !enabled; lastMinute = nil
+    }
     mutating func pause() { suspended = true; enabled = false; revision += 1; lastMinute = nil }
     mutating func interaction(at time: TimeInterval) -> Bool {
         guard enabled, !generation.isEmpty else { return false }

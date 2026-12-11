@@ -8,7 +8,8 @@ import { fail, transaction } from './context.js';
 
 export interface ChatConnection {node_id:string; owner_id:string; node_epoch:number}
 interface Ports<C extends ChatConnection> {
-  observeStart?(agent:string,message:string,source?:string):void;
+  observeStart?(agent:string,message:string,source?:string,run?:string):void;
+  observeEnd?(agent:string,message:string,outcome?:string,category?:string,elapsed?:number|null):void;
   workerPermissions: Pick<WorkerPermissionCards, 'create' | 'finish'>;
   requireAgent(connection:C,id:string):{agent_id:string;work_mode?:string};
   requirePersonalConversation(agentId:string,conversationId:string):void;
@@ -57,7 +58,7 @@ export class ChatStreaming<C extends ChatConnection> {
         if(transition.predecessor_message_id&&transition.include_handoff)this.apply(c,{kind:'reply_process',lifecycle_revision:p.lifecycle_revision,message_id:transition.predecessor_message_id,item:{item_id:`handoff:${transition.run_id}:${message.id}`,kind:'segment_handoff',run_id:transition.run_id,successor_message_id:message.id}});
         this.apply(c,{kind:'reply_process',lifecycle_revision:p.lifecycle_revision,message_id:message.id,item:{item_id:`revalidation:${transition.run_id}:${message.id}`,kind:'revalidation',run_id:transition.run_id,source_messages:transition.source_messages??[],predecessor_message_id:transition.predecessor_message_id??null,status:'running'}});
       }
-      ports.observeStart?.(agent.agent_id,message.id,p.source_message_id);
+      ports.observeStart?.(agent.agent_id,message.id,p.source_message_id,p.run_id);
       return {kind:p.kind,run_id:p.run_id,message_id:message.id,conversation_id:cid};
     }
     if(p.kind==='run_terminal_reconcile')return {kind:p.kind,run_id:p.run_id};
@@ -99,6 +100,7 @@ export class ChatStreaming<C extends ChatConnection> {
             : [];
           return { frame: committedFrame, relays: enqueued };
         });
+        ports.observeEnd?.(m.sender.id,m.id,p.execution_outcome,p.execution_error,p.elapsed_ms);
         ports.publishCommitted(frame);
         ports.wakePersonalEvent?.(frame.event_id);
         if (relays.length) ports.deliverRelays?.(relays);

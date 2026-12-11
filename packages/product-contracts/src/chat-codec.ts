@@ -91,6 +91,8 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
     switch (row.kind) {
       case 'message_delta': fields(row, ['delta_text', 'idempotency_key'], 'string'); break;
       case 'message_completed':
+        if(row.execution_outcome!==undefined&&!['completed','failed','cancelled'].includes(String(row.execution_outcome)))throw new Error('invalid execution outcome');
+        if(row.execution_error!==undefined&&!['network','auth','limit','other'].includes(String(row.execution_error)))throw new Error('invalid execution error');
         fields(row, ['final_content', 'idempotency_key', 'resolved_model'], 'string'); fields(row, ['kernel_message_id','external_reply'], 'string', true); fields(row, ['elapsed_ms'], 'number', true);
         if (row.attachments != null) chatAttachments(row.attachments);
         if (row.token_usage != null) fields(object(row.token_usage),['context_used','context_window','output','total','cache_read_tokens','cache_total_input_tokens'],'number');

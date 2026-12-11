@@ -107,7 +107,7 @@ export class UsageStore {
   for(const r of rows){if(!subjects.has(r.subject_id))continue;for(const k of ['agents_current','pa_current'] as const){const v=r.metrics[k];if(v===undefined)continue;const id=r.subject_id+':'+k,prev=snapshots.get(id);if(!prev||r.day>prev.day||r.day===prev.day&&r.revision>prev.revision)snapshots.set(id,{day:r.day,revision:r.revision,value:v});}}
   if(activeBuckets.size)metrics.active_minutes=activeBuckets.size;
   for(const [k,set]of milestones)metrics[k]=set.size;
-  metrics.consent_started=subjects.size;
+  metrics.consent_started=[...subjects.values()].filter(s=>s.first>=since).length;
   for(const [key,s]of snapshots){const k=key.endsWith(':pa_current')?'pa_current':'agents_current';metrics[k]=(metrics[k]??0)+s.value;}
   const retention=[1,7].map(day=>{let eligible=0,retained=0;for(const s of subjects.values()){if(s.first<since)continue;const target=date(Date.parse(s.first)+day*DAY);if(target>=date())continue;eligible++;if(s.days.has(target))retained++;}return {day,eligible,retained};});
   const downloadRows=(this.db.prepare('SELECT * FROM downloads WHERE day>=?').all(since) as {version:string;platform:string;channel:string;count:number}[]);

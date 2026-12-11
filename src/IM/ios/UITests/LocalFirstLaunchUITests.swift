@@ -39,6 +39,13 @@ final class LocalFirstLaunchUITests: XCTestCase {
         XCTAssertTrue(toggle.isHittable)
         capture("usage-consent-default-off")
         toggle.tap()
+        if ProcessInfo.processInfo.environment["NANO_UI_USAGE_FAIL_ENABLE"] == "1" {
+            let retry = app.buttons["usage-consent-retry"]
+            XCTAssertTrue(retry.waitForExistence(timeout: 8))
+            XCTAssertEqual(toggle.value as? String, "0")
+            capture("usage-consent-enable-failed")
+            retry.tap()
+        }
         let on = expectation(for:NSPredicate(format:"value == '1' AND enabled == true"), evaluatedWith:toggle)
         wait(for: [on], timeout: 8)
         capture("usage-consent-on")

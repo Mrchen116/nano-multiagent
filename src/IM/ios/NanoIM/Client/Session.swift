@@ -375,8 +375,8 @@ actor Session {
     }
 
     /// Optional telemetry cannot refresh credentials, sign a user out, or wait for login.
-    func usageRequest(operation: IMNativeOperation, body: IMHTTPPayload = .none) async throws -> (Data, HTTPURLResponse) {
-        guard operation == .usageConsent || operation == .usageActivity, let access, stored != nil else { throw CancellationError() }
+    func usageRequest(operation: IMNativeOperation, body: IMHTTPPayload = .none, expectedUserID: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard operation == .usageConsent || operation == .usageActivity || operation == .usageSetConsent, let access, stored != nil, expectedUserID == nil || stored?.user.id == expectedUserID else { throw CancellationError() }
         let expected = generation
         var request = try makeRequest(path: operation.template, method: operation.method, body: body,
                                       operations: [operation], timeout: 3)
