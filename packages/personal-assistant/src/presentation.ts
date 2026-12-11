@@ -98,16 +98,50 @@ export function toolPresentation(event: RuntimeEvent, events: RuntimeEvent[], li
 }
 /** Preserve the original Bash card summary; command output belongs to its native detail. */
 function bashSummary(name: unknown, input: Record<string, unknown>): string | undefined {
-  if (name !== 'bash') return undefined;
-  const summary = String(input.description ?? '').trim() || String(input.command ?? '').split('\n')[0]!;
+  if (name !== 'bash' && name !== 'Bash' && name !== 'commandExecution') return undefined;
+  const summary = String(input.description ?? input.toolSummary ?? '').trim()
+    || String(input.command ?? input.CommandLine ?? '').split('\n')[0]!;
   return summary.length > 80 ? summary.slice(0, 77) + '...' : summary;
+}
+/** Extract concise parameter summaries for external CLI (Claude/Codex/Agy/ACP) and Nano host MCP tools when native presenter metadata is absent. */
+function structuredArgSummary(name: unknown, input: Record<string, unknown>): string | undefined {
+  const firstLine = (value: unknown) => (typeof value === 'string' ? value.split('\n', 1)[0]!.trim() : '');
+  const tool = typeof name === 'string' ? name : '';
+  if (tool === 'fileChange' && Array.isArray(input.changes)) {
+    const paths = input.changes
+      .map(item => (item && typeof item === 'object' ? firstLine((item as { path?: unknown }).path) : ''))
+      .filter(Boolean);
+    if (paths.length > 0) return paths.join(', ');
+  }
+  if (tool === 'delegate_worker' || tool === 'read_worker') {
+    const parts = [firstLine(input.action), firstLine(input.label) || firstLine(input.worker_id), firstLine(input.runtime)].filter(Boolean);
+    if (parts.length > 0) return parts.join(' · ');
+  }
+  if (tool === 'inbox' || tool === 'conversations' || tool === 'threads' || tool === 'read_messages' || tool === 'search_messages' || tool === 'task_graph') {
+    const parts = [firstLine(input.action), firstLine(input.query) || firstLine(input.title) || firstLine(input.target) || firstLine(input.graph_id)].filter(Boolean);
+    if (parts.length > 0) return parts.join(' ');
+  }
+  const direct =
+    firstLine(input.toolSummary)
+    || firstLine(input.command)
+    || firstLine(input.CommandLine)
+    || firstLine(input.file_path)
+    || firstLine(input.Path)
+    || firstLine(input.path)
+    || (firstLine(input.pattern)
+      ? `${firstLine(input.pattern)}${firstLine(input.glob) ? ` (${firstLine(input.glob)})` : ''}`
+      : '')
+    || firstLine(input.query)
+    || firstLine(input.url);
+  return direct || undefined;
 }
 /** Card headers describe the operation; complete results remain in native detail. */
 function toolSummary(name: unknown, input: Record<string, unknown>, view?: NativeToolView, output?: string, failed = false): string {
   const bash = bashSummary(name, input); if (bash !== undefined) return bash;
   const result = view?.result, call = view?.call;
   const short = (value: unknown) => typeof value === 'string' ? value.trim() : '';
-  let summary = short(result?.title) || short(call?.description) || short(input.description) || short(call?.title);
+  let summary = short(result?.title) || short(call?.description) || short(input.description) || short(call?.title)
+    || (!view ? structuredArgSummary(name, input) ?? '' : '');
   if (!summary) summary = failed ? 'failed' : output ?? JSON.stringify(input);
   return summary.length > 80 ? summary.slice(0, 77) + '...' : summary;
 }

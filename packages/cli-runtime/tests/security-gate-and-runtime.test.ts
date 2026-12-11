@@ -179,10 +179,13 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       executableOverrides: { codex: fakeCodex },
       onHealthSignal: ev => healthEvents.push({ status: ev.status, category: ev.category }),
     });
+    const statusTransitions: string[] = [];
     runtime.onNotification((method, value) => {
       if (method === 'session.stream') {
         const frame = (value as { frame?: { type?: string; chunk?: { text?: string } } }).frame;
         if (frame?.type === 'chunk' && typeof frame.chunk?.text === 'string') deltas.push(frame.chunk.text);
+      } else if (method === 'session.status') {
+        statusTransitions.push((value as { status: string }).status);
       }
     });
 
@@ -207,11 +210,18 @@ describe('CliMainRuntime end-to-end turn, streaming, commands, and health signal
       await runtime.drainAgent('agent-cli-1');
       expect(deltas.join('')).toBe('Hello CLI!');
       expect(runtime.getSessionState('sess-1')).toBe('idle_warm');
+      expect(statusTransitions).toEqual(['running', 'idle']);
 
       const workPage = (await runtime.request('session.work.root', { sessionId: 'sess-1', afterSeq: -1 })) as {
         events: Array<{ type: string }>;
       };
-      expect(workPage.events.map(e => e.type)).toEqual(['user/message', 'turn/start', 'assistant/message', 'turn/end']);
+      expect(workPage.events.map(e => e.type)).toEqual([
+        'request/context',
+        'turn/start',
+        'user/message',
+        'assistant/message',
+        'turn/end',
+      ]);
 
       // Explicit unsupported DSH commands & RPCs
       const compactRes = (await runtime.request('session.command', {

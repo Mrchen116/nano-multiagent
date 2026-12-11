@@ -30,6 +30,8 @@ interface ManagedWorkerHandle {
   cwd: string;
   threadTarget?: string;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
+  activeCallId: string;
+  launchedTurns: Set<string>;
   cliSessionId?: string;
   lastSummary: string;
   reports: Array<{ id: string; time: number; text: string }>;
@@ -123,6 +125,7 @@ export class LocalCliWorkers {
       const worker = this.workers.get(workerId);
       if (!worker || !worker.driver) throw new Error(`Worker ${workerId} is not active.`);
       worker.state = 'running';
+      worker.activeCallId = callId;
       this.emitWorkerChange(worker, callId);
       await worker.driver.send(prompt);
       return { worker_id: workerId, state: worker.state };
@@ -177,6 +180,8 @@ export class LocalCliWorkers {
       cwd,
       threadTarget,
       state: 'starting',
+      activeCallId: callId,
+      launchedTurns: new Set<string>(),
       lastSummary: '',
       reports: [],
       events: [],
@@ -280,7 +285,7 @@ export class LocalCliWorkers {
         this.options.onWorkChanged(this.options.rootSessionId);
       },
       onDetail: async (_id, detail: RuntimeWorkerDetail) => {
-        this.recordWorkerDetail(handle, detail, callId);
+        this.recordWorkerDetail(handle, detail, handle.activeCallId);
       },
       onEnd: async (_id, state: CliEndState, text: string, usage?: number | WorkUsage | null) => {
         const clean = this.options.redact ? this.options.redact(text) : text;
@@ -441,6 +446,10 @@ export class LocalCliWorkers {
   private recordWorkerDetail(worker: ManagedWorkerHandle, rawDetail: RuntimeWorkerDetail, callId: string): void {
     const detail = this.sanitizeStructured(rawDetail);
     const fact = detail.fact;
+    if (fact.type === 'turn_started' && detail.turnId && !worker.launchedTurns.has(detail.turnId)) {
+      worker.launchedTurns.add(detail.turnId);
+      this.emitWorkerChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
+    }
     if (fact.type === 'message' && typeof fact.payload.text === 'string') {
       const role = fact.payload.role === 'user' ? 'user/message' : 'assistant/message';
       this.appendWorkerEvent(
@@ -459,6 +468,7 @@ export class LocalCliWorkers {
     callId: string,
     detail?: Record<string, unknown>,
     turnUsage?: { id: string; totalTokens: number | null },
+    launch?: { callId: string; turnId: string },
   ): void {
     this.options.ledger.recordWorkerChange(this.options.rootSessionId, {
       id: randomUUID(),
@@ -472,6 +482,7 @@ export class LocalCliWorkers {
       state: worker.state,
       ...(detail ? { detail } : {}),
       ...(turnUsage ? { turnUsage } : {}),
+      ...(launch ? { launch } : {}),
     });
     this.options.onWorkChanged(this.options.rootSessionId);
   }

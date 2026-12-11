@@ -145,7 +145,7 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
       );
       expect(submitDecoded.accepted).toBe(true);
       if (submitDecoded.accepted) {
-        expect(submitDecoded.acceptedSeq).toBe(0);
+        expect(submitDecoded.acceptedSeq).toBe(2);
       }
 
       const workPage = decodeRuntimeResult(
@@ -154,6 +154,7 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
         await rt.request('session.work.root', { sessionId: 's_rpc', afterSeq: -1 }),
       );
       expect(workPage.events[0]?.seq).toBe(0);
+      expect(workPage.events.slice(0, 3).map(e => e.type)).toEqual(['request/context', 'turn/start', 'user/message']);
 
       await rt.drainAgent('ag_rpc');
       const afterLookup = decodeRuntimeResult(
@@ -163,7 +164,7 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
       );
       expect(afterLookup.accepted).toBe(true);
       expect(afterLookup.pending).toBe(false);
-      expect(afterLookup.acceptedSeq).toBe(0);
+      expect(afterLookup.acceptedSeq).toBe(2);
 
       const ev = decodeRuntimeResult(
         'schedule.evidence',

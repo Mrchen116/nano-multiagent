@@ -1712,7 +1712,7 @@ export class GlobalAgent {
         const start = events.findLast(event => event.type === 'turn/start');
         const human = events.filter(event => event.seq > (start?.seq ?? Infinity) && event.type === 'user/message')
           .map(event => event.data.source as { kind: string; messageId?: string }).filter(source => source?.kind === 'nano-human'
-            || source?.kind === 'user' && 'actorId' in source && 'channel' in source && 'messageId' in source).at(-1)?.messageId;
+            || (source?.kind === 'user' || source?.kind === 'human') && 'actorId' in source && 'channel' in source && 'messageId' in source).at(-1)?.messageId;
         const { action, target, ...args } = call.args;
         const bound = config?.mode === 'single_thread' && !binding.conversationId.startsWith('owner:') ? binding.conversationId : undefined;
         const parsedTarget = typeof target === 'string' && target.trim()

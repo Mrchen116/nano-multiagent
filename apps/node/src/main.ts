@@ -546,6 +546,13 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
       cliMainRuntime = cliRt;
       const partitionRunning = new Set<string>();
       runningSessionsByPartition.set(partition.key, partitionRunning);
+      cliRt.onNotification((method, value) => {
+        if (method === 'session.status') {
+          const data = value as { sessionId: string; status: 'running' | 'idle' };
+          if (data.status === 'running') partitionRunning.add(data.sessionId);
+          else partitionRunning.delete(data.sessionId);
+        }
+      });
       return {
         get available() { return cliRt.available; },
         request: (method, params) => cliRt.request(method, params),
