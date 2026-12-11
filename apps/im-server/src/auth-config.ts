@@ -24,7 +24,15 @@ export interface AuthServerConfig {
   oauth: Partial<Record<OAuthProviderName, OAuthProviderCredentials>>;
 }
 
-function parseRegistrationMode(raw: string | undefined): RegistrationMode {
+/** Parse the legacy registration policy used by configuration and data migration.
+ *
+ * Args:
+ *   raw: Legacy IM_REGISTRATION_MODE value; empty values mean open registration.
+ *
+ * Returns:
+ *   The validated registration mode.
+ */
+export function parseRegistrationMode(raw: string | undefined): RegistrationMode {
   const value = (raw ?? '').trim().toLowerCase();
   if (!value || value === 'open') return 'open';
   if (value === 'invite' || value === 'closed') return value;

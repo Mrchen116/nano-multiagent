@@ -256,8 +256,12 @@ export async function createServer(options: ServerOptions = {}) {
         (dbPath === ":memory:" ? "data/uploads" : join(dirname(dbPath), "uploads")),
     ),
     secret = options.jwtSecret ?? resolveSecret(dbPath);
+  const authConfig = resolveAuthConfig(
+    process.env,
+    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
+  );
   mkdirSync(uploadDir, { recursive: true });
-  const db = openDatabase(dbPath);
+  const db = openDatabase(dbPath, { soloMode, registrationMode: authConfig.registrationMode });
   const app = Fastify({
     logger: false,
     bodyLimit: 2 * 1024 * 1024,
@@ -289,10 +293,6 @@ export async function createServer(options: ServerOptions = {}) {
     ? new OfficialReleaseRegistry(options.officialReleaseOptions)
     : undefined;
   officialReleases?.warmUp();
-  const authConfig = resolveAuthConfig(
-    process.env,
-    soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
-  );
   const mailer = options.mailer !== undefined ? options.mailer : createMailer(authConfig);
   const oauthClient = options.oauthClient ?? createArcticOAuthClient(publicUrl!, authConfig);
   const ctx = {
