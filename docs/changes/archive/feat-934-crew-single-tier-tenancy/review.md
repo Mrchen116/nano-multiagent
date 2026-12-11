@@ -73,3 +73,10 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - 已删除本轮独立preview安装、临时Desktop/模拟器构建、隔离runtime/config/凭据与原始临时采集目录；必要证据保存在上述仓外长期位置。正式/Applications/Crewden.app PID50137仍在运行，未操作其他任务模拟器。
 - 最终DMG保留于 `/Users/czj/.cache/nano-evidence/packages/feat-934/Crewden-Desktop-arm64.dmg`，仅为本次验收产物。开发worktree保留供未合入PR审查：`/Users/czj/.codex/worktrees/feat-934/nano-multiagent`。
 - PR目标为preview/desktop-solo-all-phases，草稿，不自动合并或部署；远端检查状态以PR当前记录为准。
+
+## 首轮远端CI补正
+
+- Draft PR [716](https://github.com/Mrchen116/nano-multiagent/pull/716)，首轮ad635c358的归档、文档/平台/Python、类型/契约、前端、macOS和Windows wire contracts以及Docker均通过。
+- Desktop完整集成测试暴露遗漏：attachment_transfer的模拟登录用户缺少本unit新增的必需team_role，登录返回502。仅补team_role=member，不修改产品或断言；本地先红3/4、修复后4/4。独立G1亲读契约和diff并另跑4/4，Approved，保留既有delta/G2/G3。
+- 首轮后端4个分片共18个失败逐项命中已记录的基线共有失败；Windows安装候选4个失败来自既有desktop-update-publication夹具仍声明shell_protocol=3，而原preview和当前契约均要求Windows=6，涉及代码/fixture本unit无diff。Windows原生worker启动5/5通过。不同平台失败数不冒充本机42项统计。
+- CI原件保留于GitHub run48831630756、48831629988、48831630040；Docker run48831629993成功。本次夹具补正推送后以PR最新head的检查结果为准，不把先前结果写成最终CI全绿。
