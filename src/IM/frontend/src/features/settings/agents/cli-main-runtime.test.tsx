@@ -214,6 +214,9 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
+    // A ready local CLI opens PA creation directly; return to inspect its connection settings.
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    fireEvent.click(screen.getByRole("button", { name: "← 返回" }));
     await screen.findByTestId("onboarding-cli-panel");
     expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked", "true");

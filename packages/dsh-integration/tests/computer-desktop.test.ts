@@ -1,15 +1,15 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { checkDesktopRole } from '../src/computer/desktop-status.js';
-import { DesktopBackend } from '../src/computer/desktop.js';
-import { openMcp } from '../src/computer/mcp.js';
+import { checkDesktopRole } from '../../cli-runtime/src/computer/desktop-status.js';
+import { DesktopBackend } from '../../cli-runtime/src/computer/desktop.js';
+import { openMcp } from '../../cli-runtime/src/computer/mcp.js';
 
-vi.mock('../src/computer/desktop-status.js', async (original) => ({
-  ...(await original<typeof import('../src/computer/desktop-status.js')>()),
+vi.mock('../../cli-runtime/src/computer/desktop-status.js', async (original) => ({
+  ...(await original<typeof import('../../cli-runtime/src/computer/desktop-status.js')>()),
   cuaDriver: '/fixture/cua-driver',
   desktopStatus: async () => ({ available: true, accessibility: true, screen_recording: true }),
   verifyDesktopApp: async (bundle: string) => checkDesktopRole({ CFBundleIdentifier: bundle }),
 }));
-vi.mock('../src/computer/mcp.js', () => ({ openMcp: vi.fn() }));
+vi.mock('../../cli-runtime/src/computer/mcp.js', () => ({ openMcp: vi.fn() }));
 const signal = new AbortController().signal;
 const app = 'com.example.NanoFixture';
 const id = { app, pid: 12, window_id: 34 };
