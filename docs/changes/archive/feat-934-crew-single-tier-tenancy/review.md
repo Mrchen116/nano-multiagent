@@ -80,3 +80,10 @@ M1 历史问题与完整关闭证据保存在 [M1 review](M1/review.md)，无存
 - Desktop完整集成测试暴露遗漏：attachment_transfer的模拟登录用户缺少本unit新增的必需team_role，登录返回502。仅补team_role=member，不修改产品或断言；本地先红3/4、修复后4/4。独立G1亲读契约和diff并另跑4/4，Approved，保留既有delta/G2/G3。
 - 首轮后端4个分片共18个失败逐项命中已记录的基线共有失败；Windows安装候选4个失败来自既有desktop-update-publication夹具仍声明shell_protocol=3，而原preview和当前契约均要求Windows=6，涉及代码/fixture本unit无diff。Windows原生worker启动5/5通过。不同平台失败数不冒充本机42项统计。
 - CI原件保留于GitHub run48831630756、48831629988、48831630040；Docker run48831629993成功。本次夹具补正推送后以PR最新head的检查结果为准，不把先前结果写成最终CI全绿。
+
+## 第二轮远端CI补正
+
+- 90ff39ec0的macOS候选完整通过，Rust library61项、附件4项及显式真实IM/Node检查通过；Windows wire contracts通过，实际安装、DSH就绪、开关自启和崩溃恢复smoke通过。
+- iOS全量363个XCTest（1既有skip）只有旧英文标签断言失败，另62个Swift Testing全部通过。同步InAppIMLinkTests的精确预期Company members→Team members，与已验收产品和设计一致；独立G1静态closure Approved，不改变产品或删除断言，下一轮全量CI验证。
+- Windows installer-lifecycle创建独立空库后仍走register，按新契约返回invite_required；改走setup初始化首位owner，沿用payload/宿主cookie与后续绑定、覆写、卸载全部断言。独立G1核对空库、setup契约、宿主会话桥和原始失败后Approved；真实Windows补验以PR最新候选job为准。
+- iOS archive首轮未获分配runner而取消，GitHub annotation明确macOS arm64容量不足；不是产品构建失败。已按单job重试，后续推送以最新检查为准。
