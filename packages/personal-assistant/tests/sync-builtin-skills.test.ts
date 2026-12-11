@@ -2,7 +2,12 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { COMPUTER_USE_BUILTIN_SKILLS, ROOT_ONLY_BUILTIN_SKILLS, syncBuiltinSkills } from '../src/builtin-skills.js';
+import {
+  COMPUTER_USE_BUILTIN_SKILLS,
+  renameSkillDirectoryWithRetry,
+  ROOT_ONLY_BUILTIN_SKILLS,
+  syncBuiltinSkills,
+} from '../src/builtin-skills.js';
 
 const exists = (target: string) => access(target).then(() => true, () => false);
 
@@ -73,4 +78,31 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('retries transient Windows EPERM/EBUSY/ENOTEMPTY directory rename errors up to 8 times', async () => {
+  const codes = ['EPERM', 'EBUSY', 'ENOTEMPTY'];
+  let attempts = 0;
+  await renameSkillDirectoryWithRetry('C:\\src', 'C:\\dst', {
+    platform: 'win32',
+    baseDelayMs: 1,
+    renameFn: async () => {
+      const code = codes[attempts++];
+      if (code) {
+        throw Object.assign(new Error(`transient ${code}`), { code });
+      }
+    },
+  });
+  expect(attempts).toBe(4);
+
+  // Non-win32 platforms fail fast without masking EPERM.
+  await expect(
+    renameSkillDirectoryWithRetry('/src', '/dst', {
+      platform: 'linux',
+      baseDelayMs: 1,
+      renameFn: async () => {
+        throw Object.assign(new Error('perm'), { code: 'EPERM' });
+      },
+    }),
+  ).rejects.toMatchObject({ code: 'EPERM' });
 });

@@ -2,6 +2,7 @@ import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-h
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
 import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   CREDENTIAL_HANDOFF_ALGORITHM,
   CREDENTIAL_HANDOFF_HKDF_INFO,
@@ -29,8 +30,23 @@ export class ChannelKey {
       const pair = generateKeyPairSync('x25519'); pem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
       await mkdir(dirname(path), { recursive: true }); const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
       const file = await open(temporary, 'wx', 0o600);
-      try { await file.writeFile(pem); await file.sync(); } finally { await file.close(); }
-      await rename(temporary, path);
+      try {
+        await file.writeFile(pem);
+        try {
+          await file.sync();
+        } catch (syncError) {
+          const code = (syncError as NodeJS.ErrnoException).code;
+          if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+        }
+      } finally { await file.close(); }
+      for (let attempt = 0; ; attempt++) {
+        try { await rename(temporary, path); break; }
+        catch (renameError) {
+          const code = (renameError as NodeJS.ErrnoException).code;
+          if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw renameError;
+          await delay(25 * 2 ** attempt);
+        }
+      }
       if (process.platform !== 'win32') {
         const directory = await open(dirname(path), 'r');
         try { await directory.sync(); } finally { await directory.close(); }

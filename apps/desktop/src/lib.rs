@@ -260,6 +260,8 @@ fn spawn_managed_node_supervisor(
     std::thread::spawn(move || {
         let mut slots: std::collections::HashMap<String, WorkspaceSupervisionSlot> =
             std::collections::HashMap::new();
+        let mut waiting_session_logged: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut foreground_context: Option<(String, Option<String>)> = None;
         let mut solo_bg_retry_after = std::time::Instant::now();
         loop {
@@ -318,6 +320,7 @@ fn spawn_managed_node_supervisor(
                 }
 
                 slots.retain(|k, _| targets.iter().any(|(tk, _)| tk == k));
+                waiting_session_logged.retain(|k| targets.iter().any(|(tk, _)| tk == k));
 
                 let now = std::time::Instant::now();
                 for (storage_key, is_foreground) in targets {
@@ -334,9 +337,19 @@ fn spawn_managed_node_supervisor(
                         .get(&storage_key)
                         .map(|s| s.owner_id.clone())
                     else {
+                        if waiting_session_logged.insert(storage_key.clone()) {
+                            append_host_log(
+                                Some(&state.paths),
+                                "INFO",
+                                &format!(
+                                    "Node supervisor waiting for active sign-in session on {storage_key}"
+                                ),
+                            );
+                        }
                         slots.remove(&storage_key);
                         continue;
                     };
+                    waiting_session_logged.remove(&storage_key);
 
                     let slot = match slots.entry(storage_key.clone()) {
                         std::collections::hash_map::Entry::Occupied(mut occ) => {

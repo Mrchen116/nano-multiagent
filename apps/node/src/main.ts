@@ -294,7 +294,10 @@ if (hasAnyDshWorkAtStartup) {
   // Failed inspection recovery must not prevent durable conversation runtimes from starting.
   await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
 }
-const machineBoot = await readMachineBootToken();
+const machineBoot = await readMachineBootToken().catch(error => {
+  process.stderr.write(`[node] boot token probe failed, falling back to process start epoch: ${String(error)}\n`);
+  return `fallback-${Date.now()}`;
+});
 await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
 await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {

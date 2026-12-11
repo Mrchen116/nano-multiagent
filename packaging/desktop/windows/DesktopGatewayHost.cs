@@ -41,12 +41,9 @@ internal static class DesktopGatewayHost {
                 case WindowsHostCall.Birth: call.Write(Birth(Int32.Parse(call.ArgPid))); return 0;
                 case WindowsHostCall.Boot:
                 case WindowsHostCall.BootFiletime:
-                    using (var os = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem"))
-                    using (var rows = os.Get()) foreach (ManagementObject row in rows) {
-                        DateTime boot = ManagementDateTimeConverter.ToDateTime((string)row["LastBootUpTime"]).ToUniversalTime();
-                        call.Write(call.Name == WindowsHostCall.BootFiletime ? boot.ToFileTimeUtc() : boot.Ticks); return 0;
-                    }
-                    throw new Exception("Windows did not report LastBootUpTime");
+                    DateTime boot = QuerySystemBootUtc();
+                    call.Write(call.Name == WindowsHostCall.BootFiletime ? boot.ToFileTimeUtc() : boot.Ticks);
+                    return 0;
                 case WindowsHostCall.OpenBrowser:
                     var url = new Uri(call.ArgUrl, UriKind.Absolute);
                     if ((url.Scheme != "https" && url.Scheme != "http") || url.UserInfo != "") throw new Exception("Invalid account confirmation URL");
@@ -598,6 +595,21 @@ internal static class DesktopGatewayHost {
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle, uint timeout);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateJobObject(IntPtr job, uint code);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process, uint code);
+    static DateTime QuerySystemBootUtc() {
+        SystemTimeOfDayInfo info;
+        int status = NtQuerySystemInformation(3, out info, Marshal.SizeOf(typeof(SystemTimeOfDayInfo)), IntPtr.Zero);
+        if (status == 0 && info.BootTime > 0) {
+            return DateTime.FromFileTimeUtc(info.BootTime);
+        }
+        return DateTime.UtcNow - TimeSpan.FromMilliseconds(GetTickCount64());
+    }
+    [StructLayout(LayoutKind.Sequential)] struct SystemTimeOfDayInfo {
+        internal long BootTime, CurrentTime, TimeZoneBias;
+        internal uint TimeZoneId, Reserved;
+        internal ulong BootTimeBias, SleepTimeBias;
+    }
+    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int kind, out SystemTimeOfDayInfo info, int len, IntPtr returned);
+    [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint rights, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process, out long start, out long exit, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);

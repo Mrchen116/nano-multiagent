@@ -2,14 +2,16 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ensurePrivateDirectory,
   isPathWithinRoot,
   localNodeBridgeEndpoint,
   readMachineBootToken,
   syncDirectoryIfSupported,
+  syncFileIfPermitted,
 } from '../src/platform-io.js';
+import { windowsHost, windowsHostTimeoutMs } from '../src/windows-platform.js';
 
 interface IpcVectorCase {
   id: string;
@@ -112,5 +114,53 @@ describe('apps/node cross-platform I/O conformance', () => {
         readLinuxBootId: async () => '7f1d9c44-1122-3344-5566-778899aabbcc\n',
       }),
     ).resolves.toBe('7f1d9c44-1122-3344-5566-778899aabbcc');
+  });
+
+  it('tolerates transient EPERM/EACCES file.sync() locks only on win32 and rethrows real I/O failures', async () => {
+    const epermFile = {
+      sync: async () => {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      },
+    };
+    const enospcFile = {
+      sync: async () => {
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      },
+    };
+    await expect(syncFileIfPermitted(epermFile, 'win32')).resolves.toBeUndefined();
+    await expect(syncFileIfPermitted(epermFile, 'linux')).rejects.toMatchObject({ code: 'EPERM' });
+    await expect(syncFileIfPermitted(enospcFile, 'win32')).rejects.toMatchObject({ code: 'ENOSPC' });
+  });
+
+  it('enforces bounded timeouts and logs stderr diagnostics on wedged windowsHost calls', async () => {
+    expect(windowsHostTimeoutMs('boot-filetime')).toBe(15_000);
+    expect(windowsHostTimeoutMs('stop')).toBe(30_000);
+    expect(windowsHostTimeoutMs('confirm-transfer')).toBe(0);
+    expect(windowsHostTimeoutMs('serve')).toBe(0);
+
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      let capturedTimeout: number | undefined;
+      await expect(
+        windowsHost(
+          'boot-filetime',
+          {},
+          {
+            timeoutMs: 120,
+            execFn: async (_file, _args, opts) => {
+              capturedTimeout = opts.timeout;
+              throw Object.assign(new Error('Command timed out'), { killed: true, signal: 'SIGTERM' });
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: 'ETIMEDOUT',
+        message: 'Windows host command "boot-filetime" timed out after 120ms',
+      });
+      expect(capturedTimeout).toBe(120);
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining('[windows-host] command "boot-filetime" timed out'));
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });

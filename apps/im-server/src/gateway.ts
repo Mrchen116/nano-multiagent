@@ -29,6 +29,7 @@ import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
+import nodeProcess from "node:process";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
 import { all, chatId, one, now, fail, query, transaction, type Row, type ImContext } from "./context.js";
@@ -1453,6 +1454,19 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             ctx.messaging.delivery.drain(c.node_id);
           }
         } catch (e) {
+          const status = (e as { statusCode?: number }).statusCode;
+          const code = (e as Error)?.message ?? String(e);
+          if (
+            e instanceof GatewayReplyError ||
+            status === undefined ||
+            status >= 500 ||
+            code === "invalid_message" ||
+            code === "unsupported_message_type"
+          ) {
+            nodeProcess.stderr.write(
+              `[im-gateway] node=${c.node_id} frame=${String(frame.type ?? "unknown")} rejected (${status ?? "unhandled"}): ${(e as Error)?.stack ?? code}\n`,
+            );
+          }
           // A command may already have committed. A disconnect lets the Node reconcile an unknown delivery.
           if (e instanceof GatewayReplyError) {socket.close(1011,"invalid IM receipt");return;}
           g.write(socket, {
@@ -1540,7 +1554,10 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             p.after_event_id,
           );
         } else if (p?.op === "ping") g.write(socket,userPong);
-      } catch {
+      } catch (err) {
+        nodeProcess.stderr.write(
+          `[im-gateway] user=${b.userId} control frame rejected: ${(err as Error)?.message ?? String(err)}\n`,
+        );
         socket.close(1003);
       }
     });

@@ -298,7 +298,15 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
           try { await directoryHandle.sync(); } finally { await directoryHandle.close(); }
         }
         const file = await open(join(folder, String(part)), 'w', 0o600);
-        try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+        try {
+          await file.writeFile(bytes);
+          try {
+            await file.sync();
+          } catch (syncError) {
+            const code = (syncError as NodeJS.ErrnoException).code;
+            if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+          }
+        } finally { await file.close(); }
         if (process.platform !== 'win32') {
           const folderHandle = await open(folder, 'r');
           try { await folderHandle.sync(); } finally { await folderHandle.close(); }

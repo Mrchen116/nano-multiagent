@@ -8,6 +8,7 @@ import {
   access,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import lockfile from "proper-lockfile";
 
@@ -69,6 +70,41 @@ export async function packagedBuiltinSkillNames(
   return names;
 }
 
+const TRANSIENT_WIN32_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]);
+
+/** Rename a managed builtin skill directory, retrying transient Windows file-scanner/indexer locks.
+ *
+ * Args:
+ *   source: Source directory path.
+ *   dest: Destination directory path on the same filesystem.
+ *   options: Optional platform/rename overrides for deterministic cross-OS testing.
+ */
+export async function renameSkillDirectoryWithRetry(
+  source: string,
+  dest: string,
+  options: {
+    platform?: NodeJS.Platform;
+    renameFn?: (src: string, dst: string) => Promise<void>;
+    baseDelayMs?: number;
+  } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const renameFn = options.renameFn ?? rename;
+  const baseDelayMs = options.baseDelayMs ?? 25;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await renameFn(source, dest);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (platform !== "win32" || attempt >= 8 || !TRANSIENT_WIN32_RENAME_CODES.has(code)) {
+        throw error;
+      }
+      await delay(baseDelayMs * Math.min(2 ** attempt, 32));
+    }
+  }
+}
+
 async function replaceSkillDirectory(
   destination: string,
   name: string,
@@ -82,16 +118,16 @@ async function replaceSkillDirectory(
   try {
     await cp(origin, join(staging, "current"), { recursive: true });
     try {
-      await rename(target, backup);
+      await renameSkillDirectoryWithRetry(target, backup);
       previous = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     try {
-      await rename(join(staging, "current"), target);
+      await renameSkillDirectoryWithRetry(join(staging, "current"), target);
     } catch (error) {
       if (previous) {
-        await rename(backup, target);
+        await renameSkillDirectoryWithRetry(backup, target);
         previous = false;
       }
       throw error;

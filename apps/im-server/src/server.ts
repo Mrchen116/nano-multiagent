@@ -17,7 +17,7 @@ import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve, dirname, join, extname } from "node:path";
+import { resolve, dirname, join, extname, posix, win32 } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
 import { registerOnboardingRoutes } from "./onboarding.js";
 import { defaultReleaseDirectory, hasLocalReleaseManifest, installMaterials, registerInstallRoutes } from "./install.js";
@@ -70,6 +70,32 @@ export interface ServerOptions {
   soloAllowLan?: boolean;
   soloBootstrapSecret?: string;
 }
+/** Verify that a resolved static asset path stays strictly inside `rootDir` across POSIX and Windows path separators.
+ *
+ * Args:
+ *   filePath: Resolved candidate asset path.
+ *   rootDir: Resolved static asset root directory.
+ *   platform: Target OS platform (defaults to `process.platform`).
+ * Returns:
+ *   True iff `filePath` is a strict descendant file under `rootDir`.
+ */
+export function isStaticAssetWithinDir(
+  filePath: string,
+  rootDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === "win32") {
+    const normFile = win32.resolve(filePath).toLowerCase();
+    const normRoot = win32.resolve(rootDir).toLowerCase();
+    const prefix = normRoot.endsWith("\\") ? normRoot : `${normRoot}\\`;
+    return normFile.startsWith(prefix);
+  }
+  const normFile = posix.resolve(filePath);
+  const normRoot = posix.resolve(rootDir);
+  const prefix = normRoot === "/" ? "/" : `${normRoot}/`;
+  return normFile.startsWith(prefix);
+}
+
 function isRfc1918Ipv4(hostname: string): boolean {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return false;
   const parts = hostname.split(".");
@@ -426,6 +452,12 @@ export async function createServer(options: ServerOptions = {}) {
   app.setErrorHandler((error, req, reply) => {
     const e = error as any;
     const status = e.statusCode ?? 500;
+    if (status >= 500) {
+      const safePath = req.url.split("?")[0] ?? req.url;
+      process.stderr.write(
+        `[im-server] ${req.method} ${safePath} -> ${status}: ${e?.stack ?? e?.message ?? String(error)}\n`,
+      );
+    }
     if (e.retry_after) reply.header("Retry-After", String(e.retry_after));
     if (status === 401) reply.header("WWW-Authenticate", "Bearer");
     reply.code(status).send({
@@ -635,7 +667,7 @@ export async function createServer(options: ServerOptions = {}) {
   app.get(trajectoryHttp.assets.route.url, (req, reply) => {
     const relative = (req.params as { '*': string })['*'] || 'index.html';
     const file = resolve(trajectoryDist, relative);
-    if (!file.startsWith(trajectoryDist + '/') || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
+    if (!isStaticAssetWithinDir(file, trajectoryDist) || !existsSync(file) || !extname(file)) return reply.code(404).send({ detail: 'viewer asset not found' });
     // Published DSH client bundles carry their package revision in the URL.
     // The viewer shell and our own unversioned modules must always revalidate.
     const rev = query(req, trajectoryHttp.assets.route).rev;
@@ -651,7 +683,7 @@ export async function createServer(options: ServerOptions = {}) {
     if (req.method !== "GET" || path.startsWith("/im/"))
       return reply.code(404).send({ detail: "not found" });
     const file = resolve(dist, "." + path);
-    if (file.startsWith(dist + "/") && existsSync(file) && extname(file)) {
+    if (isStaticAssetWithinDir(file, dist) && existsSync(file) && extname(file)) {
       // The HTML entrypoint must not retain a bundle with obsolete config semantics.
       if (extname(file) === ".html") reply.header("Cache-Control", "no-store");
       else if (/^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(path))
