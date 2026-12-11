@@ -73,3 +73,61 @@
 - R1-W1 accepted：design 增加执行来源与归属表，明确 Work Global、单线程 chat-streaming、worker、人的正式发送和 Agent 控制面；按路径互斥，消息/轮次/子执行不混算，无法关联的结果不伪造漏斗。
 - R1-W2 accepted：新增四份镜像 delta，以新公共契约为唯一详细说明，既有端契约追加 Requirement 而不替换原有 Scenario。
 - R1-W3 accepted：补局部可打开 prototype、引导卡片位置、管理员入口、看板阅读顺序及空态/失败/分母，下面补实际渲染证据；不以原型代替实施验收。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex independent reviewer `/root/telemetry_design_review`（与 R1 相同）
+- target: `codex/feat-935-product-usage-telemetry` @ `249e62779`
+- baseline / PR target: `origin/preview/desktop-solo-all-phases`
+- review_mode: full
+- mode_reason: 撤回失败的需求语义有实际调整，同时新增四份 delta 和前端原型；不是仅补文字，因此重新核对完整 spec/design 与来源链，沿用未变的代码基线证据。
+- started_at: 2026-12-11T23:51:28+09:00（首个时钟记录）
+- completed_at: 2026-12-11T23:56:58+09:00
+- duration: 约 5.5 分钟
+
+### Verdict
+
+**Approved — 0 CRITICAL / 0 WARNING。** R1 四项全部关闭，可进入实施。前端结论仅指本次局部设计可指导实施，不代表实际产品、iOS 或 Desktop 真机已通过体验验收。
+
+### Coverage 与证据
+
+- 重新读取完整 spec/design、Author Resolutions、四份 `specs/im/` delta 和 prototype，核对本次 diff。目的、范围、用户指定基线、默认关闭及不阻断业务未改变。
+- 同意与撤回：新增失败场景把“当前运行立即暂停”和“持久化成功后跨重启关闭”分开；主动保存失败明确可见，不会因后台上传失败自动弹窗。这是可兑现的普通设置失败语义，不再假设全部写失败时仍可保存 tombstone。
+- 统计来源：新增表分别定义 Global/PA 的 session/turn、单线程 message、worker session/call、人的已提交 message；排除 Global 聊天镜像双计，owner 执行用量与 initiator 漏斗分开，无法关联时标未观测。复核 `chat-streaming.ts:29-54` 的 receive→apply/turn_start 和 `messaging.ts:851-853` 的 send 入口，来源真实存在。表中 `applyStreamEvent` 是不精确的函数称呼，实际为 receive→apply，但文件、事实及路径唯一，不会造成设计分叉，不升级为阻断。
+- 失败隔离、资源限额、发行配置、固定字段和统计鉴权沿用 R1 已核实的架构判断（retained_from: Round 1）；这些部分未变。IM worker 负责汇总与网络，产品入口只投影；不引入新的运行时、SDK 或跨包私有依赖，职责适当。
+- delta：四份文件采用 ADDED Requirements，新增公共 telemetry 保证，Desktop/auth/iOS 仅补特有行为及引用，不覆写既有 Scenario。检查同样满足目的的替代实现（有界队列使用不同存储形式、不同内部批量策略）不会被这些行为条款误判。公共契约明确未同意不采集、失败隔离、成熟留存与隐私边界；归并时领域入口同步仍由原 design/M1 约束。
+- 前端：独立 `feat935-review` Playwright 会话访问作者提供的 localhost 原型。观察 1100×760 引导默认与展开说明、看板首屏，390×844 看板正常与空态，并操作账号设置失败演示。引导主配置按钮明显、同意选项独立默认关闭，展开后接收方和期限可读且主按钮仍在视口；宽屏看板三项不同单位并列且各有解释，窄屏转单列，筛选自然换行；空态直接说明需同意并成功上报，不伪装为零。设计明确真实入口、三组阅读顺序、请求失败与空态区分以及 must-match；足以关闭前轮设计证据缺口。
+- milestone / 验收：M1 继续要求真实独立接收端、Web/Desktop 用户入口、同意/关闭/重试/重启、网络/worker/磁盘故障以及数据对账，原型未替代这些方法；iOS 与 Windows 限制仍明确。无需新增能力或 Gate；无生产操作及迁移。
+
+### 历史问题闭环
+
+| Issue | Author Resolution | 本轮闭环证据 | 状态 |
+|---|---|---|---|
+| R1-C1 | 不承诺全部写失败仍跨重启成功；即时暂停与保存成功分开 | spec 新增“关闭设置保存失败”；design 同意恢复段明确失败状态、重试、恢复后重启验证；不假报成功 | closed |
+| R1-W1 | 增加按路径互斥的执行来源与归属 | 来源表及其后口径段明确 owner/initiator、Global/单线程/worker 和缺事实时未观测；实际代码入口复核 | closed |
+| R1-W2 | 新增四份镜像 delta | ADDED 保留现存 Scenario，公共/平台职责划分清楚，未锁定无关内部实现 | closed |
+| R1-W3 | 补局部原型、入口、信息关系、关键状态与证据 | 本轮独立浏览器画面与操作，设计末 must-match 和 M1 对应，见下列原始证据 | closed |
+
+### 本轮原型证据
+
+均为当前 worktree 下本地文件，不提交图片；原型包含模拟数据，不是产品验收证据。
+
+- `.playwright-cli/page-2026-12-11T14-51-46-145Z.png`：1100×760 引导默认。
+- `.playwright-cli/page-2026-12-11T14-52-02-382Z.png`：展开范围、接收方与期限。
+- `.playwright-cli/page-2026-12-11T14-52-13-137Z.png`：宽屏看板。
+- `.playwright-cli/page-2026-12-11T14-52-30-072Z.png`：390×844 看板。
+- `.playwright-cli/page-2026-12-11T14-52-49-741Z.png`：窄屏空态。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- R2-R1：后续编辑顺手删除关键决策第 2 项遗留的“无需单独原型”，与已补的局部原型保持文字一致；并将来源表 `applyStreamEvent` 称呼改为实际 `ChatStreaming.receive→apply`。两处均不改变已明确的设计，不需因此追加审查轮次。
+
+补充原型观察：`.playwright-cli/page-2026-12-11T14-56-24-662Z.png` 为 390×844 保存失败态；提示明确区分当前暂停与未保存，重试按钮就地可见，没有遮住账号设置主内容。
+
+资源回收：本轮独立浏览器会话 `feat935-review` 已关闭；未关闭作者原型服务或作者浏览器。只修改本报告，未提交。
