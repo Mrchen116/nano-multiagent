@@ -15,14 +15,14 @@ export function UsagePage(){
   const query=useQuery({queryKey:['usage-summary',usageScope(user?.id??''),days,channel,version,platform],enabled:admin,retry:false,
     queryFn:({signal})=>getUsageSummary({days,...(channel?{channel}:{}),...(version?{version}:{}),...(platform?{platform}:{})},signal)});
   const data=query.data;
-  const n=(value:number|undefined)=>new Intl.NumberFormat(zh?'zh-CN':'en-US').format(value??0);
-  const metric=(name:UsageMetric)=>data?.metrics[name]??0;
+  const n=(value:number|undefined)=>value===undefined?'—':new Intl.NumberFormat(zh?'zh-CN':'en-US').format(value);
+  const metric=(name:UsageMetric)=>data?.metrics[name];
   const tile=(title:string,value:string,note:string)=><div className="usage-metric"><span>{title}</span><strong>{value}</strong><small>{note}</small></div>;
   const table=(rows:[string,string][],heading=text('项目','Metric'))=><table><thead><tr><th>{heading}</th><th>{text('数量','Count')}</th></tr></thead><tbody>{rows.map(([label,value])=><tr key={label}><td>{label}</td><td>{value}</td></tr>)}</tbody></table>;
-  const average=(total:UsageMetric,samples:UsageMetric)=>metric(samples)?`${(metric(total)/metric(samples)/1000).toFixed(1)} s`:'—';
+  const average=(total:UsageMetric,samples:UsageMetric)=>metric(samples)?`${((metric(total)??0)/metric(samples)!/1000).toFixed(1)} s`:'—';
   return <main className="usage-page"><Link to="/settings/account">{text('← 账号设置','← Account settings')}</Link><h1>{text('产品使用统计','Product usage statistics')}</h1>
     {!admin?<p role="alert">{text('仅管理员可以查看产品使用统计。','Only administrators can view product statistics.')}</p>:<>
-      <p>{text('仅代表同意后成功上报的使用，不代表全部用户。日期按 UTC 统计。','Only usage reported after consent is represented, not all users. Dates use UTC.')}</p>
+      <p>{text('仅代表同意后成功上报的使用，不代表全部用户。日期按 UTC 统计；— 表示未观测。平台和版本来自活动客户端或执行节点。','Only usage reported after consent is represented, not all users. Dates use UTC; — means unobserved. Platform and version identify the active client or execution node.')}</p>
       <div className="usage-filters"><label>{text('时间范围','Period')}<select value={days} onChange={e=>setDays(e.target.value)}><option value="30">{text('最近 30 天','Last 30 days')}</option><option value="90">{text('最近 90 天','Last 90 days')}</option></select></label>
       {([[text('发行渠道','Channel'),channel,setChannel,data?.dimensions.channels??[]],[text('版本','Version'),version,setVersion,data?.dimensions.versions??[]],[text('平台','Platform'),platform,setPlatform,data?.dimensions.platforms??[]]] as const).map(([label,value,set,options])=><label key={label}>{label}<select value={value} onChange={e=>set(e.target.value)}><option value="">{text('全部','All')}</option>{[...new Set([...options,...(value?[value]:[])])].map(o=><option key={o} value={o}>{o}</option>)}</select></label>)}
       </div>

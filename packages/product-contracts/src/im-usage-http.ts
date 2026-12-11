@@ -14,6 +14,7 @@ export const usageMetricNames = [
 export type UsageMetric = typeof usageMetricNames[number];
 const count = z.number().int().min(0).max(1_000_000_000);
 export const usagePlatform = z.enum(['web','macos','windows','ios','linux','unknown']);
+const total = z.number().int().nonnegative();
 const label = z.string().max(80).regex(/^[a-zA-Z0-9._-]+$/);
 export const usageConsent = z.object({
   enabled:z.boolean(), available:z.boolean(), receiver:z.string(), policy_version:z.literal(usagePolicyVersion),
@@ -27,13 +28,13 @@ export const usageActivity = z.object({
 export const usageDaily = z.object({
   subject_id:z.uuid(), day:z.iso.date(), first_day:z.iso.date(),
   revision:z.number().int().positive(), channel:label, version:label, platform:usagePlatform,
-  mode:z.enum(['personal','team']), devices:count, client_ids:z.array(z.uuid()).max(64), metrics:z.partialRecord(z.enum(usageMetricNames),count),
+  mode:z.enum(['personal','team']), devices:count, client_ids:z.array(z.uuid()).max(64), active_buckets:z.array(z.number().int().min(0).max(1439)).max(1440).default([]), metrics:z.partialRecord(z.enum(usageMetricNames),count),
 }).strict();
 export const usageSummary = z.object({
-  days:z.number(), subjects:count, devices:count, active_subjects:count, weekly_active:count,
-  downloads:count, modes:z.object({personal:count,team:count}), multi_device_subjects:count, metrics:z.partialRecord(z.enum(usageMetricNames),count),
-  retention:z.array(z.object({day:z.number(),eligible:count,retained:count})),
-  daily:z.array(z.object({day:z.string(),active:count,observed:count})),
+  days:z.number(), subjects:total, devices:total, active_subjects:total, weekly_active:total,
+  downloads:total, modes:z.object({personal:total,team:total}), multi_device_subjects:total, metrics:z.partialRecord(z.enum(usageMetricNames),total),
+  retention:z.array(z.object({day:z.number(),eligible:total,retained:total})),
+  daily:z.array(z.object({day:z.string(),active:total,observed:total})),
   dimensions:z.object({channels:z.array(z.string()),versions:z.array(z.string()),platforms:z.array(z.string())}),
   generated_at:z.string(),
 }).strict();
@@ -49,3 +50,10 @@ export type UsageConsent = z.infer<typeof usageConsent>;
 export type UsageDaily = z.infer<typeof usageDaily>;
 export type UsageSummary = z.infer<typeof usageSummary>;
 export type UsageActivity = z.infer<typeof usageActivity>;
+
+/** Normalize release tags without confusing an archive digest with a product version. */
+export function normalizeUsageVersion(value:unknown):string {
+ if(typeof value!=='string')return 'unknown';
+ const version=value.replace(/^v(?=\d+\.)/,'').replace(/^node-(?=[a-f0-9]{40}$)/,'');
+ return /^[a-zA-Z0-9._-]{1,80}$/.test(version)?version:'unknown';
+}

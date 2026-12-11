@@ -128,7 +128,7 @@ export class Work {
     const batch = readWorkBatch(input);
     const before = one(this.db, 'SELECT through_seq FROM agent_work_journals WHERE node_id=? AND journal_id=?', node, batch.journal_id)?.through_seq ?? 0;
     const {ack, appliedRoots} = this.records.append(node, batch, historical);
-    if (!historical) for (const event of batch.events) if (event.seq > before && event.seq <= ack.through_seq) {
+    if (!historical) for (const event of batch.events) if (event.seq > before && event.seq <= ack.through_seq && one(this.db,'SELECT 1 FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?',node,batch.journal_id,event.seq)) {
       this.ctx.usageFacts?.work(node, batch.journal_id, event);
     }
     for (const root of appliedRoots) this.notifyUpdated(root, node);

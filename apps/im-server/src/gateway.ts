@@ -78,6 +78,7 @@ export class Gateway {
   eventSourceInitialize?: (nodeId: string) => void;
   constructor(readonly ctx: ImContext) {
     this.chat=new ChatStreaming(ctx.db,ctx.messaging?.records,{
+      observeStart:(agent,message,source)=>ctx.usageFacts?.chatStart(agent,message,source),
       workerPermissions:ctx.messaging?.workerPermissions,
       requireAgent:(connection,id)=>{const agent=this.requireAgent(connection,id);return {agent_id:agent.agent_id,work_mode:agent.work_mode};},
       requirePersonalConversation:(agentId,cid)=>{

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -6,7 +7,7 @@ import { createServer } from '../src/server.js';
 import { randomUUID } from 'node:crypto';
 const closers:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const close of closers.splice(0))await close();});
-async function fixture(){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl:'https://stats.example.test/im/v1/usage/ingest',token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();await new Promise(r=>setTimeout(r,30));rmSync(dir,{recursive:true,force:true});});const pair=await app.im.identity.register('tester','test-password','Tester');app.im.identity.initializeCompany(pair.user.id);const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available).toBe(true);return {app,headers,owner:pair.user.owner_id};}
+async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();await new Promise(r=>setTimeout(r,30));rmSync(dir,{recursive:true,force:true});});const pair=await app.im.identity.register('tester','test-password','Tester');app.im.identity.initializeCompany(pair.user.id);const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
 it('requires explicit consent and rejects statistics fields outside the fixed vocabulary',async()=>{
  const {app,headers}=await fixture();const state=await app.inject({url:'/im/v1/usage/consent',headers});expect(state.json().enabled).toBe(false);expect(state.headers['cache-control']).toBe('no-store');
  const enabled=await app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled:true,receiver:state.json().receiver,policy_version:'1'}});expect(enabled.statusCode).toBe(200);expect(enabled.json().enabled).toBe(true);
@@ -33,11 +34,56 @@ it('projects real profile and execution facts without private fields or global c
  app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,work_mode,created_at,updated_at) VALUES('global',?,'Private name','global',datetime('now'),datetime('now'))").run(owner);
  app.im.db.prepare("INSERT INTO agent_work_sessions VALUES('session','global','node','global_main',NULL,?)").run(JSON.stringify({runtime:'dsh'}));
  const calls:any[]=[];const original=app.im.usage!.metric.bind(app.im.usage!);app.im.usage!.metric=((...args:any[])=>{calls.push(args);return (original as any)(...args);}) as any;
+ app.im.db.prepare("UPDATE agent_profiles SET node_id='node' WHERE agent_id='global'").run();
+ app.im.db.prepare("INSERT INTO node_installations VALUES('node',?,1,?,datetime('now'))").run(owner,JSON.stringify({kind:'managed',platform:'desktop-darwin-arm64',version:'v1.2.3'}));
  app.im.usageFacts!.snapshot('global',true);
  const start={root_agent_id:'global',session_id:'session',turn_id:'turn',seq:1,type:'turn_started',payload:{trigger:{kind:'cron'},model:'private-model'}};
  app.im.usageFacts!.work('node','journal',start);
  app.im.usageFacts!.work('node','journal',{...start,seq:2,type:'tool_end',payload:{tool_name:'read_file',arguments:{path:'/private/secret'},presentation:{summary:'private body'}}});
  app.im.usageFacts!.work('node','journal',{...start,seq:3,type:'turn_end',payload:{status:'interrupted',elapsed_ms:30}});
- expect(calls.some(c=>c[1]==='agents_created')).toBe(true);expect(calls.some(c=>c[1]==='files')).toBe(true);expect(calls.some(c=>c[1]==='runs_cancelled')).toBe(true);
+ expect(calls.some(c=>c[1]==='agents_created')).toBe(true);expect(calls.some(c=>c[1]==='files'&&c[4].platform==='macos'&&c[4].version==='1.2.3')).toBe(true);expect(calls.some(c=>c[1]==='runs_cancelled')).toBe(true);
  expect(JSON.stringify(calls)).not.toMatch(/Private name|private-model|private body|\/private\/secret/);
+});
+it('pauses immediately and reports unsaved withdrawal when the storage directory cannot create a journal',async()=>{
+ const {app,headers,owner,dir}=await fixture();const c=app.im.usage!.state(owner);
+ const patch=(enabled:boolean)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled,receiver:c.receiver,policy_version:'1'}});
+ expect((await patch(true)).statusCode).toBe(200);
+ chmodSync(dir,0o555);
+ try {
+  const failed=await patch(false);expect(failed.statusCode).toBe(503);
+  const state=(await app.inject({url:'/im/v1/usage/consent',headers})).json();expect(state.enabled).toBe(false);expect(state.suspended).toBe(true);
+  expect((await app.inject({url:'/im/v1/conversations',headers})).statusCode).toBe(200);
+ }finally{chmodSync(dir,0o755);}
+ const saved=await patch(false);expect(saved.statusCode).toBe(200);expect(saved.json().suspended).toBe(false);expect(saved.json().enabled).toBe(false);
+});
+
+it('withdrawal bypasses a saturated statistics queue and blocks the actual worker sender',async()=>{
+ let received=0;const sink=createHttpServer((_req,res)=>{received++;res.writeHead(200,{'content-type':'application/json'});res.end('{"status":"ok"}');});
+ await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));closers.push(()=>new Promise<void>(resolve=>sink.close(()=>resolve())));
+ const address=sink.address() as {port:number};const {app,owner}=await fixture(`http://127.0.0.1:${address.port}/im/v1/usage/ingest`);
+ await app.im.usage!.consent(owner,true);
+ for(let i=0;i<300;i++)app.im.usage!.metric(owner,'requests',1,`request-${i}`);
+ await app.im.usage!.consent(owner,false).catch(()=>undefined);
+ await expect.poll(()=> (app.im.usage as any).outstanding).toBe(0);
+ await (app.im.usage as any).request('flush',[]);
+ expect(received).toBe(0);expect(app.im.usage!.state(owner).enabled).toBe(false);
+});
+it('attributes success to the consenting initiator even when the Agent owner opts out, without crossing consent generations',async()=>{
+ const {app,owner}=await fixture();await app.im.usage!.consent(owner,true);
+ const other=await app.im.identity.register('other_owner','test-password','Other');
+ app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,display_name,work_mode,created_at,updated_at) VALUES('other-agent',?,'Other','global',datetime('now'),datetime('now'))").run(other.user.owner_id);
+ app.im.db.prepare("INSERT INTO agent_work_sessions VALUES('other-session','other-agent','node','global_main',NULL,'{}')").run();
+ app.im.db.prepare("INSERT INTO conversations(id,title,type,created_at) VALUES('test-chat','Test','direct',datetime('now'))").run();
+ app.im.db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('source','test-chat',?,'user','private','completed',?)").run(owner,new Date().toISOString());
+ const calls:any[]=[];const original=app.im.usage!.metric.bind(app.im.usage!);app.im.usage!.metric=((...args:any[])=>{calls.push(args);return (original as any)(...args);}) as any;
+ const start={root_agent_id:'other-agent',session_id:'other-session',turn_id:'t1',seq:1,type:'turn_started',payload:{trigger:{kind:'human',source:{messageId:'source'}}}};
+ app.im.usageFacts!.work('node','j',start);app.im.usageFacts!.work('node','j',{...start,seq:2,type:'turn_end',payload:{status:'completed'}});
+ expect(calls.some(c=>c[0]===owner&&c[1]==='first_success')).toBe(true);calls.length=0;
+ app.im.usageFacts!.work('node','j',{...start,turn_id:'t2',seq:3});
+ await app.im.usage!.consent(owner,false);await app.im.usage!.consent(owner,true);
+ app.im.usageFacts!.work('node','j',{...start,turn_id:'t2',seq:4,type:'turn_end',payload:{status:'completed'}});
+ expect(calls.some(c=>c[1]==='first_success')).toBe(false);
+ calls.length=0;app.im.db.prepare("UPDATE messages SET created_at=? WHERE id='source'").run(new Date(Date.now()-10000).toISOString());
+ app.im.usageFacts!.work('node','j',{...start,turn_id:'t3',seq:5});app.im.usageFacts!.work('node','j',{...start,turn_id:'t3',seq:6,type:'turn_end',payload:{status:'completed'}});
+ expect(calls.some(c=>c[1]==='first_success')).toBe(false);
 });

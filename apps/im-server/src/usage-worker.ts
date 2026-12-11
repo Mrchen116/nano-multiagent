@@ -33,10 +33,11 @@ port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
  try {
   let value:unknown;
   switch(op){
+   case 'suspend':suspended.add(store.state(args[0]).generation);inFlight?.abort();break;
    case 'state':value=store.state(args[0]);break;
    case 'consent':
     if(!args[1]){const state=store.state(args[0]);suspended.add(state.generation);inFlight?.abort();}
-    value=store.consent(args[0],args[1]);if(args[1])suspended.delete(store.state(args[0]).generation);break;
+    value=store.consent(args[0],args[1],args[2]);if(args[1])suspended.delete(store.state(args[0]).generation);break;
    case 'activity':if(!suspended.has(store.state(args[0]).generation))store.activity(args[0],args[1],args[2]);break;
    case 'metric':if(!suspended.has(store.state(args[0]).generation))store.metric(args[0],args[1],args[2],args[3],args[4],args[5],args[6]);break;
    case 'ingest':store.ingest(args[0]);break;

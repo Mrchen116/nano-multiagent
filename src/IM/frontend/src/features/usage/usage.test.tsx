@@ -76,3 +76,10 @@ it('keeps a pending withdrawal visible after remount instead of implying the ser
   await screen.findByText(/此客户端已暂停发送，但关闭设置未确认保存/);
   expect(screen.getByRole('checkbox')).not.toBeChecked();
 });
+
+it('reports consented activity on LAN HTTP where randomUUID is unavailable',async()=>{
+ const saved=crypto.randomUUID;Object.defineProperty(crypto,'randomUUID',{configurable:true,value:undefined});
+ try{pauseUsage(usageScope('usage-user'),false);await reportUsage(usageScope('usage-user'),{...state,enabled:true,generation:'lan-generation',policy_version:'1',retention_days:90,scope:'current_server_account'},'active');
+ expect(fetchMock.mock.calls.some(([url])=>String(url).endsWith('/usage/activity'))).toBe(true);
+ }finally{Object.defineProperty(crypto,'randomUUID',{configurable:true,value:saved});}
+});

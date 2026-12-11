@@ -169,7 +169,7 @@ export type DesktopSoloStartupState = z.output<typeof desktopSoloStartupStates>;
 
 export const desktopBootGlobal = '__CREWDEN_DESKTOP__';
 export const desktopBootPayload = z.object({
-  bundleSha:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
+  bundleSha:str.nullable().optional(), appVersion:str.nullable().optional(), imOrigin:str.min(1), contextEpoch:int, platform:z.enum(['darwin-arm64','win32-x64']),
   seedReady:bool.optional(), seedError:str.nullable().optional(), hostLogPath:str.optional(),
   pendingServerSwitch:z.object({
     target_origin:str,

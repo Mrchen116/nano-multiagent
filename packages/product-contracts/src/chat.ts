@@ -61,7 +61,7 @@ interface StreamCommon {
 }
 interface MessageStream extends StreamCommon {message_id: string; delivery_status?: string}
 export interface ChatTurnStart extends StreamCommon {
-  kind: 'turn_start'; agent_id: string; agent_user_id?: string;
+  kind: 'turn_start'; agent_id: string; agent_user_id?: string; source_message_id?: string;
   conversation_id?: string; to_user_id?: string; thread_root_message_id?: string;
   shadow_message_id?: string; idempotency_key?: string;
   background_returns?: unknown[];

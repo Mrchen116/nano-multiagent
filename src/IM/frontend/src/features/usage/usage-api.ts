@@ -1,4 +1,5 @@
-import { usageHttp, type UsageActivity, type UsageConsent } from '@nano/product-contracts/im-usage-http';
+import { randomUuid } from '../../random-uuid';
+import { usageHttp, normalizeUsageVersion, type UsageActivity, type UsageConsent } from '@nano/product-contracts/im-usage-http';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { desktopScopedKey, getDesktopBootContext } from '../../desktop/desktop-context';
 import { useAuthStore } from '../auth/auth-store';
@@ -47,10 +48,10 @@ export async function reportUsage(scope:string,consent:UsageConsent,kind:UsageAc
   try{
     const key=`${scope}:usage-device:${consent.generation}`;
     let id=localStorage.getItem(key);
-    if(!id){id=crypto.randomUUID();localStorage.setItem(key,id);}
+    if(!id){id=randomUuid();localStorage.setItem(key,id);}
     const boot=getDesktopBootContext();
-    const rawVersion=boot?.bundleSha;
-    const version=typeof rawVersion==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(rawVersion)?rawVersion:'unknown';
+    const rawVersion=boot?.appVersion;
+    const version=normalizeUsageVersion(rawVersion);
     await backgroundUsage(usageHttp.activity.request({body:{kind,client_id:id,generation:consent.generation,
       platform:boot?.platform==='darwin-arm64'?'macos':boot?.platform==='win32-x64'?'windows':'web',version}}),signal);
   }catch{/* Missing storage, stale consent and network errors only lose statistics. */}

@@ -4346,7 +4346,7 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>) -> String {
+fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &PersistedHostConfig, bundle_sha: Option<&str>, app_version: Option<&str>) -> String {
     let storage_key = cfg.storage_key();
     let (has_stored_session, cached_user) = {
         let sessions = state.sessions.read().unwrap();
@@ -4358,6 +4358,7 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
     let solo_state = state.effective_solo_state(cfg);
     let mut payload = json!({
         "bundleSha": bundle_sha,
+        "appVersion": app_version,
         "imOrigin": cfg.im_origin,
         "contextEpoch": cfg.context_epoch,
         "platform": current_desktop_platform_id(),
@@ -4904,7 +4905,7 @@ async fn handle_static_or_spa(
         return (StatusCode::NOT_FOUND, "Frontend index.html missing").into_response();
     };
     crate::updater::remember_served_ui(&state.paths, &storage_key, &bundle);
-    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref());
+    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref(), Some(&bundle.version));
     if crate::updater::read_ui_active_file(&state.paths).previous_ui.contains_key(&storage_key) {
         if let Some(sha) = bundle.sha256 {
             let check_state = state.clone();
@@ -6071,8 +6072,10 @@ mod tests {
         };
 
         // 1. No stored session -> hasStoredSession: false, cachedUser: null
-        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let empty_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, Some("archive-digest"), Some("1.2.3"));
         let empty_boot = extract_boot(&empty_html);
+        assert_eq!(empty_boot["appVersion"], "1.2.3");
+        assert_eq!(empty_boot["bundleSha"], "archive-digest");
         assert_eq!(empty_boot["hasStoredSession"], json!(false));
         assert_eq!(empty_boot["cachedUser"], Value::Null);
 
@@ -6104,7 +6107,7 @@ mod tests {
         assert!(persisted_user.get("access_token").is_none());
         assert!(persisted_user.get("refresh_token").is_none());
 
-        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let authed_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let authed_boot = extract_boot(&authed_html);
         assert_eq!(authed_boot["hasStoredSession"], json!(true));
         assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
@@ -6125,7 +6128,7 @@ mod tests {
         let legacy_file: StoredSessionsFile = serde_json::from_value(legacy_json).unwrap();
         assert!(legacy_file.by_origin.get(origin).unwrap().cached_user.is_none());
         *host.state.sessions.write().unwrap() = legacy_file;
-        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let legacy_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let legacy_boot = extract_boot(&legacy_html);
         assert_eq!(legacy_boot["hasStoredSession"], json!(true));
         assert_eq!(legacy_boot["cachedUser"], Value::Null);
@@ -6139,14 +6142,14 @@ mod tests {
             .get_mut(origin)
             .unwrap()
             .cached_user = Some(json!({ "id": 12345, "broken": true }));
-        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let corrupt_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let corrupt_boot = extract_boot(&corrupt_html);
         assert_eq!(corrupt_boot["hasStoredSession"], json!(true));
         assert_eq!(corrupt_boot["cachedUser"], Value::Null);
 
         // 5. Clearing the session removes cached_user and injects hasStoredSession: false.
         clear_auth_session_for_origin(&host.state, origin, None);
-        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None);
+        let cleared_html = inject_desktop_boot_script("<html><head></head></html>", &host.state, &cfg, None, None);
         let cleared_boot = extract_boot(&cleared_html);
         assert_eq!(cleared_boot["hasStoredSession"], json!(false));
         assert_eq!(cleared_boot["cachedUser"], Value::Null);

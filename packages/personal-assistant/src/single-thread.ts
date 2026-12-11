@@ -820,7 +820,7 @@ export class SingleThread {
           const baseKey = store.command(`model-placeholder:${run?.id}`) ? `${delivery.operationId}:fallback` : delivery.operationId;
           const ack = await this.delta({ kind: 'turn_start', ...(binding.conversationId.startsWith('owner:') ? { to_user_id: binding.ownerId } : { conversation_id: binding.conversationId }),
             ...(threadRoot ? {thread_root_message_id:threadRoot} : {}),
-            agent_id: binding.agentId, idempotency_key: !wakeRoot && joinedRequest ? `${baseKey}:topic` : baseKey,
+            agent_id: binding.agentId, source_message_id: origin.message.id, idempotency_key: !wakeRoot && joinedRequest ? `${baseKey}:topic` : baseKey,
             background_returns: Array.isArray(input.input.metadata.background_returns) ? input.input.metadata.background_returns : undefined,
             external_reply: externalReply ?? undefined });
           const messageId = ack.payload.message_id;

@@ -1,6 +1,7 @@
+import { usageNodeMeta } from './usage-facts.js';
 import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
-import { usageHttp, usagePolicyVersion, type UsageConsent, type UsageMetric, type UsageActivity, type UsageSummary, type UsageDaily } from '@nano/product-contracts/im-usage-http';
+import { usageHttp, usagePolicyVersion, normalizeUsageVersion, type UsageConsent, type UsageMetric, type UsageActivity, type UsageSummary, type UsageDaily } from '@nano/product-contracts/im-usage-http';
 import { classifyOriginSecurity } from '@nano/product-contracts';
 import type { FastifyInstance } from 'fastify';
 import { timingSafeEqual } from 'node:crypto';
@@ -32,6 +33,7 @@ export class Usage {
    this.worker.on('message',r=>{
     if(r.ready){for(const s of r.ready)this.states.set(s.owner,s);this.accepting=true;return;}
     if(r.failed){this.disable();return;}
+    if(r.id===0)return;
     this.outstanding=Math.max(0,this.outstanding-1);
     const pending=this.pending.get(r.id);if(!pending)return;clearTimeout(pending.timer);this.pending.delete(r.id);
     if(r.error)pending.reject(new Error(r.error));else pending.resolve(r.value);
@@ -48,15 +50,15 @@ export class Usage {
  accepts(owner:string,at=Date.now()){const s=this.states.get(owner);return this.state(owner).enabled&&!!s?.since&&at>=Date.parse(s.since);}
  anyEnabled(){return this.accepting&&[...this.states].some(([owner,s])=>s.enabled&&!this.paused.has(owner));}
  state(owner:string):UsageConsent {const s=this.states.get(owner);return {enabled:!!s?.enabled&&!this.paused.has(owner)&&this.accepting,available:!!this.receiver&&this.accepting,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:s?.generation??'',suspended:this.paused.has(owner)};}
- async consent(owner:string,enabled:boolean){
-  if(!enabled){this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
-  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled]);this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
+ async consent(owner:string,enabled:boolean,meta:{platform?:UsageDaily['platform'];version?:string}={}){
+  if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner]});}catch{this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
+  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta]);this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
  }
  metric(owner:string,metric:UsageMetric,value=1,key?:string,meta:{mode?:'personal'|'team';platform?:UsageDaily['platform'];version?:string}={},at=Date.now(),replace=false){if(!this.state(owner).enabled)return;void this.request('metric',[owner,metric,value,key,meta,at,replace]).catch(()=>{});}
  activity(owner:string,p:UsageActivity,mode:'personal'|'team'){const state=this.state(owner);if(!state.enabled||state.generation!==p.generation)return;void this.request('activity',[owner,p,mode]).catch(()=>{});}
  ingest(rows:UsageDaily[]){return this.request('ingest',[rows]);}
  summary(days:number,filter:Record<string,string|undefined>){return this.request<UsageSummary>('summary',[days,filter]);}
- download(version:string,platform:string){if(!this.options.acceptToken)return;void this.request('download',[version,platform]).catch(()=>{});}
+ download(version:string,platform:string){if(!this.options.acceptToken)return;void this.request('download',[normalizeUsageVersion(version),platform]).catch(()=>{});}
 }
 function normalizeReceiver(raw:string|undefined,allowPrivate:boolean){
  if(!raw)return '';try {const url=new URL(raw);if(url.username||url.password||url.search||url.hash||url.pathname!==usageHttp.ingest.route.url)return '';
@@ -68,9 +70,9 @@ export function registerUsage(app:FastifyInstance,ctx:ImContext,usage:Usage){
  app.route({...jsonRouteOptions(usageHttp.setConsent),handler:async req=>{
   const user=ctx.identity.authenticateRequest(req);const parsed=usageHttp.setConsent.bodySchema!.safeParse(req.body);if(!parsed.success)fail(422,'invalid_usage_consent');const p=parsed.data;
   if(p.enabled&&p.receiver!==usage.receiver)fail(409,'usage_receiver_changed');
-  try{const state=await usage.consent(user.owner_id,p.enabled);if(state.enabled){const rows=all(ctx.db,'SELECT EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE owner_id=? AND is_stale=0',user.owner_id);usage.metric(user.owner_id,'agents_current',rows.filter(r=>!r.binding_id).length,undefined,{},Date.now(),true);usage.metric(user.owner_id,'pa_current',rows.filter(r=>r.binding_id).length,undefined,{},Date.now(),true);}return state;}catch{fail(503,'usage_preference_not_saved');}
+  try{const nodes=all(ctx.db,'SELECT node_id FROM nodes WHERE owner_id=? AND revoked_at IS NULL LIMIT 2',user.owner_id);const meta=nodes.length===1?usageNodeMeta(ctx,nodes[0].node_id):{};const state=await usage.consent(user.owner_id,p.enabled,meta);if(state.enabled){const rows=all(ctx.db,'SELECT EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE owner_id=? AND is_stale=0',user.owner_id);usage.metric(user.owner_id,'agents_current',rows.filter(r=>!r.binding_id).length,undefined,meta,Date.now(),true);usage.metric(user.owner_id,'pa_current',rows.filter(r=>r.binding_id).length,undefined,meta,Date.now(),true);}return state;}catch{fail(503,'usage_preference_not_saved');}
  }});
- app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,ctx.soloMode?'personal':'team');return {status:'ok' as const};}});
+ app.route({...jsonRouteOptions(usageHttp.activity),bodyLimit:2048,handler:req=>{const u=ctx.identity.authenticateRequest(req);const p=usageHttp.activity.bodySchema!.safeParse(req.body);if(!p.success)fail(422,'invalid_usage_activity');usage.activity(u.owner_id,p.data,ctx.soloMode||u.membership_status!=='active'?'personal':'team');return {status:'ok' as const};}});
  const rate=new Map<string,{at:number;count:number}>();
  app.route({...jsonRouteOptions(usageHttp.ingest),config:{selfManagedAuth:true},bodyLimit:131072,handler:async req=>{
   const expected=usage.options.acceptToken??'';const token=(req.headers.authorization??'').replace(/^Bearer /,'');if(!expected||Buffer.byteLength(token)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(token),Buffer.from(expected)))fail(403,'usage_ingest_denied');

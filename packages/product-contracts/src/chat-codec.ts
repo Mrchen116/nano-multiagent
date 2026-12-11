@@ -69,7 +69,7 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
   const row = object(value);
   fields(row, ['node_id', 'run_id', 'session_id', 'agent_id', 'request_id'], 'string'); fields(row, ['lifecycle_revision'], 'number', true);
   if (row.kind === 'turn_start') {
-    required(row, 'agent_id'); fields(row, ['agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply', 'thread_root_message_id'], 'string');
+    required(row, 'agent_id'); fields(row, ['source_message_id', 'agent_user_id', 'conversation_id', 'to_user_id', 'shadow_message_id', 'idempotency_key', 'external_reply', 'thread_root_message_id'], 'string');
     if (!row.conversation_id && !row.to_user_id) throw new Error('chat target required');
     if (row.background_returns !== undefined && !Array.isArray(row.background_returns)) throw new Error('invalid chat background_returns');
     if (row.reply_process_transition !== undefined) {
