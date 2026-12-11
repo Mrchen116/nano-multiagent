@@ -370,7 +370,7 @@ flowchart LR
 - **M2（加入体验重做与完整归档）**：
   - 服务端补齐 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`。
   - 客户端替换 M1 的过渡认证/状态页为完整体验：`/register` 四态、`/join`（含跨源邀请链接安全引导与失效态）、5 秒轮询自动进入的等待/拒绝页（拒绝态支持粘贴邀请恢复）、Web/iOS 聊天列表顶部待审批入口与浮层/底部抽屉/sheet、Desktop 失焦申请通知与粘贴邀请链接加入、iOS 粘贴/深链加入、官网首页改为下载加「加入团队」。
-  - M2 验收通过后，统一将全部 17 份 delta-spec 归并至 `docs/specs/**`。
+  - M2 验收通过后，统一将全部 delta-spec 归并至 `docs/specs/**`。
 
 ## 接口与数据流
 
@@ -545,10 +545,36 @@ delta 文件位于 `specs/` 下，镜像 canonical 路径：
 | 服务 / 门禁 | 停止 / 清理命令 | 启动 / 验证命令 | 健康与成功判据 |
 |---|---|---|---|
 | 隔离源码栈（普通共享 Web/后端旅程：公开申请、等待、审批、`/join`、官网入口、停用与隐私矩阵） | `./scripts/e2e-down.sh` | `./scripts/e2e-up.sh` | `curl -fsS $IM_URL/health` 返回 200；`/im/v1/auth/config` 返回 `team_name` 与 `public_application_enabled` |
-| 真实 macOS 打包 Desktop 安装产物（`Crewden.app` 主窗口，必验：开箱命名团队、原地邀请、团队切换器、跨团队导入、导出迁移包；不得用 `--headless-host` 替代） | `"$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop && rm -rf "$ISO_ROOT" "$PKG_DIR"` | `cargo build --release --manifest-path apps/desktop/Cargo.toml && python3 scripts/package-macos-desktop.py --binary apps/desktop/target/release/crewden-desktop --out-dir "$PKG_DIR" --app-out "$PKG_DIR/Crewden.app" --skip-dmg && "$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT"` | 真实主窗口打开免登录进入 `<称呼>的团队`；`/desktop/internal/status` `ready: true`；`GET /desktop/v1/workspaces` 返回服务端 `team_name`；导出的 `crewden-im-migration-*.tar.gz` 完整生成 |
-| 真实 Docker 容器（必验：空白自部署初始化 + 用导出 `.tar.gz` 内 `docker-compose.yml` 启动真实构建镜像；不得用源码 Node 进程等效替代） | `CREWDEN_IM_IMAGE="crewden-im:feat-934" IM_PORT=18014 docker compose -p feat934-mig -f "$MIG_DIR/crewden-im-migration/docker-compose.yml" down -v --remove-orphans; IM_PORT=18012 docker compose -f docker-compose.yml down -v --remove-orphans; rm -rf "$MIG_DIR"` | 本地有 Docker 时：`docker build -t crewden-im:feat-934 .`，① 按 `docker-compose.yml` 启空白实例验 `setup_required: true`、初始化设团队名与默认关闭公开申请；② `tar -xzf "$EXPORT_TAR_GZ" -C "$MIG_DIR"` 后在 `crewden-im-migration/` 执行 `CREWDEN_IM_IMAGE=crewden-im:feat-934 IM_PORT=18014 docker compose -p feat934-mig up -d --pull never`。本机无 Docker 守护进程（如无 Docker Desktop 的 macOS）时，必须经 PR/分支运行同步更新后的 GitHub Actions `.github/workflows/docker-im.yml`（`ubuntu-24.04` 真实 Docker 运行时）取证；两处均不可用时记为未完成缺口 | 空白容器初始化后 `team_name` 生效且 `public_application_enabled: false`；迁移容器 `id -u == 1000`、`/data/.im_jwt_secret` 与 `/data/im_service.sqlite3` 权限 `600`、compose 无 `IM_REGISTRATION_MODE`、`/im/v1/auth/config` `setup_required: false`、所有者以 `team_role: "owner"` 登录并完整读回团队名、成员、历史消息、附件与头像 |
+| 真实 macOS 打包 Desktop 安装产物（`Crewden.app` 主窗口，必验：开箱命名团队、原地邀请、团队切换器、跨团队导入、导出迁移包；不得用 `--headless-host` 替代） | `"$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT" --stop && rm -rf "$ISO_ROOT" "$PKG_DIR"` | `cargo build --release --manifest-path apps/desktop/Cargo.toml && python3 scripts/package-macos-desktop.py --binary apps/desktop/target/release/crewden-desktop --out-dir "$PKG_DIR" --app-out "$PKG_DIR/Crewden.app" --source-commit "$REVIEW_SHA" && "$PKG_DIR/Crewden.app/Contents/MacOS/crewden-desktop" --isolated-root "$ISO_ROOT"` | 真实主窗口打开免登录进入 `<称呼>的团队`；`/desktop/internal/status` `ready: true`；`GET /desktop/v1/workspaces` 返回服务端 `team_name`；导出的 `crewden-im-migration-*.tar.gz` 完整生成 |
+| 真实 Docker 容器（必验：空白自部署初始化 + 用导出 `.tar.gz` 内 `docker-compose.yml` 启动真实构建镜像；不得用源码 Node 进程等效替代） | `CREWDEN_IM_IMAGE="$REVIEW_IMAGE" IM_PORT=18014 docker compose -p "$MIG_PROJECT" -f "$MIG_DIR/crewden-im-migration/docker-compose.yml" down -v --remove-orphans; IM_PORT=18012 docker compose -p "$BLANK_PROJECT" -f docker-compose.yml -f "$BLANK_OVERRIDE" down -v --remove-orphans; rm -rf "$MIG_DIR"` | 本地有 Docker 时：`docker build -t "$REVIEW_IMAGE" .`，① 按下方隔离 override，以 `IM_PORT=18012 docker compose -p "$BLANK_PROJECT" -f docker-compose.yml -f "$BLANK_OVERRIDE" up -d --pull never` 启空白实例验 `setup_required: true`、初始化设团队名与默认关闭公开申请；② `tar -xzf "$EXPORT_TAR_GZ" -C "$MIG_DIR"` 后在 `crewden-im-migration/` 执行 `CREWDEN_IM_IMAGE="$REVIEW_IMAGE" IM_PORT=18014 docker compose -p "$MIG_PROJECT" up -d --pull never`。本机无 Docker 守护进程（如无 Docker Desktop 的 macOS）时，必须经 PR/分支运行同步更新后的 GitHub Actions `.github/workflows/docker-im.yml`（`ubuntu-24.04` 真实 Docker 运行时）取证；两处均不可用时记为未完成缺口 | 空白容器初始化后 `team_name` 生效且 `public_application_enabled: false`；迁移容器 `id -u == 1000`、`/data/.im_jwt_secret` 与 `/data/im_service.sqlite3` 权限 `600`、compose 无 `IM_REGISTRATION_MODE`、`/im/v1/auth/config` `setup_required: false`、所有者以 `team_role: "owner"` 登录并完整读回团队名、成员、历史消息、附件与头像 |
 | 迁移副本验证（`single-team-v1`） | `kill "$MIG_SRC_PID"; rm -rf "$MIG_COPY"` | 将 preview 基线版本生成的 Solo 库与多用户库（含同对参与者双空间单聊）复制到 `$MIG_COPY`，以隔离 `im-server` 启动指向该副本并验证幂等重启 | 启动与二次重启均成功；无 `personal:` 行；`direct_key` 唯一无冲突；原私有内容仅原参与者可读；`none` 成员转为 `pending` |
 | iOS 模拟器 | 关闭模拟器 | `xcodebuild -scheme NanoIM -destination 'platform=iOS Simulator,name=iPhone 16'` 后安装运行，连接隔离 IM | 邮箱/OAuth 按返回状态分流，完成粘贴邀请加入、等待页自动进入与聊天内 sheet 审批旅程 |
+
+**真实产物隔离准备**（从受审 worktree 执行；下列变量供上表启动与清理共用）：
+
+```sh
+REVIEW_SHA=$(git rev-parse HEAD)
+REVIEW_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/feat934-review.XXXXXX")
+PKG_DIR="$REVIEW_ROOT/package"
+ISO_ROOT="$REVIEW_ROOT/desktop"
+MIG_DIR="$REVIEW_ROOT/migration"
+BLANK_OVERRIDE="$REVIEW_ROOT/blank.override.yml"
+BLANK_PROJECT="feat934-blank-$(basename "$REVIEW_ROOT" | tr '[:upper:].' '[:lower:]-')"
+MIG_PROJECT="${BLANK_PROJECT}-mig"
+REVIEW_IMAGE="crewden-im:feat934-$REVIEW_SHA"
+mkdir -p "$PKG_DIR" "$MIG_DIR"
+cat > "$BLANK_OVERRIDE" <<EOF
+services:
+  crewden-im:
+    image: $REVIEW_IMAGE
+    container_name: ${BLANK_PROJECT}-im
+EOF
+IM_PORT=18012 docker compose -p "$BLANK_PROJECT" -f docker-compose.yml -f "$BLANK_OVERRIDE" config
+```
+
+- 在干净的受审提交上构建，记录 `REVIEW_SHA`、构建日志与 seed manifest 的 `source_commit`；使用新建目录，不复用旧 `.app`。打包必须完成（不传 `--skip-dmg`），记录签名后 `.app` 可执行文件与 DMG 的 SHA256，并核对 seed manifest 的 `source_commit` 等于 `REVIEW_SHA` 后再启动主窗口；codesign 会改写包内二进制，不要求它与签名前 release binary 的 hash 相等。
+- 启动前确认 18012/18014 未占用；若占用，选择空闲端口并在该实例的启动、验证、清理中使用同一值。空白实例覆盖根 compose 的发布镜像与固定容器名；`crewden-data` 没有外部/name 覆盖，由独立 `BLANK_PROJECT` 隔离。先检查展开配置中 image、container_name、卷名及端口，再启动；不可省略 `-p` 或 override。用同一 compose 参数执行 `images`/`ps` 并保存容器 image ID，确认等于本轮 `docker image inspect "$REVIEW_IMAGE"` 的 ID。
+- 迁移分支仅解压本轮 Desktop 导出的归档，使用独立 `MIG_DIR`、`MIG_PROJECT` 与受审镜像；证据保存后才按上表相同参数停止并移除本轮卷。所有依赖现场的 reviewer 完成后才删除 `REVIEW_ROOT`；不对默认 compose project 执行清理。
 
 **Review 驱动方式**：
 
@@ -563,4 +589,4 @@ delta 文件位于 `specs/` 下，镜像 canonical 路径：
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
 | M1 | 单层团队模型、基础准入与全端术语收敛 | — | A | `apps/im-server/**`（单层判定、`single-team-v1` 迁移、D13 `conversation_historical_readers` 与交接清理、`pending\|active\|rejected\|suspended` 状态与 `/company/join` 410、全模式邀请直入 `active`、`team_settings`、`/auth/config` 与 `/auth/me` 含 `pending_request_count`、停用全量吊销与受限会话、本机 bootstrap 命名团队、Docker 导出简化与 `.github/workflows/docker-im.yml` 同步、空白初始化团队名）；`packages/product-contracts/**` 与 `apps/desktop/src/generated_*`；`apps/desktop/src/{config,host_server,local_im}.rs`；`apps/node/src/{solo-bridge,local-admin-cli}.ts`；Web 全端术语、团队名、团队切换器、单人精简投影、团队设置、初始化页团队名及过渡态认证/状态页（`/register` 无视模式携带 `?invite=` 直入 `active`、`/membership` 移除申请/个人使用按钮并展示基础等待/停用态、`/settings/company` 保留批准入口）；iOS 成员判定、文案、团队名与基础状态页分流；`dsh-integration`（task-graphs 与 personal-security）、`evals/pa_disclosure_review`、`nanoassistant-docs`；`SPEC.md`、`vision.md`、运维文档、README 与依赖审批流的脚本（**`docs/specs/**` canonical 归并推迟至 M2 完成后统一执行**） | `[reviewer]` 仅验 M1 独立可运行的 Scenario 子集：① `全端以「团队」作为唯一的组织概念`（全 2 个 Scenario）；② `Desktop 首次开箱得到一个只有自己的本机托管团队`（全 2 个 Scenario，**真实 `Crewden.app` 主窗口**）；③ `邀请链接加入即成为成员` 第 1 个 Scenario（`持有效邀请链接注册直接进入团队`）；④ `公开申请在注册入口一步完成` 第 1 个 Scenario（`管理员开启或关闭公开申请` 生效，过渡期可经设置页完成审批）；⑤ `团队内的隐私只由助手可见范围与会话成员决定`（含 PA 两档可见性与 D13 交接历史只读边界）；⑥ `停用即退出团队访问`；⑦ `迁移与跨团队能力沿用团队语义`（全 3 个 Scenario，**真实 `Crewden.app` + 真实 Docker 容器/CI `docker-im.yml`**）。界面不再出现个人空间、公司、申请加入公司；`[worker]` im-server、contracts、Web、Desktop Rust、iOS XCTest、dsh-integration 测试全绿；`single-team-v1` 迁移副本（含双空间同对 `direct_key` 冲突与二次幂等重启）、隐私矩阵及 D13 四类节点交接测试通过；`.github/workflows/docker-im.yml`（或本地 Docker）容器冒烟通过；`rg 'personal:\|personal_space_enabled'` 只在迁移代码中命中；缓存前缀验证、披露审核评测和 PA 手册问答真实模型证据存入 evidence |
-| M2 | 加入体验重做（注册即申请、等待、聊天内审批、官网与跨源邀请）与契约归并 | M1 | A | im-server 的 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`；Web 替换 M1 过渡页为完整 `/register` 四态、`/join`（含官网/跨源邀请链接安全目标确认与失效态）、5 秒轮询等待与拒绝页（拒绝态粘贴邀请恢复）、聊天列表顶部待审批入口与浮层/底部抽屉（单人本机团队开启公开申请或有 pending 时不受精简隐藏）、官网首页下载加「加入团队」；Desktop 失焦每条申请提醒一次、粘贴邀请链接加入；iOS 等待/拒绝/停用状态页（含邮箱/OAuth 按状态分流与轮询）、聊天列表待审批 sheet、粘贴或通用链接加入；**全量 17 份 delta-spec 归并入 `docs/specs/**`** | `[reviewer]` 验 M2 Scenario 子集：① `邀请链接加入即成为成员` 第 2、3 个 Scenario（失效邀请页、Desktop/iOS 粘贴邀请链接加入）；② `公开申请在注册入口一步完成，并由管理员就地审批` 第 2~5 个 Scenario（注册即申请、聊天内审批/拒绝、获批自动进入、拒绝明确且可凭邀请恢复，含单人本机团队开启公开申请与关闭后留存 pending 情形）；③ `未开放加入方式时访客得到清晰指引`；④ `官网只负责下载，官方 IM 按团队规则加入`（全 2 个 Scenario，含从官网粘贴自部署团队邀请链接安全前往目标且不带官网凭据）。原型全部 `must-match` 行在 Web 1280/390 兑现且体验独立评价通过；三条关键旅程录屏完成（Desktop 录屏取自真实 `Crewden.app`）；`[worker]` im-server、Web、Desktop、iOS 测试全绿；保存原型对照截图并在 `review.md` 记录证据位置；`python3 scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 通过且 `docs/specs/**` 归并一致 |
+| M2 | 加入体验重做（注册即申请、等待、聊天内审批、官网与跨源邀请）与契约归并 | M1 | A | im-server 的 `reject`、`members?status=pending`、`team.join_requests_changed` 事件、`invite-preview`、`redeem-invite`；Web 替换 M1 过渡页为完整 `/register` 四态、`/join`（含官网/跨源邀请链接安全目标确认与失效态）、5 秒轮询等待与拒绝页（拒绝态粘贴邀请恢复）、聊天列表顶部待审批入口与浮层/底部抽屉（单人本机团队开启公开申请或有 pending 时不受精简隐藏）、官网首页下载加「加入团队」；Desktop 失焦每条申请提醒一次、粘贴邀请链接加入；iOS 等待/拒绝/停用状态页（含邮箱/OAuth 按状态分流与轮询）、聊天列表待审批 sheet、粘贴或通用链接加入；**全部 delta-spec 归并入 `docs/specs/**`** | `[reviewer]` 验 M2 Scenario 子集：① `邀请链接加入即成为成员` 第 2、3 个 Scenario（失效邀请页、Desktop/iOS 粘贴邀请链接加入）；② `公开申请在注册入口一步完成，并由管理员就地审批` 第 2~5 个 Scenario（注册即申请、聊天内审批/拒绝、获批自动进入、拒绝明确且可凭邀请恢复，含单人本机团队开启公开申请与关闭后留存 pending 情形）；③ `未开放加入方式时访客得到清晰指引`；④ `官网只负责下载，官方 IM 按团队规则加入`（全 2 个 Scenario，含从官网粘贴自部署团队邀请链接安全前往目标且不带官网凭据）。原型全部 `must-match` 行在 Web 1280/390 兑现且体验独立评价通过；三条关键旅程录屏完成（Desktop 录屏取自真实 `Crewden.app`）；`[worker]` im-server、Web、Desktop、iOS 测试全绿；保存原型对照截图并在 `review.md` 记录证据位置；`python3 scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 通过且 `docs/specs/**` 归并一致 |

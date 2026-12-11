@@ -116,3 +116,185 @@
 - **R1-W3** — `accepted`：核实官网「加入团队」落到仅解析同源邀请码的 `/join` 会阻断加入自部署/本机托管团队。已修订 `spec.md`（官网 Scenario）、`design.md`（D7、原型契约表）、`specs/im/auth-tenancy.md`（`/join` Scenario）与 `prototype.html`（粘贴跨源邀请链接的目标主机确认卡片）：同源/纯邀请码直达 `/register?invite=<code>`；跨源合法 `http(s)` 邀请链接先校验安全协议并原位展示目标团队主机与“不携带当前站点登录状态”提示，经用户确认后再前往目标服务（Desktop WebView 交由宿主切服），防开放重定向且不引入跨团队身份/联邦。
 - **R1-W4** — `accepted`：核实 M1/M2 边界存在交叉（M1 退出标准含 M2 场景、原型行重复投影、M1 提前写 `docs/specs` 归并、未写 M1 最小过渡认证/状态页）。已修订 `design.md`（D12、原型对齐契约表、G3、Milestones 表）：明确 M1 的独立可运行过渡适配（`/register` 携带 `?invite=` 直入 `active`、`/membership` 移除申请/个人使用按钮并展示基础状态、设置页暂留审批）与精确 M1 Scenario 子集；将全部原型 `must-match` 行与剩余 Scenario 子集严格归入 M2；将 17 份 delta-spec 的 canonical `docs/specs/**` 归并统一移至 M2 完成后执行。
 - **R1-W5** — `accepted`：核实 `specs/im/ios-client.md:106-115` 的 OAuth 与邮箱注册 Scenario 仍要求成功后无条件进入主界面，与新增等待页矛盾。已修订 `specs/im/ios-client.md`，明确令牌写入 Keychain 后按服务端返回的 `membership_status` 分流：仅 `active` 激活聊天分区并进入首次设置/主界面，`pending`/`rejected`/`suspended` 停留在对应受限状态页。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex `/root`（沿用 Round 1 独立 reviewer，未参与作者修订）
+- reviewer target: `origin/preview/desktop-solo-all-phases` / `740c49dd679126a82fe69983f6354333c2f5039a`
+- checkout: `/Users/czj/Repos/nano-multiagent/.worktrees/preview-desktop-solo-all-phases`
+- review_mode: `full`
+- mode_reason: 修订不只是问题消歧，还新增历史读取授权表、扩展共享 `/auth/me` 状态、调整 milestone 和跨源加入交互；按 skill 用 full 复核这些变化与全局约束。未变化实现及原型区域沿用 Round 1 已取得证据，不重复启动产品验收。
+- started_at: `2026-12-11T21:07:58+09:00`
+- completed_at: `2026-12-11T21:11:55.000+09:00`
+- duration: `237s`
+- 能力: `change-design-reviewer` + 前端体验、Agent Context、产品旅程的设计模式；新增原型交互用 Playwright CLI 实际观察。
+
+### Verdict
+
+**Issues Found — 1 CRITICAL / 0 WARNING。**
+
+原 7 项问题中 **6 项 closed，R1-C2 still-open**。产品模型与交接历史权限的主要修订已收口；剩余问题集中于真实产物验收 runbook 的可执行性与版本/资源隔离。没有新增产品功能或架构方向要求，不把尚未实施视为缺陷。
+
+### Coverage 与证据
+
+| 范围 | 本轮判断与证据 |
+|---|---|
+| 版本与独立性 | fetch 确认远端和本地 checkout 都是 `740c49dd6`，开工时 clean。对比 `fc90ab0ec..740c49dd6`，9 个变更文件全部属于本 unit 文档/原型，无产品代码变化；阅读全部本轮 diff 和 Author Resolutions，并核对受影响代码的真实入口。 |
+| 用户约束与需求 | 单服务单团队、preview 基线、邀请和公开申请、不新增全局账号/联邦、不为存量单独承诺迁移体验均保留。PA 首文档现以勘误说明与既有两档契约、非目标对齐。用户本轮前确认的“交接后旧主人不能继续使用两个 Agent、只为看历史”由 D13 的历史读者和 direct 只读承接，不授予旧主人新 owner 的控制权。 |
+| 现状与架构 | `retained_from: Round 1`：IM 负责成员与会话权限、共享契约负责状态、Desktop 负责本机宿主、PA/DSH 消费语义的边界未改。重新核对 `conversation-access.ts`、`messaging.ts:394-405` 和 `task-graphs.ts:609-650`：将历史只读资格落在会话授权层并接入列表/搜索，能服务消息和按会话读取的附件/任务详情；没有另造 Agent 使用权限或执行循环。D13 的独立只读记录有具体必要性，纯参与者关系无法表达原 owner 非 participant 的历史读取权。 |
+| 新 D13 的数据/授权闭合 | `design.md:347-364` 在更新 owner 前记录历史读者，删除转移 Agent，清空 direct key，归档 direct 的留下主体也只读；覆盖 X↔Y 都转移、X↔Z 部分转移、A↔X、新 direct 隔离。账号停用仍先失权，旧主人不靠历史记录获得新 Agent 控制权。本机 Work/workspace 转移边界仍显式保留。`specs/im/agents-nodes.md:44-47` 对应用户可观察的列表/搜索/历史/附件与禁止重用旧会话保证。 |
+| 共享接口与客户端 | D5 新增 `public_application_enabled` / `pending_request_count`；普通成员 count 恒为 0，审批状态不泄露。D6/D9 与 Desktop/Web/iOS delta 一致赋予申请处理优先级，覆盖关闭申请但 pending 留存。邮箱和 OAuth 的 iOS 成功分支现按成员状态进入，符合真实 `App/NanoIMApp.swift:89-97` 的资格分流入口。 |
+| delta 完整性 | 完整检查本轮 5 份修改后的 area delta，其他 10 份 `retained_from: Round 1`（diff 证明未变）；canonical targets 不变。用“仅公开申请、仅 owner active、存在 pending”以及“邮箱/OAuth 成功返回 pending”检查条件交叠，原先冲突已消除。后者可正确停留等待页而不再被旧成功条款误判。 |
+| 模型 Context | `retained_from: Round 1`：D11 与四类 Consumer 的样例/真实模型证据安排未变；更新 PA 首文档后与现行公开/私有权限语义一致。D9 修改单人精简条件后，`agent_creation` 默认档位也在 auth delta 中同步，需按既有 M1 真实创建轨迹计划验收。此处只判断方案与证据方法，不声称已运行模型。 |
+| 前端新增设计 | D7 将跨源目标解析、原位确认、Desktop 宿主承接写清；确认前不导航，目标凭据不从当前站传递，满足官网加入自托管团队的目标。亲自打开受审原型 `/prototype.html#s3`，粘贴 `https://design-team.example.com/register?invite=demo-r2`，观察目标主机卡片，取消保留输入并回焦点，再确认进入模拟邀请注册态。1280×900 和 390×844 下目标主机、取消和前往动作均可辨认，窄屏主机换行不遮挡操作。静态模拟不证明真实跨源导航/鉴权正确，这些仍由 M2 旅程兑现。 |
+| 未变原型/平台 | `retained_from: Round 1`：申请/等待/审批浮层和抽屉的结构与行为本轮未改；沿用前轮实际画面与操作结论。iOS 仍由原生设计说明和后续模拟器旅程承接，不要求补 HTML 原型。当前产品视觉基线的证据限制保持原记录，不把静态背景当作运行产品。 |
+| milestone 与 current 边界 | D12 和 M1/M2 表现已指定最小过渡准入/等待页及设置审批，邀请失效、自动进入、聊天审批、跨源与粘贴加入归 M2；持邀请 must-match 只归 M2。canonical 归并明确在 M2 完成后，避免提前宣称未来目标已实现；顺序执行无并行文件冲突。 |
+| 迁移、载体与录屏 | 启动事务迁移及副本验证、三条关键录屏安排保留。G3 已明确 Desktop 必用 `.app`、Docker 必用真实镜像且无资源时记缺口。进一步读实际打包脚本和 compose 后发现 runbook 仍不能按其声称得到受审隔离产物，详见 R1-C2。 |
+
+本轮原型证据：`/Users/czj/.codex/visualizations/2026/12/11/01a2648e-489b-7363-ba67-5826b0638d5b/output/playwright/feat-934-r2/`，含 `feat934-r2-wide.png`、`feat934-r2-narrow.png` 和 `page-*.yml` 操作状态。没有访问示例目标服务器，确认动作是原型内部模拟。
+
+### 历史问题闭环
+
+| Issue | Author Resolution | 本轮独立核实 | 状态 |
+|---|---|---|---|
+| R1-C1 | 新增历史读者表、交接前记录、清 direct key、扩展读取投影与四类测试 | D13 与 agents-nodes delta 已把原主人的只读历史权和 Agent 当前使用权分开，真实会话读取与任务写入校验落点能够承接；不再依赖已移除的两个参与者来找原 owner | **closed** |
+| R1-C2 | 必用真实 `.app` 与 Docker，补本地/CI runbook | 强制真实载体原则已修正；但 `.app` 命令带提前返回参数，空白容器命令仍使用发布镜像/默认资源，未满足可执行且隔离的受审产物验收 | **still-open** |
+| R1-W1 | PA 固定私有改为两档，私人数据仍仅主人 | 首文档勘误、目标模型、隐私 Scenario、auth delta 与 PA 既有条款一致 | **closed** |
+| R1-W2 | 共享投影增加申请开关/数量并提高审批入口优先级 | D5/D6/D9 与 Web/Desktop/iOS delta 均覆盖仅申请与关申请留 pending 情形 | **closed** |
+| R1-W3 | 跨源邀请先展示目标主机，经确认前往 | D7 与 auth delta 闭合；新增原型宽窄屏已观察取消、返回输入与确认路径 | **closed** |
+| R1-W4 | M1 过渡适配、准确 Scenario 子集、M2 才归并 | D12/原型投影/Milestones 一致，不再要求 M1 验 M2 邀请失效与粘贴功能 | **closed** |
+| R1-W5 | 邮箱/OAuth 按状态路由 | iOS delta:107-116 显式区分 active 与 pending/rejected/suspended | **closed** |
+
+### Issues
+
+#### R1-C2 — 仍开放：真实产物要求已补齐，但 runbook 尚不能生成/选择本轮隔离产物
+
+沿用同一 Issue ID，不重新创建重复问题。本轮范围已收窄到 `design.md:548-549` 的具体命令：
+
+1. **Desktop 命令不会生成其下一步要启动的 `Crewden.app`。** `package-macos-desktop.py ... --app-out "$PKG_DIR/Crewden.app" --skip-dmg` 看起来像只跳过 DMG，实际 `scripts/package-macos-desktop.py:132-135` 在生成 seed archives 后立即 `return`；创建 `.app` 的逻辑从 `:143` 才开始。新 `$PKG_DIR` 中下一条启动命令会找不到文件；若目录恰有旧包，则可能启动旧产物。**修订最小动作**：使用该脚本实际支持的完整打包命令（去掉 `--skip-dmg` 即可），并确保主窗口运行包对应受审构建。不要求为此新增打包功能。
+2. **空白 Docker 分支没有使用刚构建的镜像，且缺少本机隔离。** 文档先构建 `crewden-im:feat-934`，随后只说按根 `docker-compose.yml` 启空白实例；该文件 `:3` 固定为 `ghcr.io/mrchen116/crewden-im:latest`，并不读取 `CREWDEN_IM_IMAGE`，`:6` 固定 `container_name: crewden-im`，`:26-30` 使用默认 project 下的命名卷。清理命令也直接对根 compose 执行 `down -v`。因此本地分支会检查发布版，而不是本轮构建；若宿主已有同默认项目栈，还会与其容器/数据卷冲突，清理不能证明仅删除本轮资源。**修订最小动作**：明确生成空白验收专用 compose/override，绑定当前构建镜像、独立 project/容器名/卷，启动与清理使用同一组隔离参数；或只选已隔离的 CI 路径。当前 `.github/workflows/docker-im.yml:157-165` 已有 image override 可复用；其干净 CI runner 前提不能直接搬成通用本机命令。迁移包分支已有 `CREWDEN_IM_IMAGE` 和 `-p feat934-mig`，本条并不否定它。
+
+这些是源码与命令的直接证据，不是对将来实现的猜测。本轮没有实际执行打包或 Docker 清理命令。修正两处即可针对 R1-C2 做 closure 复审，无需重开产品设计或重跑全量原型。
+
+### Recommendations
+
+- **R2-R1（非阻塞）**：D12、Milestones 和 Author Resolution 中写“17 份 delta-spec”，当前 `specs/` 实际为 15 份；建议改为“全部 delta-spec”避免以后数量再漂移。这不影响本轮需求覆盖判断。
+
+### 资源与交付边界
+
+仅向本文件追加 Round 2，保留 Round 1 与作者 resolutions；未修改设计、原型、契约或代码，未提交/推送。临时静态服务 `127.0.0.1:18795` 与 Playwright session `feat934-r2` 已关闭；未运行产品栈或操作任何 Docker 资源。既有 preview worktree 保留供作者修订。
+
+### Author Resolutions
+
+- **R1-C2** — `accepted`：核实 `package-macos-desktop.py` 的 `--skip-dmg` 在创建 `.app` 前返回，根 compose 固定发布镜像和容器名。已修订 Runbook：完整打包并显式记录受审 SHA，使用全新产物目录、校验二进制；空白 Docker 用覆盖 image/container_name 的 override 和唯一 project 隔离卷，启动/清理参数一致，并检查实际 image ID。迁移实例也使用本轮镜像及唯一 project。此轮仅核对命令与源码，不宣称尚未实施的真实产物验收通过。
+- **R2-R1** — `accepted`：当前确为 15 份 delta；设计改写为“全部 delta-spec”，保留前轮 reviewer 与 author 历史原文。
+
+
+## Round 3
+
+### Metadata
+
+- reviewer: Codex `/root/feat934_design_review`（本轮独立 reviewer，未参与作者修订）
+- reviewer target: `preview/desktop-solo-all-phases` / `740c49dd679126a82fe69983f6354333c2f5039a` 加本轮未提交 `design.md` 与 Round 2 后 Author Resolutions。
+- checkout: `/Users/czj/Repos/nano-multiagent/.worktrees/preview-desktop-solo-all-phases`
+- review_mode: `closure`
+- mode_reason: 独立核对工作区 diff 后确认本轮仅修改 Runbook 和 delta 数量措辞；产品决定、接口、delta 内容、原型与 milestone 责任边界未变。围绕 R1-C2 的命令可执行性和产物隔离闭环，未扩大为实现验收。
+- started_at: `2026-12-11T21:46:39+09:00`
+- completed_at: `2026-12-11T21:48:15+09:00`
+- duration: `96s`
+- 能力: `change-design-reviewer`；`product-journey-review` 仅用于设计阶段核对真实产物与证据方法。
+
+### Verdict
+
+**Issues Found — 1 CRITICAL / 0 WARNING。**
+
+R1-C2 的 Docker 部分已关闭，Desktop 提前返回问题也已修复；但新加入的签名前后二进制 SHA256 必须相等这一前置条件不符合实际打包脚本，会阻断正常 `.app` 的启动验收，因此 R1-C2 仍开放。其余 6 项问题沿用 Round 2 的 closed 判断。本轮不要求尚未实施的产品提前验收。
+
+### Coverage 与证据
+
+- `retained_from: Round 2`：需求、架构职责、历史只读授权、共享投影、模型 Context、原型、客户端准入与 M1/M2 范围保持原结论。依据是 `git diff -- design.md` 仅 30 行新增、4 行删除，内容限于 Runbook 与“全部 delta-spec”；所有 delta 和原型本轮无 diff，故未重复全量审查或原型操作。
+- Desktop：`design.md:548,575` 已去掉 `--skip-dmg`，与 `scripts/package-macos-desktop.py:134-155` 的控制流一致；`--source-commit` 在脚本 `:67,83-124` 被解析并传给 archive 构建，`scripts/build-desktop-archives.py:458-476` 将其写入 metadata。新建目录与干净受审提交约束能防止旧 `.app` 复用。但 `package-macos-desktop.py:170-173` 会在复制 binary 后重新签名，新增 SHA256 相等判据未考虑这一步，见 Issues。
+- Docker：`docker-compose.yml:3,6,26-30` 的发布 image、固定 container_name 与 project 内命名卷都已被本轮方案正确处理。`design.md:549,553-577` 的 override 覆盖 image/container_name，唯一 `BLANK_PROJECT` 隔离命名卷；启动和清理都带同一 `-p`、基础 compose、override 与端口。展开配置与实际容器 image ID 核验可确认本轮镜像，端口占用时替换并保持一致的约定已写明。
+- 迁移 compose：`apps/im-server/src/docker-migration-export.ts:200-240` 的 init 与主服务均消费 `CREWDEN_IM_IMAGE`，无固定 container_name，卷无外部 name；独立 `MIG_PROJECT` 和本轮导出目录与实际生成器一致。源码中的旧注册变量属于 M1 已列明的实施范围，不要求本阶段已完成替换。
+- R2-R1：实际 `specs/` 为 15 份，D12 和 M2 已改为“全部 delta-spec”；保留旧 reviewer/author 原文正确，不需改写历史证据。
+
+### 历史问题闭环
+
+| Issue | Author Resolution | 本轮独立核实 | 状态 |
+|---|---|---|---|
+| R1-C2 | 完整打包、受审 SHA、新目录、二进制校验；Docker override、唯一 project、image ID 与同参数清理 | Docker 及提前返回均已修正；新 SHA256 相等判据会被打包内的 codesign 改写破坏 | **still-open** |
+| R2-R1 | 17 份改为全部 delta-spec | 当前 15 份，设计现已去除易漂移的硬编码数量 | **closed** |
+| R1-C1、R1-W1～R1-W5 | Round 2 已关闭 | `retained_from: Round 2`，本轮 diff 不触及相应决定或证据 | **closed** |
+
+### Issues
+
+#### R1-C2 — 仍开放：打包后 SHA256 必须等于原始 release binary 的条件与 codesign 冲突
+
+- 位置：`design.md:575`。
+- 直接源码证据：`scripts/package-macos-desktop.py:154` 复制 release binary，随后 `:170-173` 执行 `/usr/bin/codesign --force --deep --sign - <app_bundle>`。签名会修改 app 内 Mach-O 的签名数据；不能将签名后的完整文件 hash 与原始 cargo 产物相等当作启动前置。
+- 独立受控核验：在系统临时目录用 clang 构建最小 Mach-O，复制到具有 `CFBundleIdentifier=work.crewden.desktop`、`CFBundleExecutable=crewden-desktop` 的 `Crewden.app`，执行与打包脚本完全相同的 codesign 参数。复制后 `before_sign_equal: True`，签名后 `after_sign_equal: False`；raw SHA256 为 `fde1239b9adb12fc54eaca66f6b5a6c70d1f95587952baad023a21900c7e6d95`，app binary SHA256 为 `e0ad4906a7848ab8755b608ab5303b72b7084055bce2487923526493786eeeb9`。这是签名阶段语义核验，不是假称构建了本产品。
+- 后果：按照 Runbook 严格执行会把正常签名产物误判为不是本轮构建，无法进入必验的真实 Desktop 主窗口旅程。问题仍属于同一 R1-C2 的验收前置可执行性，沿用原 Issue ID，不新增产品要求。
+- 最小修订：保留干净受审 SHA、全新产物目录、构建日志及 seed metadata；将签名后 `.app` hash 作为独立产物指纹记录，不要求与签名前 release binary 相等。如果需要复制一致性检查，应限定到签名前阶段。无需修改打包功能或增加新的验收 Gate。
+
+### Recommendations
+
+无其他阻塞项或可选功能建议。修订上述一句签名判据即可再次做 closure；无需重开产品设计或重跑全部原型。
+
+### 资源与交付边界
+
+仅追加本 Round 3，保留全部历史及 Author Resolutions；未修改 design、delta、原型或代码，未提交/推送。未启动产品、Docker 或操作生产；临时签名语义实验目录已由 TemporaryDirectory 自动清除。现有 preview worktree 及作者未提交修改保留。
+
+### Author Resolutions
+
+- **R1-C2** — `accepted`：打包脚本复制后执行 codesign，签名会修改 Mach-O，签名前后 hash 相等并非正确成功判据。Runbook 改为记录签名后可执行文件及 DMG 的 SHA256，以干净受审 checkout、完整构建日志及 seed manifest 的 source_commit 核对来源；不比较签名前后二进制相等。
+
+
+## Round 4
+
+### Metadata
+
+- reviewer: Codex `/root/feat934_design_review`（沿用 Round 3 独立 reviewer，未参与作者修订）
+- reviewer target: `preview/desktop-solo-all-phases` / `740c49dd679126a82fe69983f6354333c2f5039a` 加当前未提交设计与 Round 3 后 Author Resolutions。
+- checkout: `/Users/czj/Repos/nano-multiagent/.worktrees/preview-desktop-solo-all-phases`
+- review_mode: `closure`
+- mode_reason: 本次只将签名前后 hash 必须相等改为签名后产物指纹及 seed 来源核验；不改变产品方案、接口、delta、原型、milestone 或真实载体验收要求。核实 R1-C2 剩余问题即可。
+- started_at: `2026-12-11T21:48:52+09:00`
+- completed_at: `2026-12-11T21:49:36+09:00`
+- duration: `44s`
+- 能力: `change-design-reviewer`；沿用产品旅程设计模式的真实载体要求。
+
+### Verdict
+
+**Approved — 0 CRITICAL / 0 WARNING。**
+
+R1-C2 已关闭，全部历史阻塞项闭环。此裁决是 Gate 2 设计批准，不代表尚未实施的 Desktop、Docker 或其他产品旅程已通过验收。
+
+### Coverage 与证据
+
+- `design.md:575` 现要求在干净受审提交和新目录完整打包，记录签名后 `.app` executable 与 DMG 的 SHA256，核对 seed manifest 的 `source_commit == REVIEW_SHA`，并明确不比较签名前后 binary 的 hash。与 `package-macos-desktop.py:154,170-184` 的复制、codesign 和生成 DMG 顺序一致，已消除 Round 3 实验确认的错误前置条件。
+- 来源核验仍保留：`package-macos-desktop.py:83-124` 解析并传递受审 SHA；`build-desktop-archives.py:475-476,552-573` 将 `source_commit` 写入 descriptor 与 manifest release metadata；`package-macos-desktop.py:158-164` 将这两份 JSON 放入新 `.app` 的 seed archives。记录签名后产物指纹不会削弱受审版本归属。
+- `retained_from: Round 3`：Desktop 完整打包不提前返回、新建隔离目录，以及 Docker override、唯一 project、image ID、端口和同参数清理结论保留。本次未改这些命令，也未增加打包功能要求。
+- `retained_from: Round 2`：其他 6 项历史问题闭环、需求与架构职责、delta、共享状态、Context、原型及 M1/M2 责任边界保持。工作区仍仅 design 与 design-review 两文件有改动；本轮修订限于签名判据，不触发全量重审。
+- `git diff --check` 通过。未重复签名实验，其直接证据保留在 Round 3；本次修改与该证据完全对应，无需重复实验或提前构建产品。
+
+### 历史问题闭环
+
+| Issue | Author Resolution | 本轮独立核实 | 状态 |
+|---|---|---|---|
+| R1-C2 | 记录签名后 executable/DMG 指纹，以干净 checkout、完整构建日志与 seed source_commit 核对来源 | 新判据与复制后 codesign 的真实顺序一致；Round 3 已核实 Docker 隔离和完整打包，本轮消除最后的签名 hash 冲突 | **closed** |
+| R2-R1 | 数量改为全部 delta-spec | `retained_from: Round 3`，无进一步变化 | **closed** |
+| R1-C1、R1-W1～R1-W5 | Round 2 已完成对应修订 | `retained_from: Round 2`，本次不触及对应设计和证据 | **closed** |
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议或 Gate。进入实施后按现有 G1/G2/G3 与 M1/M2 计划完成真实产品验收。
+
+### 资源与交付边界
+
+仅追加 Round 4，保留前轮结论、实验和全部 Author Resolutions；未改设计、delta、原型或代码，未提交/推送。未启动任何临时服务或产品，没有待回收的新资源。preview worktree 与作者未提交修改保留。
