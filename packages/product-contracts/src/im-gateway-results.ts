@@ -156,7 +156,31 @@ const creationOptions=z.object({node_id:id,recommended_node_id:id,nodes:z.array(
   capabilities:controlHttp.nodeCatalog.response,configuration_fields:record,defaults:z.object({work_mode:text,collaboration_scope:text,skills_selection_mode:z.literal('explicit_denylist'),
     features:z.record(text,flag),skills:strings,tool_allowlist:strings})});
 const managementUrls=z.object({settings:text,chat:text.optional()});
-const managementAgentSummary=z.object({
+// These keys belong to the owner UI. The gateway forwards unknown keys, so they must be rejected here.
+const absentFailureDiagnostics={
+  failed_model:z.never().optional(),
+  detail:z.never().optional(),
+  last_failure_turn_id:z.never().optional(),
+  consecutive_failures:z.never().optional(),
+  last_failure_at:z.never().optional(),
+};
+function managedPresence<Shape extends z.ZodRawShape>(shape: Shape) {
+  return z.object({
+    ...shape,
+    presence:z.enum(['online','offline','degraded']),
+    failure_category:agentFailureCategorySchema.optional(),
+    ...absentFailureDiagnostics,
+  }).superRefine((value, ctx) => {
+    const record=value as {presence?: string; failure_category?: string};
+    if (record.presence==='degraded' && record.failure_category===undefined) {
+      ctx.addIssue({code:'custom', path:['failure_category'], message:'degraded presence requires a failure category'});
+    }
+    if (record.presence!=='degraded' && record.failure_category!==undefined) {
+      ctx.addIssue({code:'custom', path:['failure_category'], message:'failure category is only returned while degraded'});
+    }
+  });
+}
+const managementAgentSummary=managedPresence({
   agent_id:id,
   display_name:text,
   description:text,
@@ -229,7 +253,7 @@ const managementResults={
   list:z.object({agents:z.array(managementAgentSummary)}),
   get:z.object({
     agent:managementAgentProfile,
-    node:z.object({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
+    node:managedPresence({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
     config_source:z.enum(['current','last_known','saved_only']),
     pending_operation:z.object({operation_id:id,status:text}).nullable(),
     capabilities:managementCompactCapabilities.optional(),

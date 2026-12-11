@@ -152,8 +152,13 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     const mgmtTool = requests[0].tools.find((t: any) => t.name === 'agent_management');
     expect(mgmtTool).toBeDefined();
     expect(mgmtTool.description).toContain('explicit denylist');
+    expect(mgmtTool.description).toContain('presence');
+    expect(mgmtTool.description).toContain('degraded');
+    expect(mgmtTool.description).toContain('failure_category');
     expect(JSON.stringify(requests[0].messages)).toContain('nano-agent-management');
     expect(JSON.stringify(requests[1].messages)).toContain('查看与修改主人名下已有独立 Agent');
+    expect(JSON.stringify(requests[1].messages)).toContain('运行异常');
+    expect(JSON.stringify(requests[1].messages)).toContain('模型凭据失效或无权限');
     expect(JSON.stringify(requests[3].messages)).toContain('/repos/nano-multiagent');
     expect(JSON.stringify(requests[3].messages)).not.toContain('label_i18n');
     expect(calls.map(c => `${c.method}:${c.args.action}`)).toEqual([

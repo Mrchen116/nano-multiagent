@@ -1,6 +1,9 @@
 import {
+  AGENT_FAILURE_CATEGORIES,
   inspectionTimeouts,
   normalizeAgentWorkerPolicy,
+  resolveAgentPresenceStatus,
+  type AgentFailureCategory,
   type AgentWorkerPolicy,
   type CollaborationScope,
 } from '@nano/product-contracts';
@@ -15,6 +18,7 @@ import {
   settingsConnection,
   settingsReadCurrent,
 } from './agent-settings.js';
+import { readAgentHealth } from './agent-health.js';
 import { catalogReads, type CatalogRead, type CatalogScope } from './catalog-reads.js';
 import { configurationOperations } from './configuration-assembly.js';
 import type { ConfigurationCandidate } from './configuration-input.js';
@@ -347,6 +351,30 @@ type LiveCatalogOutcome = {
   error?: { code: string; message: string };
 };
 
+const FAILURE_CATEGORIES = new Set<string>(AGENT_FAILURE_CATEGORIES);
+
+/**
+ * Resolve the avatar presence a managed Agent should report.
+ *
+ * The node status record is the same input the product avatar uses. The live
+ * socket remains a separate read/write signal and is not consulted here.
+ */
+function managedAgentPresence(
+  db: Parameters<typeof readAgentHealth>[0],
+  agentId: string,
+  nodeStatus: unknown,
+): { presence: 'online' | 'offline' | 'degraded'; failure_category?: AgentFailureCategory } {
+  const status = typeof nodeStatus === 'string' && nodeStatus.trim() ? nodeStatus : 'offline';
+  const health = readAgentHealth(db, agentId);
+  const presence = resolveAgentPresenceStatus(status, health) ?? 'offline';
+  if (presence !== 'degraded') return { presence };
+  const recorded = health?.failure_category;
+  return {
+    presence,
+    failure_category: recorded && FAILURE_CATEGORIES.has(recorded) ? recorded : 'execution_failed',
+  };
+}
+
 /** Manage owner's other persistent Agents from the bound main PA through IM authority. */
 export class PersonalAgentManagement {
   constructor(
@@ -556,7 +584,7 @@ export class PersonalAgentManagement {
       const owner = ownerAccount(ctx.db, ownerId);
       const rows = all(
         ctx.db,
-        `SELECT p.*, n.alias AS node_alias, n.node_name, COALESCE(l.desired, 'enabled') AS lifecycle_desired
+        `SELECT p.*, n.alias AS node_alias, n.node_name, COALESCE(n.status, 'offline') AS node_record_status, COALESCE(l.desired, 'enabled') AS lifecycle_desired
          FROM agent_profiles p
          JOIN nodes n ON n.node_id=p.node_id AND n.owner_id=p.owner_id
          LEFT JOIN agent_lifecycle l ON l.agent_id=p.agent_id
@@ -579,6 +607,7 @@ export class PersonalAgentManagement {
             node_id: profile.node_id,
             node_name: formatNodeName(row.node_alias, row.node_name, profile.node_id),
             node_online: Boolean(settingsConnection(ctx, profile)),
+            ...managedAgentPresence(ctx.db, profile.agent_id, row.node_record_status),
             lifecycle_desired: row.lifecycle_desired === 'disabled' ? 'disabled' : 'enabled',
             workspace_root: profile.workspace_root,
             workspace_is_default: profile.workspace_is_default == null ? null : Boolean(profile.workspace_is_default),
@@ -598,7 +627,7 @@ export class PersonalAgentManagement {
 
     if (args.action === 'get') {
       const profile = this.requireManagedProfile(targetAgentId, ownerId);
-      const nodeRow = one(ctx.db, 'SELECT node_id, alias, node_name FROM nodes WHERE node_id=? AND owner_id=?', profile.node_id, ownerId);
+      const nodeRow = one(ctx.db, "SELECT node_id, alias, node_name, COALESCE(status, 'offline') AS status FROM nodes WHERE node_id=? AND owner_id=?", profile.node_id, ownerId);
       const connection = settingsConnection(ctx, profile);
       const updating = Boolean(profile.node_id && ctx.updates?.gate(profile.node_id));
       const ops = configurationOperations(ctx);
@@ -627,6 +656,7 @@ export class PersonalAgentManagement {
         node_name: formatNodeName(nodeRow?.alias, nodeRow?.node_name, profile.node_id),
         online: Boolean(connection),
         updating,
+        ...managedAgentPresence(ctx.db, profile.agent_id, nodeRow?.status),
       };
 
       if (catalogResult.capabilities && !latestPending) {
