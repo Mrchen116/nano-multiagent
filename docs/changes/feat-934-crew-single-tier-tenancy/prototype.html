@@ -1,0 +1,832 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>feat-934 加入体验原型（Web）</title>
+<style>
+/* ===== Crewden tokens (copied from src/IM/frontend/src/styles/global.css :root) ===== */
+:root {
+  --im-bg: #fff; --im-surface: #ffffff; --im-surface-2: #f6f6f6;
+  --im-accent: #6b43d8; --im-accent-fg: #ffffff; --im-accent-2: #5732bf;
+  --im-text: #30263e; --im-text-muted: #6d6676; --im-border: #e9e6ec; --im-border-strong: #dad6e0;
+  --im-danger: #c44747; --im-warning: #aa6b1d; --im-success: #20835d;
+  --im-sidebar: #ffffff; --im-hover: #f5f5f5; --im-accent-soft: #eee7fc; --im-accent-border: #d1bff3;
+  --im-overlay: rgb(26 43 54 / 0.24); --im-success-soft: #e7f5ec; --im-success-text: #286744;
+  --im-butter: #fff0b5; --im-user-avatar: #ffe8c9; --im-user-avatar-text: #795839;
+  --im-shadow-strong: 0 18px 48px -16px rgb(48 32 73 / 0.18);
+  --im-font-sans: "Helvetica Neue", "PingFang SC", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font-family: var(--im-font-sans); color: var(--im-text); background: #e9e6ef; }
+button { font: inherit; }
+
+/* ===== Prototype chrome (NOT product) ===== */
+.proto-doc { background: #1f1a2b; color: #e9e3f5; padding: 14px 20px 12px; font-size: 12.5px; line-height: 1.6; }
+.proto-doc h1 { margin: 0 0 4px; font-size: 15px; font-weight: 650; color: #fff; }
+.proto-doc ol, .proto-doc ul { margin: 2px 0 6px; padding-left: 20px; }
+.proto-doc .cols { display: grid; grid-template-columns: 1.3fr 1fr; gap: 6px 28px; }
+.proto-doc b { color: #fff; font-weight: 600; }
+.proto-doc .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 4px; }
+.proto-doc .legend span { display: inline-flex; align-items: center; gap: 6px; }
+.proto-doc .sw { width: 22px; height: 12px; border-radius: 3px; display: inline-block; }
+.sw-bg { background: #fff; opacity: .85; }
+.sw-new { border: 2px dashed #f0a43a; }
+.sw-demo { background: #3a3150; border: 1px solid #f0a43a; }
+.proto-nav { position: sticky; top: 0; z-index: 200; background: #2a2338; border-top: 1px solid #3a3150; padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.proto-nav-label { color: #b9aed0; font-size: 11px; letter-spacing: .04em; margin-right: 4px; }
+.proto-tab { border: 1px solid #4a405f; background: transparent; color: #ddd4ee; border-radius: 7px; padding: 5px 11px; font-size: 12.5px; cursor: pointer; }
+.proto-tab[aria-selected="true"] { background: #f0a43a; border-color: #f0a43a; color: #241b06; font-weight: 600; }
+.proto-demo { background: #332a45; padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; border-bottom: 2px solid #f0a43a; }
+.proto-demo-label { color: #f0c27a; font-size: 11px; font-weight: 600; margin-right: 4px; }
+.proto-demo button { border: 1px dashed #f0a43a; background: #3e3454; color: #fbe6c4; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.proto-demo button[aria-pressed="true"] { background: #f0a43a; color: #241b06; border-style: solid; font-weight: 600; }
+.proto-demo .sep { width: 1px; height: 18px; background: #5a4f70; margin: 0 4px; }
+.proto-demo .note { color: #b9aed0; font-size: 11.5px; }
+.proto-stage-wrap { padding: 18px; display: flex; justify-content: center; }
+.proto-stage { container-type: inline-size; container-name: stage; width: 100%; max-width: 1280px; background: #fff; border-radius: 6px; box-shadow: 0 6px 30px -12px #2a234055; overflow: hidden; position: relative; }
+.proto-stage.is-phone { width: 390px; border-radius: 26px; border: 8px solid #2a2338; }
+.proto-caption { text-align: center; color: #5d5470; font-size: 11.5px; padding: 0 18px 18px; }
+body.mark-new .is-new { outline: 2px dashed #f0a43a; outline-offset: 3px; border-radius: 6px; }
+.screen { display: none; }
+.screen.is-active { display: block; }
+@media (max-width: 760px) {
+  .proto-doc .cols { grid-template-columns: 1fr; }
+  .proto-stage-wrap { padding: 0; }
+  .proto-stage { border-radius: 0; }
+  .proto-stage.is-phone { width: 100%; border: 0; border-radius: 0; }
+}
+
+/* ===== Product entry + header (product-entry.css) ===== */
+.product-entry { --home-ink: #302049; --home-muted: #756886; --home-green: #6b43d8; --home-line: #e2d9ed;
+  --im-bg: #eee9fb; --im-text: var(--home-ink); --im-text-muted: var(--home-muted); --im-accent-soft: #e6ddf8;
+  --im-border: var(--home-line); --im-border-strong: #c7b9dc; --im-surface-2: #f4f0fa;
+  color: var(--home-ink); background: var(--im-bg); }
+.crew-account.product-entry { --im-bg: #fff; }
+.product-header { position: relative; width: min(1280px, calc(100% - 80px)); min-height: 76px; margin-inline: auto; display: flex; align-items: center; }
+.product-header-inner { width: 100%; display: flex; align-items: center; gap: 32px; }
+.product-brand { color: var(--home-ink); flex: none; text-decoration: none; }
+.im-nano-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 30px; white-space: nowrap; }
+.im-nano-brand svg { width: 36px; height: 36px; }
+.product-header-actions { display: flex; gap: 22px; align-items: center; margin-left: auto; }
+.im-language-select { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--im-text-muted); font-size: 12px; cursor: default; }
+.im-language-select svg { width: 14px; height: 14px; }
+
+/* ===== Auth page (features/auth/auth-page.css + global.css im-auth-*) ===== */
+.crew-account-main { width: min(1100px, calc(100% - 80px)); margin: 16px auto 40px; }
+.crew-account-shell { display: grid; grid-template-columns: 1fr 1fr; background: white; border: 1px solid #ded4ed; border-radius: 20px; box-shadow: 0 28px 65px -45px #38265055; overflow: hidden; }
+.crew-account-form-region { padding: 36px 46px; display: flex; flex-direction: column; justify-content: center; min-height: 560px; }
+.crew-account-heading { margin: 0 0 22px; }
+.crew-account-heading h1 { margin: 0 0 8px; font-size: 30px; font-weight: 550; line-height: 1.25; letter-spacing: -0.9px; }
+.crew-account-heading p { margin: 0; font-size: 14px; line-height: 1.65; color: var(--home-muted); }
+.crew-account-story { padding: 36px 40px 26px; background: #fff; display: flex; flex-direction: column; min-width: 0; }
+.crew-account-story h2 { font-size: 34px; line-height: 1.25; letter-spacing: -1.4px; font-weight: 550; white-space: pre-line; margin: 0 0 12px; }
+.crew-account-story-intro { font-size: 13.5px; line-height: 1.7; color: #756286; margin: 0; max-width: 350px; }
+.crew-account-illustration { position: relative; margin: auto 0; padding: 20px 3px 16px; }
+.crew-account-note { position: relative; z-index: 2; display: flex; align-items: flex-start; gap: 12px; padding: 14px 18px; margin-right: 32px; background: white; border-radius: 12px 12px 12px 3px; box-shadow: 0 12px 25px -20px #38265070; transform: rotate(-3deg); }
+.crew-account-human { display: grid; place-items: center; width: 30px; height: 30px; flex: none; background: #f1e4ce; color: #866941; border-radius: 50%; font-size: 11px; }
+.crew-account-note p { font-size: 13px; line-height: 1.65; margin: 2px 0 0; }
+.crew-account-connection { position: relative; display: flex; justify-content: space-around; width: 80%; height: 28px; margin: 0 auto; }
+.crew-account-connection::before { content: ''; position: absolute; left: 16.66%; right: 16.66%; top: 14px; border-top: 1px dashed #baa6d3; }
+.crew-account-connection > span { height: 14px; width: 1px; border-left: 1px dashed #baa6d3; margin-top: 14px; }
+.crew-account-connection > span:nth-child(2) { height: 28px; margin-top: 0; }
+.crew-account-crew { display: flex; justify-content: space-around; width: 80%; margin: 0 auto; position: relative; z-index: 2; }
+.crew-account-crew > div { text-align: center; flex: 1; }
+.crew-account-crew div > span { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 11px; color: #6b43d8; background: #f6f2fd; border: 1px solid #d6c7e9; }
+.crew-account-crew .is-specialist { color: #84679f; background: #f1eaf7; }
+.crew-account-crew .is-quality { color: #43816d; background: #e5f1ec; border-color: #c9dfd4; }
+.crew-account-crew svg { width: 20px; height: 20px; }
+.crew-account-crew small { display: block; font-size: 10px; color: #756286; margin-top: 6px; }
+.crew-account-result { position: relative; z-index: 1; margin: 16px 0 0 32px; padding: 16px 18px; background: white; border: 1px solid #d9cce8; border-radius: 10px; box-shadow: 7px 7px 0 #d5c5e9; transform: rotate(2deg); }
+.crew-account-result > div { display: flex; align-items: center; gap: 10px; }
+.crew-account-result div > span { display: grid; place-items: center; width: 30px; height: 34px; color: #6b43d8; background: #f3edfc; border-radius: 4px; }
+.crew-account-result svg { width: 16px; height: 16px; }
+.crew-account-result div > svg { margin-left: auto; color: #43816d; }
+.crew-account-result strong { font-size: 12px; font-weight: 550; }
+.crew-account-result p { font-size: 11px; line-height: 1.7; color: #756886; margin: 10px 0; }
+.crew-account-result > span { display: inline-block; font-size: 10px; color: #36735d; background: #e3f2ec; border-radius: 4px; padding: 4px 8px; }
+.crew-account-story-caption { font-size: 10px; color: #867294; margin: 10px 0 0; }
+
+.im-auth-form { display: flex; flex-direction: column; gap: 16px; }
+.im-auth-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.im-auth-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; color: var(--im-text); }
+.im-auth-optional { color: var(--im-text-muted); font-size: 12px; font-weight: 400; }
+.im-auth-input-shell { position: relative; }
+.im-auth-field input { width: 100%; min-height: 44px; padding: 10px 14px; border: 1px solid #d6cbe3; border-radius: 8px; background: #fff; font: inherit; font-size: 14.5px; line-height: 1.45; color: var(--im-text); outline: none; }
+.im-auth-field input:hover { border-color: #9b82bd; }
+.im-auth-field input:focus-visible { border-color: #6b43d8; box-shadow: 0 0 0 3px #6b43d81a; }
+.im-auth-password-input { padding-right: 48px !important; }
+.im-auth-password-toggle { position: absolute; top: 50%; right: 3px; width: 40px; height: 40px; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; border: 0; color: var(--im-text-muted); background: transparent; cursor: pointer; }
+.im-auth-password-toggle svg { width: 18px; height: 18px; }
+.im-auth-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--im-text-muted); }
+.im-auth-alert { margin: 0; color: var(--im-danger); font-size: 13px; line-height: 1.45; }
+.im-auth-submit { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin-top: 2px; background: #302049; color: white; border: 0; border-radius: 8px; padding: 10px 16px; font-size: 14px; font-weight: 500; cursor: pointer; width: 100%; }
+.im-auth-submit:hover:not(:disabled) { background: #482d6d; }
+.im-auth-submit:disabled { opacity: .62; cursor: wait; }
+.im-auth-footer { display: flex; gap: 7px; justify-content: center; margin-top: 20px; font-size: 13px; line-height: 1.65; color: var(--im-text-muted); flex-wrap: wrap; }
+.im-auth-link { color: #6b43d8; font-weight: 500; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: none; font-size: inherit; }
+.im-auth-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.im-auth-oauth-group { display: grid; gap: 14px; margin-bottom: 16px; }
+.im-auth-oauth-row--grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.im-auth-oauth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; width: 100%; padding: 9px 14px; border: 1px solid #d6cbe3; border-radius: 8px; background: #fff; color: #302049; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.im-auth-oauth-btn:hover { background: #f8f5fd; border-color: #9b82bd; }
+.im-auth-divider { display: flex; align-items: center; gap: 12px; color: #867294; font-size: 12px; }
+.im-auth-divider::before, .im-auth-divider::after { content: ''; flex: 1; height: 1px; background: #e4dbf0; }
+.im-auth-admin-notice { margin: 0 0 18px; padding: 14px 16px; border-radius: 10px; background: #f6f2fd; border: 1px solid #dfd4ef; color: #302049; font-size: 13.5px; line-height: 1.65; }
+.im-auth-email-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+.im-auth-code-btn { min-height: 44px; padding: 0 16px; border: 1px solid #d6cbe3; border-radius: 8px; background: #f8f5fd; color: #302049; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.im-auth-code-btn:hover { background: #efe8fb; border-color: #9b82bd; }
+.im-membership-content { display: grid; gap: 20px; }
+.im-membership-account { margin: 0; padding: 12px 14px; border-radius: 9px; background: var(--im-surface-2); color: var(--im-text-muted); font-size: 14px; overflow-wrap: anywhere; }
+.im-membership-secondary { min-height: 45px; padding: 10px 16px; border: 1px solid var(--im-border-strong); border-radius: 9px; background: #fff; color: var(--im-text); font-weight: 600; font-size: 14px; cursor: pointer; width: 100%; }
+.im-membership-secondary:hover { background: var(--im-hover); }
+
+/* ===== New in feat-934 (auth) ===== */
+.join-invite-banner { display: flex; align-items: center; gap: 12px; }
+.join-team-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 10px; background: #e2d8ff; color: #57408c; font-size: 13px; font-weight: 650; }
+.join-invite-banner strong { font-weight: 600; }
+.join-invite-banner small { display: block; color: var(--home-muted); font-size: 12px; }
+.join-status-card { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid #e4dbf0; border-radius: 12px; background: #fff; }
+.join-status-card .meta { min-width: 0; flex: 1; }
+.join-status-card strong { display: block; font-size: 14.5px; font-weight: 600; }
+.join-status-card .meta > span { display: block; font-size: 12.5px; color: var(--home-muted); margin-top: 1px; overflow-wrap: anywhere; }
+.join-pill { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.join-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.join-pill--pending { background: #fbf1e2; color: var(--im-warning); }
+.join-pill--pending::before { animation: join-pulse 1.6s ease-in-out infinite; }
+.join-pill--ok { background: var(--im-success-soft); color: var(--im-success-text); }
+.join-pill--no { background: #f6eded; color: #9d3d3d; }
+@keyframes join-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.join-next { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13px; color: var(--home-muted); line-height: 1.55; }
+.join-next li { display: flex; gap: 9px; align-items: flex-start; }
+.join-next svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: #9b82bd; }
+.join-spinner { width: 16px; height: 16px; border: 2px solid #ffffff55; border-top-color: #fff; border-radius: 50%; animation: join-spin .8s linear infinite; }
+.join-spinner--dark { border-color: #6b43d833; border-top-color: #6b43d8; }
+@keyframes join-spin { to { transform: rotate(360deg); } }
+.join-paste { display: grid; gap: 10px; }
+.join-paste[hidden] { display: none; }
+.join-entering { display: flex; align-items: center; gap: 10px; color: var(--home-muted); font-size: 13.5px; }
+
+/* ===== Auth responsive (auth-page.css breakpoints, as container queries) ===== */
+@container stage (max-width: 1050px) {
+  .crew-account-main { width: calc(100% - 48px); }
+  .crew-account-story { padding: 38px 30px 28px; }
+  .crew-account-story h2 { font-size: 33px; }
+  .crew-account-form-region { padding: 40px 34px; }
+}
+@container stage (max-width: 767px) {
+  .product-header { width: calc(100% - 40px); min-height: 72px; }
+  .im-nano-brand { font-size: 25px; }
+  .im-nano-brand svg { width: 30px; height: 30px; }
+  .crew-account-main { width: min(480px, calc(100% - 40px)); margin: 24px auto 40px; }
+  .crew-account-shell { display: flex; flex-direction: column; }
+  .crew-account-story { padding: 22px 28px; }
+  .crew-account-story h2 { font-size: 21px; letter-spacing: -.5px; line-height: 1.5; white-space: normal; margin: 0; }
+  .crew-account-story-intro, .crew-account-illustration, .crew-account-story-caption { display: none; }
+  .crew-account-form-region { padding: 30px 28px; min-height: 0; }
+  .crew-account-heading h1 { font-size: 28px; letter-spacing: -.7px; }
+  .crew-account-heading p { font-size: 13px; }
+  .im-auth-form { gap: 21px; }
+}
+@container stage (max-width: 560px) {
+  .crew-account-main { width: calc(100% - 32px); margin-top: 16px; }
+  .crew-account-heading h1 { font-size: 26px; }
+}
+@container stage (max-width: 359px) {
+  .crew-account-form-region { padding: 26px 22px; }
+  .crew-account-story { padding: 20px 22px; }
+}
+
+/* ===== Chat shell (app-shell.css) + sidebar (global.css chat-sidebar-*) ===== */
+.im-shell { display: flex; height: 820px; background: var(--im-bg); position: relative; }
+.im-shell-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.im-shell-rail { width: 88px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 36px; padding: 24px 10px 16px; background: #f7f5fc; border-right: 1px solid var(--im-border); }
+.im-shell-brand-link { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 17px 17px 17px 5px; background: var(--im-butter); color: var(--im-accent); }
+.im-shell-brand-link svg { width: 32px; height: 32px; }
+.im-shell-tabs { display: flex; flex-direction: column; gap: 12px; width: 100%; flex: 1; }
+.im-shell-tabs a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-height: 66px; padding: 9px 2px; border-radius: 14px; color: var(--im-text-muted); font-size: 12px; font-weight: 600; text-decoration: none; }
+.im-shell-tabs svg { width: 24px; height: 24px; }
+.im-shell-tabs a.active { background: white; color: var(--im-accent); box-shadow: 0 2px 4px #29352f08; }
+.im-user-avatar { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--im-user-avatar); color: var(--im-user-avatar-text); font-size: 13px; font-weight: 600; }
+.im-shell-bottombar { display: none; justify-content: space-around; align-items: center; height: 60px; border-top: 1px solid var(--im-border); background: white; flex: none; }
+.im-shell-bottomtab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; flex: 1; min-width: 0; max-width: 88px; height: 52px; color: var(--im-text-muted); font-size: 11px; font-weight: 500; }
+.im-shell-bottomtab-icon { display: grid; place-items: center; width: 42px; height: 28px; border-radius: 10px; }
+.im-shell-bottomtab-icon svg { width: 22px; height: 22px; }
+.im-shell-bottomtab.active { color: var(--im-text); font-weight: 650; }
+.im-shell-bottomtab.active .im-shell-bottomtab-icon { background: var(--im-butter); }
+
+.chat-workspace { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; background: var(--im-bg); }
+.chat-sidebar { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--im-border); background: var(--im-sidebar); min-height: 0; overflow: hidden; }
+.chat-sidebar-header { padding: 22px 18px 14px; display: flex; flex-direction: column; flex-shrink: 0; }
+.chat-sidebar-header-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; position: relative; }
+.chat-sidebar-title { font-size: 22px; font-weight: 650; letter-spacing: -.035em; color: var(--im-text); }
+.chat-sidebar-create-trigger { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: transparent; border: none; border-radius: 8px; color: var(--im-text); }
+.chat-sidebar-create-trigger svg { width: 20px; height: 20px; }
+.chat-search-input-row { display: flex; align-items: center; position: relative; }
+.chat-sidebar-search { width: 100%; border: 1px solid var(--im-border); border-radius: 10px; background: var(--im-surface); padding: 8px 48px 8px 12px; font: inherit; font-size: .8rem; color: var(--im-text-muted); }
+.chat-search-shortcut { position: absolute; right: 9px; padding: 2px 6px; border: 1px solid var(--im-border); border-radius: 6px; background: var(--im-surface-2); color: var(--im-text-muted); font-size: .68rem; font-weight: 600; line-height: 1.2; font-family: inherit; }
+.pa-entry { flex-shrink: 0; padding: 0 8px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--im-border); }
+.pa-entry .chat-sidebar-row { padding: 10px 8px; }
+.pa-entry-pin { width: 12px; height: 12px; color: var(--im-text-muted); flex: none; }
+.chat-sidebar-filters { display: flex; gap: 6px; margin: 2px 14px 8px; flex-shrink: 0; overflow-x: auto; scrollbar-width: none; }
+.chat-sidebar-filter { background: transparent; border: 0; border-radius: 99px; padding: 5px 8px; font-size: .75rem; font-weight: 600; color: var(--im-text-muted); white-space: nowrap; }
+.chat-sidebar-filter--active { background: var(--im-surface-2); color: #59436f; }
+.chat-sidebar-list { list-style: none; padding: 4px 8px 12px; margin: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .15rem; }
+.chat-sidebar-row { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .5rem; border: 0; border-radius: .6rem; background: transparent; text-align: left; color: var(--im-text); min-height: 52px; }
+.chat-sidebar-row--active { background: #f1f1f1; }
+.chat-sidebar-row-avatar { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; font-size: 13px; font-weight: 600; }
+.chat-sidebar-row-avatar.is-agent { border-radius: 11px; }
+.chat-sidebar-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-sidebar-row-title-line { display: flex; align-items: center; gap: .375rem; }
+.chat-sidebar-row-title { font-size: .875rem; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-sidebar-row-time { font-size: .7rem; color: var(--im-text-muted); flex-shrink: 0; margin-left: auto; }
+.chat-sidebar-row-preview-line { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: 1px; }
+.chat-sidebar-row-preview { font-size: .75rem; color: var(--im-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.chat-sidebar-row-unread { background: var(--im-accent); color: #fff; border-radius: 999px; padding: .1rem .45rem; font-size: .7rem; font-weight: 700; line-height: 1.25; flex-shrink: 0; }
+.chat-sidebar-secondary { padding: 8px 16px 14px; border-top: 1px solid var(--im-border); }
+.chat-sidebar-secondary span { font-size: 12px; color: var(--im-text-muted); }
+.chat-pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; gap: .5rem; color: var(--im-text-muted); text-align: center; padding: 2rem; }
+.chat-pane-empty-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--im-text); }
+.chat-pane-empty-sub { margin: 0; font-size: .85rem; }
+.chat-pane-empty-icon { font-size: 32px; opacity: .4; margin-bottom: 4px; }
+.static-bg { position: relative; }
+body.mark-new .static-bg::after { content: '现有界面背景（静态）'; position: absolute; right: 8px; bottom: 8px; font-size: 10.5px; color: #8a7fa0; background: #ffffffd9; border: 1px solid #e2d9ed; border-radius: 4px; padding: 1px 6px; pointer-events: none; }
+
+/* ===== New in feat-934: join-request entry + popover/sheet ===== */
+.join-req-entry { flex-shrink: 0; margin: 0 8px 8px; }
+.join-req-entry[hidden] { display: none; }
+.join-req-btn { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px 8px 8px; border: 1px solid #e4daf7; border-radius: 10px; background: #faf7ff; color: var(--im-text); text-align: left; cursor: pointer; transition: background .12s, border-color .12s; }
+.join-req-btn:hover, .join-req-btn[aria-expanded="true"] { background: var(--im-accent-soft); border-color: var(--im-accent-border); }
+.join-req-btn:focus-visible { outline: 2px solid var(--im-accent); outline-offset: 2px; }
+.join-req-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 8px; background: #fff; color: var(--im-accent); border: 1px solid #e4daf7; }
+.join-req-icon svg { width: 16px; height: 16px; }
+.join-req-label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.join-req-label small { font-weight: 400; color: var(--im-text-muted); font-size: 12px; margin-left: 4px; }
+.join-req-count { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: var(--im-accent); color: #fff; font-size: 11.5px; font-weight: 700; line-height: 20px; text-align: center; }
+.join-req-chev { width: 16px; height: 16px; color: var(--im-text-muted); flex: none; }
+
+.join-req-layer { position: absolute; inset: 0; z-index: 60; display: none; }
+.join-req-layer.is-open { display: block; }
+.join-req-scrim { position: absolute; inset: 0; background: transparent; }
+.join-req-panel { position: absolute; width: 380px; max-height: 520px; display: flex; flex-direction: column; background: #fff; border: 1px solid var(--im-border); border-radius: 14px; box-shadow: 0 12px 44px #29352f26; overflow: hidden; }
+.join-req-panel-head { display: flex; align-items: center; gap: 8px; padding: 14px 12px 10px 16px; }
+.join-req-panel-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.join-req-panel-head .join-req-count { background: var(--im-accent-soft); color: var(--im-accent); }
+.join-req-close { margin-left: auto; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--im-text-muted); cursor: pointer; }
+.join-req-close:hover { background: var(--im-hover); }
+.join-req-close svg { width: 16px; height: 16px; }
+.join-req-sub { margin: -4px 16px 8px; font-size: 12px; color: var(--im-text-muted); }
+.join-req-list { list-style: none; margin: 0; padding: 0 8px 6px; overflow-y: auto; flex: 1; }
+.join-req-row { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 10px; min-height: 62px; overflow: hidden; transition: max-height .25s ease, min-height .25s ease, padding .25s ease, opacity .2s ease; max-height: 90px; }
+.join-req-row + .join-req-row { border-top: 1px solid var(--im-surface-2); }
+.join-req-row.is-leaving { max-height: 0; min-height: 0; padding-block: 0; opacity: 0; border-top-color: transparent; }
+/* avatar reuses company-members-page .company-avatar geometry */
+.company-avatar { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; flex-shrink: 0; border-radius: 12px; font-size: 13px; font-weight: 600; }
+.join-req-who { flex: 1; min-width: 0; }
+.company-member-name { margin: 0; color: var(--im-text); font-size: 14px; font-weight: 500; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.company-username { margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: var(--im-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.company-member-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.company-action { border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12px; line-height: 18px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.company-action--reject { background: transparent; color: var(--im-text-muted); }
+.company-action--reject:hover { background: #fff1f1; color: var(--im-danger); }
+.company-action--approve { background: var(--im-accent); color: #fff; }
+.company-action--approve:hover { background: var(--im-accent-2); }
+.join-req-feedback { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--im-success-text); }
+.join-req-feedback.is-reject { color: var(--im-text-muted); }
+.join-req-feedback svg { width: 16px; height: 16px; flex: none; }
+.join-req-empty { padding: 22px 16px; text-align: center; font-size: 13px; color: var(--im-text-muted); }
+.join-req-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--im-border); font-size: 12px; color: var(--im-text-muted); }
+.join-req-foot a { color: var(--im-accent); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.join-req-foot a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.join-req-grab { display: none; }
+
+/* ===== Chat responsive (global.css @media max-width 767px, as container queries) ===== */
+@container stage (max-width: 767px) {
+  .im-shell { flex-direction: column; height: 780px; }
+  .im-shell-rail { display: none; }
+  .im-shell-bottombar { display: flex; }
+  .chat-sidebar { width: 100%; border-right: 0; }
+  .chat-pane-empty { display: none; }
+  .chat-sidebar-header { padding: 10px 16px; }
+  .chat-sidebar-header-row { height: 44px; justify-content: center; }
+  .chat-sidebar-title { color: var(--im-text-muted); font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+  .chat-sidebar-create-trigger { position: absolute; right: 0; top: 0; width: 44px; height: 44px; }
+  .chat-sidebar-filter--active { color: var(--im-accent); }
+  .chat-sidebar-row--active { background: transparent; }
+  .chat-search-shortcut { display: none; }
+  .join-req-entry { margin: 0 12px 8px; }
+  .join-req-btn { min-height: 48px; }
+  .join-req-scrim { background: var(--im-overlay); }
+  .join-req-panel { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: auto; max-height: 78%; border-radius: 18px 18px 0 0; border-bottom: 0; }
+  .join-req-grab { display: block; width: 38px; height: 4px; border-radius: 4px; background: #d8d1e2; margin: 8px auto 0; }
+  .join-req-row { min-height: 68px; }
+  .company-action { min-height: 40px; padding: 9px 14px; font-size: 13px; }
+  .join-req-foot { padding-bottom: 18px; }
+}
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ====== Prototype header (not product UI) ====== -->
+<header class="proto-doc">
+  <h1>feat-934 加入体验原型（Web · 仅设计意图，不接后端）</h1>
+  <div class="cols">
+    <div>
+      <b>本原型用于判断 4 个决定：</b>
+      <ol>
+        <li>团队开启公开申请时，注册页即「申请加入 XX 科技」，提交前就说明需要管理员批准；持邀请链接则是「加入 XX 科技」，无审批措辞。</li>
+        <li>提交后的等待页只显示团队名、申请状态和账号，不露出任何团队内容；获批无需刷新自动进入，拒绝时结果明确。</li>
+        <li>仅限邀请的团队不给访客可提交的注册表单，改为「索取邀请链接 / 粘贴链接 / 登录」；失效链接同样恢复。</li>
+        <li>管理员在聊天会话列表顶部看到待审批入口，点开就地批准/拒绝；桌面为浮层，手机 Web 为底部弹层。</li>
+      </ol>
+    </div>
+    <div>
+      <b>区域说明：</b>
+      <ul>
+        <li>白色产品区域：沿用现有注册页（auth-page-frame / auth-scene）与聊天工作台（app-shell / conversation-sidebar）的样式，作为<b>现有界面背景</b>；会话列表、导航为静态。</li>
+        <li><b>橙色虚线框</b> = 本次新增或修改，可交互（提交、粘贴链接、打开审批、批准/拒绝）。</li>
+        <li>橙色顶栏中的按钮 = <b>仅演示</b>（模拟管理员动作、切换变体/视口），不属于产品。</li>
+        <li>不覆盖：iOS 原生客户端、Desktop 团队切换器、团队设置中的「允许公开申请」开关。</li>
+      </ul>
+      <div class="legend"><span><i class="sw sw-bg"></i>现有界面背景</span><span><i class="sw sw-new"></i>本次新增/修改</span><span><i class="sw sw-demo"></i>仅演示控制</span></div>
+    </div>
+  </div>
+</header>
+
+<nav class="proto-nav" role="tablist" aria-label="原型导航">
+  <span class="proto-nav-label">原型导航</span>
+  <button class="proto-tab" role="tab" data-screen="s1">1 申请加入（注册页）</button>
+  <button class="proto-tab" role="tab" data-screen="s2">2 等待批准</button>
+  <button class="proto-tab" role="tab" data-screen="s3">3 仅限邀请</button>
+  <button class="proto-tab" role="tab" data-screen="s4">4 管理员审批入口</button>
+</nav>
+<div class="proto-demo" id="demo-bar" aria-label="仅演示控制"></div>
+
+<div class="proto-stage-wrap">
+  <div class="proto-stage" id="stage">
+
+    <!-- ================= Screen 1: register / apply ================= -->
+    <section class="screen" id="s1" data-auth>
+      <div class="crew-account product-entry">
+        <header class="product-header"><div class="product-header-inner">
+          <a class="product-brand" href="#"><span class="im-nano-brand" data-brand></span></a>
+          <div class="product-header-actions"><span class="im-language-select" data-lang></span></div>
+        </div></header>
+        <main class="crew-account-main"><div class="crew-account-shell">
+          <aside class="crew-account-story static-bg" data-scene></aside>
+          <div class="crew-account-form-region"><section class="crew-account-panel">
+            <header class="crew-account-heading is-new">
+              <h1 id="s1-title">申请加入 XX 科技</h1>
+              <p id="s1-sub">提交后需团队管理员批准，批准后自动进入团队。</p>
+            </header>
+            <div class="im-auth-admin-notice is-new" id="s1-invite-banner" hidden>
+              <div class="join-invite-banner"><span class="join-team-mark">XX</span><div><strong>你被邀请加入 XX 科技</strong><small>王磊 分享的邀请链接</small></div></div>
+            </div>
+            <div class="im-auth-oauth-group">
+              <div class="im-auth-oauth-row--grid">
+                <button type="button" class="im-auth-oauth-btn" data-oauth="google"></button>
+                <button type="button" class="im-auth-oauth-btn" data-oauth="github"></button>
+              </div>
+              <div class="im-auth-divider"><span>或</span></div>
+            </div>
+            <form class="im-auth-form" id="s1-form" novalidate>
+              <div class="im-auth-field"><div class="im-auth-label-row"><label for="s1-username">用户名</label></div>
+                <div class="im-auth-input-shell"><input id="s1-username" autocomplete="off" placeholder=""></div></div>
+              <div class="im-auth-field"><div class="im-auth-label-row"><label for="s1-display">显示名</label><span class="im-auth-optional">可选</span></div>
+                <div class="im-auth-input-shell"><input id="s1-display" autocomplete="off"></div><p class="im-auth-hint">留空时使用用户名。</p></div>
+              <div class="im-auth-field"><div class="im-auth-label-row"><label for="s1-password">密码</label></div>
+                <div class="im-auth-input-shell"><input id="s1-password" type="password" class="im-auth-password-input"><button type="button" class="im-auth-password-toggle" aria-label="显示密码" data-icon="eye"></button></div><p class="im-auth-hint">至少 8 位。</p></div>
+              <p class="im-auth-alert" id="s1-error" hidden></p>
+              <button type="submit" class="im-auth-submit is-new" id="s1-submit">提交申请</button>
+            </form>
+            <footer class="im-auth-footer"><span>已有账号?</span><a class="im-auth-link" href="#">去登录</a></footer>
+          </section></div>
+        </div></main>
+      </div>
+    </section>
+
+    <!-- ================= Screen 2: waiting / approved / rejected ================= -->
+    <section class="screen" id="s2" data-auth>
+      <div class="crew-account product-entry">
+        <header class="product-header"><div class="product-header-inner">
+          <a class="product-brand" href="#"><span class="im-nano-brand" data-brand></span></a>
+          <div class="product-header-actions"><span class="im-language-select" data-lang></span></div>
+        </div></header>
+        <main class="crew-account-main"><div class="crew-account-shell">
+          <aside class="crew-account-story static-bg" data-scene></aside>
+          <div class="crew-account-form-region"><section class="crew-account-panel" aria-live="polite">
+            <!-- pending -->
+            <div data-s2="pending">
+              <header class="crew-account-heading is-new">
+                <h1>已提交申请，等待管理员批准</h1>
+                <p>批准后会自动进入 XX 科技，无需刷新。</p>
+              </header>
+              <div class="im-membership-content">
+                <div class="join-status-card is-new"><span class="join-team-mark">XX</span><div class="meta"><strong>XX 科技</strong><span>申请账号：<b data-acct-name>林晨</b> · @<span style="display:inline" data-acct-user>lin.chen</span></span></div><span class="join-pill join-pill--pending">等待批准</span></div>
+                <ul class="join-next is-new">
+                  <li><svg data-i="clock"></svg><span>管理员批准后，此页直接进入团队。</span></li>
+                  <li><svg data-i="logout"></svg><span>也可以关闭此页；获批后下次登录直接进入。</span></li>
+                </ul>
+              </div>
+              <footer class="im-auth-footer"><button class="im-auth-link" type="button" data-signout>退出登录</button></footer>
+            </div>
+            <!-- approved -->
+            <div data-s2="approved" hidden>
+              <header class="crew-account-heading is-new">
+                <h1>已加入 XX 科技</h1>
+                <p>管理员已批准你的申请。</p>
+              </header>
+              <div class="im-membership-content">
+                <div class="join-status-card"><span class="join-team-mark">XX</span><div class="meta"><strong>XX 科技</strong><span><span style="display:inline" data-acct-name>林晨</span> · @<span style="display:inline" data-acct-user>lin.chen</span></span></div><span class="join-pill join-pill--ok">已加入</span></div>
+                <div class="join-entering is-new"><span class="join-spinner join-spinner--dark"></span>正在进入…</div>
+              </div>
+            </div>
+            <!-- rejected -->
+            <div data-s2="rejected" hidden>
+              <header class="crew-account-heading is-new">
+                <h1>申请未通过</h1>
+                <p>XX 科技的管理员没有批准这次申请。如需加入，请向团队成员索取邀请链接。</p>
+              </header>
+              <div class="im-membership-content">
+                <div class="join-status-card"><span class="join-team-mark">XX</span><div class="meta"><strong>XX 科技</strong><span><span style="display:inline" data-acct-name>林晨</span> · @<span style="display:inline" data-acct-user>lin.chen</span></span></div><span class="join-pill join-pill--no">未通过</span></div>
+                <div class="is-new" data-paste-block></div>
+              </div>
+              <footer class="im-auth-footer"><button class="im-auth-link" type="button" data-signout>退出登录</button></footer>
+            </div>
+          </section></div>
+        </div></main>
+      </div>
+    </section>
+
+    <!-- ================= Screen 3: invite-only / invalid link ================= -->
+    <section class="screen" id="s3" data-auth>
+      <div class="crew-account product-entry">
+        <header class="product-header"><div class="product-header-inner">
+          <a class="product-brand" href="#"><span class="im-nano-brand" data-brand></span></a>
+          <div class="product-header-actions"><span class="im-language-select" data-lang></span></div>
+        </div></header>
+        <main class="crew-account-main"><div class="crew-account-shell">
+          <aside class="crew-account-story static-bg" data-scene></aside>
+          <div class="crew-account-form-region"><section class="crew-account-panel">
+            <header class="crew-account-heading is-new">
+              <h1 id="s3-title">XX 科技仅限邀请加入</h1>
+              <p id="s3-sub">这个团队不开放公开申请。请向团队成员索取邀请链接，打开链接即可注册加入。</p>
+            </header>
+            <div class="im-membership-content is-new" data-paste-block></div>
+            <footer class="im-auth-footer"><span>已是团队成员?</span><a class="im-auth-link" href="#">去登录</a></footer>
+          </section></div>
+        </div></main>
+      </div>
+    </section>
+
+    <!-- ================= Screen 4: admin chat with join-request entry ================= -->
+    <section class="screen" id="s4">
+      <div class="im-shell">
+        <header class="im-shell-rail">
+          <a class="im-shell-brand-link" href="#" data-brand-mark></a>
+          <nav class="im-shell-tabs">
+            <a class="active" href="#"><svg data-i="navchat"></svg><span>聊天</span></a>
+            <a href="#"><svg data-i="navpeople"></svg><span>同事</span></a>
+            <a href="#"><svg data-i="navtasks"></svg><span>任务</span></a>
+            <a href="#"><svg data-i="navagents"></svg><span>智能体</span></a>
+          </nav>
+          <span class="im-user-avatar">王</span>
+        </header>
+        <main class="im-shell-main">
+          <div class="chat-workspace">
+            <aside class="chat-sidebar">
+              <header class="chat-sidebar-header">
+                <div class="chat-sidebar-header-row"><span class="chat-sidebar-title">消息</span><span class="chat-sidebar-create-trigger" data-icon="plus"></span></div>
+                <div class="chat-search-input-row"><div class="chat-sidebar-search">搜索…</div><kbd class="chat-search-shortcut">⌘K</kbd></div>
+              </header>
+              <!-- NEW: join request entry -->
+              <div class="join-req-entry is-new" id="join-entry">
+                <button type="button" class="join-req-btn" id="join-entry-btn" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="join-req-icon"><svg data-i="userplus"></svg></span>
+                  <span class="join-req-label" id="join-entry-label">申请加入团队</span>
+                  <span class="join-req-count" id="join-entry-count">3</span>
+                  <svg class="join-req-chev" data-i="chev"></svg>
+                </button>
+              </div>
+              <div class="pa-entry">
+                <div class="chat-sidebar-row">
+                  <span class="chat-sidebar-row-avatar is-agent" style="background:#e2d8ff;color:#57408c" data-icon-small="sparkles"></span>
+                  <span class="chat-sidebar-row-body"><span class="chat-sidebar-row-title-line"><span class="chat-sidebar-row-title">小 X</span><svg class="pa-entry-pin" data-i="pin"></svg><span class="chat-sidebar-row-time">09:12</span></span>
+                  <span class="chat-sidebar-row-preview-line"><span class="chat-sidebar-row-preview">今天的站会纪要已经整理好了</span></span></span>
+                </div>
+              </div>
+              <div class="chat-sidebar-filters"><span class="chat-sidebar-filter chat-sidebar-filter--active">全部</span><span class="chat-sidebar-filter">助手</span><span class="chat-sidebar-filter">群聊</span><span class="chat-sidebar-filter">同事</span></div>
+              <ul class="chat-sidebar-list static-bg" id="chat-list"></ul>
+              <footer class="chat-sidebar-secondary"><span>整理为技能</span></footer>
+            </aside>
+            <div class="chat-pane-empty static-bg"><div class="chat-pane-empty-icon">✨</div><p class="chat-pane-empty-title">选择一个会话</p><p class="chat-pane-empty-sub">从左侧列表打开会话继续工作</p></div>
+          </div>
+          <nav class="im-shell-bottombar">
+            <span class="im-shell-bottomtab active"><span class="im-shell-bottomtab-icon"><svg data-i="navchat"></svg></span><span>聊天</span></span>
+            <span class="im-shell-bottomtab"><span class="im-shell-bottomtab-icon"><svg data-i="navpeople"></svg></span><span>同事</span></span>
+            <span class="im-shell-bottomtab"><span class="im-shell-bottomtab-icon"><svg data-i="navtasks"></svg></span><span>任务</span></span>
+            <span class="im-shell-bottomtab"><span class="im-shell-bottomtab-icon"><svg data-i="navagents"></svg></span><span>智能体</span></span>
+            <span class="im-shell-bottomtab"><span class="im-shell-bottomtab-icon"><svg data-i="navme"></svg></span><span>我</span></span>
+          </nav>
+        </main>
+        <!-- NEW: popover (desktop) / bottom sheet (mobile) -->
+        <div class="join-req-layer" id="join-layer">
+          <div class="join-req-scrim" data-close></div>
+          <div class="join-req-panel is-new" role="dialog" aria-labelledby="join-panel-title" id="join-panel">
+            <span class="join-req-grab"></span>
+            <div class="join-req-panel-head"><h2 id="join-panel-title">加入申请</h2><span class="join-req-count" id="join-panel-count">3</span>
+              <button class="join-req-close" type="button" aria-label="关闭" data-close data-icon="x"></button></div>
+            <p class="join-req-sub">批准后对方自动进入团队；拒绝后对方会看到申请未通过。</p>
+            <ul class="join-req-list" id="join-list"></ul>
+            <div class="join-req-foot"><span>也可通过邀请链接直接加人</span><a href="#" id="members-link">成员管理 ›</a></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+<p class="proto-caption" id="caption"></p>
+
+<template id="paste-tpl">
+  <div class="join-paste-wrap" style="display:grid;gap:12px">
+    <button type="button" class="im-membership-secondary" data-paste-open>已有邀请链接？粘贴链接</button>
+    <form class="join-paste" data-paste-form hidden novalidate>
+      <div class="im-auth-field"><div class="im-auth-label-row"><label>邀请链接</label></div>
+        <div class="im-auth-email-row"><div class="im-auth-input-shell"><input data-paste-input placeholder="粘贴团队成员发给你的链接" autocomplete="off"></div><button type="submit" class="im-auth-code-btn">继续</button></div>
+      </div>
+      <p class="im-auth-alert" data-paste-error hidden></p>
+    </form>
+  </div>
+</template>
+
+<script>
+/* ---------- icons (lucide paths, inline) ---------- */
+const I = {
+  sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  chevdown: '<path d="m6 9 6 6 6-6"/>',
+  eye: '<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
+  userplus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  circlecheck: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  circlex: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  navchat: '<path d="M6.75 5.25h10.5A2.75 2.75 0 0 1 20 8v6a2.75 2.75 0 0 1-2.75 2.75h-5.4L7 20v-3.25h-.25A2.75 2.75 0 0 1 4 14V8a2.75 2.75 0 0 1 2.75-2.75Z" stroke-width="1.8"/><path d="M8.25 11h7.5" stroke-width="1.8"/>',
+  navpeople: '<circle cx="9" cy="8.5" r="3.2" stroke-width="1.8"/><path d="M3.8 19c.6-3 2.7-4.8 5.2-4.8s4.6 1.8 5.2 4.8" stroke-width="1.8"/><path d="M15.5 6a3 3 0 0 1 0 5.6M17.5 14.6c1.6.6 2.6 2.1 3 4.4" stroke-width="1.8"/>',
+  navtasks: '<rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke-width="1.8"/><path d="m8.5 12 2.4 2.4 4.6-4.8" stroke-width="1.8"/>',
+  navagents: '<path d="M6.3 14.9V9.7A2.6 2.6 0 0 1 7.6 7.45l3.1-1.8a2.6 2.6 0 0 1 2.6 0l3.15 1.82" stroke-width="1.8"/><path d="M17.7 9.1v5.2a2.6 2.6 0 0 1-1.3 2.25l-3.1 1.8a2.6 2.6 0 0 1-2.6 0l-3.15-1.82" stroke-width="1.8"/><path d="m12 8.7 2.85 1.65v3.3L12 15.3l-2.85-1.65v-3.3L12 8.7Z" fill="currentColor" stroke="none"/>',
+  navme: '<circle cx="12" cy="8.5" r="3.6" stroke-width="1.8"/><path d="M5 19.5c.8-3.4 3.6-5.3 7-5.3s6.2 1.9 7 5.3" stroke-width="1.8"/>'
+};
+const svg = (name, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${I[name]}</svg>`;
+document.querySelectorAll('svg[data-i]').forEach(el => { el.outerHTML = svg(el.dataset.i, el.getAttribute('class') ? `class="${el.getAttribute('class')}"` : ''); });
+document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = svg(el.dataset.icon); });
+document.querySelectorAll('[data-icon-small]').forEach(el => { el.innerHTML = svg(el.dataset.iconSmall, 'width="18" height="18"'); });
+
+const BRAND_SVG = '<svg viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M23 8H41C51.5 8 58 14.5 58 25V37C58 47.5 51.5 54 41 54H29L18.9 60.7C17.7 61.5 16 60.6 16 59.1V52.7C9.7 50.4 6 45.1 6 37V25C6 14.5 12.5 8 23 8ZM23 14C15.8 14 12 17.8 12 25V37C12 43.6 15 47 22 48.3V51.6L27 48H41C48.2 48 52 44.2 52 37V25C52 17.8 48.2 14 41 14H23Z"/><rect x="21" y="24" width="7" height="12" rx="3.5"/><rect x="36" y="24" width="7" height="12" rx="3.5"/></svg>';
+document.querySelectorAll('[data-brand]').forEach(el => el.innerHTML = BRAND_SVG + '<span>crewden</span>');
+document.querySelectorAll('[data-brand-mark]').forEach(el => el.innerHTML = BRAND_SVG);
+document.querySelectorAll('[data-lang]').forEach(el => el.innerHTML = svg('globe') + '简体中文' + svg('chevdown'));
+const GOOGLE = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.27c0-.82-.07-1.61-.21-2.37H12v4.49h6.46a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.150 3.56-8.74Z"/><path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.95-2.9l-3.870-3a7.17 7.17 0 0 1-10.67-3.77H1.41v3.09A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.41 14.33a7.2 7.2 0 0 1 0-4.66V6.58H1.41a12 12 0 0 0 0 10.84l4-3.09Z"/><path fill="#EA4335" d="M12 4.75c1.76 0 3.35.61 4.6 1.8l3.45-3.45C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.41 6.58l4 3.09A7.15 7.15 0 0 1 12 4.750Z"/></svg>';
+const GITHUB = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.090-.75.08-.73.08-.73 1.21.08 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.12-3.17 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.02 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.25 2.87.12 3.17.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>';
+document.querySelectorAll('[data-oauth]').forEach(el => el.innerHTML = (el.dataset.oauth === 'google' ? GOOGLE + '<span>Google</span>' : GITHUB + '<span>GitHub</span>'));
+
+/* AuthScene copy from i18n zh.json auth.scene (caption adapted: “注册后” wording kept generic) */
+const SCENE = `<h2>你的工作，\n有人一起推进。</h2>
+<p class="crew-account-story-intro">从一句讨论，到准备好的成果。让个人助手和数字同事，接住接下来的工作。</p>
+<div class="crew-account-illustration" aria-hidden="true"><div>
+  <div class="crew-account-note"><span class="crew-account-human">你</span><p>发布改到周五，帮我把相关工作一起跟上。</p></div>
+  <div class="crew-account-connection"><span></span><span></span><span></span></div>
+  <div class="crew-account-crew"><div><span class="is-personal">${svg('sparkles')}</span><small>你的助手</small></div><div><span class="is-specialist">${svg('branch')}</span><small>工程同事</small></div><div><span class="is-quality">${svg('check')}</span><small>QA 同事</small></div></div>
+  <div class="crew-account-result"><div><span>${svg('file')}</span><strong>发布更新说明</strong>${svg('check')}</div><p>新时间、客户说明与验证结果，已经整理在一起。</p><span>准备好了，等你确认</span></div>
+</div></div>
+<p class="crew-account-story-caption">协作示意 · 注册后可设置自己的助手</p>`;
+document.querySelectorAll('[data-scene]').forEach(el => el.innerHTML = SCENE);
+
+/* static conversation list (background) */
+const PALETTE = [['#ffccac','#733b27'],['#bfe8d9','#275b49'],['#e2d8ff','#57408c'],['#ffd0e3','#783955'],['#acdfef','#214d63'],['#ffdb80','#634621'],['#cadbff','#364c83']];
+const CHATS = [
+  ['产品发布群', '周五发布清单已更新', '09:40', 0, false, 2],
+  ['代码审查官', '已审完 #482，留了 3 条建议', '09:31', 2, true, 1],
+  ['陈思远', '好的，下午我看一下', '昨天', 0, false, 0],
+  ['设计评审', '新版注册页截图在这里', '昨天', 0, false, 3],
+  ['周报助手', '本周进展草稿已生成', '周一', 0, true, 4],
+  ['刘佳', '收到', '周一', 0, false, 5],
+  ['运维值班', '告警已恢复', '12/02', 0, false, 6]
+];
+document.getElementById('chat-list').innerHTML = CHATS.map(([t, p, time, unread, agent, c], i) => `<li><div class="chat-sidebar-row${i === 0 ? ' chat-sidebar-row--active' : ''}"><span class="chat-sidebar-row-avatar${agent ? ' is-agent' : ''}" style="background:${PALETTE[c][0]};color:${PALETTE[c][1]}">${t[0]}</span><span class="chat-sidebar-row-body"><span class="chat-sidebar-row-title-line"><span class="chat-sidebar-row-title">${t}</span><span class="chat-sidebar-row-time">${time}</span></span><span class="chat-sidebar-row-preview-line"><span class="chat-sidebar-row-preview">${p}</span>${unread ? `<span class="chat-sidebar-row-unread">${unread}</span>` : ''}</span></span></div></li>`).join('');
+
+/* ---------- state + routing ---------- */
+const state = { screen: 's1', s1: 'apply', s2: 'pending', s3: 'invite-only', s4view: 'desktop', s4role: 'admin', open: false, applicant: { name: '林晨', user: 'lin.chen' } };
+const SEED = [
+  { id: 1, name: '林晨', user: 'lin.chen', when: '10 分钟前申请', c: 1 },
+  { id: 2, name: '周可', user: 'zhouke', when: '1 小时前申请', c: 3 },
+  { id: 3, name: 'Alex Wang', user: 'alexw', when: '昨天 18:20 申请', c: 4 }
+];
+let applicants = SEED.map(a => ({ ...a }));
+let nextId = 10;
+
+function readHash() {
+  const h = location.hash.replace('#', '');
+  if (!h) return;
+  const [scr, ...mods] = h.split('-');
+  if (['s1','s2','s3','s4'].includes(scr)) state.screen = scr;
+  if (scr === 's1') state.s1 = mods.includes('invite') ? 'invite' : 'apply';
+  if (scr === 's2') state.s2 = mods.includes('approved') ? 'approved' : mods.includes('rejected') ? 'rejected' : 'pending';
+  if (scr === 's3') state.s3 = mods.includes('expired') ? 'expired' : 'invite-only';
+  if (scr === 's4') { state.s4view = mods.includes('mobile') ? 'mobile' : 'desktop'; state.s4role = mods.includes('member') ? 'member' : 'admin'; state.open = mods.includes('open'); }
+  if (mods.includes('clean')) document.body.classList.remove('mark-new');
+}
+function go(screen) { state.screen = screen; state.open = false; render(); }
+
+const CAPTIONS = {
+  s1: { apply: '访客无邀请链接、团队已开启公开申请：注册页即申请入口。点「提交申请」进入等待页。', invite: '访客持有效邀请链接：直接加入，无审批措辞；表单与现有注册一致，邀请码由链接自动带入不再显示。' },
+  s2: { pending: '申请人停留等待：无刷新按钮（状态自动推送）、无团队内容。用顶栏模拟管理员动作。', approved: '获批：无需操作，短暂确认后进入聊天工作台。', rejected: '被拒：结果明确；恢复路径为索取/粘贴邀请链接或退出登录。（演示：粘贴含 expired 的内容进入失效状态，其他内容视为有效链接）' },
+  s3: { 'invite-only': '团队未开启公开申请、访客无邀请：不展示注册表单。（演示：粘贴含 expired 的内容进入失效状态，其他内容视为有效链接并进入「加入 XX 科技」）', expired: '邀请链接过期/用尽/撤销：同样不展示表单，不创建账号。' },
+  s4: { desktop: '管理员桌面 Web：入口在会话列表顶部（搜索下方、个人助手上方）；点开为锚定浮层。', mobile: '手机 Web 390px：入口在聊天列表上方；点开为底部弹层。' }
+};
+
+function renderDemo() {
+  const bar = document.getElementById('demo-bar');
+  const b = (label, act, pressed) => `<button type="button" data-act="${act}"${pressed !== undefined ? ` aria-pressed="${pressed}"` : ''}>${label}</button>`;
+  let html = '<span class="proto-demo-label">仅演示</span>';
+  if (state.screen === 's1') html += b('公开申请（无邀请）', 's1:apply', state.s1 === 'apply') + b('持邀请链接', 's1:invite', state.s1 === 'invite');
+  if (state.screen === 's2') html += b('模拟：管理员已批准', 's2:approve') + b('模拟：管理员拒绝', 's2:reject') + '<span class="sep"></span>' + b('重置为等待', 's2:reset');
+  if (state.screen === 's3') html += b('无邀请访客', 's3:invite-only', state.s3 === 'invite-only') + b('邀请链接已失效', 's3:expired', state.s3 === 'expired');
+  if (state.screen === 's4') html += b('桌面 1280', 's4:desktop', state.s4view === 'desktop') + b('手机 Web 390', 's4:mobile', state.s4view === 'mobile') + '<span class="sep"></span>' + b('身份：管理员', 's4:admin', state.s4role === 'admin') + b('身份：普通成员', 's4:member', state.s4role === 'member') + '<span class="sep"></span>' + b('模拟：新申请到达', 's4:add') + b('重置为 3 人', 's4:reset');
+  html += '<span class="sep"></span>' + b('标出本次新增', 'mark', document.body.classList.contains('mark-new'));
+  bar.innerHTML = html;
+}
+
+function render() {
+  document.querySelectorAll('.proto-tab').forEach(t => t.setAttribute('aria-selected', String(t.dataset.screen === state.screen)));
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('is-active', s.id === state.screen));
+  const stage = document.getElementById('stage');
+  stage.classList.toggle('is-phone', state.screen === 's4' && state.s4view === 'mobile');
+  renderS1(); renderS2(); renderS3(); renderS4();
+  renderDemo();
+  const key = state.screen === 's1' ? state.s1 : state.screen === 's2' ? state.s2 : state.screen === 's3' ? state.s3 : state.s4view;
+  document.getElementById('caption').textContent = CAPTIONS[state.screen][key] + (state.screen === 's4' && state.s4role === 'member' ? ' 当前为普通成员：看不到审批入口。' : '');
+}
+
+/* ---------- Screen 1 ---------- */
+function renderS1() {
+  const invite = state.s1 === 'invite';
+  document.getElementById('s1-title').textContent = invite ? '加入 XX 科技' : '申请加入 XX 科技';
+  document.getElementById('s1-sub').textContent = invite ? '创建账号后直接进入团队。' : '提交后需团队管理员批准，批准后自动进入团队。';
+  document.getElementById('s1-invite-banner').hidden = !invite;
+  const btn = document.getElementById('s1-submit');
+  btn.disabled = false; btn.textContent = invite ? '加入团队' : '提交申请';
+  document.getElementById('s1-error').hidden = true;
+}
+document.getElementById('s1-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const u = document.getElementById('s1-username').value.trim() || 'lin.chen';
+  const d = document.getElementById('s1-display').value.trim() || (u === 'lin.chen' ? '林晨' : u);
+  const btn = document.getElementById('s1-submit');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="join-spinner"></span>' + (state.s1 === 'invite' ? '正在加入…' : '正在提交…');
+  setTimeout(() => {
+    if (state.s1 === 'invite') { btn.innerHTML = '<span class="join-spinner"></span>已加入，正在进入…'; setTimeout(() => { state.s4role = 'member'; state.s4view = 'desktop'; go('s4'); }, 1100); return; }
+    state.applicant = { name: d, user: u }; state.s2 = 'pending'; go('s2');
+  }, 700);
+});
+
+/* ---------- Screen 2 ---------- */
+function renderS2() {
+  document.querySelectorAll('[data-s2]').forEach(el => el.hidden = el.dataset.s2 !== state.s2);
+  document.querySelectorAll('[data-acct-name]').forEach(el => el.textContent = state.applicant.name);
+  document.querySelectorAll('[data-acct-user]').forEach(el => el.textContent = state.applicant.user);
+}
+let enterTimer;
+function approveFlow() {
+  state.s2 = 'approved'; render();
+  clearTimeout(enterTimer);
+  enterTimer = setTimeout(() => { if (state.screen === 's2' && state.s2 === 'approved') { state.s4role = 'member'; state.s4view = 'desktop'; go('s4'); } }, 1800);
+}
+
+/* ---------- Screen 3 + paste blocks ---------- */
+function mountPaste(container) {
+  container.innerHTML = '';
+  container.appendChild(document.getElementById('paste-tpl').content.cloneNode(true));
+  const open = container.querySelector('[data-paste-open]');
+  const form = container.querySelector('[data-paste-form]');
+  const input = container.querySelector('[data-paste-input]');
+  const err = container.querySelector('[data-paste-error]');
+  open.addEventListener('click', () => { open.hidden = true; form.hidden = false; input.focus(); });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!v) { err.textContent = '请粘贴邀请链接。'; err.hidden = false; return; }
+    if (/expired/i.test(v)) { state.s3 = 'expired'; go('s3'); return; }
+    state.s1 = 'invite'; go('s1');
+  });
+}
+function renderS3() {
+  const expired = state.s3 === 'expired';
+  document.getElementById('s3-title').textContent = expired ? '邀请链接已失效' : 'XX 科技仅限邀请加入';
+  document.getElementById('s3-sub').textContent = expired
+    ? '这条链接已过期、已用完或已被撤销。请向 XX 科技的成员索取新的邀请链接。'
+    : '这个团队不开放公开申请。请向团队成员索取邀请链接，打开链接即可注册加入。';
+}
+document.querySelectorAll('[data-paste-block]').forEach(mountPaste);
+
+/* ---------- Screen 4 ---------- */
+function renderS4() {
+  const entry = document.getElementById('join-entry');
+  const n = applicants.length;
+  entry.hidden = state.s4role !== 'admin' || n === 0;
+  document.getElementById('join-entry-count').textContent = n;
+  document.getElementById('join-entry-label').innerHTML = '申请加入团队';
+  document.getElementById('join-entry-btn').setAttribute('aria-label', `${n} 人申请加入团队`);
+  document.getElementById('join-panel-count').textContent = n;
+  const layer = document.getElementById('join-layer');
+  const open = state.open && !entry.hidden;
+  layer.classList.toggle('is-open', open);
+  document.getElementById('join-entry-btn').setAttribute('aria-expanded', String(open));
+  if (open) { renderList(); positionPanel(); }
+}
+function renderList() {
+  const list = document.getElementById('join-list');
+  list.innerHTML = applicants.length ? applicants.map(a => `<li class="join-req-row" data-id="${a.id}">
+      <span class="company-avatar" style="background:${PALETTE[a.c][0]};color:${PALETTE[a.c][1]}">${a.name[0]}</span>
+      <div class="join-req-who"><p class="company-member-name">${a.name}</p><p class="company-username">@${a.user} · ${a.when}</p></div>
+      <div class="company-member-actions"><button type="button" class="company-action company-action--reject" data-reject="${a.id}">拒绝</button><button type="button" class="company-action company-action--approve" data-approve="${a.id}">批准</button></div>
+    </li>`).join('') : '<li class="join-req-empty">没有待处理的申请</li>';
+}
+function positionPanel() {
+  const stage = document.getElementById('stage');
+  if (stage.clientWidth < 768) return; // bottom sheet via container query
+  const btn = document.getElementById('join-entry-btn').getBoundingClientRect();
+  const shell = document.querySelector('#s4 .im-shell').getBoundingClientRect();
+  const panel = document.getElementById('join-panel');
+  panel.style.left = (btn.left - shell.left) + 'px';
+  panel.style.top = (btn.bottom - shell.top + 6) + 'px';
+}
+function act(id, approve) {
+  const a = applicants.find(x => x.id === id); if (!a) return;
+  const row = document.querySelector(`.join-req-row[data-id="${id}"]`);
+  row.querySelector('.company-member-actions').remove();
+  row.querySelector('.join-req-who').outerHTML = `<div class="join-req-feedback${approve ? '' : ' is-reject'}" role="status">${svg(approve ? 'circlecheck' : 'circlex')}<span>${approve ? `已批准，${a.name} 已加入团队` : `已拒绝 ${a.name} 的申请`}</span></div>`;
+  setTimeout(() => {
+    row.classList.add('is-leaving');
+    setTimeout(() => {
+      applicants = applicants.filter(x => x.id !== id);
+      if (!applicants.length) {
+        renderList(); renderS4Counts();
+        setTimeout(() => { state.open = false; renderS4(); }, 900);
+      } else { row.remove(); renderS4Counts(); }
+    }, 260);
+  }, 1300);
+}
+function renderS4Counts() {
+  const n = applicants.length;
+  document.getElementById('join-panel-count').hidden = n === 0;
+  document.getElementById('join-entry-count').textContent = n;
+  document.getElementById('join-panel-count').textContent = n;
+  document.getElementById('join-entry-btn').setAttribute('aria-label', `${n} 人申请加入团队`);
+}
+document.getElementById('join-entry-btn').addEventListener('click', () => { state.open = !state.open; renderS4(); });
+document.getElementById('join-layer').addEventListener('click', e => {
+  const t = e.target.closest('[data-close],[data-approve],[data-reject]');
+  if (!t) return;
+  if (t.dataset.approve) return act(Number(t.dataset.approve), true);
+  if (t.dataset.reject) return act(Number(t.dataset.reject), false);
+  state.open = false; renderS4();
+});
+document.getElementById('members-link').addEventListener('click', e => { e.preventDefault(); alert('原型：跳转 /settings/company 成员管理（现有页面，不在本原型内）'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.open) { state.open = false; renderS4(); document.getElementById('join-entry-btn').focus(); } });
+window.addEventListener('resize', () => { if (state.open) positionPanel(); });
+document.querySelectorAll('[data-signout]').forEach(b => b.addEventListener('click', () => alert('原型：退出登录，回到登录页')));
+
+/* ---------- prototype nav + demo bar ---------- */
+document.querySelectorAll('.proto-tab').forEach(t => t.addEventListener('click', () => go(t.dataset.screen)));
+document.getElementById('demo-bar').addEventListener('click', e => {
+  const btn = e.target.closest('[data-act]'); if (!btn) return;
+  const [k, v] = btn.dataset.act.split(':');
+  if (k === 'mark') { document.body.classList.toggle('mark-new'); renderDemo(); return; }
+  if (k === 's1') state.s1 = v;
+  if (k === 's2') { if (v === 'approve') return approveFlow(); clearTimeout(enterTimer); state.s2 = v === 'reject' ? 'rejected' : 'pending'; }
+  if (k === 's3') state.s3 = v;
+  if (k === 's4') {
+    if (v === 'desktop' || v === 'mobile') state.s4view = v;
+    if (v === 'admin' || v === 'member') { state.s4role = v; state.open = false; }
+    if (v === 'add') applicants.push({ id: nextId++, name: '新同事 ' + (nextId - 10), user: 'newbie' + (nextId - 10), when: '刚刚申请', c: (nextId) % 7 });
+    if (v === 'reset') applicants = SEED.map(a => ({ ...a }));
+  }
+  render();
+});
+
+readHash();
+render();
+</script>
+</body>
+</html>
