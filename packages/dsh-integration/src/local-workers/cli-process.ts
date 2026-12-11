@@ -1,9 +1,8 @@
 /// <reference lib="es2024.promise" />
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { nativeCliEnvironment } from './cli-environment.js';
-import { isWindowsBatch } from './worker-executable.js';
+import { buildSafeWindowsBatchSpawn, isWindowsBatch } from './worker-executable.js';
 import { terminateRuntimeTree } from '../runtime-health.js';
 
 /** A request deadline bounds protocol acknowledgments, never the worker's model turn. */
@@ -24,6 +23,10 @@ export interface CliProcessOptions {
   env?: Record<string, string | undefined>;
   onStdoutLine?: (line: string) => Error | undefined;
   onCleanup?: () => Promise<void>;
+  /** Ignore non-JSON stdout lines (e.g. startup banners) instead of terminating the worker. */
+  ignoreNonJsonStdout?: boolean;
+  /** Redact diagnostic stderr/non-JSON output before surfacing errors. */
+  redact?: (text: string) => string;
 }
 
 /** Local CLIs use independent protocols over newline-delimited JSON. */
@@ -33,36 +36,36 @@ export class CliProcess {
   private readonly closed = Promise.withResolvers<void>();
   private cleanupPromise?: Promise<void>;
   private stderr = '';
+  private nonJsonStdout = '';
   private failure?: Error;
   private closing = false;
   onMessage: (value: any) => void = () => {};
   onExit: (error: Error) => void = () => {};
 
   constructor(runtime: string, args: string[], cwd: string, private readonly options?: CliProcessOptions) {
-    const env = nativeCliEnvironment();
+    let env: NodeJS.ProcessEnv = nativeCliEnvironment();
     for (const [key, value] of Object.entries(options?.env ?? {})) {
       if (value === undefined) delete env[key];
       else env[key] = value;
     }
     let command = runtime;
-    const batch = isWindowsBatch(runtime);
-    if (batch) {
-      command = join(process.env.SystemRoot!, 'System32', 'cmd.exe');
-      // Values are expanded once, inside quotes. Only paths, fixed flags and the session ID
-      // reach cmd; Claude's free-form prompt and MCP config are loaded from files.
-      env.NANO_CLI_COMMAND = [runtime, ...args].map(value => {
-        if (/["\r\n]/.test(value)) throw new Error('Invalid Windows batch worker argument');
-        return `"${value}"`;
-      }).join(' ');
-      args = ['/d', '/v:off', '/s', '/c', '"%NANO_CLI_COMMAND%"'];
+    let spawnArgs = args;
+    let windowsVerbatimArguments = false;
+    if (isWindowsBatch(runtime)) {
+      const wrapped = buildSafeWindowsBatchSpawn(runtime, args, env);
+      command = wrapped.command;
+      spawnArgs = wrapped.args;
+      env = wrapped.env;
+      windowsVerbatimArguments = wrapped.windowsVerbatimArguments;
     }
-    this.child = spawn(command, args, {
+    this.child = spawn(command, spawnArgs, {
       cwd,
       env,
       stdio: 'pipe',
-      windowsVerbatimArguments: batch,
+      windowsVerbatimArguments,
       detached: process.platform !== 'win32',
     });
+    const redact = (text: string) => (options?.redact ? options.redact(text) : text);
     this.child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-2048);
     });
@@ -70,29 +73,32 @@ export class CliProcess {
     lines.on('line', (line) => {
       const lineError = options?.onStdoutLine?.(line);
       if (lineError) {
-        this.fail(lineError);
+        this.fail(new Error(redact(lineError.message)));
         void this.close().catch(console.error);
         return;
       }
+      if (!line.trim()) return;
       try {
         this.onMessage(JSON.parse(line));
       } catch (error) {
-        this.fail(new Error(`${runtime} protocol error: ${String(error)}`));
+        if (options?.ignoreNonJsonStdout) {
+          this.nonJsonStdout = `${this.nonJsonStdout}${this.nonJsonStdout ? '\n' : ''}${line}`.slice(-1024);
+          return;
+        }
+        this.fail(new Error(redact(`${runtime} protocol error: ${String(error)}`)));
         void this.close().catch(console.error);
       }
     });
     this.child.once('error', (error) => {
-      this.fail(error);
+      this.fail(new Error(redact(error.message)));
       this.closed.resolve();
       void this.runCleanup();
     });
     this.child.stdin.on('error', () => {}); // Write callbacks and close carry the concrete failure to pending callers.
     this.child.once('close', (code, signal) => {
-      this.fail(
-        new Error(
-          `${runtime} exited (${signal ?? code})${this.stderr.trim() ? `: ${this.stderr.trim()}` : ''}`,
-        ),
-      );
+      const diag = this.stderr.trim() || this.nonJsonStdout.trim();
+      const message = `${runtime} exited (${signal ?? code})${diag ? `: ${diag}` : ''}`;
+      this.fail(new Error(redact(message)));
       this.closed.resolve();
       void this.runCleanup();
     });
@@ -156,11 +162,12 @@ export class CliProcess {
   resolve(id: string | number, result: unknown, error?: string | { code?: number; message?: string }) {
     const pending = this.pending.get(id);
     if (error !== undefined) {
+      const redact = (text: string) => (this.options?.redact ? this.options.redact(text) : text);
       const err =
         typeof error === 'string'
-          ? new Error(error)
+          ? new Error(redact(error))
           : Object.assign(
-              new Error(error.message ?? 'RPC error'),
+              new Error(redact(error.message ?? 'RPC error')),
               error.code !== undefined ? { code: error.code } : {},
             );
       pending?.reject(err);

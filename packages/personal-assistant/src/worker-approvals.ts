@@ -4,7 +4,8 @@ import type { NodeStore } from './store.js';
 
 interface Approval {
   requestId: string; sessionId: string; callId: string; toolName: string; reason: string;
-  worker: WorkerPermissionRequest['worker']; expiresAt: number; toolInput: {arguments: Record<string, unknown>}; lifecycle_revision?: number;
+  worker: {workerId: string; label: string; runtime: WorkerPermissionRequest['worker']['runtime']; runtimeDisplayName?: string};
+  expiresAt: number; toolInput: {arguments: Record<string, unknown>}; lifecycle_revision?: number;
 }
 interface Pending {
   agentId: string; revision: number; request: Approval; messageId: Promise<string | undefined>;
@@ -59,9 +60,15 @@ export class WorkerApprovals {
   }
 
   private async publish(request: Approval, agentId: string, revision: number): Promise<string> {
+    const worker: WorkerPermissionRequest['worker'] = {
+      workerId: request.worker.workerId,
+      label: request.worker.label,
+      runtime: request.worker.runtime,
+      ...(request.worker.runtimeDisplayName ? { runtime_display_name: request.worker.runtimeDisplayName } : {}),
+    };
     const payload: WorkerPermissionRequest = {
       kind: 'worker_permission_request', node_id: this.options.nodeId, agent_id: agentId, lifecycle_revision: revision,
-      session_id: request.sessionId, run_id: request.sessionId, worker: request.worker, expires_at: request.expiresAt,
+      session_id: request.sessionId, run_id: request.sessionId, worker, expires_at: request.expiresAt,
       permission_request: {
         request_id: request.requestId, call_id: request.callId, tool_name: request.toolName,
         question: request.reason, reason: request.reason, status: 'pending',

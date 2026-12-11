@@ -140,6 +140,7 @@ export interface RuntimeWorkerChange {
   callId: string;
   label: string;
   runtime: WorkerRuntime;
+  runtimeDisplayName?: string;
   state: import('./work-events.js').WorkWorkerFields['status'];
   detail?: RuntimeWorkerDetail;
   launch?: {callId:string; turnId:string};

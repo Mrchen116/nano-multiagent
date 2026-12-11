@@ -6,15 +6,18 @@ import { SessionId, SessionLogOffset, type Session } from '@deepseek-ai/dsh-sess
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import {
-  workerRuntimes,
+  isCustomAcpWorkerRuntime,
+  workerRuntimeSchema,
   type ModelRunProjection,
   type RegisteredDshModelDescriptor,
+  type ResolvedAcpWorkerLaunchConfig,
   type RuntimeWorkerChange,
   type RuntimeWorkerDetail,
   type WorkerModelOption,
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
+import { SecretRedactionRegistry } from '../credentials/redaction.js';
 import { z } from 'zod';
 import { jsonBytes, workPageBytes } from '../work-page.js';
 import { openCliWorker, type CliWorkerOptions } from './drivers.js';
@@ -69,7 +72,8 @@ const recordSchema = z.object({
   rootId: z.string(),
   callId: z.string(),
   label: z.string(),
-  runtime: z.enum(workerRuntimes),
+  runtime: workerRuntimeSchema,
+  runtimeDisplayName: z.string().optional(),
   state: z.enum(['starting', 'running', 'completed', 'failed', 'interrupted']),
   sessionId: z.string().optional(),
   activationId: z.string().optional(),
@@ -255,6 +259,8 @@ export class LocalWorkers {
   private readonly cold: Promise<Set<string>>;
   private workerCatalog: WorkerRuntimeCatalogItem[] = [];
   private registeredDshModels: RegisteredDshModelDescriptor[] = [];
+  private acpWorkers = new Map<string, ResolvedAcpWorkerLaunchConfig>();
+  private readonly workerRedactors = new Map<string, SecretRedactionRegistry>();
   readonly inspector: WorkerInspector;
   onPinDshModel?: (workerId: string, root: Agent, route: { provider: string; model: string; reasoningEffort?: string }) => Promise<void>;
   onModelsObserved?: (runtime: Exclude<WorkerRecord['runtime'], 'dsh'>, models: WorkerModelOption[], defaultModel: string | null) => void;
@@ -352,15 +358,47 @@ export class LocalWorkers {
     }
   }
 
-  /** Replace node-owned worker catalog and registered DSH models snapshot for this partition. */
+  /** Replace node-owned worker catalog, registered DSH models, and custom ACP launch definitions for this partition. */
   setWorkerCatalog(
     catalog: readonly WorkerRuntimeCatalogItem[],
     registeredDshModels?: readonly RegisteredDshModelDescriptor[],
+    acpWorkers?: readonly ResolvedAcpWorkerLaunchConfig[],
   ): void {
     this.workerCatalog = [...catalog];
     if (registeredDshModels !== undefined) {
       this.registeredDshModels = [...registeredDshModels];
     }
+    if (acpWorkers !== undefined) {
+      this.acpWorkers = new Map(acpWorkers.map(item => [item.id, item]));
+    }
+  }
+
+  getAcpWorkerLaunch(runtime: string): ResolvedAcpWorkerLaunchConfig | undefined {
+    return this.acpWorkers.get(runtime);
+  }
+
+  private ensureWorkerRedactor(workerId: string, env?: Record<string, string>): SecretRedactionRegistry | undefined {
+    const values = env ? Object.values(env).filter(v => typeof v === 'string' && v.trim().length > 0) : [];
+    let redactor = this.workerRedactors.get(workerId);
+    if (!redactor && values.length === 0) return undefined;
+    if (!redactor) {
+      redactor = new SecretRedactionRegistry();
+      this.workerRedactors.set(workerId, redactor);
+    }
+    if (values.length > 0) redactor.registerValues(values);
+    return redactor;
+  }
+
+  /** Redact text using this worker's isolated custom-ACP secret registry (if any). */
+  redactTextForWorker(workerId: string, text: string): string {
+    const redactor = this.workerRedactors.get(workerId);
+    return redactor ? redactor.redactText(text) : text;
+  }
+
+  /** Redact a JSON-compatible value using this worker's isolated custom-ACP secret registry (if any). */
+  redactJsonForWorker<T>(workerId: string, value: T): T {
+    const redactor = this.workerRedactors.get(workerId);
+    return redactor ? redactor.redactJson(value).value : value;
   }
 
   getWorkerCatalog(): readonly WorkerRuntimeCatalogItem[] {
@@ -772,9 +810,17 @@ export class LocalWorkers {
     let bytes = 0;
     for (const [, row] of (await this.domain).table('workers').entries()) {
       if (row.rootId !== rootId || !row.pending?.length) continue;
-      const { workerId, callId, label, runtime } = row;
+      const { workerId, callId, label, runtime, runtimeDisplayName } = row;
       for (const update of row.pending) {
-        const change = { workerId, rootId, callId, label, runtime, ...update };
+        const change = {
+          workerId,
+          rootId,
+          callId,
+          label,
+          runtime,
+          ...(runtimeDisplayName ? { runtimeDisplayName } : {}),
+          ...update,
+        };
         const size = jsonBytes(change);
         if (page.length && (page.length >= 128 || bytes + size > workPageBytes)) return {page, more: true};
         page.push(change);
@@ -906,12 +952,17 @@ export class LocalWorkers {
         };
       }
       const now = Date.now();
+      const customDisplayName = isCustomAcpWorkerRuntime(runtime)
+        ? (this.acpWorkers.get(runtime)?.display_name ??
+            this.workerCatalog.find(item => item.runtime === runtime)?.display_name)
+        : undefined;
       const row: WorkerRecord = {
         workerId,
         rootId: root.id,
         callId: exec.callId,
         label,
         runtime,
+        ...(customDisplayName ? { runtimeDisplayName: customDisplayName } : {}),
         state: 'starting',
         ...(modelSelection?.cliModel ? { requestedModel: modelSelection.cliModel } : {}),
         ...(modelSelection?.resolvedModel ? { resolvedModel: modelSelection.resolvedModel } : {}),
@@ -991,10 +1042,17 @@ export class LocalWorkers {
             { agent: root, callId: ToolCallId(randomUUID()), signal: AbortSignal.timeout(10_000) },
           ).catch(() => {});
         }
+        const errText = this.redactTextForWorker(
+          workerId,
+          error instanceof Error ? error.message : String(error),
+        );
         await this.change(row, {
           state: exec.signal.aborted ? 'interrupted' : 'failed',
-          latestError: clipPreview(error instanceof Error ? error.message : String(error)),
+          latestError: clipPreview(errText),
         });
+        if (error instanceof Error && errText !== error.message) {
+          throw new Error(errText);
+        }
         throw error;
       }
     });
@@ -1196,6 +1254,10 @@ export class LocalWorkers {
     if (row.runtime === 'dsh') throw new Error('Expected a CLI worker');
     const cwd = root.session.header.cwd;
     if (!cwd) throw new Error('Worker workspace is unavailable');
+    const acpLaunch = isCustomAcpWorkerRuntime(row.runtime) ? this.acpWorkers.get(row.runtime) : undefined;
+    const redactor = this.ensureWorkerRedactor(row.workerId, acpLaunch?.env);
+    const redactText = (value: string) => (redactor ? redactor.redactText(value) : value);
+    const redactJson = <T>(value: T): T => (redactor ? redactor.redactJson(value).value : value);
     const notify = async (
       eventId: string,
       text: string,
@@ -1203,14 +1265,16 @@ export class LocalWorkers {
       source: WorkerReport['source'] = 'worker-report',
       rawText?: string,
     ) => {
+      const safeText = redactText(text);
+      const safeRaw = redactText(rawText ?? text);
       const current = (await this.domain).table('workers').get(row.workerId);
       return this.deliver(reportKey(row.workerId, eventId), {
         rootId: root.id,
         workerId: row.workerId,
         activationId: current?.activationId,
         eventId,
-        text,
-        rawText: rawText ?? text,
+        text: safeText,
+        rawText: safeRaw,
         source,
         state,
       });
@@ -1238,7 +1302,8 @@ export class LocalWorkers {
           throw new Error(`Plugin tool "${toolName}" is not currently enabled for this worker`);
         }
         if (!currentPluginApproval) throw new Error('Worker plugin approval is unavailable');
-        const verdict = await currentPluginApproval(toolName, args, boundSignal);
+        const safeArgs = redactor ? redactJson(args) : args;
+        const verdict = await currentPluginApproval(toolName, safeArgs, boundSignal);
         if (!verdict.allow) throw new Error(verdict.reason || `Plugin tool "${toolName}" was denied`);
         boundSignal.throwIfAborted();
         // Re-check live allowlist after approval yield in case configuration changed mid-review.
@@ -1298,6 +1363,8 @@ export class LocalWorkers {
       const fullInstructions = `${baseInstructions}${skillContext.instructionsSuffix}`;
       const cli = await openCliWorker({
         runtime: row.runtime,
+        acpLaunch,
+        redact: redactor ? redactText : undefined,
         cwd,
         sessionId: row.sessionId,
         model: row.requestedModel,
@@ -1313,10 +1380,18 @@ export class LocalWorkers {
         onModelsObserved: (models, defaultModel) => {
           if (row.runtime !== 'dsh') this.onModelsObserved?.(row.runtime, models, defaultModel);
         },
-        onPermission: (action, signal) =>
-          currentPermission ? currentPermission(action, signal) : Promise.resolve({ allow: false, reason: 'No live worker approval is available.' }),
+        onPermission: (action, signal) => {
+          if (!currentPermission) {
+            return Promise.resolve({ allow: false, reason: 'No live worker approval is available.' });
+          }
+          const safeAction = redactor
+            ? { ...action, input: redactJson(action.input), summary: redactJson(action.summary) }
+            : action;
+          return currentPermission(safeAction, signal);
+        },
         onReport: (id, message) => notify(id, message, undefined, 'system-notice', message),
-        onDetail: (id, detail) => this.serialize(this.changes, row.workerId, async () => {
+        onDetail: (id, rawDetail) => this.serialize(this.changes, row.workerId, async () => {
+          const detail = redactJson(rawDetail);
           const table = (await this.domain).table('workers');
           const current = table.get(row.workerId);
           if (!current) return;
@@ -1585,11 +1660,13 @@ export class LocalWorkers {
           if (turnId) await this.change(row, {}, {callId:dispatchCallId, turnId});
         } catch (error) {
           await this.close(id);
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          const safeMessage = this.redactTextForWorker(id, rawMessage);
           await this.change(row, {
             state: 'failed',
-            latestError: clipPreview(error instanceof Error ? error.message : String(error)),
+            latestError: clipPreview(safeMessage),
           });
-          throw error;
+          throw safeMessage === rawMessage ? error : new Error(safeMessage);
         }
         return { workerId: id, accepted: true, ...(computerDeferred ? { computerDeferred: true } : {}) };
       } finally {
@@ -1689,9 +1766,11 @@ export class LocalWorkers {
         return { delivered: true, state: 'running' };
       } catch (error) {
         await this.close(workerId);
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const safeMessage = this.redactTextForWorker(workerId, rawMessage);
         await this.change(row, {
           state: 'failed',
-          latestError: clipPreview(error instanceof Error ? error.message : String(error)),
+          latestError: clipPreview(safeMessage),
         });
         return { delivered: false, state: 'failed' };
       }

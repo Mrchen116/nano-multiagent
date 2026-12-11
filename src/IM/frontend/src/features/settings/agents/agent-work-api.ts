@@ -1,5 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { cliWorkerRuntimes, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
+import { isCustomAcpWorkerRuntime, type WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { tr } from "./agent-work-text";
 import { authFetch } from "../../auth/auth-fetch";
 import { readHttpError } from "../../auth/http-error";
@@ -9,17 +9,27 @@ export type { WorkActivity, WorkActivitySession, WorkCatalogPage, WorkDelegation
   WorkExecutionLink, WorkFocus, WorkItem, WorkItemsPage, WorkSession, WorkTurn, WorkTurnPage, WorkView,
 } from '@nano/product-contracts/im-work-http';
 
-interface WorkerSessionFields {scope?:string; runtime?:WorkerRuntime; has_work_records?:boolean}
+interface WorkerSessionFields {scope?:string; runtime?:WorkerRuntime; runtime_display_name?:string | null; has_work_records?:boolean}
 
-export const workerRuntimeNames: Record<WorkerRuntime, string> = {
+export const workerRuntimeNames: Record<string, string> = {
   codex: "Codex",
   claude: "Claude Code",
   antigravity: "Antigravity",
   dsh: "DSH",
 };
 
+/** Resolve a human-readable runtime label from snapshot display name, built-in names, or acp:<slug>. */
+export function formatWorkerRuntimeName(runtime?: string | null, displayName?: string | null): string {
+  const custom = displayName?.trim();
+  if (custom) return custom;
+  if (!runtime) return "";
+  if (workerRuntimeNames[runtime]) return workerRuntimeNames[runtime];
+  if (isCustomAcpWorkerRuntime(runtime)) return runtime.slice(4);
+  return runtime;
+}
+
 export function isExternalCliWorker(runtime?: string): boolean {
-  return (cliWorkerRuntimes as readonly string[]).includes(runtime ?? "");
+  return Boolean(runtime && runtime !== "dsh");
 }
 
 export function hasSessionRecords(session: WorkerSessionFields) {

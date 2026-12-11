@@ -8,6 +8,7 @@ export interface WorkWorkerFields extends WorkCommonFields {
   parent_session_id: string;
   title: string;
   runtime: import('./index.js').WorkerRuntime;
+  runtime_display_name?: string;
   status: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
   call_id: string;
   turn_usage?: {turn_id:string; total_tokens:number | null};

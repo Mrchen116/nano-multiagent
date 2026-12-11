@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { AgentPublication, ChatAttachment, ChatPermission, ChatProcessItem, ChatStreamFact, ChatToolCall } from './chat.js';
-import { cliWorkerRuntimes } from './worker-runtimes.js';
+import { isExternalCliWorkerRuntime } from './worker-runtimes.js';
 import { validateTaskCards, type TaskCardRef } from './task-graphs.js';
 
 function object(value: unknown): Record<string, unknown> {
@@ -81,7 +81,8 @@ export function decodeChatStream(value: unknown): ChatStreamFact {
     if (!Number.isSafeInteger(row.expires_at)) throw new Error('invalid chat expires_at');
     const worker = object(row.worker);
     for (const key of ['workerId', 'label']) required(worker, key);
-    if (!cliWorkerRuntimes.some(runtime => runtime === worker.runtime)) throw new Error('invalid chat worker runtime');
+    if (!isExternalCliWorkerRuntime(worker.runtime)) throw new Error('invalid chat worker runtime');
+    fields(worker, ['runtime_display_name'], 'string');
     const request = object(row.permission_request);
     for (const key of ['request_id', 'call_id', 'tool_name', 'question']) required(request, key);
     object(request.tool_input);

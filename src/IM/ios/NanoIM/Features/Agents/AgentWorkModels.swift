@@ -181,6 +181,7 @@ struct AgentWorkFocus: Decodable, Sendable {
 struct AgentActivitySession: Decodable, Identifiable, Sendable {
     let scope: String?
     let runtime: String?
+    let runtime_display_name: String?
     let has_work_records: Bool?
     var canOpenRecords: Bool { scope != "worker" || has_work_records == true }
     let session_id: String
@@ -215,6 +216,7 @@ struct AgentDelegationNode: Decodable, Identifiable, Sendable {
     }
     let scope: String?
     let runtime: String?
+    let runtime_display_name: String?
     let has_work_records: Bool?
     var canOpenRecords: Bool { scope != "worker" || has_work_records == true }
     let session_id: String

@@ -18,6 +18,7 @@ import { useState } from "react";
 
 import { authFetch } from "../../auth/auth-fetch";
 import { useTranslation } from "../../../i18n";
+import { formatWorkerRuntimeName } from "../../settings/agents/agent-work-api";
 
 import type { PermissionOption, PermissionRequest } from "../chat-types";
 
@@ -183,6 +184,7 @@ export function PermissionCard({
 
   const description = readDescription(request.tool_input);
   const formattedInput = formatToolInput(request.tool_input);
+  const workerMeta = (request as { worker?: { runtime?: string; runtime_display_name?: string | null; label?: string } }).worker;
 
   return (
     <div
@@ -193,6 +195,12 @@ export function PermissionCard({
       {/* feat-434 决策 Q3 / 原型: 待决卡无锁图标；醒目提示用脉冲圆点 + 「需要确认」。 */}
       <div className="chat-permission-header">
         <span className="chat-permission-tool-name">{request.tool_name}</span>
+        {workerMeta?.runtime && (
+          <span className="chat-permission-worker-badge" data-testid="permission-worker-runtime">
+            {formatWorkerRuntimeName(workerMeta.runtime, workerMeta.runtime_display_name)}
+            {workerMeta.label ? ` · ${workerMeta.label}` : ""}
+          </span>
+        )}
         <span className="chat-permission-hint">
           <span className="chat-permission-pulse" aria-hidden="true" />
           {t("chat.permission.hint")}

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import type { WorkerRuntime } from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime, type WorkerRuntime } from '@nano/product-contracts';
 import type { AgentConfiguration } from '../index.js';
 import { allowsComputerUseSkill } from '../capabilities.js';
 
@@ -150,8 +150,10 @@ export async function buildCliSkillContext(
   }
 
   // Codex and Antigravity natively discover project/global `.agents/skills/`; inject shared builtin skills.
-  // Claude relies on `--add-dir` plus this index for both `.agents/skills/` and shared builtin skills.
+  // Claude and local custom ACP agents receive the full allowed index (project/global/workspace + builtin)
+  // within the bounded 8 KiB budget because niche ACP agents typically do not scan `.agents/skills/` natively.
   // Prioritize active Feature-gated core skills (nano-computer-use, nano-interactive-ui) ahead of bulk lark-* bundles so they are never truncated.
+  const includeFullIndex = runtime === 'claude' || isCustomAcpWorkerRuntime(runtime);
   const interactiveUiEnabled = config?.features?.intelligent_ui !== false;
   const priority = (name: string) =>
     name === 'nano-computer-use' || (interactiveUiEnabled && name === 'nano-interactive-ui')
@@ -160,7 +162,7 @@ export async function buildCliSkillContext(
         ? 2
         : 1;
   const catalogEntries = [...resolved.values()]
-    .filter(entry => runtime === 'claude' || entry.source === 'builtin')
+    .filter(entry => includeFullIndex || entry.source === 'builtin')
     .sort((a, b) => priority(a.name) - priority(b.name) || a.name.localeCompare(b.name));
 
   const disabledOverhead = disabledSection ? Buffer.byteLength(`\n\n${disabledSection}`, 'utf8') : 0;
@@ -171,7 +173,7 @@ export async function buildCliSkillContext(
   let catalogSection = '';
   if (catalogEntries.length > 0 && catalogBudget > 64) {
     const header =
-      runtime === 'claude'
+      includeFullIndex
         ? 'Available Skills (read the referenced SKILL.md when a task matches):'
         : 'Additional shared builtin Skills (read the referenced SKILL.md when a task matches):';
     const lines: string[] = [header];

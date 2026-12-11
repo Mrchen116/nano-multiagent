@@ -73,6 +73,7 @@ export interface WorkerReadSource {
   listRecords(rootId: string): Promise<StoredWorker[]>;
   getRecord(rootId: string, workerId: string): Promise<StoredWorker | undefined>;
   getCliHistory(workerId: string): Promise<WorkerHistoryRecord | undefined>;
+  redactTextForWorker?(workerId: string, text: string): string;
 }
 
 const EXCLUDED_DSH_USER_SOURCES = new Set([
@@ -552,6 +553,7 @@ export class WorkerInspector {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.runtimeDisplayName ? { runtime_display_name: row.runtimeDisplayName } : {}),
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
       ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
         ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
@@ -603,9 +605,11 @@ export class WorkerInspector {
     const activityItems = trace.items.filter(
       (item) => item.kind === 'tool' || (item.kind === 'system' && item.is_error),
     );
+    const redactWorker = (text: string) =>
+      this.workers.redactTextForWorker ? this.workers.redactTextForWorker(row.workerId, text) : text;
     const recentActivity = activityItems.slice(-SUMMARY_ACTIVITY_LIMIT).map((item) => {
       const rawSummary = item.kind === 'tool' ? (item.summary || item.tool_name || 'tool') : item.text;
-      const safe = redactSecrets(rawSummary).text;
+      const safe = redactSecrets(redactWorker(rawSummary)).text;
       return {
         ...(item.time ? { time: item.time } : {}),
         tool_name: item.kind === 'tool' ? (item.tool_name ?? 'tool') : 'system',
@@ -632,13 +636,14 @@ export class WorkerInspector {
     const errorText = errorItemCandidate?.text || row.latestError;
     const errorFromItem = Boolean(errorItemCandidate?.text);
 
-    const reportPreview = reportText ? previewText(reportText, SUMMARY_PREVIEW_CHARS) : undefined;
-    const errorPreview = errorText ? previewText(errorText, SUMMARY_PREVIEW_CHARS) : undefined;
+    const reportPreview = reportText ? previewText(redactWorker(reportText), SUMMARY_PREVIEW_CHARS) : undefined;
+    const errorPreview = errorText ? previewText(redactWorker(errorText), SUMMARY_PREVIEW_CHARS) : undefined;
 
     return {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.runtimeDisplayName ? { runtime_display_name: row.runtimeDisplayName } : {}),
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
       ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
         ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }
@@ -703,6 +708,13 @@ export class WorkerInspector {
     const owner = this.assertRoot(root);
     const row = await this.loadOwned(owner, args.workerId);
     const trace = await this.loadTrace(owner, row);
+    const redactAll = (rawText: string): { text: string; redacted: boolean } => {
+      const workerSafe = this.workers.redactTextForWorker
+        ? this.workers.redactTextForWorker(row.workerId, rawText)
+        : rawText;
+      const result = redactSecrets(workerSafe);
+      return { text: result.text, redacted: result.redacted || workerSafe !== rawText };
+    };
 
     if (args.itemId !== undefined) {
       if (args.cursor !== undefined || args.limit !== undefined) {
@@ -716,7 +728,7 @@ export class WorkerInspector {
       if (!Number.isInteger(offset) || offset < 0) {
         throw new Error('text_offset must be a non-negative integer');
       }
-      const { text: safe, redacted } = redactSecrets(target.text);
+      const { text: safe, redacted } = redactAll(target.text);
       const totalChars = safe.length;
       const slice = safe.slice(offset, offset + READ_SLICE_CHARS);
       const nextOffset = offset + slice.length < totalChars ? offset + slice.length : undefined;
@@ -774,8 +786,8 @@ export class WorkerInspector {
 
     for (let i = eligible.length - 1; i >= 0 && selectedReversed.length < limit; i--) {
       const raw = eligible[i]!;
-      const { text: safeText, redacted: textRedacted } = redactSecrets(raw.text);
-      const safeSummary = raw.summary ? redactSecrets(raw.summary) : undefined;
+      const { text: safeText, redacted: textRedacted } = redactAll(raw.text);
+      const safeSummary = raw.summary ? redactAll(raw.summary) : undefined;
       const redacted = textRedacted || Boolean(safeSummary?.redacted);
       const totalChars = safeText.length;
       const truncated = totalChars > itemCap;
@@ -811,6 +823,7 @@ export class WorkerInspector {
       worker_id: row.workerId,
       label: redactSecrets(row.label).text,
       runtime: row.runtime as WorkerRuntime,
+      ...(row.runtimeDisplayName ? { runtime_display_name: row.runtimeDisplayName } : {}),
       ...(row.resolvedModel ?? row.requestedModel ? { model: row.resolvedModel ?? row.requestedModel } : {}),
       ...(row.resolvedReasoningEffort ?? row.requestedReasoningEffort
         ? { reasoning_effort: row.resolvedReasoningEffort ?? row.requestedReasoningEffort }

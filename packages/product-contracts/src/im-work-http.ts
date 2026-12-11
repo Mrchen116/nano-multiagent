@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { imJsonOperation } from './im-json-operation.js';
-import { workerRuntimes } from './worker-runtimes.js';
+import { workerRuntimeSchema } from './worker-runtimes.js';
 import { workObject } from './work-event-codec.js';
 import { agentHealthSummarySchema } from './agent-health.js';
 import type { WorkUsage } from './work-events.js';
@@ -23,7 +23,7 @@ const turn = z.looseObject({
   items_deferred:flag.optional(),tool_count:num.optional(),maintenance_stage:text,maintenance_title:text,model_request_state:text,
   has_background_returns:flag.optional(),background_task_type:text,
 });
-const worker = {runtime:z.enum(workerRuntimes).optional(),has_work_records:flag.optional()};
+const worker = {runtime:workerRuntimeSchema.optional(),runtime_display_name:text,has_work_records:flag.optional()};
 const session = z.looseObject({
   session_id:str,scope:str,...worker,title:text,status:text,description:text,parent_session_id:text,parent_tool_call_id:text,
   child_agent_id:text,trigger:text,job_id:text,

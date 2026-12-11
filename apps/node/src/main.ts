@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.js';
-import { NodeConfiguration } from './configuration.js';
+import { acpWorkerSecretsPath, NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
 import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
@@ -33,7 +33,7 @@ import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './work
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
-import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
@@ -69,14 +69,18 @@ const workerPath = configuredWorkerPath(config.gateway?.environment);
 const workerModelCatalog = new WorkerModelCatalogManager(
   () => configuration.ownerRoot,
   () => config,
-  () => probeDesktopWorkers(workerPath),
+  () => probeDesktopWorkers(workerPath, configuration.configuredAcpWorkers()),
   () => buildWorkerProbeEnv(config.gateway?.environment),
+  { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs() },
 );
 async function fanOutWorkerCatalog(
   catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
   workerRuntimes?: WorkerRuntime[],
 ) {
-  const resolvedCatalog = catalog ?? (await workerModelCatalog.snapshot());
+  const [resolvedCatalog, acpWorkers] = await Promise.all([
+    catalog ? Promise.resolve(catalog) : workerModelCatalog.snapshot(),
+    configuration.resolveAcpWorkerLaunchConfigs(),
+  ]);
   const registeredDshModels = registeredDshModelDescriptors(config);
   await Promise.all(
     [...runtime.partitions.values()].map(partition =>
@@ -84,6 +88,7 @@ async function fanOutWorkerCatalog(
         ? partition.runtime.request('runtime.workers.catalog.updated', {
             workerCatalog: resolvedCatalog,
             registeredDshModels,
+            acpWorkers,
             ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
           }).catch(reportError)
         : Promise.resolve(),
@@ -95,12 +100,15 @@ function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typ
   return JSON.stringify(
     catalog.map(item => ({
       runtime: item.runtime,
+      display_name: item.display_name ?? null,
       enabled: item.enabled,
       available: item.available,
       resolved_path: item.resolved_path,
+      detail: item.detail,
       model_probe_status: item.model_probe_status,
       default_model: item.default_model,
       models: item.models,
+      acp: item.acp ?? null,
     })),
   );
 }
@@ -174,6 +182,73 @@ async function applyNodeRuntimeSettings(patch: {
     return {
       worker_runtimes: catalog,
       tool_approval_model: applied.approvalModel,
+    };
+  } finally {
+    admissions--;
+  }
+}
+async function applyNodeAcpWorkerUpsert(
+  runtimeId: CustomAcpWorkerRuntime,
+  input: CustomAcpWorkerUpsertInput,
+) {
+  if (updateHolding) {
+    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
+  }
+  admissions++;
+  try {
+    const applied = await configuration.upsertAcpWorker(runtimeId, input);
+    if (applied.workerRuntimesChanged) {
+      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
+      const allProjectedAgents = new Set<AgentConfiguration>([
+        ...agents,
+        ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+      ]);
+      for (const agentCfg of allProjectedAgents) {
+        agentCfg.workerRuntimes = [...applied.workerRuntimes];
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+      }
+    }
+    const catalog = await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
+    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
+    notifyImCapabilitiesChanged();
+    const catalogItem = catalog.find(item => item.runtime === applied.runtimeId);
+    if (!catalogItem) {
+      throw Object.assign(new Error('Saved custom ACP worker missing from catalog'), {
+        error_code: 'acp_worker_upsert_failed',
+      });
+    }
+    return {
+      worker_runtimes: catalog,
+      catalog_item: catalogItem,
+    };
+  } finally {
+    admissions--;
+  }
+}
+async function applyNodeAcpWorkerDelete(runtimeId: CustomAcpWorkerRuntime) {
+  if (updateHolding) {
+    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
+  }
+  admissions++;
+  try {
+    const applied = await configuration.deleteAcpWorker(runtimeId);
+    if (applied.workerRuntimesChanged) {
+      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
+      const allProjectedAgents = new Set<AgentConfiguration>([
+        ...agents,
+        ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+      ]);
+      for (const agentCfg of allProjectedAgents) {
+        agentCfg.workerRuntimes = [...applied.workerRuntimes];
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+      }
+    }
+    await workerModelCatalog.removeRuntime(applied.runtimeId);
+    const catalog = await workerModelCatalog.snapshot();
+    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
+    notifyImCapabilitiesChanged();
+    return {
+      worker_runtimes: catalog,
     };
   } finally {
     admissions--;
@@ -326,7 +401,10 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           return [agent.agentId, {revision:state.revision, disabled:state.desired==='disabled', disabledThroughRevision:state.disabled_through_revision}];
         }));
         const stops = store.controls().filter(intent => intent.action === 'task-stop' && partition.agents.some(agent => agent.agentId === intent.binding.agentId));
-        const workerCatalog = await workerModelCatalog.snapshot();
+        const [workerCatalog, acpWorkers] = await Promise.all([
+          workerModelCatalog.snapshot(),
+          configuration.resolveAcpWorkerLaunchConfigs(),
+        ]);
         await rpc.request('initialize', { protocol: 1, recoveryMarkers: true,
           ownerTimezone: proactiveCoordinator.effectiveTimeZone(),
           ...(logicalClock ? { initialLogicalNowMs: logicalClock.now() } : {}),
@@ -337,9 +415,11 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           }), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
+          acpWorkers,
           providers: providerProfiles(config.llm).providers,
           nodeDshHome: home,
           channelKeyPath: join(dirname(configPath), 'channel-credentials-v1.pem'),
+          acpWorkerSecretsPath: acpWorkerSecretsPath(configuration.ownerRoot),
           pendingConfigurations: operations?.pending().filter(item => partition.agents.some(agent => agent.agentId === item.candidate.agent_id)).map(item => ({operationId: item.intent.operation_id, fingerprint: item.intent.candidate_fingerprint, config: configuration.runtime(item.candidate)})) ?? [],
           bindings: store.bindings().filter(binding => partition.agents.some(agent => agent.agentId === binding.agentId)).map(({ conversationId: _, ...binding }) => binding) });
       },
@@ -660,6 +740,35 @@ const handlers:NodeHandlers = {
         error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
           ? (error as { error_code: string }).error_code
           : 'runtime_settings_update_failed';
+      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  'node.acp_workers.upsert':async input=>{
+    try {
+      return await applyNodeAcpWorkerUpsert(input.runtime_id, {
+        display_name: input.display_name,
+        command: input.command,
+        args: input.args,
+        mode: input.mode,
+        env_updates: input.env_updates,
+        enable: input.enable,
+      });
+    } catch (error) {
+      const errorCode =
+        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+          ? (error as { error_code: string }).error_code
+          : 'acp_worker_upsert_failed';
+      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  'node.acp_workers.delete':async input=>{
+    try {
+      return await applyNodeAcpWorkerDelete(input.runtime_id);
+    } catch (error) {
+      const errorCode =
+        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
+          ? (error as { error_code: string }).error_code
+          : 'acp_worker_delete_failed';
       return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
     }
   },
@@ -1365,6 +1474,8 @@ const localBridge = new LocalNodeBridge({
   refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
   updateHolding: () => Boolean(updateHolding),
   updateRuntimeSettings: applyNodeRuntimeSettings,
+  upsertAcpWorker: applyNodeAcpWorkerUpsert,
+  deleteAcpWorker: applyNodeAcpWorkerDelete,
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;

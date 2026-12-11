@@ -15,6 +15,8 @@ struct WorkerModelOption: Codable, Sendable, Equatable, Identifiable {
 
 struct WorkerRuntimeCatalogItem: Codable, Sendable, Equatable, Identifiable {
     var runtime: String
+    var display_name: String? = nil
+    var source: String? = nil
     var enabled: Bool
     var available: Bool
     var resolved_path: String? = nil

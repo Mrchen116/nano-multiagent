@@ -24,7 +24,7 @@ struct NodeRuntimeSettingsDraft: Equatable, Sendable {
     }
 
     func payload() -> [String: JSONValue] {
-        let ordered = WorkerRuntimeOrder.all.filter { worker_runtimes.contains($0) }
+        let ordered = WorkerRuntimeOrder.ordered(worker_runtimes)
         let trimmedApproval = tool_approval_model.trimmingCharacters(in: .whitespacesAndNewlines)
         return [
             "worker_runtimes": .array(ordered.map(JSONValue.string)),
@@ -35,17 +35,52 @@ struct NodeRuntimeSettingsDraft: Equatable, Sendable {
 
 enum WorkerRuntimeOrder {
     static let all = ["dsh", "codex", "claude", "antigravity"]
+
+    static func isCustomAcp(_ runtime: String) -> Bool {
+        runtime.hasPrefix("acp:") && runtime.count > 4
+    }
+
+    static func ordered(_ runtimes: [String]) -> [String] {
+        var seen = Set<String>()
+        var builtins: [String] = []
+        var customs: [String] = []
+        for rt in all where runtimes.contains(rt) {
+            if seen.insert(rt).inserted { builtins.append(rt) }
+        }
+        for rt in runtimes where !seen.contains(rt) {
+            if seen.insert(rt).inserted { customs.append(rt) }
+        }
+        customs.sort()
+        return builtins + customs
+    }
+
     static func defaultRuntime(for allowed: [String]) -> String {
         if allowed.contains("dsh") { return "dsh" }
         return allowed.first ?? "dsh"
     }
-    static func displayName(_ runtime: String) -> String {
+
+    static func displayName(
+        _ runtime: String,
+        catalog: [WorkerRuntimeCatalogItem]? = nil,
+        snapshotName: String? = nil
+    ) -> String {
+        if let snap = snapshotName?.trimmingCharacters(in: .whitespacesAndNewlines), !snap.isEmpty {
+            return snap
+        }
         switch runtime {
         case "dsh": return L("内置默认引擎", "Built-in default engine")
         case "codex": return "Codex CLI"
         case "claude": return "Claude Code"
         case "antigravity": return "Antigravity CLI"
-        default: return runtime
+        default:
+            if let catalogName = catalog?.first(where: { $0.runtime == runtime })?.display_name?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !catalogName.isEmpty {
+                return catalogName
+            }
+            if isCustomAcp(runtime) {
+                return String(runtime.dropFirst(4))
+            }
+            return runtime
         }
     }
 }
@@ -191,18 +226,19 @@ struct AgentDraft: Equatable, Sendable {
         if policy.allowed_runtimes.isEmpty {
             return L("至少需要保留 1 个允许使用的执行引擎。", "At least one background engine must be enabled.")
         }
+        let catalog = capabilities?.worker_runtimes ?? []
         let revoked = revokedWorkerRuntimes(capabilities: capabilities, serverRevoked: serverRevoked)
         if !revoked.isEmpty {
-            let names = revoked.map(WorkerRuntimeOrder.displayName).joined(separator: L("、", ", "))
+            let names = revoked.map { WorkerRuntimeOrder.displayName($0, catalog: catalog) }.joined(separator: L("、", ", "))
             return L("以下引擎已被节点停用：\(names)。请先移除已停用引擎后再保存。", "Disabled on node: \(names). Remove them before saving.")
         }
         if !policy.allowed_runtimes.contains(policy.default_runtime) {
             return L("默认执行引擎必须在已勾选的引擎范围内。", "Default engine must be one of the enabled engines.")
         }
-        let catalog = capabilities?.worker_runtimes ?? []
         for rt in policy.allowed_runtimes {
             guard let mp = policy.runtime_models?[rt] else { continue }
             let catalogEntry = catalog.first(where: { $0.runtime == rt })
+            let label = WorkerRuntimeOrder.displayName(rt, catalog: catalog)
             let agentBaseDshDefault = default_model.isEmpty ? capabilities?.platform_default_model : default_model
             let entryDefault = rt == "dsh"
                 ? (agentBaseDshDefault ?? catalogEntry?.default_model)
@@ -210,13 +246,13 @@ struct AgentDraft: Equatable, Sendable {
             let effectiveDefault = mp.default_model ?? entryDefault
             if let whitelist = mp.allowed_models {
                 if whitelist.isEmpty {
-                    return L("\(WorkerRuntimeOrder.displayName(rt)) 已开启模型白名单，请至少选择 1 个允许模型。", "\(WorkerRuntimeOrder.displayName(rt)) uses an allowlist; select at least one allowed model.")
+                    return L("\(label) 已开启模型白名单，请至少选择 1 个允许模型。", "\(label) uses an allowlist; select at least one allowed model.")
                 }
                 if let explicit = mp.default_model, !whitelist.contains(explicit) {
-                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的默认模型不在允许白名单内。", "\(WorkerRuntimeOrder.displayName(rt)) default model must be in the allowlist.")
+                    return L("\(label) 的默认模型不在允许白名单内。", "\(label) default model must be in the allowlist.")
                 }
                 if effectiveDefault == nil || !whitelist.contains(effectiveDefault!) {
-                    return L("\(WorkerRuntimeOrder.displayName(rt)) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(WorkerRuntimeOrder.displayName(rt)) allowlist excludes the engine default; pick a default model from the allowlist.")
+                    return L("\(label) 的允许白名单不包含引擎默认模型，请在白名单中指定一个默认模型。", "\(label) allowlist excludes the engine default; pick a default model from the allowlist.")
                 }
             }
             if let effort = mp.reasoning_effort, !effort.isEmpty,
@@ -225,7 +261,7 @@ struct AgentDraft: Equatable, Sendable {
                let targetOpt = catalogEntry.models.first(where: { $0.id == effectiveDefault }),
                let supported = targetOpt.reasoning_efforts, !supported.isEmpty,
                !supported.contains(effort) {
-                return L("\(WorkerRuntimeOrder.displayName(rt)) 的推理强度「\(effort)」不被当前模型支持。", "\(WorkerRuntimeOrder.displayName(rt)) reasoning effort \"\(effort)\" is not supported by the selected model.")
+                return L("\(label) 的推理强度「\(effort)」不被当前模型支持。", "\(label) reasoning effort \"\(effort)\" is not supported by the selected model.")
             }
         }
         return nil
