@@ -2,7 +2,7 @@
 
 Nano Personal Assistant（前端产品名 Crewden）是一套在用户自己的节点上运行、配置和协作多个长期 Agent（含专属个人助手 PA 与独立数字员工）的个人与团队助手产品。
 
-- **多端统一入口**：Web IM 是默认浏览器入口，同时提供 macOS / Windows 桌面客户端与原生 iOS 客户端；中心 IM 负责账号、空间、会话、消息、任务卡、Work 轨迹与 Agent/节点配置。
+- **多端统一入口**：Web IM 是默认浏览器入口，同时提供 macOS / Windows 桌面客户端与原生 iOS 客户端；中心 IM 负责账号、团队、会话、消息、任务卡、Work 轨迹与 Agent/节点配置。
 - **Node Gateway 本地执行**：Gateway 运行在用户自己的电脑（Node）上，主动连接 IM，接收消息并在本机托管执行 Agent 与外部渠道，再将回复与事件送回对应入口。
 - **长期主体与协作分工**：每个 Agent 拥有稳定身份、独立私有目录（Agent Home：`~/.nanoassistant/agents/<agentId>/`，存放 `ROLE.md`、正式文档记忆 `memory/`、插件与工作流）、项目工作区（可按需与其他 Agent 共用同一代码仓而不污染仓库）、skills、tools 与运行 features；按工作模式分为 `global`（跨聊天连续主体，含 PA 与全局数字员工）与 `single_thread`（按会话隔离上下文）。
 - **外部渠道扩展**：支持在 Web IM 中托管配置飞书与个人微信，把日常消息和审批延伸到外部 IM，但不是使用产品的前置条件。
