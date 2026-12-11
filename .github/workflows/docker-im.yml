@@ -319,9 +319,9 @@ jobs:
 
           TAR_BALL="$(sudo sh -c 'ls "$1"/crewden-im-migration-*.tar.gz | head -n1' _ "$MIG_WORK/exports")"
           sudo test -f "$TAR_BALL"
-          sudo tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
-          sudo chown -R 0:0 "$MIG_WORK/extracted/crewden-im-migration"
-          sudo chmod 600 \
+          sudo chown "$(id -u):$(id -g)" "$TAR_BALL"
+          tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
+          chmod 600 \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3" \
             "$MIG_WORK/extracted/crewden-im-migration/seed-data/.im_jwt_secret"
 
