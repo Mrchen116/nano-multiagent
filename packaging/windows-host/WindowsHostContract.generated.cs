@@ -38,6 +38,7 @@ internal sealed class WindowsHostCall {
     public string ArgUrl { get { return Get("url"); } }
     public string ArgMessage { get { return Get("message"); } }
     public string ArgDirectory { get { return Get("directory"); } }
+    public string ArgRepair { get { return Get("repair"); } }
     public string ArgConfig { get { return Get("config"); } }
     public string ArgGraceMs { get { return Get("graceMs"); } }
     public string ArgEncodedOrigin { get { return Get("encodedOrigin"); } }
@@ -78,7 +79,7 @@ internal sealed class WindowsHostCall {
             case BootFiletime: return new WindowsHostCall(args, new string[] {}, 0, @"^[0-9]+$", false, desktop);
             case OpenBrowser: return new WindowsHostCall(args, new string[] {"url"}, 1, @"^$", false, desktop);
             case ConfirmTransfer: return new WindowsHostCall(args, new string[] {"message"}, 1, @"^(yes|no)$", false, desktop);
-            case PrivateDirectory: return new WindowsHostCall(args, new string[] {"directory"}, 1, @"^$", false, desktop);
+            case PrivateDirectory: return new WindowsHostCall(args, new string[] {"directory", "repair"}, 1, @"^$", false, desktop);
             case Serve: return new WindowsHostCall(args, new string[] {"config", "graceMs", "encodedOrigin"}, 2, @"^$", false, desktop);
             case Worker: return new WindowsHostCall(args, new string[] {"config", "operation", "package"}, 3, @"^$", false, desktop);
             case LaunchWorker: return new WindowsHostCall(args, new string[] {"config", "operation", "pid", "birth"}, 4, @"^$", false, desktop);

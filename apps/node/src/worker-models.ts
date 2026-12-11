@@ -19,7 +19,7 @@ import {
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts';
-import { buildSafeWindowsBatchSpawn, isWindowsBatch, SecretRedactionRegistry } from '@nano/dsh-integration/client';
+import { buildSafeWindowsBatchSpawn, isWindowsBatch, SecretRedactionRegistry, terminateRuntimeTree } from '@nano/dsh-integration/client';
 import { atomicPrivate } from './lifecycle.js';
 import { acpWorkerConfigFingerprint, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { defaultReasoning, supportedReasoningLevels } from './providers.js';
@@ -191,15 +191,24 @@ export async function writeWorkerModelsCache(ownerRoot: string, cache: WorkerMod
   await atomicPrivate(workerModelsCachePath(ownerRoot), JSON.stringify(cache, null, 2) + '\n');
 }
 
-function killQuietly(proc: ChildProcess | undefined): void {
-  if (!proc || proc.exitCode !== null || proc.killed) return;
+async function stopProbe(proc: ChildProcess): Promise<void> {
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    // The direct child of a batch probe is cmd.exe. Killing it first orphans the CLI.
+    try {
+      await terminateRuntimeTree(proc.pid);
+    } catch (error) {
+      if (proc.exitCode === null && proc.signalCode === null) throw error;
+    }
+    return;
+  }
   try {
     proc.kill('SIGTERM');
   } catch {
     // Ignore exit race.
   }
   const force = setTimeout(() => {
-    if (proc.exitCode === null && !proc.killed) {
+    if (proc.exitCode === null && proc.signalCode === null) {
       try {
         proc.kill('SIGKILL');
       } catch {
@@ -249,8 +258,7 @@ function probeJsonRpcCli(
       settled = true;
       clearTimeout(timer);
       rl?.close();
-      killQuietly(proc);
-      resolvePromise(value);
+      resolvePromise(stopProbe(proc).then(() => value, () => null));
     };
 
     const proc = spawnForProbe(executable, args, cwd, env);
@@ -439,8 +447,7 @@ function probeClaudeModels(
       settled = true;
       clearTimeout(timer);
       rl?.close();
-      killQuietly(proc);
-      resolvePromise(value);
+      resolvePromise(stopProbe(proc).then(() => value, () => null));
     };
 
     const args = ['--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json'];
@@ -710,8 +717,9 @@ export async function probeAcpV1Models(
         settled = true;
         clearTimeout(timer);
         rl?.close();
-        killQuietly(proc);
-        resolvePromise(value);
+        resolvePromise(stopProbe(proc).then(() => value, (): AcpModelProbeOutcome => ({
+          outcome: 'handshake_failed', default_model: null, models: [], detail: '无法结束引擎探测进程',
+        })));
       };
 
       const proc = spawnForProbe(executable, args, probeDir, env);

@@ -10,6 +10,10 @@ on:
       - 'scripts/publish-node-release.mjs'
       - 'apps/node/**'
       - 'tests/integration/windows-worker-launch.test.mjs'
+      - 'scripts/migrate_role_memory.py'
+      - 'scripts/migrate_dreaming_protocol.py'
+      - 'tests/unit/test_role_memory_migration.py'
+      - 'tests/unit/test_dreaming_protocol_migration.py'
       - 'packages/channels/**'
       - 'packages/dsh-integration/**'
       - 'packages/personal-assistant/**'
@@ -64,6 +68,18 @@ jobs:
       - name: Exercise desktop-discovered CLI workers
         working-directory: src
         run: node --test tests/integration/windows-worker-launch.test.mjs
+      - name: Exercise Windows update publication, workspace recovery and plugin paths
+        working-directory: src
+        run: >-
+          pnpm exec vitest run apps/node/tests/desktop-update-publication.test.ts
+          apps/node/tests/windows-directory-recovery.test.ts apps/node/tests/device-binding.test.ts
+          apps/node/tests/event-plugin-host.test.ts
+      - name: Exercise offline migrations on NTFS
+        working-directory: src
+        run: |
+          python -m pip install "PyYAML>=6,<7" "pytest>=8,<9" pytest-timeout pytest-asyncio
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests/unit/test_role_memory_migration.py tests/unit/test_dreaming_protocol_migration.py
       - name: Build installer and locked archives
         working-directory: src
         run: ./scripts/build-windows-installer.ps1

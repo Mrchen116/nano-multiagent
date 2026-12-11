@@ -54,9 +54,15 @@ internal static class GatewayHost {
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
                     var dir = new DirectoryInfo(call.ArgDirectory);
-                    // An explicit config path may sit in an existing user directory.
-                    // Only the product's own newly created connection directory is re-ACL'd.
                     if (!dir.Exists) dir.Create(acl);
+                    else if (call.ArgRepair == "managed") {
+                        // Repair existing product connection roots, never an explicit shared config parent.
+                        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("Refusing to change the ACL of a linked connection directory");
+                        var section = AccessControlSections.Access;
+                        if (dir.GetAccessControl(section).GetSecurityDescriptorSddlForm(section) != acl.GetSecurityDescriptorSddlForm(section))
+                            dir.SetAccessControl(acl);
+                    }
                     return 0;
             }
             string config = Path.GetFullPath(call.ArgConfig);

@@ -822,7 +822,7 @@ impl Store {
             let peak = peak + if self.marker().exists() { allocated(&self.marker())? } else { 0 };
             assert!(peak <= LIMIT, "history directory peaked at {peak} bytes");
         }
-        fs::rename(staging, target)?;
+        crate::file_io::rename_with_retry(&staging, &target)?;
         if protected {
             self.unmark()?;
         }

@@ -1,6 +1,7 @@
 """Migration verification uses synthetic offline copies, never real user data."""
 
 import json
+import os
 from pathlib import Path
 import stat
 from unittest.mock import patch
@@ -21,6 +22,7 @@ def fixture(tmp_path):
     (memory / "custom/fact.md").write_bytes(b"custom source")
     (memory / ".git").mkdir()
     (memory / ".git/config").write_bytes(b"git metadata")
+    (memory.parent / "config.yaml").write_bytes("description: 企业助手".encode())
     config = tmp_path / "node.yaml"
     config.write_text(
         yaml.safe_dump(
@@ -68,8 +70,9 @@ def test_preserves_bytes_permissions_choices_and_progress_on_repeat(tmp_path):
         migration.snapshot(backup / "memory")
     ) == migration.contents(before)
     assert (backup / "node-config.original").read_bytes() == original
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o700
-    assert stat.S_IMODE((backup / "memory/USER.md").stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+        assert stat.S_IMODE((backup / "memory/USER.md").stat().st_mode) == 0o600
     assert "偏好" not in (memory / "MEMORY.md").read_text()
     assert "memory-backups/test/memory" in (memory / "MEMORY.md").read_text()
     agent = yaml.safe_load(config.read_text())["agents"][0]
