@@ -157,3 +157,10 @@ it('rolls back membership, resources and the migration marker when conversion fa
     expect(retry.prepare("SELECT space_id FROM conversations WHERE id='chat'").get()).toEqual({ space_id: 'company:default' });
   } finally { retry.close(); }
 });
+
+it.each([false,true])('does not read retired registration settings for a brand-new instance (solo=%s)', soloMode => {
+  vi.stubEnv('IM_REGISTRATION_MODE','obsolete');
+  const db=openDatabase(':memory:',{soloMode});
+  try { expect(db.prepare('SELECT public_application_enabled FROM team_settings').get()).toEqual({public_application_enabled:0}); }
+  finally { db.close(); }
+});

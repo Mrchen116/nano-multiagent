@@ -42,11 +42,11 @@
 `/tmp/feat934-context-evidence/live-pa/`：
 
 - `session-final.v4.jsonl.zstd` / `session-final.jsonl`：本轮原生完整轨迹副本；原始路径写在 `session-path.txt`。
-- `model-tool-result-seq37.txt` / `seq45.txt` / `seq109.txt` / `seq149.txt`：实际投影给后续模型步骤的手册、选项与创建结果。
+- `model-tool-result-seq37.txt`、`model-tool-result-seq45.txt`、`model-tool-result-seq109.txt`、`model-tool-result-seq149.txt`：实际投影给后续模型步骤的手册、选项与创建结果。
 - `q1-observed.json`、`q2-observed.json`、`create-confirm-observed.json`：正式聊天接口回读的用户消息与 PA 回复。
 - `created-agent-config.json`、`created-ROLE.md`：创建后的产品与本机持久结果。
 - `evidence-index.json`、`source-sha256.json`：事件定位、版本摘要及相关源码 hash。
 
-本机 LLM_PROXY 当前未开启 request logging，未为本次验证重启或改变代理；这部分不声称持有 provider 上游 wire 日志。输入核验依据可还原原生请求的 system/message、按 prune 事件投影后的 tool/result、后续 request/header、实际模型调用与产品结果。实际加载的 `web-im-and-agents.md` 与最终 source 仅一个二级标题有差异（“账号、空间与协作权限”→“账号、团队与协作权限”）；正文一致，属于不改变语义的标题收敛，保留证据。其余两份实际加载文件 hash 与 source 一致。
+本机 LLM_PROXY 当前未开启 request logging，未为本次验证重启或改变代理；这部分不声称持有 provider 上游 wire 日志。输入核验依据可还原原生请求的 system/message、按 prune 事件投影后的 tool/result、后续 request/header、实际模型调用与产品结果。实际加载的 `web-im-and-agents.md` 与最终 source 仅一个小节标题有差异（“账号、空间与协作权限”→“账号、团队与协作权限”）；正文一致，属于不改变语义的标题收敛，保留证据。其余两份实际加载文件 hash 与 source 一致。
 
 验证助手及隔离服务保留供独立审查，生命周期由主 Agent 集中管理，待依赖现场的 reviewer 收口后随测试资源回收；本 worker 未停服或删除运行现场。

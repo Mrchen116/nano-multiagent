@@ -6,6 +6,7 @@ import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avata
 import { composerStoreFor, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
 import { invalidateAuthConfig } from "../auth/use-auth-config";
 import { useAuthStore } from "../auth/auth-store";
+import { getMe } from "../auth/auth-api";
 import { getChatCacheGeneration, removeConversationFromCache, saveConversationsCache } from "./chat-list-cache";
 import type { Conversation } from "./chat-types";
 import { retireChatReadCache } from "./chat-read-cache";
@@ -42,9 +43,11 @@ export function useMembershipCache() {
           pending = false;
           const userId = useAuthStore.getState().user?.id;
           const cacheGen = userId ? getChatCacheGeneration(userId) : undefined;
-          const conversations = await listConversations();
+          const [conversations, currentUser] = await Promise.all([listConversations(), getMe()]);
           if (disposed || useAuthStore.getState().user?.id !== userId) continue;
           if (pending) continue;
+          useAuthStore.getState().replaceUser(currentUser);
+          window.dispatchEvent(new Event("crewden:workspaces-updated"));
           const visible = new Set(conversations.map(c => c.id));
           const previous = client.getQueryData<Conversation[]>(["chat", "conversations"]) ?? [];
           for (const chat of previous) {
@@ -77,17 +80,16 @@ export function useMembershipCache() {
       if (event.eventType === "team.settings_changed") {
         invalidateAuthConfig();
         void client.invalidateQueries({ queryKey: ["team", "settings"] });
-        const current = useAuthStore.getState().user;
-        if (current?.team && typeof event.payload.name === "string" && typeof event.payload.public_application_enabled === "boolean") {
-          useAuthStore.getState().replaceUser({ ...current, team: {
-            ...current.team, name: event.payload.name, public_application_enabled: event.payload.public_application_enabled,
-          } });
-          window.dispatchEvent(new Event("crewden:workspaces-updated"));
-        }
+        void refresh(true).catch(() => {});
+        return;
+      }
+      if (event.eventType === "team.join_requests_changed") {
+        void refresh(true).catch(() => {});
         return;
       }
       if (event.eventType === "contacts.changed") {
         resetVisibleContacts();
+        void refresh(true).catch(() => {});
         return;
       }
       if (event.eventType === "user.profile_updated") {

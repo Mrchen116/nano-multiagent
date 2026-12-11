@@ -868,6 +868,8 @@ final class ChatStore {
                 correctForegroundContent(epoch: token)
                 let events = try await stream.connect(after: cursor ?? sync.max_event_id)
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
+                _ = try? await client.session.updateUser()
+                guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
@@ -1419,6 +1421,9 @@ final class ChatStore {
                      try await $0.applyEvent($1, write: $2)
                  }) async {
         let data = event.data ?? .null
+        if ["team.settings_changed", "team.join_requests_changed", "contacts.changed"].contains(event.event_type) {
+            _ = try? await client.session.updateUser()
+        }
         if event.event_type == "contacts.changed" {
             NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
         }

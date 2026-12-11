@@ -305,9 +305,9 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
         db.exec(`UPDATE ${table} SET space_id='company:default' WHERE space_id LIKE 'personal:%'`);
       }
       const soloMode = options.soloMode ?? (process.env.IM_SOLO_MODE === '1');
-      const wasOpen = (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
+      const wasOpen = Boolean(firstHuman) && !soloMode && (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
       db.prepare('INSERT INTO team_settings(singleton,name,public_application_enabled,updated_at) VALUES(1,NULL,?,?)')
-        .run(firstHuman && !soloMode && wasOpen ? 1 : 0, new Date().toISOString());
+        .run(wasOpen ? 1 : 0, new Date().toISOString());
     });
     db.exec("COMMIT");
   } catch (error) {
