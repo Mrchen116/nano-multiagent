@@ -457,7 +457,7 @@ export function OnboardingPage() {
                             <span className={`onboarding-cli-dot ${ready ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
                             <span className="onboarding-cli-item-main">
                               <strong>
-                                {cliRuntimeName(rt, entry)}
+                                <span className="onboarding-cli-name">{cliRuntimeName(rt, entry)}</span>
                                 {isCustom && <span className="onboarding-cli-tag">ACP</span>}
                               </strong>
                               <small>{statusText}</small>

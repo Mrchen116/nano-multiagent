@@ -35,16 +35,25 @@ function sameRuntimeSet(a: readonly WorkerRuntime[], b: readonly WorkerRuntime[]
   return a.every((rt, idx) => rt === b[idx]);
 }
 
+function formatAcpInUseByMainAgentError(detail: string, zh: boolean): string {
+  const match = detail.match(/used as main_runtime by:\s*(.+?)\.\s*Switch/i);
+  const agents = match?.[1]?.trim();
+  if (agents) {
+    return zh
+      ? `该自定义 ACP 引擎正被以下助手用作主运行引擎，无法删除：${agents}。请先将这些助手切换为其他主运行引擎后再删除。`
+      : `This custom ACP engine is used as main runtime by: ${agents}. Switch those assistants to another main runtime first.`;
+  }
+  return zh
+    ? "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
+    : detail || "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.";
+}
+
 function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string, fallbackEn: string): string {
   const code = err instanceof AgentConfigRequestError ? err.code : null;
   const status = err instanceof AgentConfigRequestError ? err.status : null;
   const detail = err instanceof AgentConfigRequestError ? getAgentConfigRequestDetail(err) : "";
   if (code === "acp_worker_in_use_by_main_agent") {
-    return detail
-      ? (zh ? `该自定义 ACP 引擎正被以下助手用作主运行引擎，无法删除：${detail}` : detail)
-      : (zh
-          ? "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
-          : "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.");
+    return formatAcpInUseByMainAgentError(detail, zh);
   }
   if (code === "cannot_delete_last_enabled_runtime") {
     return zh
@@ -469,7 +478,7 @@ export function NodeRuntimeSettingsSection({
                             className="node-runtime-inline-btn danger"
                             disabled={busy}
                             data-testid={`confirm-delete-acp-${rt}`}
-                            onClick={() => void deleteAcpMutation.mutateAsync(rt)}
+                            onClick={() => deleteAcpMutation.mutate(rt)}
                           >
                             {deleteAcpMutation.isPending ? text("删除中…", "Deleting…") : text("确认删除", "Confirm")}
                           </button>

@@ -59,6 +59,45 @@ export const pluginInspectTools = ['cordis_inspect_list', 'cordis_inspect_query'
 export const contextWindowTools = ['notes', 'history', 'new_context', 'get_context_remaining'] as const;
 /** Tools natively satisfied by external CLI main runtimes without requiring DSH built-in tool IDs. */
 export const cliNativeSatisfiedTools = ['read', 'skill'] as const;
+/** Full set of Nano host/native tool IDs recognized when an Agent runs on an external CLI / custom ACP main runtime. */
+export const externalCliSupportedTools = [
+  'inbox',
+  'conversations',
+  'read_messages',
+  'search_messages',
+  'threads',
+  'download_attachment',
+  'send_message',
+  'events',
+  'propose_event_source',
+  'task_graph',
+  'schedule_create',
+  'schedule_list',
+  'schedule_view',
+  'schedule_edit',
+  'delegate_worker',
+  'read_worker',
+  'external_credential',
+  'dynamic_mcp',
+  'memory_maintenance',
+  'computer_use',
+  'read',
+  'skill',
+  'agent_creation',
+  'agent_management',
+] as const;
+const externalCliSupportedToolSet = new Set<string>(externalCliSupportedTools);
+const personalOnlyCliTools = new Set<string>(['agent_creation', 'agent_management']);
+
+/** Filter a static tool allowlist to tools supported by the target `main_runtime`. */
+export function filterToolsForMainRuntime(
+  tools: readonly string[],
+  mainRuntime: MainAgentRuntime = 'dsh',
+  role: 'root' | 'personal' | 'subagent' = 'root',
+): string[] {
+  if (mainRuntime === 'dsh') return [...tools];
+  return tools.filter(name => externalCliSupportedToolSet.has(name) && (role === 'personal' || !personalOnlyCliTools.has(name)));
+}
 export const featureDependencies: FeatureDependency[] = [
   {key: 'intelligent_ui', default_on: true, requires: {features: [], tools: ['send_message', 'skill'], skills: ['nano-interactive-ui']}},
   {key: 'plugin_management', dshOnly: true, default_on: true, requires: {features: [], tools: ['plugin_manager', ...pluginInspectTools], skills: ['nano-plugin-development']}},
@@ -217,19 +256,21 @@ export function effectiveSelectedTools(draft: CapabilityDraft, catalog: Capabili
   return [...new Set(base)];
 }
 
-/** Strip mode-fixed, context-plugin, and workspace-plugin tool names from persisted static allowlists. */
+/** Strip mode-fixed, context-plugin, workspace-plugin, and DSH-only tool names from persisted static allowlists. */
 export function sanitizeStaticToolAllowlist(
   tools: readonly string[],
   workMode?: string,
   role: 'root' | 'personal' | 'subagent' = 'root',
   workspaceToolNames: Iterable<string> = [],
+  mainRuntime: MainAgentRuntime = 'dsh',
 ): string[] {
   const excluded = new Set<string>([
     ...fixedTools(workMode, role, false),
     ...contextWindowTools,
     ...workspaceToolNames,
   ]);
-  return [...new Set(tools.map(name => name.trim()).filter(name => Boolean(name) && !excluded.has(name)))];
+  const base = [...new Set(tools.map(name => name.trim()).filter(name => Boolean(name) && !excluded.has(name)))];
+  return filterToolsForMainRuntime(base, mainRuntime, role);
 }
 
 const requiredKey = {feature: 'features', tool: 'tools', skill: 'skills'} as const;

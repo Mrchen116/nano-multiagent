@@ -1,16 +1,5 @@
-import { sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
+import { filterToolsForMainRuntime, sanitizeStaticToolAllowlist } from "@nano/product-contracts/capabilities";
 import type { AgentWorkerPolicy, CapabilitySnapshot, MainAgentRuntime, NodeAgentCreateRequest } from "./im-agent-config-api";
-
-const DSH_ONLY_TOOLS = new Set([
-  "notes",
-  "history",
-  "new_context",
-  "get_context_remaining",
-  "workflow",
-  "plugin_manager",
-  "cordis_inspect_list",
-  "cordis_inspect_query",
-]);
 
 type EditableFields = Pick<NodeAgentCreateRequest,
   "display_name" | "description" | "features" | "skills" | "tool_allowlist" | "work_mode" | "main_runtime" | "default_model" | "model_fallbacks" | "approval_mode" | "worker_policy"
@@ -43,6 +32,7 @@ export function stripDshFromWorkerPolicy(
 export function patchForMainRuntimeChange<T extends Pick<EditableFields, "features" | "tool_allowlist" | "worker_policy" | "approval_mode" | "model_fallbacks">>(
   draft: T,
   nextRuntime: MainAgentRuntime,
+  personal = false,
 ): Partial<NodeAgentCreateRequest> {
   if (nextRuntime === "dsh") {
     return {
@@ -53,7 +43,7 @@ export function patchForMainRuntimeChange<T extends Pick<EditableFields, "featur
   }
   const nextFeatures = { ...(draft.features ?? {}) };
   delete nextFeatures.plugin_management;
-  const nextTools = (draft.tool_allowlist ?? []).filter((name) => !DSH_ONLY_TOOLS.has(name));
+  const nextTools = filterToolsForMainRuntime(draft.tool_allowlist ?? [], nextRuntime, personal ? "personal" : "root");
   return {
     main_runtime: nextRuntime,
     default_model: null,
@@ -71,7 +61,8 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
   const mainRuntime: MainAgentRuntime = draft.main_runtime ?? "dsh";
   const defaultModel = draft.default_model?.trim() || null;
   const workspaceTools = (capabilities?.tools ?? []).filter(tool => tool.source_group === "workspace").map(tool => tool.name);
-  const rawTools = sanitizeStaticToolAllowlist(draft.tool_allowlist, draft.work_mode, personal ? "personal" : "root", workspaceTools);
+  const role = personal ? "personal" : "root";
+  const cleanTools = sanitizeStaticToolAllowlist(draft.tool_allowlist, draft.work_mode, role, workspaceTools, mainRuntime);
   const features = { ...(draft.features ?? {}) };
   if (mainRuntime !== "dsh") {
     delete features.plugin_management;
@@ -82,7 +73,7 @@ export function normalizedAgentFields(draft: EditableFields, capabilities?: Capa
     ...(draft.main_runtime !== undefined ? { main_runtime: draft.main_runtime } : {}),
     features,
     skills: [...new Set(draft.skills.map(name => name.trim()).filter(Boolean))],
-    tool_allowlist: mainRuntime === "dsh" ? rawTools : rawTools.filter((name) => !DSH_ONLY_TOOLS.has(name)),
+    tool_allowlist: cleanTools,
     default_model: defaultModel,
     model_fallbacks: mainRuntime === "dsh" ? fallbacksAfterPrimaryChange(draft.model_fallbacks ?? [], defaultModel) : [],
     ...(draft.approval_mode !== undefined ? { approval_mode: mainRuntime === "dsh" ? draft.approval_mode : null } : {}),

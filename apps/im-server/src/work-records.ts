@@ -317,6 +317,28 @@ export class WorkRecords {
             const existing = one(this.db,'SELECT * FROM agent_work_sessions WHERE session_id=?',e.session_id);
             if (existing) {
               if (existing.root_agent_id!==e.root_agent_id || existing.node_id!==node || existing.scope!=='global_main') fail(409,'session_identity_conflict');
+              // Preserve runtime_display_name / supersedes_session_id delivered by WorkSync when
+              // agent.session.ensure pre-created the session row without those fields.
+              if (available) {
+                const oldPayload = JSON.parse(String(existing.payload)) as SessionMetadata;
+                const sameRuntime = !oldPayload.runtime || !fact.payload.runtime || oldPayload.runtime === fact.payload.runtime;
+                const nextDisplayName = !oldPayload.runtime_display_name && fact.payload.runtime_display_name && sameRuntime
+                  ? fact.payload.runtime_display_name
+                  : undefined;
+                const nextSupersedes = !oldPayload.supersedes_session_id && fact.payload.supersedes_session_id
+                  ? fact.payload.supersedes_session_id
+                  : undefined;
+                if (nextDisplayName || nextSupersedes) {
+                  const merged = {
+                    ...oldPayload,
+                    ...(nextDisplayName ? { runtime_display_name: nextDisplayName } : {}),
+                    ...(nextSupersedes ? { supersedes_session_id: nextSupersedes } : {}),
+                  };
+                  this.db
+                    .prepare('UPDATE agent_work_sessions SET payload=? WHERE session_id=?')
+                    .run(JSON.stringify(merged), e.session_id);
+                }
+              }
             } else this.db.prepare('INSERT INTO agent_work_sessions VALUES(?,?,?,?,?,?)').run(e.session_id,e.root_agent_id,node,'global_main',null,JSON.stringify({...e.payload,retired:true,historical_only:true}));
           } else this.register(e.root_agent_id, e.session_id, node, fact.payload, !available);
         }

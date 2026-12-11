@@ -177,7 +177,14 @@ struct AgentDraft: Equatable, Sendable {
     func effectiveTools(capabilities: AgentCapabilities?, personal: Bool) -> [String] {
         Array(Set(effectiveSelectedTools(capabilities: capabilities) + fixed_tools + AgentCapabilities.modeFixedTools(mode: work_mode, personal: personal))).sorted()
     }
-    static let dshOnlyTools: Set<String> = ["notes", "history", "new_context", "get_context_remaining", "workflow", "plugin_manager", "cordis_inspect_list", "cordis_inspect_query"]
+    static let externalCliSupportedTools: Set<String> = [
+        "inbox", "conversations", "read_messages", "search_messages", "threads",
+        "download_attachment", "send_message", "events", "propose_event_source",
+        "task_graph", "schedule_create", "schedule_list", "schedule_view", "schedule_edit",
+        "delegate_worker", "read_worker", "external_credential", "dynamic_mcp",
+        "memory_maintenance", "computer_use", "read", "skill",
+        "agent_creation", "agent_management"
+    ]
 
     mutating func switchMainRuntime(to next: String) {
         guard next != main_runtime else { return }
@@ -188,7 +195,7 @@ struct AgentDraft: Equatable, Sendable {
             model_fallbacks = []
             approval_mode = ""
             features.removeValue(forKey: "plugin_management")
-            tool_allowlist.removeAll { Self.dshOnlyTools.contains($0) }
+            tool_allowlist.removeAll { !Self.externalCliSupportedTools.contains($0) }
             if let policy = worker_policy {
                 let allowed = policy.allowed_runtimes.filter { $0 != "dsh" }
                 if allowed.isEmpty {
@@ -213,7 +220,7 @@ struct AgentDraft: Equatable, Sendable {
         var cleanFeatures = features
         if isExternalCli { cleanFeatures.removeValue(forKey: "plugin_management") }
         let rawTools = sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        let cleanTools = isExternalCli ? rawTools.filter { !Self.dshOnlyTools.contains($0) } : rawTools
+        let cleanTools = isExternalCli ? rawTools.filter { Self.externalCliSupportedTools.contains($0) && (personal || ($0 != "agent_creation" && $0 != "agent_management")) } : rawTools
         var body: [String: JSONValue] = [
             "display_name": .string(display_name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "description": .string(description),

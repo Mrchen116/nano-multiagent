@@ -192,6 +192,84 @@ it('creates an agent on acp:<slug>, projects main_runtime_display_name in Work, 
     runtime_display_name: 'My Local ACP',
   });
 
+  // Also verify the real live ordering where agent.session.ensure runs BEFORE historical WorkSync
+  // uploads session_registered with runtime_display_name: WorkRecords.append must merge display name.
+  app.im.gateway.work.register('acp-eng', 'sess-acp-live-order', 'node-1', {
+    scope: 'global_main',
+    title: 'ACP Engineer',
+    runtime: 'acp:my-local-acp',
+    supersedes_session_id: 'sess-acp-main',
+  });
+  app.im.gateway.work.append(
+    'node-1',
+    {
+      node_id: 'node-1',
+      journal_id: 'journal-acp-live-order',
+      from_seq: 1,
+      events: [
+        {
+          seq: 1,
+          event_id: 'ev-reg-acp-live-order',
+          root_agent_id: 'acp-eng',
+          session_id: 'sess-acp-live-order',
+          type: 'session_registered',
+          observed_at: new Date().toISOString(),
+          payload: {
+            scope: 'global_main',
+            title: 'acp-eng',
+            runtime: 'acp:my-local-acp',
+            runtime_display_name: 'My Local ACP',
+          },
+        },
+      ],
+    },
+    true,
+  );
+  const trajLiveOrder = await app.inject({
+    method: 'POST',
+    url: '/im/v1/agents/acp-eng/trajectory/prepare',
+    headers,
+    payload: { session_id: 'sess-acp-live-order' },
+  });
+  expect(trajLiveOrder.statusCode).toBe(409);
+  expect(trajLiveOrder.json().detail).toMatchObject({
+    code: 'trajectory_unsupported_for_runtime',
+    runtime: 'acp:my-local-acp',
+    runtime_display_name: 'My Local ACP',
+  });
+
+  // Verify DSH -> CLI hot-switch prunes all DSH built-in tools (bash/edit/subagent/...) and CLI -> DSH restores required DSH tools.
+  const { normalizeMainRuntimeTransition } = await import('../src/control.js');
+  const toCli = normalizeMainRuntimeTransition(
+    {
+      agent_id: 'acp-eng',
+      display_name: 'ACP Engineer',
+      description: '',
+      work_mode: 'global',
+      main_runtime: 'codex',
+      default_model: null,
+      model_fallbacks: [],
+      reasoning_effort: null,
+      approval_mode: null,
+      skills: [],
+      skills_selection_mode: 'explicit_denylist',
+      tool_allowlist: ['task_graph', 'schedule_create', 'bash', 'edit', 'apply_patch', 'subagent', 'web_search', 'plugin_manager', 'read', 'skill'],
+      features: { task_graph: true, dreaming: true },
+      collaboration_scope: 'team',
+      heartbeat: {},
+      worker_policy: null,
+    } as never,
+    { previousRuntime: 'dsh' },
+  );
+  expect(toCli.tool_allowlist).toEqual(['task_graph', 'schedule_create', 'read', 'skill']);
+
+  const backToDsh = normalizeMainRuntimeTransition(
+    { ...toCli, main_runtime: 'dsh' } as never,
+    { previousRuntime: 'codex' },
+  );
+  expect(backToDsh.features.plugin_management).toBe(true);
+  expect(backToDsh.tool_allowlist).toEqual(expect.arrayContaining(['task_graph', 'read', 'skill', 'plugin_manager', 'cordis_inspect_list', 'cordis_inspect_query']));
+
   // Deleting an in-use custom ACP main runtime surfaces HTTP 409 with acp_worker_in_use_by_main_agent.
   const delRes = await app.inject({
     method: 'DELETE',

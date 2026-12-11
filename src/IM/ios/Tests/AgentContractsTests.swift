@@ -312,7 +312,7 @@ struct AgentContractsTests {
         draft.model_fallbacks = ["gpt-4.1"]
         draft.approval_mode = "cc"
         draft.features = ["plugin_management": true, "dreaming": true]
-        draft.tool_allowlist = ["task_graph", "notes", "workflow"]
+        draft.tool_allowlist = ["task_graph", "notes", "workflow", "bash", "edit", "subagent", "apply_patch"]
         draft.worker_policy = AgentWorkerPolicy(allowed_runtimes: ["dsh"], default_runtime: "dsh")
 
         draft.switchMainRuntime(to: "codex")

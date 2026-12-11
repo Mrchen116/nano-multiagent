@@ -196,5 +196,22 @@ describe("custom ACP v1 main runtime frontend UX", () => {
     const option = await screen.findByTestId("onboarding-cli-option-acp:my-acp");
     expect(option.getAttribute("aria-checked")).toBe("true");
     expect(option.textContent).toContain("My Local ACP");
+    expect(option.querySelector(".onboarding-cli-name")?.textContent).toBe("My Local ACP");
+    expect(option.querySelector(".onboarding-cli-tag")?.textContent).toBe("ACP");
+  });
+
+  it("prunes DSH built-in tools (bash, edit, subagent, etc.) when switching to an external CLI/ACP runtime", async () => {
+    const { patchForMainRuntimeChange } = await import("./agent-draft-fields");
+    const patched = patchForMainRuntimeChange(
+      {
+        features: { task_graph: true, plugin_management: true },
+        tool_allowlist: ["task_graph", "schedule_create", "bash", "edit", "apply_patch", "subagent", "web_search", "read", "skill"],
+        worker_policy: null,
+        approval_mode: "codex",
+        model_fallbacks: ["gpt-4o"],
+      },
+      "codex",
+    );
+    expect(patched.tool_allowlist).toEqual(["task_graph", "schedule_create", "read", "skill"]);
   });
 });

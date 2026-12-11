@@ -5,7 +5,7 @@ import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
-import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
+import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
 import {activeTaskCount, withdrawsTask} from './task-graphs.js';
@@ -124,19 +124,9 @@ export function candidateFingerprint(c: AgentConfigurationFields): string {
     .update(serializeCandidateJson(Object.fromEntries(keys.map((k) => [k, p[k] ?? null]))))
     .digest("hex");
 }
-const DSH_ONLY_TOOL_ALLOWLIST_ITEMS = new Set([
-  'notes',
-  'history',
-  'new_context',
-  'get_context_remaining',
-  'workflow',
-  'plugin_manager',
-  'cordis_inspect_list',
-  'cordis_inspect_query',
-]);
 /**
  * Validate explicit DSH-only fields against `targetRuntime` and auto-normalize inherited DSH fields
- * when transitioning an Agent from `dsh` to an external CLI runtime.
+ * when transitioning an Agent between `dsh` and an external CLI / custom ACP runtime.
  */
 export function normalizeMainRuntimeTransition(
   candidate: ConfigurationCandidate,
@@ -149,15 +139,23 @@ export function normalizeMainRuntimeTransition(
 ): ConfigurationCandidate {
   const target: MainAgentRuntime = candidate.main_runtime ?? 'dsh';
   if (target === 'dsh') {
-    if (
-      options.previousRuntime !== 'dsh'
-      && !options.explicitPluginManagement
-      && candidate.features?.plugin_management === undefined
-    ) {
+    if (options.previousRuntime !== 'dsh') {
+      const enablePluginManagement =
+        !options.explicitPluginManagement && candidate.features?.plugin_management === undefined;
+      const nextFeatures = enablePluginManagement
+        ? { ...(candidate.features ?? {}), plugin_management: true }
+        : { ...(candidate.features ?? {}) };
+      const restoredTools = new Set<string>(Array.isArray(candidate.tool_allowlist) ? candidate.tool_allowlist : []);
+      for (const tool of cliNativeSatisfiedTools) restoredTools.add(tool);
+      if (nextFeatures.plugin_management !== false) {
+        restoredTools.add('plugin_manager');
+        for (const tool of pluginInspectTools) restoredTools.add(tool);
+      }
       return {
         ...candidate,
         main_runtime: 'dsh',
-        features: { ...(candidate.features ?? {}), plugin_management: true },
+        features: nextFeatures,
+        tool_allowlist: [...restoredTools],
       };
     }
     return { ...candidate, main_runtime: 'dsh' };
@@ -197,7 +195,7 @@ export function normalizeMainRuntimeTransition(
   const nextFeatures = { ...(candidate.features ?? {}) };
   delete nextFeatures.plugin_management;
   const nextTools = Array.isArray(candidate.tool_allowlist)
-    ? candidate.tool_allowlist.filter(name => !DSH_ONLY_TOOL_ALLOWLIST_ITEMS.has(name))
+    ? filterToolsForMainRuntime(candidate.tool_allowlist, target, candidate.personal_agent ? 'personal' : 'root')
     : [];
   return {
     ...candidate,

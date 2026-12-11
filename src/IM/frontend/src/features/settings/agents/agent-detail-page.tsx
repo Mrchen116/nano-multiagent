@@ -1211,8 +1211,13 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
   const fixedTools = catalog.fixed_tools;
   const absent = (names: string[], options: {name: string}[]) => names.filter(name => !options.some(option => option.name === name));
   const missingModels = isExternalCli ? [] : absent([draft?.default_model, ...(draft?.model_fallbacks ?? [])].filter((name): name is string => !!name), modelOptions);
+  const switchingMainRuntime = Boolean(
+    draft && baseConfig.current && (draft.main_runtime ?? "dsh") !== (baseConfig.current.main_runtime ?? "dsh"),
+  );
   const sanitizedAllowlist = normalizedDraft?.tool_allowlist ?? [];
-  const missingTools = absent(sanitizedAllowlist.filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
+  const missingTools = switchingMainRuntime
+    ? []
+    : absent(sanitizedAllowlist.filter(name => name !== 'memory'), [...(capabilities?.tools ?? []), ...fixedTools.map(name => ({name}))]);
   const effectiveTools = useMemo(
     () => (draft ? effectiveSelectedTools({ ...draft, tool_allowlist: sanitizedAllowlist }, catalog) : []),
     [draft, sanitizedAllowlist, catalog],
@@ -1722,7 +1727,7 @@ function AgentDetailPageContent({ agentId, personal, inactive }: { agentId: stri
             mainRuntimes={mainRuntimes}
             personal={personal}
             onMainRuntimeChange={(nextRuntime) => {
-              editDraft(patchForMainRuntimeChange(draft, nextRuntime));
+              editDraft(patchForMainRuntimeChange(draft, nextRuntime, personal));
             }}
             disabled={readOnly}
             reasoning={{
