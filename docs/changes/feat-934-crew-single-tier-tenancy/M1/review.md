@@ -2,7 +2,7 @@
 
 - executed_base: `d88e1b320`（用户指定 preview 集成基线）
 - validated_at: G1 `b495f7c2a`；G2/G3 真实产物 `54b4f6acf`，后续 owner 停用保护单独判断影响。
-- 整体状态：G1 Approved，G2 Approved，G3 pending。M2 尚未开始，不归并 canonical。
+- 整体状态：G1 Approved，G2 Approved，G3 Approved。M1 已收口，M2 开始实施；canonical 仍在 M2 验收后统一归并。
 
 ## G1 代码与契约
 
@@ -44,3 +44,11 @@
 - b495f7c2a 的 IM 730 项/Web 1700 项并发执行时出现资源争用超时。失败文件保持源码和超时阈值不变，改为 maxWorkers=2 分批复跑：IM 22 文件73/73；Web 473/473。与首次已通过部分合并，全体用例均取得通过结果，不宣称首次全量一次通过。
 - 原始日志与 JSON：`/tmp/feat934-m1-final-im.*`、`/tmp/feat934-m1-im-bounded.*`、`/tmp/feat934-m1-final-web.*`、`/tmp/feat934-m1-web-bounded.*`。
 - 新 Node 修复另有 `/tmp/feat934-cli-model-{red,green,build}.log`；Web重建 `/tmp/feat934-m1-closure-web-build.log`，打包 `/tmp/feat934-m1-closure-package.log`。
+
+## G3 最终裁决
+
+- `/root/feat934_m1_journey_review` 最终 **Approved（仅 M1 Scenario 子集）**。在真实 ac303c3d8 包上同入口导入 1 个模型服务/8 个模型成功，回读目标配置一致；实际节点使用新随包版本，G3-F1 closed。另亲看 owner 无停用按钮、普通成员仍可停用。
+- 开箱、团队改名、邀请直入、公开申请/设置批准、隐私、停用、跨团队切换和助手克隆沿用未失效现场证据。Docker 实际 CI 原始日志独立核读。无存活阻塞项。
+- 最终报告与版本/资源边界：`/Users/czj/.cache/nano-evidence/journeys/feat-934-m1-g3/README.md`；截图 `screenshots/closure-model-import-result.png`、`screenshots/closure-owner-protected.png`；录屏 `01-desktop-onboarding.mp4`、`02-desktop-invite.mp4`。视频已完整解码并查看。
+- 非阻塞术语备注：头像菜单部分入口仍称“切换空间”，已纳入 M2 菜单收敛。
+- 运行现场由 root 接管供 M2 复用，审查者关闭其浏览器会话，未停止共享 IM。M2 最终版本会补三条完整关键旅程录屏。
