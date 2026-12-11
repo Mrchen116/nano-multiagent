@@ -1,6 +1,6 @@
 # Delta Spec: gateway / personal-agent
 
-> Target: [`docs/specs/gateway/personal-agent.md`](../../../../specs/gateway/personal-agent.md)
+> Target: [`docs/specs/gateway/personal-agent.md`](../../../../../specs/gateway/personal-agent.md)
 > Change Unit: `feat-928-pa-agent-presence`
 
 ## MODIFIED Requirements

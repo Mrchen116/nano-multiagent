@@ -1,6 +1,6 @@
 # Delta Spec: im / personal-agent
 
-> Target: [`docs/specs/im/personal-agent.md`](../../../../specs/im/personal-agent.md)
+> Target: [`docs/specs/im/personal-agent.md`](../../../../../specs/im/personal-agent.md)
 > Change Unit: `feat-928-pa-agent-presence`
 
 ## MODIFIED Requirements
