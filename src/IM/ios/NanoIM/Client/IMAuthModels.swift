@@ -46,7 +46,7 @@ struct StoredSession: Codable, Sendable {
 }
 
 extension AuthUser: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.identityChangeMember, .identityMe]
+    static let imReplies: Set<IMNativeOperation> = [.identityChangeMember, .identityMe, .identityRedeemInvite]
 }
 
 extension TokenPair: IMHTTPReply {
@@ -261,4 +261,16 @@ struct IMTeamSettings: Codable, Sendable, Equatable, IMHTTPReply, IMHTTPBody {
     static let imRequests: Set<IMNativeOperation> = [.identityUpdateTeamSettings]
     var name: String
     var public_application_enabled: Bool
+}
+
+
+struct IMInvitePreview: Codable, Sendable, Equatable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.identityInvitePreview]
+    let valid: Bool
+    let team_name: String
+}
+
+struct IMRedeemInviteBody: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.identityRedeemInvite]
+    let code: String
 }

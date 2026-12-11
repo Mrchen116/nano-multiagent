@@ -18,7 +18,7 @@ const initializing = channel('fastify.initialization');
 function observe(message: unknown) {
   const { fastify } = message as { fastify: ImServer };
   fastify.addHook('preParsing', (request, _reply, payload, done) => {
-    const action = /^\/im\/v1\/company\/(?:members\/[^/]+\/)?(approve|suspend)$/.exec(request.url)?.[1];
+    const action = /^\/im\/v1\/company\/(?:members\/[^/]+\/)?(approve|reject|suspend)$/.exec(request.url)?.[1];
     if (request.method === 'POST' && action) {
       const frame = { action, media: request.headers['content-type'], bytes: [] as Buffer[] };
       companyRequests.push(frame);
@@ -74,14 +74,14 @@ try {
     process.off('SIGINT', cancel);
   }
   assert.deepEqual([...programResponses].sort(), ['/im/v1/auth/login', '/im/v1/auth/register']);
-  assert.deepEqual([...new Set(companyRequests.map(request => request.action))].sort(), ['approve', 'suspend']);
+  assert.deepEqual([...new Set(companyRequests.map(request => request.action))].sort(), ['approve', 'reject', 'suspend']);
   for (const request of companyRequests) {
     assert.equal(request.media?.split(';')[0], 'application/json', request.action);
     assert.deepEqual(JSON.parse(Buffer.concat(request.bytes).toString('utf8')), {}, request.action);
   }
   assert.deepEqual([...discards].sort(), [200,204]);
   assert.ok(threadWithoutAttachments, 'Thread send did not exercise the optional attachments input');
-  console.log('iOS program register/login and team registration/approve/suspend passed on the IM listener.');
+  console.log('iOS program register/login and team registration/approve/reject/invite recovery/suspend passed on the IM listener.');
 } finally {
   try { await app?.close(); }
   finally { await rm(directory, { recursive: true, force: true }); }

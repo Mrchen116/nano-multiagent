@@ -84,6 +84,8 @@ export function useMembershipCache() {
         return;
       }
       if (event.eventType === "team.join_requests_changed") {
+        void client.invalidateQueries({queryKey:["team","join-requests"]});
+        void client.invalidateQueries({queryKey:["company","members"]});
         void refresh(true).catch(() => {});
         return;
       }

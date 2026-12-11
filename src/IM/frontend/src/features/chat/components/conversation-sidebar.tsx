@@ -41,6 +41,7 @@ export interface ConversationSidebarProps {
   conversations: Conversation[];
   searchConversations?: Conversation[];
   personalAgentEntry?: ReactNode;
+  joinRequestsEntry?: ReactNode;
   emptyLabel?: string;
   savedChats?: {conversation_id:string;title:string}[];
   selfUserId?: string | null;
@@ -135,6 +136,7 @@ export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
   personalAgentEntry,
+  joinRequestsEntry,
   emptyLabel,
   savedChats = [],
   selfUserId = null,
@@ -447,6 +449,7 @@ export function ConversationSidebar({
           </button>
         </div>
       ) : null}
+      {joinRequestsEntry}
       {!searchActive && personalAgentEntry}
       <div className="chat-sidebar-filters" role="tablist">
         {visibleFilters.map((key) => (

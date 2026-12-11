@@ -1,3 +1,4 @@
+import { JoinRequestsEntry } from "./components/join-requests-entry";
 import { DesktopHistoryRows, DesktopTopicLinks, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
@@ -459,7 +460,7 @@ export function ChatWorkspacePage() {
   );
   const mountedVisitKeyRef = useRef<string | null>(null);
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
-  const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1);
+  const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1 && !s.user.team.invite_enabled && !s.user.team.public_application_enabled && s.user.team.pending_request_count === 0);
   const readingPositions = readingPositionStoreFor(selfUserId);
   const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
   const personalAgent = useQuery({
@@ -2153,6 +2154,7 @@ export function ChatWorkspacePage() {
       )}
       {showFirstUseWelcome ? <FirstUseWelcome onNewChat={() => setShowNewChat(true)} /> : showList && (
         <ConversationSidebar
+          joinRequestsEntry={<JoinRequestsEntry />}
           conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}

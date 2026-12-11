@@ -10,6 +10,9 @@ struct MeView: View {
     let onAccountUpdated: @MainActor () -> Void
     var openChat: (String) -> Void
     let onSignOut: @MainActor () -> Void
+    var joinTeam: (String) -> Void = { _ in }
+    @State private var joinTeamPresented = false
+    @State private var pendingJoinInput: String?
     @State private var personal: NativePersonalAgentState?
     @State private var computers: [SettingsNode]?
     @State private var confirmSignOut = false
@@ -220,6 +223,8 @@ struct MeView: View {
                 .buttonStyle(.plain)
             }
 
+            Button(L("加入其他团队", "Join another team")) { joinTeamPresented = true }
+                .buttonStyle(.crewdenOutlineFull)
             Button(L("退出登录", "Sign out"), role: .destructive) {
                 confirmSignOut = true
             }
@@ -228,6 +233,17 @@ struct MeView: View {
         .navigationTitle(L("设置", "Settings"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .sheet(isPresented: $joinTeamPresented, onDismiss: {
+            if let input = pendingJoinInput {
+                pendingJoinInput = nil
+                joinTeam(input)
+            }
+        }) {
+            TeamInviteEntrySheet { input in
+                pendingJoinInput = input
+                joinTeamPresented = false
+            }
+        }
         .confirmationDialog(L("退出当前账号？", "Sign out of this account?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button(L("退出登录", "Sign out"), role: .destructive) { onSignOut() }
         } message: {

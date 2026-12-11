@@ -1,0 +1,23 @@
+.team-join-mark { display:grid; place-items:center; width:36px; height:36px; flex:none; border-radius:10px; background:var(--im-accent-soft); color:var(--im-accent); font-size:13px; font-weight:650; }
+.team-join-invite-banner { display:flex; align-items:center; gap:12px; }
+.team-join-invite-banner strong { font-size:14px; font-weight:600; }
+.team-join-status { display:flex; align-items:center; gap:12px; padding:14px 16px; border:1px solid var(--im-border); border-radius:12px; background:var(--im-surface); }
+.team-join-status-meta { flex:1; min-width:0; }
+.team-join-status-meta strong { display:block; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.team-join-status-meta span { display:block; margin-top:3px; font-size:12px; color:var(--im-text-muted); overflow-wrap:anywhere; }
+.team-join-pill { flex:none; display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:99px; background:var(--im-warning-soft,#fbf1e2); color:var(--im-warning,#966a21); font-size:12px; white-space:nowrap; }
+.team-join-pill::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.team-join-pill.is-rejected,.team-join-pill.is-suspended { background:var(--im-danger-soft,#f6eded); color:var(--im-danger); }
+.team-join-note { margin:0; font-size:13px; line-height:1.6; color:var(--im-text-muted); }
+.team-join-paste-trigger { min-height:45px; padding:10px 16px; border:1px solid var(--im-border-strong); border-radius:9px; background:var(--im-surface); color:var(--im-text); font:inherit; font-size:14px; font-weight:600; cursor:pointer; width:100%; }
+.team-join-paste-trigger:hover { background:var(--im-hover); }
+.team-join-paste { display:grid; gap:10px; }
+.team-join-paste > label { font-size:13px; font-weight:600; }
+.team-join-paste > input { box-sizing:border-box; width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid var(--im-border-strong); border-radius:9px; font:inherit; font-size:14px; background:var(--im-surface); }
+.team-join-target { padding:14px; border:1px solid var(--im-accent-border); border-radius:10px; background:var(--im-accent-soft); }
+.team-join-target p { margin:0 0 8px; font-size:13px; line-height:1.6; color:var(--im-text-muted); }
+.team-join-target strong { display:block; overflow-wrap:anywhere; margin-bottom:10px; }
+.team-join-target-actions { display:flex; justify-content:flex-end; gap:8px; }
+@media (max-width:767px) { .team-join-status { flex-wrap:wrap; gap:10px; } .team-join-status-meta { min-width:130px; } }
+
+.team-join-pill.is-active { background:var(--im-success-soft); color:var(--im-success-text); }

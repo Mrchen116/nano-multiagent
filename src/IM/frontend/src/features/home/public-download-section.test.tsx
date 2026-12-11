@@ -91,7 +91,7 @@ describe('PublicHomePage multi-platform client download entry', () => {
 
     const heroMacLink = within(screen.getByTestId('hero-smart-download')).getByRole('link', { name: '下载 Mac 版' });
     expect(heroMacLink).toHaveAttribute('href', SAMPLE_MATERIALS.desktop_darwin_arm64.download_url);
-    expect(within(screen.getByTestId('hero-smart-download')).getByRole('link', { name: '打开网页版' })).toHaveAttribute('href', '/register');
+    expect(within(screen.getByTestId('hero-smart-download')).getByRole('link', { name: '有邀请链接？加入团队' })).toHaveAttribute('href', '/join');
 
     const macCard = screen.getByTestId('download-card-macos');
     expect(screen.queryByText(label)).not.toBeInTheDocument();
@@ -172,7 +172,7 @@ describe('PublicHomePage multi-platform client download entry', () => {
 
     const hero = screen.getByTestId('hero-default-actions');
     expect(within(hero).getByRole('link', { name: '下载客户端' })).toHaveAttribute('href', '#download');
-    expect(within(hero).getByRole('link', { name: '打开网页版' })).toHaveAttribute('href', '/register');
+    expect(within(hero).getByRole('link', { name: '有邀请链接？加入团队' })).toHaveAttribute('href', '/join');
     expect(within(hero).queryByRole('link', { name: '下载 Mac 版' })).not.toBeInTheDocument();
     expect(screen.queryByText(/此 IM/)).not.toBeInTheDocument();
     expect(screen.queryByText(/轨迹直读/)).not.toBeInTheDocument();

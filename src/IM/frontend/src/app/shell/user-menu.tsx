@@ -138,7 +138,7 @@ export function UserMenu() {
             {isSoloHostDesktop
               ? (lang === 'zh' ? '加入团队' : 'Join a team')
               : soloAvailable
-                ? (lang === 'zh' ? '切换空间' : 'Switch workspace')
+                ? (lang === 'zh' ? '切换团队' : 'Switch crew')
                 : (lang === 'zh' ? '切换团队' : 'Switch team')}
           </span>
           <span aria-hidden>›</span>

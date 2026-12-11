@@ -218,6 +218,27 @@ final class SessionTests: XCTestCase {
         }
         let signedInAgain = try await applicant.login(username: username, password: password)
         XCTAssertEqual(signedInAgain.membership_status, "suspended")
+        let invite = try await adminClient.createCompanyInvite(note: "iOS join recovery", maxUses: 1)
+        do {
+            let _: AuthUser = try await applicantClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+            XCTFail("Suspended users must not recover access with an invitation")
+        } catch let error as APIError { XCTAssertEqual(error.status, 409) }
+
+        let rejectedSession = Session(baseURL: base, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
+        let rejectedUser = try await rejectedSession.register(username: "ios-rejected-" + UUID().uuidString.lowercased(), password: password)
+        let rejectedClient = IMClient(baseURL: base, session: rejectedSession)
+        let pendingPage = try await adminClient.settingsMembers(status: "pending")
+        XCTAssertTrue(pendingPage.members.contains { $0.id == rejectedUser.id })
+        let rejected = try await adminClient.reviewJoinRequest(rejectedUser.id, approve: false)
+        XCTAssertEqual(rejected.membership_status, "rejected")
+        let preview = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertTrue(preview.valid)
+        let recovered: AuthUser = try await rejectedClient.send("/im/v1/team/redeem-invite", body: IMRedeemInviteBody(code: invite.code))
+        XCTAssertTrue(recovered.accountEnabled)
+        let refreshed = try await rejectedSession.updateUser()
+        XCTAssertTrue(refreshed.accountEnabled)
+        let consumed = try await rejectedSession.previewInvite(code: invite.code)
+        XCTAssertFalse(consumed.valid)
     }
 
     func testForegroundClientAutomaticallyReportsSystemTimezoneOnEachActivation() async throws {

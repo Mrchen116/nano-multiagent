@@ -58,11 +58,11 @@ describe("company access", () => {
   it("shows the submitted application without a second join action or personal fallback", async () => {
     const applicant = { ...TEST_AUTH_USER, membership_status: "pending" as const, team_role: null };
     useAuthStore.getState().replaceUser(applicant);
-    const fetch = vi.spyOn(globalThis, "fetch");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(applicant));
     mount("/membership");
     expect(screen.getByRole("heading", { name: "Waiting for approval" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Apply to join|Continue in personal/i })).not.toBeInTheDocument();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.some(([,init])=>init?.method === "POST")).toBe(false);
   });
 
   it("does not retain company administration when a personal administrator is suspended", async () => {
@@ -78,7 +78,7 @@ describe("company access", () => {
     useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, membership_status: "pending" });
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(TEST_AUTH_USER));
     mount("/membership");
-    await userEvent.click(screen.getByRole("button", { name: "Refresh status" }));
+    expect(screen.queryByRole("button",{name:"Refresh status"})).toBeNull();
     expect(await screen.findByText("Protected app")).toBeInTheDocument();
   });
 

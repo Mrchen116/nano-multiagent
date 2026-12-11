@@ -7,7 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 #[cfg(test)]
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -1169,6 +1169,66 @@ struct SessionCursorTracker {
     cursor: Option<u64>,
     notified_completed_messages: VecDeque<String>,
     notified_dedupe_keys: VecDeque<String>,
+    join_requests: JoinRequestTracker,
+}
+
+#[derive(Default)]
+struct JoinRequestTracker {
+    initialized: bool,
+    seen_ids: HashSet<String>,
+}
+
+impl JoinRequestTracker {
+    fn observe(&mut self, members: &[Value], focused: bool, locale: &str) -> Vec<DesktopNotificationRecord> {
+        let mut notifications = Vec::new();
+        for member in members {
+            let Some(id) = member["id"].as_str().filter(|id| !id.is_empty()) else { continue; };
+            if member["membership_status"].as_str() != Some("pending") { continue; }
+            if self.seen_ids.insert(id.to_owned()) && self.initialized && !focused {
+                let name = member["display_name"].as_str().filter(|name| !name.trim().is_empty())
+                    .or_else(|| member["username"].as_str()).unwrap_or("");
+                let zh = locale.starts_with("zh");
+                notifications.push(DesktopNotificationRecord {
+                    kind: "join_request".to_string(),
+                    title: if zh { "新的团队加入申请" } else { "New crew join request" }.to_string(),
+                    body: if zh { format!("{name} 申请加入团队") } else { format!("{name} requested to join your crew") },
+                    target_route: "/chat?join_requests=1".to_string(),
+                });
+            }
+        }
+        // Initial snapshots are a baseline, including after switching accounts.
+        self.initialized = true;
+        notifications
+    }
+}
+
+async fn pending_join_requests(client: &reqwest::Client, origin: &str, token: &str) -> Option<Vec<Value>> {
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let response = desktop_http::TEAM_MEMBERS.request(client, origin)
+            .query(&[("status", "pending"), ("cursor", cursor.as_str())])
+            .bearer_auth(token).timeout(Duration::from_secs(8)).send().await.ok()?;
+        if !response.status().is_success() { return None; }
+        let page = response.json::<Value>().await.ok()?;
+        members.extend(page["members"].as_array()?.iter().cloned());
+        match page["next_cursor"].as_str().filter(|value| !value.is_empty()) {
+            Some(next) if next != cursor => cursor = next.to_owned(),
+            Some(_) => return None,
+            None => return Some(members),
+        }
+    }
+}
+
+async fn sync_join_requests(host: &crate::host_server::HostSharedState, active: &ActiveDaemonSession,
+    token: &str, tracker: &mut SessionCursorTracker) {
+    if let Some(members) = pending_join_requests(&host.http_client, &active.im_origin, token).await {
+        let attention = host.ui_bridge.window_attention();
+        let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
+        for notification in notifications {
+            deliver_os_notification(host, active, &notification);
+        }
+    }
 }
 
 /// Spawn the resident Rust background `/im/ws/user` notification & badge daemon.
@@ -1201,6 +1261,7 @@ pub fn spawn_notification_daemon(
                     cursor: None,
                     notified_completed_messages: VecDeque::with_capacity(64),
                     notified_dedupe_keys: VecDeque::with_capacity(128),
+                    join_requests: JoinRequestTracker::default(),
                 });
             }
             let tracker_ref = tracker.as_mut().unwrap();
@@ -1291,6 +1352,10 @@ async fn run_single_session_stream(
     let user_locale = refresh_json["user"]["locale"].as_str().unwrap_or("zh");
     tracker.locale = user_locale.to_string();
     ui.set_locale(&tracker.locale);
+    let can_review_join_requests = matches!(refresh_json["user"]["team_role"].as_str(), Some("owner" | "admin"));
+    if can_review_join_requests {
+        sync_join_requests(host_state, active, &access_token, tracker).await;
+    }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
     let synced_max = sync_conversations_and_cursor(
@@ -1364,6 +1429,10 @@ async fn run_single_session_stream(
         return;
     }
     host_state.with_notification_session(active, || center.set_ws_connected(true));
+    if can_review_join_requests {
+        // Cover requests arriving between the baseline read and the WS handshake.
+        sync_join_requests(host_state, active, &access_token, tracker).await;
+    }
 
     let mut pending_agent_senders: HashMap<String, String> = HashMap::new();
     let mut pending_agent_cards: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1424,6 +1493,9 @@ async fn run_single_session_stream(
 
                 // Synchronize unread badge and conversation mute/title cache
                 match event_type.as_str() {
+                    "team.join_requests_changed" if can_review_join_requests => {
+                        sync_join_requests(host_state, active, &access_token, tracker).await;
+                    }
                     "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
                     }
@@ -1597,6 +1669,45 @@ async fn run_single_session_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn join_requests_notify_only_new_unfocused_ids_and_do_not_replay_after_reconnect() {
+        let pending = |id: &str| json!({"id":id,"username":id,"display_name":id,"membership_status":"pending"});
+        let mut tracker = JoinRequestTracker::default();
+        assert!(tracker.observe(&[pending("old")], false, "zh-CN").is_empty());
+        let notifications = tracker.observe(&[pending("old"), pending("new")], false, "zh-CN");
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].body, "new 申请加入团队");
+        assert_eq!(notifications[0].target_route, "/chat?join_requests=1");
+        assert!(tracker.observe(&[pending("old"), pending("new")], false, "zh-CN").is_empty());
+        assert!(tracker.observe(&[pending("focused")], true, "en").is_empty());
+        assert!(tracker.observe(&[pending("focused")], false, "en").is_empty());
+        assert!(tracker.observe(&[], false, "en").is_empty());
+        assert!(tracker.observe(&[pending("new")], false, "en").is_empty());
+        let mut other_principal = JoinRequestTracker::default();
+        assert!(other_principal.observe(&[pending("new")], false, "en").is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_request_snapshot_reads_every_pending_page_and_rejects_forbidden_reads() {
+        use axum::{extract::Query, http::HeaderMap, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/im/v1/company/members", get(|headers: HeaderMap, Query(query): Query<HashMap<String,String>>| async move {
+            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer admin") {
+                return (axum::http::StatusCode::FORBIDDEN, Json(json!({"detail":"forbidden"})));
+            }
+            assert_eq!(query.get("status").map(String::as_str), Some("pending"));
+            let (id, next) = if query.get("cursor").is_some_and(|cursor| cursor == "next") { ("second", Value::Null) } else { ("first", json!("next")) };
+            (axum::http::StatusCode::OK, Json(json!({"members":[{"id":id,"membership_status":"pending"}],"next_cursor":next})))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let client = reqwest::Client::new();
+        let members = pending_join_requests(&client, &origin, "admin").await.unwrap();
+        assert_eq!(members.iter().map(|member| member["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["first","second"]);
+        assert!(pending_join_requests(&client, &origin, "ordinary-member").await.is_none());
+        server.abort();
+    }
 
     #[test]
     fn classifies_canonical_im_ws_user_data_envelopes_and_respects_mute_and_focus() {

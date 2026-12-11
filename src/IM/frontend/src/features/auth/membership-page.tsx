@@ -3,48 +3,74 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { AuthRecoveryScreen } from "./auth-recovery-screen";
+import { redeemInvite } from "./auth-api";
 import { currentUser } from "./member-api";
 import { accountEnabled, useAuthStore } from "./auth-store";
+import { TeamInviteForm } from "./team-invite-form";
+import { useAuthConfig } from "./use-auth-config";
 
 export function safeReturnPath(value: unknown): string {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/^\/(login|register|membership)([/?#]|$)/.test(value) ? value : "/chat";
+  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/^\/(login|register|membership|join)([/?#]|$)/.test(value) ? value : "/chat";
 }
 
+/** Show restricted admission state and automatically enter the crew when approval arrives. */
 export function MembershipPage() {
   const { t } = useTranslation();
   const user = useAuthStore(s => s.user);
   const hydrated = useAuthStore(s => s.hydrated);
   const hydrationError = useAuthStore(s => s.hydrationError);
-  const retryHydrate = useCallback(() => {
-    void useAuthStore.getState().hydrate();
-  }, []);
-  useEffect(() => { if (!hydrated) useAuthStore.getState().hydrate(); }, [hydrated]);
+  const { config } = useAuthConfig();
+  const retryHydrate = useCallback(() => {void useAuthStore.getState().hydrate();}, []);
+  useEffect(() => {if (!hydrated) void useAuthStore.getState().hydrate();}, [hydrated]);
   const location = useLocation();
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [approved, setApproved] = useState(false);
+  useEffect(() => {
+    if (!approved) return;
+    const timer = window.setTimeout(() => setApproved(false),700);
+    return () => window.clearTimeout(timer);
+  },[approved]);
+  useEffect(() => {
+    if (!hydrated || user?.membership_status !== "pending") return;
+    let disposed = false;
+    let busy = false;
+    const controller = new AbortController();
+    async function refresh() {
+      if (busy || disposed) return;
+      busy = true;
+      try {
+        const snapshot = await currentUser(controller.signal);
+        if (!disposed) { if (snapshot.membership_status === "active") setApproved(true);useAuthStore.getState().replaceUser(snapshot);setError(false); }
+      } catch {if (!disposed) setError(true);}
+      finally {busy=false;}
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 5000);
+    const focus = () => { void refresh(); };
+    window.addEventListener("focus", focus);
+    return () => { disposed=true;controller.abort();window.clearInterval(timer);window.removeEventListener("focus",focus); };
+  }, [hydrated, user?.id, user?.membership_status]);
   if (!hydrated && hydrationError) return <AuthRecoveryScreen onRetry={retryHydrate} />;
   if (!hydrated) return null;
   if (!user) return <Navigate to="/login" replace />;
   const from = safeReturnPath((location.state as { from?: string } | null)?.from);
-  const suspended = user.membership_status === "suspended";
-  const rejected = user.membership_status === "rejected";
-  if (accountEnabled(user)) return <Navigate to={from === "/chat" && !user.owned_node_ids.length ? "/onboarding" : from} replace />;
-  async function refresh() {
-    setBusy(true); setError(false);
-    try {
-      const snapshot = await currentUser();
-      useAuthStore.getState().replaceUser(snapshot);
-      if (snapshot.membership_status === "active") navigate(from, { replace: true });
-    } catch { setError(true); } finally { setBusy(false); }
-  }
-  return <AuthPageFrame title={t(rejected ? "company.rejected" : suspended ? "company.suspended" : "company.pending")} subtitle={t(rejected ? "company.rejectedHint" : suspended ? "company.suspendedHint" : "company.pendingHint")} footer={<button className="im-auth-link" onClick={() => navigate("/login", { replace: true, state: { signOut: true } })}>{t("shell.userMenu.signOut")}</button>}>
+  if (accountEnabled(user) && !approved) return <Navigate to={from === "/chat" && !user.owned_node_ids.length ? "/onboarding" : from} replace />;
+  const state = user.membership_status;
+  const teamName = user.team?.name || config?.team_name || t("teamJoin.thisTeam");
+  return <AuthPageFrame title={t(state === "active" ? "teamJoin.approvedTitle" : state === "rejected" ? "company.rejected" : state === "suspended" ? "company.suspended" : "company.pending")}
+    subtitle={t(`teamJoin.stateHint.${state}`,{name:teamName})}
+    footer={<button className="im-auth-link" onClick={() => navigate("/login", {replace:true,state:{signOut:true}})}>{t("shell.userMenu.signOut")}</button>}>
     <div className="im-membership-content">
-      <p className="im-membership-account">{user.display_name || user.username}</p>
-      {error && <AuthAlert>{t("auth.feedback.serviceUnavailable")}</AuthAlert>}
-      <div className="im-membership-actions">
-        <button className="im-auth-submit" disabled={busy} onClick={() => void refresh()}>{t("company.refresh")}</button>
+      <div className="team-join-status">
+        <span className="team-join-mark" aria-hidden="true">{teamName.slice(0,2)}</span>
+        <div className="team-join-status-meta"><strong>{teamName}</strong><span>{user.display_name || user.username} · @{user.username}</span></div>
+        <span className={`team-join-pill is-${state}`}>{t(`company.statusLabel.${state}`)}</span>
       </div>
+      {state === "active" && <p className="team-join-note" role="status">{t("teamJoin.entering")}</p>}
+      {state === "pending" && <p className="team-join-note">{t("teamJoin.automaticEntry")}</p>}
+      {error && state === "pending" && <AuthAlert>{t("teamJoin.statusUnavailable")}</AuthAlert>}
+      {state === "rejected" && <TeamInviteForm redeem={async code => {const activeUser = await redeemInvite(code);setApproved(true);useAuthStore.getState().replaceUser(activeUser);}} />}
     </div>
   </AuthPageFrame>;
 }

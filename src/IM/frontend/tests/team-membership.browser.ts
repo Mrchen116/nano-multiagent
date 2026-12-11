@@ -14,9 +14,8 @@ const app = await createServer({
 });
 let browser: Browser | undefined;
 try {
-  const admin = await app.im.identity.register('browser-admin', password, 'Team Administrator');
-  app.im.identity.initializeCompany(admin.user.id);
-  const member = await app.im.identity.register('browser-member', password, 'New Applicant');
+  const admin = await app.im.identity.setupInitialAdmin({username:'browser-admin', password, displayName:'Team Administrator', teamName:'Browser Crew'});
+  app.im.identity.updateTeamSettings(app.im.identity.user(admin.user.id)!, {public_application_enabled:true});
   app.im.identity.run("INSERT INTO conversations(id,title,visibility,space_id,created_at) VALUES('browser-room','Team room','public','company:default','now')");
   const origin = await app.listen({host:'127.0.0.1',port:0});
   process.env.IM_BROWSER_ORIGINS = origin;
@@ -52,30 +51,45 @@ try {
     assert.equal(response.status(),200);
   }
 
-  const token = await signIn(applicant,'browser-member');
+  await applicant.goto(origin + '/register');
+  await applicant.getByRole('heading',{name:'Apply to join Browser Crew'}).waitFor();
+  await applicant.getByLabel('Username',{exact:true}).fill('browser-member');
+  await applicant.getByLabel('Display name',{exact:true}).fill('New Applicant');
+  await applicant.getByLabel('Password',{exact:true}).fill(password);
+  const [registration] = await Promise.all([
+    applicant.waitForResponse(response => response.url() === origin + '/im/v1/auth/register'),
+    applicant.getByRole('button',{name:'Submit application',exact:true}).click(),
+  ]);
+  assert.equal(registration.status(),201);
+  const member = await registration.json();
+  assert.equal(member.user.membership_status,'pending');
+  assert.equal(member.user.team_role,null);
+  const token = String(member.access_token);
   const room = (access: string) => applicant.request.get(origin + '/im/v1/conversations/browser-room', {
     headers:{authorization:'Bearer ' + access},
   });
-  assert.equal((await room(token)).status(),404);
-  await applicant.goto(origin + '/membership');
-  await act(applicant,'Apply to join team','/im/v1/company/join');
+  assert.equal((await room(token)).status(),403);
   await applicant.getByRole('heading',{name:'Waiting for approval'}).waitFor();
-  assert.equal((await room(token)).status(),404);
+  assert.equal((await room(token)).status(),403);
   await signIn(manager,'browser-admin');
-  await manager.goto(origin + '/settings/company');
+  await manager.goto(origin + '/chat');
+  await manager.getByRole('button',{name:'1 applications to join the crew'}).click();
   const memberPath = '/im/v1/company/members/' + member.user.id;
   await act(manager,'Approve',memberPath + '/approve');
   assert.equal((await room(token)).status(),200);
+  await applicant.waitForURL(url => url.pathname === '/onboarding', {timeout:10_000});
+  assert.equal(await applicant.getByRole('button',{name:'Refresh status'}).count(),0);
   await applicant.goto(origin + '/people');
   await applicant.getByText('Team Administrator',{exact:true}).first().waitFor();
 
+  await manager.goto(origin + '/settings/company');
   const row = manager.locator('.company-member-row').filter({hasText:'New Applicant'});
   await row.getByRole('button',{name:'Suspend member'}).click();
   await act(manager,'Confirm suspension',memberPath + '/suspend');
   assert.equal((await room(token)).status(),401);
   await applicant.context().clearCookies();
   const newToken = await signIn(applicant,'browser-member');
-  assert.equal((await room(newToken)).status(),404);
+  assert.equal((await room(newToken)).status(),403);
   console.log('Chromium + IM: application, approval, directory access, suspension and revocation passed');
 } finally {
   await browser?.close();

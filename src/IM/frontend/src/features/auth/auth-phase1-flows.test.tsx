@@ -45,6 +45,7 @@ describe("auth phase 1 Web flows", () => {
     let sendCodeCalls = 0;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
           registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
@@ -101,7 +102,7 @@ describe("auth phase 1 Web flows", () => {
     await user.type(screen.getByLabelText(/verification code/i), "123456");
     await user.type(screen.getByLabelText(/display name/i), "Alice Chen");
     await user.type(screen.getByLabelText(/^password/i), "strongpass123");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Submit application" }));
 
     expect(await screen.findByText("Onboarding Ready")).toBeInTheDocument();
     expect(lastRegisterBody).toMatchObject({
@@ -119,6 +120,7 @@ describe("auth phase 1 Web flows", () => {
     let trigger429 = false;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
           registration_mode: "invite", team_name: "Test Crew", public_application_enabled: true,
@@ -158,8 +160,8 @@ describe("auth phase 1 Web flows", () => {
     );
 
     // Send code to mistyped email, type a code, then click Change and fix typo immediately without false 429.
-    const inviteInput = await screen.findByLabelText(/invite code/i);
-    expect(inviteInput).toHaveValue("INV-01");
+    expect(await screen.findByRole("heading", {name:"Join Test Crew"})).toBeVisible();
+    expect(screen.queryByLabelText(/invite code/i)).toBeNull();
     await user.type(screen.getByLabelText(/^email/i), "alcie@example.com");
     await user.click(screen.getByRole("button", { name: /^continue$/i }));
     await user.type(await screen.findByLabelText(/verification code/i), "999999");
@@ -180,7 +182,7 @@ describe("auth phase 1 Web flows", () => {
     await user.type(screen.getByLabelText(/verification code/i), "123456");
     await user.type(screen.getByLabelText(/display name/i), "Alice");
     await user.type(screen.getByLabelText(/^password/i), "strongpass123");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: "Join crew" }));
 
     const bouncedEmail = await screen.findByLabelText(/^email/i);
     expect(bouncedEmail).toHaveAttribute("aria-invalid", "true");
@@ -225,6 +227,7 @@ describe("auth phase 1 Web flows", () => {
     resetAuthConfigCache();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
           registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
@@ -279,6 +282,7 @@ describe("auth phase 1 Web flows", () => {
     window.location.hash = "#token=one-time-tok";
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       if (url.endsWith("/im/v1/auth/password-reset/link/inspect")) {
         return jsonRes(200, { valid: true, username: "bob", display_name: "Bob", expires_at: "2026-12-03T00:00:00Z" });
       }
@@ -339,6 +343,7 @@ describe("auth phase 1 Web flows", () => {
     const calls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       calls.push(url);
       if (url.endsWith("/im/v1/auth/refresh")) {
         return jsonRes(200, { access_token: freshJwt, user });
@@ -398,6 +403,7 @@ describe("auth phase 1 Web flows", () => {
     const user = userEvent.setup({delay:null});
     let registerBody: Record<string, unknown> | undefined;
     vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
+      if (String(input).includes("/invite-preview?")) return jsonRes(200,{valid:true,team_name:"Test Crew"});
       if (String(input).endsWith("/auth/config")) return jsonRes(200,{registration_mode:"open",team_name:"Design Crew",public_application_enabled:true,email_enabled:false,email_verification_required:false,password_reset_mode:"admin",oauth_providers:[]});
       if (String(input).endsWith("/auth/register")) {
         registerBody = JSON.parse(String(init?.body));
@@ -410,7 +416,7 @@ describe("auth phase 1 Web flows", () => {
     </Routes></MemoryRouter>);
     await user.type(await screen.findByLabelText(/username/i),"alice");
     await user.type(screen.getByLabelText(/^password$/i),"valid-password");
-    await user.click(screen.getByRole("button",{name:"Create account"}));
+    await user.click(screen.getByRole("button",{name:"Join crew"}));
     expect(await screen.findByText("Joined crew")).toBeInTheDocument();
     expect(registerBody?.invite_code).toBe("direct-join");
   });

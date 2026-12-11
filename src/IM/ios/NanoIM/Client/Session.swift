@@ -157,6 +157,15 @@ actor Session {
         return try JSONDecoder().decode(IMAuthConfig.self, from: data)
     }
 
+    func previewInvite(code: String) async throws -> IMInvitePreview {
+        let operation = IMNativeOperation.identityInvitePreview
+        let request = try makeRequest(path: operation.template, method: "GET", body: .none,
+                                      query: IMQuery.identityInvitePreview(code: code).items, operations: IMInvitePreview.imReplies)
+        let (data, _) = try await Self.perform(request, transport: transport)
+        try IMHTTPRoute.validateReply(data, path: operation.template, method: "GET", operations: IMInvitePreview.imReplies)
+        return try JSONDecoder().decode(IMInvitePreview.self, from: data)
+    }
+
     func sendEmailCode(purpose: String, email: String, inviteCode: String? = nil, locale: String = "zh") async throws -> IMEmailCodeReceipt {
         let trimmedInvite = inviteCode?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = IMSendEmailCodeBody(

@@ -108,6 +108,33 @@ final class AuthPhase1Tests: XCTestCase {
         XCTAssertNil(result.user.team)
     }
 
+    func testInvitationPreviewIsAnonymousAndJoinRequestPaginationAndReviewKeepTypedRoutes() async throws {
+        let current = sampleUser()
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/invite-preview": (200, Data(#"{"valid":true,"team_name":"Design Crew"}"#.utf8)),
+            "/im/v1/auth/refresh": (200, try TokenPair(access_token: "at", refresh_token: "rt", user: current).responseFixture()),
+            "/im/v1/company/members": (200, Data(#"{"members":[],"next_cursor":"next-page"}"#.utf8)),
+            "/im/v1/company/members/applicant/reject": (200, try wireFixture(current)),
+        ])
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(StoredSession(refresh_token: "old", user: current)), sendAttempts: attemptStore)
+        let preview = try await session.previewInvite(code: "A_B-123")
+        XCTAssertTrue(preview.valid)
+        let client = IMClient(baseURL: origin, session: session)
+        let page = try await client.settingsMembers(cursor: "page-2", status: "pending")
+        XCTAssertEqual(page.next_cursor, "next-page")
+        _ = try await client.reviewJoinRequest("applicant", approve: false)
+        let requests = await transport.recorded()
+        let previewRequest = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/auth/invite-preview" })
+        XCTAssertNil(previewRequest.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(previewRequest.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(previewRequest.url), resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "code", value: "A_B-123")])
+        let list = try XCTUnwrap(requests.first { $0.url?.path == "/im/v1/company/members" })
+        let query = URLComponents(url: try XCTUnwrap(list.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertTrue(query.contains(URLQueryItem(name: "status", value: "pending")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "cursor", value: "page-2")))
+        XCTAssertEqual(requests.last?.httpMethod, "POST")
+    }
+
     func testChangePasswordRotatesSessionInPlaceWithoutCredentialsTermination() async throws {
         let initialUser = sampleUser(hasPassword: true)
         let rotatedUser = sampleUser(hasPassword: true)

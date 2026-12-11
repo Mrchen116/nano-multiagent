@@ -146,10 +146,10 @@ export function LoginPage() {
               aria-disabled={submitting}
               tabIndex={submitting ? -1 : undefined}
               onClick={(event) => submitting && event.preventDefault()}
-              to="/register"
+              to="/join"
               state={{ from }}
             >
-              {t("auth.login.registerLink")}
+              {t("teamJoin.join")}
             </Link>
           </>
         ) : null

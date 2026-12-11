@@ -29,7 +29,7 @@ describe("auth form experience", () => {
   beforeEach(() => {
     localStorage.clear();
     setLanguage("en");
-    setAuthConfigCacheForTest(DEFAULT_AUTH_CONFIG);
+    setAuthConfigCacheForTest({...DEFAULT_AUTH_CONFIG,team_name:"Test Crew",public_application_enabled:true});
     useAuthStore.getState().clear();
   });
 
@@ -43,7 +43,7 @@ describe("auth form experience", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     renderPage("register");
 
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
 
     const username = screen.getByRole("textbox", { name: /username/i });
     const password = screen.getByLabelText(/^password/i);
@@ -60,7 +60,7 @@ describe("auth form experience", () => {
     expect(screen.getByText("Enter your password.")).toBeInTheDocument();
 
     await userEvent.type(password, "1234");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(password).toHaveFocus();
     expect(screen.getByText("Password must be at least 8 characters.")).toBeInTheDocument();
@@ -76,7 +76,7 @@ describe("auth form experience", () => {
     await userEvent.type(username, emojiUsername);
     await userEvent.type(password, "😀".repeat(4));
     expect(username).toHaveValue(emojiUsername);
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(password).toHaveFocus();
@@ -89,7 +89,7 @@ describe("auth form experience", () => {
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     const password = screen.getByLabelText(/^password/i);
     await userEvent.type(password, value);
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(password).toHaveFocus();
     expect(password).toHaveAttribute("aria-invalid", "true");
@@ -101,7 +101,7 @@ describe("auth form experience", () => {
     renderPage("register");
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     await userEvent.type(screen.getByLabelText(/^password/i), value);
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   });
 
@@ -141,7 +141,7 @@ describe("auth form experience", () => {
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     await userEvent.type(screen.getByRole("textbox", { name: /display name/i }), "Poppy");
     await userEvent.type(screen.getByLabelText(/^password/i), "secret12");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
 
     const username = await screen.findByRole("textbox", { name: /username/i });
     expect(username).toHaveAttribute("aria-invalid", "true");
@@ -161,7 +161,7 @@ describe("auth form experience", () => {
 
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     await userEvent.type(screen.getByLabelText(/^password/i), "secret12");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
 
     const password = screen.getByLabelText(/^password/i);
     expect(await screen.findByText(feedback)).toBeInTheDocument();
@@ -191,7 +191,7 @@ describe("auth form experience", () => {
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     await userEvent.type(screen.getByRole("textbox", { name: /display name/i }), "Poppy");
     await userEvent.type(screen.getByLabelText(/^password/i), "secret12");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
 
     expect(await screen.findByRole("heading", { name: "Personal onboarding" })).toBeInTheDocument();
     expect(screen.queryByText("Product home")).not.toBeInTheDocument();
@@ -218,7 +218,7 @@ describe("auth form experience", () => {
     const password = screen.getByLabelText(/^password/i);
     await userEvent.type(username, "poppy");
     await userEvent.type(password, "1234");
-    await userEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await userEvent.click(screen.getByRole("button", { name: "Submit application" }));
     expect(screen.getByText("Password must be at least 8 characters.")).toBeInTheDocument();
 
     const language = screen.getByRole("combobox", { name: "Language" });
@@ -242,7 +242,7 @@ describe("auth form experience", () => {
 
     await userEvent.type(screen.getByRole("textbox", { name: /username/i }), "poppy");
     await userEvent.type(screen.getByLabelText(/^password/i), "secret12");
-    const submit = screen.getByRole("button", { name: "Create account" });
+    const submit = screen.getByRole("button", { name: "Submit application" });
     await userEvent.dblClick(submit);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

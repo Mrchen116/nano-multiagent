@@ -31,6 +31,7 @@ final class ChatStore {
     var threadRevision = 0
     private var notifiedDedupeKeys: [String] = []
     var taskCardsRevision = 0
+    var joinRequestsRevision = 0
     var timelines: [String: [TimelineItem]] = [:]
     var unreadThreads: [String: [UnreadThreadSummary]] = [:]
     private var receivedTimelineResults: Set<String> = []
@@ -1424,6 +1425,7 @@ final class ChatStore {
         if ["team.settings_changed", "team.join_requests_changed", "contacts.changed"].contains(event.event_type) {
             _ = try? await client.session.updateUser()
         }
+        if event.event_type == "team.join_requests_changed" { joinRequestsRevision += 1 }
         if event.event_type == "contacts.changed" {
             NotificationCenter.default.post(name: .crewdenContactsInvalidated, object: client)
         }

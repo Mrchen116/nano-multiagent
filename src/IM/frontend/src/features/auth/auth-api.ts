@@ -105,6 +105,28 @@ export function getAuthConfig(): Promise<AuthConfig> {
   return sendSession(identityRequests.config());
 }
 
+/** Preview an invitation before presenting a registration form.
+ *
+ * Args:
+ *   code: Invitation supplied by the team link.
+ * Returns:
+ *   Whether it is valid and the public team name.
+ */
+export function previewInvite(code: string) {
+  return sendSession(identityRequests.invitePreview(code));
+}
+
+/** Redeem an invitation for the signed-in pending or rejected account.
+ *
+ * Args:
+ *   code: Invitation for the current team.
+ * Returns:
+ *   The updated account and team projection.
+ */
+export function redeemInvite(code: string) {
+  return sendAuthed(identityRequests.redeemInvite(code));
+}
+
 export function sendEmailCode(input: {
   purpose: "register" | "password_reset";
   email: string;

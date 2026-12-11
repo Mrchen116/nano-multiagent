@@ -233,10 +233,55 @@ final class AppLocalBootstrapTests: XCTestCase {
         model.chat?.stop()
     }
 
-    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
+    func testTeamInviteRequiresCrossServerConfirmationAndCancelPreservesTheCurrentPartition() async throws {
+        let (model, transport) = try await makeModel()
+        await model.bootstrapLocal()
+        let displayed = try XCTUnwrap(model.chat)
+        displayed.drafts["cached"] = "keep this draft"
+        model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
+        XCTAssertEqual(model.pendingInviteSwitch?.origin, URL(string: "https://crew.example.test"))
+        XCTAssertEqual(model.pendingInviteSwitch?.code, "INVITE-123")
+        XCTAssertEqual(model.client.baseURL, origin)
+        XCTAssertEqual(model.user?.id, "alice")
+        model.pendingInviteSwitch = nil
+        XCTAssertTrue(model.chat === displayed)
+        XCTAssertEqual(displayed.drafts["cached"], "keep this draft")
+        XCTAssertEqual(displayed.conversations.map(\.id), ["cached"])
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0, "An unconfirmed invitation must not send credentials or disturb the existing session")
+        displayed.stop()
+    }
+
+    func testPendingRefreshEntersChatOnlyAfterApprovalAndSuspensionCannotRedeem() async throws {
+        let (model, transport) = try await makeModel(membershipStatus: "pending")
+        await model.bootstrapLocal()
+        XCTAssertFalse(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNil(model.chat)
+        await transport.setMembership("rejected")
+        await model.refreshUser()
+        XCTAssertEqual(model.user?.membership_status, "rejected")
+        XCTAssertNil(model.chat)
+        let beforeCrossOrigin = await transport.requests
+        await model.redeemTeamInvite("https://other.example.test/register?invite=OTHER")
+        let afterCrossOrigin = await transport.requests
+        XCTAssertEqual(afterCrossOrigin, beforeCrossOrigin, "Rejected-account recovery cannot contact a different service")
+        await transport.setMembership("active")
+        await model.refreshUser()
+        XCTAssertTrue(try XCTUnwrap(model.user).accountEnabled)
+        XCTAssertNotNil(model.chat)
+        await transport.setMembership("suspended")
+        await model.refreshUser()
+        XCTAssertNil(model.chat)
+        let beforeSuspended = await transport.requests
+        await model.redeemTeamInvite("INVITE")
+        let afterSuspended = await transport.requests
+        XCTAssertEqual(afterSuspended, beforeSuspended)
+    }
+
+    private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true, membershipStatus: String? = nil) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
-                            membership_status: enabled ? "active" : "suspended", is_company_admin: false, owned_node_ids: [], created_at: "now")
+                            membership_status: membershipStatus ?? (enabled ? "active" : "suspended"), is_company_admin: false, owned_node_ids: [], created_at: "now")
         let location = ChatStorageLocation.directory(base.appendingPathComponent("partition"))
         let repository = try ChatRepository.open(ChatPartition(origin: origin, userID: user.id), location: location,
                                                  legacyAttemptRoot: base.appendingPathComponent("legacy"))
@@ -263,7 +308,8 @@ final class AppLocalBootstrapTests: XCTestCase {
 }
 
 private actor BootstrapTransport: HTTPTransport {
-    private let user: AuthUser
+    private var user: AuthUser
+    func setMembership(_ status: String) { user.membership_status = status }
     private(set) var requests = 0
     init(user: AuthUser) { self.user = user }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {

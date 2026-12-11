@@ -11,6 +11,7 @@ import { renderRouter } from "../../test/render-router";
 import type { DesktopWorkspacesSnapshot } from "../desktop-api";
 import { setDesktopBootContextForTest } from "../desktop-context";
 import { DesktopServerBar } from "../desktop-server-bar";
+import { DesktopWorkspaceSwitchDialog } from "../desktop-workspace-switch-dialog";
 
 const TEAM_USER = testAuthUser("u-team-1", "czj", "陈子杰", {
   membership_status: "active",
@@ -310,4 +311,33 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     );
     expect(assignMock).toHaveBeenCalledWith("/login");
   });
+
+  it("requires target confirmation before switching to a pasted invitation and opens its registration route", async () => {
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {configurable:true,value:{...originalLocation,assign}});
+    setDesktopBootContextForTest({imOrigin:"https://team-alpha.example.com",contextEpoch:2,platform:"darwin-arm64",workspaceMode:"remote",storageKey:"https://team-alpha.example.com",soloAvailable:true});
+    const switches: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/desktop/v1/workspaces") return Response.json(makeWorkspacesFixture());
+      if (String(input) === "/desktop/v1/server") {
+        switches.push(JSON.parse(String(init?.body)));
+        return Response.json({im_origin:"https://invited.example.com",context_epoch:3,platform:"darwin-arm64",seed_ready:true,seed_error:null,seed_error_guidance:null,host_log_path:"/tmp/host.log",pending_server_switch:null,deep_link_error:null,workspace_mode:"remote",storage_key:"https://invited.example.com",solo_available:true,solo_startup_state:"ready",solo_startup_error:null,last_remote_im_origin:"https://invited.example.com"});
+      }
+      return Response.json({});
+    }) as typeof fetch;
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+    await user.click(await screen.findByTestId("desktop-toggle-add-team"));
+    const input = screen.getByRole("textbox");
+    await user.clear(input);
+    await user.type(input,"https://invited.example.com/register?invite=ABCD-EFGH");
+    await user.click(screen.getByTestId("desktop-confirm-connect-remote"));
+    expect(await screen.findByTestId("desktop-invite-target-confirmation")).toHaveTextContent("invited.example.com");
+    expect(switches).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button",{name:"确认加入该团队"}));
+    await waitFor(() => expect(switches).toEqual([{mode:"remote",im_origin:"https://invited.example.com"}]));
+    expect(assign).toHaveBeenCalledWith("/register?invite=ABCD-EFGH");
+  });
+
 });
