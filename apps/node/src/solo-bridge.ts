@@ -29,6 +29,7 @@ import { atomicPrivate, gatewayState, processBirth } from './lifecycle.js';
 import {
   desktopActiveFilePath,
   requestBridgeImportModels,
+  requestBridgeSyncAgentKnowledge,
   requestBridgeUpdateRuntimeSettings,
 } from './local-admin.js';
 import { connectionConfigPathForOrigin, LocalAdminHttpError } from './local-connection.js';
@@ -470,24 +471,32 @@ function isNonSeedMemoryEntry(content: string): boolean {
 }
 
 async function collectImportableSecondaryMemoryFiles(memoryRoot: string): Promise<string[]> {
+  const canonicalRoot = await realpath(memoryRoot).catch(() => null);
+  if (!canonicalRoot) return [];
   const results: string[] = [];
   const walk = async (relDir: string) => {
     let entries;
     try {
-      entries = await readdir(join(memoryRoot, relDir), { withFileTypes: true });
+      entries = await readdir(join(canonicalRoot, relDir), { withFileTypes: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'USER.md') continue;
+      if (entry.name.startsWith('.') || entry.name === 'USER.md' || entry.isSymbolicLink()) continue;
       const relPath = `${relDir}/${entry.name}`;
       if (relPath === PROACTIVITY_SIGNALS_REL) continue;
-      const absPath = join(memoryRoot, relPath);
+      const absPath = join(canonicalRoot, relPath);
       if (entry.isDirectory()) {
-        await walk(relPath);
+        const realDir = await realpath(absPath).catch(() => null);
+        if (realDir === absPath && isPathWithinRoot(realDir, canonicalRoot)) {
+          await walk(relPath);
+        }
       } else if (entry.isFile() && relPath.endsWith('.md')) {
-        const isReal = await realpath(absPath).then(real => real === absPath, () => false);
+        const isReal = await realpath(absPath).then(
+          real => real === absPath && isPathWithinRoot(real, canonicalRoot),
+          () => false,
+        );
         if (isReal) results.push(relPath);
       }
     }
@@ -1587,12 +1596,12 @@ export async function prepareSoloAgentClone(
   };
 }
 
-/** Sync optional non-default file-owned `knowledge` settings onto the newly created Team agent in local `config.yaml`. */
+/** Sync optional non-default file-owned `knowledge` settings onto the newly created Team agent via daemon IPC queue (or offline `config.yaml` fallback). */
 export async function finalizeSoloAgentClone(
   input: LocalAdminInput<'finalize-solo-agent-clone'>,
   opts: SoloBridgeAdminOptions,
 ): Promise<LocalAdminOutput<'finalize-solo-agent-clone'>> {
-  const { teamConfig, status } = await inspectTeamConnectionStatus(opts);
+  const { teamConfigPath, teamConfig, status } = await inspectTeamConnectionStatus(opts);
   if (status.ownership === 'foreign_owner') {
     throw new LocalAdminHttpError(403, 'foreign_owner', '当前团队节点已绑定其他账号');
   }
@@ -1601,10 +1610,25 @@ export async function finalizeSoloAgentClone(
   }
   if (input.custom_knowledge != null) {
     const normalized = normalizeKnowledge(input.custom_knowledge);
-    const target = teamConfig.value.agents.find(a => a.agent_id === input.target_agent_id);
+    const online = await requestBridgeSyncAgentKnowledge(
+      teamConfigPath,
+      teamConfig.value.node.user_id,
+      input.target_agent_id,
+      normalized,
+    );
+    if (online) {
+      if (!online.ok) {
+        throw new LocalAdminHttpError(online.status, online.code, online.message);
+      }
+      if (online.synced) {
+        return { ok: true };
+      }
+    }
+    const freshConfig = await NodeConfiguration.read(teamConfigPath);
+    const target = freshConfig.value.agents.find(a => a.agent_id === input.target_agent_id);
     if (target) {
-      target.knowledge = normalized;
-      await atomicPrivate(teamConfig.path, dump(teamConfig.value, { noRefs: true }));
+      target.knowledge = normalizeKnowledge(normalized, target.features);
+      await atomicPrivate(freshConfig.path, dump(freshConfig.value, { noRefs: true }));
     }
   }
   return { ok: true };

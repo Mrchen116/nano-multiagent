@@ -876,6 +876,7 @@ export function RemoteAccessPage() {
         {isSoloHostDesktop && (
           <section
             className="remote-access-card"
+            style={{ gridColumn: "1 / -1" }}
             data-testid="remote-access-docker-export-card"
           >
             <div className="remote-access-card-head">

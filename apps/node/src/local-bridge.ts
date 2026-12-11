@@ -35,6 +35,10 @@ export interface LocalNodeBridgeOptions {
     model_name_map: Record<string, string>;
     default_model: string;
   }>;
+  syncAgentKnowledge?: (input: {
+    target_agent_id: string;
+    custom_knowledge: unknown;
+  }) => Promise<{ synced: boolean }>;
 }
 
 /** Same-user local IPC server for Crewden Desktop trajectory streaming and live status reads. */
@@ -280,6 +284,36 @@ export class LocalNodeBridge {
           id: rpcId,
           ok: false,
           code,
+          message: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.syncAgentKnowledge.shape.method.value) {
+      if (!msg.ownerId || msg.ownerId !== this.options.ownerId()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'foreign_owner', message: 'Local node belongs to another owner' }));
+        return;
+      }
+      if (this.options.updateHolding?.()) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'node_busy', message: 'Node update is currently in progress' }));
+        return;
+      }
+      if (!this.options.syncAgentKnowledge) {
+        await sendFrame(localBridgeReply('failure', { id: rpcId, ok: false, code: 'unsupported', message: 'Online knowledge sync is unavailable on this node' }));
+        return;
+      }
+      try {
+        const result = await this.options.syncAgentKnowledge({
+          target_agent_id: msg.target_agent_id,
+          custom_knowledge: msg.custom_knowledge,
+        });
+        await sendFrame(localBridgeReply('syncAgentKnowledge', { id: rpcId, ok: true, result }));
+      } catch (error) {
+        await sendFrame(localBridgeReply('failure', {
+          id: rpcId,
+          ok: false,
+          code: 'sync_knowledge_failed',
           message: error instanceof Error ? error.message : String(error),
         }));
       }

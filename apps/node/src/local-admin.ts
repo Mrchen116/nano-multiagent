@@ -365,6 +365,67 @@ export async function requestBridgeImportModels(
   });
 }
 
+export type BridgeSyncKnowledgeOutcome =
+  | { ok: true; synced: boolean }
+  | { ok: false; status: number; code: string; message: string };
+
+/** Request an online serialized update of file-owned `knowledge` on a newly cloned agent over `LocalNodeBridge` IPC. */
+export async function requestBridgeSyncAgentKnowledge(
+  configPath: string,
+  ownerId: string,
+  targetAgentId: string,
+  customKnowledge: unknown,
+  timeoutMs = 10_000,
+): Promise<BridgeSyncKnowledgeOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeSyncKnowledgeOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'sync-agent-knowledge',
+          method: localBridgeRequests.syncAgentKnowledge.shape.method.value,
+          ownerId,
+          target_agent_id: targetAgentId,
+          custom_knowledge: customKnowledge,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      clearTimeout(timer);
+      try {
+        const frame: unknown = JSON.parse(buf.slice(0, nl));
+        const success = localBridgeReplies.syncAgentKnowledge.safeParse(frame);
+        const failure = localBridgeReplies.failure.safeParse(frame);
+        if (success.success && success.data.id === 'sync-agent-knowledge') {
+          resolvePromise({ ok: true, synced: success.data.result.synced });
+        } else if (failure.success && failure.data.id === 'sync-agent-knowledge') {
+          const { code, message } = failure.data;
+          const status = code === 'foreign_owner' ? 403 : code === 'node_busy' ? 409 : 500;
+          resolvePromise({ ok: false, status, code, message });
+        } else {
+          resolvePromise(null);
+        }
+      } catch {
+        resolvePromise(null);
+      }
+      socket.end();
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
 function catalogToDesktopProbeItems(catalog: readonly WorkerRuntimeCatalogItem[]): DesktopWorkerProbeItem[] {
   return catalog.map(item => ({
     runtime: item.runtime,

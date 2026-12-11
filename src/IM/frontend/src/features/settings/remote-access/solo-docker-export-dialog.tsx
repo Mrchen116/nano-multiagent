@@ -294,8 +294,8 @@ export function SoloDockerExportDialog({
             )}
 
             <div
-              className="desktop-action-row"
-              style={{ justifyContent: "flex-end", marginTop: 20 }}
+              className="desktop-action-row desktop-modal-sticky-footer"
+              style={{ justifyContent: "flex-end" }}
             >
               <button
                 type="button"

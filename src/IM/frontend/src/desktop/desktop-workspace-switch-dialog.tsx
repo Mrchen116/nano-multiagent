@@ -272,7 +272,7 @@ export function DesktopWorkspaceSwitchDialog({
         aria-labelledby="desktop-workspace-switch-title"
       >
         <h2 id="desktop-workspace-switch-title" style={{ marginTop: 0 }}>
-          {soloMode
+          {soloMode && !hasSavedRemotes
             ? text("加入团队", "Join a team")
             : text("切换空间", "Switch workspace")}
         </h2>
@@ -604,8 +604,8 @@ export function DesktopWorkspaceSwitchDialog({
         )}
 
         <div
-          className="desktop-action-row"
-          style={{ justifyContent: "flex-end", marginTop: 18 }}
+          className="desktop-action-row desktop-modal-sticky-footer"
+          style={{ justifyContent: "flex-end" }}
         >
           <button
             type="button"

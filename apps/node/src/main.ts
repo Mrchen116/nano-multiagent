@@ -1383,6 +1383,14 @@ const localBridge = new LocalNodeBridge({
       admissions--;
     }
   },
+  syncAgentKnowledge: async ({ target_agent_id, custom_knowledge }) => {
+    const next = await configuration.setAgentKnowledge(target_agent_id, custom_knowledge);
+    if (!next) return { synced: false };
+    await runtime.request('configuration.apply', next);
+    const live = agents.find(agent => agent.agentId === target_agent_id);
+    if (live) Object.assign(live, next);
+    return { synced: true };
+  },
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;

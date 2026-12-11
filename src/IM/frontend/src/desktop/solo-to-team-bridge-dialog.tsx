@@ -116,6 +116,24 @@ export function SoloToTeamBridgeDialog({
     [assets?.agents, selectedAgentId],
   );
 
+  const modelDisplayMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const svc of assets?.model_services ?? []) {
+      for (const m of svc.models) {
+        const human = m.display_name || m.id || m.name;
+        map.set(m.name, human);
+        map.set(`${svc.provider_name}/${m.id}`, human);
+      }
+    }
+    return map;
+  }, [assets?.model_services]);
+
+  function formatAgentModelLabel(rawModel: string): string {
+    const mapped = modelDisplayMap.get(rawModel);
+    if (mapped) return mapped;
+    return rawModel.replace(/^nano-[0-9a-f-]{36}\//i, "");
+  }
+
   if (
     !open ||
     !isDesktopClient() ||
@@ -463,7 +481,7 @@ export function SoloToTeamBridgeDialog({
                           <strong>{agent.display_name}</strong>
                           {agent.default_model && (
                             <span className="desktop-chip muted">
-                              {agent.default_model}
+                              {formatAgentModelLabel(agent.default_model)}
                             </span>
                           )}
                           {!agent.role_within_limit && (
@@ -560,7 +578,9 @@ export function SoloToTeamBridgeDialog({
                           data-testid="solo-bridge-advanced-panel"
                         >
                           <div className="local-field">
-                            <span>{text("工作目录", "Workspace directory")}</span>
+                            <span className="desktop-bridge-section-label">
+                              {text("工作目录", "Workspace directory")}
+                            </span>
                             <label className="desktop-bridge-radio">
                               <input
                                 type="radio"
@@ -573,9 +593,13 @@ export function SoloToTeamBridgeDialog({
                               />
                               <span>
                                 {text(
-                                  "默认新建独立工作目录（推荐）",
-                                  "Create a new isolated directory (Recommended)",
+                                  "默认新建独立工作目录",
+                                  "Create a new isolated directory",
                                 )}
+                                {selectedAgent.default_workspace_strategy ===
+                                "new_isolated"
+                                  ? text("（推荐）", " (Recommended)")
+                                  : ""}
                               </span>
                             </label>
                             <label className="desktop-bridge-radio">
@@ -593,12 +617,18 @@ export function SoloToTeamBridgeDialog({
                                   `复用原工作目录 (${selectedAgent.workspace_root})`,
                                   `Reuse existing directory (${selectedAgent.workspace_root})`,
                                 )}
+                                {selectedAgent.default_workspace_strategy ===
+                                "reuse_source"
+                                  ? text("（推荐）", " (Recommended)")
+                                  : ""}
                               </span>
                             </label>
                           </div>
 
                           <div className="local-field" style={{ marginTop: 10 }}>
-                            <span>{text("知识记忆", "Knowledge memory")}</span>
+                            <span className="desktop-bridge-section-label">
+                              {text("知识记忆", "Knowledge memory")}
+                            </span>
                             <label className="desktop-bridge-radio">
                               <input
                                 type="radio"
@@ -678,8 +708,8 @@ export function SoloToTeamBridgeDialog({
         )}
 
         <div
-          className="desktop-action-row"
-          style={{ justifyContent: "flex-end", marginTop: 18 }}
+          className="desktop-action-row desktop-modal-sticky-footer"
+          style={{ justifyContent: "flex-end" }}
         >
           <button
             type="button"

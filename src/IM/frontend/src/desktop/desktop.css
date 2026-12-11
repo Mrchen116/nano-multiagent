@@ -1207,18 +1207,18 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  width: 68px;
+  gap: 4px;
+  width: 72px;
   min-height: 28px;
   margin-top: -22px;
   margin-bottom: -14px;
-  padding: 4px 7px;
+  padding: 4px 5px;
   border-radius: 999px;
   border: 1px solid rgba(107, 67, 216, 0.18);
   background: #ffffff;
   color: var(--im-text, #2b2738);
   font: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 650;
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(36, 28, 53, 0.05);
@@ -1233,7 +1233,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 48px;
+  max-width: 52px;
 }
 
 .desktop-workspace-modal-card,
@@ -1241,6 +1241,17 @@
   width: min(560px, 100%);
   max-height: min(86dvh, 720px);
   overflow-y: auto;
+  padding-bottom: 0;
+}
+
+.desktop-modal-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 16px -24px 0;
+  padding: 12px 24px 18px;
+  background: var(--im-surface, #ffffff);
+  border-top: 1px solid var(--im-border, #ebe6f4);
+  z-index: 3;
 }
 
 .desktop-workspace-list,
@@ -1430,14 +1441,36 @@
   border: 1px solid var(--im-border, #e6e0f0);
 }
 
-.desktop-bridge-radio {
+.desktop-bridge-section-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--im-text, #2b2738);
+  margin-bottom: 6px;
+}
+
+.desktop-bridge-radio,
+.local-field label.desktop-bridge-radio {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  margin-top: 6px;
+  gap: 8px;
+  margin: 6px 0 0;
   font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
   color: var(--im-text, #2b2738);
   cursor: pointer;
+}
+
+.desktop-bridge-radio input[type="radio"] {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+}
+
+.desktop-bridge-radio span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .desktop-bridge-success {

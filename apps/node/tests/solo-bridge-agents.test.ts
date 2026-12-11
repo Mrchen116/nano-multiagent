@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump } from 'js-yaml';
 import { expect, it } from 'vitest';
 import { controlHttp } from '@nano/product-contracts/im-control-http';
 import { NodeConfiguration } from '../src/configuration.js';
+import { LocalNodeBridge } from '../src/local-bridge.js';
 import {
   cleanupSoloAgentClone,
   finalizeSoloAgentClone,
@@ -19,7 +20,11 @@ const ROLE_PLACEHOLDER =
   '# Role agreement pending\n\nActively ask the user to clarify your long-term responsibilities, goals and any relevant division of work. Keep asking at suitable interactions until the user confirms the wording.\n';
 
 async function createBridgeFixture() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-solo-agents-')));
+  const realRoot = await realpath(await mkdtemp(join(tmpdir(), 'nano-solo-agents-')));
+  const actualRoot = join(realRoot, 'actual-root');
+  const root = join(realRoot, 'sym-ancestor');
+  await mkdir(actualRoot, { recursive: true });
+  await symlink(actualRoot, root);
   const soloDir = join(root, 'connections', 'solo-local');
   const teamDir = join(root, 'connections', 'team-beta');
   const customRepoDir = join(root, 'my-code-repo');
@@ -191,7 +196,7 @@ async function createBridgeFixture() {
     }),
   );
 
-  return { root, soloDir, teamDir, customRepoDir, soloConfigPath, teamConfigPath, reviewerHome, writerHome };
+  return { realRoot, root, soloDir, teamDir, customRepoDir, soloConfigPath, teamConfigPath, reviewerHome, writerHome };
 }
 
 it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary agent with clean Git memory snapshot', async () => {
@@ -304,7 +309,7 @@ it('filters PA, detects non-seed memory & ROLE placeholder, and clones ordinary 
     });
     expect(porcelain).toBe('');
   } finally {
-    await rm(ctx.root, { recursive: true, force: true });
+    await rm(ctx.realRoot, { recursive: true, force: true });
   }
 });
 
@@ -336,7 +341,7 @@ it('rejects oversized ROLE.md (> 2000 UTF-16 chars), finalizes custom_knowledge,
     await cleanupSoloAgentClone({ target_agent_id: prepared.target_agent_id }, opts);
     expect(existsSync(targetHome)).toBe(false);
 
-    // Simulate successful creation in team config, then finalize custom_knowledge.
+    // Simulate online Team daemon with LocalNodeBridge -> finalizeSoloAgentClone serializes via syncAgentKnowledge IPC.
     const teamCfg = await NodeConfiguration.read(ctx.teamConfigPath);
     teamCfg.value.agents.push({
       agent_id: prepared.target_agent_id,
@@ -346,15 +351,37 @@ it('rejects oversized ROLE.md (> 2000 UTF-16 chars), finalizes custom_knowledge,
       skills: [],
     });
     await writeFile(ctx.teamConfigPath, dump(teamCfg.value));
-    await finalizeSoloAgentClone(
-      { target_agent_id: prepared.target_agent_id, custom_knowledge: prepared.custom_knowledge },
-      { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath },
-    );
+    const liveCfg = await NodeConfiguration.read(ctx.teamConfigPath);
+    const bridge = new LocalNodeBridge({
+      configPath: ctx.teamConfigPath,
+      nodeId: 'node-team',
+      ownerId: () => 'owner-alice',
+      nodeEpoch: () => 1,
+      ready: () => true,
+      connected: () => true,
+      bindings: () => [],
+      runtime: { request: async () => ({}) },
+      syncAgentKnowledge: async ({ target_agent_id, custom_knowledge }) => ({
+        synced: Boolean(await liveCfg.setAgentKnowledge(target_agent_id, custom_knowledge)),
+      }),
+    });
+    await bridge.start();
+    try {
+      await finalizeSoloAgentClone(
+        { target_agent_id: prepared.target_agent_id, custom_knowledge: prepared.custom_knowledge },
+        { origin: 'https://team.example.com', ownerId: 'owner-alice', configPath: ctx.teamConfigPath },
+      );
+    } finally {
+      await bridge.close();
+    }
+    expect(liveCfg.value.agents[0]?.knowledge).toMatchObject({
+      dreaming: { nightlyHour: 4, minSourceTokens: 1500 },
+    });
     const finalized = await NodeConfiguration.read(ctx.teamConfigPath);
     expect(finalized.value.agents[0]?.knowledge).toMatchObject({
       dreaming: { nightlyHour: 4, minSourceTokens: 1500 },
     });
   } finally {
-    await rm(ctx.root, { recursive: true, force: true });
+    await rm(ctx.realRoot, { recursive: true, force: true });
   }
 });

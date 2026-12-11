@@ -187,6 +187,7 @@ export const nodeAdminBridgeRequests = {
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
   importModels:localRequest('local.models.import', {ownerId:str, providers:z.array(z.json()), credentials:z.json()}),
+  syncAgentKnowledge:localRequest('local.agents.sync_knowledge', {ownerId:str, target_agent_id:str, custom_knowledge:z.json()}),
 };
 export const localBridgeRequests = {...desktopBridgeRequests, ...nodeAdminBridgeRequests};
 const {ping, ...otherRequests} = localBridgeRequests;
@@ -215,6 +216,7 @@ export const localBridgeReplies = {
   importModels:z.object({id, ok, result:z.object({
     imported_providers:strings, imported_models:strings, provider_name_map:strMap, model_name_map:strMap, default_model:str,
   })}),
+  syncAgentKnowledge:z.object({id, ok, result:z.object({synced:bool})}),
 };
 
 /** Validate the envelope before handing an opaque SDK JSON result to the trajectory fragment encoder. */

@@ -546,6 +546,22 @@ export class NodeConfiguration {
     this.persistence = task.catch(() => {}); await task;
     return this.runtime(this.value.agents.find(item => item.agent_id === agentId)!);
   }
+  /** Persist file-owned `knowledge` settings onto an existing local Agent on the shared write queue. */
+  async setAgentKnowledge(agentId: string, customKnowledge: unknown): Promise<AgentConfiguration | null> {
+    let found = false;
+    const task = this.persistence.then(async () => {
+      const agent = this.value.agents.find(item => item.agent_id === agentId);
+      if (!agent) return;
+      found = true;
+      const normalized = normalizeKnowledge(customKnowledge, agent.features);
+      await this.write(this.current(agentId)!, { knowledge: normalized });
+    });
+    this.persistence = task.catch(() => {});
+    await task;
+    if (!found) return null;
+    const updated = this.value.agents.find(item => item.agent_id === agentId);
+    return updated ? this.runtime(updated) : null;
+  }
   private async write(candidate: CanonicalAgentConfiguration, local: Record<string, unknown> = {}): Promise<void> {
     const previous = this.value.agents.find(agent => agent.agent_id === candidate.agent_id);
     const agent: LocalAgent = { ...previous, ...candidate, ...local, work_mode: candidate.work_mode as LocalAgent['work_mode'],
