@@ -53,6 +53,15 @@ it("revalidates the joining policy cached before another administrator opened ap
   expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/auth/config"))).toBe(true);
 });
 
+it.each([false, true])("waits for fresh policy before redirecting registration from a stale closed/setup cache (setup=%s)", async setupRequired => {
+  vi.mocked(authApi.getAuthConfig).mockRestore();
+  setAuthConfigCacheForTest({...config, public_application_enabled:false, setup_required:setupRequired});
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(json(config));
+  mount("/register");
+  expect(await screen.findByRole("button", {name:"Submit application"})).toBeVisible();
+  expect(screen.getByRole("heading", {name:"Apply to join Design Crew"})).toBeVisible();
+});
+
 it("shows the team and approval requirement, registers once and stays restricted", async () => {
   const fetch = vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
     if (String(input).endsWith("/auth/register")) return json({access_token:"pending-token",user:applicant},201);

@@ -39,7 +39,7 @@ export function RegisterPage() {
   const cooldown = useAuthCooldown();
   const codeCooldown = useAuthCooldown();
   const codeRateLimit = useAuthCooldown();
-  const { config: loadedConfig, error: configError, retry: retryConfig } = useAuthConfig(true, true);
+  const { config: loadedConfig, loading: configLoading, error: configError, retry: retryConfig } = useAuthConfig(true, true);
   const config = loadedConfig ?? DEFAULT_AUTH_CONFIG;
 
   const [step, setStep] = useState<RegistrationStep>("email");
@@ -192,8 +192,6 @@ export function RegisterPage() {
         }
         setFieldErrors((prev) => ({ ...prev, [mapped.field]: mapped.code }));
         setResponseErrorField(mapped.field);
-      } else if (error instanceof AuthApiError && error.code === "invite_required") {
-        navigate("/join", {replace:true});
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
         setFormError("registrationClosed");
       } else {
@@ -286,8 +284,6 @@ export function RegisterPage() {
         }
         setFieldErrors({ [fieldFeedback.field]: fieldFeedback.code });
         setResponseErrorField(fieldFeedback.field);
-      } else if (error instanceof AuthApiError && error.code === "invite_required") {
-        navigate("/join", {replace:true});
       } else if (error instanceof AuthApiError && error.code === "registration_closed") {
         setFormError("registrationClosed");
       } else {
@@ -314,13 +310,14 @@ export function RegisterPage() {
     </>
   );
 
-  if (loadedConfig?.setup_required) {
+  if (loadedConfig?.setup_required && !configLoading) {
     return <Navigate to="/setup" replace />;
   }
 
   if (invited && !inviteCode) return <Navigate to="/join?reason=invalid" replace />;
 
-  if (!loadedConfig || (invited && invitePreview?.code !== inviteCode)) {
+  const checkingRedirectPolicy = configLoading && (config.setup_required || (!invited && !config.public_application_enabled));
+  if (!loadedConfig || checkingRedirectPolicy || (invited && invitePreview?.code !== inviteCode)) {
     return <AuthPageFrame intent="register" title={t("teamJoin.loadingTitle")} subtitle={t("teamJoin.loadingHint")} footer={footer}>
       <DesktopServerBar />
       {(configError || inviteError) ? <div className="im-auth-form"><AuthAlert>{t("auth.login.configError")}</AuthAlert><button type="button" className="im-auth-submit" onClick={() => {void retryConfig();setPreviewAttempt(value=>value+1);}}>{t("auth.common.retry")}</button></div> : <p role="status">{t("common.loading")}</p>}
