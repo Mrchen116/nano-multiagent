@@ -92,6 +92,7 @@ ALLOWED = {
     },
     "packages/trajectory-ui": {"@nano/product-contracts"},
     "src/IM/frontend": {
+        "@nano/product-contracts/im-usage-http",
         "@nano/product-contracts/im-http-error",
         "@nano/product-contracts/credential-requests",
         "@nano/product-contracts/im-event-source-http",
@@ -134,6 +135,7 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
     },
     "apps/im-server": {
+        "@nano/product-contracts/im-http-wire",        "@nano/product-contracts/im-usage-http",
         "@nano/product-contracts/event-sources",
         "@nano/product-contracts/im-http-error",
         "@nano/product-contracts/credential-requests",

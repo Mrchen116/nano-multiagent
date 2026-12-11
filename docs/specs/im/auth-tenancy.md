@@ -1,6 +1,6 @@
 # IM - Auth and Tenancy Specification
 
-> 对齐: feat-932
+> 对齐: feat-935
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -529,3 +529,9 @@ IM SHALL 按实例发信配置提供邮件 6 位验证码自助重置，并始�
 - **WHEN** 本地 Owner 开启团队邀请托管
 - **THEN** 服务端幂等初始化组织并将本地 Owner 设为管理员与有效成员（保留其 `personal:<owner_id>` 私人空间与全部已有助手的 `owner_only` 私有状态），`GET /im/v1/auth/config` 动态反映 `registration_mode: "invite"` 与 `team_hosting_enabled: true`
 - **AND** 受邀同事凭有效邀请码完成 `POST /im/v1/auth/register` 后自动成为 `membership_status: "active"` 的有效团队成员；本地 Owner 关闭团队邀请托管后注册模式立即恢复 `"closed"` 并吊销活跃邀请码
+
+### Requirement: 使用统计同意与看板权限分别受本人和管理员控制
+
+#### Scenario: 成员设置与管理员查看
+- **WHEN** 用户操作使用统计
+- **THEN** 仅可改变本空间本人选择，管理员不能代其他成员同意；统计看板仅服务端认证的管理员可读，接收统计的凭据不能调用业务接口；其他保证见 [产品使用统计](usage-telemetry.md)。

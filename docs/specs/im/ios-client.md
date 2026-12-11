@@ -1,6 +1,6 @@
 # IM - iOS Client Specification
 
-> 对齐: feat-932
+> 对齐: feat-935
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -563,3 +563,9 @@ Crewden iOS 原生客户端 SHALL 在聊天正文、任务详情（含 `node.lin
 - **WHEN** 用户在 iOS 上通过 `crewden://pair?im=<origin>&code=<code>` 唤起客户端，或在登录页填入对应服务器地址与一次性配对码提交
 - **THEN** 若客户端当前已登录其他服务器，先弹出跨服切换确认，且仅在向目标地址调用 `POST /im/v1/auth/pair-redeem` 验码成功取得新程序会话后才切换服务器、清理旧离线缓存并免密码进入主聊天界面（配对码无效或取消确认时完整保留原服务器登录态与本地聊天库）
 - **AND** 若目标地址为公网明文 HTTP，客户端在本地直接拒绝连接
+
+### Requirement: iOS 支持本人使用统计选择
+
+#### Scenario: 原生账号设置与前台活动
+- **WHEN** 用户进入账号设置
+- **THEN** 能看到统计范围、接收方及当前状态并自主开启或关闭；默认关闭，只有有效同意且用户在前台活动时才计活跃，后台不计；遵循 [产品使用统计](usage-telemetry.md)，管理员完整看板可从明确的 Web 入口打开。
