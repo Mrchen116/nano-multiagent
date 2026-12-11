@@ -53,3 +53,9 @@
 - G2（`feat934_m1_context_review`）在同版本判 Changes Requested：M1手册超前讲M2聊天审批/拒绝恢复；agent_creation字段说明固定team默认与Solo的owner_only矛盾。两项 accepted：手册限定M1设置审批和手动刷新并明确当前恢复入口边界；选项说明以defaults.collaboration_scope为当前默认权威，待新真实模型轨迹与Solo现场补验。
 - G1曾检查的旧版离线profile缓存兼容已按设计明确的存量升级体验豁免移出存活问题，无持久业务数据损坏证据；未增加兼容层。
 - Docker真实容器workflow [48802233678](https://github.com/Mrchen116/nano-multiagent/actions/runs/48802233678) 对c567ce9c5通过（validation_only，不发布）。含空白初始化、导出compose启动、非root权限、所有者/成员登录回看；后续修订影响面由reviewer判定证据有效性。
+
+## M1 门禁闭环进展
+
+- G1 最终 Approved：`b495f7c2a`；G2 最终 Approved：真实输入/行为 `54b4f6acf`，后续所有者保护已判定不影响。详细 findings 与独立证据见 [review.md](review.md)。
+- 所有者后端禁止停用，两个客户端同步隐藏该动作；Web 13/13。隐私矩阵与 D13 四类交接定向 9/9，原始日志 `/tmp/feat934-m1-privacy-d13.log`。
+- G3 持续亲操作真实 Desktop/Web/iOS 现场，Docker 原始 CI 已亲读。未停止现场或删除产物。完整 IM/Web 回归以 b495f7c2a 重新运行中，结果位于 `/tmp/feat934-m1-final-{im,web}.{json,log}`。
