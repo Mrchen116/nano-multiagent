@@ -9,6 +9,7 @@ struct AuthView: View {
     @State private var inviteCode = ""
     @State private var password = ""
     @State private var displayName = ""
+    @State private var teamName = ""
     @State private var register = false
     @State private var connectionSettings = false
     @State private var editingServer = ""
@@ -21,12 +22,12 @@ struct AuthView: View {
     @State private var now = Date()
     @AppStorage("nano.locale") private var locale = "zh"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum Field { case username, email, code, invite, password, name, pairServer, pairCode }
+    private enum Field { case username, email, code, invite, password, name, teamName, pairServer, pairCode }
     @FocusState private var field: Field?
 
     private var config: IMAuthConfig {
         model.authConfig ?? IMAuthConfig(
-            registration_mode: "open",
+            registration_mode: "invite",
             email_enabled: false,
             email_verification_required: false,
             password_reset_mode: "admin",
@@ -38,9 +39,19 @@ struct AuthView: View {
     private var codeCooldownRemaining: Int {
         codeCooldown?.remaining(server: server, email: email, now: now) ?? 0
     }
-    private var registrationAllowed: Bool { config.registration_mode != "closed" }
-    private var requiresEmailRegistration: Bool { register && config.email_verification_required }
-    private var requiresInviteCode: Bool { register && config.registration_mode == "invite" }
+    private var settingUp: Bool { config.setup_required == true }
+    private var registrationAllowed: Bool { model.authConfig != nil }
+    private var requiresEmailRegistration: Bool { register && !settingUp && config.email_verification_required }
+    private var requiresInviteCode: Bool { register && !settingUp && !config.public_application_enabled }
+    private var cleanInviteCode: String? {
+        let code = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return code.isEmpty ? nil : code
+    }
+    private var registrationTitle: String {
+        if settingUp { return L("创建你的团队", "Create your team") }
+        if !config.team_name.isEmpty { return L("加入 \(config.team_name)", "Join \(config.team_name)") }
+        return L("加入团队", "Join a team")
+    }
 
     private func sendRegistrationCode() {
         guard !codeSending && codeCooldownRemaining == 0 else { return }
@@ -61,7 +72,7 @@ struct AuthView: View {
                     server: requestedServer,
                     purpose: "register",
                     email: trimmedEmail,
-                    inviteCode: requiresInviteCode ? inviteCode : nil,
+                    inviteCode: cleanInviteCode,
                     locale: locale
                 )
                 guard requestedServer == server else { return }
@@ -89,7 +100,7 @@ struct AuthView: View {
         model.error = nil
         if register {
             if !registrationAllowed {
-                model.error = L("当前服务器已关闭公开注册，请联系管理员。", "Public registration is disabled on this server. Contact your administrator.")
+                model.error = L("暂时无法读取团队信息，请重试。", "Unable to load team information. Please retry.")
                 return
             }
             if requiresInviteCode && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -120,7 +131,11 @@ struct AuthView: View {
             }
             field = nil
             Task {
-                await model.authenticate(
+                if settingUp {
+                    await model.setupTeam(server: server, username: username, password: password,
+                                          displayName: displayName, teamName: teamName)
+                } else {
+                    await model.authenticate(
                     server: server,
                     username: requiresEmailRegistration ? "" : username,
                     password: password,
@@ -128,8 +143,9 @@ struct AuthView: View {
                     register: true,
                     email: requiresEmailRegistration ? email : nil,
                     emailCode: requiresEmailRegistration ? emailCode : nil,
-                    inviteCode: requiresInviteCode ? inviteCode : nil
-                )
+                    inviteCode: cleanInviteCode
+                    )
+                }
                 if model.user != nil { password = "" }
             }
             return
@@ -155,7 +171,7 @@ struct AuthView: View {
     }
 
     private func switchMode() {
-        guard registrationAllowed || register else { return }
+        guard !settingUp, registrationAllowed || register else { return }
         field = nil
         model.error = nil
         infoMessage = nil
@@ -227,11 +243,11 @@ struct AuthView: View {
                             HStack {
                                 formTitle
                                 Spacer(minLength: 12)
-                                if registrationAllowed || register { modeButton }
+                                if !settingUp && (registrationAllowed || register) { modeButton }
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 formTitle
-                                if registrationAllowed || register { modeButton }
+                                if !settingUp && (registrationAllowed || register) { modeButton }
                             }
                         }
 
@@ -248,10 +264,10 @@ struct AuthView: View {
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
                         }
 
-                        if requiresInviteCode {
+                        if register && !settingUp {
                             VStack(spacing: 0) {
                                 inputRow(symbol: "ticket", active: field == .invite) {
-                                    TextField(L("输入邀请码", "Enter invite code"), text: $inviteCode)
+                                    TextField(requiresInviteCode ? L("输入邀请码", "Enter invite code") : L("邀请码（可选）", "Invite code (optional)"), text: $inviteCode)
                                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
                                         .focused($field, equals: .invite).submitLabel(.next)
                                         .onSubmit { field = requiresEmailRegistration ? .email : .username }
@@ -260,7 +276,7 @@ struct AuthView: View {
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 16))
                         }
 
-                        if !config.oauth_providers.isEmpty {
+                        if !settingUp && !config.oauth_providers.isEmpty {
                             VStack(spacing: 10) {
                                 ForEach(config.oauth_providers, id: \.self) { provider in
                                     Button {
@@ -274,7 +290,7 @@ struct AuthView: View {
                                             await model.authenticateOAuth(
                                                 server: server,
                                                 provider: provider,
-                                                inviteCode: requiresInviteCode ? inviteCode : nil,
+                                                inviteCode: cleanInviteCode,
                                                 locale: locale
                                             )
                                         }
@@ -307,6 +323,14 @@ struct AuthView: View {
                         }
 
                         VStack(spacing: 0) {
+                            if settingUp {
+                                inputRow(symbol: "person.3", active: field == .teamName) {
+                                    TextField(username.isEmpty ? L("团队名称", "Team name") : L("\(username)的团队", "\(username)'s Crew"), text: $teamName)
+                                        .focused($field, equals: .teamName).submitLabel(.next)
+                                        .onSubmit { field = .username }
+                                }
+                                Divider().padding(.leading, 47)
+                            }
                             if requiresEmailRegistration {
                                 inputRow(symbol: "envelope", active: field == .email) {
                                     TextField(L("输入邮箱地址", "Enter your email"), text: $email)
@@ -372,7 +396,7 @@ struct AuthView: View {
                         } else {
                             HStack {
                                 if !registrationAllowed {
-                                    Text(L("当前服务器已关闭公开注册", "Public registration is disabled on this server"))
+                                    Text(L("正在读取团队信息", "Loading team information"))
                                         .font(.caption).foregroundStyle(NanoTheme.muted)
                                 }
                                 Spacer()
@@ -393,7 +417,7 @@ struct AuthView: View {
                         Button(action: submit) {
                             HStack(spacing: 9) {
                                 if model.busy { ProgressView().tint(NanoTheme.accentForeground) }
-                                Text(register ? L("创建账号", "Create account") : L("登录", "Sign in")).font(.headline)
+                                Text(register ? (settingUp ? L("创建团队", "Create team") : cleanInviteCode == nil ? L("申请加入", "Apply to join") : L("加入团队", "Join team")) : L("登录", "Sign in")).font(.headline)
                                 if !model.busy { Image(systemName: "arrow.right").font(.subheadline.weight(.semibold)) }
                             }
                             .frame(maxWidth: .infinity).padding(.vertical, 15)
@@ -514,10 +538,9 @@ struct AuthView: View {
                 server = model.client.baseURL.absoluteString
                 Task { await model.loadAuthConfig(server: server) }
             }
-            .onChange(of: model.authConfig?.registration_mode) { _, nextMode in
-                if nextMode == "closed" && register {
-                    register = false
-                }
+            .onChange(of: model.authConfig?.setup_required) { prior, required in
+                if required == true { register = true }
+                else if prior == true { register = false }
             }
             .onChange(of: RegistrationCodeCooldown.address(email)) {
                 emailCode = ""
@@ -586,18 +609,18 @@ struct AuthView: View {
     }
 
     private var formTitle: some View {
-        Text(register ? L("创建账号", "Create an account") : L("登录 Crewden", "Sign in to Crewden"))
+        Text(register ? registrationTitle : (config.team_name.isEmpty ? L("登录 Crewden", "Sign in to Crewden") : L("登录 \(config.team_name)", "Sign in to \(config.team_name)")))
             .font(.title3.weight(.bold)).accessibilityAddTraits(.isHeader)
     }
 
     private var modeButton: some View {
         Button(action: switchMode) {
             HStack(spacing: 4) {
-                Text(register ? L("已有账号？登录", "Already a member? Sign in") : L("创建账号", "Create an account"))
+                Text(register ? L("已有账号？登录", "Already a member? Sign in") : L("加入团队", "Join a team"))
                 Image(systemName: "arrow.up.right").font(.caption)
             }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
         }
-        .accessibilityLabel(register ? L("已有账号？登录", "Already a member? Sign in") : L("还没有账号？创建账号", "New here? Create an account"))
+        .accessibilityLabel(register ? L("已有账号？登录", "Already a member? Sign in") : L("加入团队", "Join a team"))
         .disabled(model.busy)
     }
 
@@ -786,16 +809,35 @@ private struct WelcomeCrew: View {
 struct MembershipView: View {
     @Bindable var model: AppModel
     let user: AuthUser
+
+    private var title: String {
+        switch user.membership_status {
+        case "pending": return L("已提交，等待管理员批准", "Submitted, awaiting approval")
+        case "rejected": return L("申请未通过", "Your request was not approved")
+        default: return L("账号已被停用", "Your account is suspended")
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
-                Image(systemName: user.membership_status == "pending" ? "hourglass" : "person.crop.circle.badge.exclamationmark").font(.system(size: 48))
-                Text(user.display_name).font(.title2)
-                Text(user.membership_status == "pending" ? L("账号正在等待管理员批准。", "Your account is awaiting administrator approval.") : L("账号已被停用，请联系管理员。", "Your account is suspended. Contact your administrator."))
+                Image(systemName: user.membership_status == "pending" ? "hourglass" : "person.crop.circle.badge.exclamationmark")
+                    .font(.system(size: 48)).foregroundStyle(NanoTheme.accent)
+                if let name = model.authConfig?.team_name, !name.isEmpty {
+                    Text(name).font(.title2.bold())
+                }
+                Text(title).font(.headline).multilineTextAlignment(.center)
+                Text(user.display_name).font(.subheadline).foregroundStyle(NanoTheme.muted)
                 if let error = model.error { ErrorNotice(message: error) }
-                Button(L("刷新状态", "Refresh status")) { Task { await model.refreshUser() } }.buttonStyle(.crewdenPrimaryFull)
-                Button(L("退出登录", "Sign out")) { Task { await model.signOut() } }.buttonStyle(.crewdenOutlineFull)
-            }.padding().navigationTitle("Crewden")
+                if user.membership_status == "pending" {
+                    Button(L("刷新状态", "Refresh status")) { Task { await model.refreshUser() } }
+                        .buttonStyle(.crewdenPrimaryFull)
+                }
+                Button(L("退出登录", "Sign out")) { Task { await model.signOut() } }
+                    .buttonStyle(.crewdenOutlineFull)
+            }.padding(24).navigationTitle("Crewden")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(NanoTheme.canvas)
         }
     }
 }

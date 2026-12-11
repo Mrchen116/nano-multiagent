@@ -29,7 +29,7 @@ function visible(db: DatabaseSync, viewer: Row, rows: Row[]): Row[] {
   const owners = new Map<string, Row>();
   if (ownerIds.length) {
     // Match ownerAccount's first human row, including installations where owner_id differs from id.
-    for (const owner of all(db, `SELECT id,owner_id,display_name,membership_status,personal_space_enabled FROM users
+    for (const owner of all(db, `SELECT id,owner_id,display_name,membership_status FROM users
       WHERE owner_id IN (${ownerIds.map(() => '?').join(',')})
       AND username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system' ORDER BY rowid`, ...ownerIds)) {
       if (!owners.has(owner.owner_id)) owners.set(owner.owner_id, owner);

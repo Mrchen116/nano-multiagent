@@ -9,7 +9,7 @@ import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../../desktop/desktop-workspace-switch-dialog";
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
-import { useAuthStore } from "../../auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../../auth/auth-store";
 import {
   SettingsRequestError,
   deleteAccountAvatar,
@@ -34,7 +34,7 @@ const ALLOWED_AVATAR_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 export function AccountPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const { isSoloHostDesktop, isSoloOwnerSession } = useSoloWorkspaceState();
+  const { isSoloHostDesktop, isSoloOwnerSession, isSoloPersonalOnly } = useSoloWorkspaceState();
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
   const authUser = useAuthStore((s) => s.user);
   const client = useQueryClient();
@@ -220,14 +220,13 @@ export function AccountPage() {
       setSaved(true);
     },
   });
-  const member = authUser?.membership_status ?? "none";
+  const member = authUser?.membership_status ?? "pending";
   const teamState =
     member === "active"
-      ? authUser?.is_company_admin
+      ? isTeamAdmin(authUser)
         ? "admin"
         : "member"
       : member;
-  const personal = Boolean(authUser?.personal_space_enabled);
   const computerCount = (
     profile?.owned_node_ids ??
     authUser?.owned_node_ids ??
@@ -306,11 +305,7 @@ export function AccountPage() {
                     <div className="account-identity-meta">
                       <strong>{displayName}</strong>
                       <span>
-                        {isSoloOwnerSession
-                          ? getCurrentLanguage() === "zh"
-                            ? "个人空间"
-                            : "Personal space"
-                          : `@${profile.username}`}
+                        {authUser?.team?.name || `@${profile.username}`}
                       </span>
                     </div>
                     <div className="account-avatar-actions">
@@ -492,28 +487,12 @@ export function AccountPage() {
           <div className="settings-section-content">
             <div className="settings-row">
               <div>
-                <h3>
-                  {t("settings.account.spaces.personal")}{" "}
-                  <span
-                    className={`settings-badge ${personal ? "" : "neutral"}`}
-                  >
-                    {t(
-                      personal
-                        ? "settings.account.spaces.available"
-                        : "settings.account.spaces.unavailable",
-                    )}
-                  </span>
-                </h3>
-                <p>
-                  {t(
-                    personal
-                      ? "settings.account.spaces.personalHint"
-                      : "settings.account.spaces.companyOnly",
-                  )}
-                </p>
+                <h3>{authUser?.team?.name || t("settings.account.spaces.team")}</h3>
+                <p>{t(`settings.account.spaces.states.${authUser?.team_role === "owner" ? "owner" : teamState}`)}</p>
               </div>
+              {isTeamAdmin(authUser) && !isSoloPersonalOnly && <Link className="settings-link" to="/settings/company">{t("settings.account.spaces.manageMembers")} →</Link>}
             </div>
-            {isSoloOwnerSession ? (
+            {isSoloOwnerSession && (
               <div className="settings-row">
                 <div>
                   <h3>
@@ -523,8 +502,8 @@ export function AccountPage() {
                   </h3>
                   <p>
                     {getCurrentLanguage() === "zh"
-                      ? "既可以邀请同事直接进入你的这台个人空间，也可以加入别人的团队服务器；你的个人对话和助手会独立保留。"
-                      : "Invite teammates into this hosted space or join another team server anytime; your personal conversations stay saved separately."}
+                      ? "邀请同事加入你的团队，或切换到其他团队。私有助手和聊天仅对有权限的成员可见。"
+                      : "Invite teammates or switch to another crew. Private assistants and conversations remain visible only to authorized members."}
                   </p>
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -550,40 +529,6 @@ export function AccountPage() {
                     </button>
                   )}
                 </div>
-              </div>
-            ) : (
-              <div className="settings-row">
-                <div>
-                  <h3>
-                    {t("settings.account.spaces.team")}{" "}
-                    <span
-                      className={`settings-badge ${member === "active" ? "" : "neutral"}`}
-                    >
-                      {t(`settings.account.spaces.states.${teamState}`)}
-                    </span>
-                  </h3>
-                  <p>{t(`settings.account.spaces.hints.${member}`)}</p>
-                </div>
-                {member !== "active" ? (
-                  <Link
-                    className="settings-link"
-                    to="/membership"
-                    state={{ from: "/settings/account" }}
-                  >
-                    {t(
-                      member === "none"
-                        ? "settings.account.spaces.join"
-                        : member === "pending"
-                          ? "settings.account.spaces.application"
-                          : "settings.account.spaces.membership",
-                    )}{" "}
-                    →
-                  </Link>
-                ) : authUser?.is_company_admin ? (
-                  <Link className="settings-link" to="/settings/company">
-                    {t("settings.account.spaces.manageMembers")} →
-                  </Link>
-                ) : null}
               </div>
             )}
           </div>

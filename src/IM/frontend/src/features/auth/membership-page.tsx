@@ -3,7 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "../../i18n";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { AuthRecoveryScreen } from "./auth-recovery-screen";
-import { currentUser, joinTeam } from "./member-api";
+import { currentUser } from "./member-api";
 import { accountEnabled, useAuthStore } from "./auth-store";
 
 export function safeReturnPath(value: unknown): string {
@@ -28,14 +28,8 @@ export function MembershipPage() {
   if (!user) return <Navigate to="/login" replace />;
   const from = safeReturnPath((location.state as { from?: string } | null)?.from);
   const suspended = user.membership_status === "suspended";
-  const notJoined = user.membership_status === "none";
-  async function join() {
-    setBusy(true); setError(false);
-    try {
-      const snapshot = await joinTeam();
-      useAuthStore.getState().replaceUser(snapshot);
-    } catch { setError(true); } finally { setBusy(false); }
-  }
+  const rejected = user.membership_status === "rejected";
+  if (accountEnabled(user)) return <Navigate to={from === "/chat" && !user.owned_node_ids.length ? "/onboarding" : from} replace />;
   async function refresh() {
     setBusy(true); setError(false);
     try {
@@ -44,14 +38,12 @@ export function MembershipPage() {
       if (snapshot.membership_status === "active") navigate(from, { replace: true });
     } catch { setError(true); } finally { setBusy(false); }
   }
-  return <AuthPageFrame title={t(notJoined ? "company.notJoined" : suspended ? "company.suspended" : "company.pending")} subtitle={t(notJoined ? "company.notJoinedHint" : suspended ? "company.suspendedHint" : "company.pendingHint")} footer={<button className="im-auth-link" onClick={() => navigate("/login", { replace: true, state: { signOut: true } })}>{t("shell.userMenu.signOut")}</button>}>
+  return <AuthPageFrame title={t(rejected ? "company.rejected" : suspended ? "company.suspended" : "company.pending")} subtitle={t(rejected ? "company.rejectedHint" : suspended ? "company.suspendedHint" : "company.pendingHint")} footer={<button className="im-auth-link" onClick={() => navigate("/login", { replace: true, state: { signOut: true } })}>{t("shell.userMenu.signOut")}</button>}>
     <div className="im-membership-content">
       <p className="im-membership-account">{user.display_name || user.username}</p>
       {error && <AuthAlert>{t("auth.feedback.serviceUnavailable")}</AuthAlert>}
       <div className="im-membership-actions">
-        {notJoined ? <button className="im-auth-submit" disabled={busy} onClick={() => void join()}>{t("company.join")}</button>
-          : <button className="im-auth-submit" disabled={busy} onClick={() => void refresh()}>{t("company.refresh")}</button>}
-        {accountEnabled(user) && <button className="im-auth-link im-membership-secondary" onClick={() => navigate(from === "/chat" && !user.owned_node_ids.length ? "/onboarding" : from, { replace: true })}>{t("company.continuePersonal")}</button>}
+        <button className="im-auth-submit" disabled={busy} onClick={() => void refresh()}>{t("company.refresh")}</button>
       </div>
     </div>
   </AuthPageFrame>;

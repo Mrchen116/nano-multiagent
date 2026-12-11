@@ -4,7 +4,7 @@
 
 - 设计基线：`d88e1b320`，Gate 2 Round 4 Approved。
 - 分支：`codex/feat-934-crew-single-tier-tenancy`，基于用户指定 preview 集成分支。
-- M1 进行中，当前仅实现 D2 启动数据迁移；不是 M1 可发布状态，不能部署到现有实例。对象权限、准入、五端与 Context 同步尚未完成；canonical specs 暂不归并。
+- M1 实现已集成，正在独立审查与真实载体验收；尚未宣布 M1 可发布，不部署现有实例。canonical specs 留到 M2 归并。
 
 ## 已实施
 
@@ -36,3 +36,13 @@
 4. 执行 M1 已批准的两轨退出标准和独立 G1/G2/G3 审查。完整完成后进入 M2 加入体验与最终契约归并。
 
 当前未启动产品服务、未接触生产数据，专属 worktree 保留继续实施。
+
+## M1 集成验证（待独立门禁）
+
+- D1/D3–D5/D9/D13 后端单层准入/权限与共享合同、Web/原生客户端、Desktop/Docker、D11 Context 已集成。各首轮实施记录见同目录 web/ios/desktop/context progress。
+- 广泛 IM 回归 727 项中 726 项通过；唯一失败在原 preview `d88e1b320` 同样复现：旧 chat-production-chain 断言把工具卡摘要当成完整输出。按现有 presentation.ts 契约改为同时断言摘要 `report.txt` 与 `detail.content` 原始 Unicode/引号结果，定向 2/2 通过；未改产品展示行为。最终全部用例均已有通过证据。
+- product-contracts 78/78；`pnpm build`、`pnpm typecheck`、生成契约检查和文档完整性通过。M1准入 2项、交接历史4项和迁移11项均通过。
+- 新 owner/成员测试统一经真实 setup/invite 构造；退役个人空间的测试重写为成员准入与对象隐私，保留原有消息/附件/任务/Work/轨迹和撤权风险覆盖。
+- 隔离 daily 栈 `http://127.0.0.1:52829`。首次目录刷新超出请求窗口，但同请求随后完成；原现场重新运行 sync_default_tools 与 daily seed 成功。保留本轮 gateway.log/.im.log 与 .e2e-daily.json，不触碰生产。
+- PA实际手册问答、agent_creation的team默认及真实创建已完成，原始证据 `/tmp/feat934-context-evidence/live-pa/`，等待G2亲读；本机Solo默认私有仍由真实Desktop验收承接。
+- 真实安装包和Docker容器门禁待执行；iOS模拟器现场仍保留。M2尚未开始。

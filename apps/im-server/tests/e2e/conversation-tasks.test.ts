@@ -4,7 +4,7 @@ import { start, bind, connect } from './helpers.js';
 it('applies public read, member writes and frozen history across HTTP and Agent conversation tools',async()=>{
   const f=await start(), g=await bind(f);
   const call=(method:string,path:string,body:any=undefined,who='alice')=>f.http(method,path,body,f.tokens[who]);
-  const created=await call('POST','/im/v1/conversations',{title:'Public work',type:'group',participants:[]});
+  const created=await call('POST','/im/v1/conversations',{title:'Public work',type:'group',visibility:'public',participants:[]});
   expect(created.status,created.body).toBe(201);
   const id=created.body.id;
   expect(created.body).toMatchObject({visibility:'public',is_member:true,can_write:true});

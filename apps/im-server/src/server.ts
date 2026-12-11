@@ -261,7 +261,7 @@ export async function createServer(options: ServerOptions = {}) {
     soloMode ? { ...options.authConfig, registrationMode: "closed" } : options.authConfig,
   );
   mkdirSync(uploadDir, { recursive: true });
-  const db = openDatabase(dbPath, { soloMode, registrationMode: authConfig.registrationMode });
+  const db = openDatabase(dbPath, { soloMode, registrationMode: soloMode ? "closed" : options.authConfig?.registrationMode });
   const app = Fastify({
     logger: false,
     bodyLimit: 2 * 1024 * 1024,
@@ -342,6 +342,7 @@ export async function createServer(options: ServerOptions = {}) {
   }
   const publicIdentity = new Set<string>([
     identityHttp.config.route.url,
+    identityHttp.invitePreview.route.url,
     identityHttp.sendEmailCode.route.url,
     identityHttp.setup.route.url,
     identityHttp.pairRedeem.route.url,

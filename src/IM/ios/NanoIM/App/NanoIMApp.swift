@@ -87,7 +87,7 @@ struct NanoIMApp: App {
                 if !model.ready { ProgressView() }
                 else if let user = model.user {
                     if user.accountEnabled, let chat = model.chat, let avatarImages = model.avatarImages {
-                        RootTabs(client: model.client, user: user, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
+                        RootTabs(client: model.client, user: user, soloMode: model.authConfig?.solo_mode == true, chat: chat, avatarImages: avatarImages, accountUpdated: { Task { await model.refreshUser() } }, signOut: { Task { await model.signOut() } })
                             .id("\(model.client.baseURL)-\(user.id)")
                     } else {
                         MembershipView(model: model, user: user)
@@ -137,6 +137,9 @@ struct NanoIMApp: App {
                 Text(message)
             }
             .task { await model.start() }
+            .task(id: "\(model.client.baseURL)-\(model.user?.id ?? "")") {
+                if model.user != nil { await model.loadAuthConfig(server: model.client.baseURL.absoluteString) }
+            }
         }
     }
 }
@@ -485,15 +488,6 @@ final class AppModel {
             let target = try clientForServer(server)
             authConfig = try await target.authConfig()
         } catch is CancellationError {
-        } catch let api as APIError where api.status == 404 {
-            // Legacy pre-feat-854 IM servers return 404 for /im/v1/auth/config; adopt classic defaults quietly.
-            authConfig = IMAuthConfig(
-                registration_mode: "open",
-                email_enabled: false,
-                email_verification_required: false,
-                password_reset_mode: "admin",
-                oauth_providers: []
-            )
         } catch {
             authConfig = nil
             authConfigError = error.localizedDescription
@@ -564,6 +558,24 @@ final class AppModel {
         }
     }
 
+    func setupTeam(server: String, username: String, password: String, displayName: String, teamName: String) async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let origin = try parseOrigin(server)
+            try await switchOriginIfNeeded(origin)
+            UserDefaults.standard.set(origin.absoluteString, forKey: "nano.server")
+            let locale = UserDefaults.standard.string(forKey: "nano.locale") ?? "zh"
+            let user = try await client.session.setupTeam(username: username, password: password,
+                                                         displayName: displayName, teamName: teamName, locale: locale)
+            await apply(user, from: client)
+        } catch {
+            recordAuthError(error)
+            if (error as? APIError)?.status == 409 { await loadAuthConfig(server: server) }
+        }
+    }
+
     func authenticateOAuth(server: String, provider: String, inviteCode: String? = nil, locale: String) async {
         guard !busy else { return }; busy = true; error = nil; needsLocalRecovery = false
         defer { busy = false }
@@ -621,6 +633,7 @@ final class AppModel {
 private struct RootTabs: View {
     let client: IMClient
     let user: AuthUser
+    let soloMode: Bool
     let chat: ChatStore
     let avatarImages: AvatarImageStore
     let accountUpdated: () -> Void
@@ -637,8 +650,8 @@ private struct RootTabs: View {
     @State private var agentLinkTask: Task<Void, Never>?
     @State private var sheetPresentationTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
-    init(client: IMClient, user: AuthUser, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
-        self.client = client; self.user = user; self.chat = chat; self.avatarImages = avatarImages
+    init(client: IMClient, user: AuthUser, soloMode: Bool, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, signOut: @escaping () -> Void) {
+        self.client = client; self.user = user; self.soloMode = soloMode; self.chat = chat; self.avatarImages = avatarImages
         self.accountUpdated = accountUpdated; self.signOut = signOut
     }
     private var avatarDirectory: AvatarDirectory {
@@ -697,7 +710,7 @@ private struct RootTabs: View {
                 .tabItem { Label(L("任务", "Tasks"), image: selectedTab == 1 ? "TabTasksSelected" : "TabTasks") }.tag(1)
             NavigationStack { AgentsView(client: client, user: user, onOpenChat: openChat) }
                 .tabItem { Label(L("助手", "Assistants"), image: selectedTab == 2 ? "TabAssistantsSelected" : "TabAssistants") }.tag(2)
-            NavigationStack { MeView(client: client, user: user, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut) }
+            NavigationStack { MeView(client: client, user: user, soloMode: soloMode, onAccountUpdated: accountUpdated, openChat: openChat, onSignOut: signOut) }
                 .tabItem { Label(L("我的", "Me"), image: selectedTab == 3 ? "TabMeSelected" : "TabMe") }.tag(3)
         }
         .onChange(of: chatPath) { _, path in if path.isEmpty { chat.messageLocation = nil } }
@@ -935,7 +948,7 @@ private struct RootTabs: View {
 
         case .settingsPolicies:
             NavigationStack {
-                SettingsPoliciesView(client: client, isAdmin: user.is_company_admin)
+                SettingsPoliciesView(client: client, isAdmin: user.canManageTeam)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("关闭", "Close")) { activeLinkSheet = nil } } }
             }
 

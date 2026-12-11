@@ -19,14 +19,17 @@ struct SettingsCompanyView: View {
     @State private var generatedReset: (member: SettingsMember, reply: IMMemberResetLinkReply)?
     @State private var resetLinkCopied = false
     @State private var createInvitePresented = false
+    @State private var teamSettings: IMTeamSettings?
+    @State private var teamName = ""
+    @State private var publicApplication = false
 
     var body: some View {
         CrewdenFormPage {
-            if !user.is_company_admin {
+            if !user.canManageTeam {
                 CrewdenSection(contentPadding: EdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)) {
                     VStack(spacing: 8) {
                         CrewdenIconBadge(symbol: "person.crop.circle.badge.exclamationmark", tone: .warm, size: 42)
-                        Text(L("仅公司管理员可管理成员", "Administrator access required")).font(.headline)
+                        Text(L("仅团队管理员可管理成员", "Administrator access required")).font(.headline)
                         Text(L("普通成员不能查看准入列表、批准或停用他人。", "Members cannot view admission records, approve or suspend other accounts."))
                             .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
                     }
@@ -35,9 +38,22 @@ struct SettingsCompanyView: View {
             } else {
                 CrewdenFeedbackBanner(error: error, notice: feedback)
 
+                if teamSettings != nil {
+                    CrewdenSection(L("团队设置", "Team settings")) {
+                        CrewdenFieldRow(label: L("团队名称", "Team name"), prompt: L("团队名称", "Team name"), text: $teamName)
+                        CrewdenDivider()
+                        Toggle(L("允许公开申请加入", "Allow public join requests"), isOn: $publicApplication)
+                            .padding(.horizontal, 14).padding(.vertical, 12)
+                        Button(L("保存团队设置", "Save team settings")) { Task { await saveTeamSettings() } }
+                            .buttonStyle(.crewdenSecondaryFull)
+                            .padding(12)
+                            .disabled(changing || teamName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || (teamName == teamSettings?.name && publicApplication == teamSettings?.public_application_enabled))
+                    }
+                }
                 inviteSection
 
-                Text(L("批准后成员可使用公司功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants company access. Suspension immediately revokes the member’s clients and devices while retaining history and settings."))
+                Text(L("批准后成员可使用团队功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants team access. Suspension immediately revokes the member’s clients and devices while retaining history and settings."))
                     .font(.caption)
                     .foregroundStyle(NanoTheme.muted)
                     .padding(.horizontal, 4)
@@ -65,7 +81,7 @@ struct SettingsCompanyView: View {
                                                 tone: member.membership_status == "active" ? .success : (member.membership_status == "pending" ? .warm : .neutral)
                                             )
                                         }
-                                        Text("@\(member.username) · \(member.is_company_admin ? L("管理员", "Administrator") : L("成员", "Member"))")
+                                        Text("@\(member.username) · \(settingsTeamRole(member.team_role))")
                                             .font(.caption).foregroundStyle(NanoTheme.muted)
                                         Text(L("\(member.node_count) 台设备 · \(member.agent_count) 个 Agent", "\(member.node_count) devices · \(member.agent_count) agents"))
                                             .font(.caption2).foregroundStyle(NanoTheme.muted)
@@ -114,20 +130,22 @@ struct SettingsCompanyView: View {
                 }
             }
         }
-        .navigationTitle(L("公司成员", "Company members"))
+        .navigationTitle(L("团队成员", "Team members"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .task {
-            if user.is_company_admin {
+            if user.canManageTeam {
                 async let m: () = load()
                 async let i: () = loadInvites()
-                _ = await (m, i)
+                async let t: () = loadTeamSettings()
+                _ = await (m, i, t)
             }
         }
         .refreshable {
-            if user.is_company_admin {
+            if user.canManageTeam {
                 async let m: () = load()
                 async let i: () = loadInvites()
-                _ = await (m, i)
+                async let t: () = loadTeamSettings()
+                _ = await (m, i, t)
             }
         }
         .confirmationDialog(L("停用成员？", "Suspend member?"), isPresented: Binding(get: { suspendTarget != nil }, set: { if !$0 { suspendTarget = nil } }), titleVisibility: .visible, presenting: suspendTarget) { target in
@@ -221,8 +239,31 @@ struct SettingsCompanyView: View {
         return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: appLocale))
     }
 
+    @MainActor private func loadTeamSettings() async {
+        do {
+            let settings = try await client.teamSettings()
+            try Task.checkCancellation()
+            teamSettings = settings
+            teamName = settings.name
+            publicApplication = settings.public_application_enabled
+        } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+
+    @MainActor private func saveTeamSettings() async {
+        guard user.canManageTeam, !changing else { return }
+        changing = true; error = nil; feedback = nil
+        defer { changing = false }
+        do {
+            let saved = try await client.saveTeamSettings(.init(name: teamName.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                               public_application_enabled: publicApplication))
+            teamSettings = saved; teamName = saved.name; publicApplication = saved.public_application_enabled
+            feedback = L("团队设置已保存", "Team settings saved")
+            onAccountUpdated()
+        } catch { self.error = settingsError(error) }
+    }
+
     @MainActor private func load(more: Bool = false) async {
-        guard user.is_company_admin, !loading else { return }
+        guard user.canManageTeam, !loading else { return }
         loading = true; error = nil
         defer { loading = false }
         do {
@@ -237,7 +278,7 @@ struct SettingsCompanyView: View {
     }
 
     @MainActor private func loadInvites() async {
-        guard user.is_company_admin, !invitesLoading else { return }
+        guard user.canManageTeam, !invitesLoading else { return }
         invitesLoading = true
         defer { invitesLoading = false }
         do {
@@ -246,7 +287,7 @@ struct SettingsCompanyView: View {
     }
 
     @MainActor private func change(_ member: SettingsMember, approve: Bool) async {
-        guard user.is_company_admin, !changing else { return }
+        guard user.canManageTeam, !changing else { return }
         changing = true; error = nil; feedback = nil
         defer { changing = false }
         do {
@@ -254,13 +295,13 @@ struct SettingsCompanyView: View {
             try Task.checkCancellation()
             if let index = members.firstIndex(where: { $0.id == updated.id }) { members[index].membership_status = updated.membership_status }
             suspendTarget = nil
-            feedback = approve ? L("已批准 \(member.name) 加入公司。", "Approved \(member.name)’s membership.") : L("已停用 \(member.name)。", "Suspended \(member.name).")
+            feedback = approve ? L("已批准 \(member.name) 加入团队。", "Approved \(member.name)’s membership.") : L("已停用 \(member.name)。", "Suspended \(member.name).")
             if member.id == user.id { onAccountUpdated() }
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
 
     @MainActor private func generateResetLink(for member: SettingsMember) async {
-        guard user.is_company_admin, !changing else { return }
+        guard user.canManageTeam, !changing else { return }
         changing = true; error = nil; feedback = nil
         defer { changing = false }
         do {
@@ -396,7 +437,7 @@ struct SettingsCompanyView: View {
     }
 
     @MainActor private func quickCreateInvite(rotateFrom: IMInviteCodeItem?) async {
-        guard user.is_company_admin, !changing else { return }
+        guard user.canManageTeam, !changing else { return }
         changing = true; error = nil; feedback = nil
         defer { changing = false }
         do {
@@ -412,7 +453,7 @@ struct SettingsCompanyView: View {
     }
 
     @MainActor private func revokeInvite(_ invite: IMInviteCodeItem) async {
-        guard user.is_company_admin, !changing else { return }
+        guard user.canManageTeam, !changing else { return }
         changing = true; error = nil; feedback = nil
         defer { changing = false }
         do {

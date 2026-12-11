@@ -22,7 +22,7 @@ description: "回答当前安装版 Nano Personal Assistant 的产品用法、�
 |---|---|
 | PA / Crewden 是什么、多端形态、核心组件和概念 | [`references/overview.md`](references/overview.md) |
 | 桌面端零命令行接入、多空间秒切与后台节点并发保活、一键导出 7×24 Docker 迁移包，或源码环境启动 IM/Gateway、绑定并开始聊天 | [`references/getting-started.md`](references/getting-started.md) |
-| Web/Desktop/iOS IM、个人/团队空间与协作权限、从个人空间复用模型服务与导入数字员工、PA 与 Global/SingleThread、ROLE.md、Agent 创建与修改、模型、交互卡片与 Work 视图 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) |
+| Web/Desktop/iOS IM、团队准入与协作权限、从本机托管团队复用模型服务与导入数字员工、PA 与 Global/SingleThread、ROLE.md、Agent 创建与修改、模型、交互卡片与 Work 视图 | [`references/web-im-and-agents.md`](references/web-im-and-agents.md) |
 | Workflow、多 Agent 协作、ultracode、运行状态、暂停/恢复/保存 | [`references/workflows.md`](references/workflows.md) |
 | Skills、Tools、Feature 依赖、执行权限、Web 搜索、文档记忆与 Dreaming、自建插件 | [`references/skills-tools-memory.md`](references/skills-tools-memory.md) |
 | Gateway/节点状态、飞书与个人微信外部渠道 | [`references/gateway-and-channels.md`](references/gateway-and-channels.md) |

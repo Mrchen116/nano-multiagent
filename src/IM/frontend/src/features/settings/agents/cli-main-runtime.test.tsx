@@ -214,6 +214,9 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
+    // A ready runtime already satisfies model setup; navigate back to inspect it.
+    await screen.findByTestId("onboarding-pa-cli-risk-notice");
+    fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     await screen.findByTestId("onboarding-cli-panel");
     expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked", "true");

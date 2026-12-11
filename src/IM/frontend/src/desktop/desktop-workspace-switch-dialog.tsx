@@ -24,7 +24,7 @@ export interface DesktopWorkspaceSwitchDialogProps {
   onClose: () => void;
 }
 
-/** Modal dialog for managing and 1-click switching across `个人空间` and multiple Team workspaces on Crewden Desktop. */
+/** Modal dialog for managing and 1-click switching across `本机团队` and multiple Crews on Crewden Desktop. */
 export function DesktopWorkspaceSwitchDialog({
   open,
   onClose,
@@ -44,8 +44,6 @@ export function DesktopWorkspaceSwitchDialog({
   const [draft, setDraft] = useState(() =>
     soloMode ? rememberedRemote ?? "" : currentOrigin,
   );
-  const [renamingKey, setRenamingKey] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
   const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,7 +69,6 @@ export function DesktopWorkspaceSwitchDialog({
     setDraft(soloMode ? rememberedRemote ?? "" : currentOrigin);
     setError(null);
     setBusy(false);
-    setRenamingKey(null);
     setConfirmRemoveKey(null);
     setShowAddForm(false);
     void loadWorkspaces();
@@ -152,7 +149,7 @@ export function DesktopWorkspaceSwitchDialog({
       setError(
         err instanceof Error
           ? err.message
-          : text("无法切换到个人空间", "Could not switch to personal space"),
+          : text("无法切换到本机团队", "Could not switch to local crew"),
       );
       setBusy(false);
     }
@@ -180,29 +177,6 @@ export function DesktopWorkspaceSwitchDialog({
     }
   }
 
-  async function handleSaveRename(storageKey: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await manageDesktopWorkspaces({
-        action: "update",
-        storage_key: storageKey,
-        label: renameDraft.trim(),
-      });
-      setItems(next.items);
-      setRenamingKey(null);
-      window.dispatchEvent(new CustomEvent("crewden:workspaces-updated"));
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : text("重命名空间失败", "Could not rename workspace"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleConfirmRemove(storageKey: string) {
     setBusy(true);
     setError(null);
@@ -221,7 +195,7 @@ export function DesktopWorkspaceSwitchDialog({
       setError(
         err instanceof Error
           ? err.message
-          : text("移除团队空间失败", "Could not remove team workspace"),
+          : text("移除团队失败", "Could not remove crew"),
       );
     } finally {
       setBusy(false);
@@ -274,7 +248,7 @@ export function DesktopWorkspaceSwitchDialog({
         <h2 id="desktop-workspace-switch-title" style={{ marginTop: 0 }}>
           {soloMode && !hasSavedRemotes
             ? text("加入团队", "Join a team")
-            : text("切换空间", "Switch workspace")}
+            : text("切换团队", "Switch crew")}
         </h2>
         <p
           style={{
@@ -285,8 +259,8 @@ export function DesktopWorkspaceSwitchDialog({
           }}
         >
           {text(
-            "个人空间与多个团队空间的登录状态、聊天记录和本机节点相互独立保留，随时一键切换。",
-            "Sign-ins, chat history, and local nodes stay isolated across your personal space and team workspaces.",
+            "在团队之间切换，各团队的账号、聊天记录和助手独立保留。",
+            "Switch between crews. Each crew keeps its own accounts, conversations, and assistants.",
           )}
         </p>
 
@@ -297,7 +271,6 @@ export function DesktopWorkspaceSwitchDialog({
           >
             {items.map((item) => {
               const isSoloItem = item.mode === "solo";
-              const isRenaming = renamingKey === item.storage_key;
               const isConfirmingRemove = confirmRemoveKey === item.storage_key;
               const accountLabel = isSoloItem
                 ? item.account_display_name || text("本机空间", "Local space")
@@ -320,47 +293,11 @@ export function DesktopWorkspaceSwitchDialog({
                 >
                   <div className="desktop-workspace-item-main">
                     <div className="desktop-workspace-item-info">
-                      {isRenaming ? (
-                        <div className="desktop-workspace-rename-row">
-                          <input
-                            className="desktop-text-input"
-                            aria-label={text("空间名称", "Workspace name")}
-                            value={renameDraft}
-                            maxLength={80}
-                            disabled={busy}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void handleSaveRename(item.storage_key);
-                              } else if (e.key === "Escape") {
-                                setRenamingKey(null);
-                              }
-                            }}
-                            onChange={(e) => setRenameDraft(e.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="desktop-btn primary compact"
-                            disabled={busy}
-                            onClick={() => void handleSaveRename(item.storage_key)}
-                          >
-                            {text("保存", "Save")}
-                          </button>
-                          <button
-                            type="button"
-                            className="desktop-btn compact"
-                            disabled={busy}
-                            onClick={() => setRenamingKey(null)}
-                          >
-                            {text("取消", "Cancel")}
-                          </button>
-                        </div>
-                      ) : (
                         <div className="desktop-workspace-title-row">
-                          <strong>{item.label}</strong>
+                          <strong>{item.team_name || (isSoloItem ? text("本机团队", "Local crew") : new URL(item.im_origin).hostname)}</strong>
                           {item.is_active && (
                             <span className="desktop-chip">
-                              {text("当前空间", "Current")}
+                              {text("当前团队", "Current")}
                             </span>
                           )}
                           {renderNodeStatusBadge(item)}
@@ -374,12 +311,11 @@ export function DesktopWorkspaceSwitchDialog({
                             </span>
                           )}
                         </div>
-                      )}
                       <div className="desktop-workspace-sub">
                         {isSoloItem
                           ? text(
-                              "个人对话与私人助手仅保存在本机",
-                              "Personal chats and assistants stay local",
+                              "由本机托管",
+                              "Hosted on this computer",
                             )
                           : item.im_origin}
                       </div>
@@ -402,7 +338,7 @@ export function DesktopWorkspaceSwitchDialog({
                         }
                       >
                         {isSoloItem
-                          ? text("回到个人空间", "Back to personal space")
+                          ? text("回到本机团队", "Back to local crew")
                           : text("切换", "Switch")}
                       </button>
                     )}
@@ -423,21 +359,6 @@ export function DesktopWorkspaceSwitchDialog({
                     </label>
 
                     <div className="desktop-workspace-meta-actions">
-                      {!isRenaming && (
-                        <button
-                          type="button"
-                          className="desktop-btn subtle compact"
-                          disabled={busy}
-                          data-testid={`desktop-workspace-rename-${item.storage_key}`}
-                          onClick={() => {
-                            setRenamingKey(item.storage_key);
-                            setRenameDraft(item.label);
-                            setConfirmRemoveKey(null);
-                          }}
-                        >
-                          {text("重命名", "Rename")}
-                        </button>
-                      )}
                       {!isSoloItem && !item.is_active && (
                         <button
                           type="button"
@@ -449,7 +370,6 @@ export function DesktopWorkspaceSwitchDialog({
                             setConfirmRemoveKey(
                               isConfirmingRemove ? null : item.storage_key,
                             );
-                            setRenamingKey(null);
                           }}
                         >
                           {text("移除", "Remove")}
@@ -508,7 +428,7 @@ export function DesktopWorkspaceSwitchDialog({
               style={{ marginBottom: 14 }}
               data-testid="desktop-switch-solo-card"
             >
-              <strong>{text("个人空间", "Personal space")}</strong>
+              <strong>{text("本机团队", "Local crew")}</strong>
               <p
                 style={{
                   margin: "0 0 10px",
@@ -531,7 +451,7 @@ export function DesktopWorkspaceSwitchDialog({
               >
                 {busy
                   ? text("正在切换…", "Switching…")
-                  : text("回到个人空间", "Back to personal space")}
+                  : text("回到本机团队", "Back to local crew")}
               </button>
             </div>
           )

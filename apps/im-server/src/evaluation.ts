@@ -96,12 +96,12 @@ export class EvaluationChat {
       const at = new Date(options.startTime).toISOString();
       const scope = options.collaborationScope ?? 'team';
       if (!options.snapshot) transaction(db, () => {
-        for (const [id, username, name, personalEnabled] of [
-          [ownerId, `owner:${ownerId}`, 'Owner', 1],
-          [agentId, `agent:${agentId}`, 'Personal Assistant', 0],
+        for (const [id, username, name] of [
+          [ownerId, `owner:${ownerId}`, 'Owner'],
+          [agentId, `agent:${agentId}`, 'Personal Assistant'],
         ] as const) {
-          db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,timezone,personal_space_enabled) VALUES(?,?,?,?,?,'active','UTC',?)")
-            .run(id, username, name, ownerId, at, personalEnabled);
+          db.prepare("INSERT INTO users(id,username,display_name,owner_id,created_at,membership_status,timezone) VALUES(?,?,?,?,?,'active','UTC')")
+            .run(id, username, name, ownerId, at);
         }
         db.prepare("INSERT INTO nodes(node_id,owner_id,node_name,status) VALUES(?,?,'Evaluation','online')").run(nodeId, ownerId);
         db.prepare('INSERT INTO node_binding_state(node_id,owner_id,node_epoch) VALUES(?,?,1)').run(nodeId, ownerId);

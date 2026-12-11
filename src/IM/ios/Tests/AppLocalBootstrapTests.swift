@@ -165,8 +165,10 @@ final class AppLocalBootstrapTests: XCTestCase {
         let alice = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "zh",
                              membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let soloOwner = AuthUser(id: "u_solo", username: "local", display_name: "我", owner_id: "u_solo", locale: "zh",
-                                 membership_status: "none", is_company_admin: false, owned_node_ids: ["n1"],
-                                 created_at: "now", personal_space_enabled: true, is_solo_owner: true)
+                                 membership_status: "active", is_company_admin: true, owned_node_ids: ["n1"],
+                                 created_at: "now", is_solo_owner: true, team_role: "owner",
+                                 team: .init(name: "我的团队", active_member_count: 1, invite_enabled: false,
+                                             public_application_enabled: false, pending_request_count: 0))
 
         let transport = PairRedeemTestTransport(initialUser: alice, pairedUser: soloOwner)
         let vaults = VaultRegistry()
@@ -234,7 +236,7 @@ final class AppLocalBootstrapTests: XCTestCase {
     private func makeModel(openGate: ChatReadGate? = nil, enabled: Bool = true) async throws -> (AppModel, BootstrapTransport) {
         let base = try XCTUnwrap(root)
         let user = AuthUser(id: "alice", username: "alice", display_name: "Alice", owner_id: "alice", locale: "en",
-                            membership_status: enabled ? "active" : "inactive", is_company_admin: false, owned_node_ids: [], created_at: "now")
+                            membership_status: enabled ? "active" : "suspended", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let location = ChatStorageLocation.directory(base.appendingPathComponent("partition"))
         let repository = try ChatRepository.open(ChatPartition(origin: origin, userID: user.id), location: location,
                                                  legacyAttemptRoot: base.appendingPathComponent("legacy"))

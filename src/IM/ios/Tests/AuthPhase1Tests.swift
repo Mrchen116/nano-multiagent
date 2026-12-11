@@ -28,10 +28,10 @@ final class AuthPhase1Tests: XCTestCase {
             default_entry_node_id: nil,
             owned_node_ids: [],
             created_at: "2026-01-01T00:00:00Z",
-            personal_space_enabled: true,
             email: email,
             email_verified: email != nil,
-            has_password: hasPassword
+            has_password: hasPassword,
+            team_role: "member"
         )
     }
 
@@ -50,6 +50,8 @@ final class AuthPhase1Tests: XCTestCase {
         let payload = Data("""
         {
           "registration_mode": "invite",
+          "team_name": "Design Crew",
+          "public_application_enabled": false,
           "email_enabled": true,
           "email_verification_required": true,
           "password_reset_mode": "email",
@@ -60,6 +62,8 @@ final class AuthPhase1Tests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
         let config = try await session.fetchAuthConfig()
         XCTAssertEqual(config.registration_mode, "invite")
+        XCTAssertEqual(config.team_name, "Design Crew")
+        XCTAssertFalse(config.public_application_enabled)
         XCTAssertTrue(config.email_enabled)
         XCTAssertTrue(config.email_verification_required)
         XCTAssertEqual(config.password_reset_mode, "email")
@@ -67,6 +71,41 @@ final class AuthPhase1Tests: XCTestCase {
         let sent = await transport.recorded()
         XCTAssertEqual(sent.count, 1)
         XCTAssertNil(sent[0].value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testSetupSendsTeamNameAndInstallsOwnerSession() async throws {
+        var owner = sampleUser()
+        owner.team_role = "owner"
+        owner.team = .init(name: "Design Crew", active_member_count: 1, invite_enabled: false,
+                           public_application_enabled: false, pending_request_count: 0)
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/setup": (200, try TokenPair(access_token: "owner-at", refresh_token: "owner-rt", user: owner).responseFixture()),
+        ])
+        let vault = LockedMemoryCredentials(nil)
+        let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: attemptStore)
+        let result = try await session.setupTeam(username: "alice", password: "password-123", displayName: "Alice", teamName: "Design Crew", locale: "en")
+        XCTAssertTrue(result.accountEnabled)
+        XCTAssertTrue(result.canManageTeam)
+        XCTAssertEqual(try vault.load()?.refresh_token, "owner-rt")
+        let sent = await transport.recorded()
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.first?.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["team_name"] as? String, "Design Crew")
+        XCTAssertNil(sent.first?.value(forHTTPHeaderField: "X-IM-Session"))
+    }
+
+    func testPendingOAuthSessionStaysRestricted() async throws {
+        var pending = sampleUser()
+        pending.membership_status = "pending"
+        pending.team_role = nil
+        var response = try XCTUnwrap(JSONSerialization.jsonObject(with: TokenPair(access_token: "pending-at", refresh_token: "pending-rt", user: pending).responseFixture()) as? [String: Any])
+        response["is_new_user"] = true
+        let transport = AuthPhase1StubTransport(routes: [
+            "/im/v1/auth/oauth/exchange": (200, try JSONSerialization.data(withJSONObject: response)),
+        ])
+        let session = Session(baseURL: origin, transport: transport, credentials: LockedMemoryCredentials(nil), sendAttempts: attemptStore)
+        let result = try await session.exchangeOAuth(code: "once")
+        XCTAssertFalse(result.user.accountEnabled)
+        XCTAssertNil(result.user.team)
     }
 
     func testChangePasswordRotatesSessionInPlaceWithoutCredentialsTermination() async throws {

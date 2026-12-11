@@ -34,9 +34,9 @@ export function BindConfirmPage() {
   const committed = binding?.state === "committed";
   useEffect(() => {
     if (!committed) return;
-    if (user?.personal_space_enabled && binding.node_id) localStorage.setItem(bindingTargetKey(user.id), binding.node_id);
+    if (user?.membership_status === "active" && binding.node_id) localStorage.setItem(bindingTargetKey(user.id), binding.node_id);
     void queryClient.invalidateQueries();
-  }, [committed, binding?.node_id, user?.id, user?.personal_space_enabled, queryClient]);
+  }, [committed, binding?.node_id, user?.id, user?.membership_status === "active", queryClient]);
   const accountName = user?.display_name || user?.username || "";
   const failure = preview.error || accept.error || cancel.error;
   const phase = committed ? "connected" : accepted ? "connecting" : "confirm";
@@ -73,7 +73,7 @@ export function BindConfirmPage() {
           {failure && <p className="bind-error" role="alert">{failure.message}</p>}
           <div className="bind-actions">
             {!accepted && !committed && <button type="button" className="bind-primary" disabled={!binding || accept.isPending} onClick={() => accept.mutate()}>{accept.isPending ? <LoaderCircle className="bind-spinner" aria-hidden="true" /> : null}{accept.isPending ? t("company.bind.accepting") : t(binding?.is_transfer ? "company.bind.accept" : "onboarding.bindAccept")}<ArrowRight aria-hidden="true" /></button>}
-            {committed ? <><p className="bind-complete" role="status"><Check aria-hidden="true" />{t(binding?.is_transfer ? "company.bind.complete" : "onboarding.bindComplete")}</p><Link to={user?.personal_space_enabled ? "/onboarding" : "/chat"} className="bind-primary">{user?.personal_space_enabled ? t("onboarding.bindNext") : t("company.bind.chat")}<ArrowRight aria-hidden="true" /></Link></> : <button type="button" className="bind-cancel" disabled={!binding || cancel.isPending} onClick={() => cancel.mutate()}>{t("company.cancel")}</button>}
+            {committed ? <><p className="bind-complete" role="status"><Check aria-hidden="true" />{t(binding?.is_transfer ? "company.bind.complete" : "onboarding.bindComplete")}</p><Link to={user?.membership_status === "active" ? "/onboarding" : "/chat"} className="bind-primary">{user?.membership_status === "active" ? t("onboarding.bindNext") : t("company.bind.chat")}<ArrowRight aria-hidden="true" /></Link></> : <button type="button" className="bind-cancel" disabled={!binding || cancel.isPending} onClick={() => cancel.mutate()}>{t("company.cancel")}</button>}
           </div>
         </section>
       </main>

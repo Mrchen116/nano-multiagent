@@ -60,7 +60,7 @@ export function canReadUserAvatar(db: DatabaseSync, viewer: Row, target: Row | u
   if (viewer.id === target.id) return true;
   if (!accountEnabled(viewer)) return false;
   if (viewer.membership_status === "active" && target.membership_status === "active") return true;
-  if (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && target.membership_status !== "none") {
+  if (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && ['active','pending'].includes(target.membership_status)) {
     return true;
   }
   return hasSharedReadableConversation(db, viewer.id, target.id);
@@ -82,13 +82,13 @@ export function broadcastUserProfileUpdated(ctx: ImContext, user: Row): void {
     }
     const viewer = one(
       ctx.db,
-      "SELECT id,username,membership_status,personal_space_enabled,is_company_admin FROM users WHERE id=?",
+      "SELECT id,username,membership_status,is_company_admin FROM users WHERE id=?",
       viewerId,
     );
     if (!viewer || isReservedRuntimeUsername(viewer.username) || !accountEnabled(viewer)) continue;
     if (
       (viewer.membership_status === "active" && user.membership_status === "active") ||
-      (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && user.membership_status !== "none") ||
+      (viewer.membership_status === "active" && Boolean(viewer.is_company_admin) && ['active','pending'].includes(user.membership_status)) ||
       hasSharedReadableConversation(ctx.db, viewer.id, user.id, { requireSubscribedAccess: true })
     ) {
       audience.push(viewerId);

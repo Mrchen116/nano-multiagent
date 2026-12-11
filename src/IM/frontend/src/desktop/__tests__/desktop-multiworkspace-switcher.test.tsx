@@ -14,7 +14,7 @@ import { DesktopServerBar } from "../desktop-server-bar";
 
 const TEAM_USER = testAuthUser("u-team-1", "czj", "陈子杰", {
   membership_status: "active",
-  is_company_admin: true,
+  team_role: "admin" as const, is_company_admin: true,
   default_entry_node_id: "node-team-1",
   owned_node_ids: ["node-team-1"],
 });
@@ -27,7 +27,8 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         storage_key: "solo://local",
         mode: "solo",
         im_origin: "http://127.0.0.1:18011",
-        label: "个人空间",
+        label: "本机团队",
+        team_name: "本机团队",
         keep_alive_in_background: true,
         is_active: false,
         has_session: true,
@@ -43,6 +44,7 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         mode: "remote",
         im_origin: "https://team-alpha.example.com",
         label: "Alpha 研发团队",
+        team_name: "Alpha 研发团队",
         keep_alive_in_background: true,
         is_active: true,
         has_session: true,
@@ -58,6 +60,7 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         mode: "remote",
         im_origin: "https://team-beta.example.com",
         label: "Beta 协作空间",
+        team_name: "Beta 协作空间",
         keep_alive_in_background: true,
         is_active: false,
         has_session: false,
@@ -93,7 +96,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     vi.restoreAllMocks();
   });
 
-  it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive, rename, and remove", async () => {
+  it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive and remove without local renaming", async () => {
     let snapshot = makeWorkspacesFixture();
     const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
 
@@ -200,8 +203,8 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.click(railPill);
 
     const dialog = await screen.findByTestId("desktop-workspace-switch-dialog");
-    expect(within(dialog).getByRole("heading", { name: "切换空间" })).toBeInTheDocument();
-    expect(within(dialog).getByText("个人空间")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "切换团队" })).toBeInTheDocument();
+    expect(within(dialog).getByText("本机团队")).toBeInTheDocument();
     expect(within(dialog).getAllByText("节点在线").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
     expect(within(dialog).getByText("未登录")).toBeInTheDocument();
@@ -220,15 +223,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       }),
     );
 
-    // Inline rename active team workspace
-    await user.click(
-      within(dialog).getByTestId("desktop-workspace-rename-https://team-alpha.example.com"),
-    );
-    const renameInput = within(dialog).getByLabelText("空间名称");
-    await user.clear(renameInput);
-    await user.type(renameInput, "核心产品组");
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(within(dialog).getByText("核心产品组")).toBeInTheDocument());
+    expect(within(dialog).queryByTestId("desktop-workspace-rename-https://team-alpha.example.com")).not.toBeInTheDocument();
 
     // Remove non-active remote workspace with explicit data-safety explanation
     await user.click(

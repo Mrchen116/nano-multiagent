@@ -26,7 +26,7 @@ describe("local device acceptance", () => {
     expect(screen.getByRole("button",{name:"Connect this node"})).toBeDisabled();
   });
   it("returns the confirmed computer to the signed-in account's setup", async () => {
-    useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, personal_space_enabled:true}});
+    useAuthStore.getState().setSession({access_token:"test",user:{...TEST_AUTH_USER, }});
     fetch.mockResolvedValue({ok:true,json:async()=>({node_id:"confirmed-device",node_name:"Device",is_transfer:false,history_transferred:false,agents:[],state:"committed"})});
     page("/bind/confirm#token=accepted");
     await screen.findByRole("link",{name:"Continue model and assistant setup"});

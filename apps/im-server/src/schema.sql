@@ -1246,3 +1246,10 @@ CREATE TABLE IF NOT EXISTS solo_team_hosting (
   allowed_origins_json TEXT NOT NULL DEFAULT '[]',
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS conversation_historical_readers (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    archived_at TEXT NOT NULL,
+    PRIMARY KEY (conversation_id, user_id)
+);

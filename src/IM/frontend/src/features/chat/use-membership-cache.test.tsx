@@ -204,3 +204,14 @@ it.each([
   expect(client.getQueryData(contacts)).toBeUndefined();
   expect(client.getQueryData(other)).toEqual(["previously visible"]);
 });
+
+
+it("updates the shared crew projection when another administrator changes team settings", () => {
+  const current = useAuthStore.getState().user!;
+  useAuthStore.getState().replaceUser({...current, team:{name:"Before",active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0}});
+  const {client} = fixture();
+  client.setQueryData(["team","settings"], {name:"Before", public_application_enabled:false});
+  act(() => subscriber.onEvent({eventType:"team.settings_changed",payload:{name:"Design Crew",public_application_enabled:true}}));
+  expect(useAuthStore.getState().user?.team).toMatchObject({name:"Design Crew",public_application_enabled:true});
+  expect(client.getQueryState(["team","settings"])?.isInvalidated).toBe(true);
+});

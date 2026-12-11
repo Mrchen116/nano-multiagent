@@ -240,7 +240,7 @@ describe('PublicHomePage multi-platform client download entry', () => {
       hydrated: true,
       hydrationError: false,
       accessToken: 'tok',
-      user: testAuthUser('u-1', 'lin', '林岚', { locale: 'zh', is_company_admin: false }),
+      user: testAuthUser('u-1', 'lin', '林岚', { locale: 'zh', team_role: "member" as const, is_company_admin: false }),
     });
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json([]),

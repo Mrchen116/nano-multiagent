@@ -174,7 +174,7 @@ describe("auth form experience", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       authResponse(201, {
         access_token: "tok-new",
-        user: { ...SAMPLE_USER, membership_status: "none", personal_space_enabled: true, account_status: "active", is_company_admin: false }
+        user: { ...SAMPLE_USER, membership_status: "active", account_status: "active", team_role: "member" as const, is_company_admin: false }
       })
     );
     const router = createMemoryRouter(

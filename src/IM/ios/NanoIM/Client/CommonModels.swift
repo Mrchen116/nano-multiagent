@@ -114,7 +114,7 @@ struct APIError: Error, LocalizedError, Sendable {
             case "pairing_code_expired": return L("该配对码已超过 10 分钟有效期，请在主电脑上重新生成。", "This pairing code has expired (10-minute limit). Generate a new one on your host computer.")
             case "pairing_code_consumed": return L("该一次性配对码已被使用，请在主电脑上重新生成。", "This one-time pairing code has already been used. Generate a new one on your host computer.")
             case "pairing_code_kind_mismatch": return L("该配对码仅用于连接其他节点，请在主电脑点击「添加我的手机」生成配对码。", "This code is for pairing an execution node. Click \"Add phone\" on your host computer to pair this device.")
-            case "solo_mode_required": return L("当前服务器不支持个人空间免密配对，请使用账号密码或邀请链接登录。", "Passwordless pairing is only supported on personal Solo workspaces. Sign in with your account or invite link.")
+            case "solo_mode_required": return L("当前服务器不支持本机托管团队免密配对，请使用账号密码或邀请链接登录。", "Passwordless pairing is only supported on locally hosted teams. Sign in with your account or invite link.")
             default: break
             }
         }

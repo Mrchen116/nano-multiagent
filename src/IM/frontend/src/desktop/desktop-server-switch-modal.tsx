@@ -74,7 +74,7 @@ export function DesktopServerSwitchModal() {
   if (!isDesktopClient()) return null;
 
   const currentOrigin = isDesktopSoloMode()
-    ? text("个人空间", "Personal space")
+    ? text("本机团队", "Local crew")
     : (getDesktopImOrigin() ?? "");
 
   async function dismiss() {
@@ -167,7 +167,7 @@ export function DesktopServerSwitchModal() {
         </span>
         <h2 id="desktop-switch-title">
           {pendingSwitch.pairing_code
-            ? text("确认连接此个人空间并绑定本机节点？", "Connect to this workspace and pair this node?")
+            ? text("确认连接此本机团队并绑定本机节点？", "Connect to this workspace and pair this node?")
             : text("确认切换连接的 IM 服务？", "Switch connected IM server?")}
         </h2>
         <p style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--im-text-muted)", margin: "6px 0 14px" }}>

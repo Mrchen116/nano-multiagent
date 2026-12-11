@@ -65,7 +65,7 @@ export function resolveAuthConfig(
   env: NodeJS.ProcessEnv = process.env,
   override?: Partial<AuthServerConfig>,
 ): AuthServerConfig {
-  const registrationMode = override?.registrationMode ?? parseRegistrationMode(env.IM_REGISTRATION_MODE);
+  const registrationMode = override?.registrationMode ?? 'open';
   const mailerProvider = override?.mailerProvider ?? parseMailerProvider(env.IM_MAILER_PROVIDER);
   const mailFrom = (override?.mailFrom ?? env.IM_MAIL_FROM)?.trim() || undefined;
   const resendApiKey = (override?.resendApiKey ?? env.RESEND_API_KEY)?.trim() || undefined;
@@ -112,7 +112,7 @@ export function resolveAuthConfig(
 }
 
 /** Project server authentication configuration to the public capabilities contract. */
-export function publicAuthCapabilities(config: AuthServerConfig, emailEnabledOverride?: boolean): AuthConfig {
+export function publicAuthCapabilities(config: AuthServerConfig, emailEnabledOverride?: boolean): Omit<AuthConfig, 'team_name' | 'public_application_enabled'> {
   const emailEnabled = emailEnabledOverride ?? (config.mailerProvider !== 'none');
   const providers: OAuthProviderName[] = [];
   if (config.oauth.google) providers.push('google');

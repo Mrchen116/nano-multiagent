@@ -85,6 +85,8 @@ const progressFields = Object.entries(progress.shape).map(([name, field]) => {
 interface Schema {
   type?: string | string[];
   enum?: string[];
+  anyOf?: Schema[];
+  minimum?: number;
   minLength?: number;
   properties?: Record<string, Schema>;
   required?: string[];
@@ -94,6 +96,11 @@ interface Schema {
 function authTypes(): string {
   const definitions: string[] = [];
   function rustType(name: string, s: Schema): string {
+    if (s.anyOf?.length === 2 && s.anyOf.some(value => value.type === 'null')) {
+      return `Option<${rustType(name,s.anyOf.find(value => value.type !== 'null')!)}>`;
+    }
+    if (s.type === 'integer') return s.minimum !== undefined && s.minimum >= 0 ? 'u64' : 'i64';
+
     if (s.enum) {
       const variants = s.enum.map(v => `    #[serde(rename = "${v}")]\n    ${v[0].toUpperCase() + v.slice(1)},`);
       definitions.push(`#[derive(Deserialize)]\npub(super) enum ${name} {\n${variants.join('\n')}\n}`);

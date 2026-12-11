@@ -11,7 +11,7 @@ import {
   setDesktopUserMenuOpen,
   useDesktopUpdater,
 } from "../../desktop/use-desktop-updater";
-import { useAuthStore } from "../../features/auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../../features/auth/auth-store";
 import { createNodesQuery } from "../../features/settings/agents/agent-create-queries";
 import { Avatar } from "../../features/chat/components/avatar";
 import { UserMenuIcon } from "./user-menu-icons";
@@ -83,7 +83,7 @@ export function UserMenu() {
     {open && <div role="menu" aria-label={name} className="im-user-menu-popover">
       <div className="im-user-menu-identity" role="none">
         {avatar}
-        <div><strong>{name}</strong><span>{isSoloOwnerSession ? (lang === 'zh' ? '个人空间' : 'Personal space') : `@${user.username}`}</span></div>
+        <div><strong>{name}</strong><span>{user.team?.name || `@${user.username}`}</span></div>
       </div>
       {desktopMode && <DesktopCompactUpdateBox updater={desktopUpdater} testId="user-menu-update-box" />}
       <Link role="menuitem" to="/settings/account" onClick={close} className="im-user-menu-item">
@@ -108,7 +108,7 @@ export function UserMenu() {
         <Link role="menuitem" to="/settings/policies" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="policies" /><span>{t('shell.userMenu.policies')}</span><span aria-hidden>›</span>
         </Link>
-        {user.is_company_admin && <Link role="menuitem" to="/settings/company" onClick={close} className="im-user-menu-item">
+        {isTeamAdmin(user) && <Link role="menuitem" to="/settings/company" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="members" /><span>{t('company.title')}</span><span aria-hidden>›</span>
         </Link>}
       </div>}

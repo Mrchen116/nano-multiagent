@@ -127,11 +127,7 @@ export function canAgentAccessConversation(db:DatabaseSync,profile:Row|undefined
   if(scope==='owner_only') {
     return isOwnerInternalConversation(db,conversation.id,profile.owner_id) || isFeishuBoundOwnerShadow(db,conversation,profile);
   }
-  const owner=ownerAccount(db,profile.owner_id);
-  const spaceOk = profile.space_id===conversation.space_id
-    || (conversation.space_id==='company:default' && owner?.membership_status==='active')
-    || (conversation.space_id===`personal:${profile.owner_id}` && !!owner?.personal_space_enabled);
-  if(!spaceOk)return false;
+  if(conversation.space_id!=='company:default')return false;
   if(scope==='project') {
     if(conversation.external_source)return isFeishuBoundOwnerShadow(db,conversation,profile);
     if(conversation.visibility==='public')return false;

@@ -126,7 +126,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
   const cleanup = () => {
     const abandoned = all(db, `SELECT u.* FROM work_sync_uploads u WHERE u.committed=0 AND
       (u.updated_at<? OR NOT EXISTS (SELECT 1 FROM node_binding_state b JOIN nodes n ON n.node_id=b.node_id AND n.owner_id=b.owner_id
-       JOIN users a ON a.owner_id=b.owner_id AND (a.personal_space_enabled=1 OR a.membership_status='active')
+       JOIN users a ON a.owner_id=b.owner_id AND a.membership_status='active'
        WHERE b.node_id=u.node_id AND b.owner_id=u.owner_id AND b.node_epoch=u.node_epoch AND b.runtime_token_hash IS NOT NULL))`, Date.now() - limits.partialTtlMs);
     for (const row of abandoned) {
       db.prepare('DELETE FROM work_sync_parts WHERE upload_id=?').run(row.id);

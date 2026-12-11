@@ -184,18 +184,18 @@ it('stops handling on disable without changing chat read ACLs, revives only new 
   expect(f.service.syncTaskContext('a',0,undefined,32).items.find((item:any)=>item.message_id===fresh.id).allowed).toBe(true);
 });
 
-it("suspends company source access but retains a PA owner's personal source eligibility and history",()=>{
+it("suspends every PA source while retaining the original history",()=>{
   const f=personalFixture();
   f.db.prepare("UPDATE users SET personal_space_enabled=1,password_hash='hash' WHERE id='u1'").run();
-  f.db.prepare("UPDATE agent_profiles SET space_id='personal:o1' WHERE agent_id='a'").run();
-  f.db.prepare("UPDATE conversations SET space_id='personal:o1',owner_id='o1' WHERE id='chat'").run();
+  f.db.prepare("UPDATE agent_profiles SET space_id='company:default' WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE conversations SET space_id='company:default',owner_id='o1' WHERE id='chat'").run();
   const company=original(f.ctx,'peer'),personal=original(f.ctx,'chat');
   f.ctx.identity.transition('u2','u1','suspend');
-  expect(revoked(f.ctx).map(row=>row.conversation_id)).toEqual(['peer']);
+  expect(revoked(f.ctx).map(row=>row.conversation_id).sort()).toEqual(['chat','peer']);
   const page=f.ctx.messaging.syncTaskContext('a',0,undefined,32);
   expect(page.items.find((item:any)=>item.message_id===company.id).allowed).toBe(false);
-  expect(page.items.find((item:any)=>item.message_id===personal.id).allowed).toBe(true);
-  f.ctx.identity.transition('u2','u1','suspend');expect(revoked(f.ctx)).toHaveLength(1);
+  expect(page.items.find((item:any)=>item.message_id===personal.id).allowed).toBe(false);
+  f.ctx.identity.transition('u2','u1','suspend');expect(revoked(f.ctx)).toHaveLength(2);
   expect(f.ctx.messaging.message(company.id).content).toContain('PRIVATE');
 });
 

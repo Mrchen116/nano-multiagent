@@ -137,7 +137,7 @@ export class Work {
     if (!profile) return;
     const users = all(this.db,
       `SELECT u.* FROM users u WHERE u.id IN (SELECT value FROM json_each(?))
-       AND (u.personal_space_enabled=1 OR u.membership_status='active') AND ${humanUserSql('u')}`, JSON.stringify(connected),
+       AND u.membership_status='active' AND ${humanUserSql('u')}`, JSON.stringify(connected),
     ).filter(u => canViewAgentWork(this.db, u, profile)).map(u => u.id);
     this.ctx.gateway.broadcast(users, {
       op: "event", event_type: "agent.work.updated",

@@ -20,6 +20,7 @@ const { values, positionals } = parseArgs({
     email: { type: "string" },
     password: { type: "string" },
     "display-name": { type: "string" },
+    "team-name": { type: "string" },
     locale: { type: "string" },
     "public-url": { type: "string" },
     "node-id": { type: "string" },
@@ -73,13 +74,10 @@ async function main() {
       if (command === "init-admin" || command === "init_admin") {
         if (!values.username || !values.password || !values["display-name"])
           throw Error("--username, --password and --display-name required");
-        const pair = await identity.register(
-          values.username,
-          values.password,
-          values["display-name"],
-          values.locale ?? "en",
-        );
-        identity.initializeCompany(pair.user.id);
+        const pair = await identity.setupInitialAdmin({
+          username: values.username, password: values.password, displayName: values['display-name'],
+          locale: values.locale ?? 'en', teamName: values['team-name'],
+        });
         console.log(`init_admin: created user ${pair.user.id} (owner_id=${pair.user.owner_id})`);
       } else if (command === "create-reset-link" || command === "create_reset_link") {
         const identifier = values.username ?? values.email;

@@ -47,7 +47,7 @@ describe("auth phase 1 Web flows", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
-          registration_mode: "open",
+          registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: true,
           email_verification_required: true,
           password_reset_mode: "email",
@@ -121,7 +121,7 @@ describe("auth phase 1 Web flows", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
-          registration_mode: "invite",
+          registration_mode: "invite", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: true,
           email_verification_required: true,
           password_reset_mode: "email",
@@ -203,7 +203,7 @@ describe("auth phase 1 Web flows", () => {
     const user = userEvent.setup({ delay: null });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonRes(200, {
-        registration_mode: "open",
+        registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
         email_enabled: false,
         email_verification_required: false,
         password_reset_mode: "admin",
@@ -227,7 +227,7 @@ describe("auth phase 1 Web flows", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
-          registration_mode: "open",
+          registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: true,
           email_verification_required: true,
           password_reset_mode: "email",
@@ -259,7 +259,7 @@ describe("auth phase 1 Web flows", () => {
     const user = userEvent.setup({ delay: null });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonRes(200, {
-        registration_mode: "closed",
+        registration_mode: "closed", team_name: "Test Crew", public_application_enabled: true,
         email_enabled: false,
         email_verification_required: false,
         password_reset_mode: "admin",
@@ -393,4 +393,26 @@ describe("auth phase 1 Web flows", () => {
     expect(window.location.hash).toBe("");
     resetPendingOAuthExchangeForTest();
   });
+
+  it("keeps an invitation on registration even when public applications are open", async () => {
+    const user = userEvent.setup({delay:null});
+    let registerBody: Record<string, unknown> | undefined;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async (input,init) => {
+      if (String(input).endsWith("/auth/config")) return jsonRes(200,{registration_mode:"open",team_name:"Design Crew",public_application_enabled:true,email_enabled:false,email_verification_required:false,password_reset_mode:"admin",oauth_providers:[]});
+      if (String(input).endsWith("/auth/register")) {
+        registerBody = JSON.parse(String(init?.body));
+        return jsonRes(201,{access_token:"joined",user:testAuthUser("new","alice","Alice",{team_role:"member"})});
+      }
+      return jsonRes(404,{});
+    });
+    render(<MemoryRouter initialEntries={["/register?invite=direct-join"]}><Routes>
+      <Route path="/register" element={<RegisterPage/>}/><Route path="/onboarding" element={<p>Joined crew</p>}/>
+    </Routes></MemoryRouter>);
+    await user.type(await screen.findByLabelText(/username/i),"alice");
+    await user.type(screen.getByLabelText(/^password$/i),"valid-password");
+    await user.click(screen.getByRole("button",{name:"Create account"}));
+    expect(await screen.findByText("Joined crew")).toBeInTheDocument();
+    expect(registerBody?.invite_code).toBe("direct-join");
+  });
+
 });

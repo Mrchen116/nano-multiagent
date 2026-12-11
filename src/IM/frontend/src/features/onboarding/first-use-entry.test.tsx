@@ -62,8 +62,8 @@ it('keeps protected chat behind sign-in', async () => {
   expect(screen.queryByRole('heading',{name:'Your personal assistant starts here.'})).not.toBeInTheDocument();
 });
 
-it('gives a returning empty personal account a setup route, not a disabled creation dialog', async () => {
-  renderRouter({routes:appRoutes,initialEntries:['/'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'none',owned_node_ids:[]}});
+it('gives a returning empty single-member crew owner a setup route, not a disabled creation dialog', async () => {
+  renderRouter({routes:appRoutes,initialEntries:['/'],auth:{...TEST_AUTH_USER,membership_status: "active",team_role:"owner",team:{name:"My Crew",active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:0},owned_node_ids:[]}});
   const next=await screen.findByRole('link',{name:/Connect your first node/},{timeout:5000});
   expect(screen.queryByText('Select a conversation')).not.toBeInTheDocument();
   expect(screen.queryByText('Generate skill')).not.toBeInTheDocument();
@@ -71,7 +71,7 @@ it('gives a returning empty personal account a setup route, not a disabled creat
   await userEvent.click(await screen.findByRole('button', {name:'Set up my assistant'}));
   expect(await screen.findByRole('heading',{name:'Connect your node'})).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole('link',{name:/Continue later, open your space/}));
+  await userEvent.click(screen.getByRole('link',{name:/Continue later, open your crew/}));
   await waitFor(()=>expect(screen.getByRole('heading',{name:'Your personal assistant starts here.'})).toBeInTheDocument());
 });
 
@@ -87,7 +87,7 @@ it('keeps ConversationSidebar visible for an active team member with zero chats 
     if (url.split("?")[0].endsWith('/im/v1/nodes') || url.endsWith('/im/v1/agents')) return Response.json([]);
     return new Response(null,{status:404});
   });
-  renderRouter({routes:appRoutes,initialEntries:['/chat'],auth:{...TEST_AUTH_USER,personal_space_enabled:true,membership_status:'active',owned_node_ids:[]}});
+  renderRouter({routes:appRoutes,initialEntries:['/chat'],auth:{...TEST_AUTH_USER,membership_status:'active',owned_node_ids:[]}});
   expect(await screen.findByRole('searchbox',{},{timeout:5000})).toBeVisible();
   expect(screen.queryByRole('heading',{name:'Your personal assistant starts here.'})).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('tab',{name:'People'}));
@@ -124,7 +124,7 @@ it('treats an unconfirmed pending PA binding as setup recovery in Chat instead o
   renderRouter({
     routes: appRoutes,
     initialEntries: ['/chat'],
-    auth: { ...TEST_AUTH_USER, personal_space_enabled: true, membership_status: 'active', owned_node_ids: ['n1'] },
+    auth: { ...TEST_AUTH_USER, membership_status: 'active', owned_node_ids: ['n1'] },
   });
 
   const pinned = await screen.findByRole('button', { name: /Kugou/ });

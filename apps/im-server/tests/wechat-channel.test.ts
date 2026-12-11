@@ -34,7 +34,7 @@ it('enforces interactive WeChat setup, seals bot_token without browser echo, and
     const { db } = app.im;
     const now = new Date().toISOString();
     provisionWechatNode(db, now);
-    db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa_main','owner','node','Personal Assistant','/pa','global','owner_only','personal:owner',?,?)").run(now, now);
+    db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,collaboration_scope,space_id,created_at,updated_at) VALUES('pa_main','owner','node','Personal Assistant','/pa','global','owner_only','company:default',?,?)").run(now, now);
     bindWechatAssistant(db, now);
 
     const sentFrames: { type: string; payload: Record<string, unknown> }[] = [];

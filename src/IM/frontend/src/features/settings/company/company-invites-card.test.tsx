@@ -29,7 +29,7 @@ describe("CompanyInvitesCard frictionless 1-click invite UX", () => {
         email: null,
         email_verified: false,
         has_password: true,
-        is_company_admin: true,
+        team_role: "admin" as const, is_company_admin: true,
         membership_status: "active",
       },
     } as any);
@@ -64,7 +64,7 @@ describe("CompanyInvitesCard frictionless 1-click invite UX", () => {
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (url.endsWith("/im/v1/auth/config")) {
         return jsonRes(200, {
-          registration_mode: "invite",
+          registration_mode: "invite", team_name: "Test Crew", public_application_enabled: true,
           email_enabled: false,
           email_verification_required: false,
           password_reset_mode: "admin_link",

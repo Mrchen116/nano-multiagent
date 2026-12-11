@@ -111,7 +111,7 @@ export function DesktopServerBar() {
       setError(
         err instanceof Error
           ? err.message
-          : text("无法切换到个人空间", "Could not switch to personal space"),
+          : text("无法切换到本机团队", "Could not switch to local crew"),
       );
     } finally {
       setSaving(false);
@@ -137,7 +137,7 @@ export function DesktopServerBar() {
                   disabled={saving}
                   onClick={() => void switchToSolo()}
                 >
-                  {text("回到个人空间", "Personal space")}
+                  {text("回到本机团队", "Local crew")}
                 </button>
               )}
               <button
@@ -183,7 +183,7 @@ export function DesktopServerBar() {
                   <span
                     className={`desktop-status-dot${ws.node_online ? " online" : ""}`}
                   />
-                  {ws.label}
+                  {ws.team_name || new URL(ws.im_origin).hostname}
                 </button>
               ))}
               <button

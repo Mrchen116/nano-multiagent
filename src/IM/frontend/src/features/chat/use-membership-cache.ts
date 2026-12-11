@@ -4,6 +4,7 @@ import { subscribeUserStream } from "../../realtime/user-stream";
 import { listConversations } from "./chat-api";
 import { evictUserAvatarBlobs, resetFailedAvatarBlobs } from "./components/avatar-blob-store";
 import { composerStoreFor, forgetComposerConversation, restoreComposerMembership } from "./components/composer-draft-store";
+import { invalidateAuthConfig } from "../auth/use-auth-config";
 import { useAuthStore } from "../auth/auth-store";
 import { getChatCacheGeneration, removeConversationFromCache, saveConversationsCache } from "./chat-list-cache";
 import type { Conversation } from "./chat-types";
@@ -73,6 +74,18 @@ export function useMembershipCache() {
       void client.invalidateQueries({ queryKey: ["contacts"] });
       return refresh();
     }, onEvent: event => {
+      if (event.eventType === "team.settings_changed") {
+        invalidateAuthConfig();
+        void client.invalidateQueries({ queryKey: ["team", "settings"] });
+        const current = useAuthStore.getState().user;
+        if (current?.team && typeof event.payload.name === "string" && typeof event.payload.public_application_enabled === "boolean") {
+          useAuthStore.getState().replaceUser({ ...current, team: {
+            ...current.team, name: event.payload.name, public_application_enabled: event.payload.public_application_enabled,
+          } });
+          window.dispatchEvent(new Event("crewden:workspaces-updated"));
+        }
+        return;
+      }
       if (event.eventType === "contacts.changed") {
         resetVisibleContacts();
         return;

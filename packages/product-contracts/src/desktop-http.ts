@@ -59,6 +59,7 @@ const workspaceItem = z.object({
   mode: desktopWorkspaceModes,
   im_origin: z.string(),
   label: z.string(),
+  team_name: z.string(),
   keep_alive_in_background: z.boolean(),
   is_active: z.boolean(),
   has_session: z.boolean(),
@@ -76,7 +77,7 @@ export const desktopWorkspacesSnapshot = z.object({
 export type DesktopWorkspaceItem = z.output<typeof workspaceItem>;
 export type DesktopWorkspacesSnapshot = z.output<typeof desktopWorkspacesSnapshot>;
 export type DesktopManageWorkspaceInput =
-  | {action: 'update'; storage_key: string; label?: string; keep_alive_in_background?: boolean}
+  | {action: 'update'; storage_key: string; keep_alive_in_background?: boolean}
   | {action: 'remove'; storage_key: string};
 const cloneSoloAgentResult = z.object({
   ok: z.literal(true),

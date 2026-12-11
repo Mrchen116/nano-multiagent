@@ -16,6 +16,7 @@ import {
 } from "./auth-form-feedback";
 import { AuthAlert, AuthPageFrame } from "./auth-page-frame";
 import { register } from "./auth-session";
+import { accountEnabled, useAuthStore } from "./auth-store";
 import { safeReturnPath } from "./membership-page";
 import { OAuthButtons } from "./oauth-buttons";
 import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "./use-auth-config";
@@ -114,7 +115,7 @@ export function RegisterPage() {
     window.location.assign(
       oauthStartUrl(provider, {
         returnTo: from,
-        inviteCode: inviteRequired ? inviteCode.trim() : undefined,
+        inviteCode: inviteCode.trim() || undefined,
         locale: getCurrentLanguage(),
       }),
     );
@@ -151,7 +152,7 @@ export function RegisterPage() {
       const res = await sendEmailCode({
         purpose: "register",
         email: trimmedEmail,
-        invite_code: inviteRequired ? inviteCode.trim() : undefined,
+        invite_code: inviteCode.trim() || undefined,
         locale: getCurrentLanguage(),
       });
       if (lastSentEmail && lastSentEmail !== normalizedEmail) {
@@ -242,12 +243,12 @@ export function RegisterPage() {
               username: normalizedUsername,
               display_name: displayName.trim() || normalizedUsername,
             }),
-        ...(inviteRequired ? { invite_code: inviteCode.trim() } : {}),
+        ...(inviteCode.trim() ? { invite_code: inviteCode.trim() } : {}),
         password,
         locale: getCurrentLanguage(),
       });
       navigate(
-        from.startsWith("/bind/confirm") ? from : config.solo_mode ? "/chat" : "/onboarding",
+        !accountEnabled(useAuthStore.getState().user) ? "/membership" : from.startsWith("/bind/confirm") ? from : config.solo_mode ? "/chat" : "/onboarding",
         { replace: true, state: { from } },
       );
     } catch (error) {
