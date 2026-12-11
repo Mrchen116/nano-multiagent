@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ResolvedAcpWorkerLaunchConfig, WorkerModelOption, WorkUsage } from '@nano/product-contracts';
 import { CliProcess, acknowledged } from './cli-process.js';
 import { hostedWorkerMcp, identifyHostedAcpTool, type WorkerMcpLaunch, type WorkerPermissionHandler } from './worker-permissions.js';
+import { isNativeSubagentToolName } from './auth-probe.js';
 import type { CliEndState, CliWorkerOptions, TurnEvents } from './drivers.js';
 
 const ANTIGRAVITY_MAX_INPUT_BYTES = 185_000;
@@ -411,6 +412,11 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
           if (hostedTool === 'conflict') report(false, 'Conflicting host tool identity.');
           return;
         }
+        if (options.prohibitNativeSubagents && isNativeSubagentToolName(name)) {
+          reply(reject);
+          report(false, 'Native subagents are disabled for Nano main agents. Use `delegate_worker` instead.');
+          return;
+        }
         const hasTarget =
           locations.length || Object.keys(target).some((key) => !['reason', 'type', 'toolSummary'].includes(key));
         if (!Object.keys(rawInput).length || !hasTarget) {
@@ -463,7 +469,9 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         const chunk = upd.content?.text;
         if (typeof chunk === 'string' && chunk.length > 0) {
           assistantDraft += chunk;
-          options.onStreamDelta?.(events.active, chunk);
+          if (options.streamPartial !== false) {
+            options.onStreamDelta?.(events.active, cleanText(chunk));
+          }
         }
         break;
       }

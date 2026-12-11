@@ -3,9 +3,16 @@ import { AvatarPicker, AvatarPreview, avatarVariantFor } from "../chat/component
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw, Check, Copy } from 'lucide-react';
+import { RefreshCw, Check, Copy, Plus } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import type { MainAgentRuntime, WorkerRuntimeCatalogItem } from '@nano/product-contracts/worker-runtimes';
+import {
+  isCustomAcpWorkerRuntime,
+  isExternalCliMainRuntime,
+  type CustomAcpWorkerRuntime,
+  type CustomAcpWorkerUpsertInput,
+  type MainAgentRuntime,
+  type WorkerRuntimeCatalogItem,
+} from '@nano/product-contracts/worker-runtimes';
 import { desktopScopedKey, isDesktopClient } from '../../desktop/desktop-context';
 import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
@@ -17,6 +24,8 @@ import { getCurrentLanguage, useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { ModelServicesPanel, type LiftedModelPrimaryAction } from '../settings/models/model-services-panel';
+import { upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
+import { CustomAcpWorkerModal } from '../settings/nodes/custom-acp-worker-modal';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
@@ -68,11 +77,13 @@ export function OnboardingPage() {
   const [step2PrimaryAction, setStep2PrimaryAction] = useState<LiftedModelPrimaryAction | null>(null);
   const [step2Tab, setStep2Tab] = useState<'cli' | 'api' | null>(null);
   const [cliRuntime, setCliRuntime] = useState<Exclude<MainAgentRuntime, 'dsh'> | null>(
-    draft.mainRuntime && ['codex', 'claude', 'antigravity'].includes(draft.mainRuntime) ? draft.mainRuntime : null,
+    draft.mainRuntime && isExternalCliMainRuntime(draft.mainRuntime) ? draft.mainRuntime : null,
   );
   const [cliModel, setCliModel] = useState<string>(draft.cliModel ?? '');
   const [cliEffort, setCliEffort] = useState<string>(draft.cliEffort ?? '');
   const [cliRefreshError, setCliRefreshError] = useState<string | null>(null);
+  const [acpModalOpen, setAcpModalOpen] = useState(false);
+  const [acpModalError, setAcpModalError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
   const selectedId = reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
@@ -96,7 +107,37 @@ export function OnboardingPage() {
       setCliRefreshError(text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.'));
     },
   });
+  const saveAcpWorker = useMutation({
+    mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
+      upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
+    onSuccess: async (result, { runtimeId }) => {
+      setAcpModalError(null);
+      setAcpModalOpen(false);
+      const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);
+      if (refreshed) {
+        cache.setQueryData(['node-setup', user.id, currentNodeId], refreshed);
+      } else {
+        await cache.invalidateQueries({ queryKey: ['node-setup', user.id, currentNodeId] });
+      }
+      if (result.catalog_item?.ready_for_main === true || result.catalog_item?.available === true) {
+        setStep2Tab('cli');
+        setCliRuntime(runtimeId);
+        setCliModel('');
+        setCliEffort('');
+      }
+    },
+    onError: (err) => {
+      setAcpModalError(err instanceof Error && err.message ? err.message : text('保存自定义 ACP 引擎失败，请检查配置后重试。', 'Failed to save custom ACP engine. Check your settings and retry.'));
+    },
+  });
   const mainRuntimes: WorkerRuntimeCatalogItem[] = (setup.data?.main_runtimes ?? []).filter(item => item.runtime !== 'dsh');
+  const customAcpRuntimes = mainRuntimes.filter(item => isCustomAcpWorkerRuntime(item.runtime));
+  const externalRuntimeOrder: Exclude<MainAgentRuntime, 'dsh'>[] = [
+    'codex',
+    'claude',
+    'antigravity',
+    ...customAcpRuntimes.map(item => item.runtime as Exclude<MainAgentRuntime, 'dsh'>),
+  ];
   const readyCliRuntimes = mainRuntimes.filter(item => item.ready_for_main === true);
   const hasApiModel = !!setup.data?.default_model && setup.data.models.some(m => m.model === setup.data?.default_model);
   const hasReadyCli = readyCliRuntimes.length > 0;
@@ -116,8 +157,14 @@ export function OnboardingPage() {
       setCliEffort('');
     }
   }, [selectedCliEntry, cliRuntime]);
-  const cliRuntimeName = (runtime: string) =>
-    runtime === 'codex' ? 'Codex CLI' : runtime === 'claude' ? 'Claude Code' : runtime === 'antigravity' ? 'Antigravity CLI' : runtime;
+  const cliRuntimeName = (runtime: string, entry?: WorkerRuntimeCatalogItem | null) =>
+    runtime === 'codex'
+      ? 'Codex CLI'
+      : runtime === 'claude'
+        ? 'Claude Code'
+        : runtime === 'antigravity'
+          ? 'Antigravity CLI'
+          : entry?.display_name?.trim() || (isCustomAcpWorkerRuntime(runtime) ? runtime.slice(4) : runtime);
   const selectedCliModelOption = selectedCliEntry?.models.find(m => m.id === (cliModel || selectedCliEntry.default_model));
   const selectedCliEfforts = selectedCliModelOption?.reasoning_efforts ?? [];
   const existingAgent = personal.data?.binding;
@@ -347,33 +394,51 @@ export function OnboardingPage() {
             {activeStep2Tab === 'cli' ? (
               <div className="onboarding-cli-panel" data-testid="onboarding-cli-panel">
                 <div className="onboarding-cli-header">
-                  <span>{text('已检测到的本机 CLI 引擎', 'Detected local CLI engines')}</span>
-                  <button
-                    type="button"
-                    className="onboarding-cli-refresh"
-                    data-testid="onboarding-cli-refresh"
-                    disabled={refreshCli.isPending || node?.status !== 'online'}
-                    onClick={() => refreshCli.mutate()}
-                  >
-                    <RefreshCw size={13} className={refreshCli.isPending ? 'animate-spin' : ''} aria-hidden="true" />
-                    {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
-                  </button>
+                  <span>{text('已检测到的本机 CLI / ACP 引擎', 'Detected local CLI & ACP engines')}</span>
+                  <div className="onboarding-cli-header-actions">
+                    <button
+                      type="button"
+                      className="onboarding-cli-refresh"
+                      data-testid="onboarding-add-acp-btn"
+                      disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
+                      onClick={() => {
+                        setAcpModalError(null);
+                        setAcpModalOpen(true);
+                      }}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      {text('添加自定义 ACP 引擎', 'Add custom ACP engine')}
+                    </button>
+                    <button
+                      type="button"
+                      className="onboarding-cli-refresh"
+                      data-testid="onboarding-cli-refresh"
+                      disabled={refreshCli.isPending || node?.status !== 'online'}
+                      onClick={() => refreshCli.mutate()}
+                    >
+                      <RefreshCw size={13} className={refreshCli.isPending ? 'animate-spin' : ''} aria-hidden="true" />
+                      {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
+                    </button>
+                  </div>
                 </div>
                 {cliRefreshError && error(cliRefreshError)}
-                {hasReadyCli ? (
+                {hasReadyCli || customAcpRuntimes.length > 0 ? (
                   <>
-                    <div className="onboarding-cli-list" role="radiogroup" aria-label={text('选择本机 CLI 引擎', 'Choose local CLI engine')}>
-                      {(['codex', 'claude', 'antigravity'] as const).map(rt => {
+                    <div className="onboarding-cli-list" role="radiogroup" aria-label={text('选择本机 CLI 或自定义 ACP 引擎', 'Choose local CLI or custom ACP engine')}>
+                      {externalRuntimeOrder.map(rt => {
                         const entry = mainRuntimes.find(item => item.runtime === rt);
                         const ready = entry?.ready_for_main === true;
                         const selected = selectedCliEntry?.runtime === rt;
+                        const isCustom = isCustomAcpWorkerRuntime(rt);
                         const statusText = ready
-                          ? text('已登录 · 就绪', 'Signed in · Ready')
-                          : entry && entry.available === false
-                            ? text('未安装', 'Not installed')
-                            : entry?.auth_status === 'unauthenticated'
+                          ? (isCustom ? text('自定义 ACP · 就绪', 'Custom ACP · Ready') : text('已登录 · 就绪', 'Signed in · Ready'))
+                          : entry?.unready_reason === 'acp_handshake_failed'
+                            ? text('ACP 握手失败', 'ACP handshake failed')
+                            : entry?.unready_reason === 'not_logged_in' || entry?.auth_status === 'unauthenticated'
                               ? text('已安装 · 未登录', 'Installed · Sign in required')
-                              : text('未就绪', 'Not ready');
+                              : entry && entry.available === false
+                                ? (isCustom ? text('未找到命令', 'Command not found') : text('未安装', 'Not installed'))
+                                : text('未就绪', 'Not ready');
                         return (
                           <button
                             key={rt}
@@ -391,7 +456,10 @@ export function OnboardingPage() {
                           >
                             <span className={`onboarding-cli-dot ${ready ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
                             <span className="onboarding-cli-item-main">
-                              <strong>{cliRuntimeName(rt)}</strong>
+                              <strong>
+                                {cliRuntimeName(rt, entry)}
+                                {isCustom && <span className="onboarding-cli-tag">ACP</span>}
+                              </strong>
                               <small>{statusText}</small>
                             </span>
                             {selected && <Check size={15} aria-hidden="true" />}
@@ -435,21 +503,34 @@ export function OnboardingPage() {
                         )}
                       </div>
                     )}
-                    <p className="onboarding-detail">{text('免配置任何 LLM API Key，助手将直接使用本机 CLI 订阅完成对话与执行；随时可在设置中切换引擎。', 'No LLM API key needed. Your assistant runs directly on your local CLI subscription and can switch runtimes anytime in settings.')}</p>
+                    <p className="onboarding-detail">{text('免配置任何 LLM API Key，助手将直接使用本机 CLI 或自定义 ACP 引擎完成对话与执行；随时可在设置中切换引擎。', 'No LLM API key needed. Your assistant runs directly on your local CLI or custom ACP engine and can switch runtimes anytime in settings.')}</p>
                   </>
                 ) : (
                   <div className="onboarding-dual-empty" data-testid="onboarding-dual-empty">
                     <div className="onboarding-dual-empty-col">
-                      <strong>{text('方式一：登录本机 CLI', 'Option 1: Sign in to a local CLI')}</strong>
-                      <p>{text('在电脑终端安装并登录 Codex、Claude Code 或 Antigravity 后点击「刷新检测」即可免 API 继续。', 'Install and sign in to Codex, Claude Code, or Antigravity in your terminal, then click Refresh.')}</p>
-                      <button
-                        type="button"
-                        className="onboarding-secondary"
-                        disabled={refreshCli.isPending || node?.status !== 'online'}
-                        onClick={() => refreshCli.mutate()}
-                      >
-                        {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
-                      </button>
+                      <strong>{text('方式一：登录本机 CLI 或接入自定义 ACP', 'Option 1: Local CLI or custom ACP')}</strong>
+                      <p>{text('在电脑终端登录 Codex、Claude Code 或 Antigravity 后点击「刷新检测」，或直接添加任意兼容 ACP v1 协议的本地引擎。', 'Sign in to Codex, Claude Code, or Antigravity in your terminal and click Refresh, or add any local ACP v1 compatible engine.')}</p>
+                      <div className="onboarding-cli-header-actions">
+                        <button
+                          type="button"
+                          className="onboarding-secondary"
+                          disabled={refreshCli.isPending || node?.status !== 'online'}
+                          onClick={() => refreshCli.mutate()}
+                        >
+                          {refreshCli.isPending ? text('检测中…', 'Checking…') : text('刷新检测', 'Refresh')}
+                        </button>
+                        <button
+                          type="button"
+                          className="onboarding-secondary"
+                          disabled={!currentNodeId || node?.status !== 'online' || saveAcpWorker.isPending}
+                          onClick={() => {
+                            setAcpModalError(null);
+                            setAcpModalOpen(true);
+                          }}
+                        >
+                          {text('添加自定义 ACP 引擎', 'Add custom ACP engine')}
+                        </button>
+                      </div>
                     </div>
                     <div className="onboarding-dual-empty-col">
                       <strong>{text('方式二：配置 LLM API', 'Option 2: Configure LLM API')}</strong>
@@ -499,7 +580,7 @@ export function OnboardingPage() {
               <span>
                 {configured && !setup.isError ? '✓ ' : ''}
                 {effectiveMainRuntime !== 'dsh'
-                  ? `${cliRuntimeName(effectiveMainRuntime)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
+                  ? `${cliRuntimeName(effectiveMainRuntime, selectedCliEntry)}${cliModel ? ` · ${cliModel}` : selectedCliEntry?.default_model ? ` · ${selectedCliEntry.default_model}` : ''}`
                   : setup.data?.models.find(model => model.model === setup.data?.default_model)?.display_name || setup.data?.default_model || text('等待模型确认', 'Waiting for model confirmation')}
               </span>
             </div>
@@ -521,5 +602,22 @@ export function OnboardingPage() {
         </section>
       </div>
     </main>}
+    {currentNodeId && (
+      <CustomAcpWorkerModal
+        open={acpModalOpen}
+        existingIds={customAcpRuntimes.map(item => item.runtime)}
+        submitting={saveAcpWorker.isPending}
+        errorMessage={acpModalError}
+        onClose={() => {
+          if (!saveAcpWorker.isPending) {
+            setAcpModalOpen(false);
+            setAcpModalError(null);
+          }
+        }}
+        onSubmit={async (runtimeId, payload) => {
+          await saveAcpWorker.mutateAsync({ runtimeId, payload });
+        }}
+      />
+    )}
   </div>;
 }

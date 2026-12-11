@@ -358,7 +358,10 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         action: { type: 'string', enum: ['start', 'send', 'stop'] },
         worker_id: { type: 'string' },
         label: { type: 'string' },
-        runtime: { type: 'string', enum: ['codex', 'claude', 'antigravity'] },
+        runtime: {
+          type: 'string',
+          description: 'Target external runtime: codex, claude, antigravity, or a node-configured custom ACP runtime id (acp:<slug>).',
+        },
         model: { type: 'string' },
         reasoning_effort: { type: 'string' },
         prompt: { type: 'string' },

@@ -307,6 +307,9 @@ export class NodeConfiguration {
 
     if (mainRuntime !== 'dsh') {
       const cliEffort = agent.reasoning_effort?.trim() || undefined;
+      const customAcpMeta = isCustomAcpWorkerRuntime(mainRuntime)
+        ? this.configuredAcpWorkers().find(item => item.id === mainRuntime)
+        : undefined;
       const externalNodeRuntimes = enabledRuntimes.filter(rt => rt !== 'dsh');
       const allowedExternalRuntimes = externalNodeRuntimes.includes(mainRuntime)
         ? externalNodeRuntimes
@@ -315,6 +318,7 @@ export class NodeConfiguration {
         agentId: agent.agent_id,
         agentHome,
         mainRuntime,
+        ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
         workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
         workerRuntimes: allowedExternalRuntimes,
         workerPolicy: canonical.worker_policy,
@@ -487,6 +491,12 @@ export class NodeConfiguration {
       }
       if (candidate.worker_policy?.allowed_runtimes.includes('dsh')) {
         throw Object.assign(new Error('External CLI main runtimes cannot allow dsh workers in worker_policy'), { error_code: 'unsupported_for_main_runtime' });
+      }
+      if (isCustomAcpWorkerRuntime(mainRuntime) && !this.configuredAcpWorkers().some(item => item.id === mainRuntime)) {
+        throw Object.assign(
+          new Error(`Custom ACP main runtime "${mainRuntime}" is not configured on this node`),
+          { error_code: 'cli_runtime_unready' },
+        );
       }
       const catalogEntry = workerCatalog?.find(item => item.runtime === mainRuntime);
       if (catalogEntry && catalogEntry.ready_for_main === false) {
@@ -954,6 +964,17 @@ export class NodeConfiguration {
         throw Object.assign(new Error(`Custom ACP worker not found: ${trimmed}`), {
           error_code: 'acp_worker_not_found',
         });
+      }
+      const referencingMainAgents = this.value.agents
+        .filter(agent => (agent.main_runtime ?? 'dsh') === trimmed)
+        .map(agent => String(('display_name' in agent && agent.display_name) || ('title' in agent && agent.title) || agent.agent_id));
+      if (referencingMainAgents.length > 0) {
+        throw Object.assign(
+          new Error(
+            `Cannot delete custom ACP engine "${trimmed}" because it is used as main_runtime by: ${referencingMainAgents.join(', ')}. Switch those assistants to another main runtime first.`,
+          ),
+          { error_code: 'acp_worker_in_use_by_main_agent' },
+        );
       }
       const prevRuntimes = this.enabledWorkerRuntimes();
       const remainingRuntimes = prevRuntimes.filter(rt => rt !== trimmed);

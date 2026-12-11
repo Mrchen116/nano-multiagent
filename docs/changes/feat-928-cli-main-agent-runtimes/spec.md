@@ -4,7 +4,7 @@
 
 - Related: `feat-910-align-dsh-model-settings`、`feat-925-pa-agent-management`、`feat-926-agent-health-and-failure-feedback`、`feat-927-acp-worker-runtimes`
 
-（关联说明：既有节点模型配置对齐于 `feat-910`，PA 聊天查看/修改名下其他独立 Agent 建于 `feat-925`，Agent 运行健康态与异常反馈建于 `feat-926`，通用自定义 ACP 后台引擎探索见 `feat-927`。本 unit 在不改变 LLM API 主运行时既有体验的前提下，让主 Agent 自身也能直接运行在用户本机已安装的 Codex CLI、Claude Code 或 Antigravity CLI 之上。）
+（关联说明：既有节点模型配置对齐于 `feat-910`，PA 聊天查看/修改名下其他独立 Agent 建于 `feat-925`，Agent 运行健康态与异常反馈建于 `feat-926`，通用本地自定义 ACP v1 后台引擎建于 `feat-927`。本 unit 在不改变 LLM API 主运行时既有体验的前提下，让主 Agent 自身也能直接运行在用户本机已安装的内置外部 CLI（Codex CLI、Claude Code、Antigravity CLI）以及节点已配置的本地自定义 ACP v1 引擎（`acp:<slug>`）之上——凡是节点上 Worker 可用的执行引擎，主 Agent 均可直接选用。）
 
 ## 原始需求
 
@@ -52,6 +52,8 @@
   A: 用户确认：「一个PR，PR内你可以分多个阶段unit」（Agent 解读：合并为单个 Change Unit 与单个 PR，在设计阶段内部按阶段拆分为多个有序 Milestone 逐步实施和验证。）
 - Q6: 已创建的 Agent（含 PA）后续是否允许在内置 API 运行时与各外部 CLI 运行时之间随时切换？
   A: 用户追问「这个我当然是希望可以随时切换，但是能不能做到呢？或者说有没有损呢？」，在明确「身份、聊天、长期记忆、职责、任务图、定时计划与历史工作记录完全无损；活跃对话窗口短期上下文无法无损跨引擎迁移，切换在空闲后开启新上下文并自动带入近期热交接摘要，且保存前明示」后，用户确认：「好，开始吧」。
+- Q7: `develop` 合入 `feat-927`（Worker 支持普通本地 ACP v1 引擎 `acp:<slug>` 直接接入）后，主 Agent 是否同步支持通用自定义 ACP v1 引擎，并在零 API 首次引导中支持直接添加自定义 ACP 引擎？
+  A: 用户确认：「你拉下最新代码仓，现在worker支持普通的agent acp直接接入，你看看你的做的主agent是不是更新下，也支持普通的agent acp，因为本质上应该是worker可以用的引擎，主agent都应该能用。」「开始吧。然后按照最新的develop分支的dev-workflow指引。你应该按要求为本unit录制视频吧」（Agent 解读：合并最新 `origin/develop`；将 ACP v1 驱动统一抽离至零 DSH `packages/cli-runtime` 同时服务 Worker 与主 Agent；扩展 `MainAgentRuntime = WorkerRuntime` 覆盖 `acp:<slug>`；首次引导 Step 2 零 API 页签支持通过共享 `CustomAcpWorkerModal` 添加并探测自定义 ACP 引擎；删除自定义 ACP 引擎时校验主 Agent 引用拦截；在最终验证提交与隔离栈上录制关键旅程 MP4 视频交付用户。）
 
 ## 用户场景
 

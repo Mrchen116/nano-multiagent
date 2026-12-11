@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  AgentConfiguration,
-  ExternalCliMainRuntime,
-  RuntimeWorkerDetail,
-  RuntimeWorkCatalog,
-  RuntimeWorkPage,
-  WorkUsage,
+import {
+  isCustomAcpWorkerRuntime,
+  isExternalCliMainRuntime,
+  type AgentConfiguration,
+  type ExternalCliMainRuntime,
+  type ResolvedAcpWorkerLaunchConfig,
+  type RuntimeWorkerDetail,
+  type RuntimeWorkCatalog,
+  type RuntimeWorkPage,
+  type WorkUsage,
 } from '@nano/product-contracts';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
@@ -23,6 +26,7 @@ interface ManagedWorkerHandle {
   agentId: string;
   label: string;
   runtime: ExternalCliMainRuntime;
+  runtimeDisplayName?: string;
   cwd: string;
   threadTarget?: string;
   state: 'starting' | 'running' | 'completed' | 'interrupted' | 'failed';
@@ -51,6 +55,8 @@ export interface LocalCliWorkersOptions {
   computer?: HostComputerExecutor;
   surfaceLock?: NodeSurfaceLockCoordinator;
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
+  resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
+  redact?: (text: string) => string;
 }
 
 /**
@@ -78,13 +84,13 @@ export class LocalCliWorkers {
       throw new Error('External CLI main agents cannot delegate to DSH workers.');
     }
     if (requested) {
-      if (!['codex', 'claude', 'antigravity'].includes(requested)) {
+      if (!isExternalCliMainRuntime(requested)) {
         throw new Error(`Unsupported worker runtime: ${requested}`);
       }
-      if (allowed.length > 0 && !allowed.includes(requested as ExternalCliMainRuntime)) {
+      if (allowed.length > 0 && !allowed.includes(requested)) {
         throw new Error(`Worker runtime "${requested}" is not allowed by worker_policy.`);
       }
-      return requested as ExternalCliMainRuntime;
+      return requested;
     }
     if (policy?.default_runtime && policy.default_runtime !== 'dsh') {
       return policy.default_runtime;
@@ -152,6 +158,13 @@ export class LocalCliWorkers {
       if (!decision.ok) throw new Error(decision.message);
     }
 
+    const acpLaunch = isCustomAcpWorkerRuntime(runtime)
+      ? this.options.resolveAcpLaunch?.(runtime)
+      : undefined;
+    if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
+      throw new Error(`Custom ACP worker runtime "${runtime}" is not configured on this node.`);
+    }
+
     const workerId = `w_${randomUUID().slice(0, 12)}`;
     const handle: ManagedWorkerHandle = {
       workerId,
@@ -159,6 +172,7 @@ export class LocalCliWorkers {
       agentId: this.options.agentId,
       label,
       runtime,
+      ...(acpLaunch ? { runtimeDisplayName: acpLaunch.display_name } : {}),
       cwd,
       threadTarget,
       state: 'starting',
@@ -172,7 +186,13 @@ export class LocalCliWorkers {
     if (threadTarget) {
       await this.options.onProductCall(
         'thread_delegation.bind',
-        { worker_id: workerId, label, runtime, thread_target: threadTarget },
+        {
+          worker_id: workerId,
+          label,
+          runtime,
+          ...(acpLaunch ? { runtime_display_name: acpLaunch.display_name } : {}),
+          thread_target: threadTarget,
+        },
         callId,
         signal,
       );
@@ -241,6 +261,8 @@ export class LocalCliWorkers {
 
     const driver = await openCliWorker({
       runtime,
+      acpLaunch,
+      redact: this.options.redact,
       cwd,
       model: modelOverride,
       reasoningEffort: effortOverride,
@@ -252,18 +274,20 @@ export class LocalCliWorkers {
       executableOverride: this.options.executableOverrides?.[runtime],
       onPermission: this.options.onPermission,
       onReport: async (reportId, message) => {
-        handle.reports.push({ id: reportId, time: Date.now(), text: message });
+        const clean = this.options.redact ? this.options.redact(message) : message;
+        handle.reports.push({ id: reportId, time: Date.now(), text: clean });
         this.options.onWorkChanged(this.options.rootSessionId);
       },
       onDetail: async (_id, detail: RuntimeWorkerDetail) => {
         this.recordWorkerDetail(handle, detail, callId);
       },
       onEnd: async (_id, state: CliEndState, text: string, usage?: number | WorkUsage | null) => {
+        const clean = this.options.redact ? this.options.redact(text) : text;
         handle.state = state;
-        handle.lastSummary = text;
+        handle.lastSummary = clean;
         const totalTokens = typeof usage === 'number' ? usage : (usage?.total_tokens ?? null);
         this.emitWorkerChange(handle, callId, undefined, { id: randomUUID(), totalTokens });
-        this.options.onWorkerCallback(workerId, label, state, text);
+        this.options.onWorkerCallback(workerId, label, state, clean);
       },
     });
     handle.driver = driver;
@@ -426,6 +450,7 @@ export class LocalCliWorkers {
       callId,
       label: worker.label,
       runtime: worker.runtime,
+      ...(worker.runtimeDisplayName ? { runtimeDisplayName: worker.runtimeDisplayName } : {}),
       state: worker.state,
       ...(detail ? { detail } : {}),
       ...(turnUsage ? { turnUsage } : {}),

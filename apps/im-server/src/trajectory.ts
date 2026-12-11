@@ -75,7 +75,8 @@ export class TrajectoryObservers {
       fail(409, {
         code: 'trajectory_unsupported_for_runtime',
         runtime: effectiveRuntime,
-        message: '当前执行使用本机外部 CLI 运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
+        ...(selected.runtime_display_name ? { runtime_display_name: selected.runtime_display_name } : {}),
+        message: '当前执行使用本机外部引擎运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
       });
     }
     let root = selected;
@@ -210,7 +211,7 @@ export class TrajectoryObservers {
       fail(404, '该执行不可访问');
     }
     const workRow = one(this.ctx.db, 'SELECT scope, payload FROM agent_work_sessions WHERE root_agent_id=? AND session_id=?', agentId, sessionId);
-    const workMeta = workRow ? (JSON.parse(String(workRow.payload)) as { runtime?: string; retired?: boolean }) : null;
+    const workMeta = workRow ? (JSON.parse(String(workRow.payload)) as { runtime?: string; runtime_display_name?: string; retired?: boolean }) : null;
     const sessionRuntime = workRow
       ? (workMeta?.runtime ?? (workRow.scope === 'global_main' && !workMeta?.retired ? String(profile.main_runtime ?? 'dsh') : 'dsh'))
       : String(profile.main_runtime ?? 'dsh');
@@ -218,7 +219,8 @@ export class TrajectoryObservers {
       fail(409, {
         code: 'trajectory_unsupported_for_runtime',
         runtime: sessionRuntime,
-        message: '当前执行使用本机外部 CLI 运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
+        ...(workMeta?.runtime_display_name ? { runtime_display_name: workMeta.runtime_display_name } : {}),
+        message: '当前执行使用本机外部引擎运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
       });
     }
     const binding = one(

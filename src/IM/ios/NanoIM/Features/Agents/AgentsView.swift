@@ -960,13 +960,13 @@ struct AgentCreateView: View {
                             Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
                         }
                         ForEach(readyCliRuntimes) { item in
-                            Text(WorkerRuntimeOrder.displayName(item.runtime)).tag(item.runtime)
+                            Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: mainRuntimes)).tag(item.runtime)
                         }
                     }
                 } label: {
                     CrewdenRow(
                         L("主运行引擎", "Main runtime"),
-                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime),
+                        subtitle: draft.main_runtime == "dsh" ? L("内置引擎 (LLM API)", "Built-in engine (LLM API)") : WorkerRuntimeOrder.displayName(draft.main_runtime, catalog: mainRuntimes),
                         symbol: "terminal",
                         tone: .brand
                     ) {
@@ -977,7 +977,7 @@ struct AgentCreateView: View {
                 .disabled(capabilities == nil)
 
                 if isExternalCli {
-                    Text(L("该助手由电脑端外部 CLI 驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
+                    Text(L("该助手由电脑端外部 CLI / 自定义 ACP 引擎驱动：原生轨迹、工作区插件与备用模型链不适用，长任务通过后台执行引擎派工。", "Powered by your computer’s external CLI / custom ACP engine: native trajectories, workspace plugins, and fallback chains do not apply; background delegation uses worker engines."))
                         .font(.caption)
                         .foregroundStyle(NanoTheme.muted)
                         .padding(.horizontal, 14)

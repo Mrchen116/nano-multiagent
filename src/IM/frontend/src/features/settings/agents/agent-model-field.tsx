@@ -1,3 +1,7 @@
+import {
+  compareWorkerRuntimes,
+  isCustomAcpWorkerRuntime,
+} from "@nano/product-contracts/worker-runtimes";
 import { fallbacksAfterPrimaryChange } from "./agent-draft-fields";
 import * as Label from "@radix-ui/react-label";
 import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
@@ -6,7 +10,7 @@ import { useTranslation } from "../../../i18n";
 import type { MainAgentRuntime, ModelOption, NodeAgentCreateRequest, WorkerRuntimeCatalogItem } from "./im-agent-config-api";
 import { ModelReasoningField, effectiveReasoningModel, reasoningEffortAfterModelChange } from "./model-reasoning-field";
 
-const CLI_MAIN_RUNTIMES: readonly Exclude<MainAgentRuntime, "dsh">[] = ["codex", "claude", "antigravity"];
+const BUILTIN_CLI_MAIN_RUNTIMES: readonly Exclude<MainAgentRuntime, "dsh">[] = ["codex", "claude", "antigravity"];
 
 function availableFallbacks(models: ModelOption[], primary: string | null, taken: string[]): ModelOption[] {
   return models.filter((model) => model.name !== primary && !taken.includes(model.name));
@@ -18,10 +22,12 @@ function modelLabel(model: ModelOption): string {
   return provider ? `${name} · ${provider}` : name;
 }
 
-function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">): string {
+function cliRuntimeLabel(runtime: Exclude<MainAgentRuntime, "dsh">, entry?: WorkerRuntimeCatalogItem): string {
   if (runtime === "codex") return "Codex CLI";
   if (runtime === "claude") return "Claude Code";
-  return "Antigravity CLI";
+  if (runtime === "antigravity") return "Antigravity CLI";
+  const displayName = entry?.display_name?.trim();
+  return displayName ? `${displayName} (ACP)` : `${isCustomAcpWorkerRuntime(runtime) ? runtime.slice(4) : runtime} (ACP)`;
 }
 
 function cliModelsToModelOptions(entry: WorkerRuntimeCatalogItem | undefined, currentModel: string | null): ModelOption[] {
@@ -97,6 +103,15 @@ export function AgentModelField({
     return byRuntime;
   }, [mainRuntimes]);
 
+  const externalMainRuntimes = useMemo(() => {
+    const ids = new Set<Exclude<MainAgentRuntime, "dsh">>(BUILTIN_CLI_MAIN_RUNTIMES);
+    for (const item of mainRuntimes ?? []) {
+      if (item.runtime !== "dsh") ids.add(item.runtime as Exclude<MainAgentRuntime, "dsh">);
+    }
+    if (isExternalCli) ids.add(mainRuntime as Exclude<MainAgentRuntime, "dsh">);
+    return Array.from(ids).sort(compareWorkerRuntimes);
+  }, [mainRuntimes, isExternalCli, mainRuntime]);
+
   const activeCliEntry = isExternalCli ? cliEntries.get(mainRuntime) : undefined;
   const activeModels = useMemo(
     () => (isExternalCli ? cliModelsToModelOptions(activeCliEntry, draft.default_model) : models),
@@ -148,19 +163,21 @@ export function AgentModelField({
           {t("agents.form.access.mainRuntimeDsh")}
           {!hasDshModels && mainRuntime !== "dsh" ? ` · ${t("agents.form.access.mainRuntimeNotReady")}` : ""}
         </option>
-        {CLI_MAIN_RUNTIMES.map((rt) => {
+        {externalMainRuntimes.map((rt) => {
           const entry = cliEntries.get(rt);
           const ready = entry?.ready_for_main === true;
           const statusSuffix = ready
             ? ""
-            : entry && entry.available === false
-              ? ` · ${t("agents.form.access.mainRuntimeNotInstalled")}`
-              : entry && entry.auth_status === "unauthenticated"
-                ? ` · ${t("agents.form.access.mainRuntimeNotLoggedIn")}`
-                : ` · ${t("agents.form.access.mainRuntimeNotReady")}`;
+            : entry?.unready_reason === "acp_handshake_failed"
+              ? ` · ${t("agents.form.access.mainRuntimeAcpFailed")}`
+              : entry && entry.available === false
+                ? ` · ${t("agents.form.access.mainRuntimeNotInstalled")}`
+                : entry && (entry.unready_reason === "not_logged_in" || entry.auth_status === "unauthenticated")
+                  ? ` · ${t("agents.form.access.mainRuntimeNotLoggedIn")}`
+                  : ` · ${t("agents.form.access.mainRuntimeNotReady")}`;
           return (
             <option key={rt} value={rt} disabled={!ready && mainRuntime !== rt}>
-              {cliRuntimeLabel(rt)}
+              {cliRuntimeLabel(rt, entry)}
               {statusSuffix}
             </option>
           );

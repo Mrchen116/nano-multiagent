@@ -1422,15 +1422,15 @@ IM 服务端为内置 Gmail 事件源提供 Google OAuth 2.0 授权发起、状�
 - **WHEN** 目标节点不具备电脑操作必需工具或专属 Skill
 - **THEN** Web、Desktop 与 iOS 界面均明确标示该特性当前不可用并禁止新开启（若历史配置已误开则仍允许关闭），阻止保存无效的开启配置
 
-### Requirement: 无 LLM API 的新用户可通过本机已就绪外部 CLI 完成首次引导并自由切换路径
+### Requirement: 无 LLM API 的新用户可通过本机已就绪外部 CLI 或本地自定义 ACP v1 引擎完成首次引导并自由切换路径
 
-托管 IM 与自部署 IM 的首次设置引导不再将填写 LLM API 设为唯一前置条件：`POST /im/v1/nodes/:node_id/setup`（`action: "status"` 与 `action: "refresh_cli"`）直接返回节点经零 Token 认证探针核实后的本机外部 CLI 就绪目录（`main_runtimes`）与零 DSH 静态内置 API 服务商目录；首次引导 Step 2 采用紧凑双页签保持 Desktop 一屏呈现，无 LLM API 的新用户可直接选用本机就绪的外部 CLI 跳过 API 配置并通过 `POST /im/v1/personal-agent`（携带 `main_runtime` / `default_model` / `reasoning_effort`）完成个人助手创建，同时完整保留既有 LLM API 接入体验，两种路径互不干扰且可随时补充或切换。
+托管 IM 与自部署 IM 的首次设置引导不再将填写 LLM API 设为唯一前置条件：`POST /im/v1/nodes/:node_id/setup`（`action: "status"` 与 `action: "refresh_cli"`）直接返回节点经零 Token 认证探针与 ACP v1 握手探测核实后的本机外部引擎就绪目录（`main_runtimes`，包含内置外部 CLI 与节点已配置的 `acp:<slug>` 自定义 ACP 引擎）与零 DSH 静态内置 API 服务商目录；首次引导 Step 2 采用紧凑双页签保持 Desktop 一屏呈现，无 LLM API 的新用户可直接选用本机就绪的外部 CLI 或在 Step 2 页签内通过共享弹窗直接添加并探测本地自定义 ACP v1 引擎跳过 API 配置，并通过 `POST /im/v1/personal-agent`（携带 `main_runtime` / `default_model` / `reasoning_effort`）完成个人助手创建，同时完整保留既有 LLM API 接入体验，两种路径互不干扰且可随时补充或切换。
 
-#### Scenario: 节点已检测到本机就绪外部 CLI 且无 LLM API 时在首次引导直接选用 CLI 并创建个人助手
-- **GIVEN** 新用户已完成电脑绑定且该电脑尚未配置任何 LLM API 服务商，但本机已安装并登录至少一个受支持的外部 CLI（如 Claude Code、Codex 或 Antigravity）
-- **WHEN** 用户在 Web 或 Desktop 进入首次设置的 Step 2 引擎接入步骤
-- **THEN** 页面顶部以紧凑双页签（「使用本机 CLI（免 API）」与「配置 LLM API 服务商」，适配 Desktop 一屏视口不挤压表单）默认聚焦本机 CLI 页签，列出本机已就绪的外部 CLI、认证状态与可选模型
-- **AND** 用户选择本机外部 CLI 后无需填写任何 API Key 即可推进至 Step 3 定义个人助手（若默认选中 `team` 档位，在协作范围下方紧贴展示 1 条紧凑风险提示），创建时透传 `main_runtime` / 模型 / 推理强度并进入私聊获得真实回复
+#### Scenario: 节点已检测到本机就绪外部 CLI 或自定义 ACP 引擎且无 LLM API 时在首次引导直接选用并创建个人助手
+- **GIVEN** 新用户已完成电脑绑定且该电脑尚未配置任何 LLM API 服务商，但本机已安装并登录至少一个受支持的外部 CLI（如 Claude Code、Codex 或 Antigravity），或用户希望接入一个支持 stdio ACP v1 协议的本地自定义 Agent
+- **WHEN** 用户在 Web 或 Desktop 进入首次设置的 Step 2 引擎接入步骤，直接选择已就绪引擎或在 Step 2 内点击「添加自定义 ACP 引擎」保存并完成 ACP v1 探测
+- **THEN** 页面顶部以紧凑双页签（「使用本机 CLI（免 API）」与「配置 LLM API 服务商」，适配 Desktop 一屏视口不挤压表单）默认聚焦本机 CLI 页签，列出本机内置外部 CLI 与已配置自定义 ACP 引擎（显示名称与 `ACP` 标识）、就绪状态与可选模型；新增自定义 ACP 探测就绪后自动刷新并选中该引擎
+- **AND** 用户选择就绪外部引擎后无需填写任何 API Key 即可推进至 Step 3 定义个人助手（若默认选中 `team` 档位，在协作范围下方紧贴展示 1 条紧凑风险提示），创建时透传 `main_runtime` / 模型 / 推理强度并进入私聊获得真实回复
 
 #### Scenario: 节点同时无 LLM API 与无可用外部 CLI 时展示双路径并列引导并在就绪后无阻塞推进
 - **GIVEN** 新用户已完成电脑绑定，该电脑既未配置 LLM API 也未检测到任何已登录的受支持外部 CLI
@@ -1445,7 +1445,7 @@ IM 服务端为内置 Gmail 事件源提供 Google OAuth 2.0 授权发起、状�
 
 ### Requirement: Agent 创建与编辑支持选择及随时热切换主运行引擎，并按引擎收敛能力项、弹窗确认切换与展示风险提示
 
-Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与 SingleThread）提供「主运行引擎」选择（`内置引擎 (LLM API)` 与所属节点支持的本机外部 CLI `Codex` / `Claude Code` / `Antigravity`），支持随时热切换；选用外部 CLI 时，按已探测模型目录呈现模型与推理强度选择、隐藏不适用项，保持精简单条风险提示层级（PA 清晰覆盖 `team` 档及 `owner_only` 向同主人 `project`/`team` 助手转发的无独立披露审核风险），编辑已有 Agent 变更主运行引擎保存前统一通过确认弹窗（`confirmRuntimeSwitch`）提示开启新上下文并保护活跃 DSH 任务。
+Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与 SingleThread）提供「主运行引擎」选择（`内置引擎 (LLM API)`、所属节点支持的本机外部 CLI `Codex` / `Claude Code` / `Antigravity` 以及节点已配置的本地自定义 ACP v1 引擎 `acp:<slug>`），支持随时热切换；选用外部 CLI 或自定义 ACP 时，按引擎目录显示名称与已探测模型目录呈现模型与推理强度选择（未上报模型列表的自定义 ACP 仍支持「跟随引擎默认」）、隐藏不适用项，保持精简单条风险提示层级（PA 清晰覆盖 `team` 档及 `owner_only` 向同主人 `project`/`team` 助手转发的无独立披露审核风险），编辑已有 Agent 变更主运行引擎保存前统一通过确认弹窗（`confirmRuntimeSwitch`）提示开启新上下文并保护活跃 DSH 任务；当节点尝试删除正被任意助手用作 `main_runtime` 的自定义 ACP 引擎时明确拦截并展示受影响助手提示。
 
 #### Scenario: 在 Global、PA 与 SingleThread 创建与编辑页选择主运行引擎及 CLI 专属模型与推理强度
 - **GIVEN** 所属节点在线且配置了 LLM API 与/或检测到本机已就绪外部 CLI

@@ -11,7 +11,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
+import {
+  isCustomAcpWorkerRuntime,
+  type AgentConfiguration,
+  type ExternalCliMainRuntime,
+  type ResolvedAcpWorkerLaunchConfig,
+} from '@nano/product-contracts';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { createNodeDocumentFileSystem } from './atomic-write.js';
 import { consolidationPrompt, extractionPromptForRole } from './dreaming-prompts.js';
@@ -37,6 +42,10 @@ export interface CliDreamingRunnerOptions {
   isAgentPaused?: (agentId: string) => boolean;
   /** Optional executable overrides per CLI runtime (for tests). */
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
+  /** Resolve custom ACP launch config for `acp:<slug>` main runtimes. */
+  resolveAcpLaunch?: (runtime: ExternalCliMainRuntime) => ResolvedAcpWorkerLaunchConfig | undefined;
+  /** Optional text redactor for custom ACP env/secret scrubbing. */
+  redact?: (text: string) => string;
   /** Maximum consolidation repair turns when `MemoryDocuments.consolidationIssues()` reports problems (default 2). */
   maxRepairTurns?: number;
   /** Callback invoked after validated memory changes are atomically committed to formal memory. */
@@ -112,6 +121,8 @@ function listStageMarkdownFiles(stageMemoryDir: string): Map<string, string> {
 
 async function runStatelessCliTurn(options: {
   runtime: ExternalCliMainRuntime;
+  acpLaunch?: ResolvedAcpWorkerLaunchConfig;
+  redact?: (text: string) => string;
   cwd: string;
   model?: string;
   reasoningEffort?: string;
@@ -122,6 +133,8 @@ async function runStatelessCliTurn(options: {
   const done = Promise.withResolvers<{ state: CliEndState; text: string }>();
   const worker = await openCliWorker({
     runtime: options.runtime,
+    acpLaunch: options.acpLaunch,
+    redact: options.redact,
     cwd: options.cwd,
     model: options.model && options.model !== options.runtime ? options.model : undefined,
     reasoningEffort: options.reasoningEffort,
@@ -136,7 +149,7 @@ async function runStatelessCliTurn(options: {
     onReport: async () => {},
     onDetail: async () => {},
     onEnd: async (_id, state, text) => {
-      done.resolve({ state, text });
+      done.resolve({ state, text: options.redact ? options.redact(text) : text });
     },
   });
   try {
@@ -223,6 +236,19 @@ export class CliDreamingRunner {
     }
 
     const runtime = cfg.mainRuntime;
+    const acpLaunch = isCustomAcpWorkerRuntime(runtime)
+      ? this.options.resolveAcpLaunch?.(runtime)
+      : undefined;
+    if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
+      return {
+        runId,
+        agentId,
+        status: 'failed',
+        changedPaths: [],
+        repairTurnsUsed: 0,
+        reason: `custom_acp_unconfigured:${runtime}`,
+      };
+    }
     const role = roleForConfig(cfg);
     const agentHome = this.options.resolveAgentHome(agentId);
     const formalDocs = await MemoryDocuments.open(agentHome, role, this.docFs);
@@ -243,6 +269,8 @@ export class CliDreamingRunner {
       // Stage 1: Extract rollout summary (stateless, zero business tools).
       const extractOutcome = await runStatelessCliTurn({
         runtime,
+        acpLaunch,
+        redact: this.options.redact,
         cwd: stageRoot,
         model: cfg.model,
         reasoningEffort: cfg.reasoningEffort,
@@ -300,6 +328,8 @@ export class CliDreamingRunner {
 
       const consolidateOutcome = await runStatelessCliTurn({
         runtime,
+        acpLaunch,
+        redact: this.options.redact,
         cwd: stageMemoryDir,
         model: cfg.model,
         reasoningEffort: cfg.reasoningEffort,
@@ -356,6 +386,8 @@ export class CliDreamingRunner {
         repairTurnsUsed++;
         const repairOutcome = await runStatelessCliTurn({
           runtime,
+          acpLaunch,
+          redact: this.options.redact,
           cwd: stageMemoryDir,
           model: cfg.model,
           reasoningEffort: cfg.reasoningEffort,

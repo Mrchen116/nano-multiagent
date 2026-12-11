@@ -1,4 +1,4 @@
-import type { ExternalCliMainRuntime } from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime, type ExternalCliMainRuntime } from '@nano/product-contracts';
 
 export type CliFailureSignalCategory = 'cli_auth_required' | 'cli_rate_limited' | null;
 
@@ -25,12 +25,15 @@ const AGY_AUTH_RE =
 const AGY_RATE_RE =
   /resource_exhausted|quota|rate limit|too many requests|\b429\b/i;
 
+const CUSTOM_ACP_AUTH_RE =
+  /unauthenticated|unauthorized|not signed in|not logged in|login required|credentials expired|invalid\s+api\s*key|missing\s+api\s*key|auth(?:entication|orization)?\s*(?:required|failed|expired)|-32000|\b401\b/i;
+
 /**
- * Classify a raw external CLI runtime failure string/code into `cli_auth_required`,
- * `cli_rate_limited`, or `null` according to the three-CLI signal matrix.
+ * Classify a raw external CLI or custom ACP runtime failure string/code into
+ * `cli_auth_required`, `cli_rate_limited`, or `null`.
  *
  * Args:
- *   runtime: External CLI runtime (`codex`, `claude`, or `antigravity`).
+ *   runtime: External CLI or custom ACP runtime (`codex`, `claude`, `antigravity`, or `acp:<slug>`).
  *   detail: Error message, JSON-RPC error text, or stderr snippet.
  *   rpcCode: Optional numeric JSON-RPC / HTTP status code.
  * Returns:
@@ -60,6 +63,15 @@ export function classifyCliError(
       return { category: 'cli_auth_required', confirmAuthWithProbe: true };
     }
     if (rpcCode === 429 || CLAUDE_RATE_RE.test(text)) {
+      return { category: 'cli_rate_limited', confirmAuthWithProbe: false };
+    }
+    return { category: null, confirmAuthWithProbe: false };
+  }
+  if (isCustomAcpWorkerRuntime(runtime)) {
+    if (rpcCode === 401 || rpcCode === -32000 || CUSTOM_ACP_AUTH_RE.test(text)) {
+      return { category: 'cli_auth_required', confirmAuthWithProbe: false };
+    }
+    if (rpcCode === 429 || AGY_RATE_RE.test(text) || CODEX_RATE_RE.test(text)) {
       return { category: 'cli_rate_limited', confirmAuthWithProbe: false };
     }
     return { category: null, confirmAuthWithProbe: false };

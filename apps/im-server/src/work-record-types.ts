@@ -43,6 +43,7 @@ export interface WorkTurnsPage {turns: WorkTurnView[]; control_items: WorkItemVi
 export interface WorkRecordView {
   catalog?: 'separate'; timeline?: 'combined'; worker_records_revision: number; execution_links_revision: number; root_agent_id: string; main_session_id: string | null;
   main_runtime?: import('@nano/product-contracts').MainAgentRuntime;
+  main_runtime_display_name?: string;
   native_trajectory_supported?: boolean;
   revision: number;
   focus?: {session_id: string; turn_id: string} | null;

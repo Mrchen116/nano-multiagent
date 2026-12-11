@@ -313,11 +313,15 @@ export function DesktopLocalComputerCard({
       setConfirmDeleteAcpId(null);
       const code = err instanceof DesktopApiError ? err.code : undefined;
       setRefreshError(
-        code === "cannot_delete_last_enabled_runtime"
-          ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
-          : err instanceof Error
-            ? err.message
-            : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
+        code === "acp_worker_in_use_by_main_agent"
+          ? (err instanceof Error && err.message
+              ? text(`该自定义 ACP 引擎正被节点上的助手用作主运行引擎，无法删除：${err.message}`, err.message)
+              : text("该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手后再删除。", "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first."))
+          : code === "cannot_delete_last_enabled_runtime"
+            ? text("至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。", "Cannot delete the only enabled background engine. Enable another engine first.")
+            : err instanceof Error
+              ? err.message
+              : text("删除本地 ACP 引擎失败", "Failed to delete local ACP engine"),
       );
     },
   });

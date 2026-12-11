@@ -319,14 +319,14 @@ struct PersonalAssistantSetup: View {
                         Text(L("内置引擎 (LLM API)", "Built-in engine (LLM API)")).tag("dsh")
                     }
                     ForEach(setup.readyCliRuntimes) { item in
-                        Text(WorkerRuntimeOrder.displayName(item.runtime)).tag(item.runtime)
+                        Text(WorkerRuntimeOrder.displayName(item.runtime, catalog: setup.main_runtimes)).tag(item.runtime)
                     }
                 }
                 .pickerStyle(.menu)
                 .onChange(of: draft.mainRuntime) { _, _ in draft.defaultModel = "" }
             }
             if draft.mainRuntime != "dsh", let cli = setup.readyCliRuntimes.first(where: { $0.runtime == draft.mainRuntime }) {
-                Label(WorkerRuntimeOrder.displayName(cli.runtime) + (cli.default_model.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle").font(.subheadline)
+                Label(WorkerRuntimeOrder.displayName(cli.runtime, catalog: setup.main_runtimes) + (cli.default_model.map { " · \($0)" } ?? ""), systemImage: "checkmark.circle").font(.subheadline)
                 if !cli.models.isEmpty {
                     Picker(L("模型", "Model"), selection: $draft.defaultModel) {
                         Text(L("跟随引擎默认", "Engine default")).tag("")

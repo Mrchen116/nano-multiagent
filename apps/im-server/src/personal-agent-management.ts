@@ -265,7 +265,7 @@ export function parsePartialAgentChanges(value: unknown): ParsedAgentChanges {
   }
   if (Object.hasOwn(value, 'main_runtime')) {
     if (!isMainAgentRuntime(value.main_runtime)) {
-      fail(422, { code: 'invalid_configuration_field', message: 'main_runtime must be "dsh", "codex", "claude", or "antigravity"' });
+      fail(422, { code: 'invalid_configuration_field', message: 'main_runtime must be "dsh", "codex", "claude", "antigravity", or a valid custom ACP id "acp:<slug>"' });
     }
     parsed.main_runtime = value.main_runtime;
   }

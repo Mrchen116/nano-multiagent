@@ -86,7 +86,7 @@ export class CapabilityRequests {
   preview(input:Preview,context:NodeRequestContext,reply:Reply<NodeReply<'node.prompt.preview.request'>>) {
     return this.run(context,reply,async (signal,deadlineAt)=>{
       const {config,agent,workspace} = this.target(input);
-      const effectiveMainRuntime = (input as { main_runtime?: 'dsh' | 'codex' | 'claude' | 'antigravity' }).main_runtime ?? agent?.main_runtime ?? (config.llm.providers.length === 0 ? 'codex' : 'dsh');
+      const effectiveMainRuntime = (input as { main_runtime?: import('@nano/product-contracts').MainAgentRuntime }).main_runtime ?? agent?.main_runtime ?? (config.llm.providers.length === 0 ? 'codex' : 'dsh');
       if (effectiveMainRuntime === 'dsh' && !config.llm.default_model && !agent) {
         return {error_code:'model_not_configured',message:'Connect a model before creating your assistant'};
       }

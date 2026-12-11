@@ -2,11 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type {
-  AgentConfiguration,
-  ExternalCliMainRuntime,
-  WorkerRuntimeCatalogItem,
-  WorkUsage,
+import {
+  isCustomAcpWorkerRuntime,
+  type AgentConfiguration,
+  type ExternalCliMainRuntime,
+  type ResolvedAcpWorkerLaunchConfig,
+  type WorkerRuntimeCatalogItem,
+  type WorkUsage,
 } from '@nano/product-contracts';
 import type {
   NotificationListener,
@@ -71,6 +73,8 @@ export interface CliMainRuntimeOptions {
   idleTimeoutMs?: number;
   /** Optional CLI binary path overrides for tests. */
   executableOverrides?: Partial<Record<ExternalCliMainRuntime, string>>;
+  /** Resolved custom ACP v1 launch configurations on this node (updated live on catalog refresh). */
+  acpWorkers?: readonly ResolvedAcpWorkerLaunchConfig[];
   /** Optional clock provider for deterministic tests. */
   now?: () => number;
   /** Optional callback when an external CLI main agent hits auth/rate-limit failure or recovers. */
@@ -196,6 +200,7 @@ export class CliMainRuntime {
   private readonly redaction: SecretRedactionCore;
   private readonly idleTimeoutMs: number;
   private workerCatalog: WorkerRuntimeCatalogItem[] = [];
+  private readonly acpWorkers = new Map<string, ResolvedAcpWorkerLaunchConfig>();
   private ownerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   private logicalNowOffsetMs = 0;
   private started = false;
@@ -207,6 +212,38 @@ export class CliMainRuntime {
     for (const cfg of options.agents ?? []) {
       this.agents.set(cfg.agentId, cfg);
     }
+    if (options.acpWorkers) {
+      this.setAcpWorkers(options.acpWorkers);
+    }
+  }
+
+  /** Replace the node's resolved custom ACP v1 launch map and register secret env values for redaction. */
+  setAcpWorkers(workers: readonly ResolvedAcpWorkerLaunchConfig[]): void {
+    this.acpWorkers.clear();
+    const secretValues: string[] = [];
+    for (const launch of workers) {
+      this.acpWorkers.set(launch.id, launch);
+      for (const value of Object.values(launch.env)) {
+        if (value) secretValues.push(value);
+      }
+    }
+    if (secretValues.length > 0) {
+      this.redaction.registerValues(secretValues);
+    }
+  }
+
+  /** Look up the resolved custom ACP launch config for `runtime`, if configured. */
+  resolveAcpLaunch(runtime: ExternalCliMainRuntime): ResolvedAcpWorkerLaunchConfig | undefined {
+    return isCustomAcpWorkerRuntime(runtime) ? this.acpWorkers.get(runtime) : undefined;
+  }
+
+  private displayNameForRuntime(runtime: ExternalCliMainRuntime): string | undefined {
+    if (isCustomAcpWorkerRuntime(runtime)) {
+      return this.acpWorkers.get(runtime)?.display_name
+        ?? this.workerCatalog.find(item => item.runtime === runtime)?.display_name
+        ?? runtime.slice(4);
+    }
+    return undefined;
   }
 
   get available(): boolean {
@@ -444,6 +481,9 @@ export class CliMainRuntime {
       case 'runtime.workers.catalog.updated':
         if (Array.isArray(params.workerCatalog)) {
           this.workerCatalog = params.workerCatalog as WorkerRuntimeCatalogItem[];
+        }
+        if (Array.isArray(params.acpWorkers)) {
+          this.setAcpWorkers(params.acpWorkers as ResolvedAcpWorkerLaunchConfig[]);
         }
         return { ok: true };
 
@@ -1283,6 +1323,7 @@ export class CliMainRuntime {
       const outcome = await slot.activeTurnDone!.promise;
 
       if (outcome.state === 'completed') {
+        const safeText = this.redaction.redactText(outcome.text);
         const normalizedUsage = normalizeTurnUsage(outcome.usage);
         ledger.appendEvent(
           slot.sessionId,
@@ -1293,7 +1334,7 @@ export class CliMainRuntime {
             ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             message: {
               id: randomUUID(),
-              content: [{ type: 'text', text: outcome.text }],
+              content: [{ type: 'text', text: safeText }],
               ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             },
           },
@@ -1518,6 +1559,8 @@ export class CliMainRuntime {
         computer: this.options.computer,
         surfaceLock: this.options.surfaceLock,
         executableOverrides: this.options.executableOverrides,
+        resolveAcpLaunch: rt => this.resolveAcpLaunch(rt),
+        redact: text => this.redaction.redactText(text),
       });
     }
 
@@ -1588,10 +1631,16 @@ export class CliMainRuntime {
 
     const cwd = cfg.workspace ?? process.cwd();
     mkdirSync(cwd, { recursive: true });
+    const acpLaunch = this.resolveAcpLaunch(runtime);
+    if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
+      throw new Error(`Custom ACP main runtime "${runtime}" is not configured on this node.`);
+    }
+    const runtimeDisplayName = this.displayNameForRuntime(runtime);
     const mcpEndpoints = await slot.gateway.start();
     const promptData = await buildCliMainSystemPrompt({
       config: cfg,
       runtime,
+      runtimeDisplayName,
       agentHome,
       enabledTools,
     });
@@ -1599,6 +1648,8 @@ export class CliMainRuntime {
     const launchDriver = async (cliSessionId?: string) =>
       openCliWorker({
         runtime,
+        acpLaunch,
+        redact: text => this.redaction.redactText(text),
         cwd,
         sessionId: cliSessionId,
         model: cfg.model && cfg.model !== runtime ? cfg.model : undefined,
@@ -1725,7 +1776,7 @@ export class CliMainRuntime {
             'system/notice',
             {
               kind: 'session_rehydrated',
-              message: `Underlying ${runtime} CLI session was not found on disk; started a fresh CLI session and reconstructed context from ROLE.md, MEMORY.md, and recent ledger history.`,
+              message: `Underlying ${runtimeDisplayName ? `${runtimeDisplayName} (${runtime})` : runtime} session could not be resumed; started a fresh session and reconstructed context from ROLE.md, MEMORY.md, and recent ledger history.`,
             },
             this.nowMs(),
           );
@@ -1809,18 +1860,21 @@ export class CliMainRuntime {
         },
       });
       const isGlobal = this.agents.get(slot.agentId)?.mode === 'global';
+      const runtimeDisplayName = this.displayNameForRuntime(this.runtimeOf(slot.agentId));
       const callId = `cli_call_${randomUUID().slice(0, 8)}`;
+      const cleanSummary = this.redaction.redactText(req.summary);
       this.emit('approval.request', {
         requestId,
         callId,
         agentId: slot.agentId,
         sessionId: slot.sessionId,
         toolName: req.toolName,
-        reason: req.summary,
-        summary: req.summary,
+        reason: cleanSummary,
+        summary: cleanSummary,
         toolInput: { arguments: req.input },
         input: req.input,
         ...(isGlobal ? { isMainAgent: true } : {}),
+        ...(runtimeDisplayName ? { runtimeDisplayName } : {}),
       });
     });
   }
@@ -1867,19 +1921,21 @@ export class CliMainRuntime {
   private async handleSessionCommand(params: Record<string, unknown>): Promise<{ text: string; success: boolean }> {
     const slot = this.sessionSlotFor(String(params.sessionId));
     const runtime = this.runtimeOf(slot.agentId);
+    const runtimeDisplayName = this.displayNameForRuntime(runtime);
+    const runtimeLabel = runtimeDisplayName ? `${runtimeDisplayName} (${runtime})` : runtime;
     const action = String(params.action ?? '');
     const argument = typeof params.argument === 'string' ? params.argument.trim() : '';
 
     if (action === 'compact') {
       return {
         success: false,
-        text: `当前主运行引擎为外部 CLI (${runtime})，上下文由该 CLI 原生管理，暂不支持 Nano 内置 /compact。`,
+        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，上下文由该引擎原生管理，暂不支持 Nano 内置 /compact。`,
       };
     }
     if (action === 'workflows') {
       return {
         success: false,
-        text: `当前主运行引擎为外部 CLI (${runtime})，不支持 DSH Workflow 能力。`,
+        text: `当前主运行引擎为外部引擎 (${runtimeLabel})，不支持 DSH Workflow 能力。`,
       };
     }
     if (action === 'effort') {
@@ -1899,7 +1955,7 @@ export class CliMainRuntime {
       return {
         success: true,
         text: [
-          `主运行引擎: ${runtime}`,
+          `主运行引擎: ${runtimeLabel}`,
           `模型: ${cfg.model || '跟随引擎默认'}`,
           `推理强度: ${cfg.reasoningEffort ?? '跟随引擎默认'}`,
           `工作模式: ${cfg.mode ?? 'single_thread'}`,
@@ -2006,15 +2062,20 @@ function isHostMcpPrefixedTool(toolName: string): boolean {
     lower.startsWith('mcp__nano-host__')
     || lower.startsWith('mcp_nano-host_')
     || lower.startsWith('nano-host.')
+    || lower.startsWith('nano-host/')
+    || lower.startsWith('nano-host:')
     || lower.startsWith('mcp__nano-computer__')
     || lower.startsWith('mcp_nano-computer_')
     || lower.startsWith('nano-computer.')
+    || lower.startsWith('nano-computer/')
+    || lower.startsWith('nano-computer:')
   );
 }
 
 function isHostMcpWrappedTool(toolName: string, rawArgs: unknown): boolean {
   if (isHostMcpPrefixedTool(toolName)) return true;
-  if (toolName.toLowerCase() !== 'call_mcp_tool') return false;
+  const lower = toolName.toLowerCase();
+  if (lower !== 'call_mcp_tool' && lower !== 'invoke_mcp_tool') return false;
   let parsed: unknown = rawArgs;
   if (typeof rawArgs === 'string') {
     try {

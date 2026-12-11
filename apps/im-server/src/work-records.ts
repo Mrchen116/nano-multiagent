@@ -894,7 +894,9 @@ export class WorkRecords {
     }
     const agent = one(this.db, "SELECT node_id, main_runtime FROM agent_profiles WHERE agent_id=?", root) as {node_id: string; main_runtime?: string};
     const mainRow = main ? (one(this.db, "SELECT payload FROM agent_work_sessions WHERE session_id=?", main) as { payload: string } | undefined) : undefined;
-    const mainSessionRuntime = mainRow ? ((JSON.parse(mainRow.payload) as SessionMetadata).runtime ?? undefined) : undefined;
+    const mainSessionMeta = mainRow ? (JSON.parse(mainRow.payload) as SessionMetadata) : undefined;
+    const mainSessionRuntime = mainSessionMeta?.runtime ?? undefined;
+    const mainSessionDisplayName = mainSessionMeta?.runtime_display_name ?? undefined;
     const resolvedMainRuntime = (mainSessionRuntime ?? agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
 
     const currentTurn = main ? one(this.db, "SELECT payload FROM agent_work_turns WHERE session_id=? ORDER BY seq DESC LIMIT 1", main) : undefined;
@@ -906,6 +908,7 @@ export class WorkRecords {
       root_agent_id: root,
       main_session_id: main,
       main_runtime: resolvedMainRuntime,
+      ...(mainSessionDisplayName ? { main_runtime_display_name: mainSessionDisplayName } : {}),
       native_trajectory_supported: resolvedMainRuntime === 'dsh',
       ...this.linkRevisions(root),
       ...(messageId ? {focus: reply ? {session_id: reply.session_id, turn_id: reply.turn_id} : null} : {}),

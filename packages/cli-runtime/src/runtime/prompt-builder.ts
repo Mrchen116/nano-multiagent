@@ -9,6 +9,7 @@ import { rolePath } from '../knowledge/role-document.js';
 export interface BuildCliMainPromptInput {
   config: AgentConfiguration;
   runtime: ExternalCliMainRuntime;
+  runtimeDisplayName?: string;
   agentHome: string;
   enabledTools: readonly string[];
   ownerDisplayName?: string;
@@ -48,11 +49,14 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
   const sections: string[] = [];
 
   // 1. Identity & Mode
+  const runtimeLabel = input.runtimeDisplayName
+    ? `${input.runtimeDisplayName} (${runtime})`
+    : runtime;
   const identityLines = [
     `## Identity & Execution Mode`,
     `- Agent ID: ${config.agentId} (${config.displayName ?? config.agentId})`,
     `- Work Mode: ${mode === 'global' ? (isPersonal ? 'Personal Assistant (Global)' : 'Global Agent') : 'SingleThread Agent'}`,
-    `- Main Runtime: ${runtime} (external CLI via host MCP \`nano-host\`${enabledTools.includes('computer_use') ? ' and `nano-computer`' : ''})`,
+    `- Main Runtime: ${runtimeLabel} (external runtime via host MCP \`nano-host\`${enabledTools.includes('computer_use') ? ' and `nano-computer`' : ''})`,
     `- Workspace: ${config.workspace ?? process.cwd()}`,
     `- Agent Home: ${agentHome}`,
   ];

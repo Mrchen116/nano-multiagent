@@ -1,5 +1,5 @@
 import {controlHttp} from '@nano/product-contracts/im-control-http';
-import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
+import {isMainAgentRuntime, normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields} from '@nano/product-contracts';
 import {fail,query} from './context.js';
 import {isRecord} from './node-rpc-values.js';
 
@@ -57,7 +57,7 @@ export function parseConfigurationInput(value: unknown, create = false): CreateC
     if (key in p && (!Array.isArray(field) || field.some(item => typeof item !== 'string'))) fail(422, `${key} must be a string list`);
   }
   if (p.approval_mode != null && p.approval_mode !== 'cc' && p.approval_mode !== 'codex') fail(422, 'invalid approval_mode');
-  if (p.main_runtime != null && !['dsh', 'codex', 'claude', 'antigravity'].includes(String(p.main_runtime))) fail(422, 'invalid main_runtime');
+  if (p.main_runtime != null && !isMainAgentRuntime(p.main_runtime)) fail(422, 'invalid main_runtime');
   if (p.work_mode != null && p.work_mode !== 'single_thread' && p.work_mode !== 'global') fail(422, 'invalid work_mode');
   if ('worker_policy' in p) {
     let normalizedPolicy: ReturnType<typeof normalizeAgentWorkerPolicy>;

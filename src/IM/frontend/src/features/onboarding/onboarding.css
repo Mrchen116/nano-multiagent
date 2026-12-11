@@ -472,14 +472,16 @@
 .onboarding-runtime-tabs button[aria-selected="true"] { background: white; color: var(--im-accent); box-shadow: 0 1px 4px #00000014; }
 .onboarding-tab-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--im-accent-soft); color: var(--im-accent); font-size: 11px; font-weight: 700; }
 .onboarding-cli-panel { display: grid; gap: 12px; }
-.onboarding-cli-header { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--im-text-muted); }
+.onboarding-cli-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--im-text-muted); }
+.onboarding-cli-header-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .onboarding-cli-refresh { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--im-border-strong); background: white; color: var(--im-text); border-radius: 7px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
-.onboarding-cli-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.onboarding-cli-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 8px; }
 .onboarding-cli-item { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--im-border); border-radius: 10px; background: white; text-align: left; cursor: pointer; color: var(--im-text); }
 .onboarding-cli-item.selected { border-color: var(--im-accent); background: #f2f9f6; box-shadow: 0 0 0 1px var(--im-accent); }
 .onboarding-cli-item:disabled { opacity: 0.6; cursor: not-allowed; background: var(--im-surface-2); }
 .onboarding-cli-item-main { flex: 1; min-width: 0; }
-.onboarding-cli-item-main strong { display: block; font-size: 13px; font-weight: 600; }
+.onboarding-cli-item-main strong { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.onboarding-cli-tag { flex-shrink: 0; padding: 1px 5px; border-radius: 4px; background: var(--im-accent-soft); color: var(--im-accent); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; }
 .onboarding-cli-item-main small { display: block; font-size: 11px; color: var(--im-text-muted); }
 .onboarding-cli-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .onboarding-cli-dot.ready { background: #16a34a; }

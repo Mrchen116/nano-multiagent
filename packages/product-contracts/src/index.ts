@@ -15,6 +15,7 @@ export interface SkillRoot {
 }
 export interface AgentConfiguration {
   mainRuntime?: MainAgentRuntime;
+  mainRuntimeDisplayName?: string;
   workerRuntime?: WorkerRuntime;
   workerRuntimes?: WorkerRuntime[];
   workerPolicy?: AgentWorkerPolicy | null;

@@ -69,7 +69,7 @@ interface ScopeFieldProps {
   value: CollaborationScope;
   savedScope?: CollaborationScope;
   personal?: boolean;
-  mainRuntime?: "dsh" | "codex" | "claude" | "antigravity";
+  mainRuntime?: import("@nano/product-contracts/worker-runtimes").MainAgentRuntime;
   readOnly?: boolean;
   onChange: (scope: CollaborationScope) => void;
 }

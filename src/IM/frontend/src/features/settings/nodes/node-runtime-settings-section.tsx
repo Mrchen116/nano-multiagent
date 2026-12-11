@@ -39,6 +39,13 @@ function localizeNodeRuntimeError(err: unknown, zh: boolean, fallbackZh: string,
   const code = err instanceof AgentConfigRequestError ? err.code : null;
   const status = err instanceof AgentConfigRequestError ? err.status : null;
   const detail = err instanceof AgentConfigRequestError ? getAgentConfigRequestDetail(err) : "";
+  if (code === "acp_worker_in_use_by_main_agent") {
+    return detail
+      ? (zh ? `该自定义 ACP 引擎正被以下助手用作主运行引擎，无法删除：${detail}` : detail)
+      : (zh
+          ? "该自定义 ACP 引擎正被节点上的助手用作主运行引擎，请先切换那些助手的主运行引擎后再删除。"
+          : "This custom ACP engine is currently used as main runtime by an assistant. Switch that assistant first.");
+  }
   if (code === "cannot_delete_last_enabled_runtime") {
     return zh
       ? "至少需要保留 1 个已开启的后台执行引擎；请先启用其他引擎后再删除此条目。"

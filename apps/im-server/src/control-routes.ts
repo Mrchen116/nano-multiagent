@@ -344,7 +344,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const message = response.message || "Failed to delete custom ACP worker";
         if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
         if (code === "acp_worker_not_found") fail(404, { code, message });
-        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime") fail(409, { code, message });
+        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime" || code === "acp_worker_in_use_by_main_agent") fail(409, { code, message });
         fail(502, { code, message });
       }
       catalogs.invalidateNode(nodeId);

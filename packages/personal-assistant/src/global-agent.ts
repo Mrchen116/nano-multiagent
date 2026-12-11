@@ -259,7 +259,15 @@ export class GlobalAgent {
     const { runtime } = this.options; const binding = this.binding(config);
     const { conversationId: _, ...runtimeBinding } = binding;
     await runtime.request('session.ensure', { ...runtimeBinding, ownerRef: this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId) });
-    this.append(binding, 'registered', {type: 'session_registered', payload: { scope: 'global_main', title: config.agentId, runtime: config.mainRuntime ?? 'dsh' }});
+    this.append(binding, 'registered', {
+      type: 'session_registered',
+      payload: {
+        scope: 'global_main',
+        title: config.agentId,
+        runtime: config.mainRuntime ?? 'dsh',
+        ...(config.mainRuntimeDisplayName ? { runtime_display_name: config.mainRuntimeDisplayName } : {}),
+      },
+    });
     await this.ensureAuthority(binding);
     return binding;
   }
@@ -269,6 +277,7 @@ export class GlobalAgent {
     oldBinding: SessionBinding,
     newBinding: SessionBinding,
     newRuntime: import('@nano/product-contracts').MainAgentRuntime,
+    newRuntimeDisplayName?: string,
   ): void {
     this.append(oldBinding, `retired:${newBinding.sessionId}`, {
       type: 'session_registered',
@@ -285,6 +294,7 @@ export class GlobalAgent {
         scope: 'global_main',
         title: newBinding.agentId,
         runtime: newRuntime,
+        ...(newRuntimeDisplayName ? { runtime_display_name: newRuntimeDisplayName } : {}),
         supersedes_session_id: oldBinding.sessionId,
       },
     });

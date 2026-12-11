@@ -4,6 +4,12 @@
 
 ## Changelog
 
+- **v2（对齐 `origin/develop` `d0b9a6eb8` / `feat-927` 通用本地 ACP v1 主运行引擎扩展）**：
+  - 合并 `origin/develop`（含 `feat-927-acp-worker-runtimes` 与 `docs/journey-recording`），将 `MainAgentRuntime` 与 `WorkerRuntime` 完全统一为 `'dsh' | 'codex' | 'claude' | 'antigravity' | CustomAcpWorkerRuntime`（`acp:<slug>`），实现“凡是 Worker 可用的本地引擎，主 Agent 均可直接选用”。
+  - 将零 DSH 依赖的 `acp-driver.ts`（含 `hostMcp` / `onStreamDelta` / `session/load` / 原生 Subagent 阻断 / 自定义环境变量精确脱敏）及 `worker-executable.ts` / `policy.ts` 统一下沉至 `packages/cli-runtime/src/drivers/`，由 `packages/dsh-integration/src/local-workers/` 薄导出复用，消除双份 ACP 驱动；同步扩展 `CliMainRuntime`、`LocalCliWorkers`、`CliDreamingRunner` 与 `HostMcpGateway` 支持热更新 `acpWorkers`、`no_models` 与无 `session/resume` 时的透明 `SessionRehydration`。
+  - 节点侧 `buildWorkerRuntimeCatalog` 为自定义 `acp:<slug>` 映射主引擎就绪态（`ready`/`no_models` → `ready_for_main: true`；`not_found`/`auth_required`/`handshake_failed`/`timeout` → `not_installed`/`not_logged_in`/`acp_handshake_failed`），`NodeConfiguration.deleteAcpWorker` 增加主 Agent 引用拦截（`acp_worker_in_use_by_main_agent` → HTTP 409）。
+  - Web / Desktop 首次引导 Step 2「使用本机 CLI（免 API）」页签展示自定义 ACP 引擎并复用 `CustomAcpWorkerModal` 支持原地添加与自动选中；Agent 表单、Work 视图、`409 trajectory_unsupported_for_runtime` 与原生 iOS 端同步展示自定义 ACP `display_name`。
+
 ## 现状分析
 
 ### 涉及范围

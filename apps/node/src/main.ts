@@ -33,7 +33,7 @@ import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './work
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
-import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type WorkerRuntime} from '@nano/product-contracts';
+import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector } from '@nano/dsh-integration/client';
 import {
   CliDreamingRunner,
@@ -84,6 +84,20 @@ const workerModelCatalog = new WorkerModelCatalogManager(
   () => buildWorkerProbeEnv(config.gateway?.environment),
   { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs() },
 );
+let latestAcpLaunches: ResolvedAcpWorkerLaunchConfig[] = await configuration.resolveAcpWorkerLaunchConfigs();
+function syncAcpLaunches(launches: ResolvedAcpWorkerLaunchConfig[]): void {
+  latestAcpLaunches = launches;
+  const secretValues: string[] = [];
+  for (const launch of launches) {
+    for (const value of Object.values(launch.env)) {
+      if (value) secretValues.push(value);
+    }
+  }
+  if (secretValues.length > 0 && typeof nodeRedaction !== 'undefined') {
+    nodeRedaction.registerValues(secretValues);
+  }
+  cliMainRuntime?.setAcpWorkers(launches);
+}
 async function fanOutWorkerCatalog(
   catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
   workerRuntimes?: WorkerRuntime[],
@@ -92,6 +106,7 @@ async function fanOutWorkerCatalog(
     catalog ? Promise.resolve(catalog) : workerModelCatalog.snapshot(),
     configuration.resolveAcpWorkerLaunchConfigs(),
   ]);
+  syncAcpLaunches(acpWorkers);
   const registeredDshModels = registeredDshModelDescriptors(config);
   await Promise.all(
     [...runtime.partitions.values()].map(partition =>
@@ -208,15 +223,17 @@ async function applyNodeAcpWorkerUpsert(
   admissions++;
   try {
     const applied = await configuration.upsertAcpWorker(runtimeId, input);
-    if (applied.workerRuntimesChanged) {
-      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
-      const allProjectedAgents = new Set<AgentConfiguration>([
-        ...agents,
-        ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
-      ]);
-      for (const agentCfg of allProjectedAgents) {
+    const allProjectedAgents = new Set<AgentConfiguration>([
+      ...agents,
+      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
+    ]);
+    for (const agentCfg of allProjectedAgents) {
+      if (agentCfg.mainRuntime === applied.runtimeId) {
+        agentCfg.mainRuntimeDisplayName = applied.launchConfig.display_name;
+      }
+      if (applied.workerRuntimesChanged) {
         agentCfg.workerRuntimes = [...applied.workerRuntimes];
-        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
+        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? defaultWorkerRuntimeFor(applied.workerRuntimes);
       }
     }
     const catalog = await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
@@ -322,6 +339,7 @@ const handoffStore = new RuntimeHandoffStore(home);
 const cliDegradedAgents = new Set<string>();
 const cliMainInstanceId = randomUUID();
 let cliMainRuntime: CliMainRuntime | undefined;
+syncAcpLaunches(latestAcpLaunches);
 function reportCliHealthToIm(event: {
   agentId: string;
   sessionId?: string;
@@ -372,6 +390,8 @@ const cliDreamingRunner = new CliDreamingRunner({
   readRecentTranscript: agentId => cliMainRuntime?.readRecentTranscript(agentId) ?? '',
   resolveRootSessionId: agentId =>
     store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
+  resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
+  redact: text => nodeRedaction.redactText(text),
   isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   onMemoryUpdated: (agentId, facts, review) => {
     cliMainRuntime?.notifyMemoryUpdated(agentId, facts, review);
@@ -503,6 +523,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
     if (partition.key === 'cli-main') {
       const cliRt = new CliMainRuntime({
         agents: partition.agents,
+        acpWorkers: latestAcpLaunches,
         credentials: hostCredentialVault,
         dynamicMcp: hostDynamicMcp,
         computer: hostComputer,
@@ -1621,7 +1642,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       if (next.mode === 'global') {
         const mainRot = rotated.find(r => r.conversationId === `global:${next.agentId}`);
         if (mainRot) {
-          globalProduct.recordRuntimeSwitch(mainRot.oldBinding, mainRot.newBinding, nextRuntime);
+          globalProduct.recordRuntimeSwitch(mainRot.oldBinding, mainRot.newBinding, nextRuntime, next.mainRuntimeDisplayName);
         }
       }
       if (prevRuntime === 'dsh') {

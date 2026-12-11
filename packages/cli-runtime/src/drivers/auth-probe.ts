@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import type { CliAuthStatus, ExternalCliMainRuntime } from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime, type CliAuthStatus, type ExternalCliMainRuntime } from '@nano/product-contracts';
 import { spawnWindowsSafe } from './cli-process.js';
 import { terminateRuntimeTree } from './process-tree.js';
 
@@ -220,6 +220,14 @@ export async function probeCliAuthStatus(
     return {
       auth_status: 'unknown',
       detail: combined || 'Unable to parse Claude auth status',
+      checked_at: checkedAt,
+    };
+  }
+
+  if (isCustomAcpWorkerRuntime(runtime)) {
+    return {
+      auth_status: 'unknown',
+      detail: 'Custom ACP v1 auth readiness is determined by the ACP v1 handshake probe.',
       checked_at: checkedAt,
     };
   }
