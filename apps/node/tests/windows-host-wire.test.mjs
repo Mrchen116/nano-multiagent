@@ -29,12 +29,15 @@ test('fresh and previously inherited connection credentials get a private DACL i
   async function acl(path) {
     const {stdout} = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
       "$ErrorActionPreference = 'Stop'",
-      '$acl = Get-Acl -LiteralPath $env:NANO_ACL_PATH',
-      '[PSCustomObject]@{protected = $acl.AreAccessRulesProtected; sddl = $acl.Sddl;',
-      'user = [string][Security.Principal.WindowsIdentity]::GetCurrent().User;',
-      'principals = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference })} | ConvertTo-Json -Compress',
+      '$path = $env:NANO_ACL_PATH',
+      '$acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }',
+      '[Console]::WriteLine($acl.AreAccessRulesProtected)',
+      '[Console]::WriteLine($acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access))',
+      '[Console]::WriteLine([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)',
+      'foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) { [Console]::WriteLine($rule.IdentityReference.Value) }',
     ].join('\n')], {env:{...process.env,NANO_ACL_PATH:path}, windowsHide:true});
-    return JSON.parse(stdout);
+    const [protection, sddl, user, ...principals] = stdout.trim().split(/\r?\n/);
+    return {protected: protection === 'True', sddl, user, principals};
   }
   try {
     process.env.NANO_INSTALL_ROOT = root;
