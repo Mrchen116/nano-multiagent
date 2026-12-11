@@ -292,6 +292,7 @@ pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path:
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
 pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
+pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
 pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
 pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment" };

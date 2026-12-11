@@ -227,6 +227,7 @@ export const desktopUpstreamHttp = {
   soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
   soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
   imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
+  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method),
   workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
   trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
   attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),

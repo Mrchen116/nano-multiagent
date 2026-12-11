@@ -400,6 +400,9 @@ struct IMQuery: Sendable {
     static func chatRelayThread(agent_id: String? = nil, limit: String? = nil, before: String? = nil, from_cursor: String? = nil) -> Self {
         Self([("agent_id", agent_id), ("limit", limit), ("before", before), ("from_cursor", from_cursor)])
     }
+    static func identityInvitePreview(code: String) -> Self {
+        Self([("code", code)])
+    }
     static func identityMembers(cursor: String? = nil, status: String? = nil) -> Self {
         Self([("cursor", cursor), ("status", status)])
     }
@@ -524,6 +527,8 @@ extension IMNativeOperation {
     static let deviceDecline = Self("device.decline", "POST", "/im/v1/device-binding/decline")
     static let identityTeamSettings = Self("identity.teamSettings", "GET", "/im/v1/team/settings")
     static let identityUpdateTeamSettings = Self("identity.updateTeamSettings", "PUT", "/im/v1/team/settings")
+    static let identityInvitePreview = Self("identity.invitePreview", "GET", "/im/v1/auth/invite-preview")
+    static let identityRedeemInvite = Self("identity.redeemInvite", "POST", "/im/v1/team/redeem-invite")
     static let identityConfig = Self("identity.config", "GET", "/im/v1/auth/config")
     static let identitySendEmailCode = Self("identity.sendEmailCode", "POST", "/im/v1/auth/email-code/send")
     static let identitySetup = Self("identity.setup", "POST", "/im/v1/auth/setup")
