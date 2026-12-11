@@ -1,6 +1,8 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Copy, Link2, Plus, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
+import type { InviteCodeItem } from "@nano/product-contracts/im-identity-http";
 
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
@@ -16,20 +18,64 @@ function isLoopbackInviteUrl(rawUrl: string): boolean {
   }
 }
 
-/** Admin registration invite code management card mounted inside CompanyMembersPage. */
+const EXPIRY_PRESETS: ReadonlyArray<{ hours: number | null; zh: string; en: string }> = [
+  { hours: null, zh: "长期有效", en: "Never expires" },
+  { hours: 168, zh: "7 天", en: "7 days" },
+  { hours: 24, zh: "24 小时", en: "24 hours" },
+  { hours: 1, zh: "1 小时", en: "1 hour" },
+];
+
+const MAX_USES_PRESETS: ReadonlyArray<{ maxUses: number | null; zh: string; en: string }> = [
+  { maxUses: null, zh: "不限人数", en: "Unlimited" },
+  { maxUses: 1, zh: "1 人（一次性）", en: "1 person (one-time)" },
+  { maxUses: 5, zh: "5 人", en: "5 people" },
+  { maxUses: 20, zh: "20 人", en: "20 people" },
+];
+
+function formatExpiryMeta(expiresAt: string | null, zh: boolean): string {
+  if (!expiresAt) return zh ? "长期有效" : "Never expires";
+  const remainingMs = Date.parse(expiresAt) - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+    return zh ? "已到期" : "Expired";
+  }
+  const hours = Math.ceil(remainingMs / 3_600_000);
+  if (hours >= 48) {
+    const days = Math.ceil(hours / 24);
+    return zh ? `${days} 天内有效` : `Expires in ${days}d`;
+  }
+  return zh ? `${Math.max(1, hours)} 小时内有效` : `Expires in ${Math.max(1, hours)}h`;
+}
+
+function formatUsageMeta(item: InviteCodeItem, zh: boolean): string {
+  if (item.max_uses != null) {
+    return zh
+      ? `已加入 ${item.use_count}/${item.max_uses} 人`
+      : `${item.use_count}/${item.max_uses} joined`;
+  }
+  return item.use_count > 0
+    ? zh
+      ? `不限人数 · 已加入 ${item.use_count} 人`
+      : `Unlimited · ${item.use_count} joined`
+    : zh
+      ? "不限人数"
+      : "Unlimited people";
+}
+
+/** Frictionless 1-click team invite link card with optional preset restrictions. */
 export function CompanyInvitesCard() {
   const { t } = useTranslation();
   const zh = getCurrentLanguage() === "zh";
+  const text = (cn: string, en: string) => (zh ? cn : en);
   const { isSoloInstance } = useSoloWorkspaceState();
   const client = useQueryClient();
   const { config } = useAuthConfig();
   const mode = (config ?? DEFAULT_AUTH_CONFIG).registration_mode;
 
-  const [showCreate, setShowCreate] = useState(false);
+  const [showCustomBuilder, setShowCustomBuilder] = useState(false);
+  const [expiresHours, setExpiresHours] = useState<number | null>(168);
+  const [maxUses, setMaxUses] = useState<number | null>(null);
   const [note, setNote] = useState("");
-  const [maxUses, setMaxUses] = useState("");
-  const [expiresHours, setExpiresHours] = useState("");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const invitesQuery = useQuery({
@@ -38,19 +84,71 @@ export function CompanyInvitesCard() {
     retry: false,
   });
 
-  const createMutation = useMutation({
+  function markCopied(key: string) {
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2400);
+  }
+
+  async function copyInviteText(key: string, value: string, checkLoopbackUrl: boolean): Promise<boolean> {
+    if (checkLoopbackUrl && isSoloInstance && isLoopbackInviteUrl(value)) {
+      setError(
+        text(
+          "当前仅开启了本机访问，无法分享 127.0.0.1 链接。请先开启局域网访问或 Tailscale HTTPS。",
+          "Only local loopback access is enabled. Enable LAN or Tailscale HTTPS before sharing an invite link.",
+        ),
+      );
+      return false;
+    }
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(value);
+      markCopied(key);
+      return true;
+    } catch {
+      // Clipboard may be unavailable in non-secure contexts; user can still select text directly.
+      return false;
+    }
+  }
+
+  function prependInviteToCache(created: InviteCodeItem) {
+    client.setQueryData<{ invites: InviteCodeItem[] }>(["company", "invites"], (prev) => ({
+      invites: [created, ...(prev?.invites ?? []).filter((item) => item.id !== created.id)],
+    }));
+  }
+
+  const quickCreateMutation = useMutation({
+    mutationFn: async (rotateFromId?: string) => {
+      if (rotateFromId) {
+        await revokeInvite(rotateFromId);
+      }
+      return createInvite({});
+    },
+    async onSuccess(created) {
+      setError(null);
+      prependInviteToCache(created);
+      await copyInviteText(`url:${created.id}`, created.invite_url, true);
+      await client.invalidateQueries({ queryKey: ["company", "invites"] });
+    },
+    onError() {
+      setError(t("company.updateFailed"));
+    },
+  });
+
+  const customCreateMutation = useMutation({
     mutationFn: () =>
       createInvite({
         note: note.trim() || undefined,
-        max_uses: maxUses.trim() ? Number(maxUses.trim()) : null,
-        expires_in_hours: expiresHours.trim() ? Number(expiresHours.trim()) : null,
+        max_uses: maxUses,
+        expires_in_hours: expiresHours,
       }),
-    async onSuccess() {
-      setShowCreate(false);
+    async onSuccess(created) {
+      setShowCustomBuilder(false);
       setNote("");
-      setMaxUses("");
-      setExpiresHours("");
+      setMaxUses(null);
+      setExpiresHours(168);
       setError(null);
+      prependInviteToCache(created);
+      await copyInviteText(`url:${created.id}`, created.invite_url, true);
       await client.invalidateQueries({ queryKey: ["company", "invites"] });
     },
     onError() {
@@ -69,170 +167,341 @@ export function CompanyInvitesCard() {
     },
   });
 
-  async function handleCopy(id: string, url: string) {
-    if (isSoloInstance && isLoopbackInviteUrl(url)) {
-      setError(
-        zh
-          ? "当前仅开启了本机访问，无法分享 127.0.0.1 链接。请先前往「多设备与团队邀请」开启局域网访问或 Tailscale HTTPS。"
-          : "Only local loopback access is enabled. Enable LAN or Tailscale HTTPS in Multi-device & Team Invite before copying an invite link.",
-      );
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2000);
-    } catch {
-      // Clipboard may be unavailable in non-secure contexts; user can still select code text.
-    }
-  }
-
-  function handleSubmit(event: FormEvent) {
+  function handleCustomSubmit(event: FormEvent) {
     event.preventDefault();
-    createMutation.mutate();
+    customCreateMutation.mutate();
   }
 
   const invites = invitesQuery.data?.invites ?? [];
+  const activeInvites = invites.filter((item) => item.status === "active");
+  const inactiveInvites = invites.filter((item) => item.status !== "active");
+
+  const primaryInvite =
+    activeInvites.find((item) => item.max_uses == null && !item.expires_at && !item.note) ??
+    activeInvites[0] ??
+    null;
+  const extraActiveInvites = primaryInvite
+    ? activeInvites.filter((item) => item.id !== primaryInvite.id)
+    : [];
+
+  const busy =
+    quickCreateMutation.isPending || customCreateMutation.isPending || revokeMutation.isPending;
 
   return (
-    <section className="company-directory mt-6" data-testid="company-invites-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-im-border px-5 py-4">
-        <div>
-          <h2 className="m-0 text-[16px] font-semibold">{t("company.invitesTitle")}</h2>
-          <p className="m-0 mt-1 text-[13px] text-im-text-muted">{t("company.invitesSubtitle")}</p>
-          {mode !== "invite" && (
-            <p className="m-0 mt-1 text-[12px] text-im-text-muted">
-              {t("company.invitesModeHint", { mode })}
-            </p>
+    <section className="company-invite-card" data-testid="company-invites-card">
+      <div className="company-invite-hero">
+        <div className="company-invite-head">
+          <div className="company-invite-title-row">
+            <span className="company-invite-icon" aria-hidden="true">
+              <Link2 size={18} />
+            </span>
+            <div>
+              <h2 className="company-invite-title">{t("company.invitesTitle")}</h2>
+              <p className="company-invite-subtitle">{t("company.invitesSubtitle")}</p>
+            </div>
+          </div>
+
+          {!primaryInvite && !invitesQuery.isLoading && (
+            <button
+              type="button"
+              className="company-invite-primary-btn"
+              data-testid="company-invite-quick-create"
+              disabled={busy}
+              onClick={() => quickCreateMutation.mutate(undefined)}
+            >
+              <Link2 size={15} aria-hidden="true" />
+              {quickCreateMutation.isPending
+                ? text("正在生成链接…", "Generating link…")
+                : text("一键生成并复制邀请链接", "Create & copy invite link")}
+            </button>
           )}
         </div>
-        {!showCreate && (
+
+        {mode === "closed" && (
+          <div className="company-invite-mode-callout" role="note">
+            <span>
+              {text(
+                "当前团队已关闭新成员注册，分享链接前需先开启「邀请注册」。",
+                "New registrations are currently closed. Enable invite-only registration before sharing links.",
+              )}
+            </span>
+            <Link to="/settings/policies" className="font-semibold underline">
+              {text("前往开启 →", "Enable in policies →")}
+            </Link>
+          </div>
+        )}
+
+        {invitesQuery.isLoading && !primaryInvite && (
+          <p role="status" className="m-0 text-[13px] text-im-text-muted">
+            {t("common.loading")}
+          </p>
+        )}
+
+        {primaryInvite && (
+          <div className="company-invite-ticket" data-testid="company-invite-primary-ticket">
+            <div className="company-invite-url-group">
+              <div className="company-invite-url" data-testid="company-invite-primary-url">
+                {primaryInvite.invite_url}
+              </div>
+              <div className="company-invite-meta">
+                <button
+                  type="button"
+                  className="company-invite-code-pill"
+                  data-testid="company-invite-copy-code"
+                  title={text("点击单独复制邀请码", "Click to copy invite code")}
+                  onClick={() =>
+                    void copyInviteText(`code:${primaryInvite.id}`, primaryInvite.code, false)
+                  }
+                >
+                  {copiedKey === `code:${primaryInvite.id}`
+                    ? text(`✓ 已复制 ${primaryInvite.code}`, `✓ Copied ${primaryInvite.code}`)
+                    : text(`邀请码 ${primaryInvite.code}`, `Code ${primaryInvite.code}`)}
+                </button>
+                {primaryInvite.note && (
+                  <span className="font-medium text-im-text">{primaryInvite.note}</span>
+                )}
+                <span>{formatExpiryMeta(primaryInvite.expires_at, zh)}</span>
+                <span>·</span>
+                <span>{formatUsageMeta(primaryInvite, zh)}</span>
+              </div>
+            </div>
+
+            <div className="company-invite-ticket-actions">
+              <button
+                type="button"
+                className={`company-invite-primary-btn${
+                  copiedKey === `url:${primaryInvite.id}` ? " is-copied" : ""
+                }`}
+                data-testid="company-invite-copy-primary"
+                disabled={busy}
+                onClick={() =>
+                  void copyInviteText(
+                    `url:${primaryInvite.id}`,
+                    primaryInvite.invite_url,
+                    true,
+                  )
+                }
+              >
+                {copiedKey === `url:${primaryInvite.id}` ? (
+                  <>
+                    <Check size={15} aria-hidden="true" />
+                    {text("已复制邀请链接", "Invite link copied")}
+                  </>
+                ) : (
+                  <>
+                    <Copy size={15} aria-hidden="true" />
+                    {text("复制邀请链接", "Copy invite link")}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="company-invite-footer-bar">
           <button
             type="button"
-            className="im-btn im-btn-primary"
-            onClick={() => setShowCreate(true)}
+            className="company-invite-link-btn"
+            data-testid="company-invite-toggle-custom"
+            disabled={busy}
+            aria-expanded={showCustomBuilder}
+            onClick={() => setShowCustomBuilder((v) => !v)}
           >
-            {t("company.invitesCreate")}
+            <Plus size={14} aria-hidden="true" />
+            {text("创建限时 / 限次专属链接", "Create link with expiry or limit")}
           </button>
+
+          {primaryInvite && (
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                className="company-invite-link-btn"
+                data-testid="company-invite-rotate-primary"
+                disabled={busy}
+                onClick={() => quickCreateMutation.mutate(primaryInvite.id)}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                {text("换新链接", "Rotate link")}
+              </button>
+              <button
+                type="button"
+                className="company-action company-action--suspend !px-2 !py-1"
+                disabled={busy}
+                onClick={() => revokeMutation.mutate(primaryInvite.id)}
+              >
+                {text("停用", "Disable")}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {error && (
+          <p role="alert" className="m-0 text-[13px] text-im-danger">
+            {error}{" "}
+            {isSoloInstance && (
+              <Link to="/settings/remote-access" className="font-semibold underline">
+                {text("前往开启网络 →", "Open network settings →")}
+              </Link>
+            )}
+          </p>
         )}
       </div>
 
-      {showCreate && (
-        <form className="grid gap-3 border-b border-im-border bg-im-surface-1 px-5 py-4" onSubmit={handleSubmit}>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-[12px] font-medium" htmlFor="invite-note">
-                {t("company.invitesNote")}
-              </label>
-              <input
-                id="invite-note"
-                className="im-input w-full"
-                value={note}
-                placeholder={t("company.invitesNotePlaceholder")}
-                onChange={(e) => setNote(e.target.value)}
-                disabled={createMutation.isPending}
-              />
+      {showCustomBuilder && (
+        <form
+          className="company-invite-custom-panel"
+          data-testid="company-invite-custom-form"
+          onSubmit={handleCustomSubmit}
+        >
+          <div className="company-invite-preset-grid">
+            <div className="company-invite-preset-group">
+              <span className="company-invite-preset-label">
+                {text("有效期", "Expires after")}
+              </span>
+              <div
+                className="company-invite-pills"
+                role="group"
+                aria-label={text("有效期", "Expires after")}
+              >
+                {EXPIRY_PRESETS.map((preset) => (
+                  <button
+                    key={String(preset.hours)}
+                    type="button"
+                    className={`company-invite-pill${expiresHours === preset.hours ? " is-selected" : ""}`}
+                    aria-pressed={expiresHours === preset.hours}
+                    disabled={customCreateMutation.isPending}
+                    onClick={() => setExpiresHours(preset.hours)}
+                  >
+                    {zh ? preset.zh : preset.en}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-[12px] font-medium" htmlFor="invite-max-uses">
-                {t("company.invitesMaxUses")}
-              </label>
-              <input
-                id="invite-max-uses"
-                type="number"
-                min={1}
-                max={10000}
-                className="im-input w-full"
-                value={maxUses}
-                placeholder={t("company.invitesMaxUsesPlaceholder")}
-                onChange={(e) => setMaxUses(e.target.value)}
-                disabled={createMutation.isPending}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] font-medium" htmlFor="invite-expires">
-                {t("company.invitesExpiresHours")}
-              </label>
-              <input
-                id="invite-expires"
-                type="number"
-                min={1}
-                max={8760}
-                className="im-input w-full"
-                value={expiresHours}
-                placeholder={t("company.invitesExpiresPlaceholder")}
-                onChange={(e) => setExpiresHours(e.target.value)}
-                disabled={createMutation.isPending}
-              />
+
+            <div className="company-invite-preset-group">
+              <span className="company-invite-preset-label">
+                {text("可用人数", "Max people")}
+              </span>
+              <div
+                className="company-invite-pills"
+                role="group"
+                aria-label={text("可用人数", "Max people")}
+              >
+                {MAX_USES_PRESETS.map((preset) => (
+                  <button
+                    key={String(preset.maxUses)}
+                    type="button"
+                    className={`company-invite-pill${maxUses === preset.maxUses ? " is-selected" : ""}`}
+                    aria-pressed={maxUses === preset.maxUses}
+                    disabled={customCreateMutation.isPending}
+                    onClick={() => setMaxUses(preset.maxUses)}
+                  >
+                    {zh ? preset.zh : preset.en}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="im-btn im-btn-muted" onClick={() => setShowCreate(false)}>
-              {t("company.cancel")}
-            </button>
-            <button type="submit" className="im-btn im-btn-primary" disabled={createMutation.isPending}>
-              {t(createMutation.isPending ? "company.invitesCreating" : "company.invitesCreate")}
-            </button>
+
+          <div className="company-invite-custom-actions">
+            <input
+              id="invite-note"
+              aria-label={text("备注（选填）", "Note (optional)")}
+              className="company-invite-note-input"
+              value={note}
+              maxLength={128}
+              placeholder={text(
+                "备注（选填，例如：外部合作伙伴）",
+                "Optional note (e.g. external partner)",
+              )}
+              onChange={(e) => setNote(e.target.value)}
+              disabled={customCreateMutation.isPending}
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="company-invite-secondary-btn"
+                onClick={() => setShowCustomBuilder(false)}
+              >
+                {t("company.cancel")}
+              </button>
+              <button
+                type="submit"
+                className="company-invite-primary-btn !h-[36px]"
+                data-testid="company-invite-custom-submit"
+                disabled={customCreateMutation.isPending}
+              >
+                {customCreateMutation.isPending
+                  ? text("生成中…", "Generating…")
+                  : text("生成并复制专属链接", "Create & copy link")}
+              </button>
+            </div>
           </div>
         </form>
       )}
 
-      {error && (
-        <p role="alert" className="m-0 px-5 py-3 text-[13px] text-im-danger">
-          {error}{" "}
-          {isSoloInstance && (
-            <Link to="/settings/remote-access" className="underline font-semibold">
-              {zh ? "前往开启网络 →" : "Open network settings →"}
-            </Link>
-          )}
-        </p>
-      )}
-      {invitesQuery.isLoading && <p role="status" className="m-0 px-5 py-6 text-[13px] text-im-text-muted">{t("common.loading")}</p>}
-      {!invitesQuery.isLoading && invites.length === 0 && (
-        <p className="m-0 px-5 py-6 text-[13px] text-im-text-muted">{t("company.invitesEmpty")}</p>
-      )}
-      {invites.length > 0 && (
-        <ul className="company-member-list">
-          {invites.map((item) => (
-            <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-im-border px-5 py-3">
+      {extraActiveInvites.length > 0 && (
+        <ul className="company-invite-extra-list" data-testid="company-invite-extra-list">
+          {extraActiveInvites.map((item) => (
+            <li key={item.id} className="company-invite-extra-row">
               <div className="min-w-0">
-                <p className="m-0 font-mono text-[14px] font-semibold">
-                  {item.code}{" "}
-                  <span className="ml-2 rounded px-2 py-0.5 font-sans text-[11px] font-medium bg-im-surface-2">
-                    {t(`company.invitesStatus.${item.status}`)}
+                <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                  {item.note && <strong className="text-im-text">{item.note}</strong>}
+                  <span className="font-mono text-[12.5px] font-semibold text-im-text">
+                    {item.code}
                   </span>
-                </p>
-                <p className="m-0 mt-1 text-[12px] text-im-text-muted">
-                  {item.note ? `${item.note} · ` : ""}
-                  {item.max_uses != null
-                    ? t("company.invitesUsage", { used: item.use_count, max: item.max_uses })
-                    : t("company.invitesUsageUnlimited", { used: item.use_count })}
-                </p>
+                  <span className="text-[12px] text-im-text-muted">
+                    {formatExpiryMeta(item.expires_at, zh)} · {formatUsageMeta(item, zh)}
+                  </span>
+                </div>
               </div>
               <div className="flex items-center gap-2">
-                {item.status === "active" && (
-                  <>
-                    <button
-                      type="button"
-                      className="company-action"
-                      onClick={() => void handleCopy(item.id, item.invite_url)}
-                    >
-                      {copiedId === item.id ? t("auth.common.copied") : t("company.invitesCopyLink")}
-                    </button>
-                    <button
-                      type="button"
-                      className="company-action company-action--suspend"
-                      disabled={revokeMutation.isPending}
-                      onClick={() => revokeMutation.mutate(item.id)}
-                    >
-                      {t("company.invitesRevoke")}
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  className="company-action"
+                  onClick={() => void copyInviteText(`url:${item.id}`, item.invite_url, true)}
+                >
+                  {copiedKey === `url:${item.id}`
+                    ? t("auth.common.copied")
+                    : t("company.invitesCopyLink")}
+                </button>
+                <button
+                  type="button"
+                  className="company-action company-action--suspend"
+                  disabled={busy}
+                  onClick={() => revokeMutation.mutate(item.id)}
+                >
+                  {text("停用", "Disable")}
+                </button>
               </div>
             </li>
           ))}
         </ul>
+      )}
+
+      {inactiveInvites.length > 0 && (
+        <details className="company-invite-history" data-testid="company-invite-history">
+          <summary>
+            {text(
+              `查看已失效的旧链接（${inactiveInvites.length}）`,
+              `Past inactive links (${inactiveInvites.length})`,
+            )}
+          </summary>
+          <ul className="company-invite-extra-list">
+            {inactiveInvites.map((item) => (
+              <li key={item.id} className="company-invite-extra-row opacity-70">
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                  <span className="font-mono font-semibold">{item.code}</span>
+                  <span className="rounded bg-im-surface-2 px-1.5 py-0.5 text-[11px]">
+                    {t(`company.invitesStatus.${item.status}`)}
+                  </span>
+                  {item.note && <span>{item.note}</span>}
+                  <span className="text-im-text-muted">{formatUsageMeta(item, zh)}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </section>
   );

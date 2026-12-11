@@ -134,7 +134,7 @@ struct MeView: View {
                             } label: {
                                 CrewdenNavRow(
                                     title: L("团队成员", "Team members"),
-                                    subtitle: L("审批加入、管理成员与注册邀请码", "Approve members & registration invites"),
+                                    subtitle: L("邀请成员加入、审批与权限管理", "Invite teammates, approve & manage members"),
                                     symbol: "person.2.fill",
                                     tone: .brand,
                                     exactAccessibilityLabel: L("团队成员", "Team members")

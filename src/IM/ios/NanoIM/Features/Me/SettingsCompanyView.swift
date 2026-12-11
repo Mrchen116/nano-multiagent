@@ -35,6 +35,8 @@ struct SettingsCompanyView: View {
             } else {
                 CrewdenFeedbackBanner(error: error, notice: feedback)
 
+                inviteSection
+
                 Text(L("批准后成员可使用公司功能。停用将立即撤销其客户端与名下设备接入，保留历史和配置。", "Approval grants company access. Suspension immediately revokes the member’s clients and devices while retaining history and settings."))
                     .font(.caption)
                     .foregroundStyle(NanoTheme.muted)
@@ -109,67 +111,6 @@ struct SettingsCompanyView: View {
                     Button(loading ? L("刷新中…", "Refreshing…") : L("刷新成员", "Refresh members")) { Task { await load() } }
                         .buttonStyle(.crewdenSecondaryFull)
                         .disabled(loading || changing)
-                }
-
-                CrewdenSection(L("注册邀请码", "Registration invites"), trailing: invites.isEmpty ? nil : "\(invites.count)") {
-                    Button {
-                        error = nil; feedback = nil
-                        createInvitePresented = true
-                    } label: {
-                        Label(L("创建注册邀请码", "Create registration invite"), systemImage: "plus.circle.fill")
-                    }
-                    .buttonStyle(.crewdenPrimaryFull)
-                    .disabled(changing)
-                    .padding(14)
-
-                    if invitesLoading && invites.isEmpty {
-                        CrewdenDivider()
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small).tint(NanoTheme.accent)
-                            Text(L("加载邀请码…", "Loading invite codes…")).font(.caption).foregroundStyle(NanoTheme.muted)
-                        }
-                        .padding(14)
-                    } else if invites.isEmpty {
-                        CrewdenDivider()
-                        Text(L("暂无邀请码。开启邀请码注册模式后，新成员可通过邀请码注册。", "No invite codes yet. When invite registration mode is enabled, new users register with an invite code."))
-                            .font(.caption)
-                            .foregroundStyle(NanoTheme.muted)
-                            .padding(14)
-                    } else {
-                        ForEach(invites) { invite in
-                            CrewdenDivider()
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(invite.code).font(.subheadline.weight(.bold).monospaced())
-                                    Spacer()
-                                    CrewdenStatusPill(text: inviteStatusLabel(invite.status), tone: invite.status == "active" ? .success : .neutral)
-                                }
-                                if !invite.note.isEmpty {
-                                    Text(invite.note).font(.caption).foregroundStyle(NanoTheme.ink)
-                                }
-                                Text(inviteUsageText(invite))
-                                    .font(.caption2)
-                                    .foregroundStyle(NanoTheme.muted)
-                                HStack(spacing: 8) {
-                                    Button(L("复制邀请链接", "Copy link")) {
-                                        UIPasteboard.general.string = invite.invite_url
-                                        feedback = L("已复制邀请链接。", "Invite link copied.")
-                                    }
-                                    .buttonStyle(.crewdenChipAccent)
-                                    if invite.status == "active" {
-                                        Button(L("撤销", "Revoke"), role: .destructive) {
-                                            revokeTarget = invite
-                                        }
-                                        .buttonStyle(.crewdenChipDestructive)
-                                        .disabled(changing)
-                                    }
-                                }
-                                .padding(.top, 2)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                        }
-                    }
                 }
             }
         }
@@ -329,6 +270,147 @@ struct SettingsCompanyView: View {
         } catch is CancellationError {} catch { self.error = settingsError(error) }
     }
 
+    private var activeInvites: [IMInviteCodeItem] {
+        invites.filter { $0.status == "active" }
+    }
+
+    private var primaryInvite: IMInviteCodeItem? {
+        activeInvites.first(where: { $0.max_uses == nil && $0.expires_at == nil && $0.note.isEmpty }) ?? activeInvites.first
+    }
+
+    @ViewBuilder
+    private var inviteSection: some View {
+        let activeList = activeInvites
+        CrewdenSection(L("邀请成员加入", "Invite teammates"), trailing: activeList.isEmpty ? nil : "\(activeList.count)") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("把邀请链接发给同事或朋友，对方点开即可直接注册加入（自动带入邀请码）。", "Share an invite link—teammates open it directly with the invite code pre-filled."))
+                    .font(.caption)
+                    .foregroundStyle(NanoTheme.muted)
+
+                if let primary = primaryInvite {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(primary.invite_url)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(NanoTheme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        HStack(spacing: 6) {
+                            Text(L("邀请码 \(primary.code)", "Code \(primary.code)"))
+                                .font(.caption2.weight(.semibold).monospaced())
+                                .foregroundStyle(NanoTheme.accent)
+                            if !primary.note.isEmpty {
+                                Text("· \(primary.note)").font(.caption2).foregroundStyle(NanoTheme.ink)
+                            }
+                            Text("· \(inviteUsageText(primary))")
+                                .font(.caption2)
+                                .foregroundStyle(NanoTheme.muted)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NanoTheme.softAccent.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Button {
+                        UIPasteboard.general.string = primary.invite_url
+                        feedback = L("已复制邀请链接。", "Invite link copied.")
+                    } label: {
+                        Label(L("复制邀请链接", "Copy invite link"), systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.crewdenPrimaryFull)
+                    .disabled(changing)
+                } else {
+                    Button {
+                        Task { await quickCreateInvite(rotateFrom: nil) }
+                    } label: {
+                        Label(
+                            changing ? L("正在生成链接…", "Generating link…") : L("一键生成并复制邀请链接", "Create & copy invite link"),
+                            systemImage: "link.badge.plus"
+                        )
+                    }
+                    .buttonStyle(.crewdenPrimaryFull)
+                    .disabled(changing)
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        error = nil; feedback = nil
+                        createInvitePresented = true
+                    } label: {
+                        Label(L("创建限时 / 限次专属链接", "Link with expiry or limit"), systemImage: "plus")
+                            .font(.caption.weight(.medium))
+                    }
+                    .disabled(changing)
+
+                    Spacer()
+
+                    if let primary = primaryInvite {
+                        Button(L("换新链接", "Rotate")) {
+                            Task { await quickCreateInvite(rotateFrom: primary) }
+                        }
+                        .font(.caption.weight(.medium))
+                        .disabled(changing)
+
+                        Button(L("停用", "Disable"), role: .destructive) {
+                            revokeTarget = primary
+                        }
+                        .font(.caption.weight(.medium))
+                        .disabled(changing)
+                    }
+                }
+            }
+            .padding(14)
+
+            let extraActive = primaryInvite == nil ? [] : activeList.filter { $0.id != primaryInvite?.id }
+            ForEach(extraActive) { invite in
+                CrewdenDivider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        if !invite.note.isEmpty {
+                            Text(invite.note).font(.subheadline.weight(.semibold)).foregroundStyle(NanoTheme.ink)
+                        }
+                        Text(invite.code).font(.caption.weight(.bold).monospaced()).foregroundStyle(NanoTheme.muted)
+                        Spacer()
+                        CrewdenStatusPill(text: inviteStatusLabel(invite.status), tone: .success)
+                    }
+                    Text(inviteUsageText(invite))
+                        .font(.caption2)
+                        .foregroundStyle(NanoTheme.muted)
+                    HStack(spacing: 8) {
+                        Button(L("复制邀请链接", "Copy link")) {
+                            UIPasteboard.general.string = invite.invite_url
+                            feedback = L("已复制邀请链接。", "Invite link copied.")
+                        }
+                        .buttonStyle(.crewdenChipAccent)
+                        Button(L("停用", "Disable"), role: .destructive) {
+                            revokeTarget = invite
+                        }
+                        .buttonStyle(.crewdenChipDestructive)
+                        .disabled(changing)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    @MainActor private func quickCreateInvite(rotateFrom: IMInviteCodeItem?) async {
+        guard user.is_company_admin, !changing else { return }
+        changing = true; error = nil; feedback = nil
+        defer { changing = false }
+        do {
+            if let old = rotateFrom {
+                let revoked = try await client.revokeCompanyInvite(id: old.id)
+                if let idx = invites.firstIndex(where: { $0.id == revoked.id }) { invites[idx] = revoked }
+            }
+            let created = try await client.createCompanyInvite(note: "", maxUses: nil, expiresInHours: nil)
+            invites.insert(created, at: 0)
+            UIPasteboard.general.string = created.invite_url
+            feedback = L("已生成并复制邀请链接。", "Invite link created and copied.")
+        } catch is CancellationError {} catch { self.error = settingsError(error) }
+    }
+
     @MainActor private func revokeInvite(_ invite: IMInviteCodeItem) async {
         guard user.is_company_admin, !changing else { return }
         changing = true; error = nil; feedback = nil
@@ -347,8 +429,8 @@ private struct CreateInviteSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var note = ""
-    @State private var maxUsesText = ""
-    @State private var expiresHoursText = "168"
+    @State private var maxUsesChoice = ""
+    @State private var expiresHoursChoice = "168"
     @State private var busy = false
     @State private var error: String?
 
@@ -356,27 +438,53 @@ private struct CreateInviteSheet: View {
         NavigationStack {
             CrewdenFormPage {
                 CrewdenFeedbackBanner(error: error)
-                CrewdenSection(L("邀请码设置", "Invite settings")) {
-                    CrewdenFieldRow(label: L("备注（可选）", "Note (optional)"), prompt: L("例如：给设计团队", "e.g. For design team"), text: $note)
-                    CrewdenDivider()
-                    CrewdenFieldRow(label: L("最大使用次数", "Max uses"), prompt: L("留空不限", "Blank = unlimited"), text: $maxUsesText, keyboardType: .numberPad)
-                    CrewdenDivider()
-                    CrewdenFieldRow(label: L("有效期（小时）", "Expires in hours"), prompt: L("留空永不过期", "Blank = never"), text: $expiresHoursText, keyboardType: .numberPad)
+                CrewdenSection(L("专属链接限制", "Link restrictions"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("有效期", "Expires after")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.ink)
+                            CrewdenSegmentControl(
+                                options: [
+                                    CrewdenSegmentOption(value: "", title: L("长期", "Never")),
+                                    CrewdenSegmentOption(value: "168", title: L("7 天", "7d")),
+                                    CrewdenSegmentOption(value: "24", title: L("24 小时", "24h")),
+                                    CrewdenSegmentOption(value: "1", title: L("1 小时", "1h")),
+                                ],
+                                selection: $expiresHoursChoice,
+                                disabled: busy
+                            )
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("可用人数", "Max people")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.ink)
+                            CrewdenSegmentControl(
+                                options: [
+                                    CrewdenSegmentOption(value: "", title: L("不限", "Unlimited")),
+                                    CrewdenSegmentOption(value: "1", title: L("1 人", "1")),
+                                    CrewdenSegmentOption(value: "5", title: L("5 人", "5")),
+                                    CrewdenSegmentOption(value: "20", title: L("20 人", "20")),
+                                ],
+                                selection: $maxUsesChoice,
+                                disabled: busy
+                            )
+                        }
+                    }
                 }
-                Button(busy ? L("创建中…", "Creating…") : L("创建邀请码", "Create invite code")) {
+                CrewdenSection {
+                    CrewdenFieldRow(label: L("备注（选填）", "Note (optional)"), prompt: L("例如：外部合作伙伴", "e.g. External partner"), text: $note)
+                }
+                Button(busy ? L("生成中…", "Generating…") : L("生成并复制专属链接", "Create & copy link")) {
                     Task { await submit() }
                 }
                 .buttonStyle(.crewdenPrimaryFull)
                 .disabled(busy)
             }
-            .navigationTitle(L("创建注册邀请码", "Create invite code"))
+            .navigationTitle(L("创建专属邀请链接", "Custom invite link"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("取消", "Cancel")) { dismiss() }.disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(busy ? L("创建中…", "Creating…") : L("创建", "Create")) {
+                    Button(busy ? L("生成中…", "Generating…") : L("生成", "Create")) {
                         Task { await submit() }
                     }
                     .disabled(busy)
@@ -384,31 +492,13 @@ private struct CreateInviteSheet: View {
             }
         }
         .interactiveDismissDisabled(busy)
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large])
     }
 
     @MainActor private func submit() async {
         error = nil
-        let rawMaxUses = maxUsesText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let maxUses: Int?
-        if rawMaxUses.isEmpty {
-            maxUses = nil
-        } else if let parsed = Int(rawMaxUses), parsed > 0 {
-            maxUses = parsed
-        } else {
-            error = L("最大使用次数必须为大于 0 的整数，或留空表示不限。", "Max uses must be a positive integer, or blank for unlimited.")
-            return
-        }
-        let rawHours = expiresHoursText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expiresInHours: Int?
-        if rawHours.isEmpty {
-            expiresInHours = nil
-        } else if let parsed = Int(rawHours), parsed > 0 {
-            expiresInHours = parsed
-        } else {
-            error = L("有效期（小时）必须为大于 0 的整数，或留空表示永不过期。", "Expiry hours must be a positive integer, or blank for no expiry.")
-            return
-        }
+        let maxUses = maxUsesChoice.isEmpty ? nil : Int(maxUsesChoice)
+        let expiresInHours = expiresHoursChoice.isEmpty ? nil : Int(expiresHoursChoice)
         busy = true
         defer { busy = false }
         do {

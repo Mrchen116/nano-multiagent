@@ -89,9 +89,10 @@ export function CompanyMembersPage() {
             <svg className={query.isFetching ? "animate-spin" : ""} aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M20 7v5h-5" /><path d="M19.2 12a7.5 7.5 0 1 0-2 5.3M20 12l-3.4-4" /></svg>
           </button>
         </header>
-        {feedback && <p role="status" className="m-0 rounded-[10px] bg-[var(--im-success-soft)] px-4 py-3 text-[13px] text-[var(--im-success-text)]">{feedback}</p>}
-        {change.isError && !target && <p role="alert" className="m-0 text-[13px] text-im-danger">{mutationError}</p>}
-        {resetLinkMutation.isError && <p role="alert" className="m-0 text-[13px] text-im-danger">{t("company.updateFailed")}</p>}
+        {feedback && <p role="status" className="m-0 mb-5 rounded-[10px] bg-[var(--im-success-soft)] px-4 py-3 text-[13px] text-[var(--im-success-text)]">{feedback}</p>}
+        {change.isError && !target && <p role="alert" className="m-0 mb-4 text-[13px] text-im-danger">{mutationError}</p>}
+        {resetLinkMutation.isError && <p role="alert" className="m-0 mb-4 text-[13px] text-im-danger">{t("company.updateFailed")}</p>}
+        <CompanyInvitesCard />
         <div className="company-directory">
           <div className="company-columns company-column-headings" aria-hidden="true">
             <span className="company-member-heading">{t("company.member")}</span><span>{t("company.role")}</span><span>{t("company.status")}</span><span className="company-actions-heading">{t("company.actions")}</span>
@@ -139,7 +140,6 @@ export function CompanyMembersPage() {
           </ul>
           {query.hasNextPage && <div className="border-t border-im-border px-5 py-3 text-center"><button className="im-btn im-btn-muted" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t("company.more")}</button></div>}
         </div>
-        <CompanyInvitesCard />
       </div>
       <Dialog.Root open={Boolean(resetDialog)} onOpenChange={open => { if (!open) setResetDialog(null); }}>
         <Dialog.Portal>
