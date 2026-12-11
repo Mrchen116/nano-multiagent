@@ -1220,8 +1220,12 @@ async fn pending_join_requests(client: &reqwest::Client, origin: &str, token: &s
     }
 }
 
-async fn sync_join_requests(host: &crate::host_server::HostSharedState, active: &ActiveDaemonSession,
-    token: &str, tracker: &mut SessionCursorTracker) {
+async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
+    tracker: &mut SessionCursorTracker) {
+    // The resident stream outlives its 15-minute access token. Reuse the host's
+    // serialized credential exchange before reading a changed admission snapshot.
+    let Ok(session) = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await else { return; };
+    let Some(token) = session["access_token"].as_str() else { return; };
     if let Some(members) = pending_join_requests(&host.http_client, &active.im_origin, token).await {
         let attention = host.ui_bridge.window_attention();
         let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
@@ -1354,7 +1358,7 @@ async fn run_single_session_stream(
     ui.set_locale(&tracker.locale);
     let can_review_join_requests = matches!(refresh_json["user"]["team_role"].as_str(), Some("owner" | "admin"));
     if can_review_join_requests {
-        sync_join_requests(host_state, active, &access_token, tracker).await;
+        sync_join_requests(host_state, active, tracker).await;
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
@@ -1431,7 +1435,7 @@ async fn run_single_session_stream(
     host_state.with_notification_session(active, || center.set_ws_connected(true));
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
-        sync_join_requests(host_state, active, &access_token, tracker).await;
+        sync_join_requests(host_state, active, tracker).await;
     }
 
     let mut pending_agent_senders: HashMap<String, String> = HashMap::new();
@@ -1494,7 +1498,7 @@ async fn run_single_session_stream(
                 // Synchronize unread badge and conversation mute/title cache
                 match event_type.as_str() {
                     "team.join_requests_changed" if can_review_join_requests => {
-                        sync_join_requests(host_state, active, &access_token, tracker).await;
+                        sync_join_requests(host_state, active, tracker).await;
                     }
                     "conversation.updated" | "conversation.preference_updated" | "conversation.read" => {
                         host_state.with_notification_session(active, || center.upsert_conversation(&payload, ui.as_ref()));
@@ -1669,6 +1673,40 @@ async fn run_single_session_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn join_request_reads_refresh_the_persistent_session_after_the_stream_token_expires() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+        use crate::config::{DesktopCliOptions, DesktopPaths, StoredSessionEntry};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/im/v1/auth/refresh", post(|| async { Json(json!({
+                "access_token":"fresh", "refresh_token":"rotated", "user":{
+                    "id":"owner", "owner_id":"owner", "username":"owner", "display_name":"Owner",
+                    "locale":"en", "membership_status":"active", "team_role":"owner", "is_company_admin":true,
+                    "default_entry_node_id":null, "owned_node_ids":[], "created_at":"2026-12-12T00:00:00Z"
+                }
+            })) }))
+            .route("/im/v1/company/members", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"members":[{"id":"new-request","membership_status":"pending"}],"next_cursor":null})))
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {isolated_root:Some(tmp.path().to_owned()),..Default::default()}).unwrap();
+        let host = crate::host_server::start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default())).await.unwrap();
+        let session = StoredSessionEntry {user_id:"owner".into(),owner_id:"owner".into(),username:"owner".into(),refresh_token:"valid-refresh".into(),updated_at:0,cached_user:None};
+        host.state.sessions.write().unwrap().by_origin.insert(origin.clone(),session.clone());
+        let active = ActiveDaemonSession {storage_key:origin.clone(),im_origin:origin,session};
+        let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
+        sync_join_requests(&host.state,&active,&mut tracker).await;
+        assert!(tracker.join_requests.seen_ids.contains("new-request"));
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
+        server.abort();
+    }
 
     #[test]
     fn join_requests_notify_only_new_unfocused_ids_and_do_not_replay_after_reconnect() {
