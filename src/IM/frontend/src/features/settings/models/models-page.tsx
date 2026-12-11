@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from '../../../desktop/solo-to-team-bridge-dialog';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
@@ -16,6 +17,22 @@ export function ModelsPage() {
   const userId = useAuthStore(s => s.user!.id);
   const [nodeId, setNodeId] = useState('');
   const [editing, setEditing] = useState(false);
+  const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);
+  const soloAssets = useDesktopSoloBridgeAssets();
+  const canImportFromSolo = Boolean(
+    soloAssets.data?.solo_initialized &&
+      soloAssets.data.team_node_status.ownership !== 'foreign_owner',
+  );
+  const importSoloBtn = canImportFromSolo ? (
+    <button
+      type="button"
+      className="desktop-btn compact"
+      data-testid="models-open-solo-bridge-btn"
+      onClick={() => setSoloBridgeOpen(true)}
+    >
+      {text('从个人空间导入模型', 'Import from personal space')}
+    </button>
+  ) : null;
   const state = useQuery({ queryKey: ['onboarding', userId], queryFn: getOnboarding, refetchInterval: 3000 });
   const hasData = state.data !== undefined;
   const node = state.data?.nodes.find(n => n.node_id === nodeId) ?? state.data?.nodes[0];
@@ -23,7 +40,7 @@ export function ModelsPage() {
   const staleNotice = hasData && state.isError ? <div className="model-notice" role="status"><p>{text('刷新节点状态失败，当前显示上次读取的结果；正在编辑的内容已保留。', 'Could not refresh node status. Showing the last known state; your edits are preserved.')}</p><button type="button" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : null;
   return <section className="model-settings-page"><div className="model-settings-inner">
     {isMobile && <Link className="model-page-back" data-testid="models-page-back" to="/me">‹ {t('me.title')}</Link>}
-    {(state.isPending || (!hasData && state.isError) || !node) && <header className="model-settings-heading"><h1>{title}</h1></header>}
+    {(state.isPending || (!hasData && state.isError) || !node) && <header className="model-settings-heading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><h1>{title}</h1>{importSoloBtn}</header>}
     {state.isPending ? <p>{text('正在读取节点…', 'Loading nodes…')}</p> : !hasData && state.isError ? <div className="model-notice model-error" role="alert"><p>{text('暂时无法读取节点列表。', 'Could not load your nodes.')}</p><button onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : !node ? <>{staleNotice}<div className="model-card model-empty"><h2>{text('先连接运行助手的节点', 'Connect a node first')}</h2><p>{text('模型连接和凭据保存在你选择的节点上。', 'Model connections and credentials stay on the node you choose.')}</p><Link to="/onboarding">{text('连接节点 →', 'Connect node →')}</Link></div></> :
       <ModelServicesPanel key={node.node_id} node={node} heading={title} onEditingChange={setEditing}>
         <div className="model-device">
@@ -37,8 +54,10 @@ export function ModelsPage() {
             onValueChange={setNodeId}
           />
           <span className={`model-device-status ${node.status !== 'online' ? 'offline' : ''}`}>{node.status === 'online' ? text('在线', 'Online') : text('离线', 'Offline')}</span>
+          {importSoloBtn}
         </div>
         {staleNotice}
       </ModelServicesPanel>}
+    <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="models" onClose={() => setSoloBridgeOpen(false)} />
   </div></section>;
 }

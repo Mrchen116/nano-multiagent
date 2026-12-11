@@ -3,8 +3,9 @@ import "./agent-settings.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from "../../../desktop/solo-to-team-bridge-dialog";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
-import { useTranslation } from "../../../i18n";
+import { getCurrentLanguage, useTranslation } from "../../../i18n";
 import { AgentLifecycleRow as AgentRow, useDirectoryLifecycleRefresh } from "./agent-lifecycle";
 import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
 import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
@@ -24,6 +25,13 @@ export function AgentsListPage() {
   const { agentId: activeAgentId } = useParams<{ agentId?: string }>();
   useDirectoryLifecycleRefresh(agentsQuery.refetch);
   const [search, setSearch] = useState("");
+  const [soloBridgeOpen, setSoloBridgeOpen] = useState(false);
+  const soloAssets = useDesktopSoloBridgeAssets();
+  const canImportFromSolo = Boolean(
+    soloAssets.data?.solo_initialized &&
+      soloAssets.data.team_node_status.ownership !== "foreign_owner",
+  );
+  const zh = getCurrentLanguage() === "zh";
   const agents = agentsQuery.data ?? [];
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
@@ -50,8 +58,21 @@ export function AgentsListPage() {
     <section className="im-agent-panel im-agent-settings im-agent-directory" data-testid="agents-list">
       <header className="im-settings-list-header">
         <h1>{t("agents.title")}{agentsQuery.data !== undefined && <span className="im-settings-count">{otherAgents.length + Number(Boolean(personalBinding))}</span>}</h1>
-        <Link className="im-settings-action" to={newAgentPath}>{t("agents.newButton")}</Link>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {canImportFromSolo && (
+            <button
+              type="button"
+              className="im-settings-action"
+              data-testid="agents-open-solo-bridge-btn"
+              onClick={() => setSoloBridgeOpen(true)}
+            >
+              {zh ? "从个人空间导入助手" : "Import from personal space"}
+            </button>
+          )}
+          <Link className="im-settings-action" to={newAgentPath}>{t("agents.newButton")}</Link>
+        </div>
       </header>
+      <SoloToTeamBridgeDialog open={soloBridgeOpen} mode="agents" onClose={() => setSoloBridgeOpen(false)} />
       <input type="search" className="im-input im-settings-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
       <div className="im-directory-content">
         <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={isMobile} isActive={activeAgentId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={id => navigate(`/settings/agents/${encodeURIComponent(id)}`)} />

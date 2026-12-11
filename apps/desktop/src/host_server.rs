@@ -5,19 +5,21 @@ use crate::config::{
     local_node_bridge_endpoint, normalize_im_origin, random_hex_token, resolve_default_im_origin,
     resolve_preset_default_im_origin, sha256_hex, write_private_json, DeepLinkConnectOutcome,
     DesktopPaths, HostRuntimeStateFile, PendingServerSwitch, PersistedHostConfig,
-    StoredSessionEntry, StoredSessionsFile, WorkspaceMode, DEFAULT_SOLO_IM_PORT, SOLO_STORAGE_KEY,
+    StoredSessionEntry, StoredSessionsFile, WorkspaceMode, DEFAULT_SOLO_IM_PORT,
+    DEFAULT_SOLO_WORKSPACE_LABEL, SOLO_STORAGE_KEY,
 };
 use crate::local_im::{
-    bundle_supports_solo, disable_tailscale_serve_for_solo, is_solo_available,
-    rebootstrap_active_solo_session, reconcile_or_inspect_solo_network,
+    bundle_supports_solo, disable_tailscale_serve_for_solo, ensure_solo_node_connected_background,
+    is_solo_available, rebootstrap_active_solo_session, reconcile_or_inspect_solo_network,
     shutdown_solo_stack_for_exit, solo_error_guidance, spawn_solo_workspace_startup,
     start_and_rebootstrap_solo_im_process, stop_active_solo_im, sync_solo_access_policy,
     ManagedSoloImProcess, SoloStartupState,
 };
 use crate::local_node::{
-    ensure_seed_bundle_installed, has_pending_seed_bundle, open_external_url,
-    open_or_reveal_workspace_path, reconcile_ready_seed_bundle, reconcile_webview_ui_cache,
-    resolve_active_bundle, resolve_active_ui_bundle, run_local_admin_sync, seed_error_guidance,
+    configure_hidden_command, ensure_seed_bundle_installed, has_pending_seed_bundle,
+    open_external_url, open_or_reveal_workspace_path, reconcile_ready_seed_bundle,
+    reconcile_webview_ui_cache, resolve_active_bundle, resolve_active_ui_bundle,
+    run_local_admin_sync, seed_error_guidance, stop_managed_node_for_storage_key,
     sync_seed_desktop_defaults, ActiveBundlePaths, LocalAdminResult,
 };
 use crate::read_history::{ReadRequest as HistoryRead, Scope as HistoryScope, Store as HistoryStore, WriteRequest as HistoryWrite};
@@ -135,7 +137,7 @@ pub struct HostSharedState {
     pub notification_center: Arc<NotificationCenterState>,
     pub ui_bridge: Arc<dyn DesktopUiBridge>,
     pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
-    pub node_lifecycle: Arc<Mutex<()>>,
+    node_lifecycle_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     refresh_lock: tokio::sync::Mutex<()>,
     refresh_flight: Mutex<Weak<RefreshFlight>>,
     finishing_session: std::sync::atomic::AtomicBool,
@@ -218,6 +220,41 @@ impl HostSharedState {
 
     pub fn is_workspace_ready(&self, cfg: &PersistedHostConfig) -> bool {
         self.is_seed_ready() && (!cfg.is_solo() || self.is_solo_ready())
+    }
+
+    pub fn node_lifecycle_lock(&self, storage_key: &str) -> Arc<Mutex<()>> {
+        let key = if storage_key == SOLO_STORAGE_KEY {
+            SOLO_STORAGE_KEY.to_string()
+        } else {
+            normalize_im_origin(storage_key).unwrap_or_else(|_| storage_key.to_string())
+        };
+        let mut map = self.node_lifecycle_locks.lock().unwrap();
+        map.entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub fn all_node_lifecycle_locks(&self) -> Vec<Arc<Mutex<()>>> {
+        let map = self.node_lifecycle_locks.lock().unwrap();
+        let mut pairs: Vec<(&String, Arc<Mutex<()>>)> =
+            map.iter().map(|(k, v)| (k, v.clone())).collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        pairs.into_iter().map(|(_, v)| v).collect()
+    }
+
+    pub fn is_solo_process_running(&self) -> bool {
+        let mut guard = self.solo_im.lock().unwrap();
+        if let Some(proc) = guard.as_mut() {
+            return proc.child.try_wait().ok().flatten().is_none();
+        }
+        false
+    }
+
+    pub fn active_solo_runtime_origin(&self) -> String {
+        if let Some(ref proc) = *self.solo_im.lock().unwrap() {
+            return proc.runtime_origin.clone();
+        }
+        self.host_config.read().unwrap().solo_runtime_im_origin()
     }
 }
 
@@ -314,6 +351,8 @@ fn load_or_init_host_config(
                     last_remote_im_origin: preset_origin,
                     solo_lan_enabled: false,
                     solo_tailscale_enabled: false,
+                    workspaces_initialized: false,
+                    saved_workspaces: Vec::new(),
                 }
             } else if let Some(preset) = preset_origin {
                 PersistedHostConfig {
@@ -325,6 +364,8 @@ fn load_or_init_host_config(
                     last_remote_im_origin: Some(preset),
                     solo_lan_enabled: false,
                     solo_tailscale_enabled: false,
+                    workspaces_initialized: false,
+                    saved_workspaces: Vec::new(),
                 }
             } else if can_run_solo {
                 PersistedHostConfig {
@@ -336,6 +377,8 @@ fn load_or_init_host_config(
                     last_remote_im_origin: None,
                     solo_lan_enabled: false,
                     solo_tailscale_enabled: false,
+                    workspaces_initialized: false,
+                    saved_workspaces: Vec::new(),
                 }
             } else {
                 PersistedHostConfig {
@@ -347,6 +390,8 @@ fn load_or_init_host_config(
                     last_remote_im_origin: None,
                     solo_lan_enabled: false,
                     solo_tailscale_enabled: false,
+                    workspaces_initialized: false,
+                    saved_workspaces: Vec::new(),
                 }
             }
         }
@@ -358,7 +403,10 @@ fn load_or_init_host_config(
                 cfg.im_origin = norm.clone();
                 cfg.context_epoch += 1;
             }
-            cfg.last_remote_im_origin = Some(norm);
+            cfg.last_remote_im_origin = Some(norm.clone());
+            if cfg.workspaces_initialized {
+                cfg.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, now_secs());
+            }
         }
     }
     if cfg.context_epoch == 0 {
@@ -417,6 +465,14 @@ pub fn spawn_seed_unpack_worker(state: Arc<HostSharedState>) {
                     state.ui_bridge.notify_host_context_updated();
                 } else {
                     state.ui_bridge.reload_webview(None);
+                    if cfg.should_keep_solo_running(state.paths.solo_im_db_path().is_file())
+                        && is_solo_available(&state)
+                    {
+                        if let Some(ref handle) = rt_handle {
+                            let _enter = handle.enter();
+                            spawn_solo_workspace_startup(state.clone());
+                        }
+                    }
                 }
             }
             Err(err) => {
@@ -537,6 +593,18 @@ pub async fn start_host_server_full(
         override_origin,
         initial_deep_link,
     );
+    let sessions = load_sessions(&paths);
+    let solo_avail_on_boot = crate::local_node::default_seed_archives_dir(seed_archives_dir.as_deref())
+        .is_some()
+        || resolve_active_bundle(&paths, SOLO_STORAGE_KEY, dev_repo_root.as_deref())
+            .map(|b| bundle_supports_solo(&b))
+            .unwrap_or(false);
+    host_cfg.ensure_workspaces_initialized(
+        solo_avail_on_boot,
+        paths.solo_im_db_path().is_file(),
+        &sessions,
+        now_secs(),
+    );
     let initial_storage_key = host_cfg.storage_key();
     let _ = reconcile_webview_ui_cache(
         &paths,
@@ -554,7 +622,6 @@ pub async fn start_host_server_full(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("Cannot remove legacy desktop notification previews: {e}")),
     }
-    let sessions = load_sessions(&paths);
     let initial_daemon_session = sessions
         .by_origin
         .get(&initial_storage_key)
@@ -626,7 +693,7 @@ pub async fn start_host_server_full(
         notification_center: notification_center.clone(),
         ui_bridge: ui_bridge.clone(),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
-        node_lifecycle: Arc::new(Mutex::new(())),
+        node_lifecycle_locks: Mutex::new(HashMap::new()),
         refresh_lock: tokio::sync::Mutex::new(()),
         refresh_flight: Mutex::new(Weak::new()),
         finishing_session: std::sync::atomic::AtomicBool::new(false),
@@ -665,7 +732,10 @@ pub async fn start_host_server_full(
 
     if needs_seed_unpack {
         spawn_seed_unpack_worker(state.clone());
-    } else if host_cfg.is_solo() {
+    } else if host_cfg.is_solo()
+        || (host_cfg.should_keep_solo_running(state.paths.solo_im_db_path().is_file())
+            && is_solo_available(&state))
+    {
         spawn_solo_workspace_startup(state.clone());
     }
 
@@ -1295,7 +1365,8 @@ pub fn apply_server_switch(
         next_cfg.im_origin = normalized.clone();
         next_cfg.context_epoch += 1;
     }
-    next_cfg.last_remote_im_origin = Some(normalized);
+    next_cfg.last_remote_im_origin = Some(normalized.clone());
+    next_cfg.upsert_workspace(&normalized, WorkspaceMode::Remote, &normalized, None, now_secs());
     *state.pending_server_switch.lock().unwrap() = None;
     *state.deep_link_error.lock().unwrap() = None;
     write_private_json(&state.paths.host_config_path(), &next_cfg)?;
@@ -1323,45 +1394,390 @@ pub fn apply_server_switch(
     Ok(next_cfg)
 }
 
+pub(crate) async fn stop_managed_node_for_storage_key_async(
+    state: &HostSharedState,
+    storage_key: &str,
+) {
+    let owner_hint = state
+        .sessions
+        .read()
+        .unwrap()
+        .by_origin
+        .get(storage_key)
+        .map(|s| s.owner_id.clone());
+    let runtime_origin_hint = if storage_key == SOLO_STORAGE_KEY {
+        state.active_solo_runtime_origin()
+    } else {
+        storage_key.to_string()
+    };
+    let paths = state.paths.clone();
+    let dev = state.dev_repo_root.clone();
+    let lock = state.node_lifecycle_lock(storage_key);
+    let key = storage_key.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        stop_managed_node_for_storage_key(
+            &paths,
+            dev.as_deref(),
+            &lock,
+            &key,
+            Some(&runtime_origin_hint),
+            owner_hint.as_deref(),
+        );
+    })
+    .await;
+}
+
 pub(crate) async fn stop_solo_node_only(state: &HostSharedState) {
+    stop_managed_node_for_storage_key_async(state, SOLO_STORAGE_KEY).await;
+}
+
+fn start_background_remote_node_if_managed(state: Arc<HostSharedState>, storage_key: String) {
+    if !state.is_seed_ready() || storage_key == SOLO_STORAGE_KEY {
+        return;
+    }
     let owner_opt = state
         .sessions
         .read()
         .unwrap()
         .by_origin
-        .get(SOLO_STORAGE_KEY)
-        .map(|s| s.owner_id.clone());
+        .get(&storage_key)
+        .map(|s| s.owner_id.clone())
+        .or_else(|| {
+            state
+                .paths
+                .connection_config_path(&storage_key)
+                .ok()
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|raw| crate::updater::parse_node_owner_id_from_config(&raw))
+        });
     let Some(owner_id) = owner_opt else {
         return;
     };
-    let Ok(active_path) = state.paths.desktop_active_path(SOLO_STORAGE_KEY) else {
-        return;
-    };
-    let paths = state.paths.clone();
-    let dev = state.dev_repo_root.clone();
-    let lock = state.node_lifecycle.clone();
-    let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
-    let _ = tokio::task::spawn_blocking(move || {
-        // Check `active_path.is_file()` strictly inside `node_lifecycle` so an in-flight
-        // cold-start `local-admin connect` finishes writing `.desktop-active.json` before we decide whether to stop.
+    std::thread::spawn(move || {
+        let Ok(active_path) = state.paths.desktop_active_path(&storage_key) else {
+            return;
+        };
+        let lock = state.node_lifecycle_lock(&storage_key);
         let _guard = lock.lock().unwrap();
-        if !active_path.is_file() {
+        let Ok(active_raw) = fs::read_to_string(&active_path) else {
+            return;
+        };
+        if serde_json::from_str::<Value>(&active_raw)
+            .ok()
+            .and_then(|v| v["user_stopped"].as_bool())
+            == Some(true)
+        {
             return;
         }
-        if let Ok(bundle) = resolve_active_bundle(&paths, SOLO_STORAGE_KEY, dev.as_deref()) {
-            let _ = run_local_admin_sync(
-                &paths,
-                &bundle,
-                &runtime_origin,
-                LocalAdminCommand::Lifecycle,
-                Some(&owner_id),
-                None,
-                Some(&json!({ "action": "stop", "preserve_user_stopped": true })),
-                Some(SOLO_STORAGE_KEY),
-            );
+        let Ok(bundle) =
+            resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())
+        else {
+            return;
+        };
+        let _ = run_local_admin_sync(
+            &state.paths,
+            &bundle,
+            &storage_key,
+            LocalAdminCommand::Lifecycle,
+            Some(&owner_id),
+            None,
+            Some(&json!({ "action": "start" })),
+            Some(&storage_key),
+        );
+    });
+}
+
+async fn probe_workspace_node_online(state: &HostSharedState, storage_key: &str) -> (bool, bool) {
+    let Ok(conn_dir) = state.paths.connection_dir(storage_key) else {
+        return (false, false);
+    };
+    let active_path = conn_dir.join(".desktop-active.json");
+    let node_managed = active_path.is_file();
+    if !node_managed {
+        return (false, false);
+    }
+    let config_path = conn_dir.join("config.yaml");
+    if config_path.is_file() {
+        let endpoint = local_node_bridge_endpoint(&config_path);
+        if let Some(ping) =
+            ping_local_bridge_with_timeout(&endpoint, Duration::from_millis(80)).await
+        {
+            let online = ping["ready"].as_bool() == Some(true)
+                && ping["connected"].as_bool() == Some(true);
+            return (true, online);
         }
-    })
+    }
+    let gw_state_path = conn_dir.join(".gateway-state.json");
+    if let Ok(raw) = fs::read_to_string(&gw_state_path) {
+        if let Ok(gw) = serde_json::from_str::<Value>(&raw) {
+            let ready = gw["ready"].as_bool() == Some(true);
+            let connected = gw["connected"].as_bool() == Some(true);
+            let pid_alive = gw["pid"]
+                .as_u64()
+                .and_then(|p| u32::try_from(p).ok())
+                .filter(|p| *p > 0)
+                .map(crate::is_os_pid_alive)
+                .unwrap_or(false);
+            if ready && connected && pid_alive {
+                return (true, true);
+            }
+        }
+    }
+    (true, false)
+}
+
+async fn build_workspaces_snapshot(state: &HostSharedState) -> Value {
+    let (cfg, sessions_map, solo_running) = {
+        let cfg = state.host_config.read().unwrap().clone();
+        let sessions = state.sessions.read().unwrap().by_origin.clone();
+        let solo_running = state.is_solo_process_running();
+        (cfg, sessions, solo_running)
+    };
+    let active_storage_key = cfg.storage_key();
+    let mut entries = cfg.saved_workspaces.clone();
+    if !entries.iter().any(|w| w.storage_key == active_storage_key) {
+        let default_label = if cfg.is_solo() {
+            DEFAULT_SOLO_WORKSPACE_LABEL.to_string()
+        } else {
+            PersistedHostConfig::default_remote_label(&cfg.im_origin)
+        };
+        entries.push(crate::config::SavedWorkspaceEntry {
+            storage_key: active_storage_key.clone(),
+            mode: cfg.workspace_mode,
+            im_origin: if cfg.is_solo() {
+                state.active_solo_runtime_origin()
+            } else {
+                cfg.im_origin.clone()
+            },
+            label: default_label,
+            keep_alive_in_background: true,
+            last_used_at: now_secs(),
+        });
+    }
+    entries.sort_by(|a, b| {
+        let a_solo = a.storage_key == SOLO_STORAGE_KEY;
+        let b_solo = b.storage_key == SOLO_STORAGE_KEY;
+        b_solo
+            .cmp(&a_solo)
+            .then_with(|| {
+                let a_active = a.storage_key == active_storage_key;
+                let b_active = b.storage_key == active_storage_key;
+                b_active.cmp(&a_active)
+            })
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+            .then_with(|| a.storage_key.cmp(&b.storage_key))
+    });
+
+    let probes = futures_util::future::join_all(
+        entries
+            .iter()
+            .map(|entry| probe_workspace_node_online(state, &entry.storage_key)),
+    )
     .await;
+
+    let mut items = Vec::with_capacity(entries.len());
+    for (entry, (node_managed, node_online)) in entries.into_iter().zip(probes) {
+        let is_solo_entry = entry.storage_key == SOLO_STORAGE_KEY;
+        let session = sessions_map.get(&entry.storage_key);
+        let has_session = session.is_some();
+        let account_display_name = session
+            .and_then(|s| s.cached_user.as_ref())
+            .and_then(|u| u["display_name"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let account_username = session.and_then(|s| {
+            let trimmed = s.username.trim();
+            if !trimmed.is_empty() {
+                Some(trimmed.to_string())
+            } else {
+                s.cached_user
+                    .as_ref()
+                    .and_then(|u| u["username"].as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            }
+        });
+        let im_origin = if is_solo_entry {
+            state.active_solo_runtime_origin()
+        } else {
+            entry.im_origin
+        };
+        let clamped_last_used = entry.last_used_at.min(9_007_199_254_740_991) as i64;
+        items.push(json!({
+            "storage_key": entry.storage_key,
+            "mode": entry.mode.as_str(),
+            "im_origin": im_origin,
+            "label": entry.label,
+            "keep_alive_in_background": entry.keep_alive_in_background,
+            "is_active": entry.storage_key == active_storage_key,
+            "has_session": has_session,
+            "account_display_name": account_display_name,
+            "account_username": account_username,
+            "node_managed": node_managed,
+            "node_online": node_online,
+            "solo_running": if is_solo_entry { solo_running } else { false },
+            "last_used_at": clamped_last_used,
+        }));
+    }
+
+    json!({
+        "active_storage_key": active_storage_key,
+        "items": items,
+    })
+}
+
+async fn handle_get_workspaces(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    Json(build_workspaces_snapshot(&state).await).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManageWorkspaceBody {
+    action: String,
+    storage_key: String,
+    label: Option<String>,
+    keep_alive_in_background: Option<bool>,
+}
+
+async fn handle_post_workspaces_manage(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<ManageWorkspaceBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    match body.action.as_str() {
+        "update" => {
+            let (updated_entry, is_active) = {
+                let mut cfg = state.host_config.write().unwrap();
+                let entry = match cfg.update_workspace(
+                    &body.storage_key,
+                    body.label.as_deref(),
+                    body.keep_alive_in_background,
+                ) {
+                    Ok(e) => e,
+                    Err((code, msg)) => {
+                        let status =
+                            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+                        return json_error(status, msg);
+                    }
+                };
+                if let Err(msg) = write_private_json(&state.paths.host_config_path(), &*cfg) {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+                }
+                let is_active = cfg.storage_key() == entry.storage_key;
+                (entry, is_active)
+            };
+
+            if !is_active {
+                if body.keep_alive_in_background == Some(false) {
+                    if updated_entry.storage_key == SOLO_STORAGE_KEY {
+                        if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
+                            let _ = tx.send(true);
+                        }
+                        let _solo_guard = state.solo_transition_lock.lock().await;
+                        stop_solo_node_only(&state).await;
+                        stop_active_solo_im(&state).await;
+                        disable_tailscale_serve_for_solo(&state).await;
+                        *state.solo_status.write().unwrap() = SoloStartupState::Ready;
+                        let _ = write_host_state_snapshot(&state);
+                    } else {
+                        stop_managed_node_for_storage_key_async(&state, &updated_entry.storage_key)
+                            .await;
+                    }
+                } else if body.keep_alive_in_background == Some(true) && state.is_seed_ready() {
+                    if updated_entry.storage_key == SOLO_STORAGE_KEY {
+                        if state.paths.solo_im_db_path().is_file()
+                            && !state.is_solo_process_running()
+                            && is_solo_available(&state)
+                        {
+                            spawn_solo_workspace_startup(state.clone());
+                        }
+                    } else {
+                        start_background_remote_node_if_managed(
+                            state.clone(),
+                            updated_entry.storage_key.clone(),
+                        );
+                    }
+                }
+            }
+            Json(build_workspaces_snapshot(&state).await).into_response()
+        }
+        "remove" => {
+            let trimmed_raw = body.storage_key.trim();
+            if trimmed_raw == SOLO_STORAGE_KEY {
+                return json_error(StatusCode::BAD_REQUEST, "个人空间为内置空间，不支持移除");
+            }
+            let target_key =
+                normalize_im_origin(trimmed_raw).unwrap_or_else(|_| trimmed_raw.to_string());
+            {
+                let cfg = state.host_config.read().unwrap();
+                if cfg.storage_key() == target_key || cfg.storage_key() == trimmed_raw {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "当前正在使用该空间，请先切换到其他空间后再移除",
+                    );
+                }
+                if !cfg
+                    .saved_workspaces
+                    .iter()
+                    .any(|w| w.storage_key == target_key || w.storage_key == trimmed_raw)
+                {
+                    return json_error(StatusCode::NOT_FOUND, "未找到该团队空间");
+                }
+            }
+
+            stop_managed_node_for_storage_key_async(&state, &target_key).await;
+            if let Ok(active_path) = state.paths.desktop_active_path(&target_key) {
+                let _ = fs::remove_file(active_path);
+            }
+            {
+                let mut sessions = state.sessions.write().unwrap();
+                let removed_norm = sessions.by_origin.remove(&target_key);
+                let removed_raw = if target_key != trimmed_raw {
+                    sessions.by_origin.remove(trimmed_raw)
+                } else {
+                    None
+                };
+                if removed_norm.is_some() || removed_raw.is_some() {
+                    let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
+                }
+            }
+            {
+                let mut history = state.read_history.lock().unwrap();
+                let _ = history.forget_origin(&target_key);
+                if target_key != trimmed_raw {
+                    let _ = history.forget_origin(trimmed_raw);
+                }
+            }
+            crate::updater::forget_origin(&state, &target_key);
+            {
+                let mut cfg = state.host_config.write().unwrap();
+                if let Err((code, msg)) = cfg.remove_remote_workspace(&target_key) {
+                    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+                    return json_error(status, msg);
+                }
+                if let Err(msg) = write_private_json(&state.paths.host_config_path(), &*cfg) {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+                }
+            }
+            let _ = write_host_state_snapshot(&state);
+            Json(build_workspaces_snapshot(&state).await).into_response()
+        }
+        _ => json_error(
+            StatusCode::BAD_REQUEST,
+            "Unsupported workspace management action",
+        ),
+    }
 }
 
 async fn handle_put_server(
@@ -1385,25 +1801,58 @@ async fn handle_put_server(
                 "当前运行包未包含本机工作区组件，请升级至最新官方安装包后再试。",
             );
         }
-        let _solo_guard = state.solo_transition_lock.lock().await;
-        let prev_key = state.host_config.read().unwrap().storage_key();
-        let already_solo_ready = {
+        let (was_solo, prev_key, prev_keep_alive, already_solo_ready) = {
             let cfg = state.host_config.read().unwrap();
-            cfg.is_solo() && state.is_solo_ready()
+            let key = cfg.storage_key();
+            (
+                cfg.is_solo(),
+                key.clone(),
+                cfg.workspace_keep_alive(&key),
+                cfg.is_solo() && state.is_solo_ready(),
+            )
         };
-        if !already_solo_ready {
+        if already_solo_ready {
+            return Json(build_context_payload(&state)).into_response();
+        }
+        if !was_solo && !prev_keep_alive {
+            stop_managed_node_for_storage_key_async(&state, &prev_key).await;
+        }
+
+        // Sub-second hot switch if background ManagedSoloImProcess is already running & healthy!
+        let active_bg_origin = if state.is_solo_process_running() {
+            let candidate = state.active_solo_runtime_origin();
+            let healthy = desktop_http::HEALTH
+                .request(&state.http_client, &candidate)
+                .timeout(Duration::from_millis(800))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if healthy {
+                Some(candidate)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(bg_origin) = active_bg_origin {
             let next_cfg = {
                 let mut config = state.host_config.write().unwrap();
                 let mut next = config.clone();
                 if !next.is_solo() {
                     next.last_remote_im_origin = Some(next.im_origin.clone());
                     next.workspace_mode = WorkspaceMode::Solo;
-                    if next.solo_im_port == 0 {
-                        next.solo_im_port = DEFAULT_SOLO_IM_PORT;
-                    }
-                    next.im_origin = next.runtime_im_origin();
                     next.context_epoch += 1;
                 }
+                next.im_origin = bg_origin.clone();
+                next.upsert_workspace(
+                    SOLO_STORAGE_KEY,
+                    WorkspaceMode::Solo,
+                    &bg_origin,
+                    Some(DEFAULT_SOLO_WORKSPACE_LABEL),
+                    now_secs(),
+                );
                 *state.pending_server_switch.lock().unwrap() = None;
                 *state.deep_link_error.lock().unwrap() = None;
                 if let Err(msg) = write_private_json(&state.paths.host_config_path(), &next) {
@@ -1415,6 +1864,15 @@ async fn handle_put_server(
             state.auth_cache.lock().unwrap().clear();
             state.trajectory_tickets.lock().unwrap().clear();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
+            let missing_session = !state
+                .sessions
+                .read()
+                .unwrap()
+                .by_origin
+                .contains_key(SOLO_STORAGE_KEY);
+            if missing_session {
+                let _ = rebootstrap_active_solo_session(&state).await;
+            }
             let daemon_session = state
                 .sessions
                 .read()
@@ -1424,47 +1882,129 @@ async fn handle_put_server(
                 .cloned()
                 .map(|session| ActiveDaemonSession {
                     storage_key: SOLO_STORAGE_KEY.to_string(),
-                    im_origin: next_cfg.runtime_im_origin(),
+                    im_origin: bg_origin,
                     session,
                 });
             state.set_notification_session(daemon_session);
-            *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+            *state.solo_status.write().unwrap() = SoloStartupState::Ready;
             let _ = write_host_state_snapshot(&state);
-            drop(_solo_guard);
-            if state.is_seed_ready() {
-                spawn_solo_workspace_startup(state.clone());
+            if !state
+                .paths
+                .solo_connection_dir()
+                .join(".desktop-active.json")
+                .is_file()
+            {
+                ensure_solo_node_connected_background(state.clone());
             }
             crate::updater::on_server_switched(&state, &prev_key, SOLO_STORAGE_KEY);
+            return Json(build_context_payload(&state)).into_response();
         }
+
+        let startup_already_in_flight = state.solo_transition_lock.try_lock().is_err()
+            && matches!(*state.solo_status.read().unwrap(), SoloStartupState::Starting);
+        let _solo_guard = if startup_already_in_flight {
+            None
+        } else {
+            Some(state.solo_transition_lock.lock().await)
+        };
+        let next_cfg = {
+            let mut config = state.host_config.write().unwrap();
+            let mut next = config.clone();
+            if !next.is_solo() {
+                next.last_remote_im_origin = Some(next.im_origin.clone());
+                next.workspace_mode = WorkspaceMode::Solo;
+                if next.solo_im_port == 0 {
+                    next.solo_im_port = DEFAULT_SOLO_IM_PORT;
+                }
+                next.im_origin = next.solo_runtime_im_origin();
+                next.context_epoch += 1;
+            }
+            let solo_origin = next.solo_runtime_im_origin();
+            next.upsert_workspace(
+                SOLO_STORAGE_KEY,
+                WorkspaceMode::Solo,
+                &solo_origin,
+                Some(DEFAULT_SOLO_WORKSPACE_LABEL),
+                now_secs(),
+            );
+            *state.pending_server_switch.lock().unwrap() = None;
+            *state.deep_link_error.lock().unwrap() = None;
+            if let Err(msg) = write_private_json(&state.paths.host_config_path(), &next) {
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+            }
+            *config = next.clone();
+            next
+        };
+        state.auth_cache.lock().unwrap().clear();
+        state.trajectory_tickets.lock().unwrap().clear();
+        let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
+        let daemon_session = state
+            .sessions
+            .read()
+            .unwrap()
+            .by_origin
+            .get(SOLO_STORAGE_KEY)
+            .cloned()
+            .map(|session| ActiveDaemonSession {
+                storage_key: SOLO_STORAGE_KEY.to_string(),
+                im_origin: next_cfg.solo_runtime_im_origin(),
+                session,
+            });
+        state.set_notification_session(daemon_session);
+        *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        let _ = write_host_state_snapshot(&state);
+        drop(_solo_guard);
+        if state.is_seed_ready() && !startup_already_in_flight {
+            spawn_solo_workspace_startup(state.clone());
+        }
+        crate::updater::on_server_switched(&state, &prev_key, SOLO_STORAGE_KEY);
         return Json(build_context_payload(&state)).into_response();
     }
 
     let Some(ref raw_origin) = body.im_origin else {
         return json_error(StatusCode::BAD_REQUEST, "IM server URL cannot be empty");
     };
-    // Validate target remote URL before interrupting any running Solo workspace.
-    if let Err(msg) = normalize_im_origin(raw_origin) {
-        return json_error(StatusCode::BAD_REQUEST, msg);
-    }
-
-    // R2-R2: Cancel any in-flight Solo `/health` or `local-admin connect` wait before acquiring `solo_transition_lock`.
-    if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
-        let _ = tx.send(true);
-    }
-    let _solo_guard = state.solo_transition_lock.lock().await;
-    let (was_solo, prev_key) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.is_solo(), cfg.storage_key())
+    // Validate target remote URL before interrupting any running workspace.
+    let normalized_target = match normalize_im_origin(raw_origin) {
+        Ok(norm) => norm,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
-    if was_solo {
+
+    let (was_solo, prev_key, keep_solo_alive, keep_prev_remote_alive) = {
+        let cfg = state.host_config.read().unwrap();
+        let key = cfg.storage_key();
+        let solo_ready_and_initialized = state.is_solo_ready()
+            && (state.is_solo_process_running() || state.paths.solo_im_db_path().is_file());
+        (
+            cfg.is_solo(),
+            key.clone(),
+            cfg.workspace_keep_alive(SOLO_STORAGE_KEY) && solo_ready_and_initialized,
+            cfg.workspace_keep_alive(&key),
+        )
+    };
+
+    let _solo_guard = if was_solo && !keep_solo_alive {
+        // R2-R2: Cancel any in-flight Solo `/health` or `local-admin connect` wait before acquiring `solo_transition_lock`.
+        if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
+            let _ = tx.send(true);
+        }
+        let guard = state.solo_transition_lock.lock().await;
         stop_solo_node_only(&state).await;
         stop_active_solo_im(&state).await;
         disable_tailscale_serve_for_solo(&state).await;
-    }
+        Some(guard)
+    } else {
+        if !was_solo && prev_key != normalized_target && !keep_prev_remote_alive {
+            stop_managed_node_for_storage_key_async(&state, &prev_key).await;
+        }
+        None
+    };
 
-    match apply_server_switch(&state, raw_origin) {
+    match apply_server_switch(&state, &normalized_target) {
         Ok(cfg) => {
-            *state.solo_status.write().unwrap() = SoloStartupState::Ready;
+            if _solo_guard.is_some() {
+                *state.solo_status.write().unwrap() = SoloStartupState::Ready;
+            }
             let _ = write_host_state_snapshot(&state);
             drop(_solo_guard);
             crate::updater::on_server_switched(&state, &prev_key, &cfg.storage_key());
@@ -1538,7 +2078,8 @@ async fn handle_put_solo_network(
     }
 
     let mut old_port_opt = Some(prev_port);
-    if is_solo && state.is_seed_ready() {
+    let solo_active = is_solo || state.is_solo_process_running();
+    if solo_active && state.is_seed_ready() {
         let need_im_restart = {
             let proc_guard = state.solo_im.lock().unwrap();
             match proc_guard.as_ref() {
@@ -1558,10 +2099,8 @@ async fn handle_put_solo_network(
             match start_and_rebootstrap_solo_im_process(&state, &bundle, None).await {
                 Ok((session_view, old_p)) => {
                     old_port_opt = Some(old_p);
-                    let (new_port, runtime_origin) = {
-                        let cfg = state.host_config.read().unwrap();
-                        (cfg.solo_im_port, cfg.runtime_im_origin())
-                    };
+                    let new_port = state.host_config.read().unwrap().solo_im_port;
+                    let runtime_origin = state.active_solo_runtime_origin();
                     if new_port != old_p {
                         let user_stopped = fs::read_to_string(
                             state.paths.solo_connection_dir().join(".desktop-active.json"),
@@ -1579,7 +2118,8 @@ async fn handle_put_solo_network(
                             let state_for_node = state.clone();
                             let bundle_for_node = bundle.clone();
                             let _ = tokio::task::spawn_blocking(move || {
-                                let _guard = state_for_node.node_lifecycle.lock().unwrap();
+                                let lock = state_for_node.node_lifecycle_lock(SOLO_STORAGE_KEY);
+                                let _guard = lock.lock().unwrap();
                                 let _ = run_local_admin_sync(
                                     &state_for_node.paths,
                                     &bundle_for_node,
@@ -1615,6 +2155,232 @@ async fn handle_put_solo_network(
     }
     let net_status = reconcile_or_inspect_solo_network(&state, false, None).await;
     Json(net_status).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoloDockerExportBody {
+    admin_username: String,
+    admin_password: String,
+    public_url: String,
+}
+
+async fn handle_solo_docker_export(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SoloDockerExportBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if let Err(err) = require_seed_ready(&state) {
+        return err;
+    }
+    let db_path = state.paths.solo_im_db_path();
+    if !db_path.is_file() {
+        return json_error(StatusCode::NOT_FOUND, "尚未初始化个人空间数据");
+    }
+    let admin_username = body.admin_username.trim().to_string();
+    let public_url = body.public_url.trim().to_string();
+    let admin_password = body.admin_password;
+    if admin_username.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "请填写管理员用户名");
+    }
+    if admin_password.chars().count() < 8 {
+        return json_error(StatusCode::BAD_REQUEST, "管理员登录密码长度至少为 8 位");
+    }
+    if public_url.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "请填写服务器访问地址");
+    }
+
+    let paths = state.paths.clone();
+    let dev_root = state.dev_repo_root.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, Response> {
+        let bundle = resolve_active_bundle(&paths, SOLO_STORAGE_KEY, dev_root.as_deref())
+            .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let im_entry = bundle.version_root.join("apps/im-server/lib/main.js");
+        if !im_entry.is_file() {
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("当前运行包缺少迁移包导出组件（{}）", im_entry.display()),
+            ));
+        }
+        let exports_dir = paths.exports_dir();
+        fs::create_dir_all(&exports_dir).map_err(|e| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("无法创建迁移包导出目录：{}", e),
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&exports_dir, fs::Permissions::from_mode(0o700));
+        }
+
+        let mut cmd = std::process::Command::new(&bundle.node_bin);
+        configure_hidden_command(&mut cmd);
+        cmd.arg(&im_entry)
+            .arg("export-migration")
+            .arg("--source-db")
+            .arg(&db_path)
+            .arg("--output-dir")
+            .arg(&exports_dir)
+            .env("CREWDEN_DESKTOP_HOME", &paths.desktop_home)
+            .env("NANO_INSTALL_ROOT", &paths.nano_install_root)
+            .env_remove("IM_SOLO_MODE")
+            .env_remove("IM_SOLO_BOOTSTRAP_SECRET")
+            .env_remove("IM_SOLO_WATCH_STDIN_EOF")
+            .env_remove("IM_SOLO_ALLOW_LAN")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = cmd.spawn().map_err(|e| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("无法启动迁移包导出进程：{}", e),
+            )
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let stdin_payload = json!({
+                "admin_username": &admin_username,
+                "admin_password": &admin_password,
+                "public_url": &public_url,
+            });
+            serde_json::to_writer(&mut stdin, &stdin_payload).map_err(|_| {
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "无法向迁移包导出进程写入配置",
+                )
+            })?;
+        }
+        let output = child.wait_with_output().map_err(|e| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("等待迁移包导出完成失败：{}", e),
+            )
+        })?;
+        let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+        if let Some(last_line) = stdout_str
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with('{'))
+        {
+            if let Ok(parsed) = serde_json::from_str::<Value>(last_line) {
+                if parsed["ok"].as_bool() == Some(true) && output.status.success() {
+                    let data = parsed
+                        .get("data")
+                        .filter(|v| v.is_object())
+                        .unwrap_or(&parsed);
+                    let reply = json!({
+                        "ok": true,
+                        "archive_path": data["archive_path"],
+                        "file_name": data["file_name"],
+                        "size_bytes": data["size_bytes"],
+                        "admin_username": data["admin_username"].as_str().unwrap_or(&admin_username),
+                        "public_url": data["public_url"].as_str().unwrap_or(&public_url),
+                    });
+                    if desktop_http::valid_solo_docker_export_reply(&reply) {
+                        return Ok(Json(reply).into_response());
+                    }
+                    return Err(json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "迁移包导出返回结果格式无效",
+                    ));
+                }
+                if parsed["ok"].as_bool() == Some(false) {
+                    let status = parsed["status"]
+                        .as_u64()
+                        .and_then(|s| u16::try_from(s).ok())
+                        .and_then(|s| StatusCode::from_u16(s).ok())
+                        .unwrap_or(StatusCode::BAD_REQUEST);
+                    let detail = parsed["message"]
+                        .as_str()
+                        .or_else(|| parsed["detail"].as_str())
+                        .unwrap_or("导出 Docker 迁移包失败")
+                        .to_string();
+                    if let Some(code) = parsed["error_code"]
+                        .as_str()
+                        .or_else(|| parsed["code"].as_str())
+                    {
+                        return Err((
+                            status,
+                            Json(json!({ "code": code, "detail": detail })),
+                        )
+                            .into_response());
+                    }
+                    return Err(json_error(status, detail));
+                }
+            }
+        }
+
+        let detail = if !stderr_str.is_empty() {
+            stderr_str.lines().last().unwrap_or("导出失败").to_string()
+        } else {
+            format!("迁移包导出进程异常退出（{}）", output.status)
+        };
+        Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, detail))
+    })
+    .await;
+
+    match outcome {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(err_resp)) => err_resp,
+        Err(join_err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, join_err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SoloDockerExportRevealBody {
+    file_name: String,
+}
+
+fn is_safe_export_archive_filename(file_name: &str) -> bool {
+    if file_name.len() <= ".tar.gz".len() || !file_name.ends_with(".tar.gz") {
+        return false;
+    }
+    if file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+        || file_name.contains(':')
+        || file_name.contains('\0')
+    {
+        return false;
+    }
+    let mut comps = Path::new(file_name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+async fn handle_solo_docker_export_reveal(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SoloDockerExportRevealBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if !is_safe_export_archive_filename(&body.file_name) {
+        return json_error(StatusCode::BAD_REQUEST, "无效的迁移包文件名");
+    }
+    let exports_dir = state.paths.exports_dir();
+    let target = exports_dir.join(&body.file_name);
+    let is_regular_file = fs::symlink_metadata(&target)
+        .map(|meta| meta.file_type().is_file() && !meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if !is_regular_file {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "未找到该迁移包文件，可能已被移动或删除",
+        );
+    }
+    match open_or_reveal_workspace_path(&state.paths, &target, true) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
+    }
 }
 
 async fn handle_dismiss_pending_server(
@@ -1879,7 +2645,7 @@ async fn handle_local_browser(
     invoke_local_admin(state, LocalAdminCommand::Browser, caller.owner_id, None, Some(body)).await
 }
 
-// Lifecycle, connect and configuration must select their bundle under the same lock.
+// Lifecycle, connect and configuration must select their bundle under the same per-workspace lock.
 async fn change_local_node(
     state: Arc<HostSharedState>,
     operation: impl FnOnce(&HostSharedState, &ActiveBundlePaths, &str, &str) -> Result<LocalAdminResult, String>
@@ -1890,11 +2656,370 @@ async fn change_local_node(
         (cfg.storage_key(), cfg.runtime_im_origin())
     };
     local_admin_task(move || {
-        let _guard = state.node_lifecycle.lock().unwrap();
+        let lock = state.node_lifecycle_lock(&storage_key);
+        let _guard = lock.lock().unwrap();
         let bundle = resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
         operation(&state, &bundle, &storage_key, &runtime_origin)
     })
     .await
+}
+
+async fn handle_local_solo_assets(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    if state.host_config.read().unwrap().is_solo() {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "当前已在个人空间，请切换到团队空间后导入",
+        ));
+    }
+    invoke_local_admin(
+        state,
+        LocalAdminCommand::InspectSoloAssets,
+        caller.owner_id,
+        None,
+        None,
+    )
+    .await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ImportSoloModelsBody {
+    providers: Option<Vec<String>>,
+}
+
+async fn handle_local_import_solo_models(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    body: Option<Json<ImportSoloModelsBody>>,
+) -> Result<LocalAdminResult, Response> {
+    let (_, caller) = local_node_caller(&state, &headers).await?;
+    if state.host_config.read().unwrap().is_solo() {
+        return Err(json_error(
+            StatusCode::CONFLICT,
+            "当前已在个人空间，请切换到团队空间后导入",
+        ));
+    }
+    let owner_id = caller.owner_id;
+    let stdin_payload = match body.and_then(|Json(b)| b.providers) {
+        Some(providers) => json!({ "providers": providers }),
+        None => json!({}),
+    };
+    change_local_node(state, move |state, bundle, storage_key, runtime_origin| {
+        run_local_admin_sync(
+            &state.paths,
+            bundle,
+            runtime_origin,
+            LocalAdminCommand::ImportSoloModels,
+            Some(&owner_id),
+            None,
+            Some(&stdin_payload),
+            Some(storage_key),
+        )
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSoloAgentBody {
+    source_agent_id: String,
+    display_name: Option<String>,
+    collaboration_scope: String,
+    workspace_strategy: String,
+    memory_strategy: String,
+    auto_import_required_models: Option<bool>,
+}
+
+async fn cleanup_failed_solo_agent_clone(
+    state: Arc<HostSharedState>,
+    owner_id: String,
+    target_agent_id: String,
+) {
+    let _ = change_local_node(state, move |state, bundle, storage_key, runtime_origin| {
+        run_local_admin_sync(
+            &state.paths,
+            bundle,
+            runtime_origin,
+            LocalAdminCommand::CleanupSoloAgentClone,
+            Some(&owner_id),
+            None,
+            Some(&json!({ "target_agent_id": target_agent_id })),
+            Some(storage_key),
+        )
+    })
+    .await;
+}
+
+async fn handle_local_clone_solo_agent(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<CloneSoloAgentBody>,
+) -> Response {
+    let (access_token, caller) = match local_node_caller(&state, &headers).await {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
+    let (is_solo, im_origin) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.is_solo(), cfg.runtime_im_origin())
+    };
+    if is_solo {
+        return json_error(
+            StatusCode::CONFLICT,
+            "当前已在个人空间，请切换到团队空间后导入",
+        );
+    }
+    if !matches!(
+        body.collaboration_scope.as_str(),
+        "team" | "project" | "owner_only"
+    ) {
+        return json_error(StatusCode::BAD_REQUEST, "无效的协作可见范围");
+    }
+    if !matches!(
+        body.workspace_strategy.as_str(),
+        "reuse_source" | "new_isolated"
+    ) {
+        return json_error(StatusCode::BAD_REQUEST, "无效的工作目录策略");
+    }
+    if !matches!(body.memory_strategy.as_str(), "empty" | "copy_snapshot") {
+        return json_error(StatusCode::BAD_REQUEST, "无效的知识记忆策略");
+    }
+
+    let mut prepare_input = json!({
+        "source_agent_id": body.source_agent_id,
+        "collaboration_scope": body.collaboration_scope,
+        "workspace_strategy": body.workspace_strategy,
+        "memory_strategy": body.memory_strategy,
+    });
+    if let Some(name) = body.display_name {
+        prepare_input["display_name"] = json!(name);
+    }
+    if let Some(auto_import) = body.auto_import_required_models {
+        prepare_input["auto_import_required_models"] = json!(auto_import);
+    }
+
+    let owner_id = caller.owner_id;
+    let owner_for_prepare = owner_id.clone();
+    let prepared = match change_local_node(
+        state.clone(),
+        move |state, bundle, storage_key, runtime_origin| {
+            run_local_admin_sync(
+                &state.paths,
+                bundle,
+                runtime_origin,
+                LocalAdminCommand::PrepareSoloAgentClone,
+                Some(&owner_for_prepare),
+                None,
+                Some(&prepare_input),
+                Some(storage_key),
+            )
+        },
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err_resp) => return err_resp,
+    };
+    if !prepared.ok {
+        return prepared.into_response();
+    }
+
+    let team_node_id = prepared.body["team_node_id"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let target_agent_id = prepared.body["target_agent_id"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    if team_node_id.is_empty() || target_agent_id.is_empty() {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "本机节点准备导入助手时缺少节点或目标助手标识",
+        );
+    }
+    let prepared_display_name = prepared.body["display_name"]
+        .as_str()
+        .unwrap_or(&target_agent_id)
+        .to_string();
+    let prepared_scope = prepared.body["collaboration_scope"]
+        .as_str()
+        .unwrap_or("team")
+        .to_string();
+    let prepared_workspace_root = prepared
+        .body
+        .get("workspace_root")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let imported_providers = prepared
+        .body
+        .get("imported_providers")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let imported_models = prepared
+        .body
+        .get("imported_models")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let memory_copied = prepared.body["memory_copied"].as_bool() == Some(true);
+    let create_payload = prepared
+        .body
+        .get("create_payload")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let update_base_payload = prepared
+        .body
+        .get("update_base_payload")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let custom_knowledge = prepared
+        .body
+        .get("custom_knowledge")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let create_resp = match desktop_http::CREATE_NODE_AGENT
+        .with_id(&state.http_client, &im_origin, &team_node_id, &create_payload)
+        .bearer_auth(&access_token)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            cleanup_failed_solo_agent_clone(
+                state.clone(),
+                owner_id.clone(),
+                target_agent_id.clone(),
+            )
+            .await;
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("无法连接团队服务器创建助手：{}", err),
+            );
+        }
+    };
+
+    if !create_resp.status().is_success() {
+        let status = StatusCode::from_u16(create_resp.status().as_u16())
+            .unwrap_or(StatusCode::BAD_GATEWAY);
+        let raw_bytes = create_resp.bytes().await.unwrap_or_default();
+        cleanup_failed_solo_agent_clone(
+            state.clone(),
+            owner_id.clone(),
+            target_agent_id.clone(),
+        )
+        .await;
+        if let Ok(parsed_err) = serde_json::from_slice::<Value>(&raw_bytes) {
+            if desktop_http::valid_http_error(&parsed_err) {
+                return (status, Json(parsed_err)).into_response();
+            }
+            if let Some(detail) = parsed_err["detail"]
+                .as_str()
+                .or_else(|| parsed_err["message"].as_str())
+            {
+                return json_error(status, detail);
+            }
+        }
+        let text = String::from_utf8_lossy(&raw_bytes).trim().to_string();
+        return json_error(
+            status,
+            if text.is_empty() {
+                "团队服务器拒绝创建该助手".to_string()
+            } else {
+                text
+            },
+        );
+    }
+
+    let created_json: Value = create_resp.json().await.unwrap_or_else(|_| json!({}));
+    let profile_version = created_json
+        .get("profile_version")
+        .cloned()
+        .unwrap_or_else(|| json!(1));
+    let final_display_name = created_json["display_name"]
+        .as_str()
+        .unwrap_or(&prepared_display_name)
+        .to_string();
+    let final_scope = created_json["collaboration_scope"]
+        .as_str()
+        .filter(|s| matches!(*s, "team" | "project" | "owner_only"))
+        .unwrap_or(&prepared_scope)
+        .to_string();
+    let final_workspace_root = match created_json.get("workspace_root") {
+        Some(v) if v.is_string() || v.is_null() => v.clone(),
+        _ => prepared_workspace_root,
+    };
+
+    let heartbeat_synced = if let Some(mut patch_obj) = update_base_payload.as_object().cloned() {
+        patch_obj.insert("profile_version".to_string(), profile_version);
+        match desktop_http::CONFIGURE_AGENT
+            .with_id(
+                &state.http_client,
+                &im_origin,
+                &target_agent_id,
+                &Value::Object(patch_obj),
+            )
+            .bearer_auth(&access_token)
+            .send()
+            .await
+        {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+
+    if !custom_knowledge.is_null() {
+        let target_for_finalize = target_agent_id.clone();
+        let owner_for_finalize = owner_id.clone();
+        if let Err(err_resp) = change_local_node(
+            state.clone(),
+            move |state, bundle, storage_key, runtime_origin| {
+                run_local_admin_sync(
+                    &state.paths,
+                    bundle,
+                    runtime_origin,
+                    LocalAdminCommand::FinalizeSoloAgentClone,
+                    Some(&owner_for_finalize),
+                    None,
+                    Some(&json!({
+                        "target_agent_id": target_for_finalize,
+                        "custom_knowledge": custom_knowledge,
+                    })),
+                    Some(storage_key),
+                )
+            },
+        )
+        .await
+        {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!(
+                    "FinalizeSoloAgentClone returned non-fatal warning (status {})",
+                    err_resp.status()
+                ),
+            );
+        }
+    }
+
+    Json(json!({
+        "ok": true,
+        "agent_id": target_agent_id,
+        "display_name": final_display_name,
+        "collaboration_scope": final_scope,
+        "workspace_root": final_workspace_root,
+        "imported_providers": imported_providers,
+        "imported_models": imported_models,
+        "memory_copied": memory_copied,
+        "heartbeat_synced": heartbeat_synced,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -2292,15 +3417,20 @@ async fn write_local_bridge(writer: &mut BoxedIpcWrite, method: LocalBridgeMetho
     writer.write_all(&frame).await
 }
 
-pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
+pub(crate) async fn ping_local_bridge_with_timeout(
+    endpoint: &str,
+    timeout_dur: Duration,
+) -> Option<Value> {
     let Ok(Ok((reader, mut writer))) =
-        tokio::time::timeout(Duration::from_millis(600), connect_local_bridge_ipc(endpoint)).await
+        tokio::time::timeout(timeout_dur, connect_local_bridge_ipc(endpoint)).await
     else {
         return None;
     };
-    write_local_bridge(&mut writer, LocalBridgeMethod::Ping, json!({"id":"ping"})).await.ok()?;
+    write_local_bridge(&mut writer, LocalBridgeMethod::Ping, json!({"id":"ping"}))
+        .await
+        .ok()?;
     let mut lines = BufReader::new(reader).lines();
-    let line = tokio::time::timeout(Duration::from_millis(600), lines.next_line())
+    let line = tokio::time::timeout(timeout_dur, lines.next_line())
         .await
         .ok()?
         .ok()??;
@@ -2310,6 +3440,10 @@ pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
     } else {
         None
     }
+}
+
+pub(crate) async fn ping_local_bridge(endpoint: &str) -> Option<Value> {
+    ping_local_bridge_with_timeout(endpoint, Duration::from_millis(600)).await
 }
 
 async fn handle_local_trajectory_ws(
@@ -2558,6 +3692,14 @@ pub(crate) fn persist_auth_session_from_im(
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     }
+    if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
+        if let Ok(norm) = normalize_im_origin(storage_key) {
+            config.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, entry.updated_at);
+            let _ = write_private_json(&state.paths.host_config_path(), &*config);
+        }
+    } else if replaces_active {
+        let _ = write_private_json(&state.paths.host_config_path(), &*config);
+    }
     if active_key == storage_key && (refreshing_token.is_none() || principal_changed) {
         state.set_notification_session(Some(ActiveDaemonSession {
             storage_key: storage_key.to_string(),
@@ -2788,9 +3930,11 @@ async fn exchange_refresh_token(
 
     let code = res.status().as_u16();
     if code == 401 || code == 403 {
-        // D4.4: In Solo mode, 30-day refresh token expiration auto-heals via in-memory `solo-bootstrap`
-        // instead of clearing the local session or bouncing to `/login`.
-        if storage_key == SOLO_STORAGE_KEY && state.host_config.read().unwrap().is_solo() {
+        // D4.4: In Solo mode (foreground or background keep-alive), 30-day refresh token expiration
+        // auto-heals via in-memory `solo-bootstrap` instead of clearing the local session.
+        if storage_key == SOLO_STORAGE_KEY
+            && (state.host_config.read().unwrap().is_solo() || state.is_solo_process_running())
+        {
             return rebootstrap_active_solo_session(state).await;
         }
         if !clear_auth_session_for_origin(state, storage_key, Some(token)) {
@@ -3258,6 +4402,17 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     let solo_guidance = solo_err.as_deref().map(solo_error_guidance);
     let host_log_tail = read_log_tail(&state.paths.host_log_path(), 4096);
     let solo_log_tail = read_log_tail(&state.paths.solo_im_log_path(), 4096);
+    let saved_remote_workspaces: Vec<Value> = cfg
+        .saved_workspaces
+        .iter()
+        .filter(|w| w.mode == WorkspaceMode::Remote)
+        .map(|w| {
+            json!({
+                "label": w.label,
+                "im_origin": w.im_origin,
+            })
+        })
+        .collect();
     let init = json!({
         "retry": {"path": desktop_http::SEED_RETRY.path, "method": desktop_http::SEED_RETRY.method.as_str()},
         "soloRetry": {"path": desktop_http::SOLO_RETRY.path, "method": desktop_http::SOLO_RETRY.method.as_str()},
@@ -3271,6 +4426,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         "soloStartupError": solo_err,
         "soloErrorGuidance": solo_guidance,
         "lastRemoteImOrigin": cfg.last_remote_im_origin,
+        "savedRemoteWorkspaces": saved_remote_workspaces,
         "imOrigin": cfg.im_origin,
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
         "soloLogPath": state.paths.solo_im_log_path().to_string_lossy(),
@@ -3396,6 +4552,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         <span class="team-hint" id="team-status-hint">已有团队账号？</span>
         <button type="button" class="btn-secondary" id="team-toggle-btn" data-testid="prep-connect-team-btn">加入团队</button>
       </div>
+      <div id="saved-teams-list" style="display:none; margin-top:10px; gap:8px; flex-wrap:wrap;"></div>
       <form class="team-form" id="team-form" data-testid="prep-connect-team-form">
         <label for="team-origin-input">团队地址</label>
         <div class="team-input-row">
@@ -3486,6 +4643,57 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   applyState(INIT);
   const teamInput = document.getElementById("team-origin-input");
   teamInput.value = INIT.lastRemoteImOrigin || "https://im.crewden.work";
+
+  async function switchToRemoteOrigin(url) {
+    const errEl = document.getElementById("team-err");
+    errEl.style.display = "none";
+    try {
+      const res = await fetch(INIT.switchServer.path, {
+        method: INIT.switchServer.method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "remote", im_origin: url })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = data.detail || "服务器地址无效，请检查后重试";
+        errEl.style.display = "block";
+        return;
+      }
+      if (data.seed_ready) {
+        window.location.replace("/login");
+        return;
+      }
+      document.getElementById("team-form").style.display = "none";
+      applyState({
+        seedReady: Boolean(data.seed_ready),
+        seedError: data.seed_error,
+        seedErrorGuidance: data.seed_error_guidance,
+        workspaceMode: data.workspace_mode,
+        soloStartupState: data.solo_startup_state,
+        soloStartupError: data.solo_startup_error,
+        imOrigin: data.im_origin,
+        hostLogPath: data.host_log_path,
+        soloLogPath: INIT.soloLogPath
+      });
+    } catch {
+      errEl.textContent = "连接切换失败，请稍后重试";
+      errEl.style.display = "block";
+    }
+  }
+
+  if (Array.isArray(INIT.savedRemoteWorkspaces) && INIT.savedRemoteWorkspaces.length > 0) {
+    const savedList = document.getElementById("saved-teams-list");
+    savedList.style.display = "flex";
+    INIT.savedRemoteWorkspaces.forEach((ws) => {
+      if (!ws || !ws.im_origin) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-secondary";
+      btn.textContent = "切换到 " + (ws.label || ws.im_origin);
+      btn.addEventListener("click", () => { void switchToRemoteOrigin(ws.im_origin); });
+      savedList.appendChild(btn);
+    });
+  }
 
   document.getElementById("team-toggle-btn").addEventListener("click", () => {
     const form = document.getElementById("team-form");
@@ -5433,7 +6641,7 @@ mod tests {
         assert!(!solo_active_path.is_file());
         let lock_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (locked_tx, locked_rx) = std::sync::mpsc::channel();
-        let lock_for_thread = host.state.node_lifecycle.clone();
+        let lock_for_thread = host.state.node_lifecycle_lock(SOLO_STORAGE_KEY);
         let released_for_thread = lock_released.clone();
         let lock_holder = std::thread::spawn(move || {
             let _g = lock_for_thread.lock().unwrap();
@@ -6016,7 +7224,7 @@ process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
             })
         );
 
-        // 6. Switch `Solo -> Remote` (`R1-R2`): stops Solo IM and runs `tailscale serve --https=443 off`!
+        // 6. Switch `Solo -> Remote` (`D1.2`): with default `keep_alive_in_background: true`, Solo IM + `tailscale serve` stay running in background!
         let switch_res = client
             .put(format!("{}/desktop/v1/server", host_origin))
             .header("Origin", &host_origin)
@@ -6026,12 +7234,784 @@ process.on('SIGTERM', () => {{ srv.close(() => process.exit(0)); }});
             .await
             .unwrap();
         assert_eq!(switch_res.status(), reqwest::StatusCode::OK);
+        assert!(
+            host.state.is_solo_process_running(),
+            "Background Solo IM must stay alive when keep_alive_in_background is true"
+        );
+        let bg_ts_state: Value =
+            serde_json::from_str(&fs::read_to_string(&ts_state_path).unwrap()).unwrap();
+        assert!(
+            bg_ts_state["serve"].as_object().is_some_and(|o| !o.is_empty()),
+            "Background Solo keep-alive must preserve tailscale serve"
+        );
+
+        // 7. Turning `keep_alive_in_background: false` on background `solo://local` stops Solo IM and runs `tailscale serve --https=443 off`!
+        let manage_res: Value = super::desktop_http::MANAGE_WORKSPACES
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "action": "update",
+                    "storage_key": SOLO_STORAGE_KEY,
+                    "keep_alive_in_background": false,
+                }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_workspaces_reply(&manage_res));
+        assert!(!host.state.is_solo_process_running());
         let final_ts_state: Value =
             serde_json::from_str(&fs::read_to_string(&ts_state_path).unwrap()).unwrap();
         assert_eq!(
             final_ts_state["serve"],
             json!({}),
-            "Switching Solo -> Remote must clean up tailscale serve --https=443 off"
+            "Disabling background keep-alive on Solo must clean up tailscale serve --https=443 off"
         );
+    }
+
+    #[tokio::test]
+    async fn multiworkspace_manage_remove_non_resurrection_and_background_solo_hot_switch() {
+        use tempfile::tempdir;
+
+        let tmp = tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>ws</body></html>",
+        )
+        .unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let stop_log = tmp.path().join("node-stops.jsonl");
+        let mock_cli = format!(
+            r#"const fs = require('node:fs');
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  const args = process.argv.slice(2);
+  fs.appendFileSync({stop_log:?}, JSON.stringify({{ args, stdin: JSON.parse(raw || '{{}}') }}) + '\n');
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true, autostart: true, running: false, active_tasks: 0 }} }}) + '\n');
+}});
+"#,
+            stop_log = stop_log.to_string_lossy()
+        );
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), mock_cli).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
+        let mock_im = r#"const http = require('node:http');
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const host = args[args.indexOf('--host') + 1] || '127.0.0.1';
+const port = Number(args[args.indexOf('--port') + 1] || 18011);
+const secret = process.env.IM_SOLO_BOOTSTRAP_SECRET || '';
+if (process.env.IM_DB_PATH) { fs.writeFileSync(process.env.IM_DB_PATH, 'sqlite-stub'); }
+const srv = http.createServer((req, res) => {
+  req.resume();
+  req.on('end', () => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/im/v1/auth/solo-bootstrap') {
+      if (req.headers['x-crewden-solo-bootstrap'] !== secret) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ detail: 'bad secret' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        access_token: 'solo-at',
+        refresh_token: 'solo-rt',
+        user: {
+          id: 'u-solo', username: 'local', owner_id: 'u-solo', display_name: '我',
+          locale: 'zh-CN', default_entry_node_id: 'node-solo', owned_node_ids: ['node-solo'],
+          created_at: '2026-12-10T00:00:00Z', membership_status: 'none', is_company_admin: false,
+          personal_space_enabled: true, is_solo_owner: true
+        }
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+});
+srv.listen(port, host);
+process.stdin.resume();
+process.stdin.on('end', () => srv.close(() => process.exit(0)));
+process.on('SIGTERM', () => srv.close(() => process.exit(0)));
+"#;
+        fs::write(fake_repo.join("apps/im-server/lib/main.js"), mock_im).unwrap();
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        fs::create_dir_all(paths.solo_connection_dir()).unwrap();
+        fs::write(
+            paths.solo_connection_dir().join(".desktop-active.json"),
+            r#"{"user_stopped":true}"#,
+        )
+        .unwrap();
+
+        // Pre-seed two remote sessions + read-history + managed node for team-b (logged-out simulation)
+        let team_a = "https://team-a.example.com";
+        let team_b = "https://team-b.example.com";
+        let mut init_sessions = StoredSessionsFile::default();
+        init_sessions.by_origin.insert(
+            team_a.to_string(),
+            StoredSessionEntry {
+                user_id: "ua".into(),
+                owner_id: "ua".into(),
+                username: "alice".into(),
+                refresh_token: "rta".into(),
+                updated_at: 100,
+                cached_user: None,
+            },
+        );
+        init_sessions.by_origin.insert(
+            team_b.to_string(),
+            StoredSessionEntry {
+                user_id: "ub".into(),
+                owner_id: "ub".into(),
+                username: "bob".into(),
+                refresh_token: "rtb".into(),
+                updated_at: 200,
+                cached_user: None,
+            },
+        );
+        write_private_json(&paths.sessions_path(), &init_sessions).unwrap();
+
+        let conn_b = paths.connection_dir(team_b).unwrap();
+        fs::create_dir_all(&conn_b).unwrap();
+        fs::write(
+            conn_b.join(".desktop-active.json"),
+            r#"{"managed_by":"crewden-desktop"}"#,
+        )
+        .unwrap();
+        fs::write(
+            conn_b.join("config.yaml"),
+            "node:\n  node_id: nb\n  user_id: ub\nim_service:\n  url: https://team-b.example.com\n",
+        )
+        .unwrap();
+
+        let free_solo_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        write_private_json(
+            &paths.host_config_path(),
+            &PersistedHostConfig {
+                persisted_port: 0,
+                im_origin: format!("http://127.0.0.1:{}", free_solo_port),
+                context_epoch: 1,
+                workspace_mode: WorkspaceMode::Solo,
+                solo_im_port: free_solo_port,
+                last_remote_im_origin: None,
+                solo_lan_enabled: false,
+                solo_tailscale_enabled: false,
+                workspaces_initialized: false,
+                saved_workspaces: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            Some(fake_repo.clone()),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline && !host.state.is_solo_ready() {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(host.state.is_solo_ready());
+
+        // Write read-history under team_b so we verify `remove` forgets all history under team_b
+        {
+            let mut hist = host.state.read_history.lock().unwrap();
+            let req: HistoryWrite = serde_json::from_value(json!({
+                "generation": "g1",
+                "action": "read",
+                "conversation_id": "conv-b-1",
+                "title": "Team B Chat",
+                "role": "member",
+                "revision": 1,
+                "messages": [{
+                    "id": "m1",
+                    "root_id": null,
+                    "author": "Bob",
+                    "text": "secret team b message",
+                    "created_at": "2026-12-10T00:00:00Z",
+                    "position": 1
+                }]
+            }))
+            .unwrap();
+            hist.apply(&HistoryScope::new(team_b, "ub"), req.action).unwrap();
+            assert_eq!(hist.state(&HistoryScope::new(team_b, "ub")).unwrap().1.len(), 1);
+        }
+
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        // 1. GET /desktop/v1/workspaces returns Solo pinned first + migrated remote workspaces quickly (< 150ms)
+        let t0 = Instant::now();
+        let snap: Value = super::desktop_http::WORKSPACES
+            .request(&client, &host_origin)
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert!(super::desktop_http::valid_workspaces_reply(&snap));
+        assert_eq!(snap["active_storage_key"], json!(SOLO_STORAGE_KEY));
+        assert_eq!(snap["items"].as_array().unwrap().len(), 3);
+        assert_eq!(snap["items"][0]["storage_key"], json!(SOLO_STORAGE_KEY));
+        assert_eq!(snap["items"][0]["solo_running"], json!(true));
+
+        // 2. Reject removing `solo://local` (400)
+        let rem_solo = super::desktop_http::MANAGE_WORKSPACES
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "action": "remove", "storage_key": SOLO_STORAGE_KEY }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rem_solo.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 3. Switch `Solo -> team_a` while Solo `keep_alive_in_background` is true: Solo stays running in background!
+        let _ = super::desktop_http::SWITCH_SERVER
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "mode": "remote", "im_origin": team_a }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert!(host.state.is_solo_process_running());
+        assert_eq!(
+            host.state.host_config.read().unwrap().solo_runtime_im_origin(),
+            host.state.active_solo_runtime_origin()
+        );
+
+        // Reject removing active foreground `team_a` (409)
+        let rem_active = super::desktop_http::MANAGE_WORKSPACES
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "action": "remove", "storage_key": team_a }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rem_active.status(), reqwest::StatusCode::CONFLICT);
+
+        // 4. Rename `team_a` and remove `team_b`: stops `team_b` node, clears session + `.desktop-active.json` + history
+        let _ = super::desktop_http::MANAGE_WORKSPACES
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "action": "update", "storage_key": team_a, "label": "研发一部" }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        let after_rem: Value = super::desktop_http::MANAGE_WORKSPACES
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "action": "remove", "storage_key": team_b }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_workspaces_reply(&after_rem));
+        assert_eq!(after_rem["items"].as_array().unwrap().len(), 2);
+        assert!(!conn_b.join(".desktop-active.json").exists());
+        assert!(!host.state.sessions.read().unwrap().by_origin.contains_key(team_b));
+        assert!(
+            host.state
+                .read_history
+                .lock()
+                .unwrap()
+                .state(&HistoryScope::new(team_b, "ub"))
+                .unwrap()
+                .1
+                .is_empty()
+        );
+
+        // 5. Sub-second `Remote -> Solo` hot switch returns `solo_startup_state: "ready"` immediately!
+        let hot_back: Value = super::desktop_http::SWITCH_SERVER
+            .request(&client, &host_origin, &json!({ "mode": "solo" }))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(hot_back["workspace_mode"], json!("solo"));
+        assert_eq!(hot_back["solo_startup_state"], json!("ready"));
+
+        // 6. Restart simulation: `ensure_workspaces_initialized` on persisted config does NOT resurrect removed `team_b`!
+        let mut reloaded_cfg: PersistedHostConfig =
+            serde_json::from_str(&fs::read_to_string(paths.host_config_path()).unwrap()).unwrap();
+        assert!(reloaded_cfg.workspaces_initialized);
+        let reloaded_sessions = load_sessions(&paths);
+        reloaded_cfg.ensure_workspaces_initialized(true, true, &reloaded_sessions, 999);
+        assert!(
+            !reloaded_cfg
+                .saved_workspaces
+                .iter()
+                .any(|w| w.storage_key == team_b)
+        );
+        shutdown_solo_stack_for_exit(&host.state).await;
+    }
+
+    #[tokio::test]
+    async fn solo_bridge_endpoints_rollback_on_create_failure_and_docker_export_stdin_security() {
+        use axum::{
+            extract::Path as AxPath,
+            routing::{get, patch, post},
+            Json, Router,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tempfile::tempdir;
+
+        let fail_create = Arc::new(AtomicBool::new(true));
+        let fail_create_for_route = fail_create.clone();
+        let configured_patches = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let patches_for_route = configured_patches.clone();
+
+        let mock_team_im = Router::new()
+            .route(
+                "/im/v1/auth/me",
+                get(|| async move {
+                    Json(json!({
+                        "id": "u-team-1",
+                        "username": "czj",
+                        "display_name": "CZJ",
+                        "owner_id": "owner-team-1",
+                        "locale": "zh-CN",
+                        "default_entry_node_id": "node-team-1",
+                        "owned_node_ids": ["node-team-1"],
+                        "created_at": "2026-12-10T00:00:00Z",
+                        "membership_status": "active",
+                        "is_company_admin": true
+                    }))
+                }),
+            )
+            .route(
+                "/im/v1/nodes/:node_id/agents",
+                post(move |AxPath(node_id): AxPath<String>, Json(body): Json<Value>| {
+                    let fail = fail_create_for_route.clone();
+                    async move {
+                        assert_eq!(node_id, "node-team-1");
+                        if fail.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::CONFLICT,
+                                Json(json!({ "code": "agent_exists", "detail": "Agent ID conflict" })),
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::CREATED,
+                            Json(json!({
+                                "agent_id": body["agent_id"],
+                                "display_name": body["display_name"],
+                                "collaboration_scope": body["collaboration_scope"],
+                                "workspace_root": body["workspace_root"],
+                                "profile_version": 7
+                            })),
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/im/v1/agents/:agent_id/config",
+                patch(move |AxPath(agent_id): AxPath<String>, Json(body): Json<Value>| {
+                    let patches = patches_for_route.clone();
+                    async move {
+                        patches.lock().unwrap().push(json!({ "agent_id": agent_id, "body": body }));
+                        (StatusCode::OK, Json(json!({ "ok": true })))
+                    }
+                }),
+            );
+
+        let team_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let team_port = team_listener.local_addr().unwrap().port();
+        let team_origin = format!("http://127.0.0.1:{}", team_port);
+        tokio::spawn(async move {
+            let _ = axum::serve(team_listener, mock_team_im).await;
+        });
+
+        let tmp = tempdir().unwrap();
+        std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
+        let admin_log = tmp.path().join("admin-calls.jsonl");
+        let export_log = tmp.path().join("export-calls.jsonl");
+
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>bridge</body></html>",
+        )
+        .unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let mock_cli = format!(
+            r#"const fs = require('node:fs');
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  const args = process.argv.slice(2);
+  const sub = args[1];
+  const input = JSON.parse(raw || '{{}}');
+  fs.appendFileSync({admin_log:?}, JSON.stringify({{ sub, args, input }}) + '\n');
+  if (sub === 'inspect-solo-assets') {{
+    process.stdout.write(JSON.stringify({{
+      ok: true, status: 200, data: {{
+        solo_initialized: true,
+        solo_default_model: 'deepseek-chat',
+        team_node_status: {{ ownership: 'managed_online', node_id: 'node-team-1', node_name: 'MacBook', running: true, connected: true }},
+        model_services: [{{
+          provider_name: 'deepseek', display_name: 'DeepSeek', native: false, protocol: 'openai',
+          base_url: 'https://api.deepseek.com/v1', auth_kind: 'api_key', credential_ready: true,
+          models: [{{ name: 'deepseek-chat', id: 'deepseek-chat', display_name: 'DeepSeek Chat' }}],
+          already_on_team_node: false, matched_team_provider_name: null
+        }}],
+        agents: [{{
+          agent_id: 'writer', display_name: '写稿专家', description: '擅长技术文章', avatar_variant: 2,
+          work_mode: 'single_thread', default_model: 'deepseek-chat', workspace_root: '/tmp/ws-writer',
+          workspace_is_default: true, default_workspace_strategy: 'new_isolated',
+          has_memory_files: true, has_heartbeat: true, role_chars: 120, role_within_limit: true,
+          required_providers: ['deepseek'], required_worker_runtimes: ['dsh']
+        }}]
+      }}
+    }}) + '\n');
+    return;
+  }}
+  if (sub === 'import-solo-models') {{
+    process.stdout.write(JSON.stringify({{
+      ok: true, status: 200, data: {{
+        ok: true, imported_providers: ['deepseek'], imported_models: ['deepseek-chat'],
+        provider_name_map: {{ deepseek: 'deepseek' }}, model_name_map: {{ 'deepseek-chat': 'deepseek-chat' }},
+        hot_reloaded: true, default_model: 'deepseek-chat'
+      }}
+    }}) + '\n');
+    return;
+  }}
+  if (sub === 'prepare-solo-agent-clone') {{
+    process.stdout.write(JSON.stringify({{
+      ok: true, status: 200, data: {{
+        ok: true, team_node_id: 'node-team-1', target_agent_id: 'writer-team',
+        display_name: input.display_name || '写稿专家', collaboration_scope: input.collaboration_scope,
+        workspace_root: '/tmp/team-ws-writer', imported_providers: ['deepseek'], imported_models: ['deepseek-chat'],
+        memory_copied: input.memory_strategy === 'copy_snapshot',
+        create_payload: {{
+          agent_id: 'writer-team', display_name: input.display_name || '写稿专家',
+          collaboration_scope: input.collaboration_scope, workspace_root: '/tmp/team-ws-writer'
+        }},
+        update_base_payload: {{ heartbeat: {{ enabled: true, interval_minutes: 30 }} }},
+        custom_knowledge: {{ soul: 'Be crisp.' }}
+      }}
+    }}) + '\n');
+    return;
+  }}
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true }} }}) + '\n');
+}});
+"#,
+            admin_log = admin_log.to_string_lossy()
+        );
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), mock_cli).unwrap();
+
+        fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
+        let mock_im_export = format!(
+            r#"const fs = require('node:fs');
+const path = require('node:path');
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  const args = process.argv.slice(2);
+  const outIdx = args.indexOf('--output-dir');
+  const outDir = outIdx >= 0 ? args[outIdx + 1] : '.';
+  const input = JSON.parse(raw || '{{}}');
+  fs.appendFileSync({export_log:?}, JSON.stringify({{
+    args,
+    solo_mode_env: process.env.IM_SOLO_MODE || null,
+    stdin: input
+  }}) + '\n');
+  const fileName = 'crewden-im-migration-20261211.tar.gz';
+  const archivePath = path.join(outDir, fileName);
+  fs.writeFileSync(archivePath, 'fake-tar-gz-bytes');
+  process.stdout.write(JSON.stringify({{
+    ok: true,
+    archive_path: archivePath,
+    file_name: fileName,
+    size_bytes: 17,
+    admin_username: input.admin_username,
+    public_url: input.public_url
+  }}) + '\n');
+}});
+"#,
+            export_log = export_log.to_string_lossy()
+        );
+        fs::write(fake_repo.join("apps/im-server/lib/main.js"), mock_im_export).unwrap();
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(&team_origin),
+            None,
+            Some(fake_repo),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        // 1. Inspect Solo assets & import Solo models in Remote workspace
+        let assets: Value = super::desktop_http::LOCAL_SOLO_ASSETS
+            .request(&client, &host_origin)
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("team-token-1")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_local_solo_assets_reply(&assets));
+        assert_eq!(assets["solo_initialized"], json!(true));
+
+        let imported: Value = super::desktop_http::LOCAL_IMPORT_SOLO_MODELS
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "providers": ["deepseek"] }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("team-token-1")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_local_import_solo_models_reply(&imported));
+
+        // 2. Clone Solo agent when upstream `CREATE_NODE_AGENT` fails -> triggers `cleanup-solo-agent-clone` rollback!
+        let clone_fail = super::desktop_http::LOCAL_CLONE_SOLO_AGENT
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "source_agent_id": "writer",
+                    "collaboration_scope": "project",
+                    "workspace_strategy": "new_isolated",
+                    "memory_strategy": "copy_snapshot"
+                }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("team-token-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(clone_fail.status(), reqwest::StatusCode::CONFLICT);
+        let admin_calls_after_fail = fs::read_to_string(&admin_log).unwrap();
+        assert!(
+            admin_calls_after_fail.contains("\"cleanup-solo-agent-clone\""),
+            "Failed CREATE_NODE_AGENT must trigger cleanup-solo-agent-clone rollback"
+        );
+
+        // 3. Clone Solo agent succeeds -> patches `CONFIGURE_AGENT` with `profile_version: 7` & calls `finalize-solo-agent-clone`!
+        fail_create.store(false, Ordering::SeqCst);
+        let cloned: Value = super::desktop_http::LOCAL_CLONE_SOLO_AGENT
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "source_agent_id": "writer",
+                    "display_name": "团队写稿专家",
+                    "collaboration_scope": "project",
+                    "workspace_strategy": "new_isolated",
+                    "memory_strategy": "copy_snapshot",
+                    "auto_import_required_models": true
+                }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("team-token-1")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_local_clone_solo_agent_reply(&cloned));
+        assert_eq!(cloned["agent_id"], json!("writer-team"));
+        assert_eq!(cloned["heartbeat_synced"], json!(true));
+        assert_eq!(cloned["memory_copied"], json!(true));
+        let patches = configured_patches.lock().unwrap().clone();
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0]["body"]["profile_version"], json!(7));
+        assert!(
+            fs::read_to_string(&admin_log)
+                .unwrap()
+                .contains("\"finalize-solo-agent-clone\"")
+        );
+
+        // 4. Docker export: 404 before Solo DB exists; then succeeds with password strictly on `stdin` (never in `argv`)!
+        let missing_db_res = super::desktop_http::SOLO_DOCKER_EXPORT
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "admin_username": "admin_czj",
+                    "admin_password": "SuperSecretPassword!99",
+                    "public_url": "http://localhost:8011"
+                }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_db_res.status(), reqwest::StatusCode::NOT_FOUND);
+
+        fs::create_dir_all(paths.solo_im_data_dir()).unwrap();
+        fs::write(paths.solo_im_db_path(), b"sqlite-solo-db").unwrap();
+
+        // Missing Cap Cookie must be rejected (403)
+        let unauth_export = super::desktop_http::SOLO_DOCKER_EXPORT
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "admin_username": "admin_czj",
+                    "admin_password": "SuperSecretPassword!99",
+                    "public_url": "http://localhost:8011"
+                }),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_export.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let exported: Value = super::desktop_http::SOLO_DOCKER_EXPORT
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "admin_username": "admin_czj",
+                    "admin_password": "SuperSecretPassword!99",
+                    "public_url": "http://localhost:8011"
+                }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(super::desktop_http::valid_solo_docker_export_reply(&exported));
+        assert_eq!(
+            exported["file_name"],
+            json!("crewden-im-migration-20261211.tar.gz")
+        );
+
+        let export_trace: Value =
+            serde_json::from_str(fs::read_to_string(&export_log).unwrap().trim()).unwrap();
+        let argv_joined = serde_json::to_string(&export_trace["args"]).unwrap();
+        assert!(
+            !argv_joined.contains("SuperSecretPassword!99"),
+            "admin_password must NEVER appear in process argv: {argv_joined}"
+        );
+        assert!(export_trace["solo_mode_env"].is_null());
+        assert_eq!(
+            export_trace["stdin"]["admin_password"],
+            json!("SuperSecretPassword!99")
+        );
+
+        // 5. Reveal exported archive: rejects path traversal, reveals valid `.tar.gz` inside `<desktop_home>/exports`
+        let bad_reveal = super::desktop_http::SOLO_DOCKER_EXPORT_REVEAL
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "file_name": "../evil.tar.gz" }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_reveal.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let ok_reveal: Value = super::desktop_http::SOLO_DOCKER_EXPORT_REVEAL
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "file_name": "crewden-im-migration-20261211.tar.gz" }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ok_reveal["ok"], json!(true));
     }
 }

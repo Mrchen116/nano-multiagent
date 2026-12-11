@@ -30,6 +30,7 @@ import {
 } from "../agents/im-agent-config-api";
 import { configuredPersonalAgent, usePersonalAgentEntry } from "../agents/personal-agent-entry";
 import { renderSafeQrSvg } from "../agents/qr-svg";
+import { SoloDockerExportDialog } from "./solo-docker-export-dialog";
 import "./remote-access-page.css";
 
 type ScopeOption = AgentConfig["collaboration_scope"];
@@ -55,6 +56,7 @@ export function RemoteAccessPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingScopeWiden, setPendingScopeWiden] = useState<PendingScopeWiden | null>(null);
+  const [dockerExportOpen, setDockerExportOpen] = useState(false);
 
   const networkQuery = useQuery({
     queryKey: ["desktop", "solo-network"],
@@ -870,7 +872,47 @@ export function RemoteAccessPage() {
             </div>
           </div>
         </section>
+
+        {isSoloHostDesktop && (
+          <section
+            className="remote-access-card"
+            style={{ gridColumn: "1 / -1" }}
+            data-testid="remote-access-docker-export-card"
+          >
+            <div className="remote-access-card-head">
+              <div>
+                <h2>
+                  {text(
+                    "4. 升级为 7×24 独立团队服务器（Docker 迁移包）",
+                    "4. Upgrade to a 7×24 standalone team server (Docker package)",
+                  )}
+                </h2>
+                <p>
+                  {text(
+                    "当团队需要合上笔记本后依然 7×24 小时全天在线时，可一键导出开箱即用的 Docker 迁移包，100% 保留现有聊天记录、文件与图片附件、头像以及已受邀同事账号。",
+                    "When you want your team workspace online 24/7 even after closing your laptop, export a ready-to-run Docker package preserving 100% of chats, files/images, avatars, and invited teammates.",
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="remote-access-action-btn is-primary"
+                data-testid="remote-access-open-docker-export-btn"
+                onClick={() => setDockerExportOpen(true)}
+              >
+                {text("导出 Docker 迁移包", "Export Docker package")}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
+
+      <SoloDockerExportDialog
+        open={dockerExportOpen}
+        onClose={() => setDockerExportOpen(false)}
+        currentUsername={user?.username}
+        soloNetwork={net}
+      />
 
       {/* Scope-Widen Confirmation Modal */}
       {pendingScopeWiden && (

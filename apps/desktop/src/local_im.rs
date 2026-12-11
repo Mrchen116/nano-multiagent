@@ -853,6 +853,7 @@ pub async fn reconcile_or_inspect_solo_network(
             cfg.solo_im_port,
         )
     };
+    let solo_active = is_solo || state.is_solo_process_running();
     let running_port = state.solo_im.lock().unwrap().as_ref().map(|p| p.port);
     let active_port = running_port.unwrap_or(if cfg_port > 0 {
         cfg_port
@@ -894,7 +895,7 @@ pub async fn reconcile_or_inspect_solo_network(
                 }
             }
             Ok(target) => {
-                if tailscale_enabled && is_solo {
+                if tailscale_enabled && solo_active {
                     match target {
                         Https443ServeTarget::LocalLoopbackPort(p) if p == active_port => {
                             *state.tailscale_served_port.lock().unwrap() = Some(active_port);
@@ -966,7 +967,7 @@ pub async fn reconcile_or_inspect_solo_network(
         }
     }
 
-    let active_share_origin = if is_solo {
+    let active_share_origin = if solo_active {
         if tailscale_enabled && tailscale_serve_active && probe.origin.is_some() {
             probe.origin.clone()
         } else if lan_enabled {
@@ -1344,7 +1345,7 @@ pub async fn stop_active_solo_im(state: &HostSharedState) {
     .await;
 }
 
-/// Stop Solo Node (first), Solo IM (second), and any Solo `tailscale serve` mapping cleanly during host shutdown.
+/// Stop all managed local nodes (first), Solo IM (second), and any Solo `tailscale serve` mapping cleanly during host shutdown.
 pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
     state.set_notification_session(None);
     if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
@@ -1352,9 +1353,9 @@ pub async fn shutdown_solo_stack_for_exit(state: &HostSharedState) {
     }
     let paths = state.paths.clone();
     let dev = state.dev_repo_root.clone();
-    let lock = state.node_lifecycle.clone();
+    let locks = state.all_node_lifecycle_locks();
     let _ = tokio::task::spawn_blocking(move || {
-        let _guard = lock.lock().unwrap();
+        let _guards: Vec<_> = locks.iter().map(|l| l.lock().unwrap()).collect();
         crate::local_node::stop_all_managed_local_nodes(&paths, dev.as_deref());
     })
     .await;
@@ -1678,8 +1679,11 @@ pub async fn start_and_rebootstrap_solo_im_process(
                 return Err(SoloStartFailure::Cancelled);
             }
             if let Ok(Some(exit_status)) = proc.child.try_wait() {
-                let tail = read_log_tail(&log_path, 6);
-                if tail.contains("EADDRINUSE") || tail.contains("address already in use") {
+                let tail = read_log_tail(&log_path, 24);
+                if tail.contains("EADDRINUSE")
+                    || tail.contains("address already in use")
+                    || (tail.contains("syscall: 'listen'") && tail.contains("errno:"))
+                {
                     addr_in_use = true;
                 }
                 last_err = if tail.is_empty() {
@@ -1771,15 +1775,20 @@ pub async fn start_and_rebootstrap_solo_im_process(
     }
 
     // Update host_config runtime loopback port & store ManagedSoloImProcess before running solo-bootstrap.
+    // Always persist `solo_im_port` and update `solo://local` in `saved_workspaces`; only overwrite foreground `im_origin` when `cfg.is_solo()`.
     {
         let mut cfg = state.host_config.write().unwrap();
-        if cfg.is_solo() {
-            let changed = cfg.solo_im_port != active_port || cfg.im_origin != runtime_origin;
-            cfg.solo_im_port = active_port;
+        let mut changed = cfg.solo_im_port != active_port;
+        cfg.solo_im_port = active_port;
+        if cfg.sync_solo_workspace_origin() {
+            changed = true;
+        }
+        if cfg.is_solo() && cfg.im_origin != runtime_origin {
             cfg.im_origin = runtime_origin.clone();
-            if changed {
-                let _ = write_private_json(&state.paths.host_config_path(), &*cfg);
-            }
+            changed = true;
+        }
+        if changed {
+            let _ = write_private_json(&state.paths.host_config_path(), &*cfg);
         }
     }
     *state.solo_im.lock().unwrap() = Some(proc);
@@ -1813,7 +1822,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
 ) -> Result<(), SoloStartFailure> {
     let (session_view, old_port) =
         start_and_rebootstrap_solo_im_process(state, bundle, cancel_rx.clone()).await?;
-    let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
+    let runtime_origin = state.active_solo_runtime_origin();
 
     let access_token = session_view["access_token"]
         .as_str()
@@ -1837,7 +1846,8 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         let bundle_clone = bundle.clone();
         let origin_for_node = runtime_origin.clone();
         let connect_handle = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-            let _guard = state_for_node.node_lifecycle.lock().unwrap();
+            let lock = state_for_node.node_lifecycle_lock(SOLO_STORAGE_KEY);
+            let _guard = lock.lock().unwrap();
             let active_meta = json!({
                 "version": bundle_clone.version,
                 "sha256": bundle_clone.sha256,
@@ -1953,7 +1963,84 @@ pub async fn start_and_bootstrap_solo_for_bundle(
     Ok(())
 }
 
-/// Asynchronously supervise Solo IM + Solo Node startup under `solo_transition_lock`.
+/// Idempotently connect `Solo Node` in the background when switching back to an already-running Solo IM
+/// whose `connections/solo-local/.desktop-active.json` was not yet bound (e.g. switched away mid-initial-setup).
+pub fn ensure_solo_node_connected_background(state: Arc<HostSharedState>) {
+    tokio::spawn(async move {
+        if !state.is_solo_process_running() {
+            return;
+        }
+        let active_path = state.paths.solo_connection_dir().join(".desktop-active.json");
+        if active_path.is_file() {
+            return;
+        }
+        let Ok((session_view, _)) = rebootstrap_active_solo_session(&state).await else {
+            return;
+        };
+        let access_token = session_view["access_token"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let user_id = session_view["user"]["id"].as_str().unwrap_or("");
+        let owner_id = session_view["user"]["owner_id"]
+            .as_str()
+            .unwrap_or(user_id)
+            .to_string();
+        if access_token.is_empty() || owner_id.is_empty() {
+            return;
+        }
+        let Ok(bundle) = resolve_active_bundle(
+            &state.paths,
+            SOLO_STORAGE_KEY,
+            state.dev_repo_root.as_deref(),
+        ) else {
+            return;
+        };
+        let runtime_origin = state.active_solo_runtime_origin();
+        let state_for_node = state.clone();
+        let connected = tokio::task::spawn_blocking(move || {
+            let lock = state_for_node.node_lifecycle_lock(SOLO_STORAGE_KEY);
+            let _guard = lock.lock().unwrap();
+            if state_for_node
+                .paths
+                .solo_connection_dir()
+                .join(".desktop-active.json")
+                .is_file()
+            {
+                return true;
+            }
+            let active_meta = json!({
+                "version": bundle.version,
+                "sha256": bundle.sha256,
+                "version_root": bundle.version_root.to_string_lossy(),
+                "ui_root": bundle.version_root.join("ui").to_string_lossy(),
+            });
+            run_local_admin_sync(
+                &state_for_node.paths,
+                &bundle,
+                &runtime_origin,
+                LocalAdminCommand::Connect,
+                Some(&owner_id),
+                None,
+                Some(&json!({
+                    "access_token": access_token,
+                    "confirm_transfer": true,
+                    "active_metadata": active_meta,
+                })),
+                Some(SOLO_STORAGE_KEY),
+            )
+            .is_ok_and(|out| out.ok)
+        })
+        .await
+        .unwrap_or(false);
+        if connected {
+            let net_status = reconcile_or_inspect_solo_network(&state, true, None).await;
+            sync_solo_access_policy(&state, &net_status).await;
+        }
+    });
+}
+
+/// Asynchronously supervise Solo IM + Solo Node startup under `solo_transition_lock` (foreground or background keep-alive).
 pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
     let (cancel_tx, cancel_rx) = watch::channel(false);
     *state.solo_start_cancel.lock().unwrap() = Some(cancel_tx);
@@ -1962,7 +2049,14 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
 
     tokio::spawn(async move {
         let _guard = state.solo_transition_lock.lock().await;
-        if *cancel_rx.borrow() || !state.host_config.read().unwrap().is_solo() {
+        let solo_db_exists = state.paths.solo_im_db_path().is_file();
+        if *cancel_rx.borrow()
+            || !state
+                .host_config
+                .read()
+                .unwrap()
+                .should_keep_solo_running(solo_db_exists)
+        {
             return;
         }
         let bundle = match resolve_active_bundle(
@@ -2008,8 +2102,27 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
                 crate::updater::clear_startup_promotion_backup(&state, SOLO_STORAGE_KEY);
                 *state.solo_status.write().unwrap() = SoloStartupState::Ready;
                 let _ = crate::host_server::write_host_state_snapshot(&state);
-                state.ui_bridge.notify_host_context_updated();
-                state.ui_bridge.reload_webview(None);
+                let foreground_is_solo = state.host_config.read().unwrap().is_solo();
+                if foreground_is_solo {
+                    let runtime_origin = state.active_solo_runtime_origin();
+                    let daemon_session = state
+                        .sessions
+                        .read()
+                        .unwrap()
+                        .by_origin
+                        .get(SOLO_STORAGE_KEY)
+                        .cloned()
+                        .map(|session| crate::notifications::ActiveDaemonSession {
+                            storage_key: SOLO_STORAGE_KEY.to_string(),
+                            im_origin: runtime_origin,
+                            session,
+                        });
+                    state.set_notification_session(daemon_session);
+                    state.ui_bridge.notify_host_context_updated();
+                    state.ui_bridge.reload_webview(None);
+                } else {
+                    state.ui_bridge.notify_host_context_updated();
+                }
             }
             Err(SoloStartFailure::Cancelled) => {}
             Err(SoloStartFailure::Error(msg)) => {

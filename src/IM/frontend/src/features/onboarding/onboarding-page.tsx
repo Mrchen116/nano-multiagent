@@ -5,9 +5,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { connectDesktopLocalNode, importDesktopSoloModels } from '../../desktop/desktop-api';
 import { desktopScopedKey, isDesktopClient, isDesktopSoloMode } from '../../desktop/desktop-context';
 import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../desktop/desktop-install-picker';
 import { DesktopNodeOnboardingBanner } from '../../desktop/desktop-node-onboarding-banner';
+import { useDesktopSoloBridgeAssets } from '../../desktop/solo-to-team-bridge-dialog';
 import { DesktopWorkspaceSwitchDialog } from '../../desktop/desktop-workspace-switch-dialog';
 import { useDesktopUnsavedForm } from '../../desktop/use-desktop-unsaved-form';
 import { useIsMobile } from '../../hooks/use-is-mobile';
@@ -56,6 +58,40 @@ export function OnboardingPage() {
   }, [targetKey]);
   const soloMode = isDesktopSoloMode();
   const [switchDialogOpen, setSwitchDialogOpen] = useState(false);
+  const [importingSoloModels, setImportingSoloModels] = useState(false);
+  const [soloImportError, setSoloImportError] = useState<string | null>(null);
+  const soloBridgeAssets = useDesktopSoloBridgeAssets();
+  const readySoloServices = (soloBridgeAssets.data?.model_services ?? []).filter(s => s.credential_ready);
+  const canReuseSoloModels = !soloMode && isDesktopClient()
+    && Boolean(soloBridgeAssets.data?.solo_initialized)
+    && soloBridgeAssets.data?.team_node_status.ownership !== 'foreign_owner'
+    && readySoloServices.length > 0;
+  async function handleReuseSoloModels() {
+    if (importingSoloModels || !soloBridgeAssets.data) return;
+    setImportingSoloModels(true);
+    setSoloImportError(null);
+    try {
+      const ownership = soloBridgeAssets.data.team_node_status.ownership;
+      if (ownership === 'unbound' || ownership === 'takeover_available') {
+        const connected = await connectDesktopLocalNode();
+        localStorage.setItem(targetKey, connected.node_id);
+        setNodeId(connected.node_id);
+        setBindingTarget(connected.node_id);
+      }
+      await importDesktopSoloModels({ providers: readySoloServices.map(s => s.provider_name) });
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: ['node-setup'] }),
+        cache.invalidateQueries({ queryKey: ['nodes'] }),
+        cache.invalidateQueries({ queryKey: ['onboarding', user.id] }),
+        cache.invalidateQueries({ queryKey: ['desktop', 'solo-bridge-assets'] }),
+      ]);
+      setViewStep(2);
+    } catch (err) {
+      setSoloImportError(err instanceof Error ? err.message : text('导入个人空间模型服务失败', 'Could not import models from personal space'));
+    } finally {
+      setImportingSoloModels(false);
+    }
+  }
   const [started, setStarted] = useState(Boolean(draft.started));
   const [installExpanded, setInstallExpanded] = useState(false);
   const [requestKey, setRequestKey] = useState<string>(() => draft.requestKey ?? randomUuid());
@@ -276,14 +312,14 @@ export function OnboardingPage() {
     <ProductHeader
       page="setup"
       accountName={soloMode ? undefined : user.display_name}
-      headerAction={soloMode ? (
+      headerAction={isDesktopClient() ? (
         <button
           type="button"
           className="desktop-btn compact"
-          data-testid="onboarding-connect-team-btn"
+          data-testid={soloMode ? "onboarding-connect-team-btn" : "onboarding-switch-workspace-btn"}
           onClick={() => setSwitchDialogOpen(true)}
         >
-          {text('加入团队', 'Join a team')}
+          {soloMode ? text('加入团队', 'Join a team') : text('切换空间', 'Switch workspace')}
         </button>
       ) : undefined}
     />
@@ -375,7 +411,26 @@ export function OnboardingPage() {
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}
             {node?.status !== 'online' && node && !windows && install?.available && <p className="onboarding-detail">{text('在该节点重跑上方命令即可恢复。已有身份、配置和文件会保留。', 'Run the command on that node again to reconnect. Your identity, settings, and files are preserved.')}</p>}
           </>}
-          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2>{!soloMode && <p className="onboarding-sub">{text('选择你已有的模型接入方式，验证成功后就可以继续。', 'Choose an access method you already have, then verify it to continue.')}</p>}{!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
+          {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2>{!soloMode && <p className="onboarding-sub">{text('选择你已有的模型接入方式，验证成功后就可以继续。', 'Choose an access method you already have, then verify it to continue.')}</p>}
+            {canReuseSoloModels && (
+              <div className="desktop-server-callout" style={{ marginBottom: 16 }} data-testid="onboarding-solo-models-banner">
+                <strong>{text('检测到个人空间已配置模型服务（无需重新填写 API Key）', 'Model services found in your personal space (no need to re-enter API keys)')}</strong>
+                <p style={{ margin: '4px 0 10px', fontSize: 12.5, color: 'var(--im-text-muted)' }}>
+                  {readySoloServices.map(s => s.display_name).join(' · ')}
+                </p>
+                <button
+                  type="button"
+                  className="desktop-btn primary compact"
+                  data-testid="onboarding-import-solo-models-btn"
+                  disabled={importingSoloModels}
+                  onClick={() => void handleReuseSoloModels()}
+                >
+                  {importingSoloModels ? text('正在导入模型服务…', 'Importing models…') : text('一键复用个人空间模型服务', 'Reuse personal space models')}
+                </button>
+                {soloImportError && <p className="onboarding-error" role="alert" style={{ marginTop: 8 }}>{soloImportError}</p>}
+              </div>
+            )}
+            {!soloMode && node?.status === 'online' ? <p className="onboarding-connected-computer"><span aria-hidden="true">✓</span> {node.alias || node.node_name}</p> : soloMode && node?.status !== 'online' ? <p className="onboarding-detail" role="status">{text('正在准备本机节点的运行环境…', 'Preparing local node runtime…')}</p> : null}
             {node && <ModelServicesPanel key={node.node_id} node={node} initialAdd formId="onboarding-model-form" onPrimaryActionChange={setStep2PrimaryAction} onEditingChange={setEditingModel} onConnected={() => setViewStep(2)} />}
           </>}
           {step === 2 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第二步 · 认识彼此', 'Meet your assistant') : text('第三步 · 认识你的助手', 'Meet your assistant')}</span><h2>{text('给你的个人助手起个名字', 'Name your personal assistant')}</h2><p className="onboarding-sub">{text('它会成为你的长期协作伙伴。名字随时可以修改，先选一个你喜欢的称呼。','This is the start of a long-term working relationship. Pick a name you like; you can change it later.')}</p>

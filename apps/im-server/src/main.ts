@@ -2,6 +2,11 @@ import { parseArgs } from "node:util";
 import { createServer, resolveSecret } from "./server.js";
 import { openDatabase } from "./db.js";
 import { createIdentity } from "./identity.js";
+import {
+  DockerMigrationExportError,
+  exportDockerMigrationArchive,
+  readExportMigrationStdin,
+} from "./docker-migration-export.js";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
@@ -9,6 +14,8 @@ const { values, positionals } = parseArgs({
     port: { type: "string" },
     db: { type: "string" },
     "db-path": { type: "string" },
+    "source-db": { type: "string" },
+    "output-dir": { type: "string" },
     username: { type: "string" },
     email: { type: "string" },
     password: { type: "string" },
@@ -22,6 +29,42 @@ const { values, positionals } = parseArgs({
 });
 async function main() {
   const command = positionals[0] ?? "serve";
+  if (command === "export-migration" || command === "export_migration") {
+    try {
+      const stdinInput = await readExportMigrationStdin();
+      const sourceDbPath =
+        values["source-db"] ?? values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "";
+      const outputDir = values["output-dir"] ?? "";
+      const exported = await exportDockerMigrationArchive({
+        sourceDbPath,
+        outputDir,
+        adminUsername: stdinInput.admin_username,
+        adminPassword: stdinInput.admin_password,
+        publicUrl: stdinInput.public_url,
+      });
+      process.stdout.write(`${JSON.stringify(exported)}\n`);
+    } catch (error) {
+      const failure =
+        error instanceof DockerMigrationExportError
+          ? {
+              ok: false as const,
+              status: error.status,
+              error_code: error.errorCode,
+              message: error.message,
+            }
+          : {
+              ok: false as const,
+              status: 500,
+              error_code: "export_failed",
+              message: error instanceof Error ? error.message : String(error),
+            };
+      const line = `${JSON.stringify(failure)}\n`;
+      process.stdout.write(line);
+      process.stderr.write(line);
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (["init-admin", "init_admin", "enroll-device", "enroll_device", "create-reset-link", "create_reset_link"].includes(command)) {
     const dbPath = values.db ?? values["db-path"] ?? process.env.IM_DB_PATH ?? "data/im_service.sqlite3";
     const db = openDatabase(dbPath);

@@ -7,12 +7,12 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { onTestFinished } from 'vitest';
-import type { NodeUpdateOperation, ReleaseManifest } from '@nano/product-contracts';
+import { DESKTOP_SHELL_PROTOCOL, type NodeUpdateOperation, type ReleaseManifest } from '@nano/product-contracts';
 import { gatewayState } from '../src/lifecycle.js';
 
 const exec = promisify(execFile);
 const descriptorName = 'desktop-darwin-arm64.json';
-const protocols = { updater_protocol: 1, data_epoch: 1, shell_protocol: 3 } as const;
+const protocols = { updater_protocol: 1, data_epoch: 1, shell_protocol: DESKTOP_SHELL_PROTOCOL['desktop-darwin-arm64'] } as const;
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const writeJson = (path: string, value: unknown) => writeFile(path, JSON.stringify(value));
 

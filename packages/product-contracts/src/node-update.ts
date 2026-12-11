@@ -146,8 +146,8 @@ export type MacDistribution = typeof macDistributions[number];
 
 /** Native shell generation required for a split-archive hot update on each platform. */
 export const DESKTOP_SHELL_PROTOCOL: Readonly<Record<DesktopPlatform, number>> = {
-  'desktop-darwin-arm64': 3,
-  'desktop-win32-x64': 4,
+  'desktop-darwin-arm64': 5,
+  'desktop-win32-x64': 6,
 };
 
 export type ReleaseManifest = ReleaseMetadata & (

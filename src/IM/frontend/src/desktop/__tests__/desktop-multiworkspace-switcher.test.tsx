@@ -1,0 +1,318 @@
+import "fake-indexeddb/auto";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { appRoutes } from "../../app/router";
+import { resetComposerStores } from "../../features/chat/components/composer-draft-store";
+import { setLanguage } from "../../i18n";
+import { testAuthUser } from "../../test/auth-user";
+import { renderRouter } from "../../test/render-router";
+import type { DesktopWorkspacesSnapshot } from "../desktop-api";
+import { setDesktopBootContextForTest } from "../desktop-context";
+import { DesktopServerBar } from "../desktop-server-bar";
+
+const TEAM_USER = testAuthUser("u-team-1", "czj", "陈子杰", {
+  membership_status: "active",
+  is_company_admin: true,
+  default_entry_node_id: "node-team-1",
+  owned_node_ids: ["node-team-1"],
+});
+
+function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
+  return {
+    active_storage_key: "https://team-alpha.example.com",
+    items: [
+      {
+        storage_key: "solo://local",
+        mode: "solo",
+        im_origin: "http://127.0.0.1:18011",
+        label: "个人空间",
+        keep_alive_in_background: true,
+        is_active: false,
+        has_session: true,
+        account_display_name: "我",
+        account_username: "local",
+        node_managed: true,
+        node_online: true,
+        solo_running: true,
+        last_used_at: 100,
+      },
+      {
+        storage_key: "https://team-alpha.example.com",
+        mode: "remote",
+        im_origin: "https://team-alpha.example.com",
+        label: "Alpha 研发团队",
+        keep_alive_in_background: true,
+        is_active: true,
+        has_session: true,
+        account_display_name: "陈子杰",
+        account_username: "czj",
+        node_managed: true,
+        node_online: true,
+        solo_running: false,
+        last_used_at: 300,
+      },
+      {
+        storage_key: "https://team-beta.example.com",
+        mode: "remote",
+        im_origin: "https://team-beta.example.com",
+        label: "Beta 协作空间",
+        keep_alive_in_background: true,
+        is_active: false,
+        has_session: false,
+        account_display_name: null,
+        account_username: null,
+        node_managed: true,
+        node_online: false,
+        solo_running: false,
+        last_used_at: 200,
+      },
+    ],
+  };
+}
+
+describe("Crewden Desktop multi-workspace switcher across AppShell rail and DesktopServerBar", () => {
+  const originalFetch = globalThis.fetch;
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    setLanguage("zh");
+    resetComposerStores();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    setDesktopBootContextForTest(undefined);
+    globalThis.fetch = originalFetch;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: originalLocation,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive, rename, and remove", async () => {
+    let snapshot = makeWorkspacesFixture();
+    const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+
+    setDesktopBootContextForTest({
+      imOrigin: "https://team-alpha.example.com",
+      contextEpoch: 3,
+      platform: "darwin-arm64",
+      workspaceMode: "remote",
+      storageKey: "https://team-alpha.example.com",
+      soloAvailable: true,
+      soloStartupState: "ready",
+      lastRemoteImOrigin: "https://team-alpha.example.com",
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method: init?.method, body });
+
+      if (url === "/desktop/v1/workspaces") {
+        return Response.json(snapshot);
+      }
+      if (url === "/desktop/v1/workspaces/manage" && init?.method === "POST") {
+        const req = body as {
+          action: "update" | "remove";
+          storage_key: string;
+          label?: string;
+          keep_alive_in_background?: boolean;
+        };
+        if (req.action === "update") {
+          snapshot = {
+            ...snapshot,
+            items: snapshot.items.map((item) =>
+              item.storage_key === req.storage_key
+                ? {
+                    ...item,
+                    label: req.label ?? item.label,
+                    keep_alive_in_background:
+                      req.keep_alive_in_background ?? item.keep_alive_in_background,
+                  }
+                : item,
+            ),
+          };
+        } else {
+          snapshot = {
+            ...snapshot,
+            items: snapshot.items.filter((i) => i.storage_key !== req.storage_key),
+          };
+        }
+        return Response.json(snapshot);
+      }
+      if (url.startsWith("/desktop/v1/attention")) {
+        return Response.json({ ok: true, route: "/chat", navigate_to: null });
+      }
+      if (url.startsWith("/desktop/v1/updater")) {
+        return Response.json({
+          current_version: "1.0.0",
+          platform: "darwin-arm64",
+          auto_update: true,
+          phase: "idle",
+          mode: null,
+          target: null,
+          progress: null,
+          active_tasks: 0,
+          just_updated_version: null,
+          capsule_dismissed: false,
+          active_ui_sha256: null,
+          reload_generation: 0,
+          error_code: null,
+          last_checked_at: null,
+        });
+      }
+      if (url.startsWith("/desktop/v1/read-history/state")) {
+        return Response.json({
+          generation: "g-1",
+          im_origin: "https://team-alpha.example.com",
+          user_id: TEAM_USER.id,
+          conversations: [],
+          bytes: 0,
+        });
+      }
+      if (url === "/im/v1/personal-agent") {
+        return Response.json({ binding: null, policy: null, creation: null });
+      }
+      if (url === "/im/v1/onboarding") {
+        return Response.json({
+          nodes: [{ node_id: "node-team-1", node_name: "MacNode", status: "online" }],
+          agents: [],
+          install: { available: false, origin: "https://team-alpha.example.com", command: "", script_url: "" },
+        });
+      }
+      return Response.json({ items: [] });
+    }) as typeof fetch;
+
+    const user = userEvent.setup();
+    renderRouter({
+      routes: appRoutes,
+      initialEntries: ["/chat"],
+      auth: TEAM_USER,
+    });
+
+    const railPill = await screen.findByTestId("desktop-rail-workspace-switcher");
+    await waitFor(() => expect(railPill).toHaveTextContent("Alpha 研发团队"));
+    await user.click(railPill);
+
+    const dialog = await screen.findByTestId("desktop-workspace-switch-dialog");
+    expect(within(dialog).getByRole("heading", { name: "切换空间" })).toBeInTheDocument();
+    expect(within(dialog).getByText("个人空间")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("节点在线").length).toBeGreaterThanOrEqual(2);
+    expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
+    expect(within(dialog).getByText("未登录")).toBeInTheDocument();
+
+    // Toggle background node keep-alive on Solo workspace
+    await user.click(within(dialog).getByTestId("desktop-workspace-keepalive-solo://local"));
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        url: "/desktop/v1/workspaces/manage",
+        method: "POST",
+        body: {
+          action: "update",
+          storage_key: "solo://local",
+          keep_alive_in_background: false,
+        },
+      }),
+    );
+
+    // Inline rename active team workspace
+    await user.click(
+      within(dialog).getByTestId("desktop-workspace-rename-https://team-alpha.example.com"),
+    );
+    const renameInput = within(dialog).getByLabelText("空间名称");
+    await user.clear(renameInput);
+    await user.type(renameInput, "核心产品组");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(within(dialog).getByText("核心产品组")).toBeInTheDocument());
+
+    // Remove non-active remote workspace with explicit data-safety explanation
+    await user.click(
+      within(dialog).getByTestId("desktop-workspace-remove-https://team-beta.example.com"),
+    );
+    const confirmBox = within(dialog).getByTestId(
+      "desktop-workspace-remove-confirm-https://team-beta.example.com",
+    );
+    expect(confirmBox).toHaveTextContent(
+      "仅从本机列表移除并断开本机节点，不影响团队服务器上的数据。",
+    );
+    await user.click(
+      within(dialog).getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).queryByTestId("desktop-workspace-item-https://team-beta.example.com"),
+      ).toBeNull(),
+    );
+  });
+
+  it("exposes 1-click saved workspace switching inside DesktopServerBar on unauthenticated screens", async () => {
+    const assignMock = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock, href: "http://127.0.0.1:43123/login" },
+    });
+
+    setDesktopBootContextForTest({
+      imOrigin: "https://team-alpha.example.com",
+      contextEpoch: 2,
+      platform: "darwin-arm64",
+      workspaceMode: "remote",
+      storageKey: "https://team-alpha.example.com",
+      soloAvailable: true,
+      soloStartupState: "ready",
+    });
+
+    const requests: Array<{ url: string; body?: unknown }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ url, body });
+      if (url === "/desktop/v1/workspaces") {
+        return Response.json(makeWorkspacesFixture());
+      }
+      if (url === "/desktop/v1/server") {
+        return Response.json({
+          im_origin: "https://team-beta.example.com",
+          context_epoch: 3,
+          platform: "darwin-arm64",
+          seed_ready: true,
+          seed_error: null,
+          seed_error_guidance: null,
+          host_log_path: "/tmp/host.log",
+          pending_server_switch: null,
+          deep_link_error: null,
+          workspace_mode: "remote",
+          storage_key: "https://team-beta.example.com",
+          solo_available: true,
+          solo_startup_state: "ready",
+          solo_startup_error: null,
+          last_remote_im_origin: "https://team-beta.example.com",
+        });
+      }
+      return Response.json({});
+    }) as typeof fetch;
+
+    const user = userEvent.setup();
+    render(<DesktopServerBar />);
+
+    await user.click(screen.getByRole("button", { name: "切换服务" }));
+    const quickBtn = await screen.findByTestId(
+      "desktop-server-bar-quick-https://team-beta.example.com",
+    );
+    expect(quickBtn).toHaveTextContent("Beta 协作空间");
+    await user.click(quickBtn);
+
+    await waitFor(() =>
+      expect(requests).toContainEqual({
+        url: "/desktop/v1/server",
+        body: { mode: "remote", im_origin: "https://team-beta.example.com" },
+      }),
+    );
+    expect(assignMock).toHaveBeenCalledWith("/login");
+  });
+});

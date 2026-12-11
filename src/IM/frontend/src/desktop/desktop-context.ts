@@ -192,6 +192,11 @@ export function isDesktopClient(): boolean {
   return getDesktopBootContext() !== null;
 }
 
+/** Return the active Desktop platform ID (`"darwin-arm64"` or `"win32-x64"`), or `null` on Web. */
+export function getDesktopPlatform(): DesktopPlatformId | null {
+  return getDesktopBootContext()?.platform ?? null;
+}
+
 /** Return the active Desktop workspace mode (`"solo"` or `"remote"`), or `null` on Web. */
 export function getDesktopWorkspaceMode(): DesktopWorkspaceMode | null {
   const boot = getDesktopBootContext();

@@ -231,81 +231,187 @@ fn forward_to_running_instance(
     })
 }
 
+struct WorkspaceSupervisionSlot {
+    owner: String,
+    first_check: bool,
+    expected_running: bool,
+    login_pending: bool,
+    next_check_at: std::time::Instant,
+}
+
 fn spawn_managed_node_supervisor(
     state: Arc<crate::host_server::HostSharedState>,
     background_login: bool,
 ) {
     let runtime = tokio::runtime::Handle::current();
-    let login_key = state.host_config.read().unwrap().storage_key();
-    let login_owner = state
-        .sessions
-        .read()
-        .unwrap()
-        .by_origin
-        .get(&login_key)
-        .map(|s| s.owner_id.clone());
+    let mut initial_login_owners: std::collections::HashMap<String, String> = if background_login {
+        state
+            .sessions
+            .read()
+            .unwrap()
+            .by_origin
+            .iter()
+            .map(|(k, v)| (k.clone(), v.owner_id.clone()))
+            .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
     std::thread::spawn(move || {
-        let mut first_check = true;
-        let mut context = None;
-        let mut expected_running = false;
-        let mut login_pending = background_login;
+        let mut slots: std::collections::HashMap<String, WorkspaceSupervisionSlot> =
+            std::collections::HashMap::new();
+        let mut foreground_context: Option<(String, Option<String>)> = None;
+        let mut solo_bg_retry_after = std::time::Instant::now();
         loop {
+            if state.shutdown_tx.lock().unwrap().is_none() {
+                return;
+            }
             let mut delay = Duration::from_secs(3);
-            {
-                let _guard = state.node_lifecycle.lock().unwrap();
-                if state.shutdown_tx.lock().unwrap().is_none() {
-                    return;
-                }
+            if state.is_seed_ready() {
                 let cfg = state.host_config.read().unwrap().clone();
-                if state.is_seed_ready()
-                    && (!cfg.is_solo() || (state.is_solo_ready() && !state.is_solo_update_paused()))
+                let sessions = state.sessions.read().unwrap().clone();
+                let active_key = cfg.storage_key();
+                let active_owner = sessions
+                    .by_origin
+                    .get(&active_key)
+                    .map(|s| s.owner_id.clone());
+                let next_fg = (active_key.clone(), active_owner);
+                if foreground_context.as_ref() != Some(&next_fg) {
+                    if let Some((prev_key, _)) = foreground_context.as_ref() {
+                        if prev_key != &active_key {
+                            initial_login_owners.remove(prev_key);
+                        }
+                    }
+                    foreground_context = Some(next_fg);
+                    state.ui_bridge.login_autostart_changed(
+                        autostart::get_desktop_login_autostart(&state.paths),
+                    );
+                }
+
+                // Keep Background Solo IM + Node alive when `solo://local` has `keep_alive_in_background == true` and Solo DB exists.
+                let solo_db_exists = state.paths.solo_im_db_path().is_file();
+                if !cfg.is_solo()
+                    && cfg.should_keep_solo_running(solo_db_exists)
+                    && !state.is_solo_update_paused()
+                    && std::time::Instant::now() >= solo_bg_retry_after
+                    && !state.is_solo_process_running()
+                    && crate::local_im::is_solo_available(&state)
                 {
-                    let storage_key = cfg.storage_key();
-                    let runtime_origin = cfg.runtime_im_origin();
-                    let owner = state
-                        .sessions
-                        .read()
-                        .unwrap()
+                    let solo_starting = matches!(
+                        *state.solo_status.read().unwrap(),
+                        crate::local_im::SoloStartupState::Starting
+                    );
+                    if !solo_starting {
+                        solo_bg_retry_after = std::time::Instant::now() + Duration::from_secs(30);
+                        let _enter = runtime.enter();
+                        crate::local_im::spawn_solo_workspace_startup(state.clone());
+                    }
+                }
+
+                let mut targets: Vec<(String, bool)> = vec![(active_key.clone(), true)];
+                for ws in &cfg.saved_workspaces {
+                    if ws.keep_alive_in_background && ws.storage_key != active_key {
+                        if !targets.iter().any(|(k, _)| k == &ws.storage_key) {
+                            targets.push((ws.storage_key.clone(), false));
+                        }
+                    }
+                }
+
+                slots.retain(|k, _| targets.iter().any(|(tk, _)| tk == k));
+
+                let now = std::time::Instant::now();
+                for (storage_key, is_foreground) in targets {
+                    if storage_key == crate::config::SOLO_STORAGE_KEY {
+                        if !state.is_solo_ready()
+                            || !state.is_solo_process_running()
+                            || state.is_solo_update_paused()
+                        {
+                            continue;
+                        }
+                    }
+                    let Some(owner) = sessions
                         .by_origin
                         .get(&storage_key)
-                        .map(|s| s.owner_id.clone());
-                    let next = (storage_key.clone(), owner.clone());
-                    if context.as_ref() != Some(&next) {
-                        if context.is_some() { login_pending = false; }
-                        context = Some(next);
-                        expected_running = false;
-                        first_check = true;
-                        state.ui_bridge.login_autostart_changed(autostart::get_desktop_login_autostart(&state.paths));
-                    }
-                    if let Some(owner) = owner {
-                        let login = login_pending
-                            && first_check
-                            && storage_key == login_key
-                            && Some(&owner) == login_owner.as_ref();
-                        match supervise_node(
-                            &state,
-                            &runtime,
-                            &storage_key,
-                            &runtime_origin,
-                            &owner,
-                            first_check,
-                            login,
-                            &mut expected_running,
-                        ) {
-                            Ok(true) => {
-                                crate::updater::clear_startup_promotion_backup(&state, &storage_key);
-                                first_check = false;
-                                login_pending = false;
+                        .map(|s| s.owner_id.clone())
+                    else {
+                        slots.remove(&storage_key);
+                        continue;
+                    };
+
+                    let slot = match slots.entry(storage_key.clone()) {
+                        std::collections::hash_map::Entry::Occupied(mut occ) => {
+                            if occ.get().owner != owner {
+                                initial_login_owners.remove(&storage_key);
+                                occ.insert(WorkspaceSupervisionSlot {
+                                    owner: owner.clone(),
+                                    first_check: true,
+                                    expected_running: false,
+                                    login_pending: false,
+                                    next_check_at: now,
+                                });
                             }
-                            Ok(false) => {}
-                            Err(error) => {
-                                append_host_log(Some(&state.paths), "WARN", &error);
-                                if first_check && crate::updater::rollback_startup_promotion_if_needed(&state, &storage_key) {
-                                    // Immediately retry starting the restored previous bundle without waiting 30s.
-                                    delay = Duration::from_millis(200);
-                                } else {
-                                    delay = Duration::from_secs(30);
-                                }
+                            occ.into_mut()
+                        }
+                        std::collections::hash_map::Entry::Vacant(vac) => {
+                            let login_pending =
+                                initial_login_owners.get(&storage_key) == Some(&owner);
+                            vac.insert(WorkspaceSupervisionSlot {
+                                owner: owner.clone(),
+                                first_check: true,
+                                expected_running: false,
+                                login_pending,
+                                next_check_at: now,
+                            })
+                        }
+                    };
+
+                    if std::time::Instant::now() < slot.next_check_at {
+                        continue;
+                    }
+
+                    let runtime_origin = if storage_key == crate::config::SOLO_STORAGE_KEY {
+                        state.active_solo_runtime_origin()
+                    } else {
+                        storage_key.clone()
+                    };
+
+                    let lock = state.node_lifecycle_lock(&storage_key);
+                    let _guard = lock.lock().unwrap();
+                    if state.shutdown_tx.lock().unwrap().is_none() {
+                        return;
+                    }
+
+                    let login = slot.login_pending && slot.first_check;
+                    match supervise_node(
+                        &state,
+                        &runtime,
+                        &storage_key,
+                        &runtime_origin,
+                        &owner,
+                        slot.first_check,
+                        is_foreground,
+                        login,
+                        &mut slot.expected_running,
+                    ) {
+                        Ok(true) => {
+                            crate::updater::clear_startup_promotion_backup(&state, &storage_key);
+                            slot.first_check = false;
+                            slot.login_pending = false;
+                            initial_login_owners.remove(&storage_key);
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            append_host_log(Some(&state.paths), "WARN", &error);
+                            if slot.first_check
+                                && crate::updater::rollback_startup_promotion_if_needed(
+                                    &state,
+                                    &storage_key,
+                                )
+                            {
+                                slot.next_check_at = std::time::Instant::now();
+                                delay = Duration::from_millis(200);
+                            } else {
+                                slot.next_check_at =
+                                    std::time::Instant::now() + Duration::from_secs(30);
                             }
                         }
                     }
@@ -318,6 +424,7 @@ fn spawn_managed_node_supervisor(
 
 // Check the bundle version once. Afterwards the gateway's own IPC response suffices;
 // only a missing bridge needs the CLI's PID/birth and ownership verification.
+#[allow(clippy::too_many_arguments)]
 fn supervise_node(
     state: &crate::host_server::HostSharedState,
     runtime: &tokio::runtime::Handle,
@@ -325,6 +432,7 @@ fn supervise_node(
     runtime_origin: &str,
     owner: &str,
     first_check: bool,
+    is_foreground: bool,
     login: bool,
     expected_running: &mut bool,
 ) -> Result<bool, String> {
@@ -376,7 +484,7 @@ fn supervise_node(
     let enabled = inspect.body["autostart"].as_bool() == Some(true);
     let online = inspect.body["ownership"] == "managed_online";
     let offline = inspect.body["ownership"] == "managed_stopped";
-    if first_check && (online || offline) {
+    if is_foreground && first_check && (online || offline) {
         state.ui_bridge.login_autostart_changed(enabled);
     }
     if stopped && (!login || !enabled || !(online || offline)) {

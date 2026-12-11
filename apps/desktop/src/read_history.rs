@@ -561,6 +561,13 @@ impl Store {
         result
     }
 
+    pub fn forget_origin(&mut self, storage_key: &str) -> io::Result<()> {
+        let origin_prefix = format!("{}.", sha256_hex(storage_key.as_bytes()));
+        let result = self.erase(&origin_prefix);
+        if result.is_err() { self.mark("")?; }
+        result
+    }
+
     fn erase(&mut self, prefix: &str) -> io::Result<()> {
         self.invalidate();
         self.recover()?;
@@ -1141,5 +1148,34 @@ mod tests {
             "skip a single unsavable record before evicting already cached text"
         );
         assert_eq!(store.read(&a, "room-b", None).unwrap().0, vec![large]);
+    }
+
+    #[test]
+    fn forget_origin_erases_all_users_under_removed_workspace_without_touching_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::new(temp.path().join("history"));
+        let team_a_user1 = Scope::new("https://team-a.example.com", "u1");
+        let team_a_user2 = Scope::new("https://team-a.example.com", "u2");
+        let solo_owner = Scope::new("solo://local", "u-solo");
+
+        store
+            .apply(&team_a_user1, observed("c1", vec![entry(1, None)]))
+            .unwrap();
+        store
+            .apply(&team_a_user2, observed("c2", vec![entry(2, None)]))
+            .unwrap();
+        store
+            .apply(&solo_owner, observed("c3", vec![entry(3, None)]))
+            .unwrap();
+
+        assert_eq!(store.state(&team_a_user1).unwrap().1.len(), 1);
+        assert_eq!(store.state(&team_a_user2).unwrap().1.len(), 1);
+        assert_eq!(store.state(&solo_owner).unwrap().1.len(), 1);
+
+        store.forget_origin("https://team-a.example.com").unwrap();
+
+        assert!(store.state(&team_a_user1).unwrap().1.is_empty());
+        assert!(store.state(&team_a_user2).unwrap().1.is_empty());
+        assert_eq!(store.state(&solo_owner).unwrap().1.len(), 1);
     }
 }

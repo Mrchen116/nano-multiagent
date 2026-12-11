@@ -27,6 +27,7 @@ import { ModelSetup } from './model-setup.js';
 import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
+import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { buildWorkerProbeEnv, configuredWorkerPath } from './service-path.js';
 import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
@@ -1352,6 +1353,12 @@ agentLifecycle = new NodeAgentLifecycle({
   resetHeartbeat: agentId => heartbeat.resetAgent(agentId),
   report: async report => { await relay.request('agent.lifecycle.report', {...report}, {priority:'control'}); },
 });
+const daemonModelImporter = createDaemonModelImporter({
+  configuration,
+  runtime,
+  dshHome: home,
+  isBusy: () => Boolean(updateHolding) || modelSetup.busy,
+});
 const localBridge = new LocalNodeBridge({
   configPath,
   nodeId: config.node.node_id,
@@ -1365,6 +1372,25 @@ const localBridge = new LocalNodeBridge({
   refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
   updateHolding: () => Boolean(updateHolding),
   updateRuntimeSettings: applyNodeRuntimeSettings,
+  importModels: async input => {
+    if (updateHolding || modelSetup.busy) {
+      throw Object.assign(new Error('节点正在执行模型变更或更新，请稍后重试'), { error_code: 'node_busy' });
+    }
+    admissions++;
+    try {
+      return await daemonModelImporter(input);
+    } finally {
+      admissions--;
+    }
+  },
+  syncAgentKnowledge: async ({ target_agent_id, custom_knowledge }) => {
+    const next = await configuration.setAgentKnowledge(target_agent_id, custom_knowledge);
+    if (!next) return { synced: false };
+    await runtime.request('configuration.apply', next);
+    const live = agents.find(agent => agent.agentId === target_agent_id);
+    if (live) Object.assign(live, next);
+    return { synced: true };
+  },
   activeTasks: () => {
     let runningSessions = 0;
     for (const set of runningSessionsByPartition.values()) runningSessions += set.size;

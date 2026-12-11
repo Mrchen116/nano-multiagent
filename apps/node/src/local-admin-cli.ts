@@ -56,6 +56,26 @@ const handlers = {
     const {resolveLocalWorkspaceTarget} = await import('./local-admin.js');
     return resolveLocalWorkspaceTarget({...opts, ownerId:opts.ownerId ?? '', agentId:input.agent_id, targetPath:input.target_path, mode:input.mode});
   }),
+  'inspect-solo-assets': handle('inspect-solo-assets', async (_, opts) => {
+    const {inspectSoloAssets} = await import('./solo-bridge.js');
+    return inspectSoloAssets(opts);
+  }),
+  'import-solo-models': handle('import-solo-models', async (input, opts) => {
+    const {importSoloModels} = await import('./solo-bridge.js');
+    return importSoloModels(input, opts);
+  }),
+  'prepare-solo-agent-clone': handle('prepare-solo-agent-clone', async (input, opts) => {
+    const {prepareSoloAgentClone} = await import('./solo-bridge.js');
+    return prepareSoloAgentClone(input, opts);
+  }),
+  'finalize-solo-agent-clone': handle('finalize-solo-agent-clone', async (input, opts) => {
+    const {finalizeSoloAgentClone} = await import('./solo-bridge.js');
+    return finalizeSoloAgentClone(input, opts);
+  }),
+  'cleanup-solo-agent-clone': handle('cleanup-solo-agent-clone', async (input, opts) => {
+    const {cleanupSoloAgentClone} = await import('./solo-bridge.js');
+    return cleanupSoloAgentClone(input, opts);
+  }),
 } satisfies Record<LocalAdminCommand, (input: unknown, opts: Options) => Promise<unknown>>;
 
 /** Execute a local-admin command and write its single JSON result to the parent process. */
@@ -65,7 +85,13 @@ export async function runLocalAdminCli(words: string[], opts: Options): Promise<
     if (!key) throw new LocalAdminHttpError(400, 'unknown_subcommand', `Unknown local-admin subcommand: ${words.join(' ')}`);
     if (!opts.origin) throw new LocalAdminHttpError(400, 'invalid_origin', 'local-admin requires --origin <IM URL>');
     let input: unknown = {};
-    if (key !== 'inspect' && key !== 'supervise' && key !== 'refresh-workers' && !process.stdin.isTTY) {
+    if (
+      key !== 'inspect' &&
+      key !== 'supervise' &&
+      key !== 'refresh-workers' &&
+      key !== 'inspect-solo-assets' &&
+      !process.stdin.isTTY
+    ) {
       const chunks: Buffer[] = [];
       for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
       const raw = Buffer.concat(chunks).toString('utf8').trim();

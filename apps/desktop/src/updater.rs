@@ -26,8 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
-// Changing the Windows downloader or adding Solo local IM / LAN + Tailscale supervision requires an installer update on older shells.
-pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 5 } else { 4 };
+// Changing the Windows downloader or adding multi-workspace concurrent keepalive & Solo->Team bridge/Docker export requires an installer update on older shells.
+pub const CURRENT_DESKTOP_SHELL_PROTOCOL: u64 = if cfg!(target_os = "windows") { 6 } else { 5 };
 pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
@@ -511,6 +511,28 @@ pub fn on_server_switched(state: &Arc<HostSharedState>, previous_origin: &str, n
     tokio::spawn(async move {
         let _ = check_for_updates(state_clone, false).await;
     });
+}
+
+/// Completely purge updater runtime state, UI origin pointers, and cached manifest offer for a removed workspace.
+pub fn forget_origin(state: &HostSharedState, storage_key: &str) {
+    cancel_origin_tasks(state, storage_key);
+    state.updater.by_origin.lock().unwrap().remove(storage_key);
+    state
+        .updater
+        .startup_backups
+        .lock()
+        .unwrap()
+        .remove(storage_key);
+    let mut ui = read_ui_active_file(&state.paths);
+    let removed = ui.origins.remove(storage_key).is_some()
+        | ui.previous_ui.remove(storage_key).is_some()
+        | ui.just_updated.remove(storage_key).is_some()
+        | ui.rollback_blocked.remove(storage_key).is_some()
+        | ui.deferred_auto.remove(storage_key).is_some();
+    if removed {
+        let _ = write_ui_active_file(&state.paths, &ui);
+    }
+    let _ = fs::remove_file(advertised_manifest_path(&state.paths, storage_key));
 }
 
 pub fn build_updater_snapshot(state: &HostSharedState) -> DesktopUpdaterSnapshot {
@@ -1368,7 +1390,9 @@ pub fn rollback_startup_promotion_if_needed(state: &HostSharedState, im_origin: 
         state.seed_archives_dir.as_deref(),
     );
     state.updater.reload_generation.fetch_add(1, Ordering::SeqCst);
-    state.ui_bridge.reload_webview(None);
+    if state.host_config.read().unwrap().storage_key() == im_origin {
+        state.ui_bridge.reload_webview(None);
+    }
     notify_ui_updater_changed(state, im_origin);
     append_host_log(
         Some(&state.paths),
@@ -1785,7 +1809,10 @@ impl Drop for SoloUpdatePauseGuard<'_> {
 }
 
 fn refresh_solo_notification_daemon(state: &HostSharedState) {
-    let runtime_origin = state.host_config.read().unwrap().runtime_im_origin();
+    if !state.host_config.read().unwrap().is_solo() {
+        return;
+    }
+    let runtime_origin = state.active_solo_runtime_origin();
     let daemon_session = state
         .sessions
         .read()
@@ -2010,7 +2037,7 @@ fn spawn_solo_task_drain_poller(
                 resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()),
             ) {
                 let paths_cl = state.paths.clone();
-                let runtime_cl = cfg.runtime_im_origin();
+                let runtime_cl = state.active_solo_runtime_origin();
                 if let Ok(Ok(inspected)) = tokio::task::spawn_blocking(move || {
                     crate::local_node::run_local_admin_sync(
                         &paths_cl,
@@ -2747,7 +2774,7 @@ mod tests {
     fn validates_manifests_and_classifies_hot_bundle_vs_installer_across_platforms() {
         assert_eq!(
             CURRENT_DESKTOP_SHELL_PROTOCOL,
-            if cfg!(target_os = "windows") { 5 } else { 4 }
+            if cfg!(target_os = "windows") { 6 } else { 5 }
         );
         let trusted = TrustedReleaseConfig::default();
         let mac_v1 = sample_manifest("desktop-darwin-arm64", "desktop-darwin-arm64.json", "Crewden-Desktop-arm64.dmg", CURRENT_DESKTOP_SHELL_PROTOCOL);

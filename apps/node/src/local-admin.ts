@@ -1,4 +1,6 @@
-import { localBridgeRequests, localBridgeReplies, localPingReply } from '@nano/product-contracts/desktop-local-wire';
+import {
+  localBridgeRequests, localBridgeReplies, localPingReply, type LocalAdminOutput,
+} from '@nano/product-contracts/desktop-local-wire';
 import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -220,11 +222,12 @@ function sameEnvironment(
   return aKeys.every(key => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key]);
 }
 
-type BridgeRuntimeUpdateOutcome =
+export type BridgeRuntimeUpdateOutcome =
   | { ok: true; worker_runtimes: WorkerRuntimeCatalogItem[]; tool_approval_model: string | null }
   | { ok: false; status: number; code: string; message: string };
 
-async function requestBridgeUpdateRuntimeSettings(
+/** Request an online hot update of `worker_runtimes` / `tool_approval_model` over `LocalNodeBridge` IPC. */
+export async function requestBridgeUpdateRuntimeSettings(
   configPath: string,
   ownerId: string,
   patch: { worker_runtimes?: WorkerRuntime[]; tool_approval_model?: string | null },
@@ -285,6 +288,136 @@ async function requestBridgeUpdateRuntimeSettings(
         }
         socket.end();
       }
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+export type BridgeImportModelsOutcome =
+  | {
+      ok: true;
+      result: Omit<LocalAdminOutput<'import-solo-models'>, 'ok' | 'hot_reloaded'>;
+    }
+  | { ok: false; status: number; code: string; message: string };
+
+/** Request an online hot import of Solo model services over `LocalNodeBridge` IPC. */
+export async function requestBridgeImportModels(
+  configPath: string,
+  ownerId: string,
+  providers: readonly unknown[],
+  credentials: Record<string, unknown>,
+  timeoutMs = 15_000,
+): Promise<BridgeImportModelsOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeImportModelsOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'import-models',
+          method: localBridgeRequests.importModels.shape.method.value,
+          ownerId,
+          providers,
+          credentials,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      clearTimeout(timer);
+      try {
+        const frame: unknown = JSON.parse(buf.slice(0, nl));
+        const success = localBridgeReplies.importModels.safeParse(frame);
+        const failure = localBridgeReplies.failure.safeParse(frame);
+        if (success.success && success.data.id === 'import-models') {
+          resolvePromise({ ok: true, result: success.data.result });
+        } else if (failure.success && failure.data.id === 'import-models') {
+          const { code, message } = failure.data;
+          const status =
+            code === 'foreign_owner'
+              ? 403
+              : code === 'node_busy' || code === 'node_updating' || code === 'conflict' || code === 'in_use'
+                ? 409
+                : 500;
+          resolvePromise({ ok: false, status, code, message });
+        } else {
+          resolvePromise(null);
+        }
+      } catch {
+        resolvePromise(null);
+      }
+      socket.end();
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise(null);
+    });
+  });
+}
+
+export type BridgeSyncKnowledgeOutcome =
+  | { ok: true; synced: boolean }
+  | { ok: false; status: number; code: string; message: string };
+
+/** Request an online serialized update of file-owned `knowledge` on a newly cloned agent over `LocalNodeBridge` IPC. */
+export async function requestBridgeSyncAgentKnowledge(
+  configPath: string,
+  ownerId: string,
+  targetAgentId: string,
+  customKnowledge: unknown,
+  timeoutMs = 10_000,
+): Promise<BridgeSyncKnowledgeOutcome | null> {
+  const endpoint = localNodeBridgeEndpoint(configPath);
+  return new Promise<BridgeSyncKnowledgeOutcome | null>(resolvePromise => {
+    const socket = net.connect(endpoint);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolvePromise(null);
+    }, timeoutMs);
+    let buf = '';
+    socket.once('connect', () => {
+      socket.write(
+        JSON.stringify({
+          id: 'sync-agent-knowledge',
+          method: localBridgeRequests.syncAgentKnowledge.shape.method.value,
+          ownerId,
+          target_agent_id: targetAgentId,
+          custom_knowledge: customKnowledge,
+        }) + '\n',
+      );
+    });
+    socket.on('data', chunk => {
+      buf += chunk.toString('utf8');
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      clearTimeout(timer);
+      try {
+        const frame: unknown = JSON.parse(buf.slice(0, nl));
+        const success = localBridgeReplies.syncAgentKnowledge.safeParse(frame);
+        const failure = localBridgeReplies.failure.safeParse(frame);
+        if (success.success && success.data.id === 'sync-agent-knowledge') {
+          resolvePromise({ ok: true, synced: success.data.result.synced });
+        } else if (failure.success && failure.data.id === 'sync-agent-knowledge') {
+          const { code, message } = failure.data;
+          const status = code === 'foreign_owner' ? 403 : code === 'node_busy' ? 409 : 500;
+          resolvePromise({ ok: false, status, code, message });
+        } else {
+          resolvePromise(null);
+        }
+      } catch {
+        resolvePromise(null);
+      }
+      socket.end();
     });
     socket.on('error', () => {
       clearTimeout(timer);

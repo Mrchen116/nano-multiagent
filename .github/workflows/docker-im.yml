@@ -119,6 +119,9 @@ jobs:
           COOKIES="$(mktemp /tmp/crewden-cookies.XXXXXX.txt)"
           CLI_CONTAINER="crewden-smoke-cli"
           CLI_VOLUME="crewden-smoke-cli-data"
+          SOLO_CONTAINER="crewden-smoke-solo"
+          MIG_WORK="$(mktemp -d /tmp/crewden-mig-smoke.XXXXXX)"
+          MIG_COMPOSE_PROJECT="crewden-mig-smoke"
 
           cleanup() {
             local status=$?
@@ -127,10 +130,22 @@ jobs:
               docker logs crewden-im 2>&1 || true
               echo "=== $CLI_CONTAINER logs ==="
               docker logs "$CLI_CONTAINER" 2>&1 || true
+              echo "=== $SOLO_CONTAINER logs ==="
+              docker logs "$SOLO_CONTAINER" 2>&1 || true
+              if [[ -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" ]]; then
+                echo "=== $MIG_COMPOSE_PROJECT compose logs ==="
+                CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
+                  -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" logs 2>&1 || true
+              fi
+            fi
+            if [[ -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" ]]; then
+              CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" \
+                -f "$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml" down -v --remove-orphans >/dev/null 2>&1 || true
             fi
             IM_PORT=18012 docker compose -f docker-compose.yml -f "$OVERRIDE" down -v --remove-orphans >/dev/null 2>&1 || true
-            docker rm -f "$CLI_CONTAINER" >/dev/null 2>&1 || true
+            docker rm -f "$CLI_CONTAINER" "$SOLO_CONTAINER" >/dev/null 2>&1 || true
             docker volume rm -f "$CLI_VOLUME" >/dev/null 2>&1 || true
+            sudo rm -rf "$MIG_WORK" >/dev/null 2>&1 || rm -rf "$MIG_WORK" >/dev/null 2>&1 || true
             rm -f "$OVERRIDE" "$COOKIES"
           }
           trap cleanup EXIT
@@ -231,5 +246,110 @@ jobs:
             --username root --password 'StrongPassword123!' --display-name Root
           curl -fsS http://localhost:18013/im/v1/auth/config | grep -q '"setup_required":false'
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:18013/)" = "200"
+
+          echo "8) Smoke-test Solo -> Docker migration package export & non-root UID 1000 boot"
+          mkdir -p "$MIG_WORK/solo-data/uploads" "$MIG_WORK/solo-data/message-images" "$MIG_WORK/solo-data/user-avatars" "$MIG_WORK/exports" "$MIG_WORK/extracted"
+          printf 'migrated-attachment-payload\n' > "$MIG_WORK/solo-data/uploads/sample-doc.txt"
+          printf 'migrated-image-bytes\n' > "$MIG_WORK/solo-data/message-images/sample-img.bin"
+          printf 'migrated-avatar-bytes\n' > "$MIG_WORK/solo-data/user-avatars/sample-avatar.bin"
+          sudo chown -R 1000:1000 "$MIG_WORK/solo-data" "$MIG_WORK/exports"
+
+          SOLO_SECRET="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          docker run -d --name "$SOLO_CONTAINER" \
+            -v "$MIG_WORK/solo-data:/data" \
+            -v "$MIG_WORK/exports:/exports" \
+            -e IM_SOLO_MODE=1 \
+            -e IM_HOST=127.0.0.1 \
+            -e IM_PORT=8011 \
+            -e IM_PUBLIC_URL=http://127.0.0.1:8011 \
+            -e IM_SOLO_BOOTSTRAP_SECRET="$SOLO_SECRET" \
+            "$IMAGE"
+
+          SOLO_CONV_ID="$(docker exec -e SOLO_SECRET="$SOLO_SECRET" "$SOLO_CONTAINER" node -e '
+            (async () => {
+              const base = "http://127.0.0.1:8011";
+              for (let i = 0; i < 30; i++) {
+                try {
+                  const h = await fetch(base + "/health");
+                  if (h.ok) break;
+                } catch {}
+                await new Promise(r => setTimeout(r, 500));
+              }
+              const bootRes = await fetch(base + "/im/v1/auth/solo-bootstrap", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "x-crewden-solo-bootstrap": process.env.SOLO_SECRET,
+                },
+                body: JSON.stringify({ display_name: "Solo Owner", locale: "zh-CN" }),
+              });
+              if (!bootRes.ok) throw new Error("solo-bootstrap failed: " + bootRes.status);
+              const boot = await bootRes.json();
+              const convRes = await fetch(base + "/im/v1/conversations", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: "Bearer " + boot.access_token,
+                },
+                body: JSON.stringify({ title: "Solo Migration Room", type: "group", participants: [], visibility: "private" }),
+              });
+              if (!convRes.ok) throw new Error("createConversation failed: " + convRes.status);
+              const conv = await convRes.json();
+              const msgRes = await fetch(base + "/im/v1/conversations/" + conv.id + "/messages", {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  authorization: "Bearer " + boot.access_token,
+                },
+                body: JSON.stringify({ sender_user_id: boot.user.id, sender_type: "user", content: "Solo migration history survives!" }),
+              });
+              if (!msgRes.ok) throw new Error("createMessage failed: " + msgRes.status);
+              process.stdout.write(conv.id);
+            })().catch(err => { console.error(err); process.exit(1); });
+          ')"
+          test -n "$SOLO_CONV_ID"
+
+          EXPORT_JSON="$(printf '%s' '{"admin_username":"migrated_admin","admin_password":"MigratedPassword123!","public_url":"http://127.0.0.1:18014"}' | \
+            docker exec -i "$SOLO_CONTAINER" node /app/apps/im-server/lib/main.js export-migration \
+              --source-db /data/im_service.sqlite3 \
+              --output-dir /exports)"
+          echo "Migration export result: $EXPORT_JSON"
+          echo "$EXPORT_JSON" | grep -q '"ok":true'
+          docker rm -f "$SOLO_CONTAINER" >/dev/null 2>&1 || true
+
+          TAR_BALL="$(sudo sh -c 'ls "$1"/crewden-im-migration-*.tar.gz | head -n1' _ "$MIG_WORK/exports")"
+          sudo test -f "$TAR_BALL"
+          sudo chown "$(id -u):$(id -g)" "$TAR_BALL"
+          tar -xzf "$TAR_BALL" -C "$MIG_WORK/extracted"
+          chmod 600 \
+            "$MIG_WORK/extracted/crewden-im-migration/seed-data/im_service.sqlite3" \
+            "$MIG_WORK/extracted/crewden-im-migration/seed-data/.im_jwt_secret"
+
+          (
+            cd "$MIG_WORK/extracted/crewden-im-migration"
+            CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" up -d --pull never
+          )
+          wait_health "http://127.0.0.1:18014/health"
+
+          MIG_COMPOSE_FILE="$MIG_WORK/extracted/crewden-im-migration/docker-compose.yml"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im id -u)" = "1000"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/.im_jwt_secret)" = "600"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im stat -c '%a' /data/im_service.sqlite3)" = "600"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/uploads/sample-doc.txt)" = "migrated-attachment-payload"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/message-images/sample-img.bin)" = "migrated-image-bytes"
+          test "$(CREWDEN_IM_IMAGE="$IMAGE" IM_PORT=18014 docker compose -p "$MIG_COMPOSE_PROJECT" -f "$MIG_COMPOSE_FILE" exec -T crewden-im cat /data/user-avatars/sample-avatar.bin)" = "migrated-avatar-bytes"
+
+          curl -fsS http://127.0.0.1:18014/im/v1/auth/config | grep -q '"setup_required":false'
+
+          MIG_LOGIN="$(curl -fsS -X POST http://127.0.0.1:18014/im/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:18014' \
+            -H 'X-IM-Session: browser' \
+            -d '{"identifier":"migrated_admin","password":"MigratedPassword123!"}')"
+          echo "$MIG_LOGIN" | grep -q '"is_company_admin":true'
+          MIG_TOKEN="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).access_token)' "$MIG_LOGIN")"
+
+          MIG_MSGS="$(curl -fsS -H "Authorization: Bearer $MIG_TOKEN" "http://127.0.0.1:18014/im/v1/conversations/${SOLO_CONV_ID}/messages")"
+          echo "$MIG_MSGS" | grep -q 'Solo migration history survives!'
 
           echo "ALL DOCKER RUNTIME SMOKE TESTS PASSED!"

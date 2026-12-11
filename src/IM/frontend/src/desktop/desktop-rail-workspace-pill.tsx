@@ -1,0 +1,94 @@
+import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "../i18n";
+import { getDesktopWorkspaces, type DesktopWorkspaceItem } from "./desktop-api";
+import {
+  getDesktopImOrigin,
+  isDesktopClient,
+  isDesktopSoloMode,
+} from "./desktop-context";
+import { DesktopWorkspaceSwitchDialog } from "./desktop-workspace-switch-dialog";
+import "./desktop.css";
+
+function shortOriginLabel(origin: string | null): string {
+  if (!origin) return "Team";
+  try {
+    return new URL(origin).hostname;
+  } catch {
+    return origin;
+  }
+}
+
+/** Compact workspace capsule mounted right below the Crewden logo in `.im-shell-rail` on Desktop. */
+export function DesktopRailWorkspacePill() {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const text = (cn: string, en: string) => (zh ? cn : en);
+  const desktop = isDesktopClient();
+  const soloMode = isDesktopSoloMode();
+  const [open, setOpen] = useState(false);
+  const [activeItem, setActiveItem] = useState<DesktopWorkspaceItem | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      const snap = await getDesktopWorkspaces();
+      const found =
+        snap.items.find((item) => item.is_active) ??
+        snap.items.find((item) => item.storage_key === snap.active_storage_key) ??
+        null;
+      setActiveItem(found);
+    } catch {
+      // Keep fallback label when /desktop/v1/workspaces is not mocked in unit tests.
+    }
+  }, [desktop]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    void refresh();
+    const onUpdated = () => {
+      void refresh();
+    };
+    window.addEventListener("crewden:workspaces-updated", onUpdated);
+    return () => {
+      window.removeEventListener("crewden:workspaces-updated", onUpdated);
+    };
+  }, [desktop, refresh]);
+
+  if (!desktop) return null;
+
+  const fallbackLabel = soloMode
+    ? text("个人空间", "Personal")
+    : shortOriginLabel(getDesktopImOrigin());
+  const label =
+    activeItem?.mode === "solo"
+      ? activeItem.label || text("个人空间", "Personal")
+      : activeItem?.label || fallbackLabel;
+  const online = activeItem
+    ? activeItem.node_online ||
+      (activeItem.mode === "solo" && activeItem.solo_running)
+    : soloMode;
+
+  return (
+    <>
+      <button
+        type="button"
+        className="desktop-rail-workspace-pill"
+        data-testid="desktop-rail-workspace-switcher"
+        title={
+          soloMode
+            ? text("当前：个人空间（点击切换或加入团队）", "Personal space — click to switch")
+            : `${label} (${getDesktopImOrigin() ?? ""})`
+        }
+        aria-label={`${label} · ${text("切换空间", "Switch workspace")}`}
+        onClick={() => setOpen(true)}
+      >
+        <span
+          className={`desktop-status-dot${online ? " online" : ""}`}
+          aria-hidden="true"
+        />
+        <span className="desktop-rail-workspace-pill-text">{label}</span>
+      </button>
+      <DesktopWorkspaceSwitchDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
