@@ -27,7 +27,7 @@ export class UsageStore {
  }
  close(){if(!this.closed){this.closed=true;this.db.close();}}
  private authorization(owner:string){return this.db.prepare('SELECT * FROM consent WHERE owner=? AND enabled=1 AND receiver=?').get(owner,this.receiver) as Consent|undefined;}
- state(owner:string):UsageConsent {const c=this.authorization(owner);return {enabled:!!c,available:!!this.receiver,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:c?.subject??'',suspended:false};}
+ state(owner:string):UsageConsent & {since:string} {const c=this.authorization(owner);return {enabled:!!c,available:!!this.receiver,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:c?.subject??'',suspended:false,since:c?.since??''};}
  states(){return (this.db.prepare('SELECT owner FROM consent WHERE enabled=1').all() as {owner:string}[]).map(r=>({owner:r.owner,...this.state(r.owner)}));}
  consent(owner:string,enabled:boolean):UsageConsent {
   if(enabled&&!this.receiver)throw new Error('receiver_unavailable');
@@ -37,7 +37,7 @@ export class UsageStore {
    this.db.prepare('INSERT OR REPLACE INTO consent VALUES(?,?,?,?,?)').run(owner,this.receiver,enabled?randomUUID():'',new Date().toISOString(),enabled?1:0);
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
-  if(enabled)this.metric(owner,'consent_started',1,'consent');return this.state(owner);
+  if(enabled)try{this.metric(owner,'consent_started',1,'consent');}catch{/* Consent persistence must not depend on statistics capacity. */}return this.state(owner);
  }
  private key(r:UsageDaily){return [r.subject_id,r.day,r.channel,r.version,r.platform,r.mode].join('|');}
  metric(owner:string,metric:UsageMetric,value=1,eventKey?:string,meta:Meta={},at=Date.now(),replace=false) {

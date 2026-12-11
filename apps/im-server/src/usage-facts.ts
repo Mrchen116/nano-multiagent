@@ -3,14 +3,15 @@ import { all, one, type ImContext, type Row } from './context.js';
 
 /** Project existing product facts to a fixed vocabulary before sending anything to the worker. */
 export class UsageFacts {
- private starts=new Map<string,{at:number;first:boolean;initiator?:string}>();
+ private starts=new Map<string,{at:number;first:boolean;generation:string;initiator?:string}>();
  constructor(private ctx:ImContext){}
  private emit(owner:string,metric:UsageMetric,key:string,value=1,at=Date.now()) {this.ctx.usage?.metric(owner,metric,value,key,{mode:this.ctx.soloMode?'personal':'team'},at);}
- private agent(id:string){return one(this.ctx.db,'SELECT owner_id,work_mode,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
+ private agent(id:string){return one(this.ctx.db,'SELECT owner_id,work_mode,main_runtime,default_model,EXISTS(SELECT 1 FROM personal_agent_bindings b WHERE b.agent_id=p.agent_id) AS binding_id FROM agent_profiles p WHERE agent_id=?',id);}
  private active(owner:string){return this.ctx.usage?.state(owner).enabled;}
- private start(owner:string,key:string,at:number){if(this.starts.size>=1000)this.starts.delete(this.starts.keys().next().value!);this.starts.set(key,{at,first:false});this.emit(owner,'runs_started',`start:${key}`,1,at);}
- private first(owner:string,key:string,at:number){const start=this.starts.get(key);if(!start||start.first)return;start.first=true;this.emit(owner,'first_response_ms',`first:${key}`,Math.max(0,Math.min(86_400_000,at-start.at)),at);this.emit(owner,'first_response_samples',`first-count:${key}`,1,at);}
+ private start(owner:string,key:string,at:number){if(this.starts.size>=1000)this.starts.delete(this.starts.keys().next().value!);if(!this.ctx.usage?.accepts(owner,at))return;this.starts.set(key,{at,first:false,generation:this.ctx.usage.state(owner).generation});this.emit(owner,'runs_started',`start:${key}`,1,at);}
+ private first(owner:string,key:string,at:number){const start=this.starts.get(key);if(!start||start.first||start.generation!==this.ctx.usage?.state(owner).generation)return;start.first=true;this.emit(owner,'first_response_ms',`first:${key}`,Math.max(0,Math.min(86_400_000,at-start.at)),at);this.emit(owner,'first_response_samples',`first-count:${key}`,1,at);}
  private finish(owner:string,key:string,status:string,elapsed:unknown,at:number){
+  const live=this.starts.get(key);if(!live||live.generation!==this.ctx.usage?.state(owner).generation)return;
   const metric:UsageMetric=/cancel|abort|interrupt/.test(status)?'runs_cancelled':/fail|error/.test(status)?'runs_failed':'runs_completed';this.emit(owner,metric,`end:${key}`,1,at);
   const start=this.starts.get(key);const duration=typeof elapsed==='number'?elapsed:start?at-start.at:undefined;
   if(duration!==undefined&&Number.isFinite(duration)&&duration>=0){this.emit(owner,'duration_ms',`duration:${key}`,Math.min(86_400_000,Math.round(duration)),at);this.emit(owner,'duration_samples',`duration-count:${key}`,1,at);}
@@ -27,7 +28,7 @@ export class UsageFacts {
  work(node:string,journal:string,e:Row){try {
   if(!this.ctx.usage?.anyEnabled())return;
   const a=this.agent(e.root_agent_id);if(!a||!this.active(a.owner_id))return;
-  const at=e.observed_at?Date.parse(e.observed_at):Date.now();if(!Number.isFinite(at))return;
+  const at=e.observed_at?Date.parse(e.observed_at):Date.now();if(!Number.isFinite(at)||!this.ctx.usage?.accepts(a.owner_id,at))return;
   const p=e.payload??{},key=`work:${e.session_id}:${e.turn_id??p.turn_id??''}`,event=`${node}:${journal}:${e.seq}`;
   const session=one(this.ctx.db,'SELECT scope,payload FROM agent_work_sessions WHERE session_id=?',e.session_id);
   if(session?.scope==='worker'){if(e.type==='worker_state'&&['completed','failed','cancelled'].includes(p.status))this.emit(a.owner_id,'worker_runs',`worker:${e.session_id}`,1,at);return;}
@@ -56,7 +57,7 @@ export class UsageFacts {
   const user=one(this.ctx.db,'SELECT username FROM users WHERE id=?',m.sender_user_id);const id=String(user?.username??'').replace(/^agent:/,'');const a=this.agent(id);
   if(!a||a.work_mode!=='single_thread'||!this.active(a.owner_id))return;
   const key=`chat:${frame.message_id}`;
-  if(frame.event_type==='message.created'&&m.delivery_status==='running'){this.start(a.owner_id,key,at);this.emit(a.owner_id,'agents_used',`agent:${id}:${new Date(at).toISOString().slice(0,10)}`,1,at);}
+  if(frame.event_type==='message.created'&&m.delivery_status==='running'){this.start(a.owner_id,key,at);if(['dsh','codex','claude','antigravity'].includes(a.main_runtime))this.emit(a.owner_id,a.main_runtime,`engine:${key}`,1,at);if(a.default_model)this.emit(a.owner_id,modelCategory(a.default_model),`model:${key}`,1,at);this.emit(a.owner_id,'agents_used',`agent:${id}:${new Date(at).toISOString().slice(0,10)}`,1,at);}
   if(frame.event_type==='message.delta')this.first(a.owner_id,key,at);
   if(frame.event_type==='message.completed')this.finish(a.owner_id,key,String(m.delivery_status),m.elapsed_ms,at);
   if(frame.event_type==='tool_call.completed')this.emit(a.owner_id,toolCategory(String(p.tool_call?.name??'')),`tool:${key}:${p.tool_call?.id}`,1,at);

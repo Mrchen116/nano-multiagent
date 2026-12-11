@@ -18,7 +18,7 @@ export class Usage {
  private id=0;
  private outstanding=0;
  private pending=new Map<number,Pending>();
- private states=new Map<string,UsageConsent>();
+ private states=new Map<string,UsageConsent & {since?:string}>();
  private paused=new Set<string>();
  private accepting=false;
  constructor(readonly options:UsageOptions,path:string){
@@ -45,11 +45,12 @@ export class Usage {
   if(!this.worker||this.outstanding>=256)return Promise.reject(new Error('usage_unavailable'));
   return new Promise((resolve,reject)=>{const id=++this.id;const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('usage_unavailable'));},2000);timer.unref();this.pending.set(id,{resolve,reject,timer});try{this.outstanding++;this.worker!.postMessage({id,op,args});}catch{this.outstanding--;clearTimeout(timer);this.pending.delete(id);reject(new Error('usage_unavailable'));}});
  }
+ accepts(owner:string,at=Date.now()){const s=this.states.get(owner);return this.state(owner).enabled&&!!s?.since&&at>=Date.parse(s.since);}
  anyEnabled(){return this.accepting&&[...this.states].some(([owner,s])=>s.enabled&&!this.paused.has(owner));}
  state(owner:string):UsageConsent {const s=this.states.get(owner);return {enabled:!!s?.enabled&&!this.paused.has(owner)&&this.accepting,available:!!this.receiver&&this.accepting,receiver:this.receiver,policy_version:usagePolicyVersion,retention_days:90,scope:'current_server_account',generation:s?.generation??'',suspended:this.paused.has(owner)};}
  async consent(owner:string,enabled:boolean){
   if(!enabled){this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
-  const s=await this.request<UsageConsent>('consent',[owner,enabled]);this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
+  const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled]);this.states.set(owner,s);this.paused.delete(owner);return this.state(owner);
  }
  metric(owner:string,metric:UsageMetric,value=1,key?:string,meta:{mode?:'personal'|'team';platform?:UsageDaily['platform'];version?:string}={},at=Date.now(),replace=false){if(!this.state(owner).enabled)return;void this.request('metric',[owner,metric,value,key,meta,at,replace]).catch(()=>{});}
  activity(owner:string,p:UsageActivity,mode:'personal'|'team'){const state=this.state(owner);if(!state.enabled||state.generation!==p.generation)return;void this.request('activity',[owner,p,mode]).catch(()=>{});}
