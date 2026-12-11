@@ -1,34 +1,10 @@
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { canonicalAgentConfiguration } from '@nano/product-contracts/configuration';
 import { NodeConfiguration } from '../src/configuration.js';
-
-// Node generally allows delete sharing. FileShare.Read models an editor or scanner that denies it.
-async function holdFile(path: string) {
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
-    "$ErrorActionPreference = 'Stop'",
-    "$held = [IO.File]::Open($env:NANO_HELD_FILE, 'Open', 'Read', 'Read')",
-    "[Console]::WriteLine('held')",
-    '[void][Console]::ReadLine()',
-    '$held.Dispose()',
-  ].join('; ')], { env: {...process.env, NANO_HELD_FILE: path}, windowsHide: true });
-  const exited = once(child, 'close');
-  try {
-    const first = await Promise.race([once(child.stdout, 'data'), exited]);
-    expect(String(first[0]).trim()).toBe('held');
-  } catch (error) {
-    child.stdin.end();
-    throw error;
-  }
-  return async () => {
-    if (!child.stdin.writableEnded) child.stdin.end('\n');
-    await exited;
-  };
-}
+import { holdFile } from './windows-file-lock.js';
 
 it.runIf(process.platform === 'win32')('retries workspace and home locks and resumes a partially detached deletion', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nano-directory-lock-'));
@@ -63,12 +39,13 @@ it.runIf(process.platform === 'win32')('retries workspace and home locks and res
     const stash = join(dirname(workspace!.path), '.nano-delete-' + operationId);
     expect(await readFile(join(stash, 'note'), 'utf8')).toBe('workspace');
     expect(await readFile(role, 'utf8')).toBe('role');
-    const restored = await NodeConfiguration.read(path);
+    const restored = await NodeConfiguration.read(path, new Map([[target.agent_id, false]]));
     expect(restored.current(target.agent_id)).toBeDefined();
 
     setTimeout(release[1]!, 150);
     await restored.removeAgent(target.agent_id, operationId, workspace, () => []);
     expect((await NodeConfiguration.read(path)).current(target.agent_id)).toBeUndefined();
+    await expect(stat(workspace!.path)).rejects.toMatchObject({code: 'ENOENT'});
     await expect(stat(stash)).rejects.toMatchObject({code: 'ENOENT'});
     await expect(stat(home)).rejects.toMatchObject({code: 'ENOENT'});
   } finally {

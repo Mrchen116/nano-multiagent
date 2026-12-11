@@ -20,6 +20,7 @@ import {
   createHash,
 } from "node:crypto";
 import { expect, it } from "vitest";
+import { holdFile } from './windows-file-lock.js';
 import { bindDevice } from "../src/device-binding.js";
 import { NodeConfiguration } from "../src/configuration.js";
 const canonical = (value: object) =>
@@ -175,6 +176,18 @@ it("recovers a committed binding after a lost response and preserves the prior o
         await readFile(join(home, "device-binding-operation.json"), "utf8"),
       ).operation_id,
     ).toBe("op");
+    if (process.platform === 'win32') {
+      const release = await holdFile(join(runtime, 'old-history'));
+      try {
+        await expect(bindDevice(config, options)).rejects.toMatchObject({code: expect.stringMatching(/^(EPERM|EBUSY|EACCES)$/)});
+        expect((await NodeConfiguration.read(path)).value.node.user_id).toBe('old-owner');
+        const operation = JSON.parse(await readFile(join(home, 'device-binding-operation.json'), 'utf8'));
+        expect(operation.archive_path).toBeTruthy();
+        expect(await readFile(join(runtime, 'old-history'), 'utf8')).toBe('preserve');
+      } finally {
+        await release();
+      }
+    }
     expect(await bindDevice(config, options)).toEqual({
       nodeId: "device",
       ownerId: "new-owner",
