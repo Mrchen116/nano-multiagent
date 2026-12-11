@@ -58,3 +58,7 @@ M1-fix 将 ACP 默认探测预算改为 30s（Codex/Claude 原预算不变），
 R1 实测发现：只改 IM 的等待计时仍不足。未带 deadline_at 的请求在 Channels 中仅保留10s关联ID，30s后节点回包被当新请求重写ID，IM拒绝为 unsupported_message_type，最后60s超时；HTTP route仍有20s预算，会将最终错误显示成保存超时。修正为探测类请求携带60s deadline_at（复用既有relay寿命机制）且HTTP route使用同一预算；NodeRpc实际发帧断言与HTTP route延迟35s回归保护该链路。
 
 R1 还发现刷新失败后编辑成功仍残留旧红色错误。保存成功现在清理该错误；现有编辑恢复测试扩展为刷新传输失败→编辑成功→无过期错误→继续。
+
+## 最终验证
+
+独立审查在147fb8cb2确认两个发现关闭并返回Approved。实际12000ms慢请求保存成功（12105ms）；35000ms fixture在30042.8ms返回明确未就绪而非HTTP504；重试正常完成；网络失败后编辑恢复清理旧错误并保留草稿。最终相关后端59 tests、前端39 tests通过。详情和边界见 [review.md](review.md)。本任务隔离服务已回收，开发worktree保留。
