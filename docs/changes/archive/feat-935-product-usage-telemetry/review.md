@@ -52,6 +52,9 @@
 - iOS：最终门控/实际 Session/IMClient 切账号/401 回归 5/5，`/tmp/feat935-ios-bound-tests.xcresult`；最终受控失败真实 UI 1/1，`/tmp/feat935-ios-bound-retry-journey.xcresult`；代理 `/tmp/feat935-runtime/ios-retry.log` 最后三条为 true(503)、true(200)、false(200)。
 - 架构依赖、契约库存、生成契约、文档与归档检查按最终交付提交执行；新入口仅增加既有公开 product-contracts exports 的明确登记，不放宽 DSH 边界。
 - PR CI 收尾：修正依赖登记换行格式；Windows 安装包检查暴露目标分支已有更新测试仍写死 shell protocol 3，而当前 Windows 为 6。仅将该夹具改为引用既有 `DESKTOP_SHELL_PROTOCOL` 常量，本地 publication 回归 4 passed / 1 Windows-only skipped（`/tmp/feat935-ci-publication-local.log`），不改运行时或已验收交互。
+- 全量 CI 另暴露目标分支重构遗留夹具：CLI onEnd 缺少已有 usage 参数，Desktop mock 指向迁移前重导出，MCP 子进程启动了重导出文件，聊天卡片把完整输出断言在摘要，ready CLI 引导假定仍停留连接页。冻结 `08189f64a` 仅对齐这些测试的现有契约；先复现 `/tmp/feat935-ci-local-worker-before.log`，后端 27 passed `/tmp/feat935-ci-fixtures-after.log`、前端 13 passed `/tmp/feat935-ci-web-fixture.log`、架构测试 `/tmp/feat935-ci-fixture-architecture.log`。不改产品实现、不删除安全或原始结果断言。
+- CI 增量独立审查在 `08189f64a` 返回 Changes Requested：publication 夹具缺少当前 layout 检查需要的 fastify/sharp，先前通过借用了宿主模块，不能作为隔离通过证据。`139182076` 在出版测试归档内补齐最小模块，不改生产原生依赖 smoke；Node 24.22.1 + `env -u NODE_PATH node node_modules/vitest/vitest.mjs run apps/node/tests/desktop-update-publication.test.ts` 得 4 passed / 1 Windows-only skipped，`/tmp/feat935-ci-publication-isolated.log` 为替代证据。
+- 同一独立代码审查者对 `139182076` closure 返回 **Approved** 并关闭上述 finding；亲自无 NODE_PATH 复跑 4 passed / 1 skipped，确认生产校验及并发、锁、损坏恢复断言未放宽。其余 CI 测试增量沿用其独立通过结论，既有运行时与产品旅程证据继续有效。
 - 首轮隔离栈能力探测出现 7s 超时；保留 `/tmp/feat935-runtime/gateway-initial.log`，未扩大本任务修复。重新建立完整隔离栈后就绪，真实聊天及接收证据成立。
 
 ## 原始旅程产物
