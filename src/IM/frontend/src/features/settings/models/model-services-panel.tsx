@@ -458,15 +458,18 @@ export function ModelServicesPanel({ node, initialAdd = false, formId, onPrimary
     </div>}
   </>;
   return <div className="model-services">
-    {proxyState === 'open' && <ModelProxyDialog node={node} onClose={() => {
-      setProxyState(null);
-      proxyTrigger.current?.focus();
-    }} onSaved={() => {
-      setError(null); setDiscoverError(null); setNotice('');
-      setProxyState('waiting');
-      void cache.invalidateQueries({queryKey:['desktop','local-node',userId]});
-      void cache.invalidateQueries({queryKey:['onboarding',userId]});
-    }} />}
+    {proxyState === 'open' && <ModelProxyDialog
+      node={node}
+      onClose={() => setProxyState(null)}
+      restoreFocus={() => proxyTrigger.current?.focus()}
+      onSaved={() => {
+        proxyTrigger.current = null;
+        setError(null); setDiscoverError(null); setNotice('');
+        setProxyState('waiting');
+        void cache.invalidateQueries({queryKey:['desktop','local-node',userId]});
+        void cache.invalidateQueries({queryKey:['onboarding',userId]});
+      }}
+    />}
     {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{!draft && addButton}</header>}
     {children}
     {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => setAccessMethod('api')}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><Sparkles size={14} aria-hidden="true" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}

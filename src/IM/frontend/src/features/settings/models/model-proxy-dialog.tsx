@@ -30,10 +30,11 @@ function safeAddress(value: string) {
 }
 
 /** Edit only the selected managed node, without passing model credentials into the dialog. */
-export function ModelProxyDialog({ node, onClose, onSaved }: {
+export function ModelProxyDialog({ node, onClose, onSaved, restoreFocus }: {
   node: OnboardingNode;
   onClose: () => void;
   onSaved: () => void;
+  restoreFocus: () => void;
 }) {
   const owner = useAuthStore(s => s.user!.owner_id);
   const desktop = isDesktopClient();
@@ -123,7 +124,13 @@ export function ModelProxyDialog({ node, onClose, onSaved }: {
   return <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="model-discovery-backdrop" />
-      <Dialog.Content className="model-services model-discovery-dialog model-proxy-dialog">
+      <Dialog.Content
+        className="model-services model-discovery-dialog model-proxy-dialog"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          restoreFocus();
+        }}
+      >
         <Dialog.Title>{text('网络代理', 'Network proxy')}</Dialog.Title>
         <Dialog.Description className="model-hint">{description}</Dialog.Description>
         {initial && proxy && <fieldset className="model-fields" disabled={saving}>

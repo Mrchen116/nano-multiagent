@@ -231,10 +231,12 @@ it('fetches available models via independent read-only discover, filters, preser
   expect(within(screen.getByRole('alert')).queryByRole('button')).toBeNull();
   vi.mocked(setupNode).mockResolvedValueOnce({...snapshot, error: {code:'network_unreachable',message:'offline'}});
   await userEvent.click(screen.getByRole('button', { name: 'Fetch available models' }));
-  await userEvent.click(within(screen.getByRole('alert')).getByRole('button', {name: 'Configure network proxy'}));
+  const errorAction = within(screen.getByRole('alert')).getByRole('button', {name: 'Configure network proxy'});
+  await userEvent.click(errorAction);
   expect(await screen.findByRole('dialog')).toHaveTextContent('Studio computer');
   expect(inspectDesktopLocalNode).not.toHaveBeenCalled();
   await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(errorAction).toHaveFocus());
 
   // Successful discover opens modal, preserves unlisted manual model ("shared"), and adopts newly checked model.
   vi.mocked(setupNode).mockResolvedValueOnce({
@@ -322,7 +324,8 @@ it('rechecks ownership and preserves the edit when the selected computer is no l
   await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
   expect(await screen.findByRole('alert')).toHaveTextContent(/node/i);
   expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
-  await userEvent.keyboard('{Escape}');
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name:'Cancel'}));
+  await waitFor(() => expect(screen.getByRole('button', {name:'Configure network proxy'})).toHaveFocus());
   expect(screen.getByLabelText('API URL')).toHaveValue(service.base_url);
 });
 
