@@ -50,7 +50,9 @@ struct AgentProcessingFailedNoticeView: View {
             }
 
             if !isRecovered {
-                Text(L("原因：\(reason)", "Reason: \(reason)"))
+                Text(notice["retry_interrupted"].boolValue == true && !isRetrying
+                     ? L("上次重试已中断。请先检查工作记录，避免重复操作。", "The retry was interrupted. Check the work record before trying again to avoid repeating actions.")
+                     : L("原因：\(reason)", "Reason: \(reason)"))
                     .font(.caption)
                     .foregroundStyle(Color(red: 0.57, green: 0.25, blue: 0.05))
             }

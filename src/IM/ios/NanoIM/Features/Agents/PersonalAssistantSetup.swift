@@ -83,6 +83,14 @@ struct PersonalAssistantSetup: View {
     @State private var modelError: String?
     @State private var creationError: String?
     @State private var busy = false
+    @State private var runtimeCheck = RuntimeCheck()
+    @State private var verifiedSetupID: String?
+    private var candidate: RuntimeCandidate {
+        .init(node: draft.nodeID, runtime: draft.mainRuntime,
+              model: draft.mainRuntime == "dsh" ? "" : draft.defaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
+              setupOperationID: verifiedSetupID)
+    }
+    private var continuing: Bool { personal?.creation != nil && personal?.binding?.node_id == draft.nodeID }
     @State private var copyDone = false
     @State private var choosingAppearance = false
 
@@ -108,7 +116,7 @@ struct PersonalAssistantSetup: View {
     }
 
     private var canSubmit: Bool {
-        !busy && error == nil && modelError == nil && canSetIdentity
+        !runtimeCheck.busy && !busy && error == nil && modelError == nil && canSetIdentity
             && !(personal?.binding?.display_name ?? draft.name).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -138,6 +146,12 @@ struct PersonalAssistantSetup: View {
                 } else if let onboarding {
                     if canSetIdentity {
                         assistantIdentity
+                        if !continuing {
+                            RuntimeFeedback(client: client, check: runtimeCheck, intent: .create,
+                                            target: candidate.label(setup?.main_runtimes, defaultModel: setup?.default_model)) {
+                                Task { await create(allow: true) }
+                            }
+                        }
                         Button { Task { await create() } } label: {
                             primaryLabel(personal?.creation == nil ? L("创建个人助手", "Create personal assistant") : L("继续创建", "Resume setup"), symbol: "arrow.right")
                                 .opacity(canSubmit ? 1 : 0.45)
@@ -174,12 +188,14 @@ struct PersonalAssistantSetup: View {
         .navigationTitle(L("设置个人助手", "Set up your assistant")).navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear { restoreDraft() }
-        .onChange(of: draft) { saveDraft() }
+        .onChange(of: draft) { runtimeCheck.cancel(client); saveDraft() }
+        .onChange(of: draft.nodeID) { verifiedSetupID = nil }
+        .onDisappear { runtimeCheck.cancel(client) }
         .task(id: draft.nodeID) { setup = nil; modelError = nil; await readModel() }
         .task(id: phase) {
             guard phase == .active else { return }
             repeat {
-                if !busy { await refresh() }
+                if !busy && !runtimeCheck.busy { await refresh() }
                 try? await Task.sleep(for: .seconds(5))
             } while !Task.isCancelled
         }
@@ -338,7 +354,7 @@ struct PersonalAssistantSetup: View {
                 Label(setup.default_model, systemImage: "checkmark.circle").font(.subheadline)
             }
         }
-        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID) }
+        NavigationLink(L("设置模型服务", "Configure model services")) { ModelServicesView(client: client, nodeID: draft.nodeID, onVerified: { verifiedSetupID = $0 }) }
     }
 
     private func restoreDraft() {
@@ -411,12 +427,19 @@ struct PersonalAssistantSetup: View {
             modelError = error.localizedDescription
         }
     }
-    private func create() async {
+    private func create(allow: Bool = false) async {
         guard canSubmit, let state = personal else { return }
         refreshID = UUID()
-        busy = true; creationError = nil; error = nil
-        defer { busy = false }
-        let payload = draft.submission(for: state)
+        creationError = nil; error = nil
+        var receipt: JSONValue?
+        if !continuing {
+            guard let verified = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return }
+            receipt = verified
+        }
+        busy = true
+        defer { busy = false; runtimeCheck.finish() }
+        var payload = draft.submission(for: state)
+        payload["runtime_verification"] = receipt
         saveDraft()
         do {
             personal = try await client.send("/im/v1/personal-agent", body: payload)

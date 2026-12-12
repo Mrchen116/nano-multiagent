@@ -9,6 +9,8 @@ struct ModelServiceContractsTests {
         draft.display_name = "  新服务名称  "
         let data = try JSONEncoder().encode(draft.payload)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["action"] as? String == "verify_save")
+        #expect(body["operation_id"] as? String != nil)
         #expect(body["revision"] as? String == "original")
         #expect(body["provider"] as? String == "team")
         #expect(body["display_name"] as? String == "新服务名称")
@@ -62,7 +64,8 @@ struct ModelServiceContractsTests {
         let transport = ModelServiceTestTransport(responses: [
             try snapshotData(revision: "r1", operation: #"{"id":"own","state":"testing"}"#),
             try snapshotData(revision: "r1", operation: #"{"id":"own","state":"failed","error":{"code":"connection_failed","message":"Failed"}}"#),
-            try snapshotData(revision: "r2", operation: #"{"id":"retry","state":"succeeded"}"#)
+            try snapshotData(revision: "r1", operation: #"{"id":"own","state":"testing","phase":"verified"}"#),
+            try snapshotData(revision: "r2", operation: #"{"id":"own","state":"succeeded"}"#)
         ])
         let origin = URL(string: "https://im.example.test")!
         let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
@@ -72,7 +75,7 @@ struct ModelServiceContractsTests {
         state.open(try #require(state.status?.services.first))
         state.draft?.display_name = "新名称"
         await state.save()
-        #expect(state.trackedID == "own")
+        #expect(state.trackedID != nil)
         state.stopWaiting()
         #expect(!state.shouldPoll)
         #expect(!state.canWrite)
@@ -86,7 +89,57 @@ struct ModelServiceContractsTests {
         #expect(state.trackedID == nil)
         #expect(state.notice != nil)
         let actions = await transport.actions
-        #expect(actions == ["save", "status", "save"])
+        #expect(actions == ["verify_save", "status", "verify_save", "confirm_save"])
+    }
+
+    @MainActor @Test func unverifiedSaveRequiresExplicitChoiceAndDoesNotProvideSetupCredit() async throws {
+        let transport = ModelServiceTestTransport(responses: [
+            try snapshotData(revision: "r1", operation: #"{"id":"own","state":"testing","phase":"unverified"}"#),
+            try snapshotData(revision: "r2", operation: #"{"id":"own","state":"succeeded","unverified":true}"#)
+        ])
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
+        state.status = try snapshot(revision: "r1")
+        state.open(try #require(state.status?.services.first))
+        state.draft?.api_key = "edited"
+        await state.save()
+        #expect(state.canContinue)
+        #expect(state.draft?.api_key == "edited")
+        await state.confirmSave(allow: true)
+        #expect(state.verifiedSetupID == nil)
+        #expect(state.draft == nil)
+        let last = await transport.lastInput
+        #expect(last["allow_unverified"] == .bool(true))
+        #expect(last["action"] == .string("confirm_save"))
+        #expect(last["api_key"] == nil)
+    }
+
+    @MainActor @Test func customEngineFailureAndTimeoutStayBoundToTheCandidate() async throws {
+        let transport = ModelServiceTestTransport(responses: [
+            Data(#"{"status":"failed","code":"model_not_found"}"#.utf8),
+            Data(#"{"status":"timeout","ticket":"late"}"#.utf8),
+            Data(#"{"status":"verified","ticket":"ok"}"#.utf8)
+        ])
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let client = IMClient(baseURL: origin, session: session)
+        let check = RuntimeCheck()
+        let a = RuntimeCandidate(node: "node", runtime: "acp:office", model: "a", setupOperationID: "unrelated")
+        let b = RuntimeCandidate(node: "node", runtime: "acp:office", model: "b")
+        let failed = await check.authorize(client, candidate: a, allow: false)
+        #expect(failed == nil && !check.canContinue)
+        let body = await transport.lastInput
+        #expect(body["main_runtime"] == .string("acp:office"))
+        #expect(body["setup_operation_id"] == nil)
+        let timeout = await check.authorize(client, candidate: a, allow: false)
+        #expect(timeout == nil && check.canContinue)
+        let stale = await check.authorize(client, candidate: b, allow: true)
+        #expect(stale == nil)
+        let verified = await check.authorize(client, candidate: b, allow: false)
+        #expect(verified == .object(["ticket":.string("ok")]))
     }
 
     @MainActor @Test func overwrittenOperationRequiresReviewAndCanRecoverWithoutClaimingSuccess() async throws {
@@ -216,6 +269,8 @@ struct ModelServiceContractsTests {
 private actor ModelServiceTestTransport: HTTPTransport {
     var responses: [Data]
     var actions: [String] = []
+    var lastInput: [String:JSONValue] = [:]
+    private var operationID: String?
     init(responses: [Data]) { self.responses = responses }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
@@ -224,7 +279,11 @@ private actor ModelServiceTestTransport: HTTPTransport {
         } else {
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
             actions.append(input["action"]?.stringValue ?? "")
-            data = responses.removeFirst()
+            lastInput = input
+            if input["action"] == .string("verify_save") { operationID = input["operation_id"]?.stringValue }
+            if input["action"] == .string("confirm_save") { #expect(input["operation_id"]?.stringValue == operationID) }
+            let raw = responses.removeFirst()
+            data = operationID.map { Data(String(decoding: raw, as: UTF8.self).replacingOccurrences(of: "own", with: $0).utf8) } ?? raw
         }
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }

@@ -42,6 +42,22 @@ struct AgentConfigView: View {
     @State private var confirmLeave = false
     @State private var confirmScopeWiden = false
     @State private var confirmRuntimeSwitch = false
+    @State private var runtimeCheck = RuntimeCheck()
+    @State private var reconnecting = false
+    @State private var resetMessage: String?
+    @State private var switchMessage: String?
+    private var global: Bool { personal || config?.work_mode == "global" }
+    private var changesEngine: Bool {
+        guard global, let config else { return false }
+        return (config.main_runtime ?? "dsh") != draft.main_runtime || (config.default_model ?? "") != draft.default_model
+    }
+    private var runtimeNode: String { config?.node_id ?? capabilities?.node_id ?? "" }
+    private var candidate: RuntimeCandidate { .init(node: runtimeNode, draft: draft) }
+    private var currentEngine: String {
+        RuntimeCandidate(node: runtimeNode, draft: config?.draft ?? draft).label(mainRuntimes, defaultModel: capabilities?.platform_default_model)
+    }
+    private var targetEngine: String { candidate.label(mainRuntimes, defaultModel: capabilities?.platform_default_model) }
+
     @State private var preview: AgentPrompt?
     @State private var saved = false
     @State private var lifecycleUserID: String?
@@ -71,7 +87,7 @@ struct AgentConfigView: View {
 
     private var canSave: Bool {
         let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: capabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
-        return ready && !busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return ready && !busy && !runtimeCheck.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
@@ -182,17 +198,27 @@ struct AgentConfigView: View {
                     }
                 }
             } footer: {
-                CrewdenSaveBar(
-                    dirty: dirty && !pending && !conflicted,
-                    canSave: canSave,
-                    busy: busy,
-                    onDiscard: discardDraft,
-                    onSave: { Task { await save() } }
-                )
+                VStack(spacing: 0) {
+                    if changesEngine && !pending && !conflicted {
+                        RuntimeFeedback(client: client, check: runtimeCheck, intent: .change, target: targetEngine, current: currentEngine) {
+                            Task { await save(confirmedScopeWiden: true, confirmedRuntimeSwitch: true, allow: true) }
+                        }.padding(.horizontal, 16).padding(.vertical, 8).background(NanoTheme.surface)
+                    }
+                    CrewdenSaveBar(
+                        dirty: dirty && !pending && !conflicted,
+                        canSave: canSave,
+                        busy: busy,
+                        onDiscard: discardDraft,
+                        onSave: { Task { await save() } }
+                    )
+                }
             }
             .onChange(of: error) { _, value in if value != nil { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
+        .onChange(of: draft) { runtimeCheck.cancel(client); reconnecting = false; resetMessage = nil }
+        .onChange(of: config?.profile_version) { runtimeCheck.cancel(client) }
+        .onDisappear { runtimeCheck.cancel(client) }
         .capabilityToast($capabilityToast)
         .navigationTitle(L("Agent 配置", "Agent configuration"))
         .navigationBarTitleDisplayMode(.inline)
@@ -224,7 +250,7 @@ struct AgentConfigView: View {
             Button(L("取消", "Cancel"), role: .cancel) {}
             Button(L("确认切换并保存", "Confirm switch and save")) { Task { await save(confirmedRuntimeSwitch: true) } }
         } message: {
-            Text(L("切换主运行引擎后，该助手的对话将开启全新上下文，并自动注入近期精简交接摘要；工作区文件、长期记忆、Skills、定时任务与已绑定凭据将完整保留。", "Switching the main runtime starts a fresh conversation context with a bounded recent handoff summary. Workspace files, memory, skills, schedules, and credentials are preserved."))
+            Text(runtimeSwitchMessage)
         }
         .sheet(item: $preview) { value in AgentTextSheet(title: L("提示词预览", "Prompt preview"), text: value.prompt, preview: true) }
         .task { lifecycleUserID = await client.session.currentUser()?.owner_id; await load() }
@@ -240,6 +266,13 @@ struct AgentConfigView: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
+    }
+
+    private var runtimeSwitchMessage: String {
+        let selection = currentEngine + " → " + targetEngine
+        let warning = global ? L("先验证能否回复，可能使用少量额度。通过后可能中断当前处理。", "A test reply may use a small amount of credit. Switching may interrupt ongoing work.") : ""
+        let handoff = L("新引擎会从近期对话摘要开始。工作文件、记忆、技能和定时任务都会保留。", "The new engine starts with a summary of your recent conversation. Files, memories, skills and schedules are preserved.")
+        return [selection, warning, handoff].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private var scopeWidenMessage: String {
@@ -424,6 +457,51 @@ struct AgentConfigView: View {
 
     // MARK: - Section 4: Model, Approval & Background Engines
 
+    private func connectionControls(_ config: AgentConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L("当前配置 · ", "Current · ") + currentEngine).font(.footnote).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                if !reconnecting && !changesEngine {
+                    Button(L("重新连接", "Reconnect")) { resetMessage = nil; reconnecting = true }
+                        .disabled(configurationDisabled || runtimeNode.isEmpty)
+                }
+            }
+            if reconnecting && !changesEngine {
+                RuntimeFeedback(client: client, check: runtimeCheck, intent: .reconnect, target: currentEngine) {
+                    Task { await reconnect(config, allow: true) }
+                }
+                if !runtimeCheck.busy {
+                    HStack {
+                        Button(L("验证并重新连接", "Verify and reconnect")) { Task { await reconnect(config) } }
+                            .disabled(configurationDisabled)
+                        Button(L("取消", "Cancel")) { runtimeCheck.cancel(client); reconnecting = false }
+                    }
+                }
+            }
+            if let resetMessage { Text(resetMessage).foregroundStyle(NanoTheme.ink) }
+        }.font(.footnote).buttonStyle(.borderless).padding(14)
+    }
+
+    private func reconnect(_ config: AgentConfig, allow: Bool = false) async {
+        let current = RuntimeCandidate(node: runtimeNode, draft: config.draft)
+        guard !configurationDisabled, let receipt = await runtimeCheck.authorize(client, candidate: current, allow: allow) else { return }
+        busy = true
+        defer { busy = false; runtimeCheck.finish(); reconnecting = false }
+        do {
+            let result: RuntimeReconnectReply = try await client.send(agentPath(agentID) + "/reconnect", body: ["runtime_verification":receipt])
+            resetMessage = result.ok
+                ? L("连接已重置，下次收到消息时将重新连接。","Connection reset. The next message will reconnect.")
+                : L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(result.message)
+        } catch {
+            if let api = error as? APIError, api.status < 500 {
+                resetMessage = L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(api.code)
+            } else {
+                resetMessage = L("尚未确认重连结果，请刷新设置并检查连接。","Reset not confirmed. Refresh settings and check the connection.")
+            }
+        }
+    }
+
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
         let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][capabilities?.inherited_approval_rules ?? ""] ?? L("待节点确认", "Awaiting node")
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
@@ -437,6 +515,7 @@ struct AgentConfigView: View {
         }()
 
         return CrewdenSection(L("模型与执行", "Model & execution")) {
+            if global { connectionControls(config) }
             // Main runtime selector (owned node ready external CLIs + built-in DSH; no local CLI install/login UI on iOS)
             if !mainRuntimes.isEmpty || isExternalCli {
                 let dshAvailable = !(capabilities?.models.isEmpty ?? true) || capabilities?.platform_default_model != nil
@@ -854,7 +933,7 @@ struct AgentConfigView: View {
         VStack(alignment: .leading, spacing: 10) {
             CrewdenFeedbackBanner(
                 error: error,
-                notice: saved ? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
+                notice: saved ? switchMessage ?? L("配置已由节点确认；聊天在下一轮采用新配置。", "Configuration confirmed by the node. Chats adopt it on the next turn.") : nil
             )
 
             if pending {
@@ -1005,8 +1084,12 @@ struct AgentConfigView: View {
     }
 
     @discardableResult
-    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false) async -> AgentConfigSaveOutcome {
-        guard let config, ready, !deleting else { return .failed }
+    private func save(confirmedScopeWiden: Bool = false, confirmedRuntimeSwitch: Bool = false, fromSubpage: Bool = false, allow: Bool = false) async -> AgentConfigSaveOutcome {
+        guard let config, canSave else { return .failed }
+        if fromSubpage && changesEngine {
+            confirmRuntimeSwitch = true
+            return .needsRuntimeSwitch
+        }
         if !confirmedRuntimeSwitch && (config.main_runtime ?? "dsh") != draft.main_runtime {
             confirmRuntimeSwitch = true
             return .needsRuntimeSwitch
@@ -1015,9 +1098,19 @@ struct AgentConfigView: View {
             if !fromSubpage { confirmScopeWiden = true }
             return .needsScopeWiden
         }
-        busy = true; saved = false; error = nil; defer { busy = false }
+        saved = false; error = nil; switchMessage = nil
+        let switching = changesEngine
+        var payload = draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities)
+        if switching {
+            guard let receipt = await runtimeCheck.authorize(client, candidate: candidate, allow: allow) else { return .failed }
+            payload["runtime_verification"] = receipt
+        }
+        busy = true; defer { busy = false; runtimeCheck.finish() }
         do {
-            let value: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: draft.payload(version: config.profile_version, confirmScopeWiden: confirmedScopeWiden, personal: personal, capabilities: capabilities))
+            let value: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: payload)
+            if switching {
+                switchMessage = L("已切换至 ","Switched to ") + targetEngine + (allow ? L("（未验证）"," (unverified)") : "")
+            }
             self.config = value; draft = value.draft; draft.fixed_tools = capabilities?.fixed_tools ?? []; draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities); saved = true
             return .saved
         }
@@ -1033,6 +1126,12 @@ struct AgentConfigView: View {
             } else {
                 self.error = agentError(error)
                 pending = (error as? APIError)?.code == "config_apply_pending" || !(error is APIError)
+                if switching && !pending, let api = error as? APIError, api.status < 500 {
+                    self.error = L("切换未生效，仍使用 ", "Switch declined. Still using ") + currentEngine + " · " + runtimeRecoveryReason(api.code)
+                    if ["agent_busy", "runtime_verification_expired", "runtime_verification_failed"].contains(api.code ?? "") {
+                        return .failed
+                    }
+                }
                 conflicted = !pending && isAgentStateConflict(error)
                 if pending { return .pending }
                 if conflicted { return .conflicted }

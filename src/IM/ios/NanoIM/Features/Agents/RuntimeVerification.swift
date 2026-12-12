@@ -1,0 +1,185 @@
+import SwiftUI
+
+struct RuntimeVerificationReply: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlVerifyRuntime]
+    let status: String
+    let ticket: String?
+    let code: String?
+}
+
+struct RuntimeReconnectReply: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlReconnect]
+    let ok: Bool
+    let message: String?
+}
+
+struct RuntimeCandidate: Equatable {
+    let node: String
+    let runtime: String
+    let model: String
+    let effort: String
+    var setupOperationID: String?
+
+    init(node: String, runtime: String, model: String, effort: String = "", setupOperationID: String? = nil) {
+        self.node = node; self.runtime = runtime; self.model = model; self.effort = effort
+        self.setupOperationID = setupOperationID
+    }
+
+    init(node: String, draft: AgentDraft) {
+        self.init(node: node, runtime: draft.main_runtime, model: draft.default_model, effort: draft.reasoning_effort)
+    }
+
+    var path: String { "/im/v1/nodes/\(agentSegment(node))/runtime-verification" }
+
+    func label(_ engines: [WorkerRuntimeCatalogItem]?, defaultModel: String?) -> String {
+        let engine = runtime == "dsh" ? L("内置 API", "Built-in API") : WorkerRuntimeOrder.displayName(runtime, catalog: engines)
+        let entry = engines?.first { $0.runtime == runtime }
+        let fallback = runtime == "dsh" ? defaultModel : entry?.default_model
+        let name = model.isEmpty ? (fallback ?? "") : model
+        let display = entry?.models.first { $0.id == name }?.display_name ?? name
+        return engine + " · " + (display.isEmpty ? L("默认模型", "Default model") : display)
+    }
+
+    func request(_ id: String) -> [String: JSONValue] {
+        var body: [String: JSONValue] = ["action":.string("verify"), "verification_id":.string(id), "main_runtime":.string(runtime)]
+        if !model.isEmpty { body["default_model"] = .string(model) }
+        if !effort.isEmpty { body["reasoning_effort"] = .string(effort) }
+        if let setupOperationID, runtime == "dsh" { body["setup_operation_id"] = .string(setupOperationID) }
+        return body
+    }
+}
+
+func runtimeRecoveryReason(_ code: String?) -> String {
+    switch code {
+    case "agent_busy": return L("助手还有工作在进行，请等它完成后重试。", "The assistant is still working. Wait for it to finish and retry.")
+    case "runtime_verification_expired": return L("验证已过期，请重新验证。", "Verification expired. Verify again.")
+    case "agent_unavailable": return L("请确认助手已启用且电脑在线，再重试。", "Check that the assistant is enabled and the computer is online, then retry.")
+    case "auth_failed": return L("登录或密钥无效，请重新登录或检查密钥。", "Check your API key or sign in again.")
+    case "quota_or_rate_limited": return L("额度不足或请求过于频繁，请检查额度或稍后重试。", "Check your quota or retry after the rate limit clears.")
+    case "model_not_found": return L("找不到该模型，请重新选择。", "Model not found. Choose another model.")
+    case "network_unreachable": return L("无法连接模型服务，请检查电脑的网络和服务地址。", "Check the computer’s network and the service URL.")
+    case "empty_response": return L("模型没有返回内容，请重试或换一个模型。", "No reply from the model. Retry or choose another model.")
+    case "connection_failed": return L("引擎连接失败，请检查引擎设置后重试。", "Could not connect. Check the engine settings and retry.")
+    default: return L("请检查电脑连接和模型设置后重试。", "Check the computer and model settings, then retry.")
+    }
+}
+
+/// A result is usable only while this page still owns the original request.
+@MainActor @Observable final class RuntimeCheck {
+    private var active: (id: String, path: String)?
+    private var exception: (candidate: RuntimeCandidate, ticket: String)?
+    private(set) var issue: String?
+    private(set) var applying = false
+    private(set) var skipped = false
+    var checking: Bool { active != nil }
+    var canContinue: Bool { exception != nil }
+    var busy: Bool { checking || applying }
+
+    func cancel(_ client: IMClient) {
+        if let active {
+            self.active = nil
+            Task {
+                let _: RuntimeVerificationReply? = try? await client.send(active.path, body: [
+                    "action": JSONValue.string("cancel"), "verification_id": .string(active.id)
+                ])
+            }
+        }
+        exception = nil; issue = nil
+    }
+
+    func finish() { applying = false; skipped = false }
+
+    func authorize(_ client: IMClient, candidate: RuntimeCandidate, allow: Bool) async -> JSONValue? {
+        guard !busy else { return nil }
+        if allow {
+            guard let exception, exception.candidate == candidate else { return nil }
+            self.exception = nil; issue = nil; applying = true; skipped = true
+            return .object(["ticket":.string(exception.ticket), "allow_unverified":.bool(true)])
+        }
+        exception = nil; issue = nil
+        let id = UUID().uuidString
+        active = (id, candidate.path)
+        let reply: RuntimeVerificationReply? = try? await client.send(candidate.path, body: candidate.request(id), timeout: 50)
+        guard active?.id == id else { return nil }
+        active = nil
+        guard !Task.isCancelled else { return nil }
+        if let reply, let ticket = reply.ticket {
+            if reply.status == "verified" {
+                applying = true
+                return .object(["ticket":.string(ticket)])
+            }
+            if reply.status == "timeout" || reply.status == "unsupported" {
+                exception = (candidate,ticket)
+                issue = reply.status == "timeout" ? L("验证超时。","Verification timed out.") : L("此引擎不支持标准验证。","This engine cannot verify replies.")
+                return nil
+            }
+        }
+        issue = L("验证失败。","Verification failed. ") + runtimeRecoveryReason(reply?.code)
+        return nil
+    }
+}
+
+struct RuntimeFeedback: View {
+    enum Intent { case create, change, reconnect }
+    let client: IMClient
+    let check: RuntimeCheck
+    let intent: Intent
+    let target: String
+    var current: String? = nil
+    let proceed: () -> Void
+
+    private var applying: String {
+        switch intent {
+        case .create: L("正在创建…","Creating…")
+        case .change: L("正在切换…","Switching…")
+        case .reconnect: L("正在重置连接…","Resetting connection…")
+        }
+    }
+
+    private var hint: String {
+        let preview = L("将验证 ", "Check that ") + target + L(" 能否回复，可能使用少量额度。", " can reply. This may use a small amount of credit.")
+        return intent == .create ? preview : preview + L("通过后可能中断当前处理。", " This may interrupt work in progress.")
+    }
+
+    private var progress: String {
+        let prefix = check.skipped ? L("未验证，", "Unverified. ") : L("已验证，", "Verified. ")
+        return prefix + applying + " " + target
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if check.checking {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(L("正在验证 ","Checking ") + target + "…")
+                    Spacer(minLength: 4)
+                    Button(L("取消验证","Cancel verification")) { check.cancel(client) }
+                }
+            } else if check.applying {
+                Text(progress)
+            } else if let issue = check.issue {
+                Text(target + " · " + issue).foregroundStyle(.red)
+                if intent == .reconnect {
+                    Text(L("尚未重连，原连接可能仍不可用。","No reset. The connection may still be unavailable."))
+                } else if let current {
+                    Text(L("当前配置仍为 ","Current configuration is still ") + current)
+                } else {
+                    Text(L("尚未创建。","Nothing created."))
+                }
+                if check.canContinue {
+                    Text(L("可重试。继续后模型可能无法回复。","Retry or continue knowing the model may not reply.") +
+                         (intent == .create ? "" : L("也可能中断当前处理。"," Ongoing work may be interrupted.")))
+                    Button(intent == .create ? L("仍然创建","Create anyway") : intent == .change ? L("仍然切换","Switch anyway") : L("仍然重连","Reconnect anyway"), action: proceed)
+                }
+            } else {
+                Text(hint)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(NanoTheme.muted)
+        .buttonStyle(.borderless)
+        .tint(NanoTheme.accent)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
