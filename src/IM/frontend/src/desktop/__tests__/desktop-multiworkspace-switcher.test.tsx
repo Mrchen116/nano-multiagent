@@ -11,10 +11,11 @@ import { renderRouter } from "../../test/render-router";
 import type { DesktopWorkspacesSnapshot } from "../desktop-api";
 import { setDesktopBootContextForTest } from "../desktop-context";
 import { DesktopServerBar } from "../desktop-server-bar";
+import { DesktopWorkspaceSwitchDialog } from "../desktop-workspace-switch-dialog";
 
 const TEAM_USER = testAuthUser("u-team-1", "czj", "陈子杰", {
   membership_status: "active",
-  is_company_admin: true,
+  team_role: "admin" as const, is_company_admin: true,
   default_entry_node_id: "node-team-1",
   owned_node_ids: ["node-team-1"],
 });
@@ -27,7 +28,8 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         storage_key: "solo://local",
         mode: "solo",
         im_origin: "http://127.0.0.1:18011",
-        label: "个人空间",
+        label: "本机团队",
+        team_name: "本机团队",
         keep_alive_in_background: true,
         is_active: false,
         has_session: true,
@@ -43,6 +45,7 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         mode: "remote",
         im_origin: "https://team-alpha.example.com",
         label: "Alpha 研发团队",
+        team_name: "Alpha 研发团队",
         keep_alive_in_background: true,
         is_active: true,
         has_session: true,
@@ -58,6 +61,7 @@ function makeWorkspacesFixture(): DesktopWorkspacesSnapshot {
         mode: "remote",
         im_origin: "https://team-beta.example.com",
         label: "Beta 协作空间",
+        team_name: "Beta 协作空间",
         keep_alive_in_background: true,
         is_active: false,
         has_session: false,
@@ -93,7 +97,7 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     vi.restoreAllMocks();
   });
 
-  it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive, rename, and remove", async () => {
+  it("renders left-rail workspace capsule, lists Solo + Team workspaces, and manages keep-alive and remove without local renaming", async () => {
     let snapshot = makeWorkspacesFixture();
     const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
 
@@ -200,13 +204,23 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     await user.click(railPill);
 
     const dialog = await screen.findByTestId("desktop-workspace-switch-dialog");
-    expect(within(dialog).getByRole("heading", { name: "切换空间" })).toBeInTheDocument();
-    expect(within(dialog).getByText("个人空间")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "切换团队" })).toBeInTheDocument();
+    expect(within(dialog).getByText("本机团队")).toBeInTheDocument();
     expect(within(dialog).getAllByText("节点在线").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText("节点未启动")).toBeInTheDocument();
     expect(within(dialog).getByText("未登录")).toBeInTheDocument();
 
-    // Toggle background node keep-alive on Solo workspace
+    expect(within(dialog).getAllByRole("button", { name: "切换" })).toHaveLength(2);
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(within(dialog).queryByText("https://team-alpha.example.com")).toBeNull();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
+    await user.click(within(dialog).getByRole("button", {name: "Alpha 研发团队的更多选项"}));
+    expect(within(dialog).getByText("https://team-alpha.example.com")).toBeVisible();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
+    await user.click(within(dialog).getByRole("button", {name: "返回"}));
+    await user.click(within(dialog).getByRole("button", {name: "本机团队的更多选项"}));
+    expect(within(dialog).queryByText("https://team-alpha.example.com")).toBeNull();
+    expect(within(dialog).queryByText("从这台电脑移除")).toBeNull();
     await user.click(within(dialog).getByTestId("desktop-workspace-keepalive-solo://local"));
     await waitFor(() =>
       expect(calls).toContainEqual({
@@ -220,34 +234,69 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
       }),
     );
 
-    // Inline rename active team workspace
-    await user.click(
-      within(dialog).getByTestId("desktop-workspace-rename-https://team-alpha.example.com"),
-    );
-    const renameInput = within(dialog).getByLabelText("空间名称");
-    await user.clear(renameInput);
-    await user.type(renameInput, "核心产品组");
-    await user.click(within(dialog).getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(within(dialog).getByText("核心产品组")).toBeInTheDocument());
+    expect(within(dialog).queryByTestId("desktop-workspace-rename-https://team-alpha.example.com")).not.toBeInTheDocument();
 
-    // Remove non-active remote workspace with explicit data-safety explanation
-    await user.click(
-      within(dialog).getByTestId("desktop-workspace-remove-https://team-beta.example.com"),
-    );
-    const confirmBox = within(dialog).getByTestId(
-      "desktop-workspace-remove-confirm-https://team-beta.example.com",
-    );
-    expect(confirmBox).toHaveTextContent(
-      "仅从本机列表移除并断开本机节点，不影响团队服务器上的数据。",
-    );
+    await user.click(within(dialog).getByRole("button", {name: "返回"}));
+    await user.click(within(dialog).getByRole("button", {name: "Beta 协作空间的更多选项"}));
+    expect(within(dialog).getByRole("checkbox")).toBeChecked();
+    await user.click(within(dialog).getByRole("button", {name: "从这台电脑移除"}));
+    const confirmBox = within(dialog).getByTestId("desktop-workspace-remove-confirm-https://team-beta.example.com");
+    expect(confirmBox).toHaveTextContent("不会退出团队");
+    expect(within(dialog).queryByTestId("desktop-workspace-list")).toBeNull();
+    expect(confirmBox).toHaveTextContent("停止");
+    await user.click(within(confirmBox).getByRole("button", {name: "取消"}));
+    expect(calls.filter(call => call.url === "/desktop/v1/workspaces/manage")).toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", {name: "从这台电脑移除"}));
     await user.click(
       within(dialog).getByTestId("desktop-workspace-confirm-remove-https://team-beta.example.com"),
     );
+    await within(dialog).findByTestId("desktop-workspace-list");
     await waitFor(() =>
       expect(
         within(dialog).queryByTestId("desktop-workspace-item-https://team-beta.example.com"),
       ).toBeNull(),
     );
+  });
+
+  it("hides background controls for teams with no connected node and keeps removal local", async () => {
+    const snapshot = makeWorkspacesFixture();
+    for (const item of snapshot.items) {
+      item.node_managed = false;
+      item.node_online = false;
+      item.solo_running = false;
+    }
+    snapshot.items[0].account_display_name = null;
+    setDesktopBootContextForTest({imOrigin: snapshot.active_storage_key, contextEpoch: 2, platform: "darwin-arm64"});
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const close = vi.fn();
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={close} />);
+    await user.click(await screen.findByRole("button", {name: "Beta 协作空间的更多选项"}));
+    expect(screen.queryByText("本机空间")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(screen.getByRole("button", {name: "从这台电脑移除"}));
+    expect(screen.getByText(/不会退出团队/)).not.toHaveTextContent("停止");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText(/不会退出团队/)).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps local options accessible while joining the first remote crew", async () => {
+    const snapshot = makeWorkspacesFixture();
+    const solo = snapshot.items[0];
+    solo.is_active = true;
+    snapshot.items = [solo];
+    snapshot.active_storage_key = solo.storage_key;
+    setDesktopBootContextForTest({ imOrigin: solo.im_origin, workspaceMode: "solo", contextEpoch: 1, platform: "darwin-arm64" });
+    globalThis.fetch = vi.fn(async () => Response.json(snapshot));
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+    const input = await screen.findByRole("textbox");
+    await user.type(input, "https://crew.example.com");
+    await user.click(screen.getByRole("button", { name: "本机团队的更多选项" }));
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "返回" }));
+    expect(screen.getByRole("textbox")).toHaveValue("https://crew.example.com");
   });
 
   it("exposes 1-click saved workspace switching inside DesktopServerBar on unauthenticated screens", async () => {
@@ -315,4 +364,36 @@ describe("Crewden Desktop multi-workspace switcher across AppShell rail and Desk
     );
     expect(assignMock).toHaveBeenCalledWith("/login");
   });
+
+  it("requires target confirmation before switching to a pasted invitation and opens its registration route", async () => {
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {configurable:true,value:{...originalLocation,assign}});
+    setDesktopBootContextForTest({imOrigin:"https://team-alpha.example.com",contextEpoch:2,platform:"darwin-arm64",workspaceMode:"remote",storageKey:"https://team-alpha.example.com",soloAvailable:true});
+    const switches: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/desktop/v1/workspaces") return Response.json(makeWorkspacesFixture());
+      if (String(input) === "/desktop/v1/server") {
+        switches.push(JSON.parse(String(init?.body)));
+        return Response.json({im_origin:"https://invited.example.com",context_epoch:3,platform:"darwin-arm64",seed_ready:true,seed_error:null,seed_error_guidance:null,host_log_path:"/tmp/host.log",pending_server_switch:null,deep_link_error:null,workspace_mode:"remote",storage_key:"https://invited.example.com",solo_available:true,solo_startup_state:"ready",solo_startup_error:null,last_remote_im_origin:"https://invited.example.com"});
+      }
+      return Response.json({});
+    }) as typeof fetch;
+    const user = userEvent.setup();
+    render(<DesktopWorkspaceSwitchDialog open onClose={() => {}} />);
+    await user.click(await screen.findByTestId("desktop-toggle-add-team"));
+    expect(screen.queryByTestId("desktop-workspace-list")).toBeNull();
+    const input = screen.getByRole("textbox");
+    await user.clear(input);
+    await user.type(input,"https://invited.example.com/register?invite=ABCD-EFGH");
+    expect(await screen.findByTestId("desktop-invite-target-confirmation")).toHaveTextContent("invited.example.com");
+    expect(switches).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+    await user.clear(input);
+    expect(screen.queryByTestId("desktop-invite-target-confirmation")).toBeNull();
+    await user.type(input, "https://invited.example.com/register?invite=NEW-CODE");
+    await user.click(screen.getByRole("button",{name:"继续加入"}));
+    await waitFor(() => expect(switches).toEqual([{mode:"remote",im_origin:"https://invited.example.com"}]));
+    expect(assign).toHaveBeenCalledWith("/register?invite=NEW-CODE");
+  });
+
 });

@@ -333,8 +333,8 @@ it('preserves each chat category, observer titles, scope and revocation on the s
   addChat('empty-group','group',[],'public');
   addChat('private','group',['u2']);
   addChat('extra-peer','direct',['u2','a1','a2']);
-  addChat('personal','group',['u1'],'private','personal:u1');
-  addChat('foreign','group',['u1'],'public','personal:u2');
+  addChat('personal','group',['u1'],'private','company:default');
+  addChat('foreign','group',['u1'],'public','invalid:foreign');
   db.exec("UPDATE conversations SET dissolved_at='2026-01-02' WHERE id='empty-group'");
   for (const {id} of db.prepare('SELECT id FROM conversations').all()) {
     db.prepare(`INSERT INTO messages(id,conversation_id,sender_user_id,content,delivery_status,created_at)
@@ -373,7 +373,7 @@ it('preserves each chat category, observer titles, scope and revocation on the s
     expect((await page('agent-network')).messages.map((m: any) => m.message_id)).not.toContain('observed-pa');
     expect((await page('agent-network')).messages.map((m: any) => m.message_id)).toContain('network');
     db.exec("UPDATE users SET membership_status='suspended' WHERE id='u1'");
-    expect((await page('all')).messages.map((m: any) => m.message_id)).toEqual(['personal']);
+    expect((await page('all')).messages).toEqual([]);
   } finally {
     await app.close();
   }

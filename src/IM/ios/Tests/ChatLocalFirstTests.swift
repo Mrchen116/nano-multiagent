@@ -625,6 +625,7 @@ actor ChatReadGate {
 
 actor StubTransport: HTTPTransport {
     private let pair: Data
+    private var userData: Data?
     private var listData = Data(#"{"items":[]}"#.utf8)
     private var syncData = Data(#"{"items":[],"max_event_id":0}"#.utf8)
     private var detailData: Data?
@@ -656,6 +657,7 @@ actor StubTransport: HTTPTransport {
 
     init(pair: Data) { self.pair = pair }
 
+    func setUser(_ data: Data) { userData = data }
     func setList(_ data: Data) { listData = data }
     func setSync(_ data: Data) { syncData = data }
     func setDetail(_ data: Data?, status: Int = 200) { detailData = data; detailStatus = status }
@@ -670,6 +672,7 @@ actor StubTransport: HTTPTransport {
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
+        if url.path == "/im/v1/auth/me", let userData { return (userData, response(url, 200)) }
         let queryBefore = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
         if heldPath == url.path, heldBefore == nil || heldBefore == queryBefore {
             let body = heldBody, status = heldStatus

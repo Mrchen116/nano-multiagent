@@ -1058,12 +1058,12 @@ export async function importSoloModels(
     throw new LocalAdminHttpError(403, 'foreign_owner', '当前团队节点已绑定其他账号');
   }
   if (!teamConfig || status.ownership === 'unbound') {
-    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队空间连接本机节点');
+    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队连接本机节点');
   }
 
   const soloConfigPath = resolveSoloConfigPath(teamConfigPath, opts.configPath);
   if (!existsSync(soloConfigPath)) {
-    throw new LocalAdminHttpError(404, 'solo_not_initialized', '未找到个人空间模型配置');
+    throw new LocalAdminHttpError(404, 'solo_not_initialized', '未找到本机团队模型配置');
   }
   const soloConfig = await NodeConfiguration.read(soloConfigPath);
   const soloCredentials = soloConfig.value.node.node_id
@@ -1078,7 +1078,7 @@ export async function importSoloModels(
     selectedProviders = requestedNames.map(name => {
       const found = soloConfig.value.llm.providers.find(p => p.name === name);
       if (!found) {
-        throw new LocalAdminHttpError(404, 'solo_provider_not_found', `未在个人空间找到模型服务：${name}`);
+        throw new LocalAdminHttpError(404, 'solo_provider_not_found', `未在本机团队找到模型服务：${name}`);
       }
       const { credentialReady } = classifyProviderAuth(found, soloCredentials[found.name]);
       if (!credentialReady) {
@@ -1095,7 +1095,7 @@ export async function importSoloModels(
       provider => classifyProviderAuth(provider, soloCredentials[provider.name]).credentialReady,
     );
     if (selectedProviders.length === 0) {
-      throw new LocalAdminHttpError(422, 'no_importable_models', '个人空间暂无可导入的模型服务');
+      throw new LocalAdminHttpError(422, 'no_importable_models', '本机团队暂无可导入的模型服务');
     }
   }
 
@@ -1233,8 +1233,9 @@ export function createDaemonModelImporter(deps: {
 
       await deps.configuration.persistModels(merged.nextLlm, deps.configuration.modelRevision, {
         apply: async () => {
+          // Native CLI runtimes own their model configuration and do not expose DSH model.setup RPCs.
           const activePartitions = [...deps.runtime.partitions.values()].filter(
-            partition => partition.runtime.available,
+            partition => partition.key !== 'cli-main' && partition.runtime.available,
           );
           const activeHomes = new Set<string>();
           await Promise.all(
@@ -1272,7 +1273,7 @@ export function createDaemonModelImporter(deps: {
         },
         rollback: async () => {
           const activePartitions = [...deps.runtime.partitions.values()].filter(
-            partition => partition.runtime.available,
+            partition => partition.key !== 'cli-main' && partition.runtime.available,
           );
           await Promise.allSettled(
             activePartitions.map(partition =>
@@ -1367,12 +1368,12 @@ export async function prepareSoloAgentClone(
     throw new LocalAdminHttpError(403, 'foreign_owner', '当前团队节点已绑定其他账号');
   }
   if (!initialTeamConfig || status.ownership === 'unbound' || !initialTeamConfig.value.node.node_id) {
-    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队空间连接本机节点');
+    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队连接本机节点');
   }
 
   const soloConfigPath = resolveSoloConfigPath(teamConfigPath, opts.configPath);
   if (!existsSync(soloConfigPath)) {
-    throw new LocalAdminHttpError(404, 'solo_not_initialized', '未找到个人空间配置');
+    throw new LocalAdminHttpError(404, 'solo_not_initialized', '未找到本机团队配置');
   }
   const rawSoloYaml = load(await readFile(soloConfigPath, 'utf8')) as {
     agents?: Array<Record<string, unknown>>;
@@ -1381,13 +1382,13 @@ export async function prepareSoloAgentClone(
   const soloConfig = await NodeConfiguration.read(soloConfigPath);
   const sourceAgent = soloConfig.value.agents.find(a => a.agent_id === input.source_agent_id);
   if (!sourceAgent) {
-    throw new LocalAdminHttpError(404, 'solo_agent_not_found', '未在个人空间找到该数字员工');
+    throw new LocalAdminHttpError(404, 'solo_agent_not_found', '未在本机团队找到该数字员工');
   }
   if (sourceAgent.personal_agent != null || sourceAgent.personal != null) {
     throw new LocalAdminHttpError(
       403,
       'personal_agent_export_forbidden',
-      '个人专属助手及其长期记忆仅限个人空间使用，不支持导出到团队空间',
+      '个人专属助手及其长期记忆仅限本机团队使用，不支持导出到团队',
     );
   }
 
@@ -1652,7 +1653,7 @@ export async function finalizeSoloAgentClone(
     throw new LocalAdminHttpError(403, 'foreign_owner', '当前团队节点已绑定其他账号');
   }
   if (!teamConfig || status.ownership === 'unbound') {
-    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队空间连接本机节点');
+    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队连接本机节点');
   }
   if (input.custom_knowledge != null) {
     const normalized = normalizeKnowledge(input.custom_knowledge);
@@ -1690,7 +1691,7 @@ export async function cleanupSoloAgentClone(
     throw new LocalAdminHttpError(403, 'foreign_owner', '当前团队节点已绑定其他账号');
   }
   if (!teamConfig || status.ownership === 'unbound') {
-    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队空间连接本机节点');
+    throw new LocalAdminHttpError(409, 'team_node_unbound', '请先在当前团队连接本机节点');
   }
   const targetId = input.target_agent_id.trim();
   if (

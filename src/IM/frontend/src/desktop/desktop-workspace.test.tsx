@@ -51,7 +51,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({ routes: appRoutes, initialEntries: ["/settings/nodes"] });
-    await user.click(await screen.findByRole("button", {name: "绑定并启动本机节点"}));
+    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
     expect(await screen.findByTestId("desktop-local-computer-card")).toBeInTheDocument();
     expect(await screen.findByRole("alert")).toHaveTextContent("Error: startup database unavailable");
     expect(screen.getByRole("button", {name: "重试连接"})).toBeEnabled();
@@ -74,10 +74,10 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       return Response.json({items: [], max_event_id: 0});
     }) as typeof fetch;
     renderRouter({routes: appRoutes, initialEntries: ["/settings/nodes"]});
-    await user.click(await screen.findByRole("button", {name: "绑定并启动本机节点"}));
+    await user.click(await screen.findByRole("button", {name: "连接这台电脑"}));
     expect(await screen.findByRole("button", {name: "重新检查"})).toBeEnabled();
     expect(screen.queryByTestId("desktop-local-computer-card")).toBeNull();
-    expect(screen.queryByRole("button", {name: "绑定并启动本机节点"})).toBeNull();
+    expect(screen.queryByRole("button", {name: "连接这台电脑"})).toBeNull();
   });
 
   it.each([

@@ -216,7 +216,7 @@ describe("cli main runtime frontend UX", () => {
       </QueryClientProvider>,
     );
 
-    // A ready CLI now opens the naming step directly.
+    // A ready runtime already satisfies model setup; navigate back to inspect it.
     await screen.findByTestId("onboarding-pa-cli-risk-notice");
     fireEvent.click(screen.getByRole("button", {name:"← 返回"}));
     await screen.findByTestId("onboarding-cli-panel");

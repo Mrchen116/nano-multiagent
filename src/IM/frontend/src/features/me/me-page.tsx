@@ -9,7 +9,7 @@ import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
-import { useAuthStore } from "../auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { useQuery } from "@tanstack/react-query";
 import { listNodes } from "../settings/im-settings-api";
 
@@ -89,7 +89,7 @@ export function MePage() {
               className="mt-[4px] text-[13px] text-[oklch(0.55_0.01_240)] truncate"
               data-testid="me-identity-username"
             >
-              {lang === "zh" ? "个人空间" : "Personal space"}
+              {user?.team?.name || (lang === "zh" ? "本机团队" : "Local crew")}
             </p>
           ) : user?.username ? (
             <p
@@ -220,7 +220,7 @@ export function MePage() {
         </Link>
       </div>}
 
-      {!isSoloPersonalOnly && user?.is_company_admin && user.membership_status === "active" && (
+      {!isSoloPersonalOnly && isTeamAdmin(user) && user?.membership_status === "active" && (
         <div className={`${CARD_BG} ${CARD_BORDER} mt-[14px]`} data-testid="me-card-company">
           <Link to="/settings/company" className={ROW_BASE} data-testid="me-row-company">
             <span className={ICON_BASE} aria-hidden="true"><UserMenuIcon kind="members" /></span>
@@ -296,7 +296,7 @@ export function MePage() {
               {isSoloHostDesktop
                 ? (lang === "zh" ? "加入团队" : "Join a team")
                 : soloAvailable
-                  ? (lang === "zh" ? "切换空间" : "Switch workspace")
+                  ? (lang === "zh" ? "切换团队" : "Switch crew")
                   : (lang === "zh" ? "切换团队" : "Switch team")}
             </p>
             <span className={CHEVRON} aria-hidden="true">›</span>

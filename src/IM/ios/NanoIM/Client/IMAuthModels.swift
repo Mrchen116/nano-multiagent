@@ -12,12 +12,26 @@ struct AuthUser: Codable, Sendable, Equatable {
     var default_entry_node_id: String?
     var owned_node_ids: [String]
     var created_at: String
-    var personal_space_enabled: Bool?
     var email: String? = nil
     var email_verified: Bool? = nil
     var has_password: Bool? = nil
     var is_solo_owner: Bool? = nil
-    var accountEnabled: Bool { personal_space_enabled == true || membership_status == "active" }
+    var team_role: String? = nil
+    var team: IMTeamProjection? = nil
+    var accountEnabled: Bool { membership_status == "active" }
+    var canManageTeam: Bool { accountEnabled && (team_role == "owner" || team_role == "admin") }
+}
+
+struct IMTeamProjection: Codable, Sendable, Equatable {
+    let name: String
+    let active_member_count: Int
+    let invite_enabled: Bool
+    let public_application_enabled: Bool
+    let pending_request_count: Int
+
+    func isSimplified(soloMode: Bool) -> Bool {
+        soloMode && active_member_count == 1 && !invite_enabled && !public_application_enabled && pending_request_count == 0
+    }
 }
 
 struct TokenPair: Codable, Sendable {
@@ -32,11 +46,11 @@ struct StoredSession: Codable, Sendable {
 }
 
 extension AuthUser: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.identityChangeMember, .identityJoin, .identityMe]
+    static let imReplies: Set<IMNativeOperation> = [.identityChangeMember, .identityMe, .identityRedeemInvite]
 }
 
 extension TokenPair: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.identityLogin, .identityRefresh, .identityRegister, .identityChangePassword, .identityPairRedeem]
+    static let imReplies: Set<IMNativeOperation> = [.identityLogin, .identityRefresh, .identityRegister, .identityChangePassword, .identityPairRedeem, .identitySetup]
 
     static func decode(_ data: Data, for operation: IMNativeOperation) throws -> Self {
         try IMHTTPRoute.validateReply(data, path: operation.template, method: operation.method, operations: imReplies.intersection([operation]))
@@ -103,7 +117,9 @@ struct IMAuthConfig: Codable, Sendable, Equatable, IMHTTPReply {
     let password_reset_mode: String
     let oauth_providers: [String]
     var solo_mode: Bool? = nil
-    var team_hosting_enabled: Bool? = nil
+    var team_name: String = ""
+    var public_application_enabled: Bool = false
+    var setup_required: Bool? = nil
 }
 
 struct IMSendEmailCodeBody: IMHTTPBody {
@@ -228,4 +244,34 @@ struct IMCreateInviteBody: IMHTTPBody {
     let note: String?
     let max_uses: Int?
     let expires_in_hours: Int?
+}
+
+
+struct IMSetupBody: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.identitySetup]
+    let username: String
+    let password: String
+    let display_name: String?
+    let locale: String
+    let team_name: String
+}
+
+struct IMTeamSettings: Codable, Sendable, Equatable, IMHTTPReply, IMHTTPBody {
+    static let imReplies: Set<IMNativeOperation> = [.identityTeamSettings, .identityUpdateTeamSettings]
+    static let imRequests: Set<IMNativeOperation> = [.identityUpdateTeamSettings]
+    var name: String
+    var public_application_enabled: Bool
+}
+
+
+struct IMInvitePreview: Codable, Sendable, Equatable, IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.identityInvitePreview]
+    let valid: Bool
+    let team_name: String
+    var inviter_display_name: String?
+}
+
+struct IMRedeemInviteBody: IMHTTPBody {
+    static let imRequests: Set<IMNativeOperation> = [.identityRedeemInvite]
+    let code: String
 }

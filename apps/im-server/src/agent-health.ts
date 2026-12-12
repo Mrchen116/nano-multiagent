@@ -201,9 +201,9 @@ export function authorizedAgentStatusRecipients(db: DatabaseSync, agentId: strin
   if (!owner || !canAccessSpace(owner, agent.space_id)) return [];
   const viewers = all(
     db,
-    `SELECT id,owner_id,membership_status,personal_space_enabled FROM users
+    `SELECT id,owner_id,membership_status FROM users
      WHERE username NOT LIKE 'agent:%' AND username NOT LIKE 'shadow:%' AND username!='system'
-       AND (personal_space_enabled=1 OR membership_status='active')`,
+       AND membership_status='active'`,
   );
   return viewers
     .filter(viewer => {

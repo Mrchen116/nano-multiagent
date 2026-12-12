@@ -33,7 +33,7 @@ function mount(cache = createTestQueryClient(), path = '/onboarding') {
 beforeEach(() => {
  vi.resetAllMocks(); localStorage.clear(); setLanguage('en');
  Object.defineProperty(window,'innerWidth',{configurable:true,writable:true,value:1280});
- useAuthStore.getState().setSession({ access_token: 'test', user: { ...TEST_AUTH_USER, personal_space_enabled: true, membership_status: 'none' } });
+ useAuthStore.getState().setSession({ access_token: 'test', user: { ...TEST_AUTH_USER, membership_status: "active" } });
  vi.mocked(getPersonalAgent).mockResolvedValue({binding:null,policy:null});
  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [computer], agents: [], install });
  vi.mocked(setupNode).mockResolvedValue(modelStatus);

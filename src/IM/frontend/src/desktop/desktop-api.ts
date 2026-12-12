@@ -143,12 +143,12 @@ export function updateDesktopSoloNetwork(input: DesktopSoloNetworkUpdateInput): 
   return hostFetchJson(desktopRequest('updateSoloNetwork', input));
 }
 
-/** List all saved workspaces (`个人空间` + saved Team workspaces) with live session and local node status. */
+/** List all saved workspaces (`本机团队` + saved Crews) with live session and local node status. */
 export function getDesktopWorkspaces(): Promise<DesktopWorkspacesSnapshot> {
   return hostFetchJson(desktopRequest("workspaces"), { cache: "no-store" });
 }
 
-/** Rename a saved workspace, toggle background node keep-alive, or remove a non-active remote workspace from this machine. */
+/** Toggle background node keep-alive, or remove a non-active remote workspace from this machine. */
 export function manageDesktopWorkspaces(
   input: DesktopManageWorkspaceInput,
 ): Promise<DesktopWorkspacesSnapshot> {
@@ -171,12 +171,12 @@ export function revealDesktopSoloDockerArchive(
   );
 }
 
-/** Inspect desensitized Solo model services and ordinary digital employees available to import into the active Team workspace. */
+/** Inspect desensitized Solo model services and ordinary digital employees available to import into the active Crew. */
 export function getDesktopSoloBridgeAssets(): Promise<DesktopSoloBridgeAssets> {
   return authedDesktopJson(desktopRequest("localSoloAssets"));
 }
 
-/** Import selected (or all credential-ready) Solo model services into the active Team workspace's local node without exposing raw keys. */
+/** Import selected (or all credential-ready) Solo model services into the active Crew's local node without exposing raw keys. */
 export function importDesktopSoloModels(
   input?: DesktopImportSoloModelsInput,
 ): Promise<DesktopImportSoloModelsResponse> {
@@ -185,7 +185,7 @@ export function importDesktopSoloModels(
   );
 }
 
-/** Clone an ordinary digital employee from Solo into the active Team workspace's local node. */
+/** Clone an ordinary digital employee from Solo into the active Crew's local node. */
 export function cloneDesktopSoloAgent(
   input: DesktopCloneSoloAgentInput,
 ): Promise<DesktopCloneSoloAgentResponse> {

@@ -146,8 +146,10 @@ export function oauthErrorToFeedbackCode(errorCode: string | null | undefined): 
       return "oauthEmailUnverifiedConflict";
     case "registration_closed":
       return "registrationClosed";
+    case "invite_required":
     case "invite_code_required":
       return "inviteCodeRequired";
+    case "invite_invalid":
     case "invite_code_invalid":
       return "inviteCodeInvalid";
     case "oauth_code_invalid":

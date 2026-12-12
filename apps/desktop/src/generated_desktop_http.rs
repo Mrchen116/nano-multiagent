@@ -292,6 +292,7 @@ pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path:
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
 pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
+pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
 pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
 pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
 pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment" };
@@ -436,6 +437,7 @@ pub(super) fn valid_workspaces_reply(v: &Value) -> bool {
         && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("solo" | "remote")))
         && obj.get("im_origin").is_some_and(|v| v.is_string())
         && obj.get("label").is_some_and(|v| v.is_string())
+        && obj.get("team_name").is_some_and(|v| v.is_string())
         && obj.get("keep_alive_in_background").is_some_and(|v| v.is_boolean())
         && obj.get("is_active").is_some_and(|v| v.is_boolean())
         && obj.get("has_session").is_some_and(|v| v.is_boolean())
@@ -1002,24 +1004,44 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 
 #[derive(Deserialize)]
 pub(super) enum ProgramSessionUserMembershipStatus {
-    #[serde(rename = "none")]
-    None,
     #[serde(rename = "pending")]
     Pending,
     #[serde(rename = "active")]
     Active,
+    #[serde(rename = "rejected")]
+    Rejected,
     #[serde(rename = "suspended")]
     Suspended,
 }
 
 #[derive(Deserialize)]
+pub(super) enum ProgramSessionUserTeamRole {
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "admin")]
+    Admin,
+    #[serde(rename = "member")]
+    Member,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize)]
+pub(super) struct ProgramSessionUserTeam {
+    pub(super) name: String,
+    pub(super) public_application_enabled: bool,
+    pub(super) active_member_count: u64,
+    pub(super) invite_enabled: bool,
+    pub(super) pending_request_count: u64,
+}
+
+#[derive(Deserialize)]
 pub(super) enum ProgramSessionUserAccountStatus {
-    #[serde(rename = "none")]
-    None,
     #[serde(rename = "pending")]
     Pending,
     #[serde(rename = "active")]
     Active,
+    #[serde(rename = "rejected")]
+    Rejected,
     #[serde(rename = "suspended")]
     Suspended,
 }
@@ -1038,8 +1060,10 @@ pub(super) struct ProgramSessionUser {
     pub(super) owned_node_ids: Vec<String>,
     pub(super) created_at: String,
     pub(super) membership_status: ProgramSessionUserMembershipStatus,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(super) team_role: Option<ProgramSessionUserTeamRole>,
     #[serde(default, deserialize_with = "optional_value")]
-    pub(super) personal_space_enabled: Option<bool>,
+    pub(super) team: Option<ProgramSessionUserTeam>,
     #[serde(default, deserialize_with = "optional_value")]
     pub(super) account_status: Option<ProgramSessionUserAccountStatus>,
     pub(super) is_company_admin: bool,

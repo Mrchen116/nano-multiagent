@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Discover company Agents without loading another owner's management configuration.
+/// Discover team Agents without loading another owner's management configuration.
 struct AgentsView: View {
     let client: IMClient
     let user: AuthUser

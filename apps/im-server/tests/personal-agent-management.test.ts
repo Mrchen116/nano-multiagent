@@ -144,10 +144,10 @@ it('lists cross-node owned non-PA agents without creating chats and filters PA, 
   expect(listed.agents[1].lifecycle_desired).toBe('disabled');
 
   f.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id='u1'").run();
-  f.db.prepare("UPDATE agent_profiles SET space_id='personal:o1' WHERE agent_id='a'").run();
+  f.db.prepare("UPDATE agent_profiles SET space_id='company:default' WHERE agent_id='a'").run();
   f.db.prepare("UPDATE users SET membership_status='suspended' WHERE id='u1'").run();
-  expect((await f.call({ action: 'list' })).agents).toEqual([]);
-  await expect(f.call({ action: 'get', target_agent_id: 'nano-manager' })).rejects.toMatchObject({ statusCode: 404 });
+  await expect(f.call({ action: 'list' })).rejects.toMatchObject({statusCode:403});
+  await expect(f.call({ action: 'get', target_agent_id: 'nano-manager' })).rejects.toMatchObject({statusCode:403});
 });
 
 it('returns compact de-duplicated online get payload and gracefully degrades on offline, legacy, timeout, or pending workspace', async () => {

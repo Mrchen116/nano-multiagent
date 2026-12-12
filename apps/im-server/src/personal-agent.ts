@@ -59,7 +59,7 @@ export class PersonalAgents {
       JOIN users u ON u.id=b.owner_user_id JOIN agent_profiles a ON a.agent_id=b.agent_id
       WHERE b.node_id=? AND b.owner_id=? AND b.status='active'
       AND n.owner_id=b.owner_id AND n.node_epoch=b.node_epoch
-      AND a.is_stale=0 AND (u.membership_status='active' OR u.personal_space_enabled=1)`, principal.node_id, principal.owner_id);
+      AND a.is_stale=0 AND u.membership_status='active'`, principal.node_id, principal.owner_id);
     return binding?.node_epoch===principal.node_epoch ? binding : undefined;
   }
   authority(principal: Row, args: Row): Row {
@@ -628,7 +628,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
     const effectiveInputScope = input.collaboration_scope === undefined
       ? undefined
       : (soloPersonalOnly ? 'owner_only' : input.collaboration_scope);
-    return ops.serialized(`personal:${u.owner_id}`,async()=>{
+    return ops.serialized(`pa-owner:${u.owner_id}`,async()=>{
       let b=pa.binding(u.owner_id);
       const confirming = input.confirm_binding_id !== undefined;
       if (confirming && (!b || b.binding_id !== input.confirm_binding_id || b.request_key !== input.request_key || b.node_id !== input.node_id)) {
@@ -702,7 +702,6 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
           const requestedScope = soloPersonalOnly ? 'owner_only' : (input.collaboration_scope ?? 'team');
           const id=randomUUID(),agent=`pa_${id.replaceAll('-','').slice(0,12)}`,conversation=chatId('c_');
           transaction(ctx.db,()=>{
-            ctx.db.prepare("UPDATE users SET personal_space_enabled=1 WHERE id=?").run(u.id);
             ctx.db.prepare('INSERT INTO personal_agent_bindings VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,u.owner_id,u.id,agent,node.node_id,node.node_epoch,conversation,input.display_name.trim(),input.request_key,'pending',null,now());
             ctx.db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) VALUES(?,?)').run(id,requestedScope);
             ctx.db.prepare('INSERT INTO pa_policies(binding_id) VALUES(?)').run(id);
@@ -736,7 +735,7 @@ export function registerPersonalAgentRoutes(app:FastifyInstance,ctx:ImContext) {
       }
       transaction(ctx.db,()=>{
         const agentUser=ctx.messaging.agentUser(b!.agent_id);
-        const space=`personal:${u.owner_id}`;
+        const space='company:default';
         ctx.db.prepare('UPDATE agent_profiles SET space_id=? WHERE agent_id=?').run(space,b!.agent_id);
         ctx.db.prepare('INSERT OR IGNORE INTO conversations(id,title,type,owner_id,space_id,creator_id,config_agent_id,created_at) VALUES(?,?,?,?,?,?,?,?)').run(b!.conversation_id,b!.display_name,'direct',u.owner_id,space,u.id,b!.agent_id,now());
         for(const id of [u.id,agentUser.id])ctx.db.prepare('INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)').run(b!.conversation_id,id);

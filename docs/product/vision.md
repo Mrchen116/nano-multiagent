@@ -74,7 +74,7 @@ Web IM 与原生 iPhone App 承载日常协作，飞书等外部通道扩展触�
 
 | 需要了解什么 | 当前权威 |
 |---|---|
-| 组织、私人空间及资源访问 | [IM 身份与权限](../specs/im/auth-tenancy.md) |
+| 团队准入、协作范围及资源访问 | [IM 身份与权限](../specs/im/auth-tenancy.md) |
 | PA 的主人关系、上下文访问与代表协作 | [IM PA](../specs/im/personal-agent.md)、[Gateway PA](../specs/gateway/personal-agent.md) |
 | 跨聊天工作、内部委派与消息交付 | [Global Agent](../specs/gateway/global-agent.md) |
 | 任务、等待与持续推进 | [IM Task](../specs/im/task-graphs.md)、[Gateway Task](../specs/gateway/task-graphs.md) |

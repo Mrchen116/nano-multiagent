@@ -4,7 +4,7 @@ import { Link, Navigate } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
-import { useAuthStore } from "../../auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../../auth/auth-store";
 import {
   getPolicies,
   updatePolicies,
@@ -48,7 +48,7 @@ export function PoliciesPage() {
   const isMobile = useIsMobile();
   const user = useAuthStore((s) => s.user);
   const companyMember = user?.membership_status === "active";
-  const admin = companyMember && Boolean(user?.is_company_admin);
+  const admin = companyMember && isTeamAdmin(user);
   const client = useQueryClient();
   const query = useQuery({
     queryKey: ["settings", "policies"],

@@ -27,7 +27,7 @@ it("never caches the frontend entrypoint on direct or SPA routes", async () => {
     });
     expect(setup.statusCode).toBe(201);
 
-    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup"]) {
+    for (const url of ["/", "/about", "/blog", "/index.html", "/people", "/settings/agents/personal-agent", "/chat", "/setup", "/join", "/join?reason=invalid"]) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toContain("no-store");
@@ -52,7 +52,7 @@ it.each([
   const app=await createServer({dbPath:join(dir,'im.sqlite3'),publicUrl,frontendDistDir:dir});
   const headers={'x-im-session':'browser',origin:publicUrl};
   try {
-    const registered=await app.inject({method:'POST',url:'/im/v1/auth/register',headers,payload:{username:'bootstrap-user',password:'password-123',display_name:'</script><img src=x>'}});
+    const registered=await app.inject({method:'POST',url:'/im/v1/auth/setup',headers,payload:{username:'bootstrap-user',password:'password-123',display_name:'</script><img src=x>'}});
     expect(registered.statusCode).toBe(201);
     const cookie=String(registered.headers['set-cookie']).split(';')[0]!;
     expect(cookie).toMatch(new RegExp(`^${cookieName}=`));

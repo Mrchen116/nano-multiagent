@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ async function fixture(published = true) {
   }
   const app = await createServer({ dbPath: join(dir, 'im.sqlite3'), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
   closers.push(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
-  const pair = await app.im.identity.register('alice', 'password1', 'Alice');
+  const pair = await registerActiveUser(app.im.identity, 'alice', 'password1', 'Alice');
   app.im.identity.initializeCompany(pair.user.id);
   const headers = { authorization: 'Bearer ' + pair.access_token };
   return { app, headers, dir, owner: pair.user.owner_id };

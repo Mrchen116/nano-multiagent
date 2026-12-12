@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -74,7 +75,7 @@ describe('OfficialReleaseRegistry fallback, synthesis, offline degradation, and 
 
     try {
       // Mark instance initialized so GET / serves the public homepage HTML bootstrap (not /setup redirect).
-      const admin = await app.im.identity.register('admin', 'strong-password-123', 'Admin');
+      const admin = await registerActiveUser(app.im.identity, 'admin', 'strong-password-123', 'Admin');
       app.im.identity.initializeCompany(admin.user.id);
 
       const htmlRes = await app.inject({ method: 'GET', url: '/' });

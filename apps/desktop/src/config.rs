@@ -655,7 +655,7 @@ pub fn resolve_default_im_origin(paths: &DesktopPaths, seed_dir: Option<&Path>) 
 
 pub const SOLO_STORAGE_KEY: &str = "solo://local";
 pub const DEFAULT_SOLO_IM_PORT: u16 = 18011;
-pub const DEFAULT_SOLO_WORKSPACE_LABEL: &str = "个人空间";
+pub const DEFAULT_SOLO_WORKSPACE_LABEL: &str = "本机团队";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -777,7 +777,7 @@ impl PersistedHostConfig {
         changed
     }
 
-    /// Insert or update a saved workspace entry while preserving user-customized label and `keep_alive_in_background`.
+    /// Insert or update a saved workspace entry while preserving its cached name and `keep_alive_in_background`.
     pub fn upsert_workspace(
         &mut self,
         storage_key: &str,
@@ -923,7 +923,6 @@ impl PersistedHostConfig {
     pub fn update_workspace(
         &mut self,
         storage_key: &str,
-        label: Option<&str>,
         keep_alive_in_background: Option<bool>,
     ) -> Result<SavedWorkspaceEntry, (u16, String)> {
         let key = if storage_key == SOLO_STORAGE_KEY {
@@ -944,29 +943,14 @@ impl PersistedHostConfig {
             } else if self.storage_key() == key {
                 self.upsert_workspace(&key, WorkspaceMode::Remote, &key, None, 1);
             } else {
-                return Err((404, "未找到该工作空间".to_string()));
+                return Err((404, "未找到该团队".to_string()));
             }
         }
         let entry = self
             .saved_workspaces
             .iter_mut()
             .find(|w| w.storage_key == key)
-            .ok_or_else(|| (404, "未找到该工作空间".to_string()))?;
-        if let Some(raw_label) = label {
-            let trimmed = raw_label.trim();
-            if trimmed.chars().count() > 80 {
-                return Err((400, "空间名称不能超过 80 个字符".to_string()));
-            }
-            entry.label = if trimmed.is_empty() {
-                if entry.mode == WorkspaceMode::Solo {
-                    DEFAULT_SOLO_WORKSPACE_LABEL.to_string()
-                } else {
-                    Self::default_remote_label(&entry.im_origin)
-                }
-            } else {
-                trimmed.to_string()
-            };
-        }
+            .ok_or_else(|| (404, "未找到该团队".to_string()))?;
         if let Some(keep_alive) = keep_alive_in_background {
             entry.keep_alive_in_background = keep_alive;
         }
@@ -975,7 +959,7 @@ impl PersistedHostConfig {
 
     pub fn remove_remote_workspace(&mut self, storage_key: &str) -> Result<(), (u16, String)> {
         if storage_key.trim() == SOLO_STORAGE_KEY {
-            return Err((400, "个人空间为内置空间，不支持移除".to_string()));
+            return Err((400, "本机团队为内置团队，不支持移除".to_string()));
         }
         let key = normalize_im_origin(storage_key)
             .unwrap_or_else(|_| storage_key.trim().to_string());
@@ -986,7 +970,7 @@ impl PersistedHostConfig {
         self.saved_workspaces
             .retain(|w| w.storage_key != key && w.storage_key != storage_key.trim());
         if self.saved_workspaces.len() == prev_len {
-            return Err((404, "未找到该团队空间".to_string()));
+            return Err((404, "未找到该团队".to_string()));
         }
         if !self.is_solo() {
             self.last_remote_im_origin = Some(self.im_origin.clone());
@@ -1485,7 +1469,7 @@ mod tests {
         assert!(cfg.workspaces_initialized);
         assert_eq!(cfg.saved_workspaces.len(), 3);
         assert_eq!(cfg.saved_workspaces[0].storage_key, SOLO_STORAGE_KEY);
-        assert_eq!(cfg.saved_workspaces[0].label, "个人空间");
+        assert_eq!(cfg.saved_workspaces[0].label, "本机团队");
         assert!(cfg.saved_workspaces.iter().all(|w| w.keep_alive_in_background));
 
         // Cannot remove built-in Solo workspace or currently active foreground workspace.
@@ -1534,7 +1518,7 @@ mod tests {
         );
         assert!(cfg.should_keep_solo_running(true));
         assert!(!cfg.should_keep_solo_running(false));
-        cfg.update_workspace(SOLO_STORAGE_KEY, None, Some(false)).unwrap();
+        cfg.update_workspace(SOLO_STORAGE_KEY, Some(false)).unwrap();
         assert!(!cfg.should_keep_solo_running(true));
     }
 }

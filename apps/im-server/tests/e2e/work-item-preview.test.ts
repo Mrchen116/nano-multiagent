@@ -54,8 +54,8 @@ it('bounds visible and changed Work item previews while keeping authorized exact
   expect((await read(currentDetail)).body).toMatchObject({item_id: item.item_id, payload: {output: large}});
   expect((await read('/' + encodeURIComponent(legacyId))).body).toMatchObject({item_id: legacyId, payload: {output: large}});
   expect((await read('?limit=1')).body.items[0]).toMatchObject({payload: {output: large}});
-  expect((await read(currentDetail, f.tokens.outsider)).status).toBe(404);
-  expect((await read('?view=preview', f.tokens.outsider)).status).toBe(404);
+  expect((await read(currentDetail, f.tokens.outsider)).status).toBe(403);
+  expect((await read('?view=preview', f.tokens.outsider)).status).toBe(403);
   expect((await read('/not-in-turn')).status).toBe(404);
 
   // A replacement revision must preserve the item's original position, even with a large body.

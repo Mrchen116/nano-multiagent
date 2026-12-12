@@ -116,7 +116,7 @@ export function ProductHeader({ page = 'home', accountName, headerAction }: {
               ) : (
                 <>
                   <Link className="product-signin" to="/login">{t('auth.login.submit')}</Link>
-                  <Link className="product-header-button" to="/register">{t('auth.register.submit')}</Link>
+                  <Link className="product-header-button" to="/join">{t('teamJoin.join')}</Link>
                 </>
               )}
               <button
@@ -158,8 +158,8 @@ export function ProductHeader({ page = 'home', accountName, headerAction }: {
           ) : (
             <>
               <Link to="/login" onClick={() => setMenuOpen(false)}>{t('auth.login.submit')}</Link>
-              <Link className="product-mobile-register" to="/register" onClick={() => setMenuOpen(false)}>
-                {t('auth.register.submit')}
+              <Link className="product-mobile-register" to="/join" onClick={() => setMenuOpen(false)}>
+                {t('teamJoin.join')}
               </Link>
             </>
           )}

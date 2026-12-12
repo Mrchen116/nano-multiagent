@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatListView: View {
     @Bindable var store: ChatStore
+    var currentUser: AuthUser? = nil
     let open: (String) -> Void
     @State private var search = ""
     @FocusState private var searching: Bool
@@ -14,6 +15,7 @@ struct ChatListView: View {
         }?.id
     }
     @State private var category = "all"
+    @State private var joinRequestsPresented = false
     @State private var newChat = false
     @State private var distill = false
     private func preview(_ chat: Conversation) -> String? {
@@ -45,6 +47,18 @@ struct ChatListView: View {
             searchRow
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .listRowSeparator(.hidden)
+            if let user = currentUser, user.canManageTeam, let count = user.team?.pending_request_count, count > 0 {
+                Button { joinRequestsPresented = true } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.badge.plus")
+                        Text(L("\(count) 人申请加入团队", "\(count) requests to join your team"))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }.foregroundStyle(NanoTheme.accent).padding(.vertical, 8)
+                }.listRowSeparator(.hidden)
+                    .accessibilityIdentifier("team.join-requests")
+            }
             if let reason = store.storageDegradedReason {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("本次没有本地缓存", "No local cache this time")).font(.callout.weight(.semibold))
@@ -144,6 +158,13 @@ struct ChatListView: View {
                     Button { newChat = true } label: { Image(systemName: "square.and.pencil") }
                         .buttonStyle(.glassProminent).tint(NanoTheme.accent)
                         .accessibilityLabel(L("新建聊天", "New conversation"))
+                }
+            }
+            .sheet(isPresented: $joinRequestsPresented) {
+                if let user = currentUser {
+                    TeamJoinRequestsSheet(client: store.client, user: user, refreshRevision: store.joinRequestsRevision) {
+                        Task { _ = try? await store.client.session.updateUser() }
+                    }
                 }
             }
             .sheet(isPresented: $newChat) { NewChatView(client: store.client, userID: store.user.id) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }

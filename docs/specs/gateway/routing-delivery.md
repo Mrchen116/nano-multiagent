@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Routing and Delivery Specification
 
-> 对齐: feat-926
+> 对齐: feat-934
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -45,7 +45,7 @@ Gateway MUST 将普通 assistant 回复中的可交付图片与文字按原顺�
 #### Scenario: Agent 向已有聊天显式发送图片
 - **GIVEN** Agent 已有可投递的原生 IM 聊天目标或外部私聊目标
 - **WHEN** Agent 通过 `send_message` 发送其准备的本地图片及说明
-- **THEN** 目标会话与有读取资格的原生/影子会话成员可直接查看图片，刷新后仍可回看；有效公司成员可读公开群图片，私密群/私聊非成员与其他无资格者持同一 URL 仍不能读取
+- **THEN** 目标会话与有读取资格的原生/影子会话成员可直接查看图片，刷新后仍可回看；有效团队成员可读公开群图片，私密群/私聊非成员与其他无资格者持同一 URL 仍不能读取
 - **AND** 同次投递重试复用原快照与上传回执，已知过时的群候选不准备外发资源；资源准备后提交前再次复核，过时草稿不公开，已准备资源不冒充已送达消息。
 
 #### Scenario: 卡片和附件对应同一批图片

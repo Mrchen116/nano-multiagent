@@ -1604,12 +1604,23 @@ async fn build_workspaces_snapshot(state: &HostSharedState) -> Value {
         } else {
             entry.im_origin
         };
+        let team_name = session
+            .and_then(|s| s.cached_user.as_ref())
+            .and_then(|u| u["team"]["name"].as_str())
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| if is_solo_entry {
+                DEFAULT_SOLO_WORKSPACE_LABEL.to_string()
+            } else {
+                PersistedHostConfig::default_remote_label(&im_origin)
+            });
         let clamped_last_used = entry.last_used_at.min(9_007_199_254_740_991) as i64;
         items.push(json!({
             "storage_key": entry.storage_key,
             "mode": entry.mode.as_str(),
             "im_origin": im_origin,
-            "label": entry.label,
+            "label": team_name,
+            "team_name": team_name,
             "keep_alive_in_background": entry.keep_alive_in_background,
             "is_active": entry.storage_key == active_storage_key,
             "has_session": has_session,
@@ -1643,7 +1654,6 @@ async fn handle_get_workspaces(
 struct ManageWorkspaceBody {
     action: String,
     storage_key: String,
-    label: Option<String>,
     keep_alive_in_background: Option<bool>,
 }
 
@@ -1661,7 +1671,6 @@ async fn handle_post_workspaces_manage(
                 let mut cfg = state.host_config.write().unwrap();
                 let entry = match cfg.update_workspace(
                     &body.storage_key,
-                    body.label.as_deref(),
                     body.keep_alive_in_background,
                 ) {
                     Ok(e) => e,
@@ -1715,7 +1724,7 @@ async fn handle_post_workspaces_manage(
         "remove" => {
             let trimmed_raw = body.storage_key.trim();
             if trimmed_raw == SOLO_STORAGE_KEY {
-                return json_error(StatusCode::BAD_REQUEST, "个人空间为内置空间，不支持移除");
+                return json_error(StatusCode::BAD_REQUEST, "本机团队为内置团队，不支持移除");
             }
             let target_key =
                 normalize_im_origin(trimmed_raw).unwrap_or_else(|_| trimmed_raw.to_string());
@@ -1732,7 +1741,7 @@ async fn handle_post_workspaces_manage(
                     .iter()
                     .any(|w| w.storage_key == target_key || w.storage_key == trimmed_raw)
                 {
-                    return json_error(StatusCode::NOT_FOUND, "未找到该团队空间");
+                    return json_error(StatusCode::NOT_FOUND, "未找到该团队");
                 }
             }
 
@@ -2178,7 +2187,7 @@ async fn handle_solo_docker_export(
     }
     let db_path = state.paths.solo_im_db_path();
     if !db_path.is_file() {
-        return json_error(StatusCode::NOT_FOUND, "尚未初始化个人空间数据");
+        return json_error(StatusCode::NOT_FOUND, "尚未初始化本机团队数据");
     }
     let admin_username = body.admin_username.trim().to_string();
     let public_url = body.public_url.trim().to_string();
@@ -2690,7 +2699,7 @@ async fn handle_local_solo_assets(
     if state.host_config.read().unwrap().is_solo() {
         return Err(json_error(
             StatusCode::CONFLICT,
-            "当前已在个人空间，请切换到团队空间后导入",
+            "当前已在本机团队，请切换到其他团队后导入",
         ));
     }
     invoke_local_admin(
@@ -2718,7 +2727,7 @@ async fn handle_local_import_solo_models(
     if state.host_config.read().unwrap().is_solo() {
         return Err(json_error(
             StatusCode::CONFLICT,
-            "当前已在个人空间，请切换到团队空间后导入",
+            "当前已在本机团队，请切换到其他团队后导入",
         ));
     }
     let owner_id = caller.owner_id;
@@ -2788,7 +2797,7 @@ async fn handle_local_clone_solo_agent(
     if is_solo {
         return json_error(
             StatusCode::CONFLICT,
-            "当前已在个人空间，请切换到团队空间后导入",
+            "当前已在本机团队，请切换到其他团队后导入",
         );
     }
     if !matches!(
@@ -4131,9 +4140,9 @@ async fn handle_im_http_proxy(
             "Direct access to internal Solo host auth endpoints through the WebView proxy is forbidden",
         );
     }
-    let (im_origin, notification_session) = {
+    let (im_origin, storage_key, context_epoch, notification_session) = {
         let config = state.host_config.read().unwrap();
-        (config.im_origin.clone(), state.session_tx.subscribe())
+        (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe())
     };
     let mut builder = im_proxy_request(&state.http_client, &im_origin, &method, &uri);
 
@@ -4182,8 +4191,27 @@ async fn handle_im_http_proxy(
             }
         }
     }
-    // Only conversation mutations need a complete body for the desktop notification cache.
-    let body = if status.is_success()
+    // Keep the last server-authoritative team name available while offline.
+    let body = if status.is_success() && method == Method::GET && uri.path() == "/im/v1/auth/me" {
+        let Ok(bytes) = res.bytes().await else {
+            return json_error(StatusCode::BAD_GATEWAY, "Incomplete response from IM server");
+        };
+        if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
+            let config = state.host_config.read().unwrap();
+            if config.context_epoch == context_epoch && config.storage_key() == storage_key {
+                let mut sessions = state.sessions.write().unwrap();
+                if let Some(entry) = sessions.by_origin.get_mut(&storage_key) {
+                    if parsed["id"].as_str() == Some(entry.user_id.as_str()) {
+                        if let Some(cached) = entry.cached_user.as_mut().and_then(Value::as_object_mut) {
+                            cached.insert("team".to_string(), parsed["team"].clone());
+                            let _ = write_private_json(&state.paths.sessions_path(), &*sessions);
+                        }
+                    }
+                }
+            }
+        }
+        Body::from(bytes)
+    } else if status.is_success()
         && (method == Method::POST || method == Method::PATCH)
         && uri.path().starts_with("/im/v1/conversations/")
     {
@@ -4651,8 +4679,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       const logs = [state.soloLogPath, state.hostLogPath].filter(Boolean).join(" / ");
       document.getElementById("log-path").textContent = "本机日志：" + logs;
     } else {
-      heading.textContent = "正在启动个人空间…";
-      desc.textContent = "正在准备这台电脑上的个人空间，完成后将自动进入引导。";
+      heading.textContent = "正在启动本机团队…";
+      desc.textContent = "正在准备这台电脑上的本机团队，完成后将自动进入引导。";
       progress.style.display = "block";
       errBox.style.display = "none";
       actions.style.display = "none";
@@ -4951,7 +4979,9 @@ mod tests {
             "owner_id": "u-1",
             "username": "xiaolin",
             "display_name": "小林",
-            "membership_status": "active",
+            "membership_status": "active", "team_role": "member",
+            "team": {"name":"Renamed Crew","active_member_count":1,"invite_enabled":false,
+                "public_application_enabled":false,"pending_request_count":0},
             "is_company_admin": false,
             "locale": "zh",
             "default_entry_node_id": null,
@@ -4963,7 +4993,7 @@ mod tests {
             "owner_id": "u-admin",
             "username": "root",
             "display_name": "Root",
-            "membership_status": "active",
+            "membership_status": "active", "team_role": "member",
             "is_company_admin": true,
             "locale": "en",
             "default_entry_node_id": null,
@@ -4974,7 +5004,10 @@ mod tests {
         let app = Router::new()
             .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer acc-1");
-                Json(json!({"id": "u-1", "owner_id": "u-1"}))
+                Json(json!({"id": "u-1", "owner_id": "u-1", "team": {
+                    "name": "Renamed Crew", "active_member_count": 1, "invite_enabled": false,
+                    "public_application_enabled": false, "pending_request_count": 0
+                }}))
             }))
             .route(
                 "/im/v1/auth/setup",
@@ -5155,7 +5188,7 @@ mod tests {
         let state = || client.get(format!("{base}/state")).header("cookie", &cookie);
         let login = |user: &str| json!({
             "user":{"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
-                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","team_role":"member","is_company_admin":false},
             "access_token":"unused","refresh_token":user
         });
         let write = |generation: &Value| json!({"action":"read","generation":generation,"conversation_id":"room","title":"Room",
@@ -5389,7 +5422,7 @@ mod tests {
 
         let login = |user: &str| json!({
             "user": {"id":user,"username":user,"owner_id":user,"display_name":user,"locale":"en",
-                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","is_company_admin":false},
+                "default_entry_node_id":null,"owned_node_ids":[],"created_at":"now","membership_status":"active","team_role":"member","is_company_admin":false},
             "access_token":"access","refresh_token":user
         });
         let mut bad = login("A");
@@ -6058,7 +6091,10 @@ mod tests {
         })
         .unwrap();
         let ui = Arc::new(NoopUiBridge::default());
-        let origin = "http://127.0.0.1:9911";
+        // Hold background refresh unavailable so this test observes the /auth/me cache update.
+        let im_port = spawn_fake_im(Arc::new(Mutex::new(true)), Arc::new(Mutex::new(false))).await;
+        let origin_string = format!("http://127.0.0.1:{im_port}");
+        let origin = origin_string.as_str();
         let host = start_host_server(paths.clone(), Some(origin), None, ui).await.unwrap();
         let cfg = host.state.host_config.read().unwrap().clone();
 
@@ -6087,7 +6123,9 @@ mod tests {
                 "default_entry_node_id": null,
                 "owned_node_ids": [],
                 "created_at": "2026-12-01T00:00:00Z",
-                "membership_status": "active",
+                "membership_status": "active", "team_role": "member",
+                "team": {"name":"Original Crew","active_member_count":1,"invite_enabled":false,
+                    "public_application_enabled":false,"pending_request_count":0},
                 "is_company_admin": false,
                 "access_token": "must-not-leak",
                 "refresh_token": "must-not-leak-rt"
@@ -6109,6 +6147,23 @@ mod tests {
         assert_eq!(authed_boot["hasStoredSession"], json!(true));
         assert_eq!(authed_boot["cachedUser"]["id"], json!("u-1"));
         assert_eq!(authed_boot["cachedUser"]["display_name"], json!("Alice"));
+
+        let snapshot = build_workspaces_snapshot(&host.state).await;
+        assert_eq!(snapshot["items"].as_array().unwrap().iter().find(|w| w["storage_key"] == origin).unwrap()["team_name"], "Original Crew");
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let refreshed = reqwest::Client::new()
+            .get(format!("{host_origin}/im/v1/auth/me"))
+            .header("Origin", &host_origin)
+            .header("Cookie", format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token))
+            .header("Authorization", "Bearer acc-1")
+            .send().await.unwrap();
+        assert!(refreshed.status().is_success());
+        let returned: Value = refreshed.json().await.unwrap();
+        assert_eq!(returned["team"]["name"], "Renamed Crew", "{returned}");
+        let snapshot = build_workspaces_snapshot(&host.state).await;
+        assert_eq!(snapshot["items"].as_array().unwrap().iter().find(|w| w["storage_key"] == origin).unwrap()["team_name"], "Renamed Crew");
+        let saved: StoredSessionsFile = serde_json::from_str(&fs::read_to_string(paths.sessions_path()).unwrap()).unwrap();
+        assert_eq!(saved.by_origin[origin].cached_user.as_ref().unwrap()["team"]["name"], "Renamed Crew");
 
         // 3. Legacy sessions.json without cached_user deserializes cleanly and injects cachedUser: null.
         let legacy_json = json!({
@@ -6358,7 +6413,7 @@ mod tests {
                                         "default_entry_node_id": null,
                                         "owned_node_ids": [],
                                         "created_at": "2026-12-01T00:00:00Z",
-                                        "membership_status": "none",
+                                        "membership_status": "active", "team_role": "member",
                                         "is_company_admin": false,
                                         "personal_space_enabled": true
                                     }
@@ -6404,7 +6459,7 @@ mod tests {
                                     "default_entry_node_id": null,
                                     "owned_node_ids": [],
                                     "created_at": "2026-12-01T00:00:00Z",
-                                    "membership_status": "none",
+                                    "membership_status": "active", "team_role": "member",
                                     "is_company_admin": false,
                                     "personal_space_enabled": true
                                 }
@@ -6497,7 +6552,7 @@ mod tests {
                     "default_entry_node_id": null,
                     "owned_node_ids": [],
                     "created_at": "2026-12-01T00:00:00Z",
-                    "membership_status": "none",
+                    "membership_status": "active", "team_role": "member",
                     "is_company_admin": false
                 }
             }),
@@ -6706,7 +6761,7 @@ mod tests {
                             "default_entry_node_id": "computer-host-1",
                             "owned_node_ids": ["computer-host-1"],
                             "created_at": "2026-12-10T00:00:00Z",
-                            "membership_status": "none",
+                            "membership_status": "active", "team_role": "member",
                             "is_company_admin": false,
                             "personal_space_enabled": true,
                             "is_solo_owner": true
@@ -6970,7 +7025,7 @@ const srv = http.createServer((req, res) => {{
           default_entry_node_id: 'computer-primary-host',
           owned_node_ids: ['computer-primary-host'],
           created_at: '2026-12-10T00:00:00Z',
-          membership_status: 'none',
+          membership_status: 'active', team_role: 'owner',
           is_company_admin: false,
           personal_space_enabled: true,
           is_solo_owner: true
@@ -7351,8 +7406,8 @@ const srv = http.createServer((req, res) => {
         user: {
           id: 'u-solo', username: 'local', owner_id: 'u-solo', display_name: '我',
           locale: 'zh-CN', default_entry_node_id: 'node-solo', owned_node_ids: ['node-solo'],
-          created_at: '2026-12-10T00:00:00Z', membership_status: 'none', is_company_admin: false,
-          personal_space_enabled: true, is_solo_owner: true
+          created_at: '2026-12-10T00:00:00Z', membership_status: 'active', is_company_admin: false,
+          team_role: 'owner', team: {name: '我的团队', active_member_count: 1, invite_enabled: false, public_application_enabled: false, pending_request_count: 0}, is_solo_owner: true
         }
       }));
       return;
@@ -7506,6 +7561,7 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
         assert_eq!(snap["items"].as_array().unwrap().len(), 3);
         assert_eq!(snap["items"][0]["storage_key"], json!(SOLO_STORAGE_KEY));
         assert_eq!(snap["items"][0]["solo_running"], json!(true));
+        assert_eq!(snap["items"][0]["team_name"], json!("我的团队"));
 
         // 2. Reject removing `solo://local` (400)
         let rem_solo = super::desktop_http::MANAGE_WORKSPACES
@@ -7553,8 +7609,8 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
             .unwrap();
         assert_eq!(rem_active.status(), reqwest::StatusCode::CONFLICT);
 
-        // 4. Rename `team_a` and remove `team_b`: stops `team_b` node, clears session + `.desktop-active.json` + history
-        let _ = super::desktop_http::MANAGE_WORKSPACES
+        // 4. Reject local rename of `team_a` and remove `team_b`: stops `team_b` node, clears session + `.desktop-active.json` + history
+        let rename = super::desktop_http::MANAGE_WORKSPACES
             .request(
                 &client,
                 &host_origin,
@@ -7565,6 +7621,7 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
             .send()
             .await
             .unwrap();
+        assert_eq!(rename.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
         let after_rem: Value = super::desktop_http::MANAGE_WORKSPACES
             .request(
                 &client,
@@ -7651,7 +7708,7 @@ process.on('SIGTERM', () => srv.close(() => process.exit(0)));
                         "default_entry_node_id": "node-team-1",
                         "owned_node_ids": ["node-team-1"],
                         "created_at": "2026-12-10T00:00:00Z",
-                        "membership_status": "active",
+                        "membership_status": "active", "team_role": "member",
                         "is_company_admin": true
                     }))
                 }),

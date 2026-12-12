@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useTranslation } from "../../i18n";
-import { useAuthStore } from "../auth/auth-store";
+import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { createConversation } from "../chat/chat-api";
 import { Avatar, AvatarIdentities, agentPresenceStatus } from "../chat/components/avatar";
 import { contactActor, contactAvatarActor, listPeople, type Contact } from "../chat/contacts-api";
@@ -23,7 +23,7 @@ export function PeopleDirectoryPage() {
   const user = useAuthStore((s) => s.user);
   const selfId = user?.id ?? null;
   const isActiveMember = user?.membership_status === "active";
-  const isAdmin = Boolean(user?.is_company_admin);
+  const isAdmin = isTeamAdmin(user);
 
   const [search, setSearch] = useState("");
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -109,10 +109,10 @@ export function PeopleDirectoryPage() {
       )}
 
       {!isActiveMember ? (
-        <div className="im-people-personal-banner" data-testid="people-personal-space-guide">
+        <div className="im-people-personal-banner" data-testid="people-membership-guide">
           <h2>{t("people.personalSpaceTitle")}</h2>
           <p>{t("people.personalSpaceBody")}</p>
-          <Link className="im-settings-action" to="/settings/account">
+          <Link className="im-settings-action" to="/membership">
             {t("people.openTeamAccess")}
           </Link>
         </div>

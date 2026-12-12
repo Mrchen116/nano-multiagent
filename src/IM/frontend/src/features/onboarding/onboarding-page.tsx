@@ -98,7 +98,7 @@ export function OnboardingPage() {
       ]);
       setViewStep(2);
     } catch (err) {
-      setSoloImportError(err instanceof Error ? err.message : text('导入个人空间模型服务失败', 'Could not import models from personal space'));
+      setSoloImportError(err instanceof Error ? err.message : text('导入本机团队模型服务失败', 'Could not import models from local crew'));
     } finally {
       setImportingSoloModels(false);
     }
@@ -427,7 +427,7 @@ export function OnboardingPage() {
           data-testid={soloMode ? "onboarding-connect-team-btn" : "onboarding-switch-workspace-btn"}
           onClick={() => setSwitchDialogOpen(true)}
         >
-          {soloMode ? text('加入团队', 'Join a team') : text('切换空间', 'Switch workspace')}
+          {soloMode ? text('加入团队', 'Join a team') : text('切换团队', 'Switch crew')}
         </button>
       ) : undefined}
     />
@@ -445,9 +445,9 @@ export function OnboardingPage() {
           </div>
         </div>
       )}
-      {!soloMode && <p className="onboarding-note">{text('助手在连接的节点上执行任务、保存工作文件。执行时需要保持节点在线。', 'Your assistant runs tasks and saves work files on the connected node. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>}{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{soloMode ? text('先跳过，进入工作台', 'Skip for now, open workspace') : <>{text('稍后继续，返回个人空间', 'Continue later, open your space')} <span aria-hidden="true">↗</span></>}</Link></aside>
+      {!soloMode && <p className="onboarding-note">{text('助手在连接的节点上执行任务、保存工作文件。执行时需要保持节点在线。', 'Your assistant runs tasks and saves work files on the connected node. Keep it online while work runs.')}<br /><br />{text('已完成的设置会保留，随时可以回来继续。', 'Completed setup is saved. Come back whenever you are ready.')}</p>}{!soloMode && state.data !== undefined && state.data.nodes.length === 0 && bindingTarget === null && !existingAgent && <button className="onboarding-intro-return" onClick={() => setStarted(false)}>{text('重新查看使用介绍', 'Review the introduction')}</button>}<Link className="onboarding-skip" to="/chat" state={{ skipOnboarding: true }}>{soloMode ? text('先跳过，进入工作台', 'Skip for now, open workspace') : <>{text('稍后继续，返回团队', 'Continue later, open your crew')} <span aria-hidden="true">↗</span></>}</Link></aside>
         <section className="onboarding-card" aria-live="polite">
-          {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的空间…', 'Loading your space…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
+          {state.isPending ? <div className="onboarding-card-body"><p>{text('正在准备你的团队…', 'Loading your crew…')}</p></div> : !state.data && state.error ? <div className="onboarding-card-body">{error(text('暂时无法读取设置进度。你的数据仍会保留。', 'Setup progress could not be loaded. Your data is preserved.'))}<button className="onboarding-secondary" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : <>
           <div className="onboarding-card-body">
           {state.isError && state.data && <div className="onboarding-error" role="status"><p>{text('暂时无法刷新设置进度，已填写的内容会保留。', 'Could not refresh setup progress. Your input is preserved.')}</p><button type="button" className="onboarding-link" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div>}
           {personal.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认个人助手状态，已填写的内容会保留。', 'We couldn’t check your personal assistant. Your input is preserved.')}</p><button className="onboarding-link" onClick={() => void personal.refetch()}>{text('重新检查助手状态', 'Retry assistant status')}</button></div>}
@@ -522,7 +522,7 @@ export function OnboardingPage() {
           {step === 1 && <><span className="onboarding-card-eyebrow">{soloMode ? text('第一步 · 模型连接', 'Model connection') : text('第二步 · 模型连接', 'Model connection')}</span><h2>{text('给助手接通一个模型', 'Connect a model')}</h2><p className="onboarding-sub">{text('可使用本机已登录的 CLI（免配 API），或配置你自己的 LLM API 服务商。', 'Run directly on a signed-in local CLI without an API key, or connect your own LLM API provider.')}</p>
             {canReuseSoloModels && (
               <div className="desktop-server-callout" style={{ marginBottom: 16 }} data-testid="onboarding-solo-models-banner">
-                <strong>{text('检测到个人空间已配置模型服务（无需重新填写 API Key）', 'Model services found in your personal space (no need to re-enter API keys)')}</strong>
+                <strong>{text('检测到本机团队已配置模型服务（无需重新填写 API Key）', 'Model services found in your local crew (no need to re-enter API keys)')}</strong>
                 <p style={{ margin: '4px 0 10px', fontSize: 12.5, color: 'var(--im-text-muted)' }}>
                   {readySoloServices.map(s => s.display_name).join(' · ')}
                 </p>
@@ -533,7 +533,7 @@ export function OnboardingPage() {
                   disabled={importingSoloModels}
                   onClick={() => void handleReuseSoloModels()}
                 >
-                  {importingSoloModels ? text('正在导入模型服务…', 'Importing models…') : text('一键复用个人空间模型服务', 'Reuse personal space models')}
+                  {importingSoloModels ? text('正在导入模型服务…', 'Importing models…') : text('一键复用本机团队模型服务', 'Reuse local crew models')}
                 </button>
                 {soloImportError && <p className="onboarding-error" role="alert" style={{ marginTop: 8 }}>{soloImportError}</p>}
               </div>

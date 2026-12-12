@@ -106,7 +106,7 @@ export function PairRedeemPage() {
         } else if (err.code === "solo_mode_required" || err.status === 403) {
           setErrorMessage(
             text(
-              "当前服务不支持个人空间免密配对，请使用账号密码或团队邀请链接登录。",
+              "当前服务不支持本机团队免密配对，请使用账号密码或团队邀请链接登录。",
               "Passwordless pairing is only supported on personal Solo workspaces. Sign in with your account or invite link.",
             ),
           );
@@ -153,8 +153,8 @@ export function PairRedeemPage() {
         intent="login"
         title={
           bindDesktopNode
-            ? text("连接个人空间并绑定这台节点", "Connect workspace & pair this node")
-            : text("免密码接入个人空间", "Connect to your personal space")
+            ? text("连接本机团队并绑定这台节点", "Connect workspace & pair this node")
+            : text("免密码接入本机团队", "Connect to your local crew")
         }
         subtitle={
           bindDesktopNode
@@ -240,7 +240,7 @@ export function PairRedeemPage() {
             >
               {bindDesktopNode
                 ? text("免密接入并绑定本机节点", "Connect & pair this node")
-                : text("免密进入个人空间", "Enter personal space")}
+                : text("免密进入本机团队", "Enter local crew")}
             </button>
           </form>
         )}

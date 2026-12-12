@@ -476,7 +476,19 @@ impl TauriUiCoordinator {
 
 impl DesktopUiBridge for TauriUiCoordinator {
     fn window_attention(&self) -> WindowAttentionState {
-        self.attention.read().unwrap().clone()
+        let mut attention = self.attention.read().unwrap().clone();
+        let app = self.app_handle.lock().unwrap().clone();
+        if let Some(window) = app.and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
+            // Focus events alone can leave a stale "focused" snapshot after an OS app switch
+            // or minimization. Notification decisions must use the actual native window.
+            if let (Ok(visible), Ok(minimized), Ok(focused)) =
+                (window.is_visible(), window.is_minimized(), window.is_focused())
+            {
+                attention.window_visible = visible && !minimized;
+                attention.visible_and_focused = attention.window_visible && focused;
+            }
+        }
+        attention
     }
 
     fn set_unsaved_form(&self, dirty: bool) {

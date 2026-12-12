@@ -87,7 +87,7 @@ it('requires a new image review when nonparticipants gain access to the destinat
     expect(await service.actions.commitChecked(principal, {...args, proposal_ref:privateProposal.proposal_ref,
       verdict_ref:verdict.verdict_ref})).toMatchObject({state:'not_sent', changed_reason:'audience_changed'});
     const publicProposal = await service.actions.prepareChecked(principal, input);
-    expect(publicProposal.evidence.recipient).toMatchObject({additional_readers:'eligible_company_members_outside_group'});
+    expect(publicProposal.evidence.recipient).toMatchObject({additional_readers:'eligible_team_members_outside_group'});
     expect(db.prepare("SELECT count(*) n FROM messages WHERE conversation_id='peer'").get()!.n).toBe(0);
   } finally {
     rmSync(root, {recursive:true, force:true});

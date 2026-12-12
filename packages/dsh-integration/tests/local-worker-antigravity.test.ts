@@ -79,7 +79,10 @@ it('drives Antigravity ACP auto mode, parent MCP whitelist, file-title permissio
   expect(onEnd.mock.calls).toHaveLength(0);
   expect(await worker.send('steer correction')).toBeUndefined();
   await expect.poll(() => onEnd.mock.calls.length).toBe(1);
-  expect(onEnd.mock.calls[0]).toEqual([expect.any(String), 'completed', 'steered final answer', expect.objectContaining({total_tokens:400})]);
+  expect(onEnd.mock.calls[0]).toEqual([expect.any(String), 'completed', 'steered final answer', {
+    context_used: 4500, context_window: 100000, output: 50,
+    cache_read_tokens: 130, cache_total_input_tokens: 350, total_tokens: 400,
+  }]);
 
   const wire = await frames();
   expect(wire.find((f) => f.method === 'session/new').params).toMatchObject({

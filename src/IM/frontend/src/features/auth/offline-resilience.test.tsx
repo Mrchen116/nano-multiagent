@@ -22,8 +22,7 @@ const SUSPENDED_ALICE = {
   ...ALICE,
   membership_status: "suspended" as const,
   account_status: "suspended" as const,
-  personal_space_enabled: false,
-};
+  };
 
 function makeConv(id: string, title: string): Conversation {
   return {
@@ -333,7 +332,7 @@ describe("offline resilience, zero-token profile cache, and AuthRecoveryScreen",
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            registration_mode: "open",
+            registration_mode: "open", team_name: "Test Crew", public_application_enabled: true,
             email_enabled: false,
             email_verification_required: false,
             password_reset_mode: "admin",

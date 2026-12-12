@@ -7,7 +7,6 @@ import {
 } from "../../../desktop/desktop-api";
 import {
   AUTH_CONFIG_QUERY_KEY,
-  useSoloHostingStore,
   useSoloWorkspaceState,
 } from "../../../desktop/solo-mode";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
@@ -30,6 +29,7 @@ import {
 } from "../agents/im-agent-config-api";
 import { configuredPersonalAgent, usePersonalAgentEntry } from "../agents/personal-agent-entry";
 import { renderSafeQrSvg } from "../agents/qr-svg";
+import { TeamSettingsCard } from "../company/team-settings-card";
 import { SoloDockerExportDialog } from "./solo-docker-export-dialog";
 import "./remote-access-page.css";
 
@@ -157,21 +157,18 @@ export function RemoteAccessPage() {
     mutationFn: updateSoloTeamHosting,
     onSuccess: async (updated) => {
       setActionError(null);
-      useSoloHostingStore
-        .getState()
-        .setTeamHostingEnabled(user?.id ?? null, updated.team_hosting_enabled);
       queryClient.setQueryData(["solo", "team-hosting", user?.id], updated);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: AUTH_CONFIG_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: ["contacts"] }),
         queryClient.invalidateQueries({ queryKey: ["public-agents"] }),
       ]);
-      // Refresh current user via GET /im/v1/auth/me so `membership_status: "active"` unlocks team surfaces immediately.
+      // Refresh the authoritative team projection before changing navigation.
       try {
         const refreshedUser = await getMe();
         useAuthStore.getState().replaceUser(refreshedUser);
       } catch {
-        // Ignore transient profile refresh failures; store state already reflects teamHostingEnabled.
+        // Keep the previous projection until a server refresh succeeds.
       }
     },
     onError: (err) => {
@@ -279,7 +276,7 @@ export function RemoteAccessPage() {
         <div className="remote-access-page" data-testid="remote-access-forbidden">
           <div className="remote-access-card">
             <h2>{text("仅限本机空间主人管理", "Host workspace owner only")}</h2>
-            <p>{text("只有这台个人空间的主人可以管理多设备配对与团队邀请开关。", "Only the owner of this hosted personal space can manage device pairing and team invites.")}</p>
+            <p>{text("只有这台本机团队的主人可以管理多设备配对与团队邀请开关。", "Only the owner of this hosted local crew can manage device pairing and team invites.")}</p>
             <Link to="/chat" className="im-btn im-btn-primary" style={{ alignSelf: "flex-start" }}>
               {text("返回聊天", "Back to chat")}
             </Link>
@@ -457,7 +454,7 @@ export function RemoteAccessPage() {
               <h2>{text("2. 连接我的手机与其他节点", "2. Connect my phone & other nodes")}</h2>
               <p>
                 {text(
-                  "生成 10 分钟单次有效的配对二维码，扫码或粘贴即可免密接入同一私人空间。",
+                  "生成 10 分钟单次有效的配对二维码，扫码或粘贴即可免密接入同一团队。",
                   "Generate a 10-minute single-use QR code to connect your phone or another node without a password.",
                 )}
               </p>
@@ -797,6 +794,8 @@ export function RemoteAccessPage() {
             </div>
           )}
 
+          <TeamSettingsCard />
+
           {/* Per-Assistant Visibility Quick Switch */}
           <div style={{ paddingTop: 4 }} data-testid="team-agent-visibility-list">
             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>
@@ -804,8 +803,8 @@ export function RemoteAccessPage() {
             </div>
             <p style={{ margin: "0 0 10px", fontSize: 12.2, color: "#63677a", lineHeight: 1.5 }}>
               {text(
-                "所有已有助手默认均为「私有」。把某个数字员工切为「团队公开」后，加入的同事就能找它帮忙。",
-                "All existing assistants default to Private. Switch a digital employee to Team Public so teammates can chat with it.",
+                "助手保持原有的可见范围。把某个数字员工设为「团队公开」，同事就能找它帮忙。",
+                "Existing assistant visibility stays unchanged. Set a digital employee to Team Public so teammates can chat with it.",
               )}
             </p>
 
@@ -890,7 +889,7 @@ export function RemoteAccessPage() {
                 <p>
                   {text(
                     "当团队需要合上笔记本后依然 7×24 小时全天在线时，可一键导出开箱即用的 Docker 迁移包，100% 保留现有聊天记录、文件与图片附件、头像以及已受邀同事账号。",
-                    "When you want your team workspace online 24/7 even after closing your laptop, export a ready-to-run Docker package preserving 100% of chats, files/images, avatars, and invited teammates.",
+                    "When you want your crew online 24/7 even after closing your laptop, export a ready-to-run Docker package preserving 100% of chats, files/images, avatars, and invited teammates.",
                   )}
                 </p>
               </div>

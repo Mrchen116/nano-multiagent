@@ -1,3 +1,4 @@
+import { registerActiveUser } from './helpers/team-fixture.js';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -57,6 +58,7 @@ async function withServer(
       },
     },
   });
+  app.im.db.prepare('UPDATE team_settings SET public_application_enabled=?').run(Number((options.mode ?? 'open') === 'open'));
   try {
     await run({ app, origin, dbPath, mails });
   } finally {
@@ -117,6 +119,9 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
         password_reset_mode: 'email',
         oauth_providers: [],
         setup_required: true,
+        solo_mode: false,
+        team_name: 'Crewden',
+        public_application_enabled: true,
       });
       for (const route of ['/setup', '/forgot-password', '/reset-password', '/auth/oauth/complete']) {
         const res = await app.inject({ method: 'GET', url: route });
@@ -154,6 +159,7 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
       });
       expect(reg.statusCode).toBe(201);
       const regBody = reg.json();
+      app.im.db.prepare("UPDATE users SET membership_status='active' WHERE id=?").run(regBody.user.id);
       expect(regBody.user.email).toBe(longEmail);
       expect(regBody.user.email_verified).toBe(true);
       expect(regBody.user.has_password).toBe(true);
@@ -262,11 +268,12 @@ describe('auth phase 1: config, migration, email verification, invites, recovery
   it('enforces invite-only and closed registration modes, atomic invite consumption, and admin/CLI reset link boundaries', async () => {
     await withServer({ mode: 'invite', emailEnabled: true }, async ({ app, dbPath, mails }) => {
       // Seed admin + company member + pure personal user
-      const adminPair = await app.im.identity.register('root_admin', 'adminpass123', 'Root Admin');
+      const adminPair = await registerActiveUser(app.im.identity, 'root_admin', 'adminpass123', 'Root Admin');
       app.im.identity.initializeCompany(adminPair.user.id);
-      const memberPair = await app.im.identity.register('team_bob', 'memberpass123', 'Team Bob');
+      const memberPair = await registerActiveUser(app.im.identity, 'team_bob', 'memberpass123', 'Team Bob');
       app.im.identity.run("UPDATE users SET membership_status='active' WHERE id=?", memberPair.user.id);
-      const personalPair = await app.im.identity.register('solo_carol', 'personalpass123', 'Solo Carol');
+      const personalPair = await registerActiveUser(app.im.identity, 'solo_carol', 'personalpass123', 'Solo Carol');
+      app.im.identity.run("UPDATE users SET membership_status='rejected' WHERE id=?",personalPair.user.id);
 
       // Sending register email code without valid invite code is rejected before sending mail
       const noInviteSend = await app.inject({

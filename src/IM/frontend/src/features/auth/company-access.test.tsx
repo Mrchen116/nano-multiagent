@@ -46,34 +46,31 @@ describe("company access", () => {
     expect(screen.queryByText("Protected app")).not.toBeInTheDocument();
   });
 
-  it("lets a personal user continue using the app while team approval is pending", async () => {
-    const personal = { ...TEST_AUTH_USER, membership_status: "pending" as const, personal_space_enabled: true, account_status: "active" as const, is_company_admin: false };
+  it("blocks team data while approval is pending even if a stale account status says active", async () => {
+    const personal = { ...TEST_AUTH_USER, membership_status: "pending" as const, account_status: "active" as const, team_role: "member" as const, is_company_admin: false };
     useAuthStore.getState().replaceUser(personal);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(response(personal));
     mount();
-    expect(await screen.findByText("Protected app")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", {name: "Waiting for approval"})).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", {name: "Waiting for approval"})).toBeInTheDocument();
+    expect(screen.queryByText("Protected app")).not.toBeInTheDocument();
   });
 
-  it("submits a team application through the JSON API", async () => {
-    const applicant = { ...TEST_AUTH_USER, membership_status: "none" as const, personal_space_enabled: true, is_company_admin: false };
+  it("shows the submitted application without a second join action or personal fallback", async () => {
+    const applicant = { ...TEST_AUTH_USER, membership_status: "pending" as const, team_role: null };
     useAuthStore.getState().replaceUser(applicant);
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      if (String(input) !== "/im/v1/company/join" || init?.method !== "POST") return response({}, 404);
-      if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
-      return response({ ...applicant, membership_status: "pending" });
-    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(applicant));
     mount("/membership");
-    await userEvent.click(screen.getByRole("button", { name: "Apply to join team" }));
-    expect(await screen.findByRole("heading", { name: "Waiting for approval" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Waiting for approval" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply to join|Continue in personal/i })).not.toBeInTheDocument();
+    expect(fetch.mock.calls.some(([,init])=>init?.method === "POST")).toBe(false);
   });
 
   it("does not retain company administration when a personal administrator is suspended", async () => {
-    const personal = { ...TEST_AUTH_USER, membership_status: "suspended" as const, personal_space_enabled: true, account_status: "active" as const };
+    const personal = { ...TEST_AUTH_USER, membership_status: "suspended" as const, account_status: "active" as const };
     useAuthStore.getState().replaceUser(personal);
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(personal));
     mount("/settings/company");
-    await screen.findByText("Protected app");
+    await screen.findByRole("heading", {name:"Membership suspended"});
     expect(fetch.mock.calls.some(([url]) => String(url).includes("/company/members"))).toBe(false);
   });
 
@@ -81,7 +78,7 @@ describe("company access", () => {
     useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, membership_status: "pending" });
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => response(TEST_AUTH_USER));
     mount("/membership");
-    await userEvent.click(screen.getByRole("button", { name: "Refresh status" }));
+    expect(screen.queryByRole("button",{name:"Refresh status"})).toBeNull();
     expect(await screen.findByText("Protected app")).toBeInTheDocument();
   });
 
@@ -102,18 +99,18 @@ describe("company access", () => {
   });
 
   it("ordinary members cannot load the administrator member list", async () => {
-    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: false });
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ ...TEST_AUTH_USER, is_company_admin: false }));
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "member" as const, is_company_admin: false });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ ...TEST_AUTH_USER, team_role: "member" as const, is_company_admin: false }));
     mount("/settings/company");
     await screen.findByText("Protected app");
     expect(fetch.mock.calls.some(([url]) => String(url).includes("/company/members"))).toBe(false);
   });
 
   it("keeps all six policy fields read-only for ordinary members", async () => {
-    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: false });
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "member" as const, is_company_admin: false });
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ default_model: "model", audit_level: "basic", max_turn_per_run: 10, rate_limit_per_min: 60, max_attachment_size_mb: 10, retention_days: 30 }));
     mount("/settings/policies");
-    await screen.findByText("Only company administrators can edit policies.");
+    await screen.findByText("Only team administrators can edit policies.");
     expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(await screen.findByText("model")).toBeInTheDocument();
@@ -122,7 +119,7 @@ describe("company access", () => {
   });
 
   it("identifies storage owners by display name and username, including duplicate names", async () => {
-    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: true });
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true });
     const usage = { used_bytes: 1048576, reserved_bytes: 0, limit_bytes: 10485760, full: false };
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => response(String(input).includes("/attachments/capacity") ? {
       service: usage,
@@ -140,9 +137,10 @@ describe("company access", () => {
   });
 
   it("updates admission visibly and allows cancelling suspension without changing access", async () => {
-    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: true });
-    let member = { id: "member-1", username: "alex", display_name: "Alex", membership_status: "pending", is_company_admin: false, node_count: 2, agent_count: 3 };
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true });
+    let member = { id: "member-1", username: "alex", display_name: "Alex", membership_status: "pending", team_role: "member" as const, is_company_admin: false, node_count: 2, agent_count: 3 };
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/team/settings")) return response({name:"Test Crew", public_application_enabled:false});
       if (init?.method === "POST") {
         if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
         member = { ...member, membership_status: "active" };
@@ -154,7 +152,7 @@ describe("company access", () => {
     await screen.findByText("Alex");
     expect(document.querySelector(".company-member-row .chat-avatar-face")).toHaveTextContent("AL");
     await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("Alex can now access the company workspace.");
+    expect(await screen.findByRole("status")).toHaveTextContent("Alex can now access the crew workspace.");
     await userEvent.click(await screen.findByRole("button", { name: "Suspend member" }));
     const dialog = screen.getByRole("dialog", { name: "Suspend Alex?" });
     expect(dialog).toHaveTextContent("2 nodes and 3 agents");
@@ -163,11 +161,22 @@ describe("company access", () => {
     expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
 
+  it("does not offer to suspend the team owner to another administrator", async () => {
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin", is_company_admin: true });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => response(String(input).endsWith("/team/settings")
+      ? { name: "Test Crew", public_application_enabled: false }
+      : { members: [{ ...TEST_AUTH_USER, id: "other-owner", display_name: "Crew Owner", membership_status: "active", team_role: "owner", node_count: 1, agent_count: 1 }], next_cursor: null }));
+    mount("/settings/company");
+    expect(await screen.findByText("Crew Owner")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend member" })).not.toBeInTheDocument();
+  });
+
   it("explains why the last administrator cannot be suspended", async () => {
-    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, is_company_admin: true });
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    useAuthStore.getState().replaceUser({ ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/team/settings")) return response({name:"Test Crew", public_application_enabled:false});
       if (init?.method !== "POST") {
-        return response({ members: [{ ...TEST_AUTH_USER, is_company_admin: true, node_count: 1, agent_count: 2 }], next_cursor: null });
+        return response({ members: [{ ...TEST_AUTH_USER, team_role: "admin" as const, is_company_admin: true, node_count: 1, agent_count: 2 }], next_cursor: null });
       }
       if (!hasJsonPayload(init)) return response({ detail: "Unsupported Media Type" }, 415);
       return response({ detail: "cannot suspend the last active administrator" }, 409);
@@ -175,8 +184,35 @@ describe("company access", () => {
     mount("/settings/company");
     await userEvent.click(await screen.findByRole("button", { name: "Suspend member" }));
     await userEvent.click(screen.getByRole("button", { name: "Confirm suspension" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The company must keep at least one active administrator.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The team must keep at least one active administrator.");
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("saves the shared crew name and public application policy and refreshes the current member projection", async () => {
+    let settings = {name:"Engineering Crew",public_application_enabled:false};
+    useAuthStore.getState().replaceUser({...TEST_AUTH_USER,team_role:"owner",team:{...settings,active_member_count:1,invite_enabled:false,pending_request_count:0}});
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/team/settings")) {
+        if (init?.method === "PUT") settings = JSON.parse(String(init.body));
+        return response(settings);
+      }
+      if (url.endsWith("/auth/me")) return response({...TEST_AUTH_USER,team_role:"owner",team:{...settings,active_member_count:1,invite_enabled:false,pending_request_count:0}});
+      if (url.endsWith("/auth/config")) return response({...DEFAULT_AUTH_CONFIG,team_name:settings.name,public_application_enabled:settings.public_application_enabled});
+      if (url.endsWith("/company/invites")) return response({invites:[]});
+      return response({members:[],next_cursor:null});
+    });
+    mount("/settings/company");
+    const name = await screen.findByLabelText("Crew name");
+    await userEvent.clear(name);
+    await userEvent.type(name,"Design Crew");
+    await userEvent.click(screen.getByRole("button",{name:"Save"}));
+    await waitFor(() => expect(useAuthStore.getState().user?.team?.name).toBe("Design Crew"));
+    await userEvent.click(screen.getByText("Joining options"));
+    await userEvent.click(screen.getByRole("checkbox",{name:"Allow public applications"}));
+    await waitFor(() => expect(useAuthStore.getState().user?.team?.public_application_enabled).toBe(true));
+    expect(fetch.mock.calls.filter(([,init]) => init?.method === "PUT")).toHaveLength(2);
+  });
+
 });

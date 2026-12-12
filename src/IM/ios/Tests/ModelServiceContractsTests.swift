@@ -275,7 +275,7 @@ private actor ModelServiceTestTransport: HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
-            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
+            data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
         } else {
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
             actions.append(input["action"]?.stringValue ?? "")

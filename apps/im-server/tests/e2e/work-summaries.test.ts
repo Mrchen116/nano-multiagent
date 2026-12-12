@@ -157,8 +157,8 @@ it.each(cliWorkerRuntimes)('%s Work preserves exact focus, live activity, tool r
   expect(recovered.find((node: {session_id: string}) => node.session_id === 'child').usage)
     .toEqual({total_tokens: 20, reported_turns: 3, missing_turns: 0});
   expect(recovered.some((node: {session_id: string}) => node.session_id === 'retired')).toBe(false);
-  expect((await read('/activity', f.tokens.outsider)).status).toBe(404);
-  expect((await read('/delegation', f.tokens.outsider)).status).toBe(404);
+  expect((await read('/activity', f.tokens.outsider)).status).toBe(403);
+  expect((await read('/delegation', f.tokens.outsider)).status).toBe(403);
 
   const worker = {parent_session_id: 'root', title: '审查修改', runtime, call_id: 'dispatch'};
   for (const state of ['starting', 'running', 'completed']) {
@@ -223,7 +223,7 @@ it.each(cliWorkerRuntimes)('%s Work preserves exact focus, live activity, tool r
     expect(related.find(item => item.item_id === 'tool:'+id)).toMatchObject({execution_links:[{kind:'related',session_id:'worker'}]});
   expect((await read('/activity')).body.sessions).toContainEqual(expect.objectContaining({session_id:'worker',status:'running',
     has_work_records:true,turn_id:'cli-turn',latest_tool:expect.objectContaining({name:'exec',item_id:'tool:cmd',status:'running'})}));
-  expect((await read(cliTurns,f.tokens.outsider)).status).toBe(404);
+  expect((await read(cliTurns,f.tokens.outsider)).status).toBe(403);
   const cliTraj = await f.http('POST','/im/v1/agents/global/trajectory/prepare',{session_id:'worker'},f.tokens.alice);
   expect(cliTraj.status).toBe(409);
   expect(cliTraj.body).toMatchObject({ detail: { code: 'trajectory_unsupported_for_runtime', runtime } });

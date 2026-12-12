@@ -49,7 +49,7 @@ it('enforces 3-tier ordinary/global scope vs 2-tier PA scope, group governance, 
   expect(createProj.statusCode, createProj.body).toBe(201);
   expect(createProj.json()).toMatchObject({
     collaboration_scope: 'project',
-    space_id: `personal:${alice.user.owner_id}`,
+    space_id: 'company:default',
   });
   const now = new Date().toISOString();
   seedFamilyHealthMain(db, now);

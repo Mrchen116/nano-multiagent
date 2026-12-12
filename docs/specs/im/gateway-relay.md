@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: feat-932
+> 对齐: feat-934
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -315,7 +315,7 @@ IM 接收 Gateway 的自进化 system notification 时，校验来源 AgentProfi
 #### Scenario: 自演化创建技能后继续启用自己的技能
 - **WHEN** 当前已注册且管理者 active 的 Gateway 为自身节点 Agent 调用 `POST /im/v1/agents/{agent_id}/skills/enable`
 - **THEN** 仅接受 profile_version 和要启用的技能 ID，按现有 optimistic locking / Gateway apply 协议合并到已有技能列表，保留工作模式、工具、模型及其他完整配置。
-- **AND** 真人凭据、其他节点 Agent、过期版本、停用或已交接机器被拒绝；该入口不授予完整配置、公司策略或他人设备管理权限。
+- **AND** 真人凭据、其他节点 Agent、过期版本、停用或已交接机器被拒绝；该入口不授予完整配置、团队策略或他人设备管理权限。
 
 #### Scenario: 实时连接断开时独立补传 Work
 - **GIVEN** 节点的当前绑定、账号与设备 epoch 仍有效，实时 WS 暂时断开

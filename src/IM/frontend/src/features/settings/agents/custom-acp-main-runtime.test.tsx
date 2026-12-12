@@ -57,8 +57,7 @@ describe("custom ACP v1 main runtime frontend UX", () => {
         owner_id: "owner-1",
         role: "member",
         membership_status: "active",
-        personal_space_enabled: true,
-      } as never,
+        } as never,
       accessToken: "token",
       revision: 1,
     });
@@ -118,8 +117,7 @@ describe("custom ACP v1 main runtime frontend UX", () => {
         owner_id: "owner-1",
         role: "member",
         membership_status: "active",
-        personal_space_enabled: true,
-      } as never,
+        } as never,
       accessToken: "token",
       revision: 1,
     });
