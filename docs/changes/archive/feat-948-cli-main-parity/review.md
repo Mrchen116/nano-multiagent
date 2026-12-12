@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - 需求与设计见 [spec.md](spec.md)、[design.md](design.md)、[design-review.md](design-review.md)。五个里程碑共用隔离现场，独立审查者为 review948（GPT-6.2 Sol high）。
-- executed_base 为 dd6d4cb2573f9a498f10ffedae344a411c37f312，validated_at 为 1f584e512d42e7fde001a48c7171a0aa842fd6af。
+- `executed_base` / `validated_at`：`dd6d4cb2573f9a498f10ffedae344a411c37f312` / `1f584e512d42e7fde001a48c7171a0aa842fd6af`
 - effective_base 为 dd6d4cb25，effective_through 为 0e2b086d6。早期对照基于 ed3b3e789，集成 #729 后重验联系人、群聊提及与身份。独立审查覆盖最后的产品代码、实测报告和两份 gateway delta。其后仅对评测脚本作 Ruff 换行、补录已审冷读事实、归并相同条款与文档归档。
 - 整体结论为 Approved。
 
