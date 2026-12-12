@@ -132,3 +132,9 @@ M2 无未关闭审查项。保留独立试用服务等待用户对齐，未归�
 - 范围 72eceaedc..73e7b1c83，设计 R20。change-code-review（m2code）Approved 至 af0ce2361，首轮发现整卡点击样式可能命中旧节点的定期检查标题。将样式限定在能力卡片标签，独立 Chromium 旧结构对照已确认恢复。后续仅修正记忆说明的旧文本测试。运行能力、开关名称、依赖和权限未改变。
 - frontend-experience-review、product-journey-review（m2ux）Approved。53662 桌面与模拟触屏核验个人、普通全局、新建及英文。开关、卡片空白和文案切换一次，问号悬停、点击、触屏、键盘查看与关闭不改值，恢复后无草稿。独立证据 /tmp/942-ux-m10.wmbYeR/。55715 的 1280 宽截图六项同为 72px，原 94/133px。390 宽检查浮层不出屏。录屏 feat942/m10/planning.mp4 已抽帧核对。未保存配置，未跑原生客户端。
 - /tmp/942-fred、/tmp/942-fgreen 定向回归先红后绿。类型检查、最终构建及 diff check 通过。扩围首次 395/398，旧英文记忆说明断言已改用开关的可访问描述，另两项等待页面和恢复连接未通过，随后两份文件单跑 33/33 和 4/4 通过，未再全组重跑。见 /tmp/942-ffinal、/tmp/942-fdetail、/tmp/942-fnode。保留试用环境及 active 单元，未推送或合入。
+
+### M10 六项能力文案复核（6d2ac4ce3..9324beb29）
+
+- 核对 product-contracts 的 featureDependencies、dsh-integration 的 agent-config、features/intelligent-ui、features/task-graphs、capabilities、knowledge/dreaming、personal-assistant 的 task-execution 与 proactive-coordinator，以及 gateway 下个人和全局助手筹划规则。卡片为回复偏好，插件管理影响助手工具可用性，电脑操作联动工具和技能，任务图承担持续跟踪与事件唤醒，主动筹划按角色准备建议，自动整理独立于已保存记忆的使用。关闭能力通常撤回直接依赖，共用或可独立启用的工具遵循原有规则。
+- 仅共用 Web 中英文摘要。首轮英文记忆描述把继续使用收窄为读取，已有无障碍断言发现偏差，恢复 use 后复测。Vitest 4.1.11 的 proactive-planning-toggle、computer-use-feature、agent-detail-page 共 40 项通过，agent-create 三个文件 35 项通过。Vite 构建通过。55715 浏览器实测中文个人 1280、普通全局 390、英文个人 1280，中文检查问号、关闭及无保存退出；原图在 feat942/m10-copy。未改运行逻辑，未重跑模型任务或夜间调度，无新增操作旅程。
+- 独立增量代码与体验审查 Approved，另核实英文 390px，未发现阻塞项。
