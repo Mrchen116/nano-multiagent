@@ -119,3 +119,7 @@ M2 依赖 M1。首轮分工为签名生成（Node、运行时）、Web 交互及
 - 依赖 M4，复用原单元。TypeScript 用共享产品开关，iOS 创建控件同样保留在关闭分支。隐藏整组模式选择。单线程底层契约、模式分支、历史值、配置编辑、运行与旧操作回放保留。Web 表单依旧提交 global。
 - IM 新建验证在 agent-creation.ts 已有 pending 判断之后、新请求写入前；PA 创建 options 及 Skill 只推荐全局，代建在新 request_key 写入前也拒绝 single_thread。旧的本机助手注册和恢复不触发新建限制。Desktop 个人空间导入属于复制新建，在列表过滤并在 prepareSoloAgentClone 选择源后、任何副作用前拒绝单线程，不转换用户原有上下文。
 - [worker] 入口、新建拒绝、原单线程更新和克隆测试，组件/Swift 验证。 [reviewer] 合并 M4 closure 及 M5 change-code-review、frontend-experience-review、product-journey-review 与 agent-context-review，真实隔离站核实创建入口、原 PA 代建正常运行和 options，单线程请求用可控 API 验证。无运行引擎或持久数据迁移。
+
+### M5 兼容与验收补充
+- 已受理包括 PA 的 pa_agent_creations 已冻结原 request_key 和 configuration_json、尚未建立配置 operation 的情况。PA 只在新建记录前检查，内部 operationId 由已登记记录提供，仍校验所有者、原参数、权限和幂等键。普通 HTTP 不允许提供该内部通行条件。已受理的原操作继续恢复。
+- PA 对明确要求单线程的请求应告知暂不可用，不静默改为全局；真实合成对话验证本项及正常创建。桌面克隆只允许 Global，不复制源审批模式。

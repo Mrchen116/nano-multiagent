@@ -197,6 +197,55 @@ IM 服务端与 Web/Desktop 客户端在 `global` 工作模式 Agent（包括 PA
 - **WHEN** 用户查看或编辑一个已创建 Agent 的配置
 - **THEN** 可以辨认其模式，但不能将其改成另一种模式
 
+### Requirement: Web 与 iOS SHALL 使用一致的 Feature 依赖联动与轻提示
+
+#### Scenario: 开启、关闭和独立重开
+- **WHEN** 用户创建或编辑 Agent 的 Feature、工具或 Skill
+- **THEN** 开启 Feature（含默认开启的「插件开发与管理」`plugin_management` 与全局模式的「主动筹划」`proactive_planning`）完整展开依赖；合法关闭默认撤销直接工具和 Skill 但保留共享及固定能力；随后单开工具（如单独启用 `cordis_inspect_list`）或 Skill 尊重最后选择，不反开 Feature
+- **AND** 默认 Task 带出 Cron；关闭 Task 不级联关闭 Cron；Goal 与 Workflow 等独立工具保持各自工具选择，不设额外 Feature 开关，工具旁不增加依赖归属标注
+
+#### Scenario: 全局模式默认开启与独立启停主动筹划，单会话模式不暴露
+- **WHEN** 管理者在 Web IM、Desktop 客户端或原生 iOS 新建或编辑全局工作模式（`work_mode === "global"`，含个人助手与普通全局数字员工）或编辑已有单会话工作模式（`work_mode === "single_thread"`）Agent
+- **THEN** 满足「任务图」（`task_graph`）能力前提的全局模式 Agent 默认开启「主动筹划」（`proactive_planning`），并以符合其角色定位的说明展示开启与关闭后果（普通全局数字员工说明对话安静后原位记账、夜间围绕角色职责生成原会话待拍板候选卡及低噪跟进，关闭后停止自动记账与夜间提议立卡但保留已有任务图、正式记忆、角色约定与显式定时任务）；开启期间与「任务图」保持同一页面的依赖联动与轻提示
+- **AND** 单会话模式 Agent 不显示且不持久化 `proactive_planning` 开关（编辑单会话模式 Agent 时关闭 `task_graph` 或 `cron_scheduling` 不受 `proactive_planning` 阻断）；所属节点不可达时沿用整页离线只读保护
+
+#### Scenario: 阻止关闭或点击插件工具时保留状态并轻提示
+- **WHEN** 用户点击被开启 Feature、模式固定基础能力或真实业务责任需要的开关，或在全量工具列表中点击由已启用插件提供的工具
+- **THEN** 开关保持原态且不闪动；操作附近轻提示说明先关闭哪个 Feature、前往「插件」页关闭哪个插件、或说明其为基础固定能力/需开启 `plugin_manager` 方可激活，约 2 秒后自动淡出，无关闭按钮、不遮挡目标或抢焦点；提示作为独立浮层，不挤开控件、不改变列表换行或留下空位
+- **AND** 重复点击延长同一提示，不堆叠；批量取消保留需要项，页面仍可编辑其他配置
+
+#### Scenario: 保存重新校验且保留草稿
+- **GIVEN** 页面预检后新增了有效责任或出现相关在途工作
+- **WHEN** 用户保存关闭候选
+- **THEN** 服务端重新检查并拒绝冲突关闭，页面恢复被阻止能力及其依赖，保留其他编辑并轻提示，不自动再次提交
+- **AND** API 返回明确依赖、占用、资源缺失或状态无法确认原因；未确认成功不显示已生效
+
+#### Scenario: 查询状态不泄露业务内容
+- **WHEN** 有权限用户请求 Agent 能力使用状态
+- **THEN** 仅返回本 Agent 的责任计数、相关忙碌能力与检查时间，不返回任务内容或他人数据；配置保存仍以最新权威状态复核
+
+### Requirement: Agent 创建与编辑支持选择及随时热切换主运行引擎，并按引擎收敛能力项、弹窗确认切换与展示风险提示
+
+Web 与 Desktop 的 Agent 创建和编辑页面（覆盖 Global、PA 与存量 SingleThread 编辑）提供「主运行引擎」选择（`内置引擎 (LLM API)`、所属节点支持的本机外部 CLI `Codex` / `Claude Code` / `Antigravity` 以及节点已配置的本地自定义 ACP v1 引擎 `acp:<slug>`），支持随时热切换；选用外部 CLI 或自定义 ACP 时，按引擎目录显示名称与已探测模型目录呈现模型与推理强度选择（未上报模型列表的自定义 ACP 仍支持「跟随引擎默认」）、隐藏不适用项，保持精简单条风险提示层级（PA 清晰覆盖 `team` 档及 `owner_only` 向同主人 `project`/`team` 助手转发的无独立披露审核风险），编辑已有 Agent 变更主运行引擎保存前统一通过确认弹窗（`confirmRuntimeSwitch`）提示开启新上下文并保护活跃 DSH 任务；当节点尝试删除正被任意助手用作 `main_runtime` 的自定义 ACP 引擎时明确拦截并展示受影响助手提示。
+
+#### Scenario: 在 Global、PA 创建与编辑页及已有 SingleThread 编辑页选择主运行引擎及 CLI 专属模型与推理强度
+- **GIVEN** 所属节点在线且配置了 LLM API 与/或检测到本机已就绪外部 CLI
+- **WHEN** 管理者在 Global、PA 的创建或编辑页面或已有 SingleThread 的编辑页面选择某个 `ready_for_main = true` 的外部 CLI 作为主运行引擎
+- **THEN** 模型选择区切换为该外部 CLI 已发现的可用模型纯列表（首项「跟随引擎默认」）及对应模型支持的推理强度选项，未安装或未登录的外部 CLI 如实标注原因并禁止提交
+- **AND** 当节点同时具备 LLM API 与外部 CLI 时，同一节点下的不同 Agent 可分别独立使用内置引擎或不同的外部 CLI 主运行引擎，互不影响
+
+#### Scenario: 选择外部 CLI 主运行引擎时隐藏 DSH 专属配置并按精简层级展示权限与 PA 风险提示
+- **GIVEN** 管理者在创建或编辑页为某 Agent（普通 Global、PA 或已有 SingleThread）选择了外部 CLI 主运行引擎
+- **WHEN** 表单渲染该 Agent 的能力与高级配置区
+- **THEN** 表单自动隐藏不适用于外部 CLI 的 DSH 专属配置（备用模型链、Nano 工具审批策略与审核模型、工作区 DSH 插件、DSH Workflow 等），不再要求配置这些字段即可保存；显式通过 API 提交这些非法字段时服务端返回 `422 unsupported_for_main_runtime`
+- **AND** 普通 Global / SingleThread 仅在引擎选择器下方展示 1 行静默说明（常规工具遵循该 CLI 自身权限机制、高危宿主动作走人工确认卡）；PA 在协作范围区展示 **1 条紧凑琥珀色风险提示**，明确说明外部 CLI PA 不含 Nano 侧独立入站与外发披露审核器（覆盖 PA `team` 档及 `owner_only` PA 向同主人 `project`/`team` 助手转发场景），严禁堆叠多条冗余横幅
+
+#### Scenario: 随时热切换主运行引擎前通过确认弹窗明示开启新上下文，遇活跃 DSH 专属任务时友好阻断
+- **GIVEN** 一个已存在的 Agent 当前正在使用内置引擎（`dsh`）或某个外部 CLI 主运行引擎
+- **WHEN** 管理者在编辑页将其主运行引擎切换至另一个已就绪引擎并点击保存
+- **THEN** 保存前弹出确认弹窗（`confirmRuntimeSwitch`），清晰告知本次切换会保留身份、聊天记录、未读消息、职责、正式记忆、任务图、定时任务、已授权凭据、动态 MCP 与历史工作记录，但新引擎将开启全新对话上下文（仅按会话独立附带近期关键背景交接）
+- **AND** 用户确认后应用切换并收敛展示新引擎配置；若从内置 DSH 切出时节点返回存在运行中的 DSH 专属后台子 Agent 或 Workflow，页面保留草稿并清晰提示待结束的活跃任务，不破坏原配置
+
 ## ADDED Requirements
 
 ### Requirement: 非个人助手签名与原可见范围一致
