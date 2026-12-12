@@ -206,6 +206,21 @@ final class SessionTests: XCTestCase {
         let adminClient = IMClient(baseURL: base, session: admin)
         let approved = try await adminClient.changeSettingsMember(registered.id, approve: true)
         XCTAssertEqual(approved.membership_status, "active")
+        let planner = try await adminClient.agentContact(id: "contract-planner")
+        let assistant = try XCTUnwrap(planner)
+        let personal = try await adminClient.createConversation(title: "Internal planning", type: "group",
+                                                                participants: [assistant.actor], userID: adminUser.id)
+        XCTAssertEqual(personal.visibility, "private")
+        do {
+            let _: Conversation = try await applicantClient.get("/im/v1/conversations/\(personal.id.pathComponent)")
+            XCTFail("A nonmember could read the internal group")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 404)
+        }
+        let shared = try await adminClient.createConversation(title: "Shared planning", type: "group",
+                                                              participants: [assistant.actor], userID: adminUser.id, visibility: "public")
+        let visible: Conversation = try await applicantClient.get("/im/v1/conversations/\(shared.id.pathComponent)")
+        XCTAssertEqual(visible.visibility, "public")
         let room = try await adminClient.createConversation(title: "Contract file transfer", type: "group",
                                                             participants: [.init(type: "user", id: registered.id)],
                                                             userID: adminUser.id, visibility: "private")

@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { useTranslation } from "../../i18n";
 import { isTeamAdmin, useAuthStore } from "../auth/auth-store";
 import { createConversation } from "../chat/chat-api";
-import { Avatar, AvatarIdentities, contactPresenceStatus } from "../chat/components/avatar";
+import { Avatar, AvatarIdentities } from "../chat/components/avatar";
 import { contactActor, contactAvatarActor, listPeople, type Contact } from "../chat/contacts-api";
 import "../settings/agents/agent-settings.css";
 import "./people-directory.css";
@@ -29,7 +29,16 @@ export function PeopleDirectoryPage() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState(false);
 
-  const term = search.trim();
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const next = search.trim();
+    if (!next) {
+      setTerm("");
+      return;
+    }
+    const timer = setTimeout(() => setTerm(next), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const directory = useInfiniteQuery({
     queryKey: ["people-directory", selfId, term],
     initialPageParam: undefined as string | undefined,
@@ -163,7 +172,7 @@ export function PeopleDirectoryPage() {
                             disabled={pendingId !== null}
                             onClick={() => void openDirectChat(pa)}
                           >
-                            <Avatar id={pa.user_id} size={20} status={contactPresenceStatus(pa)} />
+                            <Avatar id={pa.user_id} size={20} />
                             <span>{pa.display_name}</span>
                             <small>· {t(isSelf ? "pa.label" : "people.personalAssistant")}</small>
                           </button>
@@ -174,7 +183,7 @@ export function PeopleDirectoryPage() {
                             to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}
                             className="im-people-agent-chip"
                           >
-                            <Avatar id={agent.user_id} size={20} status={contactPresenceStatus(agent)} />
+                            <Avatar id={agent.user_id} size={20} />
                             <span>{agent.display_name}</span>
                             <ArrowUpRight size={13} aria-hidden="true" />
                           </Link>

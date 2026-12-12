@@ -15,6 +15,35 @@ final class ChatStateTests: XCTestCase {
 
     private let user = AuthUser(id: "user", username: "user", display_name: "User", owner_id: "user", locale: "en", membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
 
+    func testGroupVisibilitySeparatesMemberDefaultsFromUserChoices() {
+        var creator = user
+        creator.owner_id = "account"
+        let assistant = Contact(user_id: "bot", kind: "agent", display_name: "Planner", agent_id: "planner",
+                                owner_id: creator.owner_id, collaboration_scope: "team")
+        let teammate = Contact(user_id: "other", kind: "human", display_name: "Lin")
+        func visibility(_ contacts: [Contact], _ choice: String? = nil) -> NewGroupVisibility {
+            NewGroupVisibility(contacts: contacts, user: creator, choice: choice)
+        }
+
+        XCTAssertEqual(visibility([assistant]).displayed, "private")
+        XCTAssertNil(visibility([assistant]).requested)
+        XCTAssertEqual(visibility([assistant, teammate]).displayed, "public")
+        XCTAssertNil(visibility([assistant, teammate]).requested)
+        XCTAssertEqual(visibility([assistant], "public").requested, "public")
+        XCTAssertEqual(visibility([assistant, teammate], "private").requested, "private")
+        var other = assistant
+        other.owner_id = "other"
+        XCTAssertEqual(visibility([other]).displayed, "public")
+        for scope in ["owner_only", "project"] {
+            var restricted = assistant
+            restricted.collaboration_scope = scope
+            let locked = visibility([restricted], "public")
+            XCTAssertTrue(locked.isLocked)
+            XCTAssertEqual(locked.displayed, "private")
+            XCTAssertEqual(locked.requested, "private")
+        }
+    }
+
     private func authenticatedStore(_ transport: any HTTPTransport) async throws -> ChatStore {
         let session = Session(baseURL: URL(string: "https://im.example.test")!, transport: transport,
                               credentials: DiscardingCredentials(), sendAttempts: attemptStore)

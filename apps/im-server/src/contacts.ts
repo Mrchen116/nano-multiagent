@@ -1,3 +1,4 @@
+import { directoryAccess, directoryAgents } from './agent-directory.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { all, fail, type Row } from './context.js';
@@ -94,15 +95,16 @@ export function peoplePage(db: DatabaseSync, viewer: Row, options: {q?: string; 
       viewer.id, viewer.membership_status, ...afterArgs, viewer.id, peoplePageSize + 1);
     if (!people.length) break;
     const ownerIds = [...new Set(people.map(person => person.owner_id))];
-    const agents = candidates(db, `u.username IN (
-      SELECT 'agent:' || agent_id FROM agent_profiles WHERE owner_id IN (SELECT value FROM json_each(?))
-    )`, [JSON.stringify(ownerIds)], -1);
+    const agents = directoryAgents(db, {kind:'people', ownerIds});
+    const allowed = directoryAccess(db, agents, [viewer.id]);
     const byOwner = new Map<string, Row[]>();
-    for (const agent of visible(db, viewer, agents)) {
-      const ownerId = agent.owner_user_id ?? agent.owner_id;
-      const siblings = byOwner.get(ownerId);
-      if (siblings) siblings.push(agent);
-      else byOwner.set(ownerId, [agent]);
+    for (const agent of agents) {
+      if (!allowed(viewer, agent)) continue;
+      const {user_id, agent_id, display_name, avatar_variant, owner_user_id} = agent;
+      const siblings = byOwner.get(owner_user_id) ?? [];
+      siblings.push({kind:'agent', user_id, agent_id, display_name, avatar_variant,
+        ...(agent.personal_status != null ? {role:'personal'} : {})});
+      byOwner.set(owner_user_id, siblings);
     }
     for (const { owner_id: _owner, ...person } of people) {
       const linked = byOwner.get(person.user_id) ?? [];

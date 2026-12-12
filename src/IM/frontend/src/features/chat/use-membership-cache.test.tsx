@@ -38,6 +38,9 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   const agent = {user_id:"a-user", agent_id:"a", status:"online", health:{state:"healthy"}};
   const agents = ["contacts", "owner", "agents"];
   const other = ["contacts", "other", "agents"];
+  const pages = {pageParams:[undefined], pages:[{items:[{person:{user_id:"lin"}, agents:[agent]}]}]};
+  client.setQueryData(["people-directory", "owner", ""], pages);
+  client.setQueryData(["people-directory", "other", ""], pages);
   client.setQueryData(agents, [agent]);
   client.setQueryData(other, [agent]);
   for (const agent_id of ["a", "hidden"]) {
@@ -45,6 +48,8 @@ it("updates an already visible Agent outside Chat without crossing accounts or i
   }
   expect(client.getQueryData(agents)).toEqual([{...agent, status:"offline", health:null}]);
   expect(client.getQueryData(other)).toEqual([agent]);
+  expect(client.getQueryData(["people-directory", "owner", ""])).toBe(pages);
+  expect(client.getQueryData(["people-directory", "other", ""])).toEqual(pages);
 });
 
 it("drops revoked people and assistants immediately while keeping already loaded pages", () => {
@@ -52,10 +57,11 @@ it("drops revoked people and assistants immediately while keeping already loaded
   const people = ["people-directory", "owner", ""];
   const row = (user_id: string) => ({ person: {user_id}, agents: [] });
   client.setQueryData(people, {pageParams:[undefined, "next"], pages:[
-    {items:[row("removed"), row("keep")]}, {items:[{...row("second"), agents:[{user_id:"private"}]}]},
+    {items:[row("removed"), row("keep")]}, {items:[{...row("second"), agents:[{user_id:"private", agent_id:"a"}]}]},
   ]});
   act(() => subscriber.onEvent({eventType:"contacts.changed", payload:{},
     contactDelta:{removed_user_ids:["removed", "private"], upserts:[]}}));
+  act(() => subscriber.onEvent({eventType:"agent.status_changed", payload:{agent_id:"a",status:"online"}}));
   expect(client.getQueryData(people)).toEqual({pageParams:[undefined, "next"],
     pages:[{items:[row("keep")]}, {items:[row("second")]}]});
 });

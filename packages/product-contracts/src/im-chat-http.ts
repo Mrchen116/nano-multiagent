@@ -161,8 +161,12 @@ function endpoint<P extends Path, M extends (typeof imHttpRoutes)[NoInfer<P>]['m
 ) { return {route:{url,method},response,body,query}; }
 
 const none = z.undefined(), empty = z.strictObject({});
+// People is an identity directory. Presence belongs to the contact and status APIs.
+const peopleAgent = agentContact.pick({
+  kind: true, user_id: true, agent_id: true, display_name: true, avatar_variant: true, role: true,
+});
 const peoplePage = z.object({
-  items: z.array(z.object({person:humanContact, agents:z.array(agentContact)})),
+  items: z.array(z.object({person:humanContact, agents:z.array(peopleAgent)})),
   next_cursor: string.nullable(),
 });
 const conversations = '/im/v1/conversations';
