@@ -107,3 +107,18 @@ Recommendations：无。
 - **R5-W2（承接 R4-W2）delta 仍缺少要保留的现行契约。** `specs/im/agents-nodes.md:22–36` 每项只有一句新场景。MODIFIED 写修改后完整条目，见通用 `docs/specs/CONTRIBUTING.md:127–137`。请保留 `docs/specs/im/agents-nodes.md` 的 cron、插件、通道、事件条目中仍适用的原正文及场景，仅修改移动的位置与相关描述。当前文本若替换完整条目会丢掉 cron RPC 与离线保护、通道凭据规则、插件即时提交与错误恢复、事件所有者隔离及离线行为等要求。
 
 Recommendations：无。
+
+## Round 6
+
+- reviewer: Codex /root/m3design；target: cfa8cf9e7；previous_target: 71185bc2b；intermediate_target: 2d6748a0f
+- review_mode: closure；mode_reason: 同轮核对活动响应口径和四项 delta 契约，期间修订插件与事件入口表述。现状实测沿用 Round 4，三处编辑语义沿用 Round 5。
+- started_at: 2026-12-13T03:24:47+09:00；completed_at: 2026-12-13T03:25:28+09:00；duration: 41s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R5-W1 — Author Resolution 见 `design.md:99、103`。对照 `apps/im-server/src/work.ts:149–172`、`packages/product-contracts/src/im-work-http.ts:36、47–49`，在线且 `main_execution` 已知时显示主执行，含同步中已确认的结果。子执行仅在 `current` 且计数已知时展示。组件验收覆盖主执行等待、`catching_up` 部分确认、计数 `null` 和离线。closed。
+- R5-W2 — Author Resolution 见 `specs/im/agents-nodes.md:22–158`。将四个 MODIFIED 条目逐项与 `docs/specs/im/agents-nodes.md` 对比，原有 RPC、离线快照和取消保护、插件即时提交及失败重试、通道多供应商和凭据保护、原生 iOS 通道操作、事件源主人和单线程限制、离线及私聊直达场景均在。cron 的新位置为概览／自动化，开关归自动化。插件及工具列表归能力，通道归设置的外部连接，事件源正文与场景均指向自动化。closed。
+- R4-W3 由 Round 5 关闭。`design.md:103` 进一步安排独立可写试用栈验证跨页保存，保留 55715 的试用资料。
+
+Issues：无。Recommendations：无。M3 实施与验收按冻结设计执行。
