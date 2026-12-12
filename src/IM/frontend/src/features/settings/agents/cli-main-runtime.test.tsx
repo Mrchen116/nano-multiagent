@@ -252,6 +252,7 @@ describe("cli main runtime frontend UX", () => {
         if (++attempts === 1) return {...status,error:{code:"network_unreachable",message:"offline"}};
         status.main_runtimes = [READY_CODEX,UNAUTH_CLAUDE];
       } else if (save.mock.calls.length && !connected) throw new Error("reconnecting");
+      if (connected) return {...status,main_runtimes:[READY_CODEX,UNAUTH_CLAUDE]};
       return {...status};
     });
     await screen.findByTestId("onboarding-cli-panel");
@@ -265,10 +266,20 @@ describe("cli main runtime frontend UX", () => {
     connected = true;
     fireEvent.click(screen.getByRole("button",{name:"重新检查连接"}));
     await screen.findByText(/无法连接到 CLI 服务/);
+    // A regular status poll may have supplied a ready snapshot before refresh_cli failed.
+    expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    fireEvent.keyDown(await screen.findByLabelText("代理地址"), {key:"Escape"});
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
+    fireEvent.click(screen.getByTestId("onboarding-tab-api"));
+    fireEvent.click(screen.getByTestId("onboarding-tab-cli"));
+    expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
     expect(attempts).toBe(1);
     expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected","true");
     fireEvent.click(screen.getByTestId("onboarding-cli-refresh"));
-    await waitFor(()=>expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked","true"));
+    await waitFor(()=>expect(screen.getByRole("button", {name:"继续"})).toBeEnabled());
+    expect(screen.getByTestId("onboarding-cli-option-codex")).toHaveAttribute("aria-checked","true");
     expect(attempts).toBe(2);
     expect(createPaSpy).not.toHaveBeenCalled();
   });

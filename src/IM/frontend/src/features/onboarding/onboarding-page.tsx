@@ -139,11 +139,11 @@ export function OnboardingPage() {
   const [cliEffort, setCliEffort] = useState<string>(draft.cliEffort ?? '');
   const cliProxyTrigger = useRef<HTMLButtonElement>(null);
   const [cliProxy, setCliProxy] = useState<
-    | { nodeId: string; phase: 'open' | 'checking' | 'failed' }
+    | { nodeId: string; phase: 'open' | 'checking' }
     | { nodeId: string; phase: 'waiting'; savedAt: number }
     | null
   >(null);
-  const [cliRefreshError, setCliRefreshError] = useState<string | null>(null);
+  const [cliFailure, setCliFailure] = useState<{nodeId:string; message:string} | null>(null);
   const [acpModalOpen, setAcpModalOpen] = useState(false);
   const [editingAcp, setEditingAcp] = useState<WorkerRuntimeCatalogItem | null>(null);
   const [acpModalError, setAcpModalError] = useState<string | null>(null);
@@ -160,31 +160,29 @@ export function OnboardingPage() {
     setSearchParams(params => { params.delete('node'); return params; }, { replace: true });
   }, [reconnectId, currentNodeId, targetKey, setSearchParams]);
   const setup = useQuery({ queryKey: ['node-setup', user.id, currentNodeId], queryFn: () => setupNode(currentNodeId!, { action: 'status' }), enabled: !!currentNodeId && node?.status === 'online', refetchInterval: 2000, retry: false });
+  // Opening or dismissing settings must not make an old ready snapshot valid again.
+  const cliRefreshError = cliFailure && cliFailure.nodeId === currentNodeId ? cliFailure.message : null;
   const cliWaiting = cliProxy?.phase === 'waiting';
   const refreshCli = useMutation({
     mutationFn: (id: string) => setupNode(id, { action: 'refresh_cli' }),
     onSuccess: (nextStatus, id) => {
       if (id !== currentNodeId) return;
       if (nextStatus.error || !nextStatus.main_runtimes) {
-        setCliRefreshError(nextStatus.error?.code === 'network_unreachable'
+        setCliFailure({nodeId:id, message:nextStatus.error?.code === 'network_unreachable'
           ? text('无法连接到 CLI 服务。请检查网络或配置代理后重试。', 'Cannot reach the CLI service. Check the network or set up a proxy and try again.')
-          : text('检测未完成，请重试。', 'Could not finish checking. Try again.'));
+          : text('检测未完成，请重试。', 'Could not finish checking. Try again.')});
         return;
       }
-      setCliRefreshError(null);
+      setCliFailure(null);
       cache.setQueryData(['node-setup', user.id, id], nextStatus);
     },
     onError: (_, id) => {
-      if (id === currentNodeId) setCliRefreshError(text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.'));
+      if (id === currentNodeId) setCliFailure({nodeId:id, message:text('刷新本机 CLI 检测失败，请确认电脑在线后重试。', 'Could not refresh local CLI detection. Check that your computer is online and retry.')});
     },
-    onSettled: (data, _, id) => {
-      setCliProxy(prev => {
-        if (prev?.nodeId !== id) return prev;
-        return data?.error || !data?.main_runtimes ? {nodeId:id, phase:'failed'} : null;
-      });
-    },
+    onSettled: () => setCliProxy(null),
   });
   const cliChecking = cliWaiting || refreshCli.isPending || cliProxy?.phase === 'checking';
+  const cliStatusCurrent = !cliChecking && !cliRefreshError;
   const checkCli = refreshCli.mutate;
   // The existing status poll also covers reconnects. Only a fresh reply may start the post-save check.
   useEffect(() => {
@@ -197,7 +195,7 @@ export function OnboardingPage() {
     mutationFn: ({ runtimeId, payload }: { runtimeId: CustomAcpWorkerRuntime; payload: CustomAcpWorkerUpsertInput }) =>
       upsertNodeAcpWorker(currentNodeId!, runtimeId, payload),
     onSuccess: async (result, { runtimeId }) => {
-      setCliRefreshError(null);
+      setCliFailure(null);
       setAcpModalError(null);
       setAcpModalOpen(false);
       const refreshed = await setupNode(currentNodeId!, { action: 'status' }).catch(() => null);
@@ -248,16 +246,16 @@ export function OnboardingPage() {
       : (!hasApiModel && selectedCliEntry ? (selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>) : 'dsh');
   const configured = hasApiModel || hasReadyCli;
   const step2CanContinue = activeStep2Tab === 'cli'
-    ? Boolean(selectedCliEntry) && !cliChecking && cliProxy?.phase !== 'failed'
+    ? Boolean(selectedCliEntry) && cliStatusCurrent
     : hasApiModel;
   useEffect(() => {
-    if (!selectedCliEntry || cliChecking || cliProxy) return;
+    if (!selectedCliEntry || !cliStatusCurrent || cliProxy) return;
     if (cliRuntime !== selectedCliEntry.runtime) {
       setCliRuntime(selectedCliEntry.runtime as Exclude<MainAgentRuntime, 'dsh'>);
       setCliModel('');
       setCliEffort('');
     }
-  }, [selectedCliEntry, cliRuntime, cliChecking, cliProxy]);
+  }, [selectedCliEntry, cliRuntime, cliStatusCurrent, cliProxy]);
   const cliRuntimeName = (runtime: string, entry?: WorkerRuntimeCatalogItem | null) =>
     runtime === 'codex'
       ? 'Codex CLI'
@@ -582,7 +580,7 @@ export function OnboardingPage() {
                 onClick={() => { setStep2Tab('cli'); setEditingModel(false); }}
               >
                 {text('使用本机 CLI (免 API)', 'Local CLI (No API)')}
-                {hasReadyCli && <span className="onboarding-tab-badge">{readyCliRuntimes.length}</span>}
+                {hasReadyCli && cliStatusCurrent && <span className="onboarding-tab-badge">{readyCliRuntimes.length}</span>}
               </button>
               <button
                 type="button"
@@ -603,7 +601,6 @@ export function OnboardingPage() {
                   onClose={() => setCliProxy(null)}
                   restoreFocus={() => cliProxyTrigger.current?.focus()}
                   onSaved={() => {
-                    setCliRefreshError(null);
                     setCliProxy({nodeId:node.node_id, phase:'waiting', savedAt:Date.now()});
                     if (node.status === 'online') void setup.refetch();
                     void cache.invalidateQueries({queryKey:['desktop','local-node',user.id]});
@@ -664,7 +661,9 @@ export function OnboardingPage() {
                         const ready = entry?.ready_for_main === true;
                         const selected = selectedCliEntry?.runtime === rt;
                         const isCustom = isCustomAcpWorkerRuntime(rt);
-                        const statusText = ready
+                        const statusText = ready && !cliStatusCurrent
+                          ? (cliChecking ? text('检测中…', 'Checking…') : text('待重新检测', 'Check again'))
+                          : ready
                           ? (isCustom ? text('自定义 ACP · 就绪', 'Custom ACP · Ready') : text('已登录 · 就绪', 'Signed in · Ready'))
                           : entry?.unready_reason === 'acp_handshake_failed' || entry?.unready_reason === 'auth_probe_failed'
                             ? text('检测未通过', 'Check unsuccessful')
@@ -679,7 +678,7 @@ export function OnboardingPage() {
                             type="button"
                             role="radio"
                             aria-checked={selected}
-                            disabled={!ready || cliChecking}
+                            disabled={!ready || !cliStatusCurrent}
                             data-testid={`onboarding-cli-option-${rt}`}
                             className={`onboarding-cli-item${selected ? ' selected' : ''}${ready ? ' ready' : ''}`}
                             onClick={() => {
@@ -688,7 +687,7 @@ export function OnboardingPage() {
                               setCliEffort('');
                             }}
                           >
-                            <span className={`onboarding-cli-dot ${ready ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
+                            <span className={`onboarding-cli-dot ${ready && cliStatusCurrent ? 'ready' : entry?.available ? 'warn' : 'off'}`} aria-hidden="true" />
                             <span className="onboarding-cli-item-main">
                               <strong>
                                 <span className="onboarding-cli-name">{cliRuntimeName(rt, entry)}</span>
@@ -696,7 +695,7 @@ export function OnboardingPage() {
                               </strong>
                               <small>{statusText}</small>
                             </span>
-                            {selected && <Check size={15} aria-hidden="true" />}
+                            {selected && cliStatusCurrent && <Check size={15} aria-hidden="true" />}
                           </button>
                           {!ready && isCustom && entry?.detail && <p className="onboarding-cli-detail">{entry.detail}</p>}
                           {isCustom && <div className="onboarding-cli-actions">
