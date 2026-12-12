@@ -496,12 +496,6 @@ struct AgentCreateView: View {
     @State private var capabilities: AgentCapabilities?
     @State private var draft: AgentDraft
     @State private var initialDraft: AgentDraft
-    @State private var resolvedApproval: String?
-    private var approvalWorkspace: String {
-        if customWorkspace { return draft.workspace_root.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard !draft.agent_id.isEmpty else { return "" }
-        return capabilities?.default_workspace_template?.replacingOccurrences(of: "{agent_id}", with: draft.agent_id) ?? ""
-    }
     @State private var purpose = "general"
     @State private var selectedVariant = 0
     @State private var choosingAppearance = false
@@ -732,8 +726,8 @@ struct AgentCreateView: View {
                         }
                     }
 
-                    // Models, Approval & Background Engine
-                    createModelAndApprovalSection
+                    // Models & Background Engine
+                    createModelAndEngineSection
 
                     // Advanced settings
                     CrewdenSection {
@@ -898,16 +892,6 @@ struct AgentCreateView: View {
         .task(id: [selectedNode, String(nodeOnline), String(optionsRetry), String(scenePhase == .active)]) {
             if scenePhase == .active && created == nil { await loadCapabilities() }
         }
-        .task(id: [selectedNode, approvalWorkspace]) {
-            resolvedApproval = nil
-            guard !selectedNode.isEmpty, !approvalWorkspace.isEmpty else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-                let result: JSONValue = try await client.get("/im/v1/nodes/" + agentSegment(selectedNode) + "/approval", query: IMQuery.controlNodeApproval(workspace_root: approvalWorkspace))
-                try Task.checkCancellation()
-                resolvedApproval = result["inherited_approval_rules"].stringValue
-            } catch { }
-        }
         .onChange(of: purpose) { _, value in
             let instruction = value == "research" ? L("整理资料并比较方案，说明依据和待确认事项。", "Research and compare options, explaining evidence and open questions.") : value == "writing" ? L("协助构思、写作和修改，保留事实与原意。", "Help plan, write and revise while preserving facts and intent.") : ""
             draft.description = value == "research" ? L("研究与资料比较", "Research and comparison") : value == "writing" ? L("写作与内容策划", "Writing and planning") : ""
@@ -935,9 +919,7 @@ struct AgentCreateView: View {
         }
     }
 
-    private var createModelAndApprovalSection: some View {
-        let rules = (customWorkspace || !approvalWorkspace.isEmpty) ? resolvedApproval : capabilities?.inherited_approval_rules
-        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][rules ?? ""] ?? L("待节点确认", "Awaiting node")
+    private var createModelAndEngineSection: some View {
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
@@ -1086,29 +1068,6 @@ struct AgentCreateView: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
                 }
-
-                CrewdenDivider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("操作审批", "Operation approval")).font(.subheadline.weight(.medium))
-                            Text(L("下轮生效 · 节点默认：\(inherited)", "Next task · Node default: \(inherited)"))
-                                .font(.caption).foregroundStyle(NanoTheme.muted)
-                        }
-                    }
-                    CrewdenSegmentControl(
-                        options: [
-                            CrewdenSegmentOption(value: "", title: L("沿用节点", "Follow node")),
-                            CrewdenSegmentOption(value: "cc", title: "CC"),
-                            CrewdenSegmentOption(value: "codex", title: "Codex"),
-                        ],
-                        selection: $draft.approval_mode
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
             if draft.work_mode != "single_thread" {
                 CrewdenDivider()

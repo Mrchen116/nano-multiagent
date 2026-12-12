@@ -228,7 +228,7 @@ struct AgentDraft: Equatable, Sendable {
             "default_model": default_model.isEmpty ? .null : .string(default_model),
             "model_fallbacks": .array((isExternalCli ? [] : model_fallbacks).map(JSONValue.string)),
             "reasoning_effort": reasoning_effort.isEmpty ? .null : .string(reasoning_effort),
-            "approval_mode": (isExternalCli || approval_mode.isEmpty) ? .null : .string(approval_mode),
+            "approval_mode": (creating || isExternalCli || approval_mode.isEmpty) ? .null : .string(approval_mode),
             "skills": .array(skills.map(JSONValue.string)), "skills_selection_mode": .string(skills_selection_mode),
             "tool_allowlist": .array(cleanTools.map(JSONValue.string)),
             "features": .object(cleanFeatures.mapValues(JSONValue.bool)),

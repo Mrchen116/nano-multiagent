@@ -44,6 +44,7 @@ struct ManagementParityTests {
     @Test func savingUnrelatedFieldsKeepsAnExplicitApprovalOverride() throws {
         var draft = AgentDraft()
         draft.approval_mode = "cc"
+        #expect(draft.payload(creating: true)["approval_mode"] == .null)
         #expect(draft.payload(version: 2)["approval_mode"] == .string("cc"))
         draft.approval_mode = ""
         #expect(draft.payload(version: 2)["approval_mode"] == .null)

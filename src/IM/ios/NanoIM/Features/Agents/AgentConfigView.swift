@@ -338,13 +338,6 @@ struct AgentConfigView: View {
                     CrewdenDivider()
                     CrewdenKeyValueRow(label: L("已知模型", "Reported models"), value: labels)
                 }
-                if let inherited = data["inherited_approval_rules"].stringValue {
-                    CrewdenDivider()
-                    CrewdenKeyValueRow(
-                        label: L("继承的审批规则", "Inherited approval"),
-                        value: ["cc": "CC", "codex": "Codex", "dsh": "DSH"][inherited] ?? inherited
-                    )
-                }
                 CrewdenDivider()
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) { showOfflineCapabilities.toggle() }
@@ -422,10 +415,9 @@ struct AgentConfigView: View {
         }
     }
 
-    // MARK: - Section 4: Model, Approval & Background Engines
+    // MARK: - Section 4: Model & Background Engines
 
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {
-        let inherited = ["cc": "CC", "codex": "Codex", "dsh": "DSH"][capabilities?.inherited_approval_rules ?? ""] ?? L("待节点确认", "Awaiting node")
         let selectedModelDisplay = draft.default_model.isEmpty ? defaultModelLabel : modelLabel(draft.default_model)
         let reasoningDisplay: String = {
             if reasoning?.kind == "selectable" {
@@ -593,34 +585,6 @@ struct AgentConfigView: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
                 }
-
-                CrewdenDivider()
-
-                // Approval mode
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        CrewdenIconBadge(symbol: "checkmark.shield", tone: .warm)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("操作审批", "Operation approval"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(NanoTheme.ink)
-                            Text(L("下轮生效 · 节点默认：\(inherited)", "Next task · Node default: \(inherited)"))
-                                .font(.caption)
-                                .foregroundStyle(NanoTheme.muted)
-                        }
-                    }
-                    CrewdenSegmentControl(
-                        options: [
-                            CrewdenSegmentOption(value: "", title: L("沿用节点", "Follow node")),
-                            CrewdenSegmentOption(value: "cc", title: "CC"),
-                            CrewdenSegmentOption(value: "codex", title: "Codex"),
-                        ],
-                        selection: $draft.approval_mode,
-                        disabled: configurationDisabled
-                    )
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
             }
             // Background execution engines (Global / PA only)
             if draft.work_mode != "single_thread" || personal {
@@ -886,7 +850,6 @@ struct AgentConfigView: View {
                                     Text(L("已禁用 Skills: ", "Disabled skills: ") + (currentConfig.skills ?? []).joined(separator: ", ")).font(.caption)
                                     Text(L("Skills 选择模式", "Skill selection mode") + ": " + (currentConfig.skills_selection_mode ?? "explicit_denylist")).font(.caption)
                                     Text(L("推理强度", "Reasoning effort") + ": " + (currentConfig.reasoning_effort ?? L("默认", "Default"))).font(.caption)
-                                    Text(L("审批模式", "Approval mode") + ": " + (currentConfig.approval_mode ?? L("继承", "Inherited"))).font(.caption)
                                     Text(L("协作范围", "Collaboration scope") + ": " + (currentConfig.collaboration_scope == "owner_only" ? L("私有（仅自己与名下助手）", "Private (you & your assistants)") : currentConfig.collaboration_scope == "project" ? L("项目级（共处私密群成员）", "Project (shared private group members)") : L("团队公开", "Team public"))).font(.caption)
                                     ForEach(currentConfig.features.keys.filter { !["memory_curation", "skill_creation"].contains($0) }.sorted(), id: \.self) { key in
                                         Text("\(agentFeatureName(key)): \(currentConfig.features[key] == true ? L("启用", "Enabled") : L("关闭", "Disabled"))").font(.caption)
