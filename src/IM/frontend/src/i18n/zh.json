@@ -1368,7 +1368,8 @@
     "mode": "工作模式",
     "globalMode": "全局模式",
     "threadMode": "单 Thread 模式",
-    "mine": "我的",
+    "managedGroup": "我管理的智能体",
+    "othersGroup": "其他成员的智能体",
     "search": "查找 Agent",
     "plugins": {
       "title": "插件",

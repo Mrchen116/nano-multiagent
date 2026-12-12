@@ -1376,7 +1376,8 @@
     "mode": "Work mode",
     "globalMode": "Global mode",
     "threadMode": "Single Thread mode",
-    "mine": "Mine",
+    "managedGroup": "Agents I manage",
+    "othersGroup": "Other members’ agents",
     "search": "Find Agent",
     "plugins": {
       "title": "Plugins",

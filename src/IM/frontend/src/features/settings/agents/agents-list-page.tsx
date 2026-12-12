@@ -7,8 +7,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from "../../../desktop/solo-to-team-bridge-dialog";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
-import { AgentLifecycleRow as AgentRow, useDirectoryLifecycleRefresh } from "./agent-lifecycle";
-import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
+import { useDirectoryLifecycleRefresh } from "./agent-lifecycle";
+import { matchesAgent, AgentGroups, PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
 import { useAgentStatusBroadcastConsumer } from "./agent-status-ws-consumer";
 import { listPublicAgents } from "./public-agents";
 import { useAuthStore } from "../../auth/auth-store";
@@ -36,7 +36,6 @@ export function AgentsListPage() {
   const agents = agentsQuery.data ?? [];
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
-  const nodes: [] = [];
   const client = useQueryClient();
   const directory = useQuery(createNodesQuery);
   const defaultNode = defaultCreationNode(directory.data);
@@ -52,7 +51,6 @@ export function AgentsListPage() {
 
   const queryText = search.trim().toLowerCase();
   const otherAgents = agents.filter(agent => agent.agent_id !== personal.data?.binding?.agent_id);
-  const visibleAgents = otherAgents.filter(agent => `${agent.display_name} ${agent.agent_id} ${agent.description}`.toLowerCase().includes(queryText));
   const personalMatches = personalBinding && `${personalBinding.display_name} ${personalBinding.agent_id} ${t("pa.label")} ${agents.find(agent => agent.agent_id === personalBinding.agent_id)?.description ?? ""}`.toLowerCase().includes(queryText);
 
   return (
@@ -93,10 +91,10 @@ export function AgentsListPage() {
               <Link className="im-settings-action" to="/settings/nodes">{t("agents.openNodes")}</Link>
             </div>
             : <>
-              {queryText && !visibleAgents.length && !personalMatches && <p className="im-settings-empty">{t("agents.redesign.noAgents")}</p>}
-              <nav className="im-directory-agents" aria-label={t("agents.title")}>
-                {visibleAgents.map(agent => <AgentRow key={agent.agent_id} agent={agent} nodes={nodes} nodesPending={false}
-                  isActive={agent.agent_id === activeAgentId} isMobile={isMobile} onSelect={id => navigate(overviewPath(id))} />)}
+              {queryText && !otherAgents.some(agent => matchesAgent(agent, queryText)) && !personalMatches && <p className="im-settings-empty">{t("agents.redesign.noAgents")}</p>}
+              <nav aria-label={t("agents.title")}>
+                <AgentGroups agents={otherAgents} search={search} activeId={activeAgentId} isMobile={isMobile}
+                  onSelect={id => navigate(overviewPath(id))} />
               </nav>
             </>}
           </>}

@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Avatar, agentAvatarId, agentPresenceStatus } from "../../chat/components/avatar";
-import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
 import type { AgentSummary, NodeSummary } from "./im-agent-config-api";
 
@@ -52,7 +51,6 @@ export interface AgentRowProps {
  */
 export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isActive, isMobile, onSelect }: AgentRowProps) {
   const { t } = useTranslation();
-  const self = useAuthStore(s => s.user?.id);
   const status = statusOf(agent, nodes);
   const deviceLabel = nodesPending ? null : nodeLabelOf(agent, nodes);
 
@@ -87,7 +85,6 @@ export function AgentRow({ agent, nodes, nodesPending = false, statusBadge, isAc
           className={`m-0 flex items-center gap-1 min-w-0 font-semibold text-im-text ${isMobile ? "text-[15px]" : "text-[13px]"}`}
         >
           <span className="truncate text-im-text">{agent.display_name}</span>
-          {self && agent.owner_id === self && <small className="agent-mine shrink-0">{t("agents.mine")}</small>}
           {statusBadge}
         </p>
         {agent.role !== "personal" && agent.signature && (

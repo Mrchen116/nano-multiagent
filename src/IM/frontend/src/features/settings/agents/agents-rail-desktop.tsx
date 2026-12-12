@@ -5,8 +5,8 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from "../../../desktop/solo-to-team-bridge-dialog";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
-import { AgentLifecycleRow as AgentRow, useDirectoryLifecycleRefresh } from "./agent-lifecycle";
-import { PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
+import { useDirectoryLifecycleRefresh } from "./agent-lifecycle";
+import { AgentGroups, PersonalAgentEntry, configuredPersonalAgent, usePersonalAgentEntry } from "./personal-agent-entry";
 import { publicAgentsFromContacts } from "./public-agents";
 import {listContacts} from '../../chat/contacts-api';
 import { useAuthStore } from "../../auth/auth-store";
@@ -38,7 +38,6 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
   const agents = query.data ?? [];
   const personal = usePersonalAgentEntry();
   const personalBinding = configuredPersonalAgent(personal.data);
-  const nodes: [] = [];
 
   function selectAgent(agentId: string) {
     if (onSelectAgent) {
@@ -96,17 +95,8 @@ export function AgentsRailDesktop({ activeId, isCreatePage = false, onSelectAgen
       <input type="search" className="chat-sidebar-search" aria-label={t("agents.search")} placeholder={t("agents.search")} value={search} onChange={e => setSearch(e.target.value)} />
       <nav className="flex-1 overflow-y-auto px-2 py-[6px]" aria-label={t("agents.title")}>
         <PersonalAgentEntry state={personal.data} failed={personal.isError} search={search} agent={agents.find(agent => agent.agent_id === personalBinding?.agent_id)} isMobile={false} isActive={activeId === personalBinding?.agent_id} onRetry={() => void personal.refetch()} onSelect={selectAgent} />
-        {agents.filter(agent => agent.agent_id !== personal.data?.binding?.agent_id).filter(agent => `${agent.display_name} ${agent.agent_id} ${agent.description}`.toLowerCase().includes(search.toLowerCase())).map((agent) => (
-          <AgentRow
-            key={agent.agent_id}
-            agent={agent}
-            nodes={nodes}
-            nodesPending={false}
-            isActive={agent.agent_id === activeId}
-            isMobile={false}
-            onSelect={selectAgent}
-          />
-        ))}
+        <AgentGroups agents={agents} personalId={personal.data?.binding?.agent_id} search={search}
+          activeId={activeId} isMobile={false} onSelect={selectAgent} />
       </nav>
     </aside>
   );

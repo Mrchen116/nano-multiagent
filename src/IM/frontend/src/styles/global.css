@@ -6179,7 +6179,6 @@ a.im-md-link--in-app:hover {
 }
 
 
-.agent-mine { color: var(--im-accent); font-size: 10px; padding: 2px 5px; background: var(--im-accent-soft); border-radius: 5px; }
 
 .group-settings-controls { margin: 8px 18px 20px; padding-top: 6px; border-top: 1px solid var(--im-border); }
 .group-settings-control { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 52px; font-size: 13px; color: var(--im-text); }

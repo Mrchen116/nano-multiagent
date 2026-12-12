@@ -132,7 +132,7 @@
 .im-agent-directory > .im-settings-list-header { padding-top: 22px; }
 .im-agent-directory h1 { margin: 0; font-size: 18px; font-weight: 650; }
 .im-directory-content { margin-top: 16px; }
-.im-directory-agents { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 28px; }
+.im-agent-directory .agent-group-rows { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 28px; }
 .im-agent-directory .im-agent-row { padding: 15px 0; margin: 0; border-radius: 0; border-top: 1px solid var(--im-border); }
 .im-agent-directory .agents-pa-section { margin: 0 0 18px; }
 .im-agent-directory .agents-pa-section h2 { font-size: 12px; margin-bottom: 8px; color: var(--im-text-muted); }
@@ -145,7 +145,7 @@
 .im-agent-settings .im-channel-card { padding: 16px 0; }
 @media(max-width:767px) {
   .im-agent-settings.im-agent-directory { padding: 0 16px 20px; }
-  .im-directory-agents { grid-template-columns: minmax(0,1fr); }
+  .im-agent-directory .agent-group-rows { grid-template-columns: minmax(0,1fr); }
   .im-agent-directory > .im-settings-search { width: 100%; }
 }
 
@@ -658,3 +658,12 @@
 .signature-info p + p { margin-top: 4px; }
 .signature-info > div { border-top: 1px solid var(--im-border); margin-top: 8px; padding-top: 8px; }
 .signature-info button { cursor: pointer; }
+
+.agent-directory-group h2 { margin:8px 5px; color:var(--im-text-muted); font-weight:600; font-size:11px; }
+.im-agent-settings-rail :is(.agents-pa-section, .agent-directory-group) + .agent-directory-group {
+  margin-top:12px;
+  border-top:1px solid var(--im-border);
+  padding-top:6px;
+}
+.im-agent-directory .agent-directory-group h2 { font-size:12px; }
+.im-agent-directory .agent-directory-group + .agent-directory-group { margin-top:20px; }

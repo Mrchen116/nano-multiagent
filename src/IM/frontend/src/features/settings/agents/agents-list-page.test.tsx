@@ -134,6 +134,7 @@ describe("agents list page", () => {
       const url = String(input);
       if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({policy:null,binding: {binding_id:"b-active", owner_id:"user-1",node_id:"node-1",node_epoch:1,conversation_id:"chat-pa",agent_id:"my-pa", display_name:"My assistant", owner_user_id:"user-1", status:"active"}, creation:null});
       if (url.includes("/im/v1/contacts?")) return jsonResponse({items:[
+        {user_id:"owned",kind:"agent",agent_id:"writer",display_name:"Writer",owner_id:"legacy-manager",owner_user_id:"user-1"},
         {user_id:"other",kind:"agent",agent_id:"other-pa",display_name:"Someone else's assistant",owner_id:"other-user",role:"personal"},
         {user_id:"mine",kind:"agent",agent_id:"my-pa",display_name:"My assistant",owner_id:"user-1",owner_display_name:"Owner only search",role:"personal"}
       ],next_cursor:null});
@@ -142,9 +143,16 @@ describe("agents list page", () => {
     renderRouter({routes:appRoutes,initialEntries:["/settings/agents"]});
     const own = await screen.findByRole("button",{name:"My assistant"});
     expect(screen.getAllByText("My assistant")).toHaveLength(1);
+    const personal = screen.getByRole("region",{name:"My personal assistant"});
+    expect(within(personal).getAllByRole("button")).toEqual([own]);
+    expect(within(screen.getByRole("region",{name:"Agents I manage"})).getByRole("button",{name:"Writer"})).toBeVisible();
+    expect(within(screen.getByRole("region",{name:"Other members’ agents"})).getByRole("button",{name:"Someone else's assistant"})).toBeVisible();
+    expect(screen.queryByText("Mine")).toBeNull();
     expect(screen.getByRole("button",{name:/Someone else's assistant/})).toBeInTheDocument();
     await user.type(screen.getByRole("searchbox"), "Owner only search");
     expect(screen.getByRole("button", {name:"My assistant"})).toBeInTheDocument();
+    expect(screen.queryByText("Agents I manage")).toBeNull();
+    expect(screen.queryByText("Other members’ agents")).toBeNull();
     await user.click(own);
     expect(apiMocks.navigate).toHaveBeenCalledWith("/settings/agents/my-pa?view=overview");
   });
