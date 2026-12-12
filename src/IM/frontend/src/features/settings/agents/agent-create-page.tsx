@@ -413,6 +413,12 @@ export function AgentCreatePage() {
         setErrorMessage(null);
         return;
       }
+      // A failed connection cannot settle an already accepted creation.
+      const status = getAgentConfigRequestStatus(error);
+      if (applyPending && (status === null || status >= 500 || status === 408 || status === 429)) {
+        setErrorMessage(zh ? "创建结果暂时无法确认，请稍后重试。" : "Couldn’t confirm creation. Try again shortly.");
+        return;
+      }
       setApplyPending(false);
       if (capabilityEditor.reject(error)) {
         if (optionsRef.current) optionsRef.current.open = true;
@@ -420,7 +426,6 @@ export function AgentCreatePage() {
         return;
       }
       const detail = getAgentConfigRequestDetail(error);
-      const status = getAgentConfigRequestStatus(error);
       const code =
         error instanceof Error && "code" in error && typeof error.code === "string"
           ? error.code
@@ -462,10 +467,10 @@ export function AgentCreatePage() {
 
   useEffect(() => {
     const submitted = mutation.variables;
-    if (!applyPending || mutation.isPending || !submitted) return;
+    if (!applyPending || mutation.isPending || !submitted || !isConfigApplyPendingError(mutation.error)) return;
     const retryTimer = window.setTimeout(() => mutation.mutate(submitted), 1_000);
     return () => window.clearTimeout(retryTimer);
-  }, [applyPending, mutation.isPending, mutation.mutate, mutation.variables]);
+  }, [applyPending, mutation.isPending, mutation.mutate, mutation.variables, mutation.error]);
 
   function markTouched(field: "agent_id" | "display_name") {
     setTouched((current) => ({ ...current, [field]: true }));
@@ -980,9 +985,17 @@ export function AgentCreatePage() {
         {footerStatusText && <p className={footerStatusClass} role={footerStatusClass.includes("error") ? "alert" : "status"}>{footerStatusText}</p>}
         <div className="im-create-actions">
           <Link className="im-settings-action" to="/settings/agents">{t("agents.create.cancel")}</Link>
-          <button className="im-settings-action im-settings-action-primary" type="submit" disabled={invalidSignature(draft.description) || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
+          {applyPending && errorMessage && mutation.variables ? (
+            <button type="button" className="im-settings-action im-settings-action-primary"
+              disabled={mutation.isPending} onClick={() => {
+                setErrorMessage(null);
+                mutation.mutate(mutation.variables!);
+              }}>
+              {zh ? "重新确认" : "Retry confirmation"}
+            </button>
+          ) : <button className="im-settings-action im-settings-action-primary" type="submit" disabled={invalidSignature(draft.description) || mutation.isPending || applyPending || hasStaleReasoning || Boolean(workerPolicyError) || !canCreate}>
             {mutation.isPending ? t("agents.redesign.creating") : t("agents.create.submit")}
-          </button>
+          </button>}
         </div>
       </footer>
       {blocker.state === "blocked" && (

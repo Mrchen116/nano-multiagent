@@ -506,6 +506,7 @@ describe("agent create page", () => {
       .mockRejectedValueOnce(
         new Error("POST /im/v1/nodes/node-1/agents failed: 503 (config_apply_pending)"),
       )
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce({
         agent_id: "pending-agent",
         owner_id: "owner-1",
@@ -551,6 +552,11 @@ describe("agent create page", () => {
     });
     expect(apiMocks.createNodeAgentMock).toHaveBeenCalledTimes(2);
     expect(apiMocks.createNodeAgentMock.mock.calls[1]).toEqual(apiMocks.createNodeAgentMock.mock.calls[0]);
+    expect(screen.getByLabelText(/^Agent ID/)).toBeDisabled();
+    expect(screen.getByLabelText(/Owning Node/i)).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name: "Retry confirmation"}));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(apiMocks.createNodeAgentMock.mock.calls[2]).toEqual(apiMocks.createNodeAgentMock.mock.calls[0]);
     expect(router.state.location.pathname).toBe("/settings/agents/pending-agent");
     vi.useRealTimers();
   });
