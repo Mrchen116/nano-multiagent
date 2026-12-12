@@ -93,11 +93,17 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
       const participant = source.delivery === 'participant' || (!personal && source.delivery === undefined);
       const owner = personal && human && sender.is_owner === true;
       const request = inbox && participant && human && (!personal || owner);
-      const part = inbox ? Number(msg.part ?? 1) : Number(msg.part_key ?? 0) + 1;
-      yield { session, turn, request, part, text: textOf(msg.content), facts: {
+      // History folds consecutive parts into content[] and removes the internal part_key.
+      // Index all blocks before filtering text so a media block still occupies its position.
+      const first = Number(inbox ? msg.part ?? 1 : record(msg.partial).first_part ?? 1);
+      const blocks = !inbox && Array.isArray(msg.content) ? msg.content.map(block => textOf([block])) : [textOf(msg.content)];
+      const facts = {
         id, target, time: msg.time ?? msg.source_time ?? time, source: call.name, delivery: source.delivery,
         sender: { id: sender.id ?? sender.source_id, type: msg.pa_agent_id ? 'proxy' : kind, owner },
-      } };
+      };
+      for (const [index, text] of blocks.entries()) {
+        yield { session, turn, request, part: first + index, text, facts };
+      }
     }
   }
 }

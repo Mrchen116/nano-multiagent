@@ -102,6 +102,24 @@ describe('CLI Dreaming evidence and manual requests', () => {
     expect((await runner.tick(agentId)).reason).toBe('already_ran_cycle');
   });
 
+  it('keeps later history pages and deduplicates their merged projections against inbox parts', async () => {
+    const { runner, call, inbox } = await setup();
+    const history = (first: number, texts: string[]) => call('read_messages', {}, { messages: [{
+      message_id: 'history', source: { target: 'c_cqmzfo', delivery: 'participant' },
+      sender: { kind: 'user', is_owner: true },
+      partial: { first_part: first, last_part: first + texts.length - 1, total_parts: 4 },
+      content: texts.map(text => ({ type: 'text', text })),
+    }] });
+    history(1, ['first', 'second']);
+    history(3, ['third', 'fourth']);
+    inbox('history', 'second', { partial: true, part: 2, parts: 4 });
+    inbox();
+    await runner.run(agentId, request);
+    for (const text of ['first', 'second', 'third', 'fourth']) {
+      expect(extract[0].split('"' + text + '"')).toHaveLength(2);
+    }
+  });
+
   it('rejects observer, proxy, non-owner, historical reads, stale and invented input references', async () => {
     const { runner, inbox, call } = await setup();
     inbox('11111111', 'observer', {}, 'observer');
