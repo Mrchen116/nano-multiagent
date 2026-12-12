@@ -205,6 +205,34 @@ describe("Web IM Daily Chrome pairing across computer drawer, agent tool callout
     expect(screen.queryByTestId("node-drawer-browser-setup")).not.toBeInTheDocument();
   });
 
+  it.each([false, true])("waits for Desktop ownership before opening a unique target (two computers: %s)", async (multiple) => {
+    localStorage.setItem("nano_im_auth_v1", JSON.stringify({
+      accessToken:"test", user:{id:"user-1",username:"alice",display_name:"Alice"},
+    }));
+    setDesktopBootContextForTest({imOrigin:"https://im.example",contextEpoch:1,platform:"darwin-arm64"});
+    let finish!: (data:Response) => void;
+    const inspect = new Promise<Response>(resolve => { finish = resolve; });
+    const targets = [pairingNode("mac-1","Mac-1")];
+    if (multiple) targets.push(pairingNode("mac-2","Mac-2"));
+    const remote = vi.fn();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/desktop/v1/local-node/inspect")) return (await inspect).clone();
+      if (url.split("?")[0].endsWith("/im/v1/nodes")) return Response.json(targets);
+      if (url.endsWith("/browser")) remote();
+      return Response.json({items:[],max_event_id:0});
+    }) as typeof fetch;
+    renderRouter({routes:appRoutes,initialEntries:["/settings/nodes?pair_browser=1"]});
+    await screen.findByText("Mac-1");
+    finish(Response.json({ownership:"managed_online",node_id:"mac-1",node_name:"Mac-1",owner_id:"user-1",
+      desktop_managed:true,running:true,ready:true,connected:true,autostart:true,worker_runtime:"dsh",proxy:{enabled:false,url:"",no_proxy:""},tool_approval_model:null,workers:[],registered_models:[],environment:[],agents:[],logs:[],
+      browser:{supported:true,state:"not_paired",chrome_installed:true,chrome_running:true,chrome_version_ok:true,extension_installed:false,selected_profile:"Default",profiles:[{profile:"Default",extension_installed:false}]}}));
+    await screen.findByTestId("desktop-browser-strip");
+    if (multiple) expect(screen.queryByTestId("desktop-browser-setup")).toBeNull();
+    else expect(await screen.findByTestId("desktop-browser-setup")).toBeVisible();
+    expect(remote).not.toHaveBeenCalled();
+  });
+
   it("uses the recommended profile on deep link and clears the secret on switch or cancel", async () => {
     const user = userEvent.setup();
     const browser = {supported:true, state:"not_paired" as const, chrome_installed:true, chrome_running:true, chrome_version_ok:true,
