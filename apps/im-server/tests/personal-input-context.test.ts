@@ -114,6 +114,13 @@ it('attributes a disputed claim to the reviewing PA, never to the person quoting
     'completed', {reply_to:ctx.messaging.replyReference('peer',sent.message_id)});
   const reviewFor = {assistant:{id:'a1'}, owner:{id:'u1',name:'u1'}};
   const evidence = await service.handle(principal, 'pa.input.context', {...args, source_message_id:reply.id});
+  const externalReply = ctx.messaging.insertMessage('peer','u2','user','Quoted externally',[], 'private-key',
+    'completed', {sender_source_id:'external-user', reply_to:reply.reply_to});
+  const external = agentMessageSources(db, externalReply);
+  expect(external.reply_to?.sender).toMatchObject({represents:reviewFor.owner});
+  expect(external.sender_source_id).toBe('external-user');
+  expect(Object.keys(external)).not.toContain('sender_source_id');
+  expect(Object.keys(external)).not.toContain('caller_idempotency_key');
   const projected = agentMessageSources(db, reply);
   expect(projected.reply_to?.sender).toMatchObject({represents:reviewFor.owner});
   expect(reply.reply_to?.sender).not.toHaveProperty('represents');

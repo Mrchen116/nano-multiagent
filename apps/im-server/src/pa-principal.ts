@@ -31,9 +31,11 @@ export function agentMessageSources(db: DatabaseSync, message: ChatMessage) {
   const {sender, reply_to: quote, conversation_id: chat} = message;
   const represents = message.sender_type === 'agent' && paPrincipal(db, chat, message.id);
   const quoted = quote?.sender.type === 'agent' && paPrincipal(db, chat, quote.message_id);
-  return {
-    ...message,
+  if (!represents && !quoted) return message;
+  // IM uses non-enumerable sender_source_id for external identity without exposing it in client JSON.
+  const copy: ChatMessage = Object.create(Object.getPrototypeOf(message), Object.getOwnPropertyDescriptors(message));
+  return Object.assign(copy, {
     ...(represents ? {sender: {...sender, represents}} : {}),
     ...(quoted ? {reply_to: {...quote, sender: {...quote.sender, represents: quoted}}} : {}),
-  };
+  });
 }
