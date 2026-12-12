@@ -993,11 +993,9 @@ export function AgentCreatePage() {
                         capabilityEditor.skills(skills);
                       }}
                     />
+                    <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
                     <PillSelector
                       testId="pill-selector-tools"
-                      collapsible
-                      defaultExpanded={false}
-                      countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
                       label={t("agents.form.access.tools")}
                       {...agentToolChoices(capabilities.tools, effectiveTools, catalog.fixed_tools)}
                       isLoading={createStateQuery.isLoading}

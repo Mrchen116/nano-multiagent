@@ -986,7 +986,7 @@
         "skillsGroupComplete": "Complete group",
         "skillsGroupClear": "Clear group",
         "skillsCompatibility": "Compatibility (Claude/Codex)",
-        "tools": "Tool Allowlist",
+        "tools": "Tools",
         "toolsCount": "{{enabled}} / {{total}} enabled",
         "mainRuntime": "Main Runtime",
         "mainRuntimeDsh": "Built-in engine (LLM API)",

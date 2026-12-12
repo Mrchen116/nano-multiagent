@@ -234,7 +234,7 @@ it.each([{disabled: []}, {disabled: ["hidden-disabled-skill"]}])("distinguishes 
   for (const name of disabled) expect(screen.getByRole("button", {name})).toBeDisabled();
   settingsRead = async () => json({...settings(), live_capabilities: {...capabilities, skills: []}});
   await presence("online");
-  await waitFor(() => expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent("0 enabled"));
+  await waitFor(() => expect(screen.getByTestId("pill-selector-skills-mode")).toHaveTextContent(`0 / ${disabled.length} enabled`));
 });
 
 it("blocks save when required fields are empty", async () => {
@@ -435,6 +435,7 @@ it.each(["transport", "envelope"] as const)("preserves a last successful usage r
   });
   const user = userEvent.setup(); open(); await screen.findByLabelText("Display Name");
   await user.click(screen.getByRole("button", {name: "Capabilities"}));
+  await user.click(screen.getByRole("button", {name: "Manage skills"}));
   await user.click(screen.getByRole("button", {name: /View skill activity/i}));
   expect(await screen.findByText("No skill usage yet")).toBeInTheDocument();
   fail = true; await presence("online");

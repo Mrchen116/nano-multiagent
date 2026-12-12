@@ -360,6 +360,7 @@ describe("agent detail page", () => {
     await user.click(await screen.findByRole("button", { name: "Capabilities" }));
     expect(screen.getByRole("heading", { name: "Capabilities" })).toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "Manage skills" }));
     await user.click(screen.getByRole("button", { name: /View skill activity/i }));
 
     expect(apiMocks.getAgentSkillsUsageMock).toHaveBeenCalledWith("agent-core-1");

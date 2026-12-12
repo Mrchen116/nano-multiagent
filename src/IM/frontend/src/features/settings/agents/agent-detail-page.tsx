@@ -1862,18 +1862,12 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         </section>
 
         <section className="im-agent-card" tabIndex={-1} data-group="access">
-          <div>
-            <h3 className="im-agent-card-title">{zh?"技能与工具":t("agents.form.access.title")}</h3>
-            <button
-              type="button"
-              className="im-agent-access-skills-link"
-              onClick={() => setActiveSection("skills")}
-            >
-              {t("agents.redesign.viewSkillStats")}
-            </button>
-          </div>
+          <h3 className="im-agent-card-title">{zh?"技能与工具":t("agents.form.access.title")}</h3>
           <div className="grid gap-4">
             <SkillSourceSelector
+              labelAction={<button type="button" className="im-agent-access-skills-link" onClick={() => setActiveSection("skills")}>
+                {t("agents.redesign.viewSkillStats")} <span aria-hidden="true">→</span>
+              </button>}
               testId="pill-selector-skills"
               readOnly={readOnly}
               label={t("agents.form.access.skills")}
@@ -1896,16 +1890,14 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
             <div className="h-px bg-[var(--im-border)]" aria-hidden="true" />
             <PillSelector
               testId="pill-selector-tools"
-              collapsible
-              defaultExpanded={false}
-              countSummary={(enabled, total) => t("agents.form.access.toolsCount", { enabled, total })}
+              discoveryConfirmed={!!(detailQuery.data?.liveCapabilities || detailQuery.data?.display.data?.derived_current)}
               readOnly={readOnly}
               label={t("agents.form.access.tools")}
               labelAction={
                 !isExternalCli ? (
                   <button
                     type="button"
-                    className="inline-flex min-h-8 items-center gap-1 rounded px-1 text-sm text-[var(--im-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--im-accent)]"
+                    className="im-agent-access-skills-link"
                     onClick={() => setActiveSection("plugins")}
                   >
                     {t("agents.plugins.manage")}

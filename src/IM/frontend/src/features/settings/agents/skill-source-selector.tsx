@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import "./skill-source-selector.css";
+import { useId, useState, type ReactNode } from "react";
+import { AccessFilters, AccessHeader, AccessRow } from "./access-list";
 
 import { useTranslation } from "../../../i18n";
 import { AgentAllowlistOption } from "./im-agent-config-api";
@@ -23,6 +23,7 @@ function skillSourceKey(option: AgentAllowlistOption, workspaceRoot: string): So
 interface SkillSourceSelectorProps {
   testId: string;
   label: string;
+  labelAction?: ReactNode;
   selected: string[];
   selectionMode: SelectionMode;
   options: AgentAllowlistOption[];
@@ -38,6 +39,7 @@ interface SkillSourceSelectorProps {
 export function SkillSourceSelector({
   testId,
   label,
+  labelAction,
   selected,
   options,
   discoveryConfirmed = true,
@@ -82,50 +84,34 @@ export function SkillSourceSelector({
 
   return (
     <div className="im-agent-field skill-selector">
-      <div className="flex flex-wrap items-center gap-x-3">
-        <strong className="text-sm">{label}</strong>
-        <span className="text-xs text-slate-500" data-testid={`${testId}-mode`} aria-live="polite">
-          {!discoveryConfirmed || options.some(isUnknown) || isLoading || errorMessage
-            ? t("agents.settings.featureUnknown")
-            : zh ? `已启用 ${enabled.size} 项` : `${enabled.size} enabled`}
-        </span>
-        {options.length > 0 && !errorMessage && (
-          <button type="button" aria-expanded={expanded} aria-controls={panelId} className="skill-manage"
-            onClick={() => setExpanded(!expanded)}>
-            {expanded ? (zh ? "收起" : "Collapse") : readOnly ? (zh ? "查看技能" : "View skills") : (zh ? "管理技能" : "Manage skills")}
-            <span aria-hidden="true">⌄</span>
-          </button>
-        )}
-      </div>
-      {isLoading && options.length === 0 ? (
-        <p className="text-sm text-slate-500">...</p>
-      ) : errorMessage ? (
-        <div className="grid gap-2">
-          <p className="text-sm text-rose-600">{errorMessage}</p>
-          {onRetry ? (
-            <button type="button" className="im-btn im-btn-muted w-fit" onClick={onRetry}>{t("agents.retry")}</button>
-          ) : null}
-        </div>
-      ) : options.length > 0 && (
-        <div id={panelId} hidden={!expanded}>
-          {expanded && <>
+      <AccessHeader kind="skills" label={label} testId={testId} panelId={panelId} readOnly={readOnly}
+        count={!discoveryConfirmed || options.some(isUnknown) || isLoading || errorMessage
+          ? t("agents.settings.featureUnknown")
+          : t("agents.form.access.toolsCount", {enabled: enabled.size, total: options.length})}
+        expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+      <div id={panelId} hidden={!expanded}>
+        {expanded && labelAction}
+        {isLoading && options.length === 0 ? (
+          <p className="text-sm text-slate-500">...</p>
+        ) : errorMessage ? (
+          <div className="grid gap-2">
+            <p className="text-sm text-rose-600">{errorMessage}</p>
+            {onRetry ? (
+              <button type="button" className="im-btn im-btn-muted w-fit" onClick={onRetry}>{t("agents.retry")}</button>
+            ) : null}
+          </div>
+        ) : expanded && (
+          <>
             {!readOnly && <p className="my-2 text-xs leading-5 text-slate-500">
               {zh ? "新技能默认启用。这里的修改会随助手设置一起保存。" : "New skills are enabled by default. Changes are saved with the assistant’s settings."}
             </p>}
-            <div className="skill-filters">
-              <input className="im-input" type="search"
-                aria-label={zh ? "搜索技能" : "Search skills"} placeholder={zh ? "搜索技能名称或描述" : "Search by skill name or description"}
-                value={search} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
-                onChange={event => setSearch(event.target.value)} />
+            <AccessFilters kind="skills" search={search} onSearch={setSearch} enabledOnly={enabledOnly} onFilter={setEnabledOnly}>
               <select className="im-input" aria-label={zh ? "技能来源" : "Skill source"} value={source}
                 onChange={event => setSource(event.target.value)}>
                 <option value="all">{zh ? "全部来源" : "All sources"}</option>
                 {sources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
               </select>
-              <button type="button" aria-pressed={enabledOnly} onClick={() => setEnabledOnly(!enabledOnly)}>
-                {zh ? "只看已启用" : "Enabled only"}
-              </button>
-            </div>
+            </AccessFilters>
             <div data-testid={testId} className="skill-results" role="group" tabIndex={0} aria-label={label}>
               {groups.length === 0 && <p role="status" className="py-4 text-sm text-slate-500">{zh ? "没有匹配的技能" : "No matching skills"}</p>}
               {groups.map((group) => {
@@ -171,31 +157,17 @@ export function SkillSourceSelector({
                         <span aria-hidden="true">{actionLabel}</span>
                       </button>}
                     </div>
-                    {group.options.map((opt, index) => {
-                      const descriptionId = `${panelId}-${group.key}-${index}`;
-                      return (
-                        <div className="skill-row" key={opt.location ?? opt.name}>
-                          <div className="min-w-0">
-                            <strong>{opt.name}</strong>
-                            {opt.description && <p id={descriptionId}>{opt.description}</p>}
-                          </div>
-                          {isUnknown(opt) ? <span>{t("agents.settings.featureUnknown")}</span> : (
-                            <button type="button" disabled={readOnly} data-pill-name={opt.name} aria-label={opt.name}
-                              aria-describedby={opt.description ? descriptionId : undefined}
-                              aria-pressed={enabled.has(opt.name)} onClick={() => toggle(opt.name)} className="skill-toggle">
-                              <span aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {group.options.map(opt => (
+                      <AccessRow key={opt.location ?? opt.name} name={opt.name} description={opt.description}
+                        enabled={isUnknown(opt) ? null : enabled.has(opt.name)} readOnly={readOnly} onToggle={() => toggle(opt.name)} />
+                    ))}
                   </div>
                 );
               })}
             </div>
-          </>}
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -26,7 +26,7 @@ describe("skill source selector", () => {
     );
     expect(screen.queryByText("local-a")).toBeNull();
     await user.click(screen.getByRole("button", {name:"Manage skills"}));
-    expect(screen.getByTestId("skills-mode")).toHaveTextContent(/3 enabled/i);
+    expect(screen.getByTestId("skills-mode")).toHaveTextContent("3 / 3 enabled");
     expect(screen.getByRole("button", { name: "local-a" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "local-a" }));
     expect(onChange).toHaveBeenCalledWith(
@@ -132,7 +132,7 @@ it("filters skills without changing totals, bulk selection, or hidden choices", 
     selectionMode="explicit_denylist" options={[...options,{name:"pdf",description:"Read documents"}]} onChange={onChange}/>);
   await user.click(screen.getByRole("button", {name:"Manage skills"}));
   await user.type(screen.getByRole("searchbox"),"document");
-  expect(screen.getByTestId("skills-mode")).toHaveTextContent(/3 enabled/i);
+  expect(screen.getByTestId("skills-mode")).toHaveTextContent("3 / 4 enabled");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByText("local-a")).toBeNull();
   expect(onChange).not.toHaveBeenCalled();
@@ -154,6 +154,6 @@ it("filters by source and enabled state without changing the draft", async () =>
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByText("local-a")).toBeVisible();
   await user.click(screen.getByRole("button", {name:"Collapse"}));
-  expect(screen.getByTestId("skills-mode")).toHaveTextContent("2 enabled");
+  expect(screen.getByTestId("skills-mode")).toHaveTextContent("2 / 3 enabled");
   expect(onChange).not.toHaveBeenCalled();
 });
