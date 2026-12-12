@@ -25,7 +25,7 @@
 
 ## 契约层增量 (delta-spec)
 
-见 specs/im/agents-nodes.md。等待试用期间保留 active，暂不改写 current。
+见 specs/im/agents-nodes.md 和 specs/im/personal-agent.md。PA 行与普通助手共用概览入口，原生 iOS 和聊天直接配置不变。等待试用期间保留 active，暂不改写 current。
 
 ## 本次审查安排
 
